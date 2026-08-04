@@ -1,5 +1,6 @@
-import { useEffect, type CSSProperties } from "react";
-import { CheckIcon, ChevronRightIcon, PauseIcon, PlayIcon } from "../ui/icons.tsx";
+import { useEffect } from "react";
+import { CheckIcon, PauseIcon, PlayIcon } from "../ui/icons.tsx";
+import { StreakFlame } from "../quests/widgets.tsx";
 import { STEP_TOOL, TOOLS, stepIcon, type Tool } from "./studioTools.tsx";
 import { useStudioSession } from "../state/useStudioSession.ts";
 import { useStudioRoom } from "../state/useStudioPresence.ts";
@@ -7,6 +8,10 @@ import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useLessonsEnabled } from "../state/useLessonsEnabled.ts";
 import { stepTitle, usePracticeSet, type PracticeStep } from "../state/usePracticeSet.ts";
 import { useDailyProgress } from "../state/useDailyProgress.ts";
+import { dayOf, streakDays } from "../state/history.ts";
+import { useHistory } from "../state/useHistory.ts";
+import { useGamification } from "../state/useGamification.ts";
+import { useStreakOverride } from "../state/useStreakOverride.ts";
 import { community } from "../api/community.ts";
 import { formatDuration, todayMs, weekMs, type StudioVisibility } from "../state/studioTime.ts";
 import { StudioRoom } from "./StudioRoom.tsx";
@@ -53,31 +58,38 @@ function stepSub(step: PracticeStep): string {
 }
 
 /**
- * Today's practice set, run from inside the studio — the reason the room is
- * open, so it leads the lobby instead of hiding behind a tile.
+ * Today's practice set as a PATH you walk down — the reason the room is open,
+ * so it's the tallest thing on the page.
  *
- * It's one list, not a hero card plus an agenda: the step you're up to is
- * expanded *in place*, so you can see it inside the routine (what's already
- * ticked, what's still coming) and start it without choosing anything. Steps
- * tick themselves off when the activity actually begins — see
+ * Steps you've done sit behind you, the one you're on is a card you can start
+ * without choosing anything, and the ones ahead are dashed stops you haven't
+ * reached. Progress reads as position on a trail rather than a percentage,
+ * which is what makes two finished steps feel like momentum instead of "50%".
+ * The trail ends at the streak it's protecting.
+ *
+ * Steps tick themselves off when the activity actually begins — see
  * useDailyProgress and App's markRunningStepDone — so nothing here is a manual
  * checkbox.
  */
 function TodaySet({
   steps,
   done,
+  streak,
+  bankedToday,
   onStart,
   onEdit,
 }: {
   steps: PracticeStep[];
   done: string[];
+  streak: number;
+  /** Today already counts towards the streak (something graded is on record). */
+  bankedToday: boolean;
   onStart: (step: PracticeStep) => void;
   onEdit: () => void;
 }) {
   const completed = steps.filter((s) => done.includes(s.id)).length;
   const total = steps.length;
-  const pct = total ? Math.round((completed / total) * 100) : 0;
-  // The first unticked step is what you're up to; undefined once the set is done.
+  // The first unticked step is where you're standing; undefined once it's done.
   const next = steps.find((s) => !done.includes(s.id));
 
   if (!total) {
@@ -96,55 +108,65 @@ function TodaySet({
     );
   }
 
+  // What the end of the trail is worth. Stated from what's actually on record:
+  // the streak turns on a graded run existing for today, not on the set being
+  // finished, so we never promise a day the set alone wouldn't earn.
+  const endLabel = bankedToday
+    ? `${streak} day streak — today's counted`
+    : streak > 0
+      ? `Keep your ${streak} day streak alive`
+      : "Play a step to start a streak";
+
   return (
-    <section className="studio-set">
+    <section className={["studio-set", next ? "" : "is-complete"].join(" ")}>
       <div className="studio-set-head">
         <h2 className="studio-set-title">Today's set</h2>
-        <span className="hb-ring" style={{ "--p": pct } as CSSProperties} aria-hidden="true">
-          <span className="hb-ring-label">
-            {completed}/{total}
-          </span>
+        <span className="studio-set-count">
+          {completed} of {total} done
         </span>
       </div>
 
-      {!next && (
-        <p className="studio-set-complete">
-          <CheckIcon />
-          Set complete — anything below is a bonus.
-        </p>
-      )}
-
-      <ol className="studio-set-list">
+      <ol className="studio-trail">
         {steps.map((step, i) => {
           const isDone = done.includes(step.id);
-          const isNext = step.id === next?.id;
+          const isNow = step.id === next?.id;
           return (
             <li
               key={step.id}
-              className={["studio-step", isNext ? "is-next" : "", isDone ? "is-done" : ""].join(" ")}
+              className={[
+                "studio-node",
+                isNow ? "is-now" : isDone ? "is-done" : "is-todo",
+              ].join(" ")}
             >
-              <button className="studio-step-btn" onClick={() => onStart(step)}>
-                <span className="studio-step-mark" aria-hidden="true">
-                  {isDone ? <CheckIcon /> : isNext ? stepIcon(step.kind) : i + 1}
-                </span>
-                <span className="studio-step-text">
-                  {isNext && <span className="studio-step-kicker">Up next</span>}
-                  <span className="studio-step-label">{stepTitle(step)}</span>
-                  {isNext && <span className="studio-step-sub">{stepSub(step)}</span>}
-                </span>
-                {isNext ? (
-                  <span className="studio-step-start">
+              <span className="studio-node-dot" aria-hidden="true">
+                {isDone ? <CheckIcon /> : isNow ? stepIcon(step.kind) : i + 1}
+              </span>
+              {isNow ? (
+                <button className="studio-now-card" onClick={() => onStart(step)}>
+                  <span className="studio-now-kicker">You are here</span>
+                  <span className="studio-now-title">{stepTitle(step)}</span>
+                  <span className="studio-now-sub">{stepSub(step)}</span>
+                  <span className="studio-now-go">
                     <PlayIcon />
                     Start
                   </span>
-                ) : (
-                  <ChevronRightIcon />
-                )}
-              </button>
+                </button>
+              ) : (
+                <button className="studio-node-btn" onClick={() => onStart(step)}>
+                  {stepTitle(step)}
+                </button>
+              )}
             </li>
           );
         })}
       </ol>
+
+      <div className="studio-trail-end">
+        <span className="studio-end-dot" aria-hidden="true">
+          {next ? <StreakFlame streak={streak} size={20} /> : <CheckIcon />}
+        </span>
+        <span className="studio-end-label">{endLabel}</span>
+      </div>
 
       <button className="text-btn studio-set-edit" onClick={onEdit}>
         Edit today's set
@@ -154,38 +176,17 @@ function TodaySet({
 }
 
 /**
- * One entry on the tool shelf, shaped by its rank: a wide blurbed row, a
- * half-width tile, or a bare chip. Module-scope on purpose — the studio clock
+ * One pill on the "Anytime" strip. Module-scope on purpose — the studio clock
  * re-renders the lobby every second, and a component declared inside the parent
  * would remount each tick and replay the entrance animation.
  */
-function ToolButton({
-  tool,
-  delayMs,
-  onLaunch,
-}: {
-  tool: Tool;
-  delayMs: number;
-  onLaunch: (tool: Tool) => void;
-}) {
+function ToolButton({ tool, onLaunch }: { tool: Tool; onLaunch: (tool: Tool) => void }) {
   return (
-    <button
-      className={`studio-tool is-${tool.size} hue-${tool.hue}`}
-      /* Staggered by shelf position, so the tools deal themselves out in
-         importance order when the lobby opens. */
-      style={{ animationDelay: `${delayMs}ms` }}
-      onClick={() => onLaunch(tool)}
-    >
+    <button className={`studio-tool hue-${tool.hue}`} onClick={() => onLaunch(tool)}>
       <span className="studio-tool-icon" aria-hidden="true">
         {tool.icon}
       </span>
-      <span className="studio-tool-text">
-        <span className="studio-tool-label">{tool.label}</span>
-        {tool.size !== "chip" && tool.blurb && (
-          <span className="studio-tool-blurb">{tool.blurb}</span>
-        )}
-      </span>
-      {tool.size === "row" && <ChevronRightIcon />}
+      {tool.label}
     </button>
   );
 }
@@ -211,9 +212,12 @@ export function StudioView(props: StudioViewProps) {
   const steps = usePracticeSet((s) => s.steps);
   const doneToday = useDailyProgress((s) => s.done);
   const refreshProgress = useDailyProgress((s) => s.refresh);
-  // Lessons is deferred pre-revenue — the tile shows only for accounts the server
-  // allows (internal/demo). Everyone else never sees this entry point.
   const lessonsOn = useLessonsEnabled((s) => s.enabled);
+  // The streak the path is protecting — same reckoning the studio door uses
+  // (KaraokeView), so the number doesn't change when you walk through it.
+  const runs = useHistory((s) => s.runs);
+  const frozenDays = useGamification((s) => s.frozenDays);
+  const streakOverride = useStreakOverride((s) => s.value);
 
   // Showing the lobby = not inside a tool right now; clear what we report.
   useEffect(() => {
@@ -236,6 +240,12 @@ export function StudioView(props: StudioViewProps) {
   const today = todayMs(totals);
   const week = weekMs(totals);
   const shared = visibility !== "private";
+  const streak =
+    streakOverride != null ? streakOverride : streakDays(runs, new Date(), new Set(frozenDays));
+  // Whether today is already on the streak's record. streakDays anchors on
+  // today only when a run exists for it, so this is the same test it makes —
+  // and it's what decides whether the trail's end promises a day or protects one.
+  const bankedToday = runs.some((r) => dayOf(r.date) === dayOf(new Date().toISOString()));
 
   const launch = (tool: Tool) => {
     // Report what we're practising to anyone watching, then open the tool.
@@ -268,39 +278,45 @@ export function StudioView(props: StudioViewProps) {
         }
       : undefined;
 
-  // The shelf, split by rank (see studioTools). Lessons is deferred pre-revenue,
-  // so it only joins the list for allowed accounts.
+  // Lessons is deferred pre-revenue — the pill shows only for accounts the
+  // server allows (internal/demo). Everyone else never sees this entry point.
   const visible = TOOLS.filter((t) => t.onOpen !== "onOpenLessons" || lessonsOn);
-  const bySize = (size: Tool["size"]) => visible.filter((t) => t.size === size);
-  const tile = (t: Tool) => (
-    <ToolButton key={t.label} tool={t} delayMs={visible.indexOf(t) * 45} onLaunch={launch} />
-  );
 
   return (
     <div className="studio">
       <header className="studio-head">
-        <div className="studio-head-status">
-          <span className={`studio-vis vis-${visibility}`}>{VIS_LABEL[visibility]}</span>
-          {onBreak ? (
-            /* Normally unseen — BreakScreen covers the lobby while the clock is
-               paused; kept so the header still reads right for that instant. */
-            <p className="studio-break" role="status">
-              On a break
-            </p>
-          ) : (
-            <p className="studio-live" role="status">
-              <span className="studio-live-dot" aria-hidden="true" /> Counting your practice
-            </p>
-          )}
+        <div className="studio-clock-wrap">
+          <span className="studio-clock-label">Practised today</span>
+          <span className={["studio-clock", onBreak ? "is-break" : ""].join(" ")}>
+            {formatDuration(today)}
+          </span>
+          <span className="studio-head-meta">
+            {onBreak ? (
+              /* Normally unseen — BreakScreen covers the lobby while the clock
+                 is paused; kept so the header still reads right for that
+                 instant. */
+              <span className="studio-break" role="status">
+                On a break
+              </span>
+            ) : (
+              <span className="studio-live" role="status">
+                <span className="studio-live-dot" aria-hidden="true" /> Counting your practice
+              </span>
+            )}
+            <span>{formatDuration(week)} this week</span>
+            {shared && (
+              <span className={`studio-vis vis-${visibility}`}>{VIS_LABEL[visibility]}</span>
+            )}
+          </span>
         </div>
 
-        <div className="studio-head-main">
-          <div className="studio-clock-wrap">
-            <span className="studio-clock-label">Practised today</span>
-            <span className={["studio-clock", onBreak ? "is-break" : ""].join(" ")}>
-              {formatDuration(today)}
+        <div className="studio-head-right">
+          {streak > 0 && (
+            <span className="studio-streak" title={`${streak} day practice streak`}>
+              <StreakFlame streak={streak} size={20} />
+              {streak}
             </span>
-          </div>
+          )}
           {/* Step away on purpose, rather than waiting out the idle detector. */}
           {!onBreak && (
             <button className="studio-break-btn" onClick={startBreak}>
@@ -309,32 +325,28 @@ export function StudioView(props: StudioViewProps) {
             </button>
           )}
         </div>
-
-        <div className="studio-head-totals">
-          <span className="studio-total">
-            <b>{formatDuration(week)}</b>this week
-          </span>
-          <span className="studio-total">
-            <b>{formatDuration(totals.lifetimeMs)}</b>all-time
-          </span>
-        </div>
       </header>
+
+      {/* Above the path on purpose: it answers "can I just tune, or play
+          something?" before the routine makes its case — and as one strip of
+          small pills it can't outweigh the trail below. */}
+      <div className="studio-anytime">
+        <h2 className="studio-sec">Anytime</h2>
+        <div className="studio-chips">
+          {visible.map((t) => (
+            <ToolButton key={t.label} tool={t} onLaunch={launch} />
+          ))}
+        </div>
+      </div>
 
       <TodaySet
         steps={steps}
         done={doneToday}
+        streak={streak}
+        bankedToday={bankedToday}
         onStart={startStep}
         onEdit={props.onOpenPracticeSet}
       />
-
-      <div className="studio-shelf">
-        <h2 className="studio-shelf-head">Or work on something else</h2>
-        <div className="studio-rows">{bySize("row").map(tile)}</div>
-        <div className="studio-grid">{bySize("tile").map(tile)}</div>
-
-        <h2 className="studio-shelf-head">Set up</h2>
-        <div className="studio-chips">{bySize("chip").map(tile)}</div>
-      </div>
 
       {shared &&
         (room ? (
