@@ -67,6 +67,23 @@ export function completedProbeIds(s: {
   return new Set([...(s.info?.completed_probe_ids ?? []), ...(s.localDone ?? [])]);
 }
 
+/**
+ * The onboarding subset of the sequence — one probe per faculty, which is what
+ * the nudge runs. The extended drills (crossings, shifts, double stops) are left
+ * out on purpose: a genuine beginner can't execute them at all, so probing them
+ * cold seeds a floor score that reads as data. They stay reachable through the
+ * deliberate re-take in Settings, which runs the full list.
+ *
+ * Older servers don't send `core_probe_ids` — then every probe is core.
+ */
+export function coreProbes(info: DiagnosticInfo | null): DiagnosticProbe[] {
+  if (!info) return [];
+  const core = info.core_probe_ids;
+  if (!core || core.length === 0) return info.probes;
+  const want = new Set(core);
+  return info.probes.filter((p) => want.has(p.id));
+}
+
 /** Index of the first probe still to play, or `probes.length` when none are left. */
 export function nextProbeIndex(probes: DiagnosticProbe[], done: Set<string>): number {
   const i = probes.findIndex((p) => !done.has(p.id));
@@ -96,5 +113,8 @@ export function shouldShowDiagnostic(s: {
 }): boolean {
   if (!s.info || s.dismissed || s.info.is_complete) return false;
   const done = completedProbeIds(s);
-  return !(s.info.probes.length > 0 && s.info.probes.every((p) => done.has(p.id)));
+  // Against the CORE set: the extended drills are opt-in, so leaving them
+  // unplayed must not keep the nudge coming back forever.
+  const core = coreProbes(s.info);
+  return !(core.length > 0 && core.every((p) => done.has(p.id)));
 }

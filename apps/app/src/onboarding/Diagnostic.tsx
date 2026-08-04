@@ -21,6 +21,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties } from "re
 import {
   advanceProbeIndex,
   completedProbeIds,
+  coreProbes,
   nextProbeIndex,
   shouldShowDiagnostic,
   useDiagnostic,
@@ -28,6 +29,7 @@ import {
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import type { DiagnosticProbe } from "../api/student.ts";
 import { ScalePractice, type ScalePreset } from "../scales/ScalePractice.tsx";
+import { BowCheck, type BowPreset } from "../practice/BowCheck.tsx";
 
 const veil: CSSProperties = {
   position: "fixed",
@@ -49,7 +51,15 @@ const runnerWrap: CSSProperties = {
   padding: "12px 12px 40px",
 };
 
-/** Map a server probe (client-vocabulary params) to a ScalePractice preset. */
+/**
+ * Map a server probe (client-vocabulary params) to a ScalePractice preset.
+ *
+ * `root` / `start_octave` are normally ABSENT from the spec and stay undefined
+ * here on purpose — ScalePractice then falls back to the player's own instrument
+ * register, so a cellist gets a cello-register drill rather than the violin key
+ * the probes used to hardcode. They're still mapped so a future probe can pin a
+ * key deliberately.
+ */
 function presetFor(probe: DiagnosticProbe, onGraded: () => void): ScalePreset {
   const p = (probe.params ?? {}) as Record<string, unknown>;
   return {
@@ -61,6 +71,20 @@ function presetFor(probe: DiagnosticProbe, onGraded: () => void): ScalePreset {
     octaves: p.octaves as number | undefined,
     direction: p.direction as ScalePreset["direction"],
     bpm: p.bpm as number | undefined,
+    shiftPattern: p.shift_pattern as ScalePreset["shiftPattern"],
+    pedalMidi: p.pedal_midi as number | undefined,
+    beats: p.beats as number | undefined,
+    tag: probe.id,
+    onGraded,
+  };
+}
+
+/** Same, for the open-string bow probe (rendered by the warm-up, not a score). */
+function bowPresetFor(probe: DiagnosticProbe, onGraded: () => void): BowPreset {
+  const p = (probe.params ?? {}) as Record<string, unknown>;
+  return {
+    bpm: p.bpm as number | undefined,
+    beatsPerBow: p.beats_per_bow as number | undefined,
     tag: probe.id,
     onGraded,
   };
@@ -135,8 +159,14 @@ export function DiagnosticRunner({
           {probe.instructions} Record it below — we grade it automatically and move on.
         </p>
       </div>
-      {/* Remount per probe (key) so ScalePractice re-initialises from the new preset. */}
-      <ScalePractice key={probe.id} preset={presetFor(probe, advance)} />
+      {/* Remount per probe (key) so the renderer re-initialises from the new preset.
+          The bow probe has no score to read — it's the open-string warm-up, whose
+          own grader is what measures the right hand. */}
+      {probe.kind === "bow" ? (
+        <BowCheck key={probe.id} preset={bowPresetFor(probe, advance)} />
+      ) : (
+        <ScalePractice key={probe.id} preset={presetFor(probe, advance)} />
+      )}
     </div>
   );
 }
@@ -177,16 +207,20 @@ export function DiagnosticBanner() {
     window.setTimeout(() => dismiss(), 240); // let it slide up before it unmounts
   }, [dismiss]);
 
+  // The nudge runs the CORE sequence only — the extended drills are opt-in and
+  // reachable from Settings, which runs the full list (see coreProbes).
+  const probes = coreProbes(info);
+
   if (phase === "run" && info) {
-    return <DiagnosticRunner probes={info.probes} onClose={() => setPhase("idle")} />;
+    return <DiagnosticRunner probes={probes} onClose={() => setPhase("idle")} />;
   }
 
   const show = phase === "idle" && !!info && shouldShowDiagnostic({ info, dismissed, localDone });
 
   // Progress, for the intro: which probes are already recorded and how many are left.
   const done = completedProbeIds({ info, localDone });
-  const left = (info?.probes ?? []).filter((p) => !done.has(p.id)).length;
-  const resuming = !!info && left > 0 && left < info.probes.length;
+  const left = probes.filter((p) => !done.has(p.id)).length;
+  const resuming = left > 0 && left < probes.length;
 
   const onTouchStart = (e: React.TouchEvent) => {
     startY.current = e.touches[0]?.clientY ?? null;
@@ -265,15 +299,15 @@ export function DiagnosticBanner() {
             <h2>
               {resuming
                 ? `Skill check — ${left} take${left === 1 ? "" : "s"} left`
-                : `Skill check — ${info.probes.length} short takes`}
+                : `Skill check — ${probes.length} short takes`}
             </h2>
             <p className="hint">
-              We grade each take and seed your skill map, so your first recommendations
-              aren&apos;t guesses. It only measures what a mic can hear — bowing, shifting and
-              tone come later.
+              One take each for your left hand, your timing and your bow. We grade them and
+              seed your skill map, so your first recommendations aren&apos;t guesses. It only
+              measures what a mic can hear — tone and vibrato still need a teacher&apos;s ear.
             </p>
             <ol style={{ paddingLeft: 20, margin: "12px 0" }}>
-              {info.probes.map((p) => (
+              {probes.map((p) => (
                 <li key={p.id} style={{ marginBottom: 10, opacity: done.has(p.id) ? 0.55 : 1 }}>
                   <strong>
                     {done.has(p.id) && "✓ "}

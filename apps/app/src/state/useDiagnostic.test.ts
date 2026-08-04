@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   advanceProbeIndex,
   completedProbeIds,
+  coreProbes,
   nextProbeIndex,
   shouldShowDiagnostic,
   useDiagnostic,
@@ -25,7 +26,31 @@ const info = (over: Partial<DiagnosticInfo> = {}): DiagnosticInfo => ({
   ...over,
 });
 
+describe("coreProbes", () => {
+  it("keeps only the onboarding subset, in the server's order", () => {
+    const i = info({ probes: PROBES, core_probe_ids: ["a", "c"] });
+    expect(coreProbes(i).map((p) => p.id)).toEqual(["a", "c"]);
+  });
+
+  it("falls back to every probe on a server that doesn't send the subset", () => {
+    expect(coreProbes(info({ probes: PROBES })).map((p) => p.id)).toEqual(["a", "b", "c"]);
+    expect(coreProbes(info({ probes: PROBES, core_probe_ids: [] })).map((p) => p.id))
+      .toEqual(["a", "b", "c"]);
+  });
+
+  it("is empty when signed out", () => {
+    expect(coreProbes(null)).toEqual([]);
+  });
+});
+
 describe("shouldShowDiagnostic", () => {
+  it("stops nudging once the CORE probes are done, extended still outstanding", () => {
+    const i = info({ probes: PROBES, core_probe_ids: ["a", "b"] });
+    // "b" and "a" recorded; "c" is an extended drill and must not hold the nudge open
+    expect(shouldShowDiagnostic({ info: i, dismissed: false, localDone: ["a", "b"] })).toBe(false);
+    expect(shouldShowDiagnostic({ info: i, dismissed: false, localDone: ["a"] })).toBe(true);
+  });
+
   it("hides when signed out (no info)", () => {
     expect(shouldShowDiagnostic({ info: null, dismissed: false })).toBe(false);
   });
