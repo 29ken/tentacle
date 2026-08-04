@@ -731,6 +731,9 @@ export interface BowTake {
   string?: string;
   /** Metronome tempo the take was bowed to. */
   bpm?: number;
+  /** Placement probe this take answers, if any — tags the session so the server
+   *  can tick the probe off (server: student/diagnostic.py). */
+  tag?: string;
 }
 
 export async function recordBowTake(t: BowTake): Promise<boolean> {
@@ -741,7 +744,12 @@ export async function recordBowTake(t: BowTake): Promise<boolean> {
     await postStudentSession(token, {
       started_at: new Date().toISOString(),
       source: "practice",
-      metadata: { exercise: "bowcheck", string: t.string, bpm: t.bpm },
+      metadata: {
+        exercise: "bowcheck",
+        string: t.string,
+        bpm: t.bpm,
+        ...(t.tag ? { diagnostic_probe: t.tag } : {}),
+      },
       analyses: [
         {
           kind: "bow_report",

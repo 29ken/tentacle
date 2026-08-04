@@ -46,6 +46,14 @@ import { ROUTINE_CLEAR, ROUTINES, routineProgress, stepKey, stepTitle } from "./
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
 import { instrumentSpec, useInstrument } from "../state/useInstrument.ts";
 import { Select } from "../ui/Select.tsx";
+import {
+  isSaved,
+  setupId,
+  setupLabel,
+  setupSummary,
+  useScaleSetups,
+  type ScaleSetup,
+} from "./setups.ts";
 
 // OSMD is heavy — lazy-load it (shared chunk with the OMR/library viewers).
 // AnnotatedScore must be lazy too: ONE static import of OSMD anywhere on the
@@ -87,6 +95,7 @@ const FAMILY_OPTIONS: { value: ExerciseFamily; label: string }[] = [
   { value: "brokenThirds", label: "Broken 3rds" },
   { value: "shifting", label: "Shifting" },
   { value: "stringCrossing", label: "String crossing" },
+  { value: "pulse", label: "Open-string pulse" },
 ];
 const INTERVAL_OPTIONS: { value: DoubleStopInterval; label: string }[] = [
   { value: "thirds", label: "Thirds" },
@@ -150,10 +159,17 @@ export interface ScalePreset {
   rootName?: string;
   typeId?: string;
   interval?: DoubleStopInterval;
+  /** Absent = use the player's own instrument register (see the startOctave state
+   *  below). The placement deliberately omits it so a cellist isn't handed a
+   *  violin-register scale. */
   startOctave?: number;
   octaves?: number;
   direction?: ScaleDirection;
   bpm?: number;
+  shiftPattern?: ShiftPattern;
+  pedalMidi?: number;
+  /** `pulse` only — how many beats the drill runs for. */
+  beats?: number;
   tag?: string;
   onGraded?: () => void;
 }
@@ -165,34 +181,63 @@ export function ScalePractice({
   // Default the instrument + starting root to the player's app-wide choice, so a
   // cellist lands on cello-register C major, not violin A major.
   const defaultInstrument = useInstrument.getState().instrument;
-  const [rootName, setRootName] = useState(preset?.rootName ?? defaultInstrument.defaultRoot);
-  const [family, setFamily] = useState<ExerciseFamily>(preset?.family ?? "scales");
-  const [typeId, setTypeId] = useState(preset?.typeId ?? DEFAULT_SCALE_TYPE);
+  // Where every control starts, in precedence order: an explicit preset (the
+  // cold-start diagnostic drives each knob) → the setup the section was last
+  // left on → the instrument's own defaults. The middle one matters because this
+  // screen unmounts on every tab switch (App.tsx renders one tab), so without it
+  // a player who steps out to the tuner comes back to A major, one octave, 80 —
+  // and re-enters the whole set-up. See scales/setups.ts.
+  const restored = preset ? null : useScaleSetups.getState().last;
+  const [rootName, setRootName] = useState(
+    preset?.rootName ?? restored?.rootName ?? defaultInstrument.defaultRoot,
+  );
+  const [family, setFamily] = useState<ExerciseFamily>(
+    preset?.family ?? restored?.family ?? "scales",
+  );
+  const [typeId, setTypeId] = useState(preset?.typeId ?? restored?.typeId ?? DEFAULT_SCALE_TYPE);
   // Family-specific parameters (read only by the family that uses them).
-  const [interval, setInterval] = useState<DoubleStopInterval>(preset?.interval ?? "thirds");
-  const [shiftPattern, setShiftPattern] = useState<ShiftPattern>("shiftReturn");
-  const [pedalMidi, setPedalMidi] = useState<number | null>(null);
+  const [interval, setInterval] = useState<DoubleStopInterval>(
+    preset?.interval ?? restored?.interval ?? "thirds",
+  );
+  const [shiftPattern, setShiftPattern] = useState<ShiftPattern>(
+    preset?.shiftPattern ?? restored?.shiftPattern ?? "shiftReturn",
+  );
+  const [pedalMidi, setPedalMidi] = useState<number | null>(
+    preset?.pedalMidi ?? restored?.pedalMidi ?? null,
+  );
   // String, not InstrumentId — the scale picker also offers "any range".
-  const [instrumentId, setInstrumentId] = useState<string>(defaultInstrument.id);
+  const [instrumentId, setInstrumentId] = useState<string>(
+    restored?.instrumentId ?? defaultInstrument.id,
+  );
   // Start in the instrument's own register: the octave of the open string the
   // default root sits on (violin A→4, viola C→3, cello C→2, bass G→2), so a
   // cellist's first C major starts on the open C2, not a violin-register C4.
   const [startOctave, setStartOctave] = useState(() => {
     if (preset?.startOctave != null) return preset.startOctave;
+    if (restored) return restored.startOctave;
     const open = defaultInstrument.strings.find((s) =>
       s.name.startsWith(defaultInstrument.defaultRoot),
     );
     return open ? Math.floor(open.midi / 12) - 1 : 4;
   });
-  const [octaves, setOctaves] = useState(preset?.octaves ?? 1);
-  const [direction, setDirection] = useState<ScaleDirection>(preset?.direction ?? "up");
-  const [bpm, setBpm] = useState(preset?.bpm ?? 80);
+  const [octaves, setOctaves] = useState(preset?.octaves ?? restored?.octaves ?? 1);
+  const [direction, setDirection] = useState<ScaleDirection>(
+    preset?.direction ?? restored?.direction ?? "up",
+  );
+  const [bpm, setBpm] = useState(preset?.bpm ?? restored?.bpm ?? 80);
   // Shared persisted A4 (state/useA4) — the same reference every surface uses.
   const a4 = useA4((s) => s.a4);
   const setA4 = useA4((s) => s.setA4);
   const [mode, setMode] = useState<Mode>("live");
-  const [expressive, setExpressive] = useState(false);
+  const [expressive, setExpressive] = useState(restored?.expressive ?? false);
   const [advanced, setAdvanced] = useState(false);
+  // The set-up controls live behind a disclosure: what you play changes far less
+  // often than how fast you play it, so the default screen is the summary, the
+  // saved set-ups, the tempo and Play. Open on a genuinely first visit — nothing
+  // saved and nothing to restore — so the controls are still discoverable.
+  const [setupOpen, setSetupOpen] = useState(
+    () => !preset && !restored && useScaleSetups.getState().favorites.length === 0,
+  );
   // Guided routine (7.8): a picked routine renders step chips; progress derives
   // live from practice history, so clearing a step ticks it everywhere.
   const runs = useHistory((s) => s.runs);
@@ -271,12 +316,59 @@ export function ScalePractice({
     setTypeId((cur) => (opts.some((o) => o.value === cur) ? cur : defaultTypeFor(f)));
   }, []);
 
+  // --- Saved set-ups ---------------------------------------------------------
+  // Everything the controls say, as one object: what gets starred, what gets
+  // remembered, and what a saved chip puts back.
+  const favorites = useScaleSetups((s) => s.favorites);
+  const toggleFavorite = useScaleSetups((s) => s.toggle);
+  const remember = useScaleSetups((s) => s.remember);
+  const setup = useMemo<ScaleSetup>(
+    () => ({
+      family, rootName, typeId, octaves, startOctave, direction, bpm,
+      instrumentId, expressive, interval, shiftPattern, pedalMidi,
+    }),
+    [family, rootName, typeId, octaves, startOctave, direction, bpm,
+     instrumentId, expressive, interval, shiftPattern, pedalMidi],
+  );
+  const saved = isSaved(favorites, setup);
+  // A diagnostic probe drives the controls from outside, so it must not overwrite
+  // the player's own remembered set-up with the probe's.
+  useEffect(() => {
+    if (!preset) remember(setup);
+  }, [setup, remember, preset]);
+
+  // One tap puts every control back — including the family-specific parameter and
+  // the tempo. Set family and type together rather than through `changeFamily`:
+  // a saved pair is already consistent, so there is nothing to reconcile.
+  const applySetup = useCallback((s: ScaleSetup) => {
+    setFamily(s.family);
+    setTypeId(s.typeId);
+    setRootName(s.rootName);
+    setOctaves(s.octaves);
+    setStartOctave(s.startOctave);
+    setDirection(s.direction);
+    setBpm(s.bpm);
+    setInstrumentId(s.instrumentId);
+    setExpressive(s.expressive);
+    setInterval(s.interval ?? "thirds");
+    setShiftPattern(s.shiftPattern ?? "shiftReturn");
+    setPedalMidi(s.pedalMidi ?? null);
+  }, []);
+
+  // Playing takes the screen; the controls are disabled mid-run anyway, so fold
+  // them away rather than leave a dead wall of selects above the stage.
+  useEffect(() => {
+    if (active) setSetupOpen(false);
+  }, [active]);
+
   const params = useMemo<ExerciseParams>(
     () => ({
       root, type, startOctave, octaves, direction, interval, shiftPattern,
       pedalMidi: pedal,
+      beats: preset?.beats,
       maxMidi: instrument.high, // keep generated double stops / broken 3rds physically playable
     }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [root, type, startOctave, octaves, direction, interval, shiftPattern, pedal, instrument.high],
   );
   const label = useMemo(() => exerciseLabel(family, params), [family, params]);
@@ -488,43 +580,74 @@ export function ScalePractice({
   return (
     <div className="panel">
       <div className="row" style={{ gap: 12, alignItems: "center" }}>
-        <strong>Fundamentals</strong>
+        <strong style={{ flex: 1 }}>Fundamentals</strong>
         <button
-          className={`advanced-toggle ${advanced ? "open" : ""}`}
-          onClick={() => setAdvanced((a) => !a)}
-          aria-expanded={advanced}
+          type="button"
+          className="tonal"
+          style={{ fontSize: 12 }}
+          aria-pressed={saved}
+          onClick={() => toggleFavorite(setup)}
+          title={
+            saved
+              ? "Saved — tap to remove this set-up"
+              : "Save this exercise, key, register, grading and tempo as one chip"
+          }
         >
-          Advanced
+          {saved ? "★ Saved" : "☆ Save set-up"}
+        </button>
+      </div>
+
+      {/* Saved set-ups. "Three-octave G melodic minor, up & down, expressive, 63 bpm"
+          is eight controls to rebuild, and a student rebuilds the same handful every
+          day. A chip restores all of them at once; the star above adds and removes. */}
+      {favorites.length > 0 && (
+        <div
+          className="row"
+          style={{ gap: 6, marginTop: 10, flexWrap: "wrap", alignItems: "center" }}
+        >
+          <span className="hint" style={{ margin: 0 }}>
+            Saved
+          </span>
+          {favorites.map((f) => (
+            <button
+              key={setupId(f)}
+              type="button"
+              className="tonal"
+              style={{
+                fontSize: 12,
+                outline: setupId(f) === setupId(setup) ? "2px solid var(--md-primary)" : undefined,
+              }}
+              disabled={active}
+              onClick={() => applySetup(f)}
+              title={setupSummary(f)}
+            >
+              {setupLabel(f)}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* What you are about to play, in one line, with every control that defines it
+          folded in behind it. Tempo, the sheet and Play stay outside: those are what
+          you touch between takes — the set-up is what you touch once. */}
+      <div className="row" style={{ gap: 10, marginTop: 12, alignItems: "center" }}>
+        <span style={{ flex: 1, minWidth: 0, fontWeight: 600 }}>{setupSummary(setup)}</span>
+        <button
+          type="button"
+          className={`advanced-toggle ${setupOpen ? "open" : ""}`}
+          onClick={() => setSetupOpen((o) => !o)}
+          aria-expanded={setupOpen}
+        >
+          {setupOpen ? "Done" : "Change"}
           <ChevronRightIcon />
         </button>
       </div>
 
-      {/* Guided routines: method-book-style scale sets with a tracked next step.
-          Picking a step only presets the controls below — same engine, same grading. */}
-      <div className="row" style={{ gap: 8, marginTop: 10, alignItems: "center", flexWrap: "wrap" }}>
-        <label className="a-ref">
-          Routine
-          <Select
-            value={routineId}
-            onChange={setRoutineId}
-            disabled={active}
-            options={[
-              { value: "", label: "Free practice" },
-              ...ROUTINES.map((r) => ({ value: r.id, label: r.title })),
-            ]}
-          />
-        </label>
-        {routine && progress && (
-          <span className="hint" style={{ margin: 0 }}>
-            {progress.done
-              ? "Complete — every step cleared."
-              : `${progress.cleared.filter(Boolean).length}/${routine.steps.length} cleared · a step clears at ${ROUTINE_CLEAR}+`}
-          </span>
-        )}
-      </div>
+      {/* A picked routine's steps stay in the open: while you are following one they
+          ARE the control, so burying them behind Change would cost a tap per step. */}
       {routine && progress && (
         <>
-          <div className="row" style={{ gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+          <div className="row" style={{ gap: 6, marginTop: 10, flexWrap: "wrap" }}>
             {routine.steps.map((st, i) => (
               <button
                 key={stepKey(st) + i}
@@ -555,98 +678,104 @@ export function ScalePractice({
             ))}
           </div>
           <p className="hint" style={{ margin: "6px 0 0" }}>
-            {routine.blurb}
+            {progress.done
+              ? "Complete — every step cleared."
+              : `${progress.cleared.filter(Boolean).length}/${routine.steps.length} cleared · a step clears at ${ROUTINE_CLEAR}+`}
           </p>
         </>
       )}
 
-      {/* The essentials: which exercise, in what key, how fast. Every family — scales,
-          arpeggios, double stops, shifting, string crossing — runs the same engine.
-          Everything else lives in Advanced. */}
-      <div className="scale-controls">
-        <label className="a-ref">
-          Exercise
-          <Select
-            value={family}
-            onChange={(v) => changeFamily(v as ExerciseFamily)}
-            disabled={active}
-            options={FAMILY_OPTIONS}
-          />
-        </label>
-        <label className="a-ref">
-          Root
-          <Select
-            value={rootName}
-            onChange={setRootName}
-            disabled={active}
-            options={ROOTS.map((r) => ({ value: r.name, label: r.name }))}
-          />
-        </label>
-        <label className="a-ref scale-type">
-          {baseTypeLabel(family)}
-          <Select
-            value={typeId}
-            onChange={setTypeId}
-            disabled={active}
-            options={typeOptionsFor(family)}
-          />
-        </label>
-        {family === "doubleStops" && (
-          <label className="a-ref">
-            Interval
-            <Select
-              value={interval}
-              onChange={(v) => setInterval(v as DoubleStopInterval)}
-              disabled={active}
-              options={INTERVAL_OPTIONS}
-            />
-          </label>
-        )}
-        {family === "shifting" && (
-          <label className="a-ref">
-            Pattern
-            <Select
-              value={shiftPattern}
-              onChange={(v) => setShiftPattern(v as ShiftPattern)}
-              disabled={active}
-              options={SHIFT_OPTIONS}
-            />
-          </label>
-        )}
-        {family === "stringCrossing" && (
-          <label className="a-ref">
-            Pedal string
-            <Select
-              value={String(pedal)}
-              onChange={(v) => setPedalMidi(Number(v))}
-              disabled={active}
-              options={strings.map((s) => ({ value: String(s.midi), label: `${s.name} (open)` }))}
-            />
-          </label>
-        )}
-      </div>
-
-      <div className={`advanced-panel ${advanced ? "open" : ""}`}>
+      {/* The set-up itself. Two tiers on purpose: WHAT you play out here, and how the
+          take is tuned and judged nested one level further in — that second set is
+          chosen once and then never again, so it should not share a screen with the
+          scale you pick every day. */}
+      <div className={`advanced-panel ${setupOpen ? "open" : ""}`}>
         <div className="advanced-inner">
-          <div className="advanced-grid">
+          {/* Guided routines: method-book-style scale sets with a tracked next step.
+              Picking a step only presets the controls below — same engine, same grading. */}
+          <div className="scale-controls" style={{ marginTop: 0 }}>
             <label className="a-ref">
-              A4
+              Routine
               <Select
-                value={a4}
-                onChange={(v) => setA4(Number(v))}
+                value={routineId}
+                onChange={setRoutineId}
                 disabled={active}
-                options={A4_OPTIONS.map((hz) => ({ value: String(hz), label: `${hz} Hz` }))}
+                options={[
+                  { value: "", label: "Free practice" },
+                  ...ROUTINES.map((r) => ({ value: r.id, label: r.title })),
+                ]}
+              />
+            </label>
+          </div>
+          {routine && (
+            <p className="hint" style={{ margin: 0 }}>
+              {routine.blurb}
+            </p>
+          )}
+
+          {/* Which exercise, in what key, over what register. Every family — scales,
+              arpeggios, double stops, shifting, string crossing — runs the same engine. */}
+          <div className="scale-controls" style={{ marginTop: 0 }}>
+            <label className="a-ref">
+              Exercise
+              <Select
+                value={family}
+                onChange={(v) => changeFamily(v as ExerciseFamily)}
+                disabled={active}
+                options={FAMILY_OPTIONS}
               />
             </label>
             <label className="a-ref">
-              Instrument
+              Root
               <Select
-                value={instrumentId}
-                onChange={setInstrumentId}
+                value={rootName}
+                onChange={setRootName}
                 disabled={active}
-                options={INSTRUMENTS.map((i) => ({ value: i.id, label: i.name }))}
+                options={ROOTS.map((r) => ({ value: r.name, label: r.name }))}
               />
             </label>
+            <label className="a-ref scale-type">
+              {baseTypeLabel(family)}
+              <Select
+                value={typeId}
+                onChange={setTypeId}
+                disabled={active}
+                options={typeOptionsFor(family)}
+              />
+            </label>
+            {family === "doubleStops" && (
+              <label className="a-ref">
+                Interval
+                <Select
+                  value={interval}
+                  onChange={(v) => setInterval(v as DoubleStopInterval)}
+                  disabled={active}
+                  options={INTERVAL_OPTIONS}
+                />
+              </label>
+            )}
+            {family === "shifting" && (
+              <label className="a-ref">
+                Pattern
+                <Select
+                  value={shiftPattern}
+                  onChange={(v) => setShiftPattern(v as ShiftPattern)}
+                  disabled={active}
+                  options={SHIFT_OPTIONS}
+                />
+              </label>
+            )}
+            {family === "stringCrossing" && (
+              <label className="a-ref">
+                Pedal string
+                <Select
+                  value={String(pedal)}
+                  onChange={(v) => setPedalMidi(Number(v))}
+                  disabled={active}
+                  options={strings.map((s) => ({ value: String(s.midi), label: `${s.name} (open)` }))}
+                />
+              </label>
+            )}
             <label className="a-ref">
               Start octave
               <Select
@@ -678,24 +807,64 @@ export function ScalePractice({
               />
             </label>
           </div>
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <label className="check" title="Forgive sharp leading tones / high notes (advanced)">
-              <input
-                type="checkbox"
-                checked={expressive}
-                onChange={(e) => setExpressive(e.target.checked)}
-                disabled={active}
-              />
-              Expressive intonation
-            </label>
-            <InfoButton label="What is expressive intonation?">
-              <strong>Expressive intonation</strong> grades you the way advanced
-              players actually tune: leading tones and high notes are allowed to
-              sit slightly sharp, so you won't be marked down for those musical
-              stretches. Leave it off for strict, even-tempered tuning.
-            </InfoButton>
+
+          {/* How the take is tuned and judged — set once, then left alone. */}
+          <div>
+            <button
+              type="button"
+              className={`advanced-toggle ${advanced ? "open" : ""}`}
+              onClick={() => setAdvanced((a) => !a)}
+              aria-expanded={advanced}
+            >
+              Advanced
+              <ChevronRightIcon />
+            </button>
+            <div className={`advanced-panel ${advanced ? "open" : ""}`}>
+              <div className="advanced-inner">
+                <div className="advanced-grid">
+                  <label className="a-ref">
+                    A4
+                    <Select
+                      value={a4}
+                      onChange={(v) => setA4(Number(v))}
+                      disabled={active}
+                      options={A4_OPTIONS.map((hz) => ({ value: String(hz), label: `${hz} Hz` }))}
+                    />
+                  </label>
+                  <label className="a-ref">
+                    Instrument
+                    <Select
+                      value={instrumentId}
+                      onChange={setInstrumentId}
+                      disabled={active}
+                      options={INSTRUMENTS.map((i) => ({ value: i.id, label: i.name }))}
+                    />
+                  </label>
+                </div>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <label
+                    className="check"
+                    title="Forgive sharp leading tones / high notes (advanced)"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={expressive}
+                      onChange={(e) => setExpressive(e.target.checked)}
+                      disabled={active}
+                    />
+                    Expressive intonation
+                  </label>
+                  <InfoButton label="What is expressive intonation?">
+                    <strong>Expressive intonation</strong> grades you the way advanced
+                    players actually tune: leading tones and high notes are allowed to
+                    sit slightly sharp, so you won't be marked down for those musical
+                    stretches. Leave it off for strict, even-tempered tuning.
+                  </InfoButton>
+                </div>
+                <LiveSettingsBar settings={settings} disabled={active || previewing} />
+              </div>
+            </div>
           </div>
-          <LiveSettingsBar settings={settings} disabled={active || previewing} />
         </div>
       </div>
 
