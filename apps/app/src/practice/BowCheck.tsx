@@ -86,7 +86,23 @@ function verdict(bow: number): { label: string; cls: string } {
   };
 }
 
-export function BowCheck({ onStarted }: { onStarted?: () => void }) {
+/**
+ * Drives the warm-up as a placement probe: `tag` rides along on the bow take so
+ * the server can tick that probe off, and `onGraded` advances the sequence — but
+ * only once a take actually cleared the length gate, so ending an empty run
+ * doesn't skip the probe. Absent = the ordinary interactive warm-up, unchanged.
+ */
+export interface BowPreset {
+  bpm?: number;
+  beatsPerBow?: number;
+  tag?: string;
+  onGraded?: () => void;
+}
+
+export function BowCheck({
+  onStarted,
+  preset,
+}: { onStarted?: () => void; preset?: BowPreset } = {}) {
   const samplesRef = useRef<Sample[]>([]);
   // Streaming per-take state: the attack guard (break grading), the pitch-defect
   // reference, and the stroke segmenter (whose completed-stroke CVs accumulate for
@@ -125,8 +141,8 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
   const [warming, setWarming] = useState(false);
 
   // Built-in metronome to pace the bows.
-  const [bpm, setBpm] = useState(60);
-  const [beatsPerBar, setBeatsPerBar] = useState(4);
+  const [bpm, setBpm] = useState(preset?.bpm ?? 60);
+  const [beatsPerBar, setBeatsPerBar] = useState(preset?.beatsPerBow ?? 4);
   const [subdivision, setSubdivision] = useState(1);
   const [accents, setAccents] = useState<Level[]>(() => resizeAccents([], 4));
   const metro = useMetronome({ bpm, beatsPerBar, subdivision, sound: "click", accents });
@@ -216,7 +232,9 @@ export function BowCheck({ onStarted }: { onStarted?: () => void }) {
       continuity: m?.continuity,
       string,
       bpm,
+      tag: preset?.tag,
     });
+    preset?.onGraded?.(); // advance the placement (no-op outside a probe)
   };
 
   const begin = () => {

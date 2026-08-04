@@ -36,7 +36,8 @@ export type ExerciseFamily =
   | "doubleStops"
   | "brokenThirds"
   | "shifting"
-  | "stringCrossing";
+  | "stringCrossing"
+  | "pulse";
 
 /** Which diatonic interval a double-stop scale runs in. */
 export type DoubleStopInterval = "thirds" | "sixths" | "octaves";
@@ -165,6 +166,39 @@ export function buildBariolage(
   return direction === "updown" ? mirror(up) : up;
 }
 
+/**
+ * A fingering-free pulse drill: one note per beat, alternating the tonic with the
+ * pitch a fifth above it. String instruments are tuned in fifths, so starting on
+ * an open string makes both notes open strings and takes the left hand out of the
+ * loop entirely.
+ *
+ * This exists for the placement's timing probe. That probe used to be a scale,
+ * which confounded the two things it was trying to separate: a student who can't
+ * find the third scored badly on RHYTHM, when what was actually being measured
+ * was their fingering. Alternating (rather than repeating one pitch) keeps a pitch
+ * change on every beat, which is what the score-to-audio aligner uses to place
+ * onsets — a drone of one repeated note gives it nothing to segment on.
+ *
+ * `maxMidi` (the instrument ceiling) flips the drill to the fifth BELOW when the
+ * upper fifth would run past the top, so starting on the highest string still
+ * yields a playable pair.
+ */
+export function buildPulse(
+  root: Root,
+  type: ScaleType,
+  startOctave: number,
+  beats: number,
+  maxMidi?: number,
+): ExerciseSlot[] {
+  const tonic = buildScale(root, type, startOctave, 1, "up")[0];
+  const up = tonic.midi + 7;
+  const partnerMidi = maxMidi != null && up > maxMidi ? tonic.midi - 7 : up;
+  const partner = scaleNoteFromMidi(partnerMidi, root.preferFlats);
+  const out: ExerciseSlot[] = [];
+  for (let i = 0; i < Math.max(2, beats); i++) out.push(single(i % 2 === 0 ? tonic : partner));
+  return out;
+}
+
 /** Everything a generator needs; family-specific fields are read only by the
  *  families that use them. */
 export interface ExerciseParams {
@@ -177,6 +211,7 @@ export interface ExerciseParams {
   interval?: DoubleStopInterval; // doubleStops
   shiftPattern?: ShiftPattern; // shifting
   pedalMidi?: number; // stringCrossing
+  beats?: number; // pulse — how many beats the drill runs for
   /** Instrument's top playable MIDI (instrument.high). When set, generators that
    *  extend past the requested range (double stops, broken thirds) truncate at the
    *  last playable note so no drill is unreachable. */
@@ -203,6 +238,8 @@ export function buildExercise(family: ExerciseFamily, p: ExerciseParams): Exerci
       const tonicMidi = buildScale(p.root, p.type, p.startOctave, 1, "up")[0].midi;
       return buildBariolage(p.root, p.type, p.startOctave, p.octaves, p.pedalMidi ?? tonicMidi, p.direction);
     }
+    case "pulse":
+      return buildPulse(p.root, p.type, p.startOctave, p.beats ?? 16, p.maxMidi);
   }
 }
 
@@ -240,5 +277,7 @@ export function exerciseLabel(family: ExerciseFamily, p: ExerciseParams): string
       return `${base} ${p.shiftPattern === "oneFinger" ? "one-finger scale" : "shift & return"}`;
     case "stringCrossing":
       return `${base} string crossing`;
+    case "pulse":
+      return `${p.root.name} open-string pulse`;
   }
 }

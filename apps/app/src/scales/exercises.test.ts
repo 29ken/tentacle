@@ -5,6 +5,7 @@ import {
   buildBrokenThirds,
   buildDoubleStops,
   buildExercise,
+  buildPulse,
   buildShiftReturn,
   exerciseLabel,
   isPolyphonic,
@@ -136,6 +137,35 @@ describe("buildBariolage", () => {
     expect(names.slice(0, 6)).toEqual(["A4", "D4", "A4", "E4", "A4", "F♯4"]);
     // Every even slot is the pedal.
     expect(slots.filter((_, i) => i % 2 === 0).every((s) => s.pitches[0].midi === pedalA)).toBe(true);
+  });
+});
+
+describe("buildPulse", () => {
+  it("alternates the tonic with the fifth above — two open strings, no left hand", () => {
+    const slots = buildPulse(D, MAJOR, 4, 8);
+    expect(slots).toHaveLength(8);
+    const midis = slots.map((s) => s.pitches[0].midi);
+    expect(midis[0]).toBe(midiFromName("D4"));
+    expect(midis[1]).toBe(midiFromName("A4")); // a fifth up = the next open string
+    expect(midis).toEqual([62, 69, 62, 69, 62, 69, 62, 69]);
+  });
+
+  it("keeps a pitch change on every beat so the aligner can place onsets", () => {
+    const midis = buildPulse(D, MAJOR, 4, 6).map((s) => s.pitches[0].midi);
+    for (let i = 1; i < midis.length; i++) expect(midis[i]).not.toBe(midis[i - 1]);
+  });
+
+  it("flips to the fifth BELOW when the upper fifth runs past the instrument", () => {
+    // Starting on the top string: D5 + a fifth = A5, above this ceiling -> go down.
+    const slots = buildPulse(D, MAJOR, 5, 4, midiFromName("A5") - 1);
+    const midis = slots.map((s) => s.pitches[0].midi);
+    expect(midis[0]).toBe(midiFromName("D5"));
+    expect(midis[1]).toBe(midiFromName("G4")); // a fifth below instead
+  });
+
+  it("is monophonic, so it grades on the on-device engine", () => {
+    expect(buildPulse(D, MAJOR, 4, 4).every((s) => s.pitches.length === 1)).toBe(true);
+    expect(isPolyphonic("pulse")).toBe(false);
   });
 });
 

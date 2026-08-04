@@ -87,6 +87,7 @@ const FAMILY_OPTIONS: { value: ExerciseFamily; label: string }[] = [
   { value: "brokenThirds", label: "Broken 3rds" },
   { value: "shifting", label: "Shifting" },
   { value: "stringCrossing", label: "String crossing" },
+  { value: "pulse", label: "Open-string pulse" },
 ];
 const INTERVAL_OPTIONS: { value: DoubleStopInterval; label: string }[] = [
   { value: "thirds", label: "Thirds" },
@@ -150,10 +151,17 @@ export interface ScalePreset {
   rootName?: string;
   typeId?: string;
   interval?: DoubleStopInterval;
+  /** Absent = use the player's own instrument register (see the startOctave state
+   *  below). The placement deliberately omits it so a cellist isn't handed a
+   *  violin-register scale. */
   startOctave?: number;
   octaves?: number;
   direction?: ScaleDirection;
   bpm?: number;
+  shiftPattern?: ShiftPattern;
+  pedalMidi?: number;
+  /** `pulse` only — how many beats the drill runs for. */
+  beats?: number;
   tag?: string;
   onGraded?: () => void;
 }
@@ -170,8 +178,8 @@ export function ScalePractice({
   const [typeId, setTypeId] = useState(preset?.typeId ?? DEFAULT_SCALE_TYPE);
   // Family-specific parameters (read only by the family that uses them).
   const [interval, setInterval] = useState<DoubleStopInterval>(preset?.interval ?? "thirds");
-  const [shiftPattern, setShiftPattern] = useState<ShiftPattern>("shiftReturn");
-  const [pedalMidi, setPedalMidi] = useState<number | null>(null);
+  const [shiftPattern, setShiftPattern] = useState<ShiftPattern>(preset?.shiftPattern ?? "shiftReturn");
+  const [pedalMidi, setPedalMidi] = useState<number | null>(preset?.pedalMidi ?? null);
   // String, not InstrumentId — the scale picker also offers "any range".
   const [instrumentId, setInstrumentId] = useState<string>(defaultInstrument.id);
   // Start in the instrument's own register: the octave of the open string the
@@ -275,8 +283,10 @@ export function ScalePractice({
     () => ({
       root, type, startOctave, octaves, direction, interval, shiftPattern,
       pedalMidi: pedal,
+      beats: preset?.beats,
       maxMidi: instrument.high, // keep generated double stops / broken 3rds physically playable
     }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [root, type, startOctave, octaves, direction, interval, shiftPattern, pedal, instrument.high],
   );
   const label = useMemo(() => exerciseLabel(family, params), [family, params]);
