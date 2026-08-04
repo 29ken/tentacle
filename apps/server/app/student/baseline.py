@@ -125,6 +125,91 @@ def _alignment_ok(report: dict, acc_rows: list[dict]) -> bool:
     return True
 
 
+# Not every recording is an attempt. Record gets bumped in a pocket, the mic is
+# left running through a chat, someone taps the case, a take is aborted a second
+# in — the grader still returns a report, and its numbers describe silence and
+# room noise rather than playing. Those numbers are near-zero, so folding them is
+# the single most damaging thing ingest can do: one accidental take at "note
+# accuracy 4" drags an EWMA that weeks of real practice built. The three
+# signatures below are read straight off the report, with no extra client
+# plumbing, so they also apply retroactively on `rebuild`.
+#
+# Deliberately conservative — every gate is set where "played badly" and "did not
+# play" stop being distinguishable, so a genuinely struggling student is never
+# censored. Whatever slips through needs an explicit human "that was an accident"
+# (not built), which is why these thresholds must not be tuned up to try to catch
+# everything.
+#
+# The work is done by coverage, NOT by note count. A row count is the length of
+# the SCORE (or of the played prefix a "Stop & analyze" take was truncated to),
+# not a measure of effort: validating on the real corpus, a 4-note floor censored
+# val_ds_detune and val_ds_octave — deliberate two-chord double-stop takes. So the
+# count floor only rejects a report with nothing in it to average, and coverage
+# decides whether anyone actually played.
+_MIN_GRADED_NOTES = 2
+_MIN_BOW_SECONDS = 3.0    # mirrors BowCheck's MIN_TAKE_TICKS (15 ticks x 200 ms)
+# Detected = the tracker heard a pitch at that note's window. Missing half the
+# notes is a real (if bad) take — missing three quarters means the audio isn't
+# this piece at all: nobody played, or the wrong thing was played, and either way
+# nothing about THIS score's notes was measured. Measured on real audio: every
+# take in recording_protocol/real reads 93-100% heard (including the deliberately
+# wrong-note and skipped-note ones), while silence, room noise and a one-second
+# blip graded against a real sheet all read 0%. Nothing sits near the line.
+_NOTHING_PLAYED = 0.25
+
+
+def _gradeable(notes: list[dict]) -> list[dict]:
+    """Note rows that carry a pitch target — rests and structural rows dropped."""
+    return [n for n in notes
+            if float(n.get("target_hz") or 0.0) > 0.0 or n.get("chord_notes")]
+
+
+def _detected_fraction(rows: list[dict]) -> float:
+    """Share of gradeable rows where a pitch was actually heard. Computed from the
+    rows (not the server's coverage warning) so it survives a stripped or
+    older-client payload — and so `rebuild` re-decides with today's rule."""
+    if not rows:
+        return 0.0
+    def sounded(n: dict) -> bool:
+        hz = n.get("detected_hz")
+        if isinstance(hz, (int, float)) and not isinstance(hz, bool) and float(hz) > 0.0:
+            return True
+        # A chord parent legitimately reads "missing" when the analyzer abstained
+        # on one voice (see the double_stops fold) — the chord was still heard if
+        # any voice was, so ask the voices rather than the parent.
+        if any(sounded(v) for v in (n.get("chord_notes") or []) if isinstance(v, dict)):
+            return True
+        # Slim payloads (older clients, history replays) drop detected_hz; any
+        # grade but "missing" means the note was heard.
+        return "detected_hz" not in n and n.get("grade") not in (None, "missing")
+
+    return sum(1 for n in rows if sounded(n)) / len(rows)
+
+
+def take_censor_reason(report: dict) -> str | None:
+    """Why this graded take must not move ANY skill estimate, or None when it may.
+
+    The reason is a short human phrase — it rides on the session summary's notes,
+    so "why didn't that take change my level" is answerable from the record
+    instead of from the source. Note that a low-coverage take is NOT censored
+    here: coverage between `_NOTHING_PLAYED` and the server's 60% warning is a
+    real take with missed notes, which `extract_observations` folds at reduced
+    weight (missed notes are note accuracy's own signal)."""
+    warnings = report.get("warnings") or []
+    if warnings and not all("notes were detected" in str(w) for w in warnings):
+        # Audio-quality problems (clipping, too quiet, empty…): the take's
+        # numbers must not move any skill estimate — a garbage take folded
+        # into an EWMA poisons weeks of history.
+        return "audio quality"
+    rows = _gradeable([n for n in (report.get("notes") or []) if isinstance(n, dict)])
+    if len(rows) < _MIN_GRADED_NOTES:
+        return f"nothing to grade ({len(rows)} notes)"
+    heard = _detected_fraction(rows)
+    if heard < _NOTHING_PLAYED:
+        return f"nothing played ({round(100 * heard)}% of notes heard)"
+    return None
+
+
 def _clamp(x: float, lo: float = 0.0, hi: float = 100.0) -> float:
     return max(lo, min(hi, x))
 
@@ -257,12 +342,21 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
             # (a straight, even, unbroken tone), so distance from it is real signal —
             # unlike reference-free intonation, which we deliberately drop above.
             # No piece is involved, so the `bow_take` source skips difficulty scaling.
+            #
+            # A bow take carries no score to disagree with, so the accidental-take
+            # gate that guards graded takes has nothing to read: the only thing
+            # separating a warm-up from a knock against the mic is how long the
+            # tone actually sounded. BowCheck already refuses to submit under
+            # _MIN_BOW_SECONDS of steady bowing (MIN_TAKE_TICKS); enforce it here
+            # too, so a stale client or a replayed payload can't seed the estimate
+            # off a blip. Missing seconds are trusted (older clients) rather than
+            # rejected — the take still had to clear the client's own gate.
             payload = rec.payload or {}
             bow = payload.get("bow")
-            if isinstance(bow, (int, float)):
-                secs = payload.get("sounding_seconds")
-                weight = float(secs) if isinstance(secs, (int, float)) and secs > 0 else 4.0
-                add("bow_control", float(bow), weight, "bow_take")
+            secs = payload.get("sounding_seconds")
+            sounded = float(secs) if isinstance(secs, (int, float)) and not isinstance(secs, bool) else None
+            if isinstance(bow, (int, float)) and (sounded is None or sounded >= _MIN_BOW_SECONDS):
+                add("bow_control", float(bow), sounded if sounded else 4.0, "bow_take")
             continue
         if rec.kind != "performance_report":
             continue
@@ -276,13 +370,13 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
         acc_rows = [n for n in notes
                     if float(n.get("target_hz") or 0.0) > 0.0 and not n.get("chord_notes")]
 
+        # Accidental activations, room noise, aborted takes and unusable audio
+        # teach nothing — see take_censor_reason.
+        if take_censor_reason(report) is not None:
+            continue
+
         warnings = report.get("warnings") or []
         low_coverage_only = bool(warnings) and all("notes were detected" in str(w) for w in warnings)
-        if warnings and not low_coverage_only:
-            # Audio-quality problems (clipping, too quiet, empty…): the take's
-            # numbers must not move any skill estimate — a garbage take folded
-            # into an EWMA poisons weeks of history.
-            continue
         if low_coverage_only:
             # Low coverage (<60% of notes detected) censors exactly the takes where
             # notes were missed — which is note accuracy's signal. Keep note accuracy
@@ -321,7 +415,13 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
             add("note_accuracy", 100.0 * correct / len(acc_rows),
                 float(len(acc_rows)), "graded_take")
 
-        rhythm = report.get("rhythm_score")
+        # Rhythm accuracy — and the tempo-stability strand below — are read off
+        # the same score-to-audio grid that `_alignment_ok` judges. When that grid
+        # failed, every `timing_ms_off` measures the misalignment rather than the
+        # player, so both are censored alongside note accuracy instead of folded.
+        # (This is also the second net under noise: a take of room sound that gets
+        # past the coverage floor almost always trips the alignment run.)
+        rhythm = report.get("rhythm_score") if aligned else None
         if isinstance(rhythm, (int, float)):
             add("rhythm", float(rhythm), n_notes, "graded_take")
 
@@ -332,7 +432,7 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
         # slope (0 ms jitter -> 100, 150 ms -> 0) pending calibration.
         timings = [float(x["timing_ms_off"]) for x in notes
                    if isinstance(x.get("timing_ms_off"), (int, float))]
-        if len(timings) >= 4:
+        if len(timings) >= 4 and aligned:
             jitter = pstdev(timings)
             stability = 100.0 - jitter * (100.0 / 150.0)
             # For scales the student set a target tempo, so also penalise playing
@@ -430,10 +530,15 @@ class BaselineUpdater(StudentModelUpdater):
         engine = self.name + _V
         upd = ModelUpdate(engine=engine)
 
-        flagged = sum(1 for r in session.analyses
-                      if r.kind == "performance_report" and (r.payload or {}).get("warnings"))
-        if flagged:
-            upd.notes.append(f"skipped {flagged} flagged take(s) — bad-take warnings")
+        # Say WHY a take taught nothing, on the session itself: censoring is
+        # invisible otherwise ("I recorded, why did nothing move?"), and these
+        # notes are what a support answer or a threshold review reads.
+        for rec in session.analyses:
+            if rec.kind != "performance_report":
+                continue
+            reason = take_censor_reason(rec.payload or {})
+            if reason:
+                upd.notes.append(f"skipped take — {reason}")
 
         for skill_id, (value, weight, source) in sorted(extract_observations(session).items()):
             prev = model.technical.get(skill_id)
@@ -489,6 +594,11 @@ class BaselineUpdater(StudentModelUpdater):
             stats.last_session_at = session.started_at
 
         for rec in session.analyses:
+            # A take that taught the skill model nothing can't set a personal
+            # best either — same bar, so the headline number and the estimates
+            # never disagree about which takes counted.
+            if rec.kind == "performance_report" and take_censor_reason(rec.payload or {}):
+                continue
             if (rec.payload or {}).get("warnings"):
                 continue  # a clipped/quiet take can't set a personal best
             overall = (rec.summary or {}).get("overall")
