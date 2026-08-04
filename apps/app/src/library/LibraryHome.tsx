@@ -402,12 +402,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
       )}
 
       {empty ? (
-        <LibraryEmpty
-          inFolder={!!current}
-          filtered={!!q}
-          onAdd={() => setNewMode("choose")}
-          onNewFolder={onNewFolder}
-        />
+        <LibraryEmpty inFolder={!!current} filtered={!!q} />
       ) : (
         // One grid for both kinds, in the user's own order — a folder can sit between two
         // scores. Every tile is draggable (press and hold), and the caret classes show
@@ -1007,17 +1002,7 @@ function NewMusicChoice({
  * `EmptyState` so the shared block from ui/ can keep that name — this is the
  * chooser, that's the presentation.
  */
-function LibraryEmpty({
-  inFolder,
-  filtered,
-  onAdd,
-  onNewFolder,
-}: {
-  inFolder: boolean;
-  filtered: boolean;
-  onAdd: () => void;
-  onNewFolder: () => void;
-}) {
+function LibraryEmpty({ inFolder, filtered }: { inFolder: boolean; filtered: boolean }) {
   if (filtered)
     return (
       <EmptyState className="library-empty" icon={<SearchIcon />}>
@@ -1032,20 +1017,7 @@ function LibraryEmpty({
       </EmptyState>
     );
   return (
-    <EmptyState
-      className="library-empty"
-      icon={<BookIcon />}
-      actions={
-        <>
-          <button className="primary" onClick={onAdd}>
-            + New Music
-          </button>
-          <button className="tonal" onClick={onNewFolder}>
-            New folder
-          </button>
-        </>
-      }
-    >
+    <EmptyState className="library-empty" icon={<BookIcon />}>
       Your library is empty. Tap <strong>+ New Music</strong> to search the public-domain catalogue or import a
       MusicXML/PDF file — anything you save shows up here. Use <strong>New folder</strong> to organise it.
     </EmptyState>
