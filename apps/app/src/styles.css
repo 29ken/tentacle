@@ -7286,6 +7286,205 @@ html:not(.dark) .app-shell.shell-account .panel {
     opacity: 1;
   }
 }
+/* --- today's set: the studio's centrepiece -------------------------------
+   The reason the room is open, so it leads the lobby. One list, with the step
+   you're up to expanded IN PLACE — you see it inside the routine (what's
+   ticked, what's coming) instead of as a separate hero card repeating a row
+   below it. Colour is the app's existing mint/surface pair throughout; the
+   emphasis is size, weight and the mint fill on one row. */
+.studio-set {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 14px 10px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-xl);
+  background: var(--md-surface-container-low);
+  /* The shared progress ring punches its hole with this (see .hb-ring::before),
+     so it has to name the surface the ring actually sits on. */
+  --hb-bg: var(--md-surface-container-low);
+}
+.studio-set-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 4px;
+}
+.studio-set-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+.studio-set-empty {
+  margin: 0 4px;
+}
+.studio-set.is-empty .primary {
+  align-self: flex-start;
+  margin: 0 4px 6px;
+}
+.studio-set-complete {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--shape-m);
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+.studio-set-complete svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+.studio-set-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+}
+.studio-step-btn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 10px;
+  border: none;
+  border-radius: var(--shape-m);
+  background: none;
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: background 160ms, transform 200ms var(--spring);
+}
+.studio-step-btn:active {
+  transform: scale(0.985);
+}
+@media (hover: hover) {
+  .studio-step-btn:hover {
+    background: var(--md-surface-container);
+  }
+}
+/* The step number, or a tick once it's been done today. */
+.studio-step-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid var(--md-outline-variant);
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--md-on-surface-variant);
+}
+.studio-step-mark svg {
+  width: 15px;
+  height: 15px;
+}
+.studio-step-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+.studio-step-label {
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+.studio-step-btn > svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--md-on-surface-variant);
+}
+
+/* Done — ticked, quietened, still tappable to run again. */
+.studio-step.is-done .studio-step-mark {
+  border-color: transparent;
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+}
+/* Muted, not struck through — a finished step is still a live shortcut to run
+   the activity again, and a crossed-out line reads as closed. */
+.studio-step.is-done .studio-step-label {
+  font-weight: 500;
+  color: var(--md-on-surface-variant);
+}
+
+/* Up next — the one thing the studio is asking you to do, expanded in place.
+   Start spans its own line: sharing the row with the title squeezed longer
+   step names ("Scales & arpeggios") onto two cramped lines. */
+.studio-step.is-next .studio-step-btn {
+  flex-wrap: wrap;
+  gap: 12px 14px;
+  padding: 14px 12px;
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+}
+@media (hover: hover) {
+  .studio-step.is-next .studio-step-btn:hover {
+    background: var(--mint-container);
+  }
+}
+.studio-step.is-next .studio-step-mark {
+  width: 46px;
+  height: 46px;
+  border: none;
+  border-radius: var(--shape-m);
+  background: color-mix(in srgb, var(--on-mint-container) 14%, transparent);
+  color: inherit;
+}
+.studio-step.is-next .studio-step-mark svg {
+  width: 24px;
+  height: 24px;
+}
+.studio-step-kicker {
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  opacity: 0.72;
+}
+.studio-step.is-next .studio-step-label {
+  font-size: 1.12rem;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+}
+.studio-step-sub {
+  font-size: 0.78rem;
+  line-height: 1.3;
+  opacity: 0.78;
+}
+.studio-step-start {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1 0 100%;
+  padding: 11px 16px;
+  border-radius: var(--shape-full);
+  background: var(--on-mint-container);
+  color: var(--mint-container);
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+.studio-step-start svg {
+  width: 15px;
+  height: 15px;
+}
+.studio-set-edit {
+  align-self: center;
+}
+
 /* --- the tool shelf ------------------------------------------------------
    Seven equal squares said every tool matters equally, which is false: the
    practice set and a piece carry a session, scales and bow control are drills
