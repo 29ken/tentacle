@@ -33,6 +33,7 @@ import {
   type ShiftPattern,
 } from "./exercises.ts";
 import { exerciseToMusicXml } from "./scaleMusicXml.ts";
+import { exerciseMeasures, scaleEngravingUnits } from "./scaleEngraving.ts";
 import { PracticePlan } from "../scoring/PracticePlan.tsx";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
 import { ReportSummary } from "../scoring/ReportSummary.tsx";
@@ -807,9 +808,10 @@ export function ScalePractice({
                   musicXml={displayXml}
                   title={label}
                   subtitle={`${slots.length} beats · ${bpm} bpm`}
-                  // A generated drill is a few bars, not a page of music — fit the NOTES to the
-                  // screen, or the whole scale would sit in the top eighth of a blank A4.
-                  fit="content"
+                  // A drill is a few bars, so it is ENGRAVED on a narrower page rather than
+                  // zoomed: big notes, wrapped to the next line by OSMD, the whole thing on one
+                  // contained page. See `scaleEngraving.ts` for why zooming cannot do this.
+                  engravingUnits={scaleEngravingUnits(exerciseMeasures(slots.length))}
                   open={stageOpen || active}
                   onClose={() => setStageOpen(false)}
                   onPlay={startLiveRun}
