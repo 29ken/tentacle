@@ -7462,15 +7462,18 @@ html:not(.dark) .app-shell.shell-account .panel {
   flex-direction: column;
   gap: 10px;
 }
+/* Title left, then "Edit today's set" and the count paired at the right end —
+   the edit control travels with the thing it edits, and `auto` on the title
+   (not space-between) keeps that pair together instead of stranding the button
+   in the middle of the row. */
 .studio-set-head {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
   gap: 10px;
   margin: 0 2px;
 }
 .studio-set-title {
-  margin: 0;
+  margin: 0 auto 0 0;
   font-size: 1.05rem;
   font-weight: 700;
 }
@@ -7694,9 +7697,15 @@ html:not(.dark) .app-shell.shell-account .panel {
 .studio-set.is-complete .studio-end-label {
   color: var(--md-on-surface);
 }
+/* Sits inline on the heading row (see .studio-set-head), so it drops the
+   text-btn tap-target height that would otherwise deepen the whole row —
+   the row itself is comfortably tappable at this size. */
 .studio-set-edit {
-  align-self: center;
-  margin-top: 2px;
+  min-height: 0;
+  margin: 0;
+  padding: 4px 8px;
+  font-size: 0.78rem;
+  white-space: nowrap;
 }
 
 /* --- your progress --------------------------------------------------------
@@ -7826,10 +7835,6 @@ html:not(.dark) .app-shell.shell-account .panel {
   font-size: 0.7rem;
   line-height: 1.25;
   color: var(--md-on-surface-variant);
-}
-.studio-leave {
-  align-self: center;
-  margin-top: 2px;
 }
 
 /* "In the studio" mini-bar — follows the player above the bottom nav onto
@@ -8005,8 +8010,11 @@ html:not(.dark) .app-shell.shell-account .panel {
   }
 }
 
-/* "Take a break" — a quiet pill on the mint studio header (StudioView.tsx). */
-.studio-break-btn {
+/* "Take a break" and "Leave studio" — the two quiet pills that end the mint
+   studio header (StudioView.tsx). Same shape on purpose: they're the pair of
+   ways to stop, so neither should out-shout the other. */
+.studio-break-btn,
+.studio-leave-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -8021,15 +8029,18 @@ html:not(.dark) .app-shell.shell-account .panel {
   cursor: pointer;
   transition: transform 200ms var(--spring), background 140ms;
 }
-.studio-break-btn svg {
+.studio-break-btn svg,
+.studio-leave-btn svg {
   width: 16px;
   height: 16px;
 }
-.studio-break-btn:active {
+.studio-break-btn:active,
+.studio-leave-btn:active {
   transform: scale(0.97);
 }
 @media (hover: hover) {
-  .studio-break-btn:hover {
+  .studio-break-btn:hover,
+  .studio-leave-btn:hover {
     background: color-mix(in srgb, var(--on-mint-container) 20%, transparent);
   }
 }
@@ -8956,6 +8967,8 @@ html.dark {
   display: flex;
   flex-direction: column;
   align-items: stretch;
+  /* Square tiles: the column width is set by the grid, the height follows it. */
+  aspect-ratio: 1;
   padding: 0;
   border: 1px solid var(--md-outline-variant, color-mix(in srgb, var(--md-on-surface) 14%, transparent));
   border-radius: var(--shape-medium, 14px);
@@ -8966,8 +8979,12 @@ html.dark {
   text-align: left;
   cursor: pointer;
 }
+/* The colour takes the height the square gains, so the info row stays pinned to
+   the bottom edge rather than floating in the middle of an empty card. */
 .class-card-banner {
   display: flex;
+  flex: 1;
+  min-height: 0;
   flex-direction: column;
   gap: 2px;
   padding: 14px 14px 18px;
