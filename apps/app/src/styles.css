@@ -7183,7 +7183,15 @@ html:not(.dark) .app-shell.shell-account .panel {
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  /* Everything keeps its own rhythm and the room's spare height goes AROUND the
+     column, not inside it: on a phone the content fills the screen and this is a
+     no-op, on an iPad it centres instead of stranding the path in the middle of
+     two voids. Safe when the set is long — a column flex item can't shrink below
+     its content, so there's no free space left to centre and the page scrolls. */
+  justify-content: center;
+  /* Generous, because the clock and the Anytime strip are the only things
+     above the path and they were reading as one bunched-up block. */
+  gap: 28px;
   padding-top: 10px;
 }
 
@@ -7353,9 +7361,10 @@ html:not(.dark) .app-shell.shell-account .panel {
 
    Colour is the app's existing mint/ink/surface set throughout; the emphasis
    is size and the dashed line, not a new hue. */
-/* The path takes the room's spare height — see .studio-node for how. */
+/* Natural height — the room centres the whole column (see .studio) rather than
+   this one block absorbing the slack, which pulled the path away from the
+   Anytime strip above it and left a void underneath. */
 .studio-set {
-  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -7386,7 +7395,6 @@ html:not(.dark) .app-shell.shell-account .panel {
   margin: 2px 2px 0;
 }
 .studio-trail {
-  flex: 1;
   list-style: none;
   display: flex;
   flex-direction: column;
@@ -7394,21 +7402,17 @@ html:not(.dark) .app-shell.shell-account .panel {
   margin: 0;
   padding: 0;
 }
-/* Spare height goes INTO the steps, not into gaps between them: each node
-   grows, and because the dashed connector is drawn edge-to-edge on the node
-   (::before below), the trail lengthens with it — a longer walk rather than a
-   short path stranded in white space. `flex-shrink: 0` + min-height keeps a
-   long set from squashing: past a screenful the page just scrolls, as before.
-   The cap stops four steps sprawling on an iPad. */
+/* Fixed rhythm. Letting the nodes absorb the room's spare height made the walk
+   long but sparse — the steps stopped reading as a group. The set as a whole is
+   centred instead (see .studio-set). */
 .studio-node {
   position: relative;
   display: grid;
   grid-template-columns: 52px 1fr;
   align-items: center;
   gap: 12px;
-  flex: 1 0 auto;
-  min-height: 50px;
-  max-height: 132px;
+  flex: none;
+  min-height: 56px;
 }
 /* The trail itself — a dashed rule threaded behind every dot. Trimmed to a
    half-length at the two ends so the path starts and stops AT a node rather
