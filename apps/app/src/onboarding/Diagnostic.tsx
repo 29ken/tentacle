@@ -9,9 +9,22 @@
  * take is graded on-device, tagged `metadata.diagnostic_probe`, and seeds the skill
  * model through the usual ingest; `onGraded` advances to the next probe. `dismissed` is
  * session-only, so a swipe-away nudge returns next launch until it's actually complete.
+ *
+ * The check RESUMES: closing it half-way (or force-quitting the app) picks up at the
+ * first probe you haven't recorded rather than replaying probe 1, because the cursor
+ * comes from which probes are done (see state/useDiagnostic: server's
+ * `completed_probe_ids` ∪ this session's) and not from where the runner happened to
+ * start. Opening a check that's already finished is a deliberate re-take, so that one
+ * case starts from the top.
  */
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
-import { shouldShowDiagnostic, useDiagnostic } from "../state/useDiagnostic.ts";
+import {
+  advanceProbeIndex,
+  completedProbeIds,
+  nextProbeIndex,
+  shouldShowDiagnostic,
+  useDiagnostic,
+} from "../state/useDiagnostic.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import type { DiagnosticProbe } from "../api/student.ts";
 import { ScalePractice, type ScalePreset } from "../scales/ScalePractice.tsx";
@@ -54,7 +67,9 @@ function presetFor(probe: DiagnosticProbe, onGraded: () => void): ScalePreset {
 }
 
 /** Sequences the probes: renders ScalePractice preset to the current probe; when a
- *  take is graded (`onGraded`) it advances, and finishes after the last one. */
+ *  take is graded (`onGraded`) it advances past every probe still outstanding, and
+ *  finishes after the last one. Starts at the first unrecorded probe, so a check
+ *  closed half-way resumes instead of restarting. */
 export function DiagnosticRunner({
   probes,
   onClose,
@@ -62,27 +77,47 @@ export function DiagnosticRunner({
   probes: DiagnosticProbe[];
   onClose: () => void;
 }) {
-  const { markComplete, refresh } = useDiagnostic();
-  const [i, setI] = useState(0);
+  const { info, localDone, markComplete, markProbeDone, refresh } = useDiagnostic();
+
+  // Where to pick up, decided once at mount. Opening a check that's already
+  // finished means "re-take" (Settings offers exactly that), so it starts at the
+  // top with nothing to skip; otherwise we resume at the first outstanding probe
+  // and step over any later one that's already recorded.
+  const [plan] = useState(() => {
+    const done = completedProbeIds({ info, localDone });
+    const retake = probes.length > 0 && probes.every((p) => done.has(p.id));
+    return { start: retake ? 0 : nextProbeIndex(probes, done), skip: retake ? new Set<string>() : done };
+  });
+  const [i, setI] = useState(plan.start);
+  const skipRef = useRef(plan.skip);
+  const iRef = useRef(i);
+  iRef.current = i;
 
   const advance = useCallback(() => {
-    setI((prev) => {
-      const next = prev + 1;
-      if (next >= probes.length) {
-        markComplete();
-        void refresh();
-        onClose();
-        return prev;
-      }
-      return next;
-    });
-  }, [probes.length, markComplete, refresh, onClose]);
+    const current = probes[iRef.current];
+    if (current) {
+      skipRef.current.add(current.id);
+      markProbeDone(current.id); // so closing now still resumes past this probe
+    }
+    void refresh();
+    const next = advanceProbeIndex(probes, skipRef.current, iRef.current);
+    iRef.current = next;
+    setI(next);
+  }, [probes, markProbeDone, refresh]);
+
+  // Finishing closes the runner — from an effect, not mid-render, and once only
+  // (both call sites pass a fresh `onClose` identity every render).
+  const finished = useRef(false);
+  useEffect(() => {
+    if (i < probes.length || finished.current) return;
+    finished.current = true;
+    if (probes.length > 0) markComplete();
+    void refresh();
+    onClose();
+  }, [i, probes.length, markComplete, refresh, onClose]);
 
   const probe = probes[i];
-  if (!probe) {
-    onClose();
-    return null;
-  }
+  if (!probe) return null;
 
   return (
     <div style={runnerWrap}>
@@ -117,7 +152,7 @@ const TAP_SLOP = 8;
  * dismiss for the session; tap to open the guided runner.
  */
 export function DiagnosticBanner() {
-  const { info, dismissed, dismiss, refresh } = useDiagnostic();
+  const { info, dismissed, localDone, clearLocalDone, dismiss, refresh } = useDiagnostic();
   const username = useCommunityAuth((s) => s.user?.username ?? null);
   const [phase, setPhase] = useState<"idle" | "intro" | "run">("idle");
   const [pull, setPull] = useState(0); // px the banner has been dragged upward (>= 0)
@@ -130,10 +165,12 @@ export function DiagnosticBanner() {
   // Re-fetch whenever the signed-in user changes. The auth token restores
   // asynchronously at cold start (so at first paint we may look signed out), and the
   // user can sign in/out mid-session — refetch to match, or the banner never appears
-  // on the first launch (or lingers with a stale check after sign-out).
+  // on the first launch (or lingers with a stale check after sign-out). This
+  // session's probe progress belongs to whoever was signed in, so it goes too.
   useEffect(() => {
+    clearLocalDone();
     void refresh();
-  }, [username, refresh]);
+  }, [username, refresh, clearLocalDone]);
 
   const beginDismiss = useCallback(() => {
     setDismissing(true);
@@ -144,7 +181,12 @@ export function DiagnosticBanner() {
     return <DiagnosticRunner probes={info.probes} onClose={() => setPhase("idle")} />;
   }
 
-  const show = phase === "idle" && !!info && shouldShowDiagnostic({ info, dismissed });
+  const show = phase === "idle" && !!info && shouldShowDiagnostic({ info, dismissed, localDone });
+
+  // Progress, for the intro: which probes are already recorded and how many are left.
+  const done = completedProbeIds({ info, localDone });
+  const left = (info?.probes ?? []).filter((p) => !done.has(p.id)).length;
+  const resuming = !!info && left > 0 && left < info.probes.length;
 
   const onTouchStart = (e: React.TouchEvent) => {
     startY.current = e.touches[0]?.clientY ?? null;
@@ -220,7 +262,11 @@ export function DiagnosticBanner() {
       {phase === "intro" && info && (
         <div style={veil} onClick={() => setPhase("idle")}>
           <div className="panel" style={card} onClick={(e) => e.stopPropagation()}>
-            <h2>Skill check — {info.probes.length} short takes</h2>
+            <h2>
+              {resuming
+                ? `Skill check — ${left} take${left === 1 ? "" : "s"} left`
+                : `Skill check — ${info.probes.length} short takes`}
+            </h2>
             <p className="hint">
               We grade each take and seed your skill map, so your first recommendations
               aren&apos;t guesses. It only measures what a mic can hear — bowing, shifting and
@@ -228,9 +274,12 @@ export function DiagnosticBanner() {
             </p>
             <ol style={{ paddingLeft: 20, margin: "12px 0" }}>
               {info.probes.map((p) => (
-                <li key={p.id} style={{ marginBottom: 10 }}>
-                  <strong>{p.title}</strong>
-                  <div className="hint">{p.instructions}</div>
+                <li key={p.id} style={{ marginBottom: 10, opacity: done.has(p.id) ? 0.55 : 1 }}>
+                  <strong>
+                    {done.has(p.id) && "✓ "}
+                    {p.title}
+                  </strong>
+                  <div className="hint">{done.has(p.id) ? "Recorded" : p.instructions}</div>
                 </li>
               ))}
             </ol>
@@ -239,7 +288,7 @@ export function DiagnosticBanner() {
                 Not now
               </button>
               <button className="primary" onClick={() => setPhase("run")}>
-                Begin skill check
+                {resuming ? "Resume skill check" : "Begin skill check"}
               </button>
             </div>
           </div>

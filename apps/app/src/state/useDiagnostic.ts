@@ -7,14 +7,23 @@
  * persistent nudge until the diagnostic is actually complete (Ken's spec). Skills
  * seed through the normal /student/sessions ingest when each probe take is recorded
  * with `metadata.diagnostic_probe`; this store only owns the nudge state.
+ *
+ * PROGRESS IS PER-PROBE, so closing the check half-way resumes where you left off
+ * instead of restarting at probe 1. The server is the source of truth
+ * (`completed_probe_ids`), but each take is POSTed fire-and-forget and its ingest
+ * lags, so a `refresh()` straight after grading can still answer "not done".
+ * `localDone` remembers the probes graded THIS session and is union'd with the
+ * server's list — that union is what "how far have I got" means anywhere in the UI.
  */
 import { create } from "zustand";
-import { fetchDiagnostic, type DiagnosticInfo } from "../api/student.ts";
+import { fetchDiagnostic, type DiagnosticInfo, type DiagnosticProbe } from "../api/student.ts";
 
 interface DiagnosticState {
   info: DiagnosticInfo | null;
   loaded: boolean;
   dismissed: boolean;
+  /** Probe ids graded this session — covers the window before the server sees them. */
+  localDone: string[];
   /** Fetch the diagnostic status (idempotent; no-op once loaded). */
   load: () => Promise<void>;
   /** Re-fetch (e.g. after finishing a probe) to refresh completion. */
@@ -23,12 +32,17 @@ interface DiagnosticState {
   dismiss: () => void;
   /** Optimistically mark complete after the last probe, before a refresh. */
   markComplete: () => void;
+  /** Record that a probe was just graded, so a close/reopen resumes past it. */
+  markProbeDone: (id: string) => void;
+  /** Drop this session's progress — the signed-in user changed, so it isn't theirs. */
+  clearLocalDone: () => void;
 }
 
 export const useDiagnostic = create<DiagnosticState>((set, get) => ({
   info: null,
   loaded: false,
   dismissed: false,
+  localDone: [],
   load: async () => {
     if (get().loaded) return;
     set({ info: await fetchDiagnostic(), loaded: true });
@@ -39,13 +53,48 @@ export const useDiagnostic = create<DiagnosticState>((set, get) => ({
   dismiss: () => set({ dismissed: true }),
   markComplete: () =>
     set((s) => ({ info: s.info ? { ...s.info, is_complete: true } : s.info })),
+  markProbeDone: (id) =>
+    set((s) => (s.localDone.includes(id) ? {} : { localDone: [...s.localDone, id] })),
+  clearLocalDone: () => set({ localDone: [] }),
 }));
 
+/** Every probe the user has finished: what the server has ingested, plus what was
+ *  graded this session but may not have landed yet. */
+export function completedProbeIds(s: {
+  info: DiagnosticInfo | null;
+  localDone?: string[];
+}): Set<string> {
+  return new Set([...(s.info?.completed_probe_ids ?? []), ...(s.localDone ?? [])]);
+}
+
+/** Index of the first probe still to play, or `probes.length` when none are left. */
+export function nextProbeIndex(probes: DiagnosticProbe[], done: Set<string>): number {
+  const i = probes.findIndex((p) => !done.has(p.id));
+  return i === -1 ? probes.length : i;
+}
+
+/** Cursor after grading the probe at `from`: the next one not already recorded
+ *  (a probe done in an earlier sitting is stepped over), else `probes.length`. */
+export function advanceProbeIndex(
+  probes: DiagnosticProbe[],
+  done: Set<string>,
+  from: number,
+): number {
+  let next = from + 1;
+  while (next < probes.length && done.has(probes[next]!.id)) next++;
+  return next;
+}
+
 /** Whether the skill-check nudge should show: signed in (info present), not yet
- *  complete, and not dismissed this session. Pure — easy to unit-test. */
+ *  complete, and not dismissed this session. Having finished every probe counts as
+ *  complete even when the server hasn't caught up, so grading the last probe never
+ *  bounces the banner back. Pure — easy to unit-test. */
 export function shouldShowDiagnostic(s: {
   info: DiagnosticInfo | null;
   dismissed: boolean;
+  localDone?: string[];
 }): boolean {
-  return !!s.info && !s.info.is_complete && !s.dismissed;
+  if (!s.info || s.dismissed || s.info.is_complete) return false;
+  const done = completedProbeIds(s);
+  return !(s.info.probes.length > 0 && s.info.probes.every((p) => done.has(p.id)));
 }
