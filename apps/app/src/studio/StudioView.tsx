@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { CheckIcon, PauseIcon, PlayIcon } from "../ui/icons.tsx";
+import { ArrowLeftIcon, CheckIcon, PauseIcon, PlayIcon } from "../ui/icons.tsx";
 import { StreakFlame } from "../quests/widgets.tsx";
 import { StudioProgress } from "./StudioProgress.tsx";
 import { clockParts, weekBars } from "./studioStats.ts";
@@ -136,6 +136,11 @@ function TodaySet({
     <section className={["studio-set", next ? "" : "is-complete"].join(" ")}>
       <div className="studio-set-head">
         <h2 className="studio-set-title">Today's set</h2>
+        {/* Editing the set belongs beside the set's own heading, not stranded
+            under the trail where it read as a step you hadn't done yet. */}
+        <button className="text-btn studio-set-edit" onClick={onEdit}>
+          Edit today's set
+        </button>
         <span className="studio-set-count">
           {completed} of {total} done
         </span>
@@ -182,10 +187,6 @@ function TodaySet({
         </span>
         <span className="studio-end-label">{endLabel}</span>
       </div>
-
-      <button className="text-btn studio-set-edit" onClick={onEdit}>
-        Edit today's set
-      </button>
     </section>
   );
 }
@@ -377,6 +378,13 @@ export function StudioView(props: StudioViewProps) {
               Take a break
             </button>
           )}
+          {/* Leaving sits beside taking a break — the two ways to stop, matched
+              pills at the end of the header, instead of one buried at the very
+              bottom of the room where you had to scroll the whole set to find it. */}
+          <button className="studio-leave-btn" onClick={leave}>
+            <ArrowLeftIcon />
+            Leave studio
+          </button>
         </div>
       </header>
 
@@ -410,10 +418,6 @@ export function StudioView(props: StudioViewProps) {
               : "Sign in to share your studio with others."}
           </p>
         ))}
-
-      <button className="studio-leave text-btn" onClick={leave}>
-        Leave studio
-      </button>
     </div>
   );
 }
