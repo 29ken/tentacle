@@ -7169,7 +7169,18 @@ html:not(.dark) .app-shell.shell-account .panel {
 
 /* Karaoke warm-up shortcuts (karaoke/KaraokeView.tsx). */
 /* The studio surface (replaces the karaoke door while a session is open). */
+/* The room owns the whole screen, the same way the door it replaces does (see
+   .tab-main:has(.studio-door)). Two things were leaving it in the top half:
+   the Karaoke tab never renders the bottom nav (App.tsx `hideNav`) yet the tab
+   frame still reserved --nav-h for it, and <main> is a block, so the studio
+   sized to its content instead of stretching. */
+.tab-main:has(.studio) {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+}
 .studio {
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -7342,7 +7353,9 @@ html:not(.dark) .app-shell.shell-account .panel {
 
    Colour is the app's existing mint/ink/surface set throughout; the emphasis
    is size and the dashed line, not a new hue. */
+/* The path takes the room's spare height — see .studio-node for how. */
 .studio-set {
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -7373,6 +7386,7 @@ html:not(.dark) .app-shell.shell-account .panel {
   margin: 2px 2px 0;
 }
 .studio-trail {
+  flex: 1;
   list-style: none;
   display: flex;
   flex-direction: column;
@@ -7380,13 +7394,21 @@ html:not(.dark) .app-shell.shell-account .panel {
   margin: 0;
   padding: 0;
 }
+/* Spare height goes INTO the steps, not into gaps between them: each node
+   grows, and because the dashed connector is drawn edge-to-edge on the node
+   (::before below), the trail lengthens with it — a longer walk rather than a
+   short path stranded in white space. `flex-shrink: 0` + min-height keeps a
+   long set from squashing: past a screenful the page just scrolls, as before.
+   The cap stops four steps sprawling on an iPad. */
 .studio-node {
   position: relative;
   display: grid;
   grid-template-columns: 52px 1fr;
   align-items: center;
   gap: 12px;
+  flex: 1 0 auto;
   min-height: 50px;
+  max-height: 132px;
 }
 /* The trail itself — a dashed rule threaded behind every dot. Trimmed to a
    half-length at the two ends so the path starts and stops AT a node rather
