@@ -8,20 +8,24 @@ import {
   TuneIcon,
   TuningForkIcon,
 } from "../ui/icons.tsx";
-import type { StudioViewProps } from "./StudioView.tsx";
+import type { StepKind } from "../state/usePracticeSet.ts";
+import type { StudioToolProps } from "./StudioView.tsx";
 
 /**
  * The studio's tool shelf — shared so the lobby tiles and the leave summary
  * agree on names and icons. The `label` is also what gets journaled into the
  * session timeline, which is how the summary looks an icon back up.
  *
- * `size` ranks a tool by how much of a practice session it actually carries, and
- * the lobby renders each rank differently (see StudioView):
+ * The shelf is the studio's SECOND half. Today's practice set leads the lobby
+ * (see StudioView's TodaySet) and these are what you reach for outside it, so
+ * "Daily practice set" is deliberately absent here — it isn't one tool among
+ * seven any more, it's the page.
+ *
+ * `size` ranks what's left by how much of a session it actually carries, and
+ * the lobby renders each rank differently:
  *   • "row"  — a whole practice activity: wide, blurbed, top of the shelf;
  *   • "tile" — a focused drill, half-width;
  *   • "chip" — a setup utility you touch for ten seconds (tuner, metronome).
- * Everything below a row is deliberately quieter: the shelf should read as
- * "here's what to practise", not as seven equal buttons.
  */
 export interface Tool {
   label: string;
@@ -30,18 +34,10 @@ export interface Tool {
   size: "row" | "tile" | "chip";
   /** One line under the label — rows and tiles show it, chips don't. */
   blurb?: string;
-  onOpen: keyof StudioViewProps;
+  onOpen: keyof StudioToolProps;
 }
 
 export const TOOLS: Tool[] = [
-  {
-    label: "Daily practice set",
-    icon: <ScoreIcon />,
-    hue: "blue",
-    size: "row",
-    blurb: "Tune, warm up, scales, then your piece",
-    onOpen: "onOpenPracticeSet",
-  },
   {
     label: "Play a piece",
     icon: <SearchIcon />,
@@ -87,7 +83,31 @@ export const TOOLS: Tool[] = [
 const BY_LABEL = new Map(TOOLS.map((t) => [t.label, t]));
 
 /** The tile's own icon for a journaled tool name, or null for one we no longer
- *  ship — an old session's timeline still has to render. */
+ *  ship — an old session's timeline still has to render. (Sessions journaled
+ *  before the shelf was ranked carry "Daily practice set"; it resolves to null
+ *  and the summary's generic score icon, which is the icon it always had.) */
 export function toolIcon(label: string): ReactNode | null {
   return BY_LABEL.get(label)?.icon ?? null;
+}
+
+/**
+ * The tool a practice-set step actually opens. Two jobs:
+ *   • presence + the session journal report the tool's own name, so a step run
+ *     from the set reads the same as the tool opened straight off the shelf
+ *     (and the leave summary can find an icon for it);
+ *   • the set's step rows borrow that tool's icon, so "Tune up" in the set and
+ *     the "Tuner" chip below it are the same picture on the same screen.
+ */
+export const STEP_TOOL: Record<StepKind, string> = {
+  tuning: "Tuner",
+  warmup: "Bow control",
+  scales: "Scales & arpeggios",
+  piece: "Play a piece",
+};
+
+/** The icon for a practice-set step, taken from the tool it opens — except a
+ *  `piece` step, which already HAS its music: the shelf's magnifying glass means
+ *  "go find something", which is the opposite of what the step is asking. */
+export function stepIcon(kind: StepKind): ReactNode | null {
+  return kind === "piece" ? <ScoreIcon /> : toolIcon(STEP_TOOL[kind]);
 }
