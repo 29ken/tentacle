@@ -6,6 +6,7 @@ import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { useReaderPrefs } from "../state/useReaderPrefs.ts";
 import { PlayIcon } from "../ui/icons.tsx";
 import { LiveMetronome, NoteStrip, centreActiveChip } from "./liveChrome.tsx";
+import { useChromeOverlap } from "./stageInsets.ts";
 import type { UseLiveScore } from "./useLiveScore.ts";
 
 // OSMD notation, lazy (shared chunk with the library/OMR viewers).
@@ -123,6 +124,14 @@ export function PerformStage({
   const [chrome, setChrome] = useState(true);
   const stripRef = useRef<HTMLDivElement>(null);
 
+  // The bottom banner is docked OVER the page, and the reader fits a whole page to the box it is
+  // given — so without this the last system of that page is behind the metronome and the note
+  // strip, which is exactly the music you are playing. Reserve the band's measured height inside
+  // the sheet's box and the page fits above it instead. See `stageInsets`.
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const bottomInset = useChromeOverlap(sheetRef, bottomRef);
+
   // Keep the active chip centred as the run advances (the strip scrolls, never the page).
   useEffect(() => {
     centreActiveChip(stripRef.current);
@@ -198,7 +207,11 @@ export function PerformStage({
       {/* The sheet. A tap flips the chrome, the library readers' habit — seeking is not offered
           here at all (no `onSeekBeat`): during a take the line is the scorer's, not a handle. */}
       <div
-        style={scoreFillStyle}
+        ref={sheetRef}
+        // `paddingBottom`, not a smaller box: the sheet still spans the overlay (so its own bottom
+        // edge — what the inset is measured against — never moves), and the reader re-fits the page
+        // into the shorter room by itself.
+        style={{ ...scoreFillStyle, paddingBottom: bottomInset }}
         onClick={() => setChrome((c) => !c)}
       >
         <Suspense
@@ -272,7 +285,7 @@ export function PerformStage({
       </div>
 
       {/* ---- bottom banner: the metronome, the run's colours, the transport ---- */}
-      <div style={hide(bottomStyle, chrome)} onClick={(e) => e.stopPropagation()}>
+      <div ref={bottomRef} style={hide(bottomStyle, chrome)} onClick={(e) => e.stopPropagation()}>
         {live.phase === "playing" && (
           <LiveMetronome
             beat={live.beat}
