@@ -30,61 +30,27 @@ const ICONS: Record<string, ReactNode> = {
 };
 
 /**
- * What the studio offers outside today's routine, in two groups:
+ * The studio's tool row — one flat strip under the stat header, in the order
+ * you reach for them.
  *
- *   • "anytime" — a whole practice activity you might choose instead of the
- *     set. Big cards, because these are real decisions.
- *   • "quick"   — ten-second setup you reach for mid-practice. Small pills,
- *     parked below the path.
- *
- * Scales and bow control are gone as separate entries: they're both technique
- * work, so they read as one idea — **Fundamentals** — which is also what the
- * app already calls that screen (scales/ScalePractice.tsx). "Daily practice
- * set" isn't here at all; it isn't one option among several, it's the page.
+ * Scales and bow control are one entry, **Fundamentals**, because they're both
+ * technique work and that is already what the app calls that screen
+ * (scales/ScalePractice.tsx). "Daily practice set" isn't here at all: it isn't
+ * one option among several, it's the page.
  */
 export interface Tool {
   label: string;
   icon: ReactNode;
   hue: string;
-  group: "anytime" | "quick";
-  /** One line under the label — the big Anytime cards show it, pills don't. */
-  blurb?: string;
   onOpen: keyof StudioToolProps;
 }
 
 export const TOOLS: Tool[] = [
-  {
-    label: "Play a piece",
-    icon: ICONS["Play a piece"],
-    hue: "green",
-    group: "anytime",
-    blurb: "Anything in your library",
-    onOpen: "onFindMusic",
-  },
-  {
-    label: "Fundamentals",
-    icon: ICONS.Fundamentals,
-    hue: "pink",
-    group: "anytime",
-    blurb: "Scales, arpeggios & bow work",
-    onOpen: "onOpenScales",
-  },
-  {
-    label: "Lessons",
-    icon: ICONS.Lessons,
-    hue: "violet",
-    group: "anytime",
-    blurb: "Record one, get the notes",
-    onOpen: "onOpenLessons",
-  },
-  { label: "Tuner", icon: ICONS.Tuner, hue: "violet", group: "quick", onOpen: "onOpenTuner" },
-  {
-    label: "Metronome",
-    icon: ICONS.Metronome,
-    hue: "cyan",
-    group: "quick",
-    onOpen: "onOpenMetronome",
-  },
+  { label: "Tuner", icon: ICONS.Tuner, hue: "violet", onOpen: "onOpenTuner" },
+  { label: "Metronome", icon: ICONS.Metronome, hue: "cyan", onOpen: "onOpenMetronome" },
+  { label: "Play a piece", icon: ICONS["Play a piece"], hue: "green", onOpen: "onFindMusic" },
+  { label: "Fundamentals", icon: ICONS.Fundamentals, hue: "pink", onOpen: "onOpenScales" },
+  { label: "Lessons", icon: ICONS.Lessons, hue: "violet", onOpen: "onOpenLessons" },
 ];
 
 /** The icon for a journaled tool name, or null for one we've never shipped —
