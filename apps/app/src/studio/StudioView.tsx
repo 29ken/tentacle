@@ -10,7 +10,6 @@ import { useDailyProgress } from "../state/useDailyProgress.ts";
 import { community } from "../api/community.ts";
 import { formatDuration, todayMs, weekMs, type StudioVisibility } from "../state/studioTime.ts";
 import { StudioRoom } from "./StudioRoom.tsx";
-import { useLobbyPlayingMonitor } from "./useLobbyPlayingMonitor.ts";
 
 /** The shelf's openers — every one a bare `() => void`, so a Tool can name one. */
 export interface StudioToolProps {
@@ -230,11 +229,6 @@ export function StudioView(props: StudioViewProps) {
   // Re-sync today's ticks on entry, so a studio left open overnight doesn't show
   // yesterday's set as finished.
   useEffect(() => refreshProgress(), [refreshProgress]);
-
-  // Keep the practice clock running when the user plays in the lobby without
-  // opening a tool: a lightweight loudness listener feeds the "is playing" signal
-  // (see useLobbyPlayingMonitor). Only active while this lobby is mounted.
-  useLobbyPlayingMonitor();
 
   if (!session) return null;
 

@@ -16,6 +16,7 @@ beforeEach(() => {
     session: null,
     onBreak: false,
     breakManual: false,
+    browsing: false,
     breakSince: null,
     activeTool: "",
     sessionMs: 0,
@@ -86,6 +87,76 @@ describe("useStudioSession — per-session tracking", () => {
     useStudioSession.getState().leave();
     expect(mockedRecord).not.toHaveBeenCalled();
     expect(useStudioSession.getState().session).toBeNull();
+  });
+});
+
+describe("useStudioSession — browsing (picking what to practise)", () => {
+  it("stops the clock the moment a browse screen opens, not 60s later", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().setBrowsing(true);
+
+    const s = useStudioSession.getState();
+    expect(s.browsing).toBe(true);
+    expect(s.onBreak).toBe(true); // paused immediately — searching isn't practice
+    expect(s.breakManual).toBe(false); // ...but it isn't a break the player chose
+    expect(s.breakSince).toBeGreaterThan(0);
+    expect(s.sessionEvents).toEqual([
+      expect.objectContaining({ kind: "break_start", detail: "browsing" }),
+    ]);
+  });
+
+  it("resumes on its own when the browse screen closes", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().setBrowsing(true);
+    useStudioSession.getState().setBrowsing(false);
+
+    const s = useStudioSession.getState();
+    expect(s).toMatchObject({ browsing: false, onBreak: false, breakSince: null });
+    expect(s.sessionEvents.map((e) => e.kind)).toEqual(["break_start", "break_end"]);
+  });
+
+  it("lets playing restart the clock while the picker is still up", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().setBrowsing(true);
+
+    // What the loudness monitor's markPlaying() leads to on the next tick.
+    useStudioSession.getState().setBreak(false);
+
+    const s = useStudioSession.getState();
+    expect(s.onBreak).toBe(false); // counting again...
+    expect(s.browsing).toBe(true); // ...without having left the screen
+  });
+
+  it("does not double-count a break it walked in on", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().setBreak(true); // went quiet in the lobby first
+    const since = useStudioSession.getState().breakSince;
+    useStudioSession.getState().setBrowsing(true);
+
+    const s = useStudioSession.getState();
+    expect(s.breakSince).toBe(since); // away since the silence, not since the tap
+    expect(s.sessionEvents.map((e) => e.kind)).toEqual(["break_start"]);
+  });
+
+  it("keeps a chosen break through a browse trip — only resume ends that", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().startBreak();
+    useStudioSession.getState().setBrowsing(true);
+    useStudioSession.getState().setBrowsing(false);
+
+    expect(useStudioSession.getState()).toMatchObject({ onBreak: true, breakManual: true });
+  });
+
+  it("ignores browsing outside a session", () => {
+    useStudioSession.getState().setBrowsing(true);
+    expect(useStudioSession.getState()).toMatchObject({ browsing: false, onBreak: false });
+  });
+
+  it("a new session starts un-parked", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().setBrowsing(true);
+    useStudioSession.getState().enter();
+    expect(useStudioSession.getState().browsing).toBe(false);
   });
 });
 
