@@ -67,6 +67,8 @@ import { Welcome, isWelcomeSeen } from "./onboarding/Welcome.tsx";
 import { WelcomeBack } from "./onboarding/WelcomeBack.tsx";
 import { StudioMiniBar } from "./studio/StudioMiniBar.tsx";
 import { BreakScreen } from "./studio/BreakScreen.tsx";
+import { StudioBrowseBar } from "./studio/StudioBrowseBar.tsx";
+import { useStudioPlayingMonitor } from "./studio/useStudioPlayingMonitor.ts";
 import { StudioSummary } from "./studio/StudioSummary.tsx";
 import { useStudioSession } from "./state/useStudioSession.ts";
 import { useSessionLock, useStudioLock } from "./state/useSessionLock.ts";
@@ -89,6 +91,29 @@ type Push =
 
 /** Pushed views where a bad mic setup would corrupt grading — they get the nudge. */
 const NUDGE_PUSHES: Push[] = ["tuner", "scales", "play"];
+
+/**
+ * Pushed views you open to *choose* what to practise rather than to practise on.
+ * The studio clock stops the moment one appears — searching your library is not
+ * practice — and says so in a slim bar rather than a full-screen break that would
+ * bury the search (see useStudioSession `browsing`). The studio's trip to the
+ * Library is the same thing by another route and joins them below.
+ */
+const BROWSE_PUSHES: Push[] = ["practiceset"];
+
+/**
+ * Pushed views over which the studio may keep its loudness monitor open, because
+ * you might be playing with nothing else listening. Everything absent from this
+ * list either runs its own mic (tuner, scales, play, bowcheck, soundcheck,
+ * lessons — two concurrent mic sessions fight on iOS) or is not a screen anyone
+ * practises on (settings, skills, growth, notifications).
+ *
+ * The metronome is deliberately NOT here despite being mic-free: the monitor runs
+ * with echo cancellation off, so it would hear the app's own click and bill an
+ * empty room as practice — the same self-hearing trap the passive listener has to
+ * gate the tuner drone against (studioListener setStudioReferenceTone).
+ */
+const MIC_FREE_PUSHES: Push[] = BROWSE_PUSHES;
 
 interface PushMeta {
   title: string;
@@ -400,6 +425,34 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- push is stable per render
   }, [sharedFile, lessonsOn]);
 
+  // --- Where the studio clock stands on whatever screen is showing ---------
+  // Computed here, above the pushed-view early return further down, so the hooks
+  // that consume it run on every render rather than only on the tab shell.
+  //
+  // The studio's trip to the Library ("Play a piece") — part of that flow, so it
+  // keeps the studio's chrome and hides the tab bar. Guarded on a live session:
+  // if the studio ends while you're browsing, the nav comes back rather than
+  // leaving you with no chrome at all.
+  const studioLibrary =
+    pushed === null && tab === "library" && libraryFromStudio && studioActive;
+  // Parked on a screen for picking what to play next. Pauses the clock at once
+  // (not 60s in) and shows the browse bar instead of the break takeover.
+  const studioBrowsing =
+    studioActive && (studioLibrary || (pushed !== null && BROWSE_PUSHES.includes(pushed)));
+  // Keep listening wherever practice could happen with nothing else on the mic:
+  // the studio's own lobby, the browse screens, the metronome. Never over a tool
+  // that runs its own — this is what lets playing un-pause a browse stop.
+  useStudioPlayingMonitor(
+    studioActive &&
+      (pushed === null
+        ? tab === "karaoke" || studioLibrary
+        : MIC_FREE_PUSHES.includes(pushed)),
+  );
+  useEffect(() => {
+    useStudioSession.getState().setBrowsing(studioBrowsing);
+  }, [studioBrowsing]);
+  const returnToStudio = () => selectTab("karaoke");
+
   const pop = () => {
     if (busy.current || pushed === null) return;
     busy.current = true;
@@ -608,9 +661,13 @@ export function App() {
           key={pushed}
           className={[
             "section-page",
+            studioBrowsing ? "with-studio-bar" : "",
             pushAnim === "leave" ? "page-leave-back" : pushAnim === "enter" ? "page-enter" : "",
           ].join(" ")}
         >
+          {/* Pinned above this screen's own app bar while the studio is paused
+              for browsing — the clock stopping used to be invisible here. */}
+          <StudioBrowseBar onReturn={returnToStudio} />
           <header className="m3-top-app-bar">
             <button className="back-btn" onClick={pop} aria-label="Back">
               <ArrowLeftIcon />
@@ -632,6 +689,11 @@ export function App() {
             <ErrorBoundary key={pushed}>{node}</ErrorBoundary>
           </main>
         </div>
+        {/* The studio's full-screen states belong at every altitude, not just on
+            the tab shell: a pushed screen used to render neither, so an idle
+            break here stopped the clock with nothing on screen to say so. */}
+        <BreakScreen />
+        <StudioSummary />
       </>
     );
   }
@@ -697,12 +759,6 @@ export function App() {
   })();
 
   const wideTab = tab === "library";
-  // The Library reached from the studio's "Play a piece" is part of that
-  // distraction-free flow, so the tab bar stays away there too — the studio
-  // mini-bar pins to the bottom in its place (see .app-shell.no-nav) and is the
-  // way back. Guarded on a live session: if the studio ends while you're
-  // browsing, the nav returns rather than leaving you with no chrome at all.
-  const studioLibrary = tab === "library" && libraryFromStudio && studioActive;
   // The Karaoke tab is full-screen end to end: the door is an edge-to-edge ink
   // page with its own back arrow, and once a studio is open it becomes the room
   // (StudioView) with its own "Leave studio" control — so the nav stays out of
@@ -714,8 +770,16 @@ export function App() {
       {/* The shell carries the tab too, not just <main>: the page tone is painted
           on the shell so it fills the viewport even when the tab's content is
           shorter than the screen (see .app-shell.shell-* in styles.css). */}
-      <div className={["app-shell", `shell-${tab}`, studioLibrary ? "no-nav" : ""].join(" ")}>
+      <div
+        className={[
+          "app-shell",
+          `shell-${tab}`,
+          studioLibrary ? "no-nav" : "",
+          studioBrowsing ? "with-studio-bar" : "",
+        ].join(" ")}
+      >
         <OfflineBar />
+        <StudioBrowseBar onReturn={returnToStudio} />
         {showSheetPrompt && <SheetPrefsPrompt onDone={dismissSheetPrompt} />}
         <main
           key={tab}
