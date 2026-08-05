@@ -52,14 +52,13 @@ const VIS_LABEL: Record<StudioVisibility, string> = {
 
 /**
  * A warm line for the top of the room. Read off what's actually true — steps
- * ticked, time on the clock — so it never congratulates you for nothing; the
- * studio should feel like somewhere you're welcome, not a dashboard.
+ * ticked — so it never congratulates you for nothing; the studio should feel
+ * like somewhere you're welcome, not a dashboard.
  */
-function greeting(done: number, total: number, practisedMs: number): string {
+function greeting(done: number, total: number): string {
   if (!total) return "Your room. Play whatever you like.";
   if (done >= total) return "That's the whole set — lovely playing.";
   if (done > 0) return `${done} down, ${total - done} to go. Keep it rolling.`;
-  if (practisedMs > 0) return "Back for more — pick up where you like.";
   return "Take your time. Start whenever you're ready.";
 }
 
@@ -367,7 +366,7 @@ export function StudioView(props: StudioViewProps) {
           ) : (
             <span className="studio-live" role="status">
               <span className="studio-live-dot" aria-hidden="true" />
-              {greeting(completedSteps, steps.length, today)}
+              {greeting(completedSteps, steps.length)}
             </span>
           )}
           {shared && <span className={`studio-vis vis-${visibility}`}>{VIS_LABEL[visibility]}</span>}
