@@ -1,0 +1,322 @@
+/* ============================================================================
+   THE DEEP — abyss & bioluminescence
+   ----------------------------------------------------------------------------
+   Dark: the midnight ocean — blue-black water, bioluminescent teal, a pearl.
+   Light: the shallows — sea-glass morning, sun shafts through water.
+   Surfaces must stay in step with SKIN_BG in state/useTheme.ts
+   (--md-surface is LOCKED: #e3edec light / #04080f dark).
+   The hero scene (heroes/DeepHero.tsx) draws with the --sk-* tokens below and
+   takes all of its idle motion from the keyframes at the bottom of this file.
+   ========================================================================== */
+
+/* ---- light (the shallows) ---- */
+html[data-skin="deep"] {
+  --accent: #0e7f74;
+  --on-accent: #eafaf7;
+  --mint-container: #d9e8e6;
+  --on-mint-container: #103a35;
+  --md-primary: #133c40;
+  --md-on-primary: #e7f3f1;
+  --md-secondary-container: #d9e8e6;
+  --md-on-secondary-container: #12262b;
+  --md-surface: #e3edec;
+  --md-surface-container-lowest: #f7fbfa;
+  --md-surface-container-low: #eaf2f1;
+  --md-surface-container: #eef5f4;
+  --md-surface-container-high: #f4f9f8;
+  --md-surface-container-highest: #fafdfc;
+  --md-on-surface: #12262b;
+  --md-on-surface-variant: #47646a;
+  --md-outline: #7d9599;
+  --md-outline-variant: #bfd2d1;
+
+  /* hero — nacre in morning water */
+  --sk-hero-hi: #ffffff;
+  --sk-hero-core: #e9f2f0;
+  --sk-hero-lo: #9dc3bf;
+  --sk-hero-glow: #0e7f74;
+  --sk-iris-a: #0e7f74;
+  --sk-iris-b: #6a5bd8;
+  --sk-iris-c: #d16a9b;
+  --sk-mote: #c9a23e; /* motes read as sun sparkles by day */
+  --sk-ray: #ffffff;
+  --sk-floor: #d3c7a4; /* sandy shallows */
+  --sk-floor-hi: #e6ddc0;
+  --sk-deep-kelp: #79a294;
+  --sk-deep-fish: #6c8b90;
+  --sk-deep-far: #9cb9bc; /* distant silhouettes (whale, lure stalk) */
+  --sk-deep-lure: #dfa63f;
+}
+
+/* ---- dark (the abyss) ---- */
+html[data-skin="deep"].dark {
+  --accent: #3fe0c8;
+  --on-accent: #04211c;
+  --mint-container: #0f2b33;
+  --on-mint-container: #bfe8e2;
+  --md-primary: #d7f3ee;
+  --md-on-primary: #062a26;
+  --md-secondary-container: #0f2233;
+  --md-on-secondary-container: #cfe8e4;
+  --md-surface: #04080f;
+  --md-surface-container-lowest: #030609;
+  --md-surface-container-low: #081020;
+  --md-surface-container: #0b1526;
+  --md-surface-container-high: #101c30;
+  --md-surface-container-highest: #15243c;
+  --md-on-surface: #dcebf2;
+  --md-on-surface-variant: #8fa9b8;
+  --md-outline: #4a6070;
+  --md-outline-variant: #22364a;
+
+  /* hero — nacre lit by its own bioluminescence */
+  --sk-hero-hi: #f6fffd;
+  --sk-hero-core: #bfe8e2;
+  --sk-hero-lo: #5fa39c;
+  --sk-hero-glow: #3fe0c8;
+  --sk-iris-a: #3fe0c8;
+  --sk-iris-b: #8b7cf0;
+  --sk-iris-c: #ff9ac4;
+  --sk-mote: #7ef0da;
+  --sk-ray: #9fd8e8;
+  --sk-floor: #16283c;
+  --sk-floor-hi: #1e3450;
+  --sk-deep-kelp: #1b4552;
+  --sk-deep-fish: #a8dbe8;
+  --sk-deep-far: #315575;
+  --sk-deep-lure: #ffd98a;
+}
+
+/* ---- atmosphere ------------------------------------------------------------
+   Light: sun through morning water — warm bloom top-left, soft sun bands
+   raking down, sea-glass deepening toward the bottom.
+   Dark: the descent — lighter blue up top, true abyss below, one teal bloom
+   where the surface was, a violet jelly-glow low right, and an ultra-faint
+   horizontal marine-snow lamination. --------------------------------------- */
+html[data-skin="deep"] .sk-atmo {
+  background:
+    radial-gradient(120% 65% at 50% -18%, rgba(255, 255, 255, 0.72), transparent 62%),
+    radial-gradient(90% 48% at 20% -8%, rgba(255, 243, 210, 0.5), transparent 56%),
+    repeating-linear-gradient(
+      104deg,
+      transparent 0 46px,
+      rgba(255, 255, 255, 0.12) 58px,
+      transparent 70px 122px
+    ),
+    linear-gradient(180deg, #f4faf9 0%, var(--md-surface) 46%, #cfe0dc 82%, #c3d7d2 100%);
+}
+html[data-skin="deep"].dark .sk-atmo {
+  background:
+    radial-gradient(110% 55% at 50% -14%, rgba(63, 224, 200, 0.14), transparent 60%),
+    radial-gradient(70% 45% at 82% 108%, rgba(139, 124, 240, 0.1), transparent 62%),
+    repeating-linear-gradient(
+      180deg,
+      transparent 0 3px,
+      rgba(159, 216, 232, 0.016) 3px 4px
+    ),
+    linear-gradient(180deg, #0b1c30 0%, #071120 28%, var(--md-surface) 58%, #010207 100%);
+}
+
+/* ---- hero scene: per-variant light levels --------------------------------
+   By day the shafts carry the scene and the far shapes sit in bright haze;
+   by night the rays are a memory of the surface and the glow does the work. */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-rays {
+  opacity: 0.55;
+}
+html[data-skin="deep"].dark .sk-hero-deep .sk-deep-rays {
+  opacity: 0.3;
+}
+html[data-skin="deep"] .sk-hero-deep .sk-deep-whale {
+  opacity: 0.5;
+}
+html[data-skin="deep"].dark .sk-hero-deep .sk-deep-whale {
+  opacity: 0.45;
+}
+html[data-skin="deep"] .sk-hero-deep .sk-deep-caustic {
+  opacity: 0.2;
+}
+html[data-skin="deep"].dark .sk-hero-deep .sk-deep-caustic {
+  opacity: 0.3;
+}
+
+/* ---- idle motion (transform/opacity only; 6–14s; all guarded below) ------ */
+
+/* the whole pearl breathes — a slow neutral-buoyancy rise and settle */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-pearl-g {
+  animation: deep-float 11s ease-in-out infinite alternate;
+}
+
+/* nacre luster slowly turns across the pearl's shoulder */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-sheen {
+  transform: rotate(-24deg); /* resting pose when motion is reduced */
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0.2;
+  animation: deep-luster 13s ease-in-out infinite alternate;
+}
+
+/* light shafts sway from their anchor at the surface */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-ray {
+  transform-box: fill-box;
+  transform-origin: 50% 0%;
+  animation: deep-ray 12s ease-in-out infinite alternate;
+}
+html[data-skin="deep"] .sk-hero-deep .sk-deep-ray:nth-of-type(2) {
+  animation-duration: 9.5s;
+  animation-delay: -4s;
+}
+html[data-skin="deep"] .sk-hero-deep .sk-deep-ray:nth-of-type(3) {
+  animation-duration: 14s;
+  animation-delay: -7s;
+}
+
+/* motes drift upward like slow plankton; three staggered tempos */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-mote {
+  animation: deep-mote 11s ease-in-out infinite alternate;
+}
+html[data-skin="deep"] .sk-hero-deep .sk-deep-mote-1 {
+  animation-duration: 13.5s;
+  animation-delay: -5s;
+}
+html[data-skin="deep"] .sk-hero-deep .sk-deep-mote-2 {
+  animation-duration: 8.5s;
+  animation-delay: -2.5s;
+}
+
+/* kelp sways from its roots */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-kelp path {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: deep-kelp 10s ease-in-out infinite alternate;
+}
+html[data-skin="deep"] .sk-hero-deep .sk-deep-kelp path:nth-of-type(odd) {
+  animation-duration: 12.5s;
+  animation-delay: -6s;
+}
+
+/* the school noses along together */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-school {
+  animation: deep-school 14s ease-in-out infinite alternate;
+}
+
+/* the whale barely moves — distance reads as slowness */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-whale {
+  animation: deep-far 14s ease-in-out infinite alternate;
+}
+
+/* the anglerfish lure blinks its invitation */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-lure-spark {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: deep-lure 7s ease-in-out infinite;
+}
+
+/* the caustic ring dilates with the water */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-caustic {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: deep-caustic 9s ease-in-out infinite alternate;
+}
+
+/* tier 9: the orbit ring shimmers — rationed iridescence at full earn */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-orbit {
+  opacity: 0.75;
+  animation: deep-orbit 11s ease-in-out infinite alternate;
+}
+
+@keyframes deep-float {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(-3px);
+  }
+}
+@keyframes deep-luster {
+  from {
+    transform: rotate(-31deg);
+    opacity: 0.15;
+  }
+  to {
+    transform: rotate(-17deg);
+    opacity: 0.27;
+  }
+}
+@keyframes deep-ray {
+  from {
+    transform: skewX(0deg);
+  }
+  to {
+    transform: skewX(2.5deg);
+  }
+}
+@keyframes deep-mote {
+  from {
+    transform: translate(0, 0);
+  }
+  to {
+    transform: translate(2px, -6px);
+  }
+}
+@keyframes deep-kelp {
+  from {
+    transform: rotate(-1.6deg);
+  }
+  to {
+    transform: rotate(1.8deg);
+  }
+}
+@keyframes deep-school {
+  from {
+    transform: translate(0, 0);
+  }
+  to {
+    transform: translate(9px, -4px);
+  }
+}
+@keyframes deep-far {
+  from {
+    transform: translate(0, 0);
+  }
+  to {
+    transform: translate(7px, 2px);
+  }
+}
+@keyframes deep-lure {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(1);
+  }
+  12% {
+    opacity: 1;
+    transform: scale(1.35);
+  }
+  24% {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+}
+@keyframes deep-caustic {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.045);
+  }
+}
+@keyframes deep-orbit {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 0.9;
+  }
+}
+
+/* ---- calm under reduced motion ------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  html[data-skin="deep"] .sk-hero-deep * {
+    animation: none !important;
+  }
+}
