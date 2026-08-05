@@ -10,6 +10,13 @@ import { initTheme } from "./state/useTheme.ts";
 import { initLocale, startI18n } from "./i18n.ts";
 import { initSentry } from "./boot/sentry.ts";
 import "./styles.css";
+// The identity skins (Settings → Appearance → UI style) — loaded after
+// styles.css so their equal-specificity overrides win by source order.
+import "./skins/skins.css";
+import "./skins/deep.css";
+import "./skins/hall.css";
+import "./skins/atelier.css";
+import "./skins/nocturne.css";
 
 // Apply the persisted theme (System/Light/Dark) before first paint; the theme
 // store also keeps the native status-bar STYLE in step.
