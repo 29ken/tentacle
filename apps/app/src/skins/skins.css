@@ -1,0 +1,1002 @@
+/* ============================================================================
+   SKINS — shared chrome for the identity UIs
+   ----------------------------------------------------------------------------
+   Active whenever <html> carries data-skin (deep / hall / atelier / nocturne —
+   classic sets NO attribute, so nothing here can touch the shipped UI). Each
+   identity's skins/<id>.css declares the design tokens (light + dark) and its
+   atmosphere; THIS file is the shared structure they all wear:
+
+     · re-registered type (working sans + ceremonial serif) and rounder shapes
+     · glow instead of shadow — depth comes from light, not lift
+     · an icon-only tab bar, a glassy floating session pill
+     · the hero home (.sk-home) and the collection overlay (.sk-collection)
+
+   Imported AFTER styles.css (main.tsx), so equal-specificity overrides win by
+   source order. Everything colors through tokens; the --sk-* hooks used by the
+   hero art get safe fallbacks here so a skin can't render holes.
+   ========================================================================== */
+
+/* ---- 1. Re-registers: the new UI reads as a different app ---------------- */
+
+html[data-skin] {
+  /* Working sans (the OS voice — SF on iOS); the serif stays for ceremony. */
+  --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-brand: system-ui, -apple-system, "Segoe UI", sans-serif;
+
+  /* Softer, larger shape scale. */
+  --shape-s: 12px;
+  --shape-m: 16px;
+  --shape-l: 24px;
+  --shape-xl: 28px;
+
+  /* Depth = glow. Skins tint --glow-hero; these stay structural. */
+  --elev-1: 0 0 0 1px color-mix(in srgb, var(--md-outline-variant) 55%, transparent),
+    0 8px 30px -18px var(--glow-hero);
+  --elev-2: 0 0 0 1px color-mix(in srgb, var(--md-outline-variant) 70%, transparent),
+    0 14px 44px -18px var(--glow-hero);
+
+  /* --sk-* fallbacks (each skin overrides with its own hues). */
+  --sk-hero-hi: color-mix(in srgb, #ffffff 85%, var(--accent));
+  --sk-hero-core: color-mix(in srgb, var(--accent) 45%, var(--md-surface-container-highest));
+  --sk-hero-lo: color-mix(in srgb, var(--accent) 25%, var(--md-surface));
+  --sk-hero-glow: var(--accent);
+  --sk-iris-a: var(--accent);
+  --sk-iris-b: color-mix(in srgb, var(--accent) 50%, #ffffff);
+  --sk-iris-c: var(--md-on-surface-variant);
+  --sk-sigil-hi: color-mix(in srgb, #ffffff 70%, var(--accent));
+  --sk-sigil-lo: var(--accent);
+  --sk-sigil-rim: color-mix(in srgb, var(--accent) 70%, #ffffff);
+  --sk-sigil-facet: #ffffff;
+  --sk-sigil-locked: var(--md-surface-container-high);
+  --sk-sigil-locked-rim: var(--md-outline-variant);
+}
+
+/* The classic parchment grain and the light-mode white page tabs are classic's
+   air — the identities bring their own. */
+html[data-skin] body::before {
+  display: none;
+}
+html[data-skin] .app-shell.shell-community,
+html[data-skin] .app-shell.shell-library,
+html[data-skin] .app-shell.shell-account {
+  background: var(--md-surface);
+}
+
+/* ---- 2. Tab bar → icon-only ---------------------------------------------- */
+
+html[data-skin] .bottom-nav {
+  gap: 6px;
+  padding-top: 10px;
+  background: color-mix(in srgb, var(--md-surface) 82%, transparent);
+  /* Color only (not border-top): the ≥700px floating dock draws a FULL border,
+     and recoloring one side would leave a seam at the pill's rounded corners. */
+  border-color: color-mix(in srgb, var(--md-outline-variant) 40%, transparent);
+  box-shadow: none;
+}
+
+/* Labels leave the eye but stay in the accessibility tree. */
+html[data-skin] .bottom-nav-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+html[data-skin] .bottom-nav-item {
+  color: color-mix(in srgb, var(--md-on-surface) 42%, transparent);
+}
+html[data-skin] .bottom-nav-item .bottom-nav-icon {
+  background: none;
+  width: 40px;
+  height: 40px;
+}
+html[data-skin] .bottom-nav-item.active {
+  color: var(--md-on-surface);
+}
+html[data-skin] .bottom-nav-item.active .bottom-nav-icon {
+  background: none;
+  color: var(--md-on-surface);
+  filter: drop-shadow(0 0 10px var(--glow-hero));
+}
+
+/* The raised center tab flattens — every destination is equal in this world. */
+html[data-skin] .bottom-nav-primary .bottom-nav-icon {
+  width: 40px;
+  height: 40px;
+  margin-top: 0;
+  margin-bottom: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  box-shadow: none;
+}
+html[data-skin] .bottom-nav-primary .bottom-nav-icon svg {
+  width: 26px;
+  height: 26px;
+}
+html[data-skin] .bottom-nav-primary.active .bottom-nav-icon {
+  background: none;
+  color: var(--md-on-surface);
+}
+
+/* ---- 3. Studio session → floating glass pill ----------------------------- */
+
+html[data-skin] .studio-minibar {
+  width: auto;
+  min-width: 230px;
+  max-width: calc(100% - 32px);
+  margin: 0 auto 10px;
+  padding: 10px 18px;
+  border-radius: var(--shape-full);
+  background: color-mix(in srgb, var(--md-surface-container-high) 72%, transparent);
+  color: var(--md-on-surface);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--md-outline-variant) 60%, transparent),
+    0 12px 36px -14px var(--glow-hero);
+}
+
+/* ---- 4. Panels, pills, segments ------------------------------------------ */
+
+html[data-skin] .panel {
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
+  box-shadow: none;
+}
+
+html[data-skin] .segmented {
+  border-radius: var(--shape-full);
+}
+
+/* ---- 5. The hero home ---------------------------------------------------- */
+
+.sk-home {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-height: 100dvh;
+  padding: calc(14px + env(safe-area-inset-top, 0px)) 18px 0;
+  isolation: isolate;
+}
+
+/* Atmosphere canvas — each skin paints its world onto this fixed layer. */
+.sk-atmo {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--md-surface);
+}
+
+.sk-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.sk-wordmark {
+  font-family: var(--font-display);
+  font-size: 24px;
+  letter-spacing: 0.01em;
+  color: var(--md-on-surface);
+}
+
+.sk-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sk-iconbtn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--md-surface-container-high) 70%, transparent);
+  color: var(--md-on-surface);
+  cursor: pointer;
+}
+.sk-iconbtn svg {
+  width: 20px;
+  height: 20px;
+}
+.sk-iconbtn:active {
+  transform: scale(0.94);
+}
+
+.sk-dot {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--md-error);
+}
+
+.sk-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 14px;
+  border: none;
+  border-radius: var(--shape-full);
+  background: color-mix(in srgb, var(--md-surface-container-high) 70%, transparent);
+  color: var(--md-on-surface);
+  font-family: var(--font-body);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sk-chip-glyph {
+  color: var(--accent);
+}
+
+/* The stage — one lit object, room to breathe. */
+.sk-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.sk-hero {
+  width: min(100%, 340px);
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+.sk-hero svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.sk-hero:active {
+  transform: scale(0.985);
+}
+
+.sk-rank {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+}
+
+/* Small-caps register — the quiet instrument labels. */
+.sk-label {
+  font-family: var(--font-body);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+
+/* Ceremonial register — the serif speaks only to confer. */
+.sk-rank-name {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 30px;
+  font-weight: 400;
+  line-height: 1.1;
+  color: var(--md-on-surface);
+}
+
+.sk-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding: 4px 0 0;
+}
+
+.sk-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Ambient numerals: big, light, slightly translucent — etched, not shouted. */
+.sk-stat-num {
+  font-family: var(--font-body);
+  font-size: 26px;
+  font-weight: 300;
+  letter-spacing: -0.02em;
+  color: color-mix(in srgb, var(--md-on-surface) 78%, transparent);
+}
+.sk-stat-num em {
+  font-style: normal;
+  font-size: 16px;
+  margin-left: 1px;
+  color: var(--md-on-surface-variant);
+}
+
+/* The one loud pill. */
+.sk-cta {
+  height: 54px;
+  border: none;
+  border-radius: var(--shape-full);
+  background: var(--md-on-surface);
+  color: var(--md-surface);
+  font-family: var(--font-body);
+  font-size: 17px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 10px 30px -12px var(--glow-hero);
+}
+.sk-cta:active {
+  transform: scale(0.98);
+}
+
+.sk-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
+  border-radius: var(--shape-xl);
+  background: color-mix(in srgb, var(--md-surface-container) 88%, transparent);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sk-next-text {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.sk-next-frac {
+  font-size: 13px;
+  color: var(--md-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Progress hairline — the rationed iridescence lives here. */
+.sk-track {
+  height: 3px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--md-outline-variant) 45%, transparent);
+}
+.sk-track > span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--sk-iris-a), var(--sk-iris-b), var(--sk-iris-c));
+}
+
+.sk-tools {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+
+.sk-tool {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 4px 12px;
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 50%, transparent);
+  border-radius: var(--shape-l);
+  background: color-mix(in srgb, var(--md-surface-container) 80%, transparent);
+  color: var(--md-on-surface);
+  cursor: pointer;
+}
+.sk-tool:active {
+  transform: scale(0.96);
+}
+.sk-tool-art {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+.sk-tool-art svg {
+  width: 20px;
+  height: 20px;
+}
+.sk-tool-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--md-on-surface-variant);
+}
+
+.sk-recent {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sk-recent-head {
+  padding-left: 2px;
+}
+
+.sk-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 50%, transparent);
+  border-radius: var(--shape-l);
+  background: color-mix(in srgb, var(--md-surface-container) 80%, transparent);
+  color: var(--md-on-surface);
+  font-family: var(--font-body);
+  font-size: 15px;
+  cursor: pointer;
+  text-align: left;
+}
+.sk-row:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.sk-row-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sk-row-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--md-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+.sk-row-side svg {
+  width: 16px;
+  height: 16px;
+}
+
+.sk-tail {
+  height: calc(var(--nav-h) + 26px + env(safe-area-inset-bottom, 0px));
+}
+
+/* Greeting over the wordmark. */
+.sk-id {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.sk-hello {
+  font-size: 12px;
+  color: var(--md-on-surface-variant);
+}
+
+/* Bell badge with a count (classic parity). */
+.sk-badge {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--md-error);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The stat row doubles as the door to the account (quests/badges live there). */
+.sk-stats {
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+
+/* Level + quests hairline. */
+.sk-level {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 0 2px;
+  border: none;
+  background: none;
+  cursor: pointer;
+  text-align: left;
+}
+
+/* Sign-in invite (classic HomeWidgets CTA, in this world's voice). */
+.sk-signin {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 16px;
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
+  border-radius: var(--shape-l);
+  background: color-mix(in srgb, var(--md-surface-container) 88%, transparent);
+  color: var(--md-on-surface);
+  cursor: pointer;
+  text-align: left;
+}
+.sk-signin-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+.sk-signin-icon svg {
+  width: 18px;
+  height: 18px;
+}
+.sk-signin-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+.sk-signin-text strong {
+  font-size: 15px;
+}
+.sk-signin-text span {
+  font-size: 12.5px;
+  color: var(--md-on-surface-variant);
+}
+.sk-signin > svg {
+  width: 16px;
+  height: 16px;
+  color: var(--md-on-surface-variant);
+}
+
+/* Section heads shared by Today / recent / community cards. */
+.sk-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.sk-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sk-more svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* Today card — plan bar + checklist. */
+.sk-today-side {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.sk-today-count {
+  font-size: 12px;
+  color: var(--md-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+
+.sk-plan {
+  display: flex;
+  gap: 3px;
+  height: 46px;
+}
+.sk-plan-seg {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+  padding: 0 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--md-surface-container-high));
+  color: var(--md-on-surface);
+  overflow: hidden;
+  text-align: left;
+}
+button.sk-plan-seg {
+  cursor: pointer;
+}
+.sk-plan-title {
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sk-plan-min {
+  font-size: 11px;
+  color: var(--md-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+
+.sk-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--md-on-surface);
+  cursor: pointer;
+  text-align: left;
+}
+.sk-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14.5px;
+}
+.sk-step-check {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--md-outline) 70%, transparent);
+  color: var(--on-accent);
+  flex: none;
+}
+.sk-step.is-done .sk-step-check {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.sk-step-check svg {
+  width: 12px;
+  height: 12px;
+}
+.sk-step.is-done .sk-step-title {
+  color: var(--md-on-surface-variant);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--md-on-surface-variant) 55%, transparent);
+}
+.sk-step-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sk-step-next {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: var(--shape-full);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* Featured resume — the one big "continue" card. */
+.sk-featured {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  border-radius: var(--shape-xl);
+  background: color-mix(in srgb, var(--md-surface-container) 90%, transparent);
+  color: var(--md-on-surface);
+  cursor: pointer;
+  text-align: left;
+  box-shadow: 0 10px 30px -18px var(--glow-hero);
+}
+.sk-featured-art {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+  font-family: var(--font-display);
+  font-size: 22px;
+  flex: none;
+}
+.sk-featured-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.sk-featured-title {
+  font-size: 15.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sk-featured-sub {
+  font-size: 12.5px;
+  color: var(--md-on-surface-variant);
+}
+.sk-featured-go {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: var(--md-on-surface);
+  color: var(--md-surface);
+  flex: none;
+}
+.sk-featured-go svg {
+  width: 18px;
+  height: 18px;
+}
+
+.sk-recent-empty {
+  align-items: flex-start;
+}
+.sk-recent-empty-sub {
+  font-size: 12.5px;
+  color: var(--md-on-surface-variant);
+}
+
+/* Grade chip on resume rows — the grade tokens stay semantic across skins. */
+.sk-grade {
+  min-width: 30px;
+  padding: 2px 7px;
+  border-radius: var(--shape-full);
+  text-align: center;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.sk-grade-green {
+  background: var(--grade-green-container);
+  color: var(--grade-green-on);
+}
+.sk-grade-yellow {
+  background: var(--grade-yellow-container);
+  color: var(--grade-yellow-on);
+}
+.sk-grade-red {
+  background: var(--grade-red-container);
+  color: var(--grade-red-on);
+}
+
+/* Community peek. */
+.sk-avatars {
+  display: flex;
+}
+.sk-avatar {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid var(--md-surface);
+  background: color-mix(in srgb, var(--accent) 20%, var(--md-surface-container-high));
+  color: var(--md-on-surface);
+  font-size: 12px;
+  font-weight: 700;
+  overflow: hidden;
+}
+.sk-avatar + .sk-avatar {
+  margin-left: -8px;
+}
+.sk-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.sk-community-line {
+  font-size: 13.5px;
+  color: var(--md-on-surface-variant);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sk-community-line strong {
+  color: var(--md-on-surface);
+}
+
+/* ---- 6. The collection --------------------------------------------------- */
+
+.sk-collection {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  background: var(--md-surface);
+  overflow-y: auto;
+  animation: sk-rise 260ms var(--emph-decel);
+}
+
+@keyframes sk-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.sk-collection-top {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: calc(14px + env(safe-area-inset-top, 0px)) 18px 10px;
+}
+
+.sk-collection-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sk-collection-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 400;
+  color: var(--md-on-surface);
+}
+
+.sk-collection-body {
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+  padding: 10px 18px calc(30px + env(safe-area-inset-bottom, 0px));
+}
+
+.sk-ladder {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sk-ladder-row {
+  display: grid;
+  grid-template-columns: 40px 1fr;
+  grid-template-areas: "sigil text" "sigil track";
+  column-gap: 14px;
+  row-gap: 8px;
+  align-items: center;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 50%, transparent);
+  border-radius: var(--shape-l);
+  background: color-mix(in srgb, var(--md-surface-container) 80%, transparent);
+}
+.sk-ladder-row.is-earned {
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  box-shadow: 0 0 24px -10px var(--glow-hero);
+}
+.sk-ladder-row .sk-sigil {
+  grid-area: sigil;
+  width: 40px;
+  height: 40px;
+}
+.sk-ladder-text {
+  grid-area: text;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.sk-ladder-row .sk-track {
+  grid-area: track;
+}
+.sk-ladder-name {
+  font-family: var(--font-display);
+  font-size: 18px;
+  color: var(--md-on-surface);
+}
+.sk-ladder-row:not(.is-earned) .sk-ladder-name {
+  color: var(--md-on-surface-variant);
+  font-family: var(--font-body);
+  font-size: 15px;
+}
+.sk-ladder-sub {
+  font-size: 12px;
+  color: var(--md-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- 7. Settings — UI-style picker ---------------------------------------
+   Used by SettingsView (settings branch). Unscoped on purpose: the picker must
+   render in EVERY skin including classic — it's how you walk between worlds.
+   Swatches carry their identity's colors literally, since the target skin's
+   tokens aren't active while you're choosing it. */
+
+.skin-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.skin-option {
+  display: grid;
+  grid-template-columns: 44px 1fr;
+  grid-template-areas: "swatch name" "swatch sub";
+  column-gap: 12px;
+  row-gap: 2px;
+  align-items: center;
+  padding: 12px 14px;
+  border: 1.5px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+}
+.skin-option-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 8px 24px -14px var(--glow-hero);
+}
+.skin-option:active {
+  transform: scale(0.99);
+}
+
+.skin-swatch {
+  grid-area: swatch;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+.skin-swatch[data-skin-swatch="classic"] {
+  background: linear-gradient(135deg, #e8dbc0 0%, #e8dbc0 49%, #100c0a 51%, #100c0a 100%);
+}
+.skin-swatch[data-skin-swatch="deep"] {
+  background: radial-gradient(circle at 32% 30%, #f6fffd 0%, #bfe8e2 18%, transparent 40%),
+    linear-gradient(160deg, #0b2233 0%, #04080f 60%, #123a3a 100%);
+}
+.skin-swatch[data-skin-swatch="hall"] {
+  background: radial-gradient(80% 60% at 50% 0%, rgba(255, 217, 143, 0.75), transparent 55%),
+    linear-gradient(180deg, #171110 0%, #0d0a09 100%);
+}
+.skin-swatch[data-skin-swatch="atelier"] {
+  background: linear-gradient(180deg, #d9c096 0%, #d9c096 44%, #c4801f 56%, #7c4610 100%);
+}
+.skin-swatch[data-skin-swatch="nocturne"] {
+  background: radial-gradient(circle at 68% 26%, #f4f6fc 0%, #f4f6fc 12%, transparent 24%),
+    radial-gradient(circle at 30% 60%, rgba(233, 238, 251, 0.8) 0%, transparent 6%),
+    radial-gradient(circle at 48% 34%, rgba(233, 238, 251, 0.7) 0%, transparent 5%),
+    linear-gradient(180deg, #0a1020 0%, #060911 100%);
+}
+
+.skin-option-name {
+  grid-area: name;
+  font-weight: 600;
+  font-size: 15px;
+}
+.skin-option-sub {
+  grid-area: sub;
+  font-size: 12.5px;
+  color: var(--md-on-surface-variant);
+}
+
+/* ---- 8. Calm under reduced motion ---------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .sk-collection {
+    animation: none;
+  }
+}

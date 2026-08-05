@@ -27,6 +27,8 @@ import {
 } from "./ui/icons.tsx";
 import { CommunityView } from "./community/CommunityView.tsx";
 import { HomeView } from "./home/HomeView.tsx";
+import { SkinHome } from "./skins/SkinHome.tsx";
+import { useTheme } from "./state/useTheme.ts";
 import { KaraokeView } from "./karaoke/KaraokeView.tsx";
 import { AccountView } from "./account/AccountView.tsx";
 import { GrowthTimelineView } from "./account/GrowthTimelineView.tsx";
@@ -210,6 +212,9 @@ export function App() {
   );
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
   useStudioLock(studioAdopted && lockDuringPractice);
+  // Which UI identity is active (Settings → Appearance). Classic renders the
+  // shipped HomeView; any skin swaps in the hero home (skins/SkinHome).
+  const skin = useTheme((s) => s.skin);
   const [tab, setTab] = useState<RootTab>("home");
   // The Library tab was opened from inside the studio ("Play a piece") rather than
   // from the nav — it then belongs to the studio flow and hides the tab bar.
@@ -702,6 +707,24 @@ export function App() {
   const tabNode = ((): ReactNode => {
     switch (tab) {
       case "home":
+        if (skin !== "classic")
+          return (
+            <SkinHome
+              onOpenTuner={() => push("tuner")}
+              onOpenMetronome={() => push("metronome")}
+              onOpenNotifications={() => push("notifications")}
+              onOpenSettings={() => push("settings")}
+              onOpenScales={() => push("scales")}
+              onOpenKaraoke={() => selectTab("karaoke")}
+              onOpenPracticeSet={() => push("practiceset")}
+              onOpenCommunity={() => selectTab("community")}
+              onOpenAccount={() => selectTab("account")}
+              onSignIn={openWelcome}
+              onLaunchRef={(ref, title) => void launchRef(ref, title)}
+              onPlayScore={playScore}
+              onResumePiece={resumePiece}
+            />
+          );
         return (
           <HomeView
             onOpenTuner={() => push("tuner")}
