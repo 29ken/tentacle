@@ -33,6 +33,17 @@ describe("useTheme store", () => {
     expect(useTheme.getState().mode).toBe(mode);
   });
 
+  it("tracks the UI skin independently of mode", () => {
+    // (DOM effects — html[data-skin] — are guarded out in this node env.)
+    expect(useTheme.getState().skin).toBe("classic"); // default — the shipped UI
+    const mode = useTheme.getState().mode;
+    useTheme.getState().setSkin("deep");
+    expect(useTheme.getState().skin).toBe("deep");
+    expect(useTheme.getState().mode).toBe(mode); // mode untouched
+    useTheme.getState().setSkin("classic"); // reset for other tests
+    expect(useTheme.getState().skin).toBe("classic");
+  });
+
   it("clamps and persists the accessibility text scale", () => {
     expect(useTheme.getState().textScale).toBe(1); // default
     useTheme.getState().setTextScale(1.3);
