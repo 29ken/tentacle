@@ -8979,22 +8979,26 @@ html.dark {
   text-align: left;
   cursor: pointer;
 }
-/* The colour takes the height the square gains, so the info row stays pinned to
-   the bottom edge rather than floating in the middle of an empty card. */
+/* The colour band is only the card's top third — the body below stays surface,
+   as on a Google Classroom card. */
 .class-card-banner {
   display: flex;
-  flex: 1;
-  min-height: 0;
+  flex: 0 0 auto;
+  min-height: 34%;
   flex-direction: column;
   gap: 2px;
-  padding: 14px 14px 18px;
+  padding: 14px 14px 12px;
   background: var(--accent-community);
   color: #fff;
 }
 .class-card-name {
   font-weight: 700;
-  font-size: 1.05rem;
-  line-height: 1.25;
+  font-size: 1.3rem;
+  line-height: 1.2;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .class-card-owner {
   font-size: 0.82rem;
@@ -9004,7 +9008,7 @@ html.dark {
    Classroom card. */
 .class-card-avatar {
   align-self: flex-end;
-  margin: -22px 14px 0;
+  margin: -32px 14px 0;
   z-index: 1;
 }
 .class-card-avatar .avatar {
@@ -9012,11 +9016,23 @@ html.dark {
 }
 .class-card-body {
   display: flex;
-  align-items: center;
+  flex: 1;
+  min-height: 0;
+  align-items: flex-start;
   gap: 8px;
   flex-wrap: wrap;
-  padding: 2px 14px 12px;
-  min-height: 40px;
+  padding: 4px 14px 8px;
+}
+/* Google Classroom's card ends in a divided action bar; ours carries the counts
+   (or the pending card's Cancel) instead of icon buttons. */
+.class-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-height: 48px;
+  padding: 6px 14px;
+  border-top: 1px solid var(--md-outline-variant, color-mix(in srgb, var(--md-on-surface) 14%, transparent));
 }
 .class-card-pending {
   opacity: 0.85;
