@@ -5,6 +5,7 @@ import { apiBaseUrl, defaultApiBaseUrl, setApiBaseUrl } from "../api/client.ts";
 import { community } from "../api/community.ts";
 import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
 import { useTheme, type ThemeMode } from "../state/useTheme.ts";
+import { SKINS } from "../skins/index.ts";
 import { useHomeLayout, type HomeLayout } from "../state/useHomeLayout.ts";
 import { useStreakOverride } from "../state/useStreakOverride.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
@@ -783,6 +784,8 @@ export function SettingsView({
 }) {
   const mode = useTheme((s) => s.mode);
   const setMode = useTheme((s) => s.setMode);
+  const skin = useTheme((s) => s.skin);
+  const setSkin = useTheme((s) => s.setSkin);
   const homeLayout = useHomeLayout((s) => s.layout);
   const setHomeLayout = useHomeLayout((s) => s.setLayout);
   const streakOverride = useStreakOverride((s) => s.value);
@@ -828,6 +831,35 @@ export function SettingsView({
           ))}
         </div>
         <p className="hint">{t("theme.hint")}</p>
+        <div className="row" style={{ marginTop: 18 }}>
+          <strong>{t("uistyle.title")}</strong>
+        </div>
+        <div className="skin-picker" role="radiogroup" aria-label={t("uistyle.title")}>
+          <button
+            role="radio"
+            aria-checked={skin === "classic"}
+            className={`skin-option ${skin === "classic" ? "skin-option-active" : ""}`}
+            onClick={() => setSkin("classic")}
+          >
+            <span className="skin-swatch" data-skin-swatch="classic" aria-hidden="true" />
+            <span className="skin-option-name">{t("uistyle.classic")}</span>
+            <span className="skin-option-sub">{t("uistyle.classic.sub")}</span>
+          </button>
+          {SKINS.map((s) => (
+            <button
+              key={s.id}
+              role="radio"
+              aria-checked={skin === s.id}
+              className={`skin-option ${skin === s.id ? "skin-option-active" : ""}`}
+              onClick={() => setSkin(s.id)}
+            >
+              <span className="skin-swatch" data-skin-swatch={s.id} aria-hidden="true" />
+              <span className="skin-option-name">{s.name}</span>
+              <span className="skin-option-sub">{s.tagline}</span>
+            </button>
+          ))}
+        </div>
+        <p className="hint">{t("uistyle.hint")}</p>
         <div className="row" style={{ marginTop: 18 }}>
           <strong>{t("home.title")}</strong>
         </div>
