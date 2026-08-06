@@ -1,8 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, type CSSProperties } from "react";
 import { ArrowLeftIcon, CheckIcon, PauseIcon, PlayIcon } from "../ui/icons.tsx";
 import { StreakFlame } from "../quests/widgets.tsx";
-import { StudioProgress } from "./StudioProgress.tsx";
-import { clockParts, weekBars } from "./studioStats.ts";
+import { clockParts, sessionFocus } from "./studioStats.ts";
 import { STEP_TOOL, TOOLS, stepIcon, type Tool } from "./studioTools.tsx";
 import { useStudioSession } from "../state/useStudioSession.ts";
 import { useStudioRoom } from "../state/useStudioPresence.ts";
@@ -206,24 +205,29 @@ function ToolButton({ tool, onLaunch }: { tool: Tool; onLaunch: (tool: Tool) => 
   );
 }
 
-/** The week's practice, one column a day — Monday to Sunday, today ringed. */
-function WeekBars({ bars }: { bars: ReturnType<typeof weekBars> }) {
-  const peak = Math.max(...bars.map((b) => b.ms), 1);
+/**
+ * The session's focus as a ring — the header's honest percentage: how unbroken
+ * today's playing has been (time on task, longest run, interruption cadence —
+ * see sessionFocus). Too little played to judge yet → an empty ring and a dash,
+ * never a confident number built on ninety seconds.
+ */
+function FocusRing({ pct }: { pct: number | null }) {
   return (
-    <div className="studio-week">
-      <span className="studio-week-label">This week</span>
-      <div className="studio-bars">
-        {bars.map((b) => (
-          <span
-            key={b.key}
-            className={["studio-bar", b.ms ? "" : "is-empty", b.isToday ? "is-today" : ""].join(" ")}
-            title={`${b.letter}: ${Math.round(b.ms / 60000)} min`}
-          >
-            <i style={{ height: b.ms ? `${Math.max(6, (b.ms / peak) * 100)}%` : "3px" }} />
-            <span>{b.letter}</span>
-          </span>
-        ))}
-      </div>
+    <div className="studio-focus" title="How unbroken this session's playing has been">
+      <span
+        className="studio-focus-ring"
+        style={{ "--p": pct ?? 0 } as CSSProperties}
+        role="img"
+        aria-label={
+          pct == null ? "Focus appears after a few minutes of playing" : `Focus ${pct} percent`
+        }
+      >
+        <span className="studio-focus-in">
+          <span className="studio-focus-value">{pct == null ? "—" : pct}</span>
+          {pct != null && <span className="studio-focus-unit">%</span>}
+        </span>
+      </span>
+      <span className="studio-focus-label">Focus</span>
     </div>
   );
 }
@@ -239,6 +243,10 @@ export function StudioView(props: StudioViewProps) {
   const session = useStudioSession((s) => s.session);
   const onBreak = useStudioSession((s) => s.onBreak);
   const totals = useStudioSession((s) => s.totals);
+  const sessionMs = useStudioSession((s) => s.sessionMs);
+  const sessionBreakMs = useStudioSession((s) => s.sessionBreakMs);
+  const sessionEvents = useStudioSession((s) => s.sessionEvents);
+  const breakSince = useStudioSession((s) => s.breakSince);
   const leave = useStudioSession((s) => s.leave);
   const startBreak = useStudioSession((s) => s.startBreak);
   const setActiveTool = useStudioSession((s) => s.setActiveTool);
@@ -255,9 +263,6 @@ export function StudioView(props: StudioViewProps) {
   const runs = useHistory((s) => s.runs);
   const frozenDays = useGamification((s) => s.frozenDays);
   const streakOverride = useStreakOverride((s) => s.value);
-  // Achievements unlocked, straight off the badge map the gamification engine
-  // already maintains (id → unlock date).
-  const achievements = useGamification((s) => Object.keys(s.unlocked).length);
 
   // Showing the lobby = not inside a tool right now; clear what we report.
   useEffect(() => {
@@ -322,13 +327,18 @@ export function StudioView(props: StudioViewProps) {
   // server allows (internal/demo). Everyone else never sees this entry point.
   const visible = TOOLS.filter((t) => t.onOpen !== "onOpenLessons" || lessonsOn);
   const clock = clockParts(today);
-  const bars = weekBars(totals);
+  // The running break is added at render time so the score decays while you're
+  // away. The clock's per-second accrual re-renders this view whenever the
+  // score could rise; while paused, the break screen covers the lobby anyway.
+  const breakNowMs =
+    sessionBreakMs + (onBreak && breakSince != null ? Math.max(0, Date.now() - breakSince) : 0);
+  const focus = sessionFocus({ activeMs: sessionMs, breakMs: breakNowMs, events: sessionEvents });
   const completedSteps = steps.filter((s) => doneToday.includes(s.id)).length;
 
   return (
     <div className="studio">
-      {/* Stat header: the clock, then the week, then the streak. Bars sit
-          between the number and the flame so the eye runs time → trend →
+      {/* Stat header: the clock, then focus, then the streak. The ring sits
+          between the number and the flame so the eye runs time → attention →
           reward, and the streak lands last as the payoff. */}
       <header className="studio-head">
         <div className="studio-head-top">
@@ -345,7 +355,7 @@ export function StudioView(props: StudioViewProps) {
             </span>
           </div>
 
-          <WeekBars bars={bars} />
+          <FocusRing pct={focus.pct} />
 
           {streak > 0 && (
             <div className="studio-streak" title={`${streak} day practice streak`}>
@@ -404,8 +414,6 @@ export function StudioView(props: StudioViewProps) {
         onStart={startStep}
         onEdit={props.onOpenPracticeSet}
       />
-
-      <StudioProgress runs={runs} weekMs={week} achievements={achievements} />
 
       {shared &&
         (room ? (
