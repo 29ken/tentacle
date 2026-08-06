@@ -31,12 +31,26 @@ action (`aws` CLI, CloudFormation deploys, SDK calls, console instructions):
   a new remote branch on GitHub (or *delete* an existing one) — pick an existing branch from the map
   instead. For a genuinely new section, re-run the push once with `TENTACLE_ALLOW_GIT=1` to confirm.
 - Make **small commits**, each with a **concise imperative message**.
-- At the end of the day, **push** every section branch that received new commits. **Do not merge
-  to `main` yourself** — the user reviews and merges the PRs on GitHub.
-- `gh` **is** authenticated on Ken's Mac (as `29ken`), so after pushing you **may open the PR**:
-  `gh pr create --base main --head <section>`. Allowed subcommands are `gh pr`
-  create/list/view/status/diff, `gh auth status`, `gh repo view` — **`gh pr merge` is denied**
-  in `.claude/settings.json`, because merging stays the user's call.
+- At the end of the day, **push** every section branch that received new commits, open its PR,
+  and **merge the PR yourself once CI is green**. `main` still moves **only** through PR merges —
+  never a direct push (the `git-guardrails` hook blocks pushes to `main`).
+- `gh` **is** authenticated on Ken's Mac (as `29ken`), so after pushing, **open and merge the PR
+  yourself**:
+
+  ```bash
+  gh pr create --base main --head <section>
+  gh pr checks <number> --watch        # wait for CI (runs on every PR to main)
+  gh pr merge <number> --merge         # merge commit — matches the repo's history
+  ```
+
+  Merge rules:
+  - **Only merge green.** A failing or errored check means fix and re-push — never merge red,
+    never `--admin`. (CI flakes on the contended self-hosted runner do happen — re-run the
+    check once before assuming your change broke it.)
+  - **Merge commits only** (`--merge`) — never `--squash` or `--rebase`; the history is merge
+    commits and squashing would strand section branches.
+  - **Never `--delete-branch`** — section branches are long-lived and get reused.
+  - If Ken said he wants to look at something before it lands, leave that PR open for him.
 
 ## Section → branch map
 
@@ -91,7 +105,7 @@ git log --oneline main..<section>             # commits on the branch not yet on
 git log --oneline origin/<section>..<section> # local commits not yet pushed
 ```
 
-**Pull / stay in sync** — after the user merges PRs on GitHub, refresh local `main` and replay your
+**Pull / stay in sync** — after PRs merge (yours or the user's), refresh local `main` and replay your
 section branch on top so you keep building on the latest:
 
 ```bash
@@ -108,8 +122,7 @@ git commit -m "community: fix feed pagination"
 
 **Push** — `git push -u origin <section>` (never force-push a shared branch).
 
-**End of day** — for **every** section branch that received commits not yet on `main`, push it so
-the user can merge the PR:
+**End of day** — for **every** section branch that received commits not yet on `main`, push it:
 
 ```bash
 for b in $(git for-each-ref --format='%(refname:short)' refs/heads); do
@@ -118,8 +131,9 @@ for b in $(git for-each-ref --format='%(refname:short)' refs/heads); do
 done
 ```
 
-Then report each pushed branch and its commit summaries so the user can open the PRs.
-**Never merge to `main` yourself.**
+Then open a PR for each pushed branch, merge each once its checks pass (see "How work reaches
+`main`"), and report what merged — branch, PR number, commit summaries. **Never push directly
+to `main`** — it only moves through PR merges.
 
 ## Rules
 
@@ -191,7 +205,7 @@ afterwards (revert your overlay; put back any WIP that `cap sync` rewrote, e.g. 
 Worktrees under `.claude/worktrees/` are fine for **isolation** (parallel jobs, a clean checkout).
 But the **branch you commit to must be an existing section branch from the map** — do **not** create
 a new `worktree-*` / topic branch for committed work and PR from it. If you isolate in a worktree,
-base it on (or reset it to) the section branch and push *that section branch*; the user PRs through
+base it on (or reset it to) the section branch and push *that section branch*; PRs go through
 the existing section branches, never a one-off branch. (Pre-existing `worktree-*` branches on the
 remote predate this rule — don't add more.)
 
@@ -202,5 +216,8 @@ git fetch --all --prune
 git switch -c <section> origin/main          # new section branch
 git switch <section>                         # existing section branch
 git add <paths> && git commit -m "<section>: <concise change>"
-git push -u origin <section>                 # push; the user merges the PR
+git push -u origin <section>                 # push the section branch
+gh pr create --base main --head <section>    # open the PR
+gh pr checks <n> --watch                     # wait for CI
+gh pr merge <n> --merge                      # merge once green (merge commit, no --delete-branch)
 ```
