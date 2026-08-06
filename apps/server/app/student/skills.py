@@ -112,7 +112,11 @@ def _seed() -> None:
         SkillDef("shifting", "Shifting", "left_hand",
                  "Moving cleanly and accurately between positions.",
                  edges=_pre("intonation"),
-                 observable_via=("vision", "teacher")),
+                 # A generic take can't say which note was a shift, but the
+                 # shift-and-return DRILL can: every second note is the landing
+                 # after a shift, so the drill's own accuracy is the skill. Seeded
+                 # from the placement's shifting probe only (baseline._DRILL_SKILLS).
+                 observable_via=("graded_take", "vision", "teacher")),
         SkillDef("double_stops", "Double stops", "left_hand",
                  "Tuning and balancing two simultaneous pitches.",
                  edges=_pre("intonation", "shifting")),
@@ -122,7 +126,10 @@ def _seed() -> None:
         SkillDef("string_crossing", "String crossing", "right_hand",
                  "Clean level changes between strings without extra noise.",
                  edges=_pre("bow_control"),
-                 observable_via=("vision", "teacher")),
+                 # Same drill argument as `shifting`: in a bariolage every note is
+                 # a crossing, so a fumbled one shows up as the missed or late note
+                 # it caused. Seeded from the placement's crossing probe only.
+                 observable_via=("graded_take", "vision", "teacher")),
         SkillDef("articulation", "Articulation", "right_hand",
                  "Realising the score's attack markings — staccato, legato, accents.",
                  edges=_pre("bow_control"),

@@ -32,9 +32,11 @@ action (`aws` CLI, CloudFormation deploys, SDK calls, console instructions):
   instead. For a genuinely new section, re-run the push once with `TENTACLE_ALLOW_GIT=1` to confirm.
 - Make **small commits**, each with a **concise imperative message**.
 - At the end of the day, **push** every section branch that received new commits. **Do not merge
-  to `main` yourself** — the user opens, reviews, and merges the PRs on GitHub.
-- `gh` is not authenticated in this environment, so use plain `git push` (not `gh pr create`).
-  Opening PRs automatically would require `gh auth login` or a `GH_TOKEN`.
+  to `main` yourself** — the user reviews and merges the PRs on GitHub.
+- `gh` **is** authenticated on Ken's Mac (as `29ken`), so after pushing you **may open the PR**:
+  `gh pr create --base main --head <section>`. Allowed subcommands are `gh pr`
+  create/list/view/status/diff, `gh auth status`, `gh repo view` — **`gh pr merge` is denied**
+  in `.claude/settings.json`, because merging stays the user's call.
 
 ## Section → branch map
 
