@@ -64,13 +64,9 @@ export function ClassroomsTab({
                 </span>
               </span>
               <span className="class-card-avatar" aria-hidden="true">
-                <ClassAvatar name={c.name} size={44} />
+                <ClassAvatar name={c.name} size={64} />
               </span>
               <span className="class-card-body">
-                <span className="hint" style={{ margin: 0 }}>
-                  {c.member_count} {c.member_count === 1 ? "member" : "members"} ·{" "}
-                  {c.assignment_count} {c.assignment_count === 1 ? "assignment" : "assignments"}
-                </span>
                 {c.role === "teacher" && (c.pending_count ?? 0) > 0 && (
                   <span
                     className="chip"
@@ -79,6 +75,12 @@ export function ClassroomsTab({
                     {c.pending_count} {c.pending_count === 1 ? "request" : "requests"}
                   </span>
                 )}
+              </span>
+              <span className="class-card-footer">
+                <span className="hint" style={{ margin: 0 }}>
+                  {c.member_count} {c.member_count === 1 ? "member" : "members"} ·{" "}
+                  {c.assignment_count} {c.assignment_count === 1 ? "assignment" : "assignments"}
+                </span>
               </span>
             </button>
           ),
@@ -116,12 +118,14 @@ function PendingClassCard({
         <span className="class-card-owner">{cls.owner.display_name}</span>
       </span>
       <span className="class-card-avatar" aria-hidden="true">
-        <ClassAvatar name={cls.name} size={44} />
+        <ClassAvatar name={cls.name} size={64} />
       </span>
       <span className="class-card-body">
-        <span className="hint" style={{ margin: 0, flex: 1 }}>
+        <span className="hint" style={{ margin: 0 }}>
           Waiting for {cls.owner.display_name} to approve you
         </span>
+      </span>
+      <span className="class-card-footer">
         <button className="text-btn danger" onClick={cancel} disabled={busy}>
           {busy ? "…" : "Cancel"}
         </button>
