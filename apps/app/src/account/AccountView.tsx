@@ -6,6 +6,7 @@ import { formatPractisedTime } from "../state/studioTime.ts";
 import { HistoryView } from "../history/HistoryView.tsx";
 import { QuestsView } from "../quests/QuestsView.tsx";
 import { YourSkillsCard } from "./YourSkillsCard.tsx";
+import { Avatar } from "../community/CommunityView.tsx";
 import { ChevronRightIcon, PersonIcon } from "../ui/icons.tsx";
 
 /**
@@ -75,13 +76,9 @@ export function AccountView({
         onClick={onOpenProfile}
         aria-label="Open your public profile"
       >
-        <span className="account-avatar" aria-hidden="true">
-          {user.avatar ? (
-            <img src={user.avatar} alt="" className="avatar-img" />
-          ) : (
-            <PersonIcon filled />
-          )}
-        </span>
+        {/* Same face as everywhere else: the picture when set, else the
+            initial-letter circle — not a generic person glyph. */}
+        <Avatar name={user.display_name} size={52} url={user.avatar || undefined} />
         <div className="account-id">
           <strong>{user.display_name}</strong>
           <span className="post-handle mono">@{user.username}</span>
