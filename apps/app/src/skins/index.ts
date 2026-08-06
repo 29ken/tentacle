@@ -12,7 +12,7 @@
 import type { ComponentType } from "react";
 import type { Skin } from "../state/useTheme.ts";
 import type { HeroStats } from "./milestones.ts";
-import { DeepHero } from "./heroes/DeepHero.tsx";
+import { InkyHero } from "./deep/InkyHero.tsx";
 import { HallHero } from "./heroes/HallHero.tsx";
 import { AtelierHero } from "./heroes/AtelierHero.tsx";
 import { NocturneHero } from "./heroes/NocturneHero.tsx";
@@ -43,10 +43,10 @@ export const SKINS: SkinMeta[] = [
   {
     id: "deep",
     name: "The Deep",
-    tagline: "An abyss lit by what you practice — your pearl grows with every dive.",
+    tagline: "An abyss lit by what you practice — Inky grows with every dive.",
     axisLabel: "Depth",
     sessionWord: "dive",
-    hero: DeepHero,
+    hero: InkyHero,
   },
   {
     id: "hall",
