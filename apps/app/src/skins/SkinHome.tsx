@@ -59,7 +59,10 @@ import {
 import { useHeroStats } from "./useHeroStats.ts";
 import { SkinCollection } from "./SkinCollection.tsx";
 import { Den } from "./deep/Den.tsx";
+import { pendingAwards, useDeepAwards } from "./deep/awards.ts";
 import { pendingCeremonies, useDeepState } from "./deep/deepState.ts";
+import { dayKey } from "../state/studioTime.ts";
+import { useStudioSession } from "../state/useStudioSession.ts";
 
 interface SkinHomeProps {
   onOpenTuner: () => void;
@@ -143,8 +146,12 @@ export function SkinHome(props: SkinHomeProps) {
 
   // The Deep adopts on first home render (idempotent): existing progress is
   // backfilled as already-collected so the den never queues a ceremony spam.
+  // The honors scan runs alongside — it records clean-take awards durably
+  // (the runs list is a capped cache; observations must outlive it).
   useEffect(() => {
-    if (skin === "deep") useDeepState.getState().ensureAdopted(stats);
+    if (skin !== "deep") return;
+    useDeepState.getState().ensureAdopted(stats);
+    useDeepAwards.getState().sync(runs, useStudioSession.getState().totals, dayKey());
   });
 
   // A retrieval (or a one-time vignette) waiting at the den shows as a quiet
@@ -153,11 +160,13 @@ export function SkinHome(props: SkinHomeProps) {
   const deepAdopted = useDeepState((s) => s.adopted);
   const deepHatchSeen = useDeepState((s) => s.hatchSeen);
   const deepEncounterSeen = useDeepState((s) => s.encounterSeen);
+  const awardsDue = useDeepAwards((s) => pendingAwards(s).length);
   const hasPracticed = stats.lifetimeMin > 0 || stats.runCount > 0;
   const denWaiting =
     skin === "deep" &&
     deepAdopted != null &&
     (pendingCeremonies(stats, deepCollected).length > 0 ||
+      awardsDue > 0 ||
       (!deepHatchSeen && hasPracticed) || // the egg only "waits" once it can hatch
       (!deepEncounterSeen && hasPracticed));
 
