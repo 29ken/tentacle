@@ -26,6 +26,7 @@ import {
   tapLight,
 } from "../../ui/haptics.ts";
 import { InkyBody } from "./InkyHero.tsx";
+import { CeremonyStage3D } from "./three/CeremonyStage3D.tsx";
 import { Concretion, TreasureArt, TreasureDefs } from "./treasures.tsx";
 
 /** One honor on the ceremony stage — a milestone rung or an award. */
@@ -89,6 +90,8 @@ export function Ceremony({
   const [phase, setPhase] = useState<Phase>(abbreviated || calm ? "ready" : "approach");
   const [progress, setProgress] = useState(0); // pry progress 0..1, kept across releases
   const [card, setCard] = useState(false);
+  // Real light when WebGL is willing; the SVG scene otherwise.
+  const [svgScene, setSvgScene] = useState(false);
   const raf = useRef<number>(0);
   const holdFrom = useRef<{ t: number; base: number } | null>(null);
   const cracked = useRef(0); // haptic beats already fired
@@ -168,6 +171,16 @@ export function Ceremony({
 
   return createPortal(
     <div className="cer" role="dialog" aria-modal="true" aria-label="A retrieval">
+      {!svgScene && (
+        <CeremonyStage3D
+          phase={phase}
+          progress={progress}
+          cracks={cracks}
+          artId={item.artId}
+          onUnavailable={() => setSvgScene(true)}
+        />
+      )}
+      {svgScene && (
       <svg className="cer-scene" viewBox="0 0 320 300" aria-hidden="true">
         <TreasureDefs />
         {/* the one pool of light */}
@@ -223,6 +236,7 @@ export function Ceremony({
           </g>
         )}
       </svg>
+      )}
 
       {/* the press surface (whole screen) + prompt + card */}
       {(phase === "ready" || phase === "prying") && (

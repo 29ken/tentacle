@@ -12,8 +12,10 @@
  * Data contract (the one rule): lifetime hours → edition; today's minutes →
  * glow charge; streak → freckles. Scores never reach this component.
  */
+import { useState } from "react";
 import type { HeroProps } from "../index.ts";
 import { freckleCount, glowCharge, inkyScale, inkyStage, isResting } from "./inkyStages.ts";
+import { InkyHero3D } from "./three/InkyHero3D.tsx";
 
 /** Deterministic freckle spots across the dome (golden-angle — a new streak
  *  day adds one without reshuffling the rest). */
@@ -117,7 +119,18 @@ function Egg() {
   );
 }
 
+/** The hero — real-time 3D when WebGL is willing, the SVG scene otherwise. */
 export function InkyHero({ stats, tier }: HeroProps) {
+  const [svg, setSvg] = useState(false);
+  if (svg) return <InkyHeroSvg stats={stats} tier={tier} />;
+  return (
+    <div className="inky3d-frame">
+      <InkyHero3D stats={stats} onUnavailable={() => setSvg(true)} />
+    </div>
+  );
+}
+
+export function InkyHeroSvg({ stats, tier }: HeroProps) {
   const stage = inkyStage(stats);
   const scale = inkyScale(stats);
   const resting = isResting(stats);
