@@ -320,3 +320,357 @@ html[data-skin="deep"] .sk-hero-deep .sk-deep-orbit {
     animation: none !important;
   }
 }
+
+/* ============================================================================
+   INKY, THE DEN & THE RETRIEVAL — The Deep's creature layer (v1, procedural)
+   All scoped under html[data-skin="deep"]; ceremony/den portal to <body>,
+   which still sits under the attribute, so scoping holds there too.
+   ========================================================================== */
+
+/* ---- Inky's vinyl material ---- */
+html[data-skin="deep"] {
+  --inky-vinyl: #23272d;
+  --inky-arm: #14171c;
+  --inky-eye: #f3f5f7;
+  --inky-pupil: #101318;
+  --inky-cheek: #d9a13b;
+  --inky-freckle: #12a390;
+  --sk-egg-shell: rgba(18, 38, 43, 0.08);
+  --sk-egg-rim: #0e7f74;
+  --sk-crust: #a9bdbb;
+  --sk-crust-rim: #8ba39f;
+  --sk-peek-bg: rgba(255, 255, 255, 0.94);
+  --sk-ledge: #9cb4b1;
+  --sk-ledge-fill: rgba(201, 219, 217, 0.5);
+  --sk-tether: #9fb4b2;
+}
+html[data-skin="deep"].dark {
+  --inky-vinyl: #20242a;
+  --inky-arm: #13161b;
+  --inky-eye: #f3f5f7;
+  --inky-pupil: #101318;
+  --inky-cheek: #e2b256;
+  --inky-freckle: #7ef0da;
+  --sk-egg-shell: rgba(220, 235, 242, 0.1);
+  --sk-egg-rim: #3fe0c8;
+  --sk-crust: #182234;
+  --sk-crust-rim: #223048;
+  --sk-peek-bg: rgba(16, 28, 48, 0.95);
+  --sk-ledge: #22364a;
+  --sk-ledge-fill: rgba(11, 21, 38, 0.7);
+  --sk-tether: #2c405c;
+}
+
+/* ---- idle life ---- */
+html[data-skin="deep"] .inky-idle,
+html[data-skin="deep"] .inky-body,
+html[data-skin="deep"] .inky-egg-pulse,
+html[data-skin="deep"] .cer-turn,
+html[data-skin="deep"] .cer-inky-bounce,
+html[data-skin="deep"] .den-inky,
+html[data-skin="deep"] .cer-shell-strain,
+html[data-skin="deep"] .cer-egg-wobble {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+html[data-skin="deep"] .inky-idle {
+  animation: inky-bob 6s ease-in-out infinite alternate;
+}
+html[data-skin="deep"] .inky-body {
+  animation: inky-breathe 7s ease-in-out infinite;
+}
+html[data-skin="deep"] .inky-resting .inky-body {
+  animation-duration: 10s;
+}
+html[data-skin="deep"] .inky-freckle {
+  animation: inky-freckle 8s ease-in-out infinite;
+}
+html[data-skin="deep"] .inky-egg-pulse {
+  animation: inky-eggpulse 4.5s ease-out infinite;
+}
+@keyframes inky-bob {
+  from { transform: translateY(0); }
+  to { transform: translateY(-5px); }
+}
+@keyframes inky-breathe {
+  0%, 100% { transform: scale(1, 1); }
+  50% { transform: scale(1.015, 0.985); }
+}
+@keyframes inky-freckle {
+  0%, 100% { opacity: 0.35; }
+  55% { opacity: 0.95; }
+}
+@keyframes inky-eggpulse {
+  0% { transform: scale(0.86); opacity: 0.5; }
+  70%, 100% { transform: scale(1.06); opacity: 0; }
+}
+
+/* the quiet "something is waiting" dot on the home hero */
+html[data-skin="deep"] .sk-hero {
+  position: relative;
+}
+html[data-skin="deep"] .sk-den-waiting {
+  position: absolute;
+  right: 16%;
+  top: 14%;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--sk-hero-glow);
+  box-shadow: 0 0 12px 2px var(--sk-hero-glow);
+  animation: inky-freckle 5s ease-in-out infinite;
+}
+
+/* ---- the ceremony stage ---- */
+/* Every reveal is a dive: the stage is dark in BOTH variants, so the material
+   vars must be the dark set here — the light shallows' pale crust and faint
+   egg shell would vanish against #02040a. Same for the den's lift overlay. */
+html[data-skin="deep"] .cer,
+html[data-skin="deep"] .den-lift {
+  --sk-egg-shell: rgba(220, 235, 242, 0.1);
+  --sk-egg-rim: #3fe0c8;
+  --sk-crust: #182234;
+  --sk-crust-rim: #223048;
+  --sk-hero-glow: #3fe0c8;
+}
+html[data-skin="deep"] .cer {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(80% 45% at 50% 30%, rgba(63, 224, 200, 0.05), transparent 65%),
+    #02040a;
+  animation: cer-in 900ms var(--emph-decel);
+}
+@keyframes cer-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+html[data-skin="deep"] .cer-scene {
+  width: min(100%, 430px);
+  height: auto;
+  display: block;
+}
+html[data-skin="deep"] .cer-inky-approach {
+  animation: cer-approach 2.9s var(--emph-decel) both;
+}
+@keyframes cer-approach {
+  0% { transform: translateX(130px); opacity: 0; }
+  30% { opacity: 1; }
+  100% { transform: translateX(0); opacity: 1; }
+}
+html[data-skin="deep"] .cer-inky-watch {
+  animation: inky-bob 6s ease-in-out infinite alternate;
+}
+html[data-skin="deep"] .cer-inky-bounce {
+  animation: cer-bounce 900ms var(--spring) 1;
+}
+@keyframes cer-bounce {
+  0% { transform: scale(1, 1); }
+  30% { transform: scale(1.12, 0.86) translateY(4px); }
+  60% { transform: scale(0.94, 1.08) translateY(-7px); }
+  100% { transform: scale(1, 1); }
+}
+html[data-skin="deep"] .cer-shell-carried {
+  animation: cer-shell-set 2.9s var(--emph-decel) both;
+}
+@keyframes cer-shell-set {
+  0%, 55% { opacity: 0; }
+  75% { opacity: 1; }
+  100% { opacity: 1; }
+}
+html[data-skin="deep"] .cer-shell-strain {
+  animation: cer-strain 360ms ease-in-out infinite;
+}
+@keyframes cer-strain {
+  0%, 100% { transform: rotate(0.001deg); }
+  25% { transform: translateX(-0.6px) rotate(-0.5deg); }
+  75% { transform: translateX(0.6px) rotate(0.5deg); }
+}
+html[data-skin="deep"] .cer-silt-dot {
+  fill: var(--sk-crust-rim);
+  opacity: 0.8;
+  animation: cer-fall 1.2s ease-in both;
+}
+@keyframes cer-fall {
+  from { transform: translateY(0); opacity: 0.8; }
+  to { transform: translateY(28px); opacity: 0; }
+}
+html[data-skin="deep"] .cer-risen .cer-bloom {
+  animation: cer-bloomin 1.4s var(--emph-decel) both;
+}
+@keyframes cer-bloomin {
+  from { transform: scale(0.4); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+html[data-skin="deep"] .cer-turn {
+  animation: cer-turn 26s linear infinite;
+}
+@keyframes cer-turn {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+html[data-skin="deep"] .cer-egg-wobble {
+  animation: cer-wobble 1.3s ease-in-out 2;
+}
+@keyframes cer-wobble {
+  0%, 100% { transform: rotate(0deg); }
+  30% { transform: rotate(-4deg); }
+  70% { transform: rotate(4deg); }
+}
+html[data-skin="deep"] .cer-encounter {
+  animation: cer-meet 2.6s var(--emph-decel) both;
+}
+@keyframes cer-meet {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* press surface + prompt + honorific */
+html[data-skin="deep"] .cer-press {
+  position: absolute;
+  inset: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: none;
+}
+html[data-skin="deep"] .cer-prompt {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 22%;
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: rgba(223, 233, 242, 0.75);
+  animation: inky-freckle 4s ease-in-out infinite;
+}
+html[data-skin="deep"] .cer-prompt-quiet {
+  opacity: 0.35;
+  animation: none;
+}
+html[data-skin="deep"] .cer-card {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 12%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: none;
+  cursor: pointer;
+  color: inherit;
+  animation: cer-cardin 700ms var(--emph-decel) both;
+}
+@keyframes cer-cardin {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+html[data-skin="deep"] .cer-card-name {
+  font-family: var(--font-display);
+  font-size: 30px;
+  color: #f2ead8;
+}
+html[data-skin="deep"] .cer-card-sub {
+  font-size: 13px;
+  color: rgba(223, 233, 242, 0.6);
+  font-variant-numeric: tabular-nums;
+}
+html[data-skin="deep"] .cer-card-hint {
+  margin-top: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: rgba(223, 233, 242, 0.4);
+}
+
+/* ---- the den ---- */
+html[data-skin="deep"] .den-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 0 4px;
+}
+html[data-skin="deep"] .den-scene {
+  display: block;
+}
+html[data-skin="deep"] .den-hint {
+  margin: 6px 18px 14px;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+html[data-skin="deep"] .den-slot {
+  cursor: pointer;
+}
+html[data-skin="deep"] .den-slot:focus {
+  outline: none;
+}
+html[data-skin="deep"] .den-slot:focus-visible circle,
+html[data-skin="deep"] .den-slot:focus-visible path {
+  filter: drop-shadow(0 0 6px var(--sk-hero-glow));
+}
+html[data-skin="deep"] .den-pending-glow {
+  animation: inky-freckle 4s ease-in-out infinite;
+}
+html[data-skin="deep"] .den-peek-text {
+  fill: var(--md-on-surface);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+html[data-skin="deep"] .den-inky {
+  animation: inky-bob 7s ease-in-out infinite alternate;
+}
+html[data-skin="deep"] .den-lift {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: none;
+  cursor: pointer;
+  background: rgba(2, 4, 10, 0.92);
+  color: inherit;
+  animation: cer-in 400ms var(--emph-decel);
+}
+html[data-skin="deep"] .den-lift svg {
+  width: min(70%, 300px);
+  height: auto;
+}
+html[data-skin="deep"] .tr-ember {
+  animation: inky-freckle 5s ease-in-out infinite;
+}
+
+/* calm under reduced motion — every creature/ceremony/den animation stops */
+@media (prefers-reduced-motion: reduce) {
+  html[data-skin="deep"] .inky-idle,
+  html[data-skin="deep"] .inky-body,
+  html[data-skin="deep"] .inky-freckle,
+  html[data-skin="deep"] .inky-egg-pulse,
+  html[data-skin="deep"] .sk-den-waiting,
+  html[data-skin="deep"] .cer,
+  html[data-skin="deep"] .cer *,
+  html[data-skin="deep"] .den-inky,
+  html[data-skin="deep"] .den-pending-glow,
+  html[data-skin="deep"] .den-lift,
+  html[data-skin="deep"] .den-lift *,
+  html[data-skin="deep"] .tr-ember {
+    animation: none !important;
+  }
+}
