@@ -60,6 +60,9 @@ export const SCOPED_BASES = [
   // When this player last changed their strings — their instrument, not the
   // device's, so it must not follow the device to the next account.
   "tentacle.stringage.v1",
+  // The Deep skin's ceremony ledger (adoption date, collected honors, one-time
+  // story beats) — personal progress, so it must not leak across accounts.
+  "tentacle.deep.v1",
 ] as const;
 
 /** The slice of the Storage API we use (injectable for tests). */

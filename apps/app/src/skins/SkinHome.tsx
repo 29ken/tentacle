@@ -58,6 +58,8 @@ import {
 } from "./milestones.ts";
 import { useHeroStats } from "./useHeroStats.ts";
 import { SkinCollection } from "./SkinCollection.tsx";
+import { Den } from "./deep/Den.tsx";
+import { pendingCeremonies, useDeepState } from "./deep/deepState.ts";
 
 interface SkinHomeProps {
   onOpenTuner: () => void;
@@ -139,6 +141,26 @@ export function SkinHome(props: SkinHomeProps) {
   const next = nextMilestone(stats);
   const Hero = meta.hero;
 
+  // The Deep adopts on first home render (idempotent): existing progress is
+  // backfilled as already-collected so the den never queues a ceremony spam.
+  useEffect(() => {
+    if (skin === "deep") useDeepState.getState().ensureAdopted(stats);
+  });
+
+  // A retrieval (or a one-time vignette) waiting at the den shows as a quiet
+  // glow dot on the hero — presence, not popup.
+  const deepCollected = useDeepState((s) => s.collected);
+  const deepAdopted = useDeepState((s) => s.adopted);
+  const deepHatchSeen = useDeepState((s) => s.hatchSeen);
+  const deepEncounterSeen = useDeepState((s) => s.encounterSeen);
+  const hasPracticed = stats.lifetimeMin > 0 || stats.runCount > 0;
+  const denWaiting =
+    skin === "deep" &&
+    deepAdopted != null &&
+    (pendingCeremonies(stats, deepCollected).length > 0 ||
+      (!deepHatchSeen && hasPracticed) || // the egg only "waits" once it can hatch
+      (!deepEncounterSeen && hasPracticed));
+
   // Quests today (same computation as the classic HomeWidgets).
   const now = new Date();
   const quests = questProgress(dailyQuests(dayOf(now.toISOString())), runs, now);
@@ -202,8 +224,13 @@ export function SkinHome(props: SkinHomeProps) {
       </header>
 
       <section className="sk-stage">
-        <button className="sk-hero" onClick={openCollection} aria-label="Open your collection">
+        <button
+          className="sk-hero"
+          onClick={openCollection}
+          aria-label={denWaiting ? "Open the den — something is waiting" : "Open your collection"}
+        >
           <Hero stats={stats} tier={tier} />
+          {denWaiting && <span className="sk-den-waiting" aria-hidden="true" />}
         </button>
         <div className="sk-rank">
           <span className="sk-label">{meta.axisLabel}</span>
@@ -376,9 +403,12 @@ export function SkinHome(props: SkinHomeProps) {
       {/* room for the floating session pill + nav */}
       <div className="sk-tail" aria-hidden="true" />
 
-      {collectionOpen && (
-        <SkinCollection skin={skin} stats={stats} onClose={() => setCollectionOpen(false)} />
-      )}
+      {collectionOpen &&
+        (skin === "deep" ? (
+          <Den stats={stats} onClose={() => setCollectionOpen(false)} />
+        ) : (
+          <SkinCollection skin={skin} stats={stats} onClose={() => setCollectionOpen(false)} />
+        ))}
     </div>
   );
 }
