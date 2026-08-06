@@ -26,9 +26,23 @@ export const DEEP = {
 
 const FRAME_MS = 1000 / 30;
 
+export interface StageOpts {
+  /** Flat-on projection — screen fractions map linearly to world units, so the
+   *  den can place objects at the same coordinates as its DOM hit targets. */
+  ortho?: boolean;
+  /** World height the ortho frustum spans (width follows the aspect). */
+  frustumH?: number;
+  /** Depth haze — right for a single hero object, wrong for a spread-out
+   *  shelf where it would just darken the ends. */
+  fog?: boolean;
+  snow?: boolean;
+}
+
 export interface Stage {
   scene: THREE.Scene;
-  camera: THREE.PerspectiveCamera;
+  camera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
+  /** Current world extent of the viewport (ortho stages place against this). */
+  world: () => { w: number; h: number };
   /** Begin the loop (or render one still under reduced motion). */
   start(update?: (t: number, dt: number) => void): void;
   /** Render a single frame now (used after imperative scene changes). */
@@ -74,7 +88,7 @@ function addSnow(scene: THREE.Scene): (t: number) => void {
  * Create a stage inside `host` (fills it; transparent over the CSS
  * atmosphere). Returns null if a GL context can't be had.
  */
-export function createStage(host: HTMLElement): Stage | null {
+export function createStage(host: HTMLElement, opts: StageOpts = {}): Stage | null {
   let renderer: THREE.WebGLRenderer;
   try {
     renderer = new THREE.WebGLRenderer({
@@ -97,11 +111,16 @@ export function createStage(host: HTMLElement): Stage | null {
   host.appendChild(canvas);
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2(DEEP.water, 0.16);
+  if (opts.fog !== false) scene.fog = new THREE.FogExp2(DEEP.water, 0.16);
 
-  const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 60);
-  camera.position.set(0, 0.4, 6);
+  const frustumH = opts.frustumH ?? 10;
+  const camera: THREE.PerspectiveCamera | THREE.OrthographicCamera = opts.ortho
+    ? new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 100)
+    : new THREE.PerspectiveCamera(38, 1, 0.1, 60);
+  camera.position.set(0, opts.ortho ? 0 : 0.4, opts.ortho ? 20 : 6);
   camera.lookAt(0, 0, 0);
+  let worldW = frustumH;
+  let worldH = frustumH;
 
   // The underwater light rig.
   scene.add(new THREE.AmbientLight(DEEP.water, 2.2));
@@ -115,13 +134,23 @@ export function createStage(host: HTMLElement): Stage | null {
   violet.position.set(4.2, -0.6, 1.6);
   scene.add(violet);
 
-  const snow = addSnow(scene);
+  const snow = opts.snow === false ? () => {} : addSnow(scene);
 
   const size = () => {
     const w = host.clientWidth || 1;
     const h = host.clientHeight || 1;
     renderer.setSize(w, h, false);
-    camera.aspect = w / h;
+    const aspect = w / h;
+    if (camera instanceof THREE.OrthographicCamera) {
+      worldH = frustumH;
+      worldW = frustumH * aspect;
+      camera.left = -worldW / 2;
+      camera.right = worldW / 2;
+      camera.top = worldH / 2;
+      camera.bottom = -worldH / 2;
+    } else {
+      camera.aspect = aspect;
+    }
     camera.updateProjectionMatrix();
   };
   size();
@@ -180,6 +209,7 @@ export function createStage(host: HTMLElement): Stage | null {
   return {
     scene,
     camera,
+    world: () => ({ w: worldW, h: worldH }),
     start(update) {
       userUpdate = update;
       if (prefersReducedMotion()) {

@@ -526,22 +526,98 @@ html[data-skin="deep"] .inky-floor {
   background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.55), transparent 72%);
   filter: blur(2px);
 }
-/* pre-hatch: the same figure curled inside a glass shell */
-html[data-skin="deep"] .inky-egg {
+/* pre-hatch: the real glass egg, with him curled dimly inside it */
+html[data-skin="deep"] img.inky-egg {
   position: absolute;
-  width: calc(var(--inky-scale, 1) * 62%);
-  aspect-ratio: 3 / 4;
-  border-radius: 50% 50% 48% 48% / 58% 58% 42% 42%;
-  background:
-    radial-gradient(60% 44% at 34% 26%, rgba(255, 255, 255, 0.5), transparent 62%),
-    radial-gradient(120% 100% at 50% 40%, rgba(180, 230, 240, 0.24), rgba(10, 30, 44, 0.28));
-  box-shadow: inset 0 0 22px rgba(190, 240, 250, 0.35), 0 0 40px -6px var(--sk-hero-glow);
-  animation: inky-eggpulse 5.5s ease-in-out infinite;
+  height: 62%;
+  width: auto;
+  filter: drop-shadow(0 0 34px rgba(63, 224, 200, 0.4));
+  animation: inky-drift 8s ease-in-out infinite alternate;
 }
 html[data-skin="deep"] .inky-egg + .inky-sprite {
-  height: calc(var(--inky-scale, 1) * 40%);
-  opacity: 0.72;
-  filter: blur(0.4px) drop-shadow(0 0 12px rgba(63, 224, 200, 0.35));
+  height: 26%;
+  opacity: 0.36;
+  filter: blur(1.1px) drop-shadow(0 0 10px rgba(63, 224, 200, 0.4));
+}
+
+/* ---- he answers a poke ---- */
+html[data-skin="deep"] .inky.is-interactive {
+  cursor: pointer;
+}
+html[data-skin="deep"] .inky-sprite.is-poked {
+  animation:
+    inky-poke 900ms var(--spring) 1,
+    inky-drift 7s ease-in-out 900ms infinite alternate;
+}
+@keyframes inky-poke {
+  0% {
+    transform: scale(1, 1) translateY(0);
+  }
+  18% {
+    transform: scale(1.14, 0.84) translateY(6px);
+  }
+  42% {
+    transform: scale(0.92, 1.12) translateY(-12px);
+  }
+  68% {
+    transform: scale(1.04, 0.96) translateY(2px);
+  }
+  100% {
+    transform: scale(1, 1) translateY(0);
+  }
+}
+/* a rush of bubbles goes up with him */
+html[data-skin="deep"] .inky-bubbles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+html[data-skin="deep"] .inky-bubbles i {
+  position: absolute;
+  bottom: 34%;
+  left: 50%;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1px solid rgba(190, 240, 250, 0.8);
+  background: radial-gradient(circle at 34% 30%, rgba(255, 255, 255, 0.7), transparent 60%);
+  animation: inky-bubble 1.5s ease-out 1 forwards;
+}
+html[data-skin="deep"] .inky-bubbles i:nth-child(1) {
+  margin-left: -34px;
+  animation-delay: 40ms;
+}
+html[data-skin="deep"] .inky-bubbles i:nth-child(2) {
+  margin-left: -12px;
+  transform: scale(0.7);
+  animation-delay: 130ms;
+}
+html[data-skin="deep"] .inky-bubbles i:nth-child(3) {
+  margin-left: 8px;
+  animation-delay: 0ms;
+}
+html[data-skin="deep"] .inky-bubbles i:nth-child(4) {
+  margin-left: 28px;
+  transform: scale(0.8);
+  animation-delay: 210ms;
+}
+html[data-skin="deep"] .inky-bubbles i:nth-child(5) {
+  margin-left: 44px;
+  transform: scale(0.55);
+  animation-delay: 90ms;
+}
+@keyframes inky-bubble {
+  0% {
+    opacity: 0;
+    transform: translateY(0) scale(0.5);
+  }
+  15% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-120px) translateX(10px) scale(1.15);
+  }
 }
 @keyframes inky-drift {
   from {
@@ -594,13 +670,10 @@ html[data-skin="deep"] .cer-vignette {
   min-height: 46vh;
 }
 html[data-skin="deep"] .cer-egg-shell {
-  width: clamp(120px, 34vw, 220px);
+  width: clamp(150px, 42vw, 260px);
   aspect-ratio: 3 / 4;
-  border-radius: 50% 50% 48% 48% / 58% 58% 42% 42%;
-  background:
-    radial-gradient(60% 44% at 34% 26%, rgba(255, 255, 255, 0.55), transparent 62%),
-    radial-gradient(120% 100% at 50% 40%, rgba(180, 230, 240, 0.26), rgba(10, 30, 44, 0.3));
-  box-shadow: inset 0 0 26px rgba(190, 240, 250, 0.4), 0 0 60px -8px var(--sk-hero-glow);
+  background: url(./deep/img/egg.webp) center / contain no-repeat;
+  filter: drop-shadow(0 0 60px rgba(63, 224, 200, 0.45));
 }
 html[data-skin="deep"] .cer-egg-shell.is-wobble {
   animation: cer-wobble 1.3s ease-in-out 2;
@@ -805,10 +878,11 @@ html[data-skin="deep"] .cer-card-hint {
 }
 
 /* ---- the den ---- */
-/* The abyss plate fills the entire screen (any orientation); the scene's own
-   ledge rides over it as a near shelf, and a scrim keeps the type readable. */
+/* The abyss plate fills the entire screen in any orientation. It is composed
+   so the ledge occupies the bottom quarter and open water the rest — anchored
+   to the bottom edge, so the rock never drifts up into the shelf. */
 html[data-skin="deep"] .den {
-  background: url(./deep/img/den.jpg) center / cover no-repeat var(--md-surface);
+  background: url(./deep/img/den.jpg) center bottom / cover no-repeat var(--md-surface);
 }
 html[data-skin="deep"] .den::before {
   content: "";
@@ -834,13 +908,97 @@ html[data-skin="deep"] .den-inky {
   filter: drop-shadow(0 0 16px rgba(63, 224, 200, 0.28)) drop-shadow(0 8px 10px rgba(0, 0, 0, 0.65));
 }
 
-html[data-skin="deep"] .den-scroll {
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-  padding: 12px 0 4px;
+/* The shelf fills the screen: one canvas, and DOM hit targets positioned by
+   the same screen fractions the 3D scene uses (skins/deep/denLayout). */
+html[data-skin="deep"] .den-stage {
+  position: relative;
+  flex: 1;
+  min-height: 46vh;
+  width: 100%;
 }
-html[data-skin="deep"] .den-scene {
+html[data-skin="deep"] .den3d-host {
+  position: absolute;
+  inset: 0;
+}
+html[data-skin="deep"] .den-hit {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: 15%;
+  max-width: 92px;
+  min-width: 46px;
+  aspect-ratio: 1;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+html[data-skin="deep"] .den-hit:active {
+  transform: translate(-50%, -50%) scale(0.92);
+}
+html[data-skin="deep"] .den-hit-art {
+  width: 100%;
+  height: 100%;
+}
+/* with the real objects on screen the SVG shelf is only the fallback */
+html[data-skin="deep"] .den-stage.has-3d .den-hit-art {
+  display: none;
+}
+html[data-skin="deep"] .den-hit.is-awaiting {
+  display: none;
+}
+html[data-skin="deep"] .den-chip {
+  position: absolute;
+  bottom: -6px;
+  padding: 2px 8px;
+  border-radius: var(--shape-full);
+  background: var(--sk-peek-bg);
+  color: var(--md-on-surface);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* Inky idles on the shelf too */
+html[data-skin="deep"] img.den-inky {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  width: clamp(56px, 11vw, 104px);
+  pointer-events: none;
+  animation: inky-drift 8s ease-in-out infinite alternate;
+}
+
+/* what he brought back, glowing at the den mouth */
+html[data-skin="deep"] .den-pending {
+  position: absolute;
+  left: 50%;
+  bottom: 3%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px 8px 8px;
+  border: 1px solid color-mix(in srgb, var(--sk-hero-glow) 45%, transparent);
+  border-radius: var(--shape-full);
+  background: color-mix(in srgb, #04101c 78%, transparent);
+  color: var(--md-on-surface);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  cursor: pointer;
+  animation: inky-freckle 4s ease-in-out infinite;
+}
+html[data-skin="deep"] .den-pending-shell svg {
+  width: 38px;
+  height: 38px;
   display: block;
+  filter: drop-shadow(0 0 10px var(--sk-hero-glow));
+}
+html[data-skin="deep"] .den-pending-label {
+  font-size: 13px;
+  font-weight: 600;
 }
 html[data-skin="deep"] .den-hint {
   margin: 6px 18px 14px;

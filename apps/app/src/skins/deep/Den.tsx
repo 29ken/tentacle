@@ -30,14 +30,14 @@ import { useHistory } from "../../state/useHistory.ts";
 import { useStudioSession } from "../../state/useStudioSession.ts";
 import { dayKey } from "../../state/studioTime.ts";
 import { awardItems, pendingAwards, useDeepAwards, type AwardItem } from "./awards.ts";
+import { placeDen, type DenItem, type PlacedItem } from "./denLayout.ts";
+import { Den3D } from "./three/Den3D.tsx";
 import { pendingCeremonies, useDeepState } from "./deepState.ts";
 import { inkyStage } from "./inkyStages.ts";
 import { Ceremony, EncounterVignette, HatchVignette, type CeremonyItem } from "./Ceremony.tsx";
 import { INKY_DEFAULT } from "./InkyHero.tsx";
 import { TreasureViewer3D } from "./three/CeremonyStage3D.tsx";
 import { Concretion, TreasureArt, TreasureDefs } from "./treasures.tsx";
-
-const SCENE_W = 1050;
 
 /** A milestone rung dressed for the ceremony stage / the lift overlay. */
 function milestoneItem(m: Milestone): CeremonyItem {
@@ -48,40 +48,6 @@ function milestoneItem(m: Milestone): CeremonyItem {
     subtitle:
       m.axis === "hours" ? `${m.threshold} hours at depth` : `${m.threshold} consecutive days`,
   };
-}
-
-/** The honors zone — shelf positions to the right of the ladders. */
-function honorSlot(i: number): { x: number; y: number } {
-  // Row of whale-fall bones up on a back ledge, everything else on the shelf.
-  const FALL_Y = 132;
-  const SHELF_Y = 204;
-  const slots = [
-    { x: 790, y: SHELF_Y }, // cowrie
-    { x: 836, y: SHELF_Y - 4 }, // engravings cairn
-    { x: 884, y: SHELF_Y }, // shard
-    { x: 928, y: SHELF_Y - 3 }, // amphora
-    { x: 972, y: SHELF_Y }, // bell
-    { x: 812, y: FALL_Y }, // vertebra I
-    { x: 856, y: FALL_Y - 6 }, // vertebra II
-    { x: 900, y: FALL_Y - 2 }, // vertebra III
-    { x: 952, y: FALL_Y - 8 }, // the skull
-    { x: 1014, y: SHELF_Y - 2 }, // week pebbles
-  ];
-  return slots[i] ?? { x: 1014, y: SHELF_Y };
-}
-
-/** Resting slots for the accretion line — a shallow arc along the shelf. */
-function shelfSlot(i: number): { x: number; y: number } {
-  const x = 70 + i * 78;
-  const y = 208 - Math.sin((i / 8) * Math.PI) * 14;
-  return { x, y };
-}
-
-/** Floating slots for the light line — staggered heights, tethered. */
-function floatSlot(i: number): { x: number; y: number } {
-  const x = 104 + i * 96;
-  const y = 74 + (i % 3) * 26;
-  return { x, y };
 }
 
 export function Den({
@@ -97,16 +63,11 @@ export function Den({
   const [queue, setQueue] = useState<CeremonyItem[] | null>(null); // active ceremony run
   const [lifted, setLifted] = useState<CeremonyItem | null>(null); // earned treasure inspection
   const [liftSvg, setLiftSvg] = useState(false); // WebGL refused → SVG turntable
+  const [scene3d, setScene3d] = useState(true); // the shelf renders in 3D until WebGL says no
   const [peek, setPeek] = useState<string | null>(null); // locked shell fraction chip
   const scroller = useRef<HTMLDivElement | null>(null);
   // The rarest rung of a run gets the full approach; the rest play abbreviated.
   const fullCeremonyId = useRef<string | null>(null);
-
-  // Open on the den mouth (the scene is wider than a phone).
-  useEffect(() => {
-    const el = scroller.current;
-    if (el) el.scrollLeft = Math.max(0, (SCENE_W - el.clientWidth) / 2);
-  }, []);
 
   // Adoption + the honors scan are idempotent; the vignettes play once, here.
   useEffect(() => {
@@ -154,17 +115,46 @@ export function Den({
     if (locked.length === 0) return null;
     return locked.reduce((a, b) => (milestoneFrac(b, stats) > milestoneFrac(a, stats) ? b : a));
   }, [stats]);
+  // Everything on one shelf, in screen fractions: the light line floats, the
+  // accretion line rests, the playing honors line the near ledge.
+  const placed = useMemo(() => {
+    const rung = (m: Milestone): DenItem => {
+      const earned = isEarned(m, stats);
+      const collected = deep.collected.includes(m.id);
+      return {
+        id: m.id,
+        artId: m.id,
+        kind: earned ? (collected ? "earned" : "awaiting") : "locked",
+        seam: milestoneFrac(m, stats),
+        label: earned
+          ? `${m.names.deep} — earned`
+          : `${m.names.deep} — ${Math.floor(milestoneValue(m, stats))} of ${m.threshold}${m.axis === "hours" ? " hours" : " days"}`,
+        peek: earned
+          ? undefined
+          : `${Math.floor(milestoneValue(m, stats))}/${m.threshold}${m.axis === "hours" ? "h" : "d"}`,
+      };
+    };
+    const honor = (a: AwardItem): DenItem => ({
+      id: a.id,
+      artId: a.artId,
+      kind: a.earned ? "earned" : "locked",
+      seam: a.frac ?? 0,
+      label: `${a.name} — ${a.subtitle}`,
+      peek: a.earned ? a.peek : a.subtitle,
+    });
+    return placeDen([
+      STREAK_MILESTONES.map(rung),
+      HOUR_MILESTONES.map(rung),
+      awardItems(awards).map(honor),
+    ]);
+  }, [stats, deep.collected, awards]);
+
   const inkyAt = useMemo(() => {
-    if (!nearest) return { x: SCENE_W / 2 + 70, y: 196 };
-    if (nearest.axis === "hours") {
-      const i = HOUR_MILESTONES.findIndex((m) => m.id === nearest.id);
-      const s = shelfSlot(i);
-      return { x: Math.min(s.x + 52, SCENE_W - 40), y: s.y - 6 };
-    }
-    const i = STREAK_MILESTONES.findIndex((m) => m.id === nearest.id);
-    const s = floatSlot(i);
-    return { x: Math.min(s.x + 44, SCENE_W - 40), y: 186 };
-  }, [nearest]);
+    const slot = nearest ? placed.find((p) => p.id === nearest.id) : null;
+    if (!slot) return { nx: 0.5, ny: 0.62 };
+    // just off his shoulder, kept clear of the screen edges
+    return { nx: Math.min(0.88, Math.max(0.12, slot.nx + 0.08)), ny: slot.ny - 0.02 };
+  }, [nearest, placed]);
 
   const startRetrievals = () => {
     tapLight();
@@ -181,58 +171,13 @@ export function Den({
     setQueue(rest.length > 0 ? rest : null);
   };
 
-  const slotFor = (m: Milestone, i: number) => (m.axis === "hours" ? shelfSlot(i) : floatSlot(i));
-
-  const renderSlot = (m: Milestone, i: number) => {
-    const earned = isEarned(m, stats) && deep.collected.includes(m.id);
-    const awaiting = isEarned(m, stats) && !deep.collected.includes(m.id);
-    const { x, y } = slotFor(m, i);
-    const frac = milestoneFrac(m, stats);
-    return (
-      <g key={m.id} transform={`translate(${x} ${y})`}>
-        {m.axis === "streak" && (
-          <line x1="0" y1="14" x2={i % 2 ? -6 : 6} y2={206 - y} stroke="var(--sk-tether)" strokeWidth="1" opacity="0.5" />
-        )}
-        {earned ? (
-          <g
-            className="den-slot den-earned"
-            role="button"
-            tabIndex={0}
-            aria-label={`${m.names.deep} — earned`}
-            onClick={() => {
-              tapLight();
-              setLifted(milestoneItem(m));
-            }}
-            onKeyDown={(e) => e.key === "Enter" && setLifted(milestoneItem(m))}
-          >
-            <TreasureArt id={m.id} />
-          </g>
-        ) : awaiting ? (
-          // earned but not yet retrieved — it waits at the den mouth, so here
-          // the slot shows only a faint reserved shadow
-          <circle r="8" fill="none" stroke="var(--sk-tether)" strokeDasharray="2 4" opacity="0.5" />
-        ) : (
-          <g
-            className="den-slot den-locked"
-            role="button"
-            tabIndex={0}
-            aria-label={`${m.names.deep} — ${Math.floor(milestoneValue(m, stats))} of ${m.threshold}${m.axis === "hours" ? " hours" : " days"}`}
-            onClick={() => setPeek(peek === m.id ? null : m.id)}
-            onKeyDown={(e) => e.key === "Enter" && setPeek(peek === m.id ? null : m.id)}
-          >
-            <Concretion seam={frac} />
-            {peek === m.id && (
-              <g className="den-peek">
-                <rect x="-34" y="-38" width="68" height="20" rx="10" fill="var(--sk-peek-bg)" />
-                <text x="0" y="-24" textAnchor="middle" className="den-peek-text">
-                  {Math.floor(milestoneValue(m, stats))}/{m.threshold}
-                  {m.axis === "hours" ? "h" : "d"}
-                </text>
-              </g>
-            )}
-          </g>
-        )}
-      </g>
+  const openLift = (it: PlacedItem) => {
+    tapLight();
+    const m = MILESTONES.find((x) => x.id === it.id);
+    setLifted(
+      m
+        ? milestoneItem(m)
+        : { id: it.id, artId: it.artId, name: it.label.split(" — ")[0], subtitle: it.label.split(" — ")[1] ?? "" },
     );
   };
 
@@ -256,125 +201,54 @@ export function Den({
         </div>
       </header>
 
-      <div className="den-scroll" ref={scroller}>
-        <svg className="den-scene" viewBox={`0 0 ${SCENE_W} 260`} width={SCENE_W} height="260">
-          <TreasureDefs />
-          {/* (the abyss plate fills the whole screen — see .den in deep.css) */}
-          {/* the ledge */}
-          <path
-            d={`M 20 214 Q ${SCENE_W / 4} 196 ${SCENE_W / 2} 208 T ${SCENE_W - 20} 204`}
-            fill="none"
-            stroke="var(--sk-ledge)"
-            strokeWidth="3"
-            strokeLinecap="round"
-          />
-          <path
-            d={`M 20 214 Q ${SCENE_W / 4} 196 ${SCENE_W / 2} 208 T ${SCENE_W - 20} 204 L ${SCENE_W - 20} 260 L 20 260 Z`}
-            fill="var(--sk-ledge-fill)"
-          />
-          {/* the den mouth */}
-          <ellipse cx={SCENE_W / 2} cy="224" rx="46" ry="13" fill="#02040a" stroke="var(--sk-tether)" strokeWidth="1" />
+      {/* The shelf: real objects in one WebGL context, with DOM hit targets on
+          the very same screen fractions (see denLayout). */}
+      <div className={["den-stage", scene3d ? "has-3d" : ""].join(" ")} ref={scroller}>
+        {scene3d && <Den3D items={placed} onUnavailable={() => setScene3d(false)} />}
 
-          {/* pending retrieval: the glowing shell Inky left at the mouth */}
-          {pending.length > 0 && !queue && (
-            <g
-              className="den-slot den-pending"
-              transform={`translate(${SCENE_W / 2} 214)`}
-              role="button"
-              tabIndex={0}
-              aria-label={`${pending.length} retrieval${pending.length === 1 ? "" : "s"} waiting — open`}
-              onClick={startRetrievals}
-              onKeyDown={(e) => e.key === "Enter" && startRetrievals()}
-            >
-              <circle r="26" fill="var(--sk-hero-glow)" opacity="0.12" className="den-pending-glow" />
-              <g transform="scale(1.3)">
+        {placed.map((it) => (
+          <button
+            key={it.id}
+            className={["den-hit", `is-${it.kind}`, peek === it.id ? "is-peeking" : ""].join(" ")}
+            style={{ left: `${it.nx * 100}%`, top: `${it.ny * 100}%` }}
+            aria-label={it.label}
+            onClick={() => (it.kind === "earned" ? openLift(it) : setPeek(peek === it.id ? null : it.id))}
+          >
+            <svg className="den-hit-art" viewBox="-20 -20 40 40" aria-hidden="true">
+              <TreasureDefs />
+              {it.kind === "earned" ? <TreasureArt id={it.artId} /> : <Concretion seam={it.seam} />}
+            </svg>
+            {it.peek && peek === it.id && <span className="den-chip">{it.peek}</span>}
+          </button>
+        ))}
+
+        {/* Inky, idling beside whatever you are closest to opening */}
+        <img
+          className="den-inky"
+          src={INKY_DEFAULT}
+          alt=""
+          aria-hidden="true"
+          style={{ left: `${inkyAt.nx * 100}%`, top: `${inkyAt.ny * 100}%` }}
+        />
+
+        {/* what Inky brought back, waiting at the den mouth */}
+        {pending.length > 0 && !queue && (
+          <button className="den-pending" onClick={startRetrievals}>
+            <span className="den-pending-shell" aria-hidden="true">
+              <svg viewBox="-20 -20 40 40">
+                <TreasureDefs />
                 <Concretion seam={1} />
-              </g>
-              {pending.length > 1 && (
-                <text x="0" y="30" textAnchor="middle" className="den-peek-text">
-                  ×{pending.length}
-                </text>
-              )}
-            </g>
-          )}
-
-          {/* the hoard */}
-          {HOUR_MILESTONES.map((m, i) => renderSlot(m, i))}
-          {STREAK_MILESTONES.map((m, i) => renderSlot(m, i))}
-
-          {/* the honors — treasures from the playing itself */}
-          <text x="900" y="88" textAnchor="middle" className="den-peek-text" opacity="0.6">
-            from the playing
-          </text>
-          {awardItems(awards).map((a: AwardItem, i: number) => {
-            const { x, y } = honorSlot(i);
-            return (
-              <g key={a.id} transform={`translate(${x} ${y})`}>
-                {a.earned ? (
-                  <g
-                    className="den-slot den-earned"
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`${a.name} — ${a.subtitle}`}
-                    onClick={() => {
-                      tapLight();
-                      setLifted({ id: a.id, artId: a.artId, name: a.name, subtitle: a.subtitle });
-                    }}
-                    onKeyDown={(e) =>
-                      e.key === "Enter" &&
-                      setLifted({ id: a.id, artId: a.artId, name: a.name, subtitle: a.subtitle })
-                    }
-                  >
-                    <TreasureArt id={a.artId} />
-                    {a.peek && (
-                      <text x="0" y="24" textAnchor="middle" className="den-peek-text">
-                        {a.peek}
-                      </text>
-                    )}
-                  </g>
-                ) : (
-                  <g
-                    className="den-slot den-locked"
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`${a.name} — ${a.subtitle}`}
-                    onClick={() => setPeek(peek === a.id ? null : a.id)}
-                    onKeyDown={(e) => e.key === "Enter" && setPeek(peek === a.id ? null : a.id)}
-                  >
-                    <g transform="scale(0.85)">
-                      <Concretion seam={a.frac ?? 0} />
-                    </g>
-                    {peek === a.id && (
-                      <g className="den-peek">
-                        <rect x="-58" y="-40" width="116" height="20" rx="10" fill="var(--sk-peek-bg)" />
-                        <text x="0" y="-26" textAnchor="middle" className="den-peek-text">
-                          {a.subtitle}
-                        </text>
-                      </g>
-                    )}
-                  </g>
-                )}
-              </g>
-            );
-          })}
-
-          {/* Inky, idling beside your nearest in-progress shell */}
-          <g transform={`translate(${inkyAt.x} ${inkyAt.y})`}>
-            <image
-              className="den-inky"
-              href={INKY_DEFAULT}
-              x="-38"
-              y="-64"
-              width="76"
-              height="76"
-              preserveAspectRatio="xMidYMax meet"
-            />
-          </g>
-        </svg>
+              </svg>
+            </span>
+            <span className="den-pending-label">
+              {pending.length === 1 ? "Something is waiting" : `${pending.length} waiting`}
+            </span>
+          </button>
+        )}
       </div>
       <p className="den-hint">
         {pending.length > 0
-          ? "Something is waiting at the den mouth."
+          ? "Tap the shell at the den mouth."
           : nearest
             ? `Nearest: ${nearest.names.deep} — ${Math.floor(milestoneValue(nearest, stats))}/${nearest.threshold}${nearest.axis === "hours" ? "h" : "d"}`
             : "The den is complete."}
