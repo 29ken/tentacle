@@ -33,10 +33,9 @@ import { awardItems, pendingAwards, useDeepAwards, type AwardItem } from "./awar
 import { pendingCeremonies, useDeepState } from "./deepState.ts";
 import { inkyStage } from "./inkyStages.ts";
 import { Ceremony, EncounterVignette, HatchVignette, type CeremonyItem } from "./Ceremony.tsx";
-import { InkyBody } from "./InkyHero.tsx";
+import { INKY_DEFAULT } from "./InkyHero.tsx";
 import { TreasureViewer3D } from "./three/CeremonyStage3D.tsx";
 import { Concretion, TreasureArt, TreasureDefs } from "./treasures.tsx";
-import denBackdrop from "./img/den.jpg";
 
 const SCENE_W = 1050;
 
@@ -260,16 +259,7 @@ export function Den({
       <div className="den-scroll" ref={scroller}>
         <svg className="den-scene" viewBox={`0 0 ${SCENE_W} 260`} width={SCENE_W} height="260">
           <TreasureDefs />
-          {/* the generated abyss plate — pans with the scene */}
-          <image
-            href={denBackdrop}
-            x="0"
-            y="0"
-            width={SCENE_W}
-            height="260"
-            preserveAspectRatio="xMidYMid slice"
-            opacity="0.85"
-          />
+          {/* (the abyss plate fills the whole screen — see .den in deep.css) */}
           {/* the ledge */}
           <path
             d={`M 20 214 Q ${SCENE_W / 4} 196 ${SCENE_W / 2} 208 T ${SCENE_W - 20} 204`}
@@ -369,10 +359,16 @@ export function Den({
           })}
 
           {/* Inky, idling beside your nearest in-progress shell */}
-          <g transform={`translate(${inkyAt.x} ${inkyAt.y}) scale(0.42)`}>
-            <g className="den-inky">
-              <InkyBody />
-            </g>
+          <g transform={`translate(${inkyAt.x} ${inkyAt.y})`}>
+            <image
+              className="den-inky"
+              href={INKY_DEFAULT}
+              x="-38"
+              y="-64"
+              width="76"
+              height="76"
+              preserveAspectRatio="xMidYMax meet"
+            />
           </g>
         </svg>
       </div>

@@ -25,7 +25,10 @@ import {
   selectionStart,
   tapLight,
 } from "../../ui/haptics.ts";
-import { InkyBody } from "./InkyHero.tsx";
+import { INKY_DEFAULT, INKY_SPRITE } from "./InkyHero.tsx";
+
+/** The just-hatched edition — the smallest render we have. */
+const INKY_HATCHLING = INKY_SPRITE.inklet;
 import { CeremonyStage3D } from "./three/CeremonyStage3D.tsx";
 import { Concretion, TreasureArt, TreasureDefs } from "./treasures.tsx";
 
@@ -186,20 +189,7 @@ export function Ceremony({
         {/* the one pool of light */}
         <ellipse cx="160" cy="216" rx="86" ry="16" fill="var(--sk-hero-glow)" opacity="0.1" />
 
-        {/* Inky hauls in, drops the shell, settles to the side to watch */}
-        {phase !== "risen" ? (
-          <g className={phase === "approach" ? "cer-inky cer-inky-approach" : "cer-inky cer-inky-watch"}>
-            <g transform="translate(236 196) scale(0.62)">
-              <InkyBody />
-            </g>
-          </g>
-        ) : (
-          <g className="cer-inky cer-inky-bounce">
-            <g transform="translate(236 196) scale(0.62)">
-              <InkyBody />
-            </g>
-          </g>
-        )}
+        {/* (Inky himself is the DOM sprite below — he rides over either scene) */}
 
         {/* the concretion (hidden once the treasure has risen); the animated
             class sits on an inner group so the CSS transform can't clobber
@@ -237,6 +227,21 @@ export function Ceremony({
         )}
       </svg>
       )}
+
+      {/* Inky, in the flesh — the same render as the home stage, riding over
+          whichever scene is behind him: he hauls in, settles to watch, and
+          gives his one bounce when the treasure rises. */}
+      <img
+        className={[
+          "cer-inky-img",
+          phase === "approach" ? "is-approach" : "",
+          phase === "risen" ? "is-bounce" : "",
+        ].join(" ")}
+        src={INKY_DEFAULT}
+        alt=""
+        aria-hidden="true"
+        draggable={false}
+      />
 
       {/* the press surface (whole screen) + prompt + card */}
       {(phase === "ready" || phase === "prying") && (
@@ -323,28 +328,16 @@ export function HatchVignette({ onDone }: { onDone: () => void }) {
   const date = new Date().toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
   return createPortal(
     <div className="cer" role="dialog" aria-modal="true" aria-label="The hatch">
-      <svg className="cer-scene" viewBox="0 0 320 300" aria-hidden="true">
-        <ellipse cx="160" cy="216" rx="86" ry="16" fill="var(--sk-hero-glow)" opacity="0.1" />
+      <div className="cer-vignette">
         {stage !== "out" ? (
-          <g transform="translate(160 188)">
-            <g className={stage === "wobble" ? "cer-egg-wobble" : ""}>
-              <ellipse rx="34" ry="43" fill="var(--sk-egg-shell)" stroke="var(--sk-egg-rim)" strokeWidth="2" />
-              <ellipse cx="-10" cy="-16" rx="10" ry="15" fill="#ffffff" opacity="0.1" />
-              {stage === "crack" && (
-                <path d="M -12 -20 L -4 -10 L -10 0 L 0 10 L -4 20" stroke="#04070c" strokeWidth="2" fill="none" />
-              )}
-            </g>
-          </g>
+          <span
+            className={["cer-egg-shell", stage === "wobble" ? "is-wobble" : "is-cracking"].join(" ")}
+            aria-hidden="true"
+          />
         ) : (
-          <g transform="translate(160 196)">
-            <g className="cer-inky-bounce">
-              <g transform="scale(0.5)">
-                <InkyBody />
-              </g>
-            </g>
-          </g>
+          <img className="cer-inky-img is-hatched" src={INKY_HATCHLING} alt="" aria-hidden="true" />
         )}
-      </svg>
+      </div>
       {card && (
         <button className="cer-card" onClick={onDone}>
           <span className="cer-card-name">Hatched</span>
@@ -370,12 +363,9 @@ export function EncounterVignette({ hours, onDone }: { hours: number; onDone: ()
   }, []);
   return createPortal(
     <div className="cer" role="dialog" aria-modal="true" aria-label="A first encounter">
-      <svg className="cer-scene" viewBox="0 0 320 300" aria-hidden="true">
-        <ellipse cx="160" cy="216" rx="86" ry="16" fill="var(--sk-hero-glow)" opacity="0.1" />
-        <g className="cer-encounter" transform="translate(160 180)">
-          <InkyBody />
-        </g>
-      </svg>
+      <div className="cer-vignette">
+        <img className="cer-inky-img is-encounter" src={INKY_DEFAULT} alt="" aria-hidden="true" />
+      </div>
       {card && (
         <button className="cer-card" onClick={onDone}>
           <span className="cer-card-name">He's been here a while</span>

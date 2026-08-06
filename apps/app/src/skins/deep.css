@@ -422,21 +422,203 @@ html[data-skin="deep"] .sk-den-waiting {
 }
 
 /* ---- the 3D hosts ---- */
-html[data-skin="deep"] .inky3d-frame,
-html[data-skin="deep"] .inky3d-host {
-  width: 100%;
-  aspect-ratio: 320 / 256;
+html[data-skin="deep"] .cer3d-host {
+  width: min(100%, 460px);
+  aspect-ratio: 320 / 300;
+}
+html[data-skin="deep"] .lift3d-host {
+  width: min(70%, 300px);
+  aspect-ratio: 4 / 3;
 }
 
-/* The hero is a window into real water — the generated plates sit behind the
-   transparent WebGL canvas (and behind the SVG fallback alike). */
-html[data-skin="deep"] .sk-hero {
-  border-radius: var(--shape-xl);
-  overflow: hidden;
-  background: url(./deep/img/home-light.jpg) center / cover no-repeat;
+/* ---- the banner: real water, edge to edge -------------------------------
+   The plate bleeds through the page's side padding and up under the status
+   bar, in every orientation — `cover` crops it rather than letterboxing, so
+   a phone held sideways or an iPad in portrait each get a full-width sea.
+   The height follows the viewport (never more than half of a landscape
+   screen) and the bottom fades into the page so the seam disappears. */
+html[data-skin="deep"] .sk-home {
+  padding-top: 0;
 }
-html[data-skin="deep"].dark .sk-hero {
-  background: url(./deep/img/home-dark.jpg) center / cover no-repeat;
+html[data-skin="deep"] .sk-banner {
+  position: relative;
+  margin-inline: -18px; /* exactly the page padding — reaches both edges */
+  padding: calc(14px + env(safe-area-inset-top, 0px)) 18px 18px;
+  gap: 10px;
+  background-image: url(./deep/img/home-light.jpg);
+  background-size: cover;
+  background-position: center 38%;
+  background-repeat: no-repeat;
+  isolation: isolate;
+}
+html[data-skin="deep"].dark .sk-banner {
+  background-image: url(./deep/img/home-dark.jpg);
+}
+/* the fade into the page, and a top scrim so the wordmark row stays legible */
+html[data-skin="deep"] .sk-banner::before,
+html[data-skin="deep"] .sk-banner::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  z-index: -1;
+}
+html[data-skin="deep"] .sk-banner::before {
+  top: 0;
+  height: 46%;
+  background: linear-gradient(180deg, rgba(2, 6, 14, 0.55), transparent);
+}
+html[data-skin="deep"] .sk-banner::after {
+  bottom: 0;
+  height: 42%;
+  background: linear-gradient(180deg, transparent, var(--md-surface));
+}
+/* the hero fills the banner's width; its height tracks the viewport */
+html[data-skin="deep"] .sk-hero {
+  width: 100%;
+  height: clamp(210px, 40vh, 400px);
+  padding: 0;
+}
+@media (orientation: landscape) {
+  html[data-skin="deep"] .sk-hero {
+    height: clamp(170px, 46vh, 360px);
+  }
+}
+
+/* ---- Inky, as photographed --------------------------------------------- */
+html[data-skin="deep"] .inky {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+}
+html[data-skin="deep"] .inky-sprite {
+  height: calc(var(--inky-scale, 1) * 74%);
+  width: auto;
+  max-width: 86%;
+  object-fit: contain;
+  /* the streak reads as bioluminescence around him; today's practice warms
+     the water he's standing in */
+  filter: drop-shadow(
+      0 calc(6px + 10px * var(--inky-glow, 0)) calc(14px + 26px * var(--inky-glow, 0))
+        rgba(63, 224, 200, calc(0.18 + 0.5 * var(--inky-lume, 0)))
+    )
+    drop-shadow(0 10px 18px rgba(0, 0, 0, 0.55));
+  animation: inky-drift 7s ease-in-out infinite alternate;
+}
+html[data-skin="deep"] .inky-hero .inky-sprite {
+  margin-top: 4%;
+}
+/* asleep: dimmer and slower, never sad */
+html[data-skin="deep"] .inky.is-resting .inky-sprite {
+  filter: brightness(0.68) saturate(0.85) drop-shadow(0 8px 16px rgba(0, 0, 0, 0.5));
+  animation-duration: 11s;
+}
+/* the contact shadow he stands in */
+html[data-skin="deep"] .inky-floor {
+  position: absolute;
+  bottom: 8%;
+  width: calc(var(--inky-scale, 1) * 34%);
+  height: 10px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.55), transparent 72%);
+  filter: blur(2px);
+}
+/* pre-hatch: the same figure curled inside a glass shell */
+html[data-skin="deep"] .inky-egg {
+  position: absolute;
+  width: calc(var(--inky-scale, 1) * 62%);
+  aspect-ratio: 3 / 4;
+  border-radius: 50% 50% 48% 48% / 58% 58% 42% 42%;
+  background:
+    radial-gradient(60% 44% at 34% 26%, rgba(255, 255, 255, 0.5), transparent 62%),
+    radial-gradient(120% 100% at 50% 40%, rgba(180, 230, 240, 0.24), rgba(10, 30, 44, 0.28));
+  box-shadow: inset 0 0 22px rgba(190, 240, 250, 0.35), 0 0 40px -6px var(--sk-hero-glow);
+  animation: inky-eggpulse 5.5s ease-in-out infinite;
+}
+html[data-skin="deep"] .inky-egg + .inky-sprite {
+  height: calc(var(--inky-scale, 1) * 40%);
+  opacity: 0.72;
+  filter: blur(0.4px) drop-shadow(0 0 12px rgba(63, 224, 200, 0.35));
+}
+@keyframes inky-drift {
+  from {
+    transform: translateY(3px);
+  }
+  to {
+    transform: translateY(-7px);
+  }
+}
+
+/* Inky in the den scene (SVG image) and on the ceremony stage (DOM sprite). */
+html[data-skin="deep"] .cer-inky-img {
+  position: absolute;
+  right: 12%;
+  bottom: 26%;
+  width: clamp(88px, 22vw, 150px);
+  filter: drop-shadow(0 0 22px rgba(63, 224, 200, 0.3)) drop-shadow(0 10px 16px rgba(0, 0, 0, 0.6));
+  pointer-events: none;
+  animation: inky-drift 7s ease-in-out infinite alternate;
+}
+html[data-skin="deep"] .cer-inky-img.is-approach {
+  animation: cer-haul 2.9s var(--emph-decel) both;
+}
+html[data-skin="deep"] .cer-inky-img.is-bounce {
+  animation: cer-bounce 900ms var(--spring) 1;
+}
+html[data-skin="deep"] .cer-inky-img.is-hatched,
+html[data-skin="deep"] .cer-inky-img.is-encounter {
+  position: static;
+  width: clamp(120px, 40vw, 260px);
+  animation: cer-meet 1.6s var(--emph-decel) both;
+}
+@keyframes cer-haul {
+  0% {
+    transform: translateX(46vw);
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+/* the vignettes are a single centred figure, no scene */
+html[data-skin="deep"] .cer-vignette {
+  display: grid;
+  place-items: center;
+  min-height: 46vh;
+}
+html[data-skin="deep"] .cer-egg-shell {
+  width: clamp(120px, 34vw, 220px);
+  aspect-ratio: 3 / 4;
+  border-radius: 50% 50% 48% 48% / 58% 58% 42% 42%;
+  background:
+    radial-gradient(60% 44% at 34% 26%, rgba(255, 255, 255, 0.55), transparent 62%),
+    radial-gradient(120% 100% at 50% 40%, rgba(180, 230, 240, 0.26), rgba(10, 30, 44, 0.3));
+  box-shadow: inset 0 0 26px rgba(190, 240, 250, 0.4), 0 0 60px -8px var(--sk-hero-glow);
+}
+html[data-skin="deep"] .cer-egg-shell.is-wobble {
+  animation: cer-wobble 1.3s ease-in-out 2;
+}
+html[data-skin="deep"] .cer-egg-shell.is-cracking {
+  animation: cer-crack 700ms var(--spring) both;
+}
+@keyframes cer-crack {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.06, 0.94);
+  }
+  100% {
+    transform: scale(1.02);
+    opacity: 0.7;
+  }
 }
 html[data-skin="deep"] .cer3d-host {
   width: min(100%, 460px);
@@ -623,6 +805,35 @@ html[data-skin="deep"] .cer-card-hint {
 }
 
 /* ---- the den ---- */
+/* The abyss plate fills the entire screen (any orientation); the scene's own
+   ledge rides over it as a near shelf, and a scrim keeps the type readable. */
+html[data-skin="deep"] .den {
+  background: url(./deep/img/den.jpg) center / cover no-repeat var(--md-surface);
+}
+html[data-skin="deep"] .den::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, rgba(2, 6, 14, 0.82) 0%, rgba(2, 6, 14, 0.24) 34%, rgba(2, 6, 14, 0.72) 100%);
+}
+/* on the photograph the drawn shelf is a hint, not a slab */
+html[data-skin="deep"] .den {
+  --sk-ledge-fill: rgba(6, 14, 28, 0.35);
+}
+/* treasures sit IN the scene: each casts its own light and shadow */
+html[data-skin="deep"] .den-slot {
+  filter: drop-shadow(0 6px 8px rgba(0, 0, 0, 0.6));
+}
+html[data-skin="deep"] .den-earned {
+  filter: drop-shadow(0 0 10px rgba(63, 224, 200, 0.35)) drop-shadow(0 6px 8px rgba(0, 0, 0, 0.6));
+}
+html[data-skin="deep"] .den-inky {
+  filter: drop-shadow(0 0 16px rgba(63, 224, 200, 0.28)) drop-shadow(0 8px 10px rgba(0, 0, 0, 0.65));
+}
+
 html[data-skin="deep"] .den-scroll {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;

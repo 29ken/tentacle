@@ -240,6 +240,15 @@ html[data-skin] .segmented {
   color: var(--accent);
 }
 
+/* The banner groups the wordmark row with the hero so an identity can paint
+   one edge-to-edge block behind both (see The Deep). Neutral by default: it
+   only reproduces the column gap it replaced. */
+.sk-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
 /* The stage — one lit object, room to breathe. */
 .sk-stage {
   display: flex;
