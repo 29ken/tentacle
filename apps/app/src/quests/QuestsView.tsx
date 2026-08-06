@@ -15,7 +15,7 @@ import {
   type Tier,
 } from "../state/achievements.ts";
 import { useStudioSession } from "../state/useStudioSession.ts";
-import { formatPractisedTime } from "../state/studioTime.ts";
+import { formatPractisedTime, weekMs } from "../state/studioTime.ts";
 import { dayOf, streakDays, type PracticeRun } from "../state/history.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useHistory } from "../state/useHistory.ts";
@@ -23,7 +23,7 @@ import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useStreakOverride } from "../state/useStreakOverride.ts";
 import { useAchievementsOpen } from "../state/useAchievementsOpen.ts";
 import { tapLight } from "../ui/haptics.ts";
-import { ChevronRightIcon, PersonIcon } from "../ui/icons.tsx";
+import { ChevronRightIcon, ClockIcon, PersonIcon } from "../ui/icons.tsx";
 import {
   Badge,
   GlyphIcon,
@@ -228,8 +228,9 @@ export function QuestsView({ afterQuests }: { afterQuests?: ReactNode }) {
 }
 
 /**
- * The home-screen widget strip: a compact streak tile (mini mascot + dots) and
- * a today tile (quest count + level ring). One tap opens the Quests section.
+ * The home-screen widget strip: a compact streak tile (mini mascot + dots), a
+ * this-week practice-time tile (the studio clock's Monday-started total), and a
+ * today tile (quest count + level ring). One tap opens the Quests section.
  */
 export function HomeWidgets({ onOpen, onSignIn }: { onOpen: () => void; onSignIn?: () => void }) {
   const token = useCommunityAuth((s) => s.token);
@@ -238,6 +239,9 @@ export function HomeWidgets({ onOpen, onSignIn }: { onOpen: () => void; onSignIn
   const runs = useHistory((s) => s.runs);
   const xp = useGamification((s) => s.xp);
   const frozenDays = useGamification((s) => s.frozenDays);
+  // Select the whole minutes, not the totals object: a live studio session
+  // accrues every tick, and only a minute rolling over changes what's drawn.
+  const weekMin = useStudioSession((s) => Math.floor(weekMs(s.totals) / 60_000));
 
   // Streak, quests and level belong to the account — signed out (including after
   // skipping Welcome) the slot becomes a sign-in invite that opens Welcome.
@@ -270,9 +274,19 @@ export function HomeWidgets({ onOpen, onSignIn }: { onOpen: () => void; onSignIn
   const questColor = `hsl(${Math.round(questRatio * 130)}, 62%, ${Math.round(52 - questRatio * 9)}%)`;
 
   return (
-    <button className="home-widgets" onClick={onOpen} aria-label="Quests, streak and badges">
+    <button className="home-widgets" onClick={onOpen} aria-label="Streak, practice time, quests and badges">
       <span className="widget widget-streak">
         <Mini runs={runs} frozen={new Set(frozenDays)} />
+      </span>
+      <span className="widget widget-week">
+        <span className="widget-glyph" aria-hidden="true">
+          <ClockIcon />
+        </span>
+        <span className="widget-figures">
+          <span className="widget-label">This week</span>
+          <span className="widget-big">{formatPractisedTime(weekMin)}</span>
+          <span className="widget-sub">practised</span>
+        </span>
       </span>
       <span className="widget widget-today">
         <span className="widget-label">Today</span>
