@@ -171,7 +171,24 @@ export interface ScalePreset {
   /** `pulse` only — how many beats the drill runs for. */
   beats?: number;
   tag?: string;
+  /** Which attempt at this probe this is (1-based). Recorded on the take that's
+   *  kept, so "needed three goes at the pulse drill" survives as signal. */
+  attempt?: number;
   onGraded?: () => void;
+  /**
+   * Take custody of a graded take instead of sending it. `commit` is what
+   * actually posts it to the student model, so a caller that sets this decides
+   * WHEN — or whether at all. That's what lets the skill check hold a take until
+   * the player keeps it, dropping retried attempts outright rather than averaging
+   * them in (a second take of one probe folds at ~50% and still raises the model's
+   * confidence; the very first take has no prior at all and lands as the level
+   * verbatim, so a fumble would stick).
+   *
+   * A caller that takes custody also owns advancing — `onGraded` is NOT fired.
+   * Absent (including every non-diagnostic caller) = commit immediately, then
+   * `onGraded`, exactly as before.
+   */
+  holdTake?: (commit: () => void) => void;
 }
 
 export function ScalePractice({
@@ -492,29 +509,55 @@ export function ScalePractice({
       const rep = await api.analyzeWithScore(file, xml, a4, expressive, true, lead);
       setFullReport(rep);
       // Fold the graded take into the server-side student model (best-effort;
-      // signed-out / offline are silent no-ops).
-      void recordAnalyzedTake({
-        report: rep,
-        source: "scales",
-        piece: { key: `scale:${label}`, title: label, kind: "scale" },
-        metadata: {
-          mode: "live",
-          bpm,
-          a4,
-          expressive,
-          key_fifths: fifths,
-          lead_ms: lead ?? null,
-          tempo_bpm: rep.tempo_bpm ?? null,
-          ...(preset?.tag ? { diagnostic_probe: preset.tag } : {}),
-        },
-      });
-      preset?.onGraded?.(); // advance the diagnostic (no-op outside a probe)
+      // signed-out / offline are silent no-ops). Under a diagnostic preset the
+      // caller owns the timing — see ScalePreset.onGraded.
+      const commit = () => {
+        void recordAnalyzedTake({
+          report: rep,
+          source: "scales",
+          piece: { key: `scale:${label}`, title: label, kind: "scale" },
+          metadata: {
+            mode: "live",
+            bpm,
+            a4,
+            expressive,
+            key_fifths: fifths,
+            lead_ms: lead ?? null,
+            tempo_bpm: rep.tempo_bpm ?? null,
+            ...(preset?.tag
+              ? { diagnostic_probe: preset.tag, diagnostic_attempt: preset.attempt ?? 1 }
+              : {}),
+          },
+        });
+      };
+      // The skill check takes custody so it can drop a retried attempt; everyone
+      // else (and any client that predates holdTake) sends straight away.
+      if (preset?.holdTake) preset.holdTake(commit);
+      else {
+        commit();
+        preset?.onGraded?.();
+      }
     } catch (e) {
       setReportError(e instanceof Error ? e.message : String(e));
     } finally {
       setReportBusy(false);
     }
   }, [live.recordingUrl, live.recordingLeadMs, slots, bpm, label, fifths, a4, expressive]);
+
+  // Under a diagnostic probe, run the server report as soon as a live take finishes.
+  // The guided check can't ask the player to hunt for "Get full report" — and that
+  // report IS the thing that seeds the skill model (the on-device live score never
+  // leaves the phone), so without this a probe take would score on screen and then
+  // silently teach the model nothing. Once per recording (the ref). Ordinary scales
+  // practice is untouched: there, asking for the report stays a deliberate tap.
+  const autoReportFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!preset?.tag || live.phase !== "done" || !live.recordingUrl) return;
+    if (autoReportFor.current === live.recordingUrl) return;
+    autoReportFor.current = live.recordingUrl;
+    void getFullReport();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preset?.tag, live.phase, live.recordingUrl]);
 
   const analyze = useCallback(
     async (file: File) => {
@@ -531,21 +574,29 @@ export function ScalePractice({
         const rep = await api.analyzeWithScore(file, xml, a4, expressive, true);
         setReport(rep);
         // Same student-model ingest as the live path, tagged as an upload.
-        void recordAnalyzedTake({
-          report: rep,
-          source: "scales",
-          piece: { key: `scale:${label}`, title: label, kind: "scale" },
-          metadata: {
-            mode: "upload",
-            bpm,
-            a4,
-            expressive,
-            key_fifths: fifths,
-            tempo_bpm: rep.tempo_bpm ?? null,
-            ...(preset?.tag ? { diagnostic_probe: preset.tag } : {}),
-          },
-        });
-        preset?.onGraded?.(); // advance the diagnostic (no-op outside a probe)
+        const commit = () => {
+          void recordAnalyzedTake({
+            report: rep,
+            source: "scales",
+            piece: { key: `scale:${label}`, title: label, kind: "scale" },
+            metadata: {
+              mode: "upload",
+              bpm,
+              a4,
+              expressive,
+              key_fifths: fifths,
+              tempo_bpm: rep.tempo_bpm ?? null,
+              ...(preset?.tag
+                ? { diagnostic_probe: preset.tag, diagnostic_attempt: preset.attempt ?? 1 }
+                : {}),
+            },
+          });
+        };
+        if (preset?.holdTake) preset.holdTake(commit);
+        else {
+          commit();
+          preset?.onGraded?.();
+        }
         const date = new Date().toISOString();
         saveSheet(`scale:${label}`, displayXml);
         recordRun({

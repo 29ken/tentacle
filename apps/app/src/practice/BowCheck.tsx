@@ -88,15 +88,22 @@ function verdict(bow: number): { label: string; cls: string } {
 
 /**
  * Drives the warm-up as a placement probe: `tag` rides along on the bow take so
- * the server can tick that probe off, and `onGraded` advances the sequence — but
- * only once a take actually cleared the length gate, so ending an empty run
- * doesn't skip the probe. Absent = the ordinary interactive warm-up, unchanged.
+ * the server can tick that probe off, and `onGraded` hands the caller a `commit`
+ * it can hold — the skill check only sends the take the player keeps, so a
+ * retried attempt never seeds the model. Fires only once a take actually cleared
+ * the length gate, so ending an empty run doesn't skip the probe. Absent = the
+ * ordinary interactive warm-up, which commits immediately as before.
  */
 export interface BowPreset {
   bpm?: number;
   beatsPerBow?: number;
   tag?: string;
+  /** Which attempt at this probe this is (1-based); recorded on the kept take. */
+  attempt?: number;
   onGraded?: () => void;
+  /** Take custody of the take instead of sending it — see ScalePreset.holdTake.
+   *  A caller that takes custody also owns advancing (`onGraded` is not fired). */
+  holdTake?: (commit: () => void) => void;
 }
 
 export function BowCheck({
@@ -223,18 +230,27 @@ export function BowCheck({
     const tally = stringTallyRef.current;
     const string = Object.keys(tally).sort((a, b) => (tally[b] ?? 0) - (tally[a] ?? 0))[0];
     const m = lastMetricsRef.current;
-    void recordBowTake({
-      bow: median(scores),
-      soundingSeconds: scores.length * (TICK_MS / 1000),
-      cleanliness: m?.cleanliness,
-      evenness: m?.evenness,
-      pitch: m?.pitch,
-      continuity: m?.continuity,
-      string,
-      bpm,
-      tag: preset?.tag,
-    });
-    preset?.onGraded?.(); // advance the placement (no-op outside a probe)
+    const commit = () => {
+      void recordBowTake({
+        bow: median(scores),
+        soundingSeconds: scores.length * (TICK_MS / 1000),
+        cleanliness: m?.cleanliness,
+        evenness: m?.evenness,
+        pitch: m?.pitch,
+        continuity: m?.continuity,
+        string,
+        bpm,
+        tag: preset?.tag,
+        attempt: preset?.attempt,
+      });
+    };
+    // The skill check takes custody so it can drop a retried attempt; the ordinary
+    // warm-up (and any client predating holdTake) sends straight away.
+    if (preset?.holdTake) preset.holdTake(commit);
+    else {
+      commit();
+      preset?.onGraded?.();
+    }
   };
 
   const begin = () => {

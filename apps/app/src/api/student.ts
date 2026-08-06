@@ -734,6 +734,8 @@ export interface BowTake {
   /** Placement probe this take answers, if any — tags the session so the server
    *  can tick the probe off (server: student/diagnostic.py). */
   tag?: string;
+  /** Which attempt at that probe this was (1-based). */
+  attempt?: number;
 }
 
 export async function recordBowTake(t: BowTake): Promise<boolean> {
@@ -748,7 +750,7 @@ export async function recordBowTake(t: BowTake): Promise<boolean> {
         exercise: "bowcheck",
         string: t.string,
         bpm: t.bpm,
-        ...(t.tag ? { diagnostic_probe: t.tag } : {}),
+        ...(t.tag ? { diagnostic_probe: t.tag, diagnostic_attempt: t.attempt ?? 1 } : {}),
       },
       analyses: [
         {
