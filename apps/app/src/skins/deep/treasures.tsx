@@ -215,6 +215,77 @@ const s200 = ( // The Beacon — a standing column of light
   </g>
 );
 
+/* ---- the honors (awards.ts) ---- */
+
+const awCowrie = ( // first clean performance
+  <g>
+    <ellipse rx="11" ry="8" transform="rotate(-18)" fill="url(#tr-nacre)" />
+    <path d="M -8 3 Q 0 6.5 8 -1" stroke="#b98da5" strokeWidth="1.6" fill="none" strokeLinecap="round" />
+    <path d="M -6.5 3.6 L -5 2.6 M -3 4.6 L -1.6 3.4 M 1 4.8 L 2.2 3.5 M 4.6 3.4 L 5.6 2.2" stroke="#8a6a80" strokeWidth="0.9" />
+    <Spec x={-4} y={-4} rx={3} ry={1.6} />
+  </g>
+);
+
+const awEngraved = ( // an engraved limpet — one per recital-ready piece
+  <g>
+    <path d="M -11 6 L 0 -10 L 11 6 Q 0 12 -11 6 Z" fill="url(#tr-nacre)" />
+    <path d="M 0 -10 L 0 7 M -5.5 -2 L -5.5 8 M 5.5 -2 L 5.5 8" stroke="#a99bb5" strokeWidth="0.8" opacity="0.8" />
+    <path d="M -6 2.5 L 6 2.5" stroke="#8a7a96" strokeWidth="1" strokeLinecap="round" />
+    <Spec x={-3.4} y={-3} rx={2.4} ry={1.3} />
+  </g>
+);
+
+const awShard = ( // amphora shard — 5 pieces recital-ready
+  <g>
+    <path d="M -9 -8 L 8 -11 L 11 2 L 1 10 L -10 4 Z" fill="url(#tr-amber)" />
+    <path d="M -6 -4 Q 2 -6 8 -5 M -6 0 Q 2 -2 9 -1" stroke="#6a3d10" strokeWidth="0.9" fill="none" opacity="0.7" />
+    <Spec x={-3} y={-5} rx={2.6} ry={1.4} />
+  </g>
+);
+
+const awAmphora = ( // the intact amphora — 10
+  <g>
+    <path d="M -3.5 -12 L 3.5 -12 L 3 -9 Q 9 -6 8 2 Q 7 10 0 13 Q -7 10 -8 2 Q -9 -6 -3 -9 Z" fill="url(#tr-amber)" />
+    <path d="M -3.5 -11 Q -8 -9 -7 -4 M 3.5 -11 Q 8 -9 7 -4" stroke="#6a3d10" strokeWidth="1.6" fill="none" strokeLinecap="round" />
+    <path d="M -5 0 Q 0 -2 5 0" stroke="#6a3d10" strokeWidth="0.9" fill="none" opacity="0.7" />
+    <Spec x={-2.6} y={-4} rx={2.2} ry={3} />
+  </g>
+);
+
+const awBell = ( // the ship's bell — 25
+  <g>
+    <path d="M -8 8 L 8 8 L 6.5 3 Q 6 -8 0 -10 Q -6 -8 -6.5 3 Z" fill="url(#tr-amber)" />
+    <rect x="-2" y="-13" width="4" height="4" rx="1.4" fill="#8a5c1d" />
+    <path d="M -8 8 L 8 8" stroke="#6a3d10" strokeWidth="1.4" strokeLinecap="round" />
+    <circle cx="0" cy="10.5" r="2" fill="#8a5c1d" />
+    <Spec x={-2.6} y={-4} rx={2} ry={3.4} />
+  </g>
+);
+
+const awVertebra = ( // one whale-fall vertebra
+  <g fill="#d8d4c8">
+    <circle r="6" />
+    <path d="M -3 -5 L -7 -11 L -2 -8 Z M 3 -5 L 7 -11 L 2 -8 Z M -6 2 L -11 5 L -6 6 Z M 6 2 L 11 5 L 6 6 Z" />
+    <circle r="2.2" fill="#a9a598" />
+  </g>
+);
+
+const awSkull = ( // the whale skull — the den's centerpiece
+  <g fill="#d8d4c8">
+    <path d="M -14 2 Q -12 -8 -2 -8 L 12 -5 Q 15 -4 14 0 L 12 3 Q 4 6 -4 5 Q -10 8 -14 6 Z" />
+    <circle cx="6" cy="-1.6" r="1.8" fill="#6d6a60" />
+    <path d="M -14 6 Q -8 9 -2 7" stroke="#a9a598" strokeWidth="1.2" fill="none" />
+  </g>
+);
+
+const awPebble = ( // a shore-worn pebble — one perfect week
+  <g>
+    <path d="M -8 -3 C -6 -8 6 -8 8 -2 C 9 3 5 7 0 7 C -5 7 -9 2 -8 -3 Z" fill="#8fa6b8" />
+    <path d="M -4 -1 Q 0 -3 4 -1" stroke="#e8eef4" strokeWidth="1" fill="none" opacity="0.7" />
+    <Spec x={-2.6} y={-3} rx={2.4} ry={1.2} />
+  </g>
+);
+
 const ART: Record<string, ReactNode> = {
   h1,
   h5,
@@ -232,6 +303,14 @@ const ART: Record<string, ReactNode> = {
   s60,
   s100,
   s200,
+  "aw-cowrie": awCowrie,
+  "aw-engraved": awEngraved,
+  "aw-shard": awShard,
+  "aw-amphora": awAmphora,
+  "aw-bell": awBell,
+  "aw-vertebra": awVertebra,
+  "aw-skull": awSkull,
+  "aw-pebble": awPebble,
 };
 
 /** One treasure, centered on (0,0) in a ~±18 unit box. Wrap in your own svg. */

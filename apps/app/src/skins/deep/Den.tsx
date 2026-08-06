@@ -18,6 +18,7 @@ import { ArrowLeftIcon } from "../../ui/icons.tsx";
 import { tapLight } from "../../ui/haptics.ts";
 import {
   HOUR_MILESTONES,
+  MILESTONES,
   STREAK_MILESTONES,
   isEarned,
   milestoneFrac,
@@ -25,13 +26,48 @@ import {
   type HeroStats,
   type Milestone,
 } from "../milestones.ts";
+import { useHistory } from "../../state/useHistory.ts";
+import { useStudioSession } from "../../state/useStudioSession.ts";
+import { dayKey } from "../../state/studioTime.ts";
+import { awardItems, pendingAwards, useDeepAwards, type AwardItem } from "./awards.ts";
 import { pendingCeremonies, useDeepState } from "./deepState.ts";
 import { inkyStage } from "./inkyStages.ts";
-import { Ceremony, EncounterVignette, HatchVignette } from "./Ceremony.tsx";
+import { Ceremony, EncounterVignette, HatchVignette, type CeremonyItem } from "./Ceremony.tsx";
 import { InkyBody } from "./InkyHero.tsx";
 import { Concretion, TreasureArt, TreasureDefs } from "./treasures.tsx";
 
-const SCENE_W = 760;
+const SCENE_W = 1050;
+
+/** A milestone rung dressed for the ceremony stage / the lift overlay. */
+function milestoneItem(m: Milestone): CeremonyItem {
+  return {
+    id: m.id,
+    artId: m.id,
+    name: m.names.deep,
+    subtitle:
+      m.axis === "hours" ? `${m.threshold} hours at depth` : `${m.threshold} consecutive days`,
+  };
+}
+
+/** The honors zone — shelf positions to the right of the ladders. */
+function honorSlot(i: number): { x: number; y: number } {
+  // Row of whale-fall bones up on a back ledge, everything else on the shelf.
+  const FALL_Y = 132;
+  const SHELF_Y = 204;
+  const slots = [
+    { x: 790, y: SHELF_Y }, // cowrie
+    { x: 836, y: SHELF_Y - 4 }, // engravings cairn
+    { x: 884, y: SHELF_Y }, // shard
+    { x: 928, y: SHELF_Y - 3 }, // amphora
+    { x: 972, y: SHELF_Y }, // bell
+    { x: 812, y: FALL_Y }, // vertebra I
+    { x: 856, y: FALL_Y - 6 }, // vertebra II
+    { x: 900, y: FALL_Y - 2 }, // vertebra III
+    { x: 952, y: FALL_Y - 8 }, // the skull
+    { x: 1014, y: SHELF_Y - 2 }, // week pebbles
+  ];
+  return slots[i] ?? { x: 1014, y: SHELF_Y };
+}
 
 /** Resting slots for the accretion line — a shallow arc along the shelf. */
 function shelfSlot(i: number): { x: number; y: number } {
@@ -55,9 +91,10 @@ export function Den({
   onClose: () => void;
 }) {
   const deep = useDeepState();
+  const awards = useDeepAwards();
   const [vignette, setVignette] = useState<"hatch" | "encounter" | null>(null);
-  const [queue, setQueue] = useState<Milestone[] | null>(null); // active ceremony run
-  const [lifted, setLifted] = useState<Milestone | null>(null); // earned treasure inspection
+  const [queue, setQueue] = useState<CeremonyItem[] | null>(null); // active ceremony run
+  const [lifted, setLifted] = useState<CeremonyItem | null>(null); // earned treasure inspection
   const [peek, setPeek] = useState<string | null>(null); // locked shell fraction chip
   const scroller = useRef<HTMLDivElement | null>(null);
   // The rarest rung of a run gets the full approach; the rest play abbreviated.
@@ -69,9 +106,12 @@ export function Den({
     if (el) el.scrollLeft = Math.max(0, (SCENE_W - el.clientWidth) / 2);
   }, []);
 
-  // Adoption is idempotent; the vignettes each play at most once, here.
+  // Adoption + the honors scan are idempotent; the vignettes play once, here.
   useEffect(() => {
     deep.ensureAdopted(stats);
+    useDeepAwards
+      .getState()
+      .sync(useHistory.getState().runs, useStudioSession.getState().totals, dayKey());
     const s = useDeepState.getState();
     if (!s.encounterSeen && s.adopted != null) setVignette("encounter");
     else if (!s.hatchSeen && inkyStage(stats) !== "egg") setVignette("hatch");
@@ -99,7 +139,12 @@ export function Den({
     return () => prev?.focus();
   }, []);
 
-  const pending = pendingCeremonies(stats, deep.collected);
+  // One unified retrieval queue: ladder rungs first (rarest leads), then the
+  // playing honors, oldest kind first.
+  const pending: CeremonyItem[] = [
+    ...pendingCeremonies(stats, deep.collected).map(milestoneItem),
+    ...pendingAwards(awards),
+  ];
 
   // Inky idles beside the closest-to-open locked shell (or by the den mouth).
   const nearest = useMemo(() => {
@@ -128,7 +173,9 @@ export function Den({
   const finishOne = () => {
     if (!queue || queue.length === 0) return setQueue(null);
     const [done, ...rest] = queue;
-    deep.markCollected(done.id);
+    // Route to the right ledger: ladder rungs live in deepState, honors in awards.
+    if (MILESTONES.some((m) => m.id === done.id)) deep.markCollected(done.id);
+    else useDeepAwards.getState().markCollected(done.id);
     setQueue(rest.length > 0 ? rest : null);
   };
 
@@ -152,9 +199,9 @@ export function Den({
             aria-label={`${m.names.deep} — earned`}
             onClick={() => {
               tapLight();
-              setLifted(m);
+              setLifted(milestoneItem(m));
             }}
-            onKeyDown={(e) => e.key === "Enter" && setLifted(m)}
+            onKeyDown={(e) => e.key === "Enter" && setLifted(milestoneItem(m))}
           >
             <TreasureArt id={m.id} />
           </g>
@@ -252,6 +299,62 @@ export function Den({
           {HOUR_MILESTONES.map((m, i) => renderSlot(m, i))}
           {STREAK_MILESTONES.map((m, i) => renderSlot(m, i))}
 
+          {/* the honors — treasures from the playing itself */}
+          <text x="900" y="88" textAnchor="middle" className="den-peek-text" opacity="0.6">
+            from the playing
+          </text>
+          {awardItems(awards).map((a: AwardItem, i: number) => {
+            const { x, y } = honorSlot(i);
+            return (
+              <g key={a.id} transform={`translate(${x} ${y})`}>
+                {a.earned ? (
+                  <g
+                    className="den-slot den-earned"
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`${a.name} — ${a.subtitle}`}
+                    onClick={() => {
+                      tapLight();
+                      setLifted({ id: a.id, artId: a.artId, name: a.name, subtitle: a.subtitle });
+                    }}
+                    onKeyDown={(e) =>
+                      e.key === "Enter" &&
+                      setLifted({ id: a.id, artId: a.artId, name: a.name, subtitle: a.subtitle })
+                    }
+                  >
+                    <TreasureArt id={a.artId} />
+                    {a.peek && (
+                      <text x="0" y="24" textAnchor="middle" className="den-peek-text">
+                        {a.peek}
+                      </text>
+                    )}
+                  </g>
+                ) : (
+                  <g
+                    className="den-slot den-locked"
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`${a.name} — ${a.subtitle}`}
+                    onClick={() => setPeek(peek === a.id ? null : a.id)}
+                    onKeyDown={(e) => e.key === "Enter" && setPeek(peek === a.id ? null : a.id)}
+                  >
+                    <g transform="scale(0.85)">
+                      <Concretion seam={a.frac ?? 0} />
+                    </g>
+                    {peek === a.id && (
+                      <g className="den-peek">
+                        <rect x="-58" y="-40" width="116" height="20" rx="10" fill="var(--sk-peek-bg)" />
+                        <text x="0" y="-26" textAnchor="middle" className="den-peek-text">
+                          {a.subtitle}
+                        </text>
+                      </g>
+                    )}
+                  </g>
+                )}
+              </g>
+            );
+          })}
+
           {/* Inky, idling beside your nearest in-progress shell */}
           <g transform={`translate(${inkyAt.x} ${inkyAt.y}) scale(0.42)`}>
             <g className="den-inky">
@@ -276,14 +379,12 @@ export function Den({
             <circle cx="100" cy="64" r="44" fill="var(--sk-hero-glow)" opacity="0.12" />
             <g transform="translate(100 64) scale(2.2)">
               <g className="cer-turn">
-                <TreasureArt id={lifted.id} />
+                <TreasureArt id={lifted.artId} />
               </g>
             </g>
           </svg>
-          <span className="cer-card-name">{lifted.names.deep}</span>
-          <span className="cer-card-sub">
-            {lifted.axis === "hours" ? `${lifted.threshold} hours at depth` : `${lifted.threshold} consecutive days`}
-          </span>
+          <span className="cer-card-name">{lifted.name}</span>
+          <span className="cer-card-sub">{lifted.subtitle}</span>
         </button>
       )}
 
@@ -308,8 +409,7 @@ export function Den({
       {queue && queue.length > 0 && (
         <Ceremony
           key={queue[0].id}
-          milestone={queue[0]}
-          skinName={queue[0].names.deep}
+          item={queue[0]}
           abbreviated={queue[0].id !== fullCeremonyId.current}
           onDone={finishOne}
         />

@@ -25,9 +25,20 @@ import {
   selectionStart,
   tapLight,
 } from "../../ui/haptics.ts";
-import type { Milestone } from "../milestones.ts";
 import { InkyBody } from "./InkyHero.tsx";
 import { Concretion, TreasureArt, TreasureDefs } from "./treasures.tsx";
+
+/** One honor on the ceremony stage — a milestone rung or an award. */
+export interface CeremonyItem {
+  /** Ledger id (routes markCollected). */
+  id: string;
+  /** TreasureArt id. */
+  artId: string;
+  /** The honorific line (serif). */
+  name: string;
+  /** The measurement line under it. */
+  subtitle: string;
+}
 
 /** Sustained-press length to open the crust (ms). */
 const PRY_MS = 2400;
@@ -65,15 +76,12 @@ function Silt({ n, burst }: { n: number; burst: number }) {
 }
 
 export function Ceremony({
-  milestone,
-  skinName,
+  item,
   abbreviated,
   onDone,
 }: {
-  milestone: Milestone;
-  /** The rung's in-world name ("Twilight Zone", "Plankton Bloom"…). */
-  skinName: string;
-  /** Later rungs in the same visit skip the approach. */
+  item: CeremonyItem;
+  /** Later honors in the same visit skip the approach. */
   abbreviated: boolean;
   onDone: () => void;
 }) {
@@ -209,7 +217,7 @@ export function Ceremony({
             <circle r="52" fill="var(--sk-hero-glow)" opacity="0.14" className="cer-bloom" />
             <g transform="scale(2.4)">
               <g className="cer-turn">
-                <TreasureArt id={milestone.id} />
+                <TreasureArt id={item.artId} />
               </g>
             </g>
           </g>
@@ -244,11 +252,9 @@ export function Ceremony({
 
       {card && (
         <button className="cer-card" onClick={onDone}>
-          <span className="cer-card-name">{skinName}</span>
+          <span className="cer-card-name">{item.name}</span>
           <span className="cer-card-sub">
-            {milestone.axis === "hours"
-              ? `${milestone.threshold} hours at depth`
-              : `${milestone.threshold} consecutive days`}
+            {item.subtitle}
             {" · "}
             {date}
           </span>
