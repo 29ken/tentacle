@@ -23,14 +23,14 @@
       "Bash(gh pr view:*)",
       "Bash(gh pr status:*)",
       "Bash(gh pr diff:*)",
+      "Bash(gh pr checks:*)",
+      "Bash(gh pr merge:*)",
       "Bash(gh auth status:*)",
       "Bash(gh repo view:*)",
       "Skill(section)",
       "Skill(ios-run)"
     ],
-    "deny": [
-      "Bash(gh pr merge:*)"
-    ]
+    "deny": []
   },
   "hooks": {
     "PreToolUse": [
