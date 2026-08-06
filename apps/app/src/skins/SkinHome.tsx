@@ -196,6 +196,10 @@ export function SkinHome(props: SkinHomeProps) {
       {/* Per-skin atmosphere (gradients / rays / dust — pure CSS layers). */}
       <div className="sk-atmo" aria-hidden="true" />
 
+      {/* The banner: wordmark row + hero + honorific, as one edge-to-edge
+          block. The Deep fills it with its water plate (deep.css); the other
+          identities leave it transparent and it reads as plain layout. */}
+      <div className="sk-banner">
       <header className="sk-top">
         <div className="sk-id">
           <span className="sk-hello">{greeting()}</span>
@@ -238,10 +242,7 @@ export function SkinHome(props: SkinHomeProps) {
           onClick={openCollection}
           aria-label={denWaiting ? "Open the den — something is waiting" : "Open your collection"}
         >
-          {/* The Deep's hero is a live WebGL loop; unmount it under the opaque
-              den/ceremony overlays (IntersectionObserver can't see occlusion,
-              so it would keep rendering invisibly at 30fps). */}
-          {!(collectionOpen && skin === "deep") && <Hero stats={stats} tier={tier} />}
+          <Hero stats={stats} tier={tier} />
           {denWaiting && <span className="sk-den-waiting" aria-hidden="true" />}
         </button>
         <div className="sk-rank">
@@ -249,6 +250,7 @@ export function SkinHome(props: SkinHomeProps) {
           <h1 className="sk-rank-name">{heroRankName(skin, stats)}</h1>
         </div>
       </section>
+      </div>
 
       <button
         className="sk-stats"

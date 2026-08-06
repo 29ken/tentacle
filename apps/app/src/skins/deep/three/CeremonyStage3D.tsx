@@ -15,7 +15,6 @@
  */
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
-import { buildInky, type InkyBuild } from "./inkyMesh.ts";
 import { buildConcretion, buildTreasure, type ConcretionBuild, type TreasureBuild } from "./treasureMesh.ts";
 import { createStage, DEEP, prefersReducedMotion, type Stage } from "./stage.ts";
 
@@ -63,7 +62,6 @@ export function CeremonyStage3D({
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<Stage | null>(null);
-  const inkyRef = useRef<InkyBuild | null>(null);
   const shellRef = useRef<ConcretionBuild | null>(null);
   const treasureRef = useRef<TreasureBuild | null>(null);
   const stateRef = useRef({ phase, progress, cracks, phaseAt: performance.now() });
@@ -114,11 +112,6 @@ export function CeremonyStage3D({
     pool.target.position.set(0, -1.4, 0);
     s.scene.add(pool, pool.target);
 
-    // Inky, small, to the right — he hauls, sets, watches, bounces.
-    const inky = buildInky({ scale: 0.62, freckles: 5, glow: 0.5, awake: true });
-    inky.group.position.set(4.6, -0.75, 0.4); // approach start (off in the dark)
-    inkyRef.current = inky;
-    s.scene.add(inky.group);
 
     // the shell
     const shell = buildConcretion();
@@ -133,25 +126,6 @@ export function CeremonyStage3D({
       const st = stateRef.current;
       const since = (performance.now() - st.phaseAt) / 1000;
 
-      // Inky's journey
-      const ink = inkyRef.current;
-      if (ink) {
-        ink.update(t);
-        if (st.phase === "approach") {
-          const k = ease(since / 2.6);
-          ink.group.position.x = 4.6 - k * 2.55;
-        } else {
-          ink.group.position.x = 2.05;
-          if (st.phase === "risen") {
-            // his one bounce — a squash-and-stretch beat just after the split
-            const b = Math.max(0, Math.min(1, (since - 0.55) / 0.9));
-            const squash = Math.sin(b * Math.PI);
-            ink.group.scale.setScalar(0.62);
-            ink.group.scale.y = 0.62 * (1 - 0.18 * squash * Math.cos(b * Math.PI * 2));
-            ink.group.position.y = -0.75 + 0.28 * squash;
-          }
-        }
-      }
 
       // the shell: settle, strain, part, open
       const sh = shellRef.current;
@@ -211,7 +185,6 @@ export function CeremonyStage3D({
     return () => {
       s.dispose();
       stageRef.current = null;
-      inkyRef.current = null;
       shellRef.current = null;
       treasureRef.current = null;
       siltRef.current = [];
