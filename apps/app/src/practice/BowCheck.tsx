@@ -100,7 +100,10 @@ export interface BowPreset {
   tag?: string;
   /** Which attempt at this probe this is (1-based); recorded on the kept take. */
   attempt?: number;
-  onGraded?: (commit: () => void) => void;
+  onGraded?: () => void;
+  /** Take custody of the take instead of sending it — see ScalePreset.holdTake.
+   *  A caller that takes custody also owns advancing (`onGraded` is not fired). */
+  holdTake?: (commit: () => void) => void;
 }
 
 export function BowCheck({
@@ -241,8 +244,13 @@ export function BowCheck({
         attempt: preset?.attempt,
       });
     };
-    if (preset?.onGraded) preset.onGraded(commit); // the check holds it until kept
-    else commit();
+    // The skill check takes custody so it can drop a retried attempt; the ordinary
+    // warm-up (and any client predating holdTake) sends straight away.
+    if (preset?.holdTake) preset.holdTake(commit);
+    else {
+      commit();
+      preset?.onGraded?.();
+    }
   };
 
   const begin = () => {

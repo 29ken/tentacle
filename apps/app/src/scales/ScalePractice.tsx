@@ -174,15 +174,21 @@ export interface ScalePreset {
   /** Which attempt at this probe this is (1-based). Recorded on the take that's
    *  kept, so "needed three goes at the pulse drill" survives as signal. */
   attempt?: number;
+  onGraded?: () => void;
   /**
-   * Fired once a take is graded. `commit` is what actually sends it to the
-   * student model — the caller decides WHEN, or whether at all. That's what lets
-   * the skill check hold a take until the player keeps it, so a retried attempt
-   * never reaches the model (it would otherwise average in at ~50%, or, on the
-   * very first take, define the estimate outright). With no preset the take
-   * commits immediately, exactly as ordinary practice always has.
+   * Take custody of a graded take instead of sending it. `commit` is what
+   * actually posts it to the student model, so a caller that sets this decides
+   * WHEN — or whether at all. That's what lets the skill check hold a take until
+   * the player keeps it, dropping retried attempts outright rather than averaging
+   * them in (a second take of one probe folds at ~50% and still raises the model's
+   * confidence; the very first take has no prior at all and lands as the level
+   * verbatim, so a fumble would stick).
+   *
+   * A caller that takes custody also owns advancing — `onGraded` is NOT fired.
+   * Absent (including every non-diagnostic caller) = commit immediately, then
+   * `onGraded`, exactly as before.
    */
-  onGraded?: (commit: () => void) => void;
+  holdTake?: (commit: () => void) => void;
 }
 
 export function ScalePractice({
@@ -524,8 +530,13 @@ export function ScalePractice({
           },
         });
       };
-      if (preset?.onGraded) preset.onGraded(commit);
-      else commit();
+      // The skill check takes custody so it can drop a retried attempt; everyone
+      // else (and any client that predates holdTake) sends straight away.
+      if (preset?.holdTake) preset.holdTake(commit);
+      else {
+        commit();
+        preset?.onGraded?.();
+      }
     } catch (e) {
       setReportError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -581,8 +592,11 @@ export function ScalePractice({
             },
           });
         };
-        if (preset?.onGraded) preset.onGraded(commit);
-        else commit();
+        if (preset?.holdTake) preset.holdTake(commit);
+        else {
+          commit();
+          preset?.onGraded?.();
+        }
         const date = new Date().toISOString();
         saveSheet(`scale:${label}`, displayXml);
         recordRun({
