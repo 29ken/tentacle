@@ -405,17 +405,11 @@ html[data-skin="deep"] .inky-egg-pulse {
   70%, 100% { transform: scale(1.06); opacity: 0; }
 }
 
-/* the quiet "something is waiting" dot on the home hero */
+/* the quiet "something is waiting" dot, on the door (skins.css places it) */
 html[data-skin="deep"] .sk-hero {
   position: relative;
 }
 html[data-skin="deep"] .sk-den-waiting {
-  position: absolute;
-  right: 16%;
-  top: 14%;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
   background: var(--sk-hero-glow);
   box-shadow: 0 0 12px 2px var(--sk-hero-glow);
   animation: inky-freckle 5s ease-in-out infinite;

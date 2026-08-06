@@ -237,18 +237,25 @@ export function SkinHome(props: SkinHomeProps) {
       </header>
 
       <section className="sk-stage">
-        <button
-          className="sk-hero"
-          onClick={openCollection}
-          aria-label={denWaiting ? "Open the den — something is waiting" : "Open your collection"}
-        >
+        {/* The hero belongs to the creature: touching it plays with him and
+            goes nowhere. The honorific below is the door to the collection. */}
+        <div className="sk-hero">
           <Hero stats={stats} tier={tier} />
+        </div>
+        <button
+          className="sk-rank"
+          onClick={openCollection}
+          aria-label={
+            denWaiting ? "Open your collection — something is waiting" : "Open your collection"
+          }
+        >
+          <span className="sk-label">{meta.axisLabel}</span>
+          <span className="sk-rank-name">
+            {heroRankName(skin, stats)}
+            <ChevronRightIcon />
+          </span>
           {denWaiting && <span className="sk-den-waiting" aria-hidden="true" />}
         </button>
-        <div className="sk-rank">
-          <span className="sk-label">{meta.axisLabel}</span>
-          <h1 className="sk-rank-name">{heroRankName(skin, stats)}</h1>
-        </div>
       </section>
       </div>
 
