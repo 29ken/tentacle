@@ -43,7 +43,7 @@ interface OwnPiece {
  *    intonation feedback on-device (SmartMusic/MakeMusic style).
  *  • Score a recording: upload a finished take for the server engine (librosa,
  *    adapted from 29ken/main-tentacles) to grade.
- * The piece is one you upload as MusicXML, or one chosen from the Library tab.
+ * The piece is one chosen from the Library tab (or handed off by a practice set).
  */
 export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
   const [own, setOwn] = useState<OwnPiece | null>(null);
@@ -72,7 +72,6 @@ export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
   // Last completed drill run's score — ≥90 earns the "step the tempo up" offer.
   const [drillDone, setDrillDone] = useState<number | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const xmlRef = useRef<HTMLInputElement>(null);
   const libraryScore = useActiveScore((s) => s.score);
   const storeMode = useActiveScore((s) => s.mode);
   const setActiveScore = useActiveScore((s) => s.setScore);
@@ -155,14 +154,6 @@ export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
     },
     [setActiveScore],
   );
-
-  const clearPiece = useCallback(() => {
-    setOwn(null);
-    setActiveScore(null);
-    setReport(null);
-    setRecording(null);
-    setDrill(null);
-  }, [setActiveScore, setRecording]);
 
   // A practice-set "piece" step hands its uploaded MusicXML here: load it once,
   // then clear the baton so it doesn't reload on the next visit.
@@ -304,66 +295,31 @@ export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
   );
 
   const pieceBar = (
-    // Controls on top (button left, Clear right), the piece label on its own
-    // full-width line below — so a long title never gets squeezed into a sliver
-    // and wrapped one word per line on a phone.
-    <div style={{ marginTop: 12 }}>
-      <input
-        ref={xmlRef}
-        type="file"
-        // No `accept` filter: iOS recognizes file types by UTI, and .musicxml/.mxl
-        // aren't registered ones, so an accept list GREYS THEM OUT in the Files
-        // picker. We allow any file and validate the content in pickOwn instead.
-        style={{ display: "none" }}
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) void pickOwn(f);
-          e.target.value = "";
-        }}
-      />
-      <div className="row" style={{ gap: 8, alignItems: "center" }}>
-        <button className="tonal" onClick={() => xmlRef.current?.click()} disabled={ownLoading}>
-          {ownLoading ? "Loading…" : "Add your own MusicXML"}
-        </button>
-        {havePiece && (
-          <button className="text-btn" onClick={clearPiece}>
-            Clear
-          </button>
-        )}
-      </div>
-      <span className="hint" style={{ display: "block", marginTop: 8 }}>
-        {usingOwn ? (
-          <>
-            Your piece: <strong>{own!.title}</strong>
-          </>
-        ) : libraryScore ? (
-          <>
-            From library: <strong>{libraryScore.title}</strong>
-            {libraryScore.composer ? ` · ${libraryScore.composer}` : ""}
-          </>
-        ) : (
-          "Upload a MusicXML (.musicxml, .xml, .mxl) to practice it."
-        )}
-      </span>
-    </div>
+    // The piece label on its own full-width line — pieces arrive from the
+    // Library tab or a practice-set hand-off; there is no in-place upload here.
+    <span className="hint" style={{ display: "block", marginTop: 12 }}>
+      {ownLoading ? (
+        "Loading…"
+      ) : usingOwn ? (
+        <>
+          Your piece: <strong>{own!.title}</strong>
+        </>
+      ) : libraryScore ? (
+        <>
+          From library: <strong>{libraryScore.title}</strong>
+          {libraryScore.composer ? ` · ${libraryScore.composer}` : ""}
+        </>
+      ) : (
+        "Pick a piece from the Library tab to practice it."
+      )}
+    </span>
   );
 
   return (
     <div className="panel">
-      <div className="row" style={{ gap: 12, alignItems: "center" }}>
-        <strong>Practice a piece</strong>
-        <label className="check" title="Forgive sharp leading tones / high notes (advanced)">
-          <input type="checkbox" checked={expressive} onChange={(e) => setExpressive(e.target.checked)} />
-          Expressive
-        </label>
-        <InfoButton label="What is expressive intonation?">
-          <strong>Expressive intonation</strong> grades you the way advanced
-          players actually tune: leading tones and high notes are allowed to sit
-          slightly sharp, so you won't be marked down for those musical
-          stretches. Leave it off for strict, even-tempered tuning.
-        </InfoButton>
-        {/* A4 here tunes the upload grader; live mode has its own A4 in PlayAlong. */}
-        {mode === "upload" && (
+      {/* A4 here tunes the upload grader; live mode has its own A4 in PlayAlong. */}
+      {mode === "upload" && (
+        <div className="row" style={{ gap: 12, alignItems: "center" }}>
           <label className="a-ref">
             A4
             <Select
@@ -372,8 +328,8 @@ export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
               options={A4_OPTIONS.map((hz) => ({ value: String(hz), label: `${hz} Hz` }))}
             />
           </label>
-        )}
-      </div>
+        </div>
+      )}
 
       <div className="segmented" role="tablist" aria-label="Practice mode" style={{ marginTop: 12 }}>
         <button
@@ -449,7 +405,7 @@ export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
           />
         ) : (
           <p className="hint" style={{ marginTop: 12 }}>
-            Add your own MusicXML (or pick a piece from the Library tab) to play along to.
+            Pick a piece from the Library tab to play along to.
           </p>
         )
       ) : (
@@ -550,10 +506,26 @@ export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
           <p className="hint">
             {havePiece
               ? "Record yourself playing the piece (any tempo — the rhythm is detected from your take) and upload it. The engine grades each note for intonation (cents) and timing, and you can hear your recording back above."
-              : "Add your own MusicXML (or pick a piece from the Library tab) first, then upload a recording to grade."}{" "}
+              : "Pick a piece from the Library tab first, then upload a recording to grade."}{" "}
             Requires the backend running (<code>cd apps/server &amp;&amp; ./run.sh</code>).
           </p>
         </>
+      )}
+
+      {/* Grading option for both modes — lives below the sheet music. */}
+      {havePiece && (
+        <div className="row" style={{ gap: 12, alignItems: "center", marginTop: 12 }}>
+          <label className="check" title="Forgive sharp leading tones / high notes (advanced)">
+            <input type="checkbox" checked={expressive} onChange={(e) => setExpressive(e.target.checked)} />
+            Expressive
+          </label>
+          <InfoButton label="What is expressive intonation?">
+            <strong>Expressive intonation</strong> grades you the way advanced
+            players actually tune: leading tones and high notes are allowed to sit
+            slightly sharp, so you won't be marked down for those musical
+            stretches. Leave it off for strict, even-tempered tuning.
+          </InfoButton>
+        </div>
       )}
 
       {error && <p className="status-bad mono">{error}</p>}
