@@ -7196,9 +7196,9 @@ html:not(.dark) .app-shell.shell-account .panel {
 }
 
 /* --- the stat header ------------------------------------------------------
-   Clock, then the week, then the streak: the eye runs time → trend → reward,
-   and the flame lands last as the payoff. Per-day minutes come straight from
-   StudioTotals.daily, which the app has stored all along. */
+   Clock, then focus, then the streak: the eye runs time → attention → reward,
+   and the flame lands last as the payoff. The focus ring reads the live
+   session's own counters (see sessionFocus in studio/studioStats.ts). */
 .studio-head {
   display: flex;
   flex-direction: column;
@@ -7259,61 +7259,63 @@ html:not(.dark) .app-shell.shell-account .panel {
   font-size: 0.76rem;
   color: var(--md-on-surface-variant);
 }
-/* The week, one column a day. Single series, one hue: height carries the
-   magnitude, today gets a ring rather than a second colour. */
-.studio-week {
+/* Session focus, as a ring — same conic-gradient language as the grade rings
+   elsewhere, sized for the header row. Honest gating: with too little played
+   to judge, the ring is empty and holds a dash, never a confident 0%. */
+.studio-focus {
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: center;
   gap: 6px;
   flex: 1 1 150px;
   min-width: 0;
 }
-.studio-week-label {
+.studio-focus-ring {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 86px;
+  height: 86px;
+  border-radius: 50%;
+  background: conic-gradient(
+    from -90deg,
+    var(--accent) calc(var(--p, 0) * 1%),
+    var(--md-outline-variant) 0
+  );
+}
+.studio-focus-ring::after {
+  content: "";
+  position: absolute;
+  inset: 7px;
+  border-radius: 50%;
+  background: var(--md-surface-container-low);
+}
+.studio-focus-in {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 1px;
+}
+.studio-focus-value {
+  font-size: 1.6rem;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.studio-focus-unit {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--md-on-surface-variant);
+}
+.studio-focus-label {
   font-size: 0.62rem;
   font-weight: 700;
   letter-spacing: 0.15em;
   text-transform: uppercase;
   color: var(--md-on-surface-variant);
-}
-.studio-bars {
-  display: flex;
-  align-items: flex-end;
-  gap: 5px;
-  height: 62px;
-}
-.studio-bar {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 5px;
-  flex: 1;
-  height: 100%;
-}
-.studio-bar i {
-  display: block;
-  width: 100%;
-  min-height: 3px;
-  border-radius: 4px 4px 0 0;
-  background: var(--accent);
-}
-.studio-bar.is-empty i {
-  background: var(--md-outline-variant);
-}
-.studio-bar.is-today i {
-  outline: 2px solid var(--md-on-surface);
-  outline-offset: 2px;
-}
-.studio-bar > span {
-  font-size: 0.56rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--md-on-surface-variant);
-}
-.studio-bar.is-today > span {
-  color: var(--md-on-surface);
-  font-weight: 800;
 }
 
 /* The streak — the reward at the end of the header. */
@@ -7706,135 +7708,6 @@ html:not(.dark) .app-shell.shell-account .panel {
   padding: 4px 8px;
   font-size: 0.78rem;
   white-space: nowrap;
-}
-
-/* --- your progress --------------------------------------------------------
-   The ring is the mean grade of this week's recorded runs. It is called "Avg
-   score" and not anything grander because that is precisely what it measures —
-   we can't observe focus, so we don't claim to. No runs this week draws an
-   empty ring and an em dash rather than a confident 0%. */
-.studio-progress {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.studio-progress-body {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 16px;
-  padding: 16px;
-  border: 1px solid var(--md-outline-variant);
-  border-radius: var(--shape-xl);
-  background: var(--md-surface-container-low);
-}
-.studio-ring-wrap {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-}
-.studio-ring {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 116px;
-  height: 116px;
-  border-radius: 50%;
-  background: conic-gradient(
-    from -90deg,
-    var(--accent) calc(var(--p, 0) * 1%),
-    var(--md-outline-variant) 0
-  );
-}
-.studio-ring::after {
-  content: "";
-  position: absolute;
-  inset: 9px;
-  border-radius: 50%;
-  background: var(--md-surface-container-low);
-}
-.studio-ring-in {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  align-items: baseline;
-  gap: 1px;
-}
-.studio-ring-value {
-  font-size: 2.1rem;
-  font-weight: 800;
-  line-height: 1;
-  letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums;
-}
-.studio-ring-unit {
-  font-size: 0.9rem;
-  font-weight: 700;
-  color: var(--md-on-surface-variant);
-}
-.studio-ring-label {
-  font-size: 0.74rem;
-  font-weight: 600;
-  color: var(--md-on-surface-variant);
-}
-
-/* Three boxed facts about the week — each its own tile, not a row in a list.
-   Wraps under the ring on a phone; sits beside it on an iPad's wider column. */
-.studio-stat-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
-  /* min-width, not 0: without a floor the three boxes shrink to slivers beside
-     the ring on a phone instead of wrapping to their own row under it. */
-  flex: 1 1 250px;
-  min-width: 250px;
-}
-.studio-stat-box {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  padding: 12px 8px;
-  border: 1px solid var(--md-outline-variant);
-  border-radius: var(--shape-m);
-  background: var(--md-surface-container);
-  text-align: center;
-}
-.studio-stat-icon {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  margin-bottom: 2px;
-  border-radius: 50%;
-  background: var(--mint-container);
-  color: var(--on-mint-container);
-}
-.studio-stat-icon svg {
-  width: 15px;
-  height: 15px;
-}
-.studio-stat-value {
-  font-size: 1.35rem;
-  font-weight: 800;
-  line-height: 1.1;
-  letter-spacing: -0.01em;
-  font-variant-numeric: tabular-nums;
-}
-.studio-stat-value small {
-  margin-left: 2px;
-  font-size: 0.72rem;
-  font-weight: 700;
-  color: var(--md-on-surface-variant);
-}
-.studio-stat-label {
-  font-size: 0.7rem;
-  line-height: 1.25;
-  color: var(--md-on-surface-variant);
 }
 
 /* "In the studio" mini-bar — follows the player above the bottom nav onto
