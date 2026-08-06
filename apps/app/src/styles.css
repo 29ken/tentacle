@@ -3736,10 +3736,10 @@ html.dark .score-wrap {
 /* ----------------------------------------------------------------------------
    17. GAMIFICATION — quests, streak, badges (the cute layer)
    -------------------------------------------------------------------------- */
-/* Home widget strip — two tiles, one tap opens Quests */
+/* Home widget strip — streak · this week · today, one tap opens Quests */
 .home-widgets {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 12px;
   width: 100%;
   max-width: 560px;
@@ -3854,6 +3854,77 @@ html.dark .score-wrap {
 .widget-today .level-ring {
   grid-row: 1 / 4;
   grid-column: 2;
+}
+
+/* "This week" tile — the studio clock's Monday-started practice total, with a
+   quiet glyph standing where the streak flame and the level ring stand. */
+.widget-glyph {
+  display: inline-flex;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface-variant);
+}
+
+.widget-glyph svg {
+  width: 19px;
+  height: 19px;
+}
+
+/* Three tiles across a phone can't hold the side-by-side glyph + figures layout
+   (the week dots alone are wider than a third of the screen), so below 560px
+   each tile stacks: glyph/flame/ring on top, figures beneath. The signed-out
+   card is one full-width tile, so it keeps its row. */
+@media (max-width: 559px) {
+  .home-widgets {
+    gap: 8px;
+  }
+
+  .home-widgets:not(.home-widgets-cta) .widget {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 12px 10px;
+  }
+
+  .widget-today {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto auto auto;
+    justify-items: start;
+    row-gap: 0;
+  }
+
+  .widget-today .level-ring {
+    grid-row: auto;
+    grid-column: 1;
+    order: -1; /* the ring rides on top, where the flame and clock glyph sit */
+    margin-bottom: 8px;
+  }
+
+  .widget-big {
+    font-size: 1.15rem;
+  }
+
+  .widget-streak .week-dots-sm {
+    gap: 4px;
+  }
+}
+
+/* Narrowest phones: shave the dots again so the streak tile stays inside its
+   third of the row. */
+@media (max-width: 400px) {
+  .widget-streak .week-dots-sm {
+    gap: 3px;
+  }
+
+  .widget-streak .week-dots-sm .week-dot i {
+    width: 7px;
+    height: 7px;
+  }
 }
 
 /* Inky the octopus — always gently afloat; livelier bob when happy. */
