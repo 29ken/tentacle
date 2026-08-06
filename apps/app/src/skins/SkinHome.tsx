@@ -238,7 +238,10 @@ export function SkinHome(props: SkinHomeProps) {
           onClick={openCollection}
           aria-label={denWaiting ? "Open the den — something is waiting" : "Open your collection"}
         >
-          <Hero stats={stats} tier={tier} />
+          {/* The Deep's hero is a live WebGL loop; unmount it under the opaque
+              den/ceremony overlays (IntersectionObserver can't see occlusion,
+              so it would keep rendering invisibly at 30fps). */}
+          {!(collectionOpen && skin === "deep") && <Hero stats={stats} tier={tier} />}
           {denWaiting && <span className="sk-den-waiting" aria-hidden="true" />}
         </button>
         <div className="sk-rank">

@@ -421,6 +421,32 @@ html[data-skin="deep"] .sk-den-waiting {
   animation: inky-freckle 5s ease-in-out infinite;
 }
 
+/* ---- the 3D hosts ---- */
+html[data-skin="deep"] .inky3d-frame,
+html[data-skin="deep"] .inky3d-host {
+  width: 100%;
+  aspect-ratio: 320 / 256;
+}
+
+/* The hero is a window into real water — the generated plates sit behind the
+   transparent WebGL canvas (and behind the SVG fallback alike). */
+html[data-skin="deep"] .sk-hero {
+  border-radius: var(--shape-xl);
+  overflow: hidden;
+  background: url(./deep/img/home-light.jpg) center / cover no-repeat;
+}
+html[data-skin="deep"].dark .sk-hero {
+  background: url(./deep/img/home-dark.jpg) center / cover no-repeat;
+}
+html[data-skin="deep"] .cer3d-host {
+  width: min(100%, 460px);
+  aspect-ratio: 320 / 300;
+}
+html[data-skin="deep"] .lift3d-host {
+  width: min(70%, 300px);
+  aspect-ratio: 4 / 3;
+}
+
 /* ---- the ceremony stage ---- */
 /* Every reveal is a dive: the stage is dark in BOTH variants, so the material
    vars must be the dark set here — the light shallows' pale crust and faint
@@ -443,6 +469,7 @@ html[data-skin="deep"] .cer {
   justify-content: center;
   background:
     radial-gradient(80% 45% at 50% 30%, rgba(63, 224, 200, 0.05), transparent 65%),
+    url(./deep/img/ceremony.jpg) center / cover no-repeat,
     #02040a;
   animation: cer-in 900ms var(--emph-decel);
 }

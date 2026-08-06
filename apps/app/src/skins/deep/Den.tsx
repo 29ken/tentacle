@@ -34,7 +34,9 @@ import { pendingCeremonies, useDeepState } from "./deepState.ts";
 import { inkyStage } from "./inkyStages.ts";
 import { Ceremony, EncounterVignette, HatchVignette, type CeremonyItem } from "./Ceremony.tsx";
 import { InkyBody } from "./InkyHero.tsx";
+import { TreasureViewer3D } from "./three/CeremonyStage3D.tsx";
 import { Concretion, TreasureArt, TreasureDefs } from "./treasures.tsx";
+import denBackdrop from "./img/den.jpg";
 
 const SCENE_W = 1050;
 
@@ -95,6 +97,7 @@ export function Den({
   const [vignette, setVignette] = useState<"hatch" | "encounter" | null>(null);
   const [queue, setQueue] = useState<CeremonyItem[] | null>(null); // active ceremony run
   const [lifted, setLifted] = useState<CeremonyItem | null>(null); // earned treasure inspection
+  const [liftSvg, setLiftSvg] = useState(false); // WebGL refused → SVG turntable
   const [peek, setPeek] = useState<string | null>(null); // locked shell fraction chip
   const scroller = useRef<HTMLDivElement | null>(null);
   // The rarest rung of a run gets the full approach; the rest play abbreviated.
@@ -257,6 +260,16 @@ export function Den({
       <div className="den-scroll" ref={scroller}>
         <svg className="den-scene" viewBox={`0 0 ${SCENE_W} 260`} width={SCENE_W} height="260">
           <TreasureDefs />
+          {/* the generated abyss plate — pans with the scene */}
+          <image
+            href={denBackdrop}
+            x="0"
+            y="0"
+            width={SCENE_W}
+            height="260"
+            preserveAspectRatio="xMidYMid slice"
+            opacity="0.85"
+          />
           {/* the ledge */}
           <path
             d={`M 20 214 Q ${SCENE_W / 4} 196 ${SCENE_W / 2} 208 T ${SCENE_W - 20} 204`}
@@ -374,15 +387,19 @@ export function Den({
       {/* earned-treasure inspection: lift into the light, no re-pry */}
       {lifted && (
         <button className="den-lift" onClick={() => setLifted(null)} aria-label="Put it back">
-          <svg viewBox="0 0 200 150" aria-hidden="true">
-            <TreasureDefs />
-            <circle cx="100" cy="64" r="44" fill="var(--sk-hero-glow)" opacity="0.12" />
-            <g transform="translate(100 64) scale(2.2)">
-              <g className="cer-turn">
-                <TreasureArt id={lifted.artId} />
+          {!liftSvg ? (
+            <TreasureViewer3D artId={lifted.artId} onUnavailable={() => setLiftSvg(true)} />
+          ) : (
+            <svg viewBox="0 0 200 150" aria-hidden="true">
+              <TreasureDefs />
+              <circle cx="100" cy="64" r="44" fill="var(--sk-hero-glow)" opacity="0.12" />
+              <g transform="translate(100 64) scale(2.2)">
+                <g className="cer-turn">
+                  <TreasureArt id={lifted.artId} />
+                </g>
               </g>
-            </g>
-          </svg>
+            </svg>
+          )}
           <span className="cer-card-name">{lifted.name}</span>
           <span className="cer-card-sub">{lifted.subtitle}</span>
         </button>
