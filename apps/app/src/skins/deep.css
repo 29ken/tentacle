@@ -521,11 +521,34 @@ html[data-skin="deep"] .inky.is-turning .inky-swim {
   }
 }
 
-html[data-skin="deep"] .inky-sprite {
+html[data-skin="deep"] .inky-img {
+  position: relative;
+  display: block;
+  height: 100%;
+}
+html[data-skin="deep"] .inky-img > img {
+  display: block;
   height: 100%;
   width: auto;
   max-width: 100%;
   object-fit: contain;
+}
+/* the colourway: a screen blend masked to his silhouette, so the vinyl lifts
+   toward the hue while the white eyes and gold cheeks stay themselves */
+html[data-skin="deep"] .inky-tint {
+  position: absolute;
+  inset: 0;
+  mix-blend-mode: screen;
+  pointer-events: none;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
+html[data-skin="deep"] .inky-sprite {
+  height: 100%;
   display: block;
   transition: opacity 120ms linear;
   /* the streak reads as bioluminescence around him; today's practice warms
@@ -1184,5 +1207,151 @@ html[data-skin="deep"] .cer-treasure {
   100% {
     opacity: 1;
     transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+
+/* ---- the swim burst a poke sets off ------------------------------------- */
+html[data-skin="deep"] .inky.is-swimming .inky-swim {
+  animation: inky-dart var(--inky-swim-ms, 2s) cubic-bezier(0.3, 0.1, 0.2, 1) 1;
+}
+/* he darts off, banks around, and comes back to you */
+@keyframes inky-dart {
+  0% {
+    transform: translate(0, 0) rotate(0deg) scale(1, 1);
+  }
+  10% {
+    transform: translate(-4%, 4%) rotate(-3deg) scale(1.1, 0.9);
+  }
+  30% {
+    transform: translate(28%, -16%) rotate(9deg) scale(0.94, 1.06);
+  }
+  52% {
+    transform: translate(6%, -30%) rotate(-6deg) scale(0.96, 1.04);
+  }
+  74% {
+    transform: translate(-22%, -12%) rotate(-10deg) scale(0.97, 1.03);
+  }
+  90% {
+    transform: translate(-5%, 3%) rotate(3deg) scale(1.04, 0.96);
+  }
+  100% {
+    transform: translate(0, 0) rotate(0deg) scale(1, 1);
+  }
+}
+html[data-skin="deep"] .inky-img.is-flipped > img,
+html[data-skin="deep"] .inky-img.is-flipped > .inky-tint {
+  transform: scaleX(-1);
+}
+
+/* ---- "Your Inky" ---------------------------------------------------------- */
+html[data-skin="deep"] .sk-customize {
+  align-self: center;
+  margin-top: -6px;
+  padding: 5px 14px;
+  border: 1px solid color-mix(in srgb, var(--sk-hero-glow) 40%, transparent);
+  border-radius: var(--shape-full);
+  background: color-mix(in srgb, #04101c 55%, transparent);
+  color: var(--md-on-surface);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+}
+html[data-skin="deep"] .sk-customize:active {
+  transform: scale(0.96);
+}
+
+html[data-skin="deep"] .ink-cust {
+  background: url(./deep/img/home-dark.jpg) center / cover no-repeat var(--md-surface);
+}
+html[data-skin="deep"] .ink-cust::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(180deg, rgba(2, 6, 14, 0.7), rgba(2, 6, 14, 0.45) 40%, rgba(2, 6, 14, 0.85));
+}
+html[data-skin="deep"] .ink-cust-stage {
+  display: grid;
+  place-items: center;
+  padding: 8px 0 16px;
+}
+html[data-skin="deep"] .ink-cust-preview {
+  height: clamp(130px, 26vh, 230px);
+  filter: drop-shadow(0 0 40px rgba(63, 224, 200, 0.35)) drop-shadow(0 12px 20px rgba(0, 0, 0, 0.6));
+  animation: inky-drift 7s ease-in-out infinite alternate;
+}
+html[data-skin="deep"] .ink-cust-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 18px 22px;
+}
+html[data-skin="deep"] .ink-cust-swatches {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
+  gap: 10px;
+}
+html[data-skin="deep"] .ink-swatch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 4px;
+  border: 1.5px solid transparent;
+  border-radius: var(--shape-l);
+  background: color-mix(in srgb, #04101c 45%, transparent);
+  color: var(--md-on-surface-variant);
+  font-size: 11px;
+  cursor: pointer;
+}
+html[data-skin="deep"] .ink-swatch.is-on {
+  border-color: var(--sk-hero-glow);
+  color: var(--md-on-surface);
+}
+html[data-skin="deep"] .ink-swatch-dot {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  /* the swatch shows the vinyl as that colourway would lift it */
+  background: radial-gradient(circle at 34% 30%, color-mix(in srgb, var(--sw) 70%, #ffffff), var(--sw) 55%, #16181c);
+}
+html[data-skin="deep"] .ink-cust-faces {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+html[data-skin="deep"] .ink-face-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 4px;
+  border: 1.5px solid transparent;
+  border-radius: var(--shape-l);
+  background: color-mix(in srgb, #04101c 45%, transparent);
+  color: var(--md-on-surface-variant);
+  font-size: 11px;
+  cursor: pointer;
+}
+html[data-skin="deep"] .ink-face-opt.is-on {
+  border-color: var(--sk-hero-glow);
+  color: var(--md-on-surface);
+}
+html[data-skin="deep"] .ink-face-opt img {
+  width: 100%;
+  max-width: 62px;
+  height: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-skin="deep"] .inky.is-swimming .inky-swim,
+  html[data-skin="deep"] .ink-cust-preview {
+    animation: none !important;
   }
 }
