@@ -8065,11 +8065,22 @@ html:not(.dark) .app-shell.shell-account .panel {
   font-weight: 800;
   line-height: 1;
   font-variant-numeric: tabular-nums;
+  transition: color 200ms var(--emph-decel, ease-out);
+}
+/* The last minute before the studio closes the session — the number turns red
+   rather than the copy changing, so it reads at a glance from across the room. */
+.break-clock.is-urgent {
+  color: var(--md-error);
 }
 .break-today {
   margin: 14px 0 0;
   color: var(--md-on-surface-variant);
   font-size: 0.9rem;
+}
+/* The day's break total sits right under the countdown, with practice time
+   under that — one gap between the clock and the pair, not two. */
+.break-today + .break-today {
+  margin-top: 2px;
 }
 .break-today strong {
   margin-left: 6px;
