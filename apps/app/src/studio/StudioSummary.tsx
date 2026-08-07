@@ -45,7 +45,7 @@ export function StudioSummary() {
 
   if (!summary) return null;
 
-  const { sessionMs, todayMs, breakMs } = summary;
+  const { sessionMs, todayMs, breakMs, endedBy } = summary;
 
   return (
     <div
@@ -56,7 +56,13 @@ export function StudioSummary() {
     >
       <div className="summary-body">
         <h1 className="summary-title">Session wrapped</h1>
-        <p className="summary-sub">Here's how that studio visit went.</p>
+        {/* A session the studio closed itself says so — otherwise the report
+            arrives out of nowhere and reads like something went wrong. */}
+        <p className="summary-sub">
+          {endedBy === "break-limit"
+            ? "Your break ran out, so we wrapped this session up. Here's how it went."
+            : "Here's how that studio visit went."}
+        </p>
 
         <div className="summary-stats">
           <Stat label="This session" value={formatDuration(sessionMs)} accent />

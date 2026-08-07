@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { StudioTimelineEvent } from "../api/student.ts";
 import {
   addMs,
+  BREAK_LIMIT_MS,
+  BREAK_URGENT_MS,
+  breakRemainingMs,
   buildStudioTimeline,
   dayKey,
   emptyTotals,
@@ -16,6 +19,35 @@ import {
   weekDayKeys,
   weekMs,
 } from "./studioTime.ts";
+
+describe("studioTime — break countdown", () => {
+  const since = Date.parse("2026-08-08T10:00:00.000Z");
+
+  it("counts down from five minutes", () => {
+    expect(BREAK_LIMIT_MS).toBe(300_000);
+    expect(breakRemainingMs(since, since)).toBe(BREAK_LIMIT_MS);
+    expect(breakRemainingMs(since, since + 60_000)).toBe(240_000);
+    expect(formatDuration(breakRemainingMs(since, since + 60_000))).toBe("4:00");
+  });
+
+  it("turns urgent for the final minute only", () => {
+    expect(breakRemainingMs(since, since + 239_000)).toBeGreaterThan(BREAK_URGENT_MS);
+    expect(breakRemainingMs(since, since + 240_001)).toBeLessThanOrEqual(BREAK_URGENT_MS);
+  });
+
+  it("floors at zero, however long the phone was asleep", () => {
+    expect(breakRemainingMs(since, since + 300_000)).toBe(0);
+    expect(breakRemainingMs(since, since + 86_400_000)).toBe(0);
+  });
+
+  it("never reads over the limit if the clock steps backwards", () => {
+    expect(breakRemainingMs(since, since - 10_000)).toBe(BREAK_LIMIT_MS);
+  });
+
+  it("is a full break when nothing is running", () => {
+    expect(breakRemainingMs(null, since)).toBe(BREAK_LIMIT_MS);
+  });
+});
 
 describe("studioTime — day keys", () => {
   it("formats a local calendar day, zero-padded", () => {

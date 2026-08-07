@@ -390,7 +390,9 @@ export function StudioView(props: StudioViewProps) {
           {/* Leaving sits beside taking a break — the two ways to stop, matched
               pills at the end of the header, instead of one buried at the very
               bottom of the room where you had to scroll the whole set to find it. */}
-          <button className="studio-leave-btn" onClick={leave}>
+          {/* Called through a lambda, not passed straight in: leave() reads its
+              first argument as the reason a session ended, not as a click. */}
+          <button className="studio-leave-btn" onClick={() => leave()}>
             <ArrowLeftIcon />
             Leave studio
           </button>

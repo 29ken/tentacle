@@ -76,6 +76,30 @@ export function pruneDaily(totals: StudioTotals, keep: number = MAX_DAILY_DAYS):
   return { daily, lifetimeMs: totals.lifetimeMs };
 }
 
+/* --- Breaks --------------------------------------------------------------
+   A break is a fixed five minutes, not an open-ended pause. Once it runs out
+   the studio closes the session itself (see BreakScreen) instead of leaving a
+   stopped clock up for the rest of the afternoon: a session you walked away
+   from an hour ago is over, and ending it there is what keeps the summary —
+   and the day's totals it feeds — honest. */
+
+/** How long a break runs before the session wraps itself up. */
+export const BREAK_LIMIT_MS = 5 * 60_000;
+/** The tail of the countdown, shown in red: come back now, or it closes. */
+export const BREAK_URGENT_MS = 60_000;
+
+/**
+ * Ms left on the break countdown, clamped to [0, BREAK_LIMIT_MS].
+ *
+ * Derived from the wall clock rather than counted down tick by tick, so a phone
+ * that slept through the break comes back to the truth (and expires straight
+ * away) instead of to a timer that quietly stopped with the screen.
+ */
+export function breakRemainingMs(since: number | null, now: number): number {
+  if (since == null) return BREAK_LIMIT_MS;
+  return Math.min(BREAK_LIMIT_MS, Math.max(0, since + BREAK_LIMIT_MS - now));
+}
+
 /** Clock-style duration so the live practice clock visibly ticks the seconds:
  *  "0:45", "1:00", "23:30" under an hour; "1:23:05" once past an hour. */
 export function formatDuration(ms: number): string {
