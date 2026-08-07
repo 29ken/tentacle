@@ -2,13 +2,16 @@
  * Inky — Ken's own toy renders, made to live and made yours.
  *
  *   idle     a slow swim, plus he blinks and glances aside so he never stares
- *   poke     he turns away, swims a full loop and comes back, trailing notes
- *   drag     pull sideways and he rotates a real 360°, back included
+ *   poke     he swims a lap on the spot, trailing musical notes — a tap is a
+ *            swim, never a twirl
+ *   drag     your finger drives his angle directly, all the way round to his
+ *            back, and he KEEPS the pose you leave him in
  *
- * One render family throughout: a face-on photograph per colourway, and a
- * five-frame black turnaround (0° / 45° / 90° / 135° / 180°) mirrored for the
- * other half of the circle. A coloured Inky mid-turn wears his hue as a tint
- * over those black frames; face-on he is always the true render.
+ * One render family throughout: a face-on photograph per colourway plus a
+ * black turnaround, mirrored for the other half of the circle. Any angle is a
+ * cross-fade of its two neighbouring frames, so a swipe is continuous rather
+ * than a slideshow. A coloured Inky mid-turn wears his hue as a tint over the
+ * black frames; face-on he is always the true render.
  *
  * Data contract unchanged: hours → size, today's minutes → glow, streak →
  * bioluminescence. Scores never reach here.
@@ -17,19 +20,24 @@ import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } fr
 import type { HeroProps } from "../index.ts";
 import { impactMedium, selectionChanged } from "../../ui/haptics.ts";
 import { freckleCount, glowCharge, inkyScale, inkyStage, isResting } from "./inkyStages.ts";
-import { colorway, useInkyLook } from "./useInkyLook.ts";
+import { EYES, colorway, useInkyLook } from "./useInkyLook.ts";
 import eggShell from "./img/egg.webp";
-import turn45 from "./img/turn-1.webp";
-import turn90 from "./img/turn-2.webp";
-import turn135 from "./img/turn-back1.webp";
-import turn180 from "./img/turn-back0.webp";
+import tn20 from "./img/tn-1.webp";
+import tn70 from "./img/tn-2.webp";
+import tn95 from "./img/tn-6.webp";
+import tn125 from "./img/tn-5.webp";
+import tn180 from "./img/tn-4.webp";
 
-/** The turnaround, in degrees away from facing you. */
-const TURNS: { deg: number; src: string }[] = [
-  { deg: 45, src: turn45 },
-  { deg: 90, src: turn90 },
-  { deg: 135, src: turn135 },
-  { deg: 180, src: turn180 },
+/** The turnaround at the angles the art actually holds — measured from where
+ *  each frame's eye-whites sit, not assumed to be evenly spaced. 0° (facing
+ *  you) is the colourway's own render, so it is filled in per colour. */
+const TURNS: { deg: number; src: string | null }[] = [
+  { deg: 0, src: null },
+  { deg: 20, src: tn20 },
+  { deg: 70, src: tn70 },
+  { deg: 95, src: tn95 },
+  { deg: 125, src: tn125 },
+  { deg: 180, src: tn180 },
 ];
 
 /** Past this much drag the tap is a turn, not a press. */
@@ -37,24 +45,40 @@ const TURN_SLOP = 10;
 /** Degrees turned per pixel dragged — a comfortable full spin in one swipe. */
 const TURN_RATE = 0.9;
 
-/** The swim burst a poke sets off: a full loop away and back. */
-const SWIM: { deg: number; ms: number }[] = [
-  { deg: 45, ms: 320 },
-  { deg: 90, ms: 420 },
-  { deg: 135, ms: 380 },
-  { deg: 45, ms: 300 },
-  { deg: 0, ms: 480 },
-];
-const SWIM_MS = SWIM.reduce((t, s) => t + s.ms, 0);
+/** How long the swim burst runs (the CSS path is timed to it). */
+const SWIM_MS = 1900;
 
-/** Which frame faces you at this angle; negatives mirror the same art. */
-function frameFor(deg: number, faceOn: string): { src: string; flip: boolean; turned: boolean } {
+export interface Pose {
+  src: string;
+  flip: boolean;
+  /** This frame is black turnaround art and needs the colour applied. */
+  turned: boolean;
+}
+
+/**
+ * The pose at an angle, as a CROSS-FADE between the two frames either side of
+ * it. With a handful of stills that is what keeps a swipe continuous instead
+ * of snapping from one picture to the next; `t` is how far into the second.
+ */
+export function poseFor(deg: number, faceOn: string): { a: Pose; b: Pose; t: number } {
   const wrapped = ((((deg + 180) % 360) + 360) % 360) - 180; // → (-180, 180]
-  const a = Math.abs(wrapped);
+  const mag = Math.abs(wrapped);
   const flip = wrapped < 0;
-  if (a < 22.5) return { src: faceOn, flip: false, turned: false };
-  const step = TURNS.reduce((best, t) => (Math.abs(t.deg - a) < Math.abs(best.deg - a) ? t : best));
-  return { src: step.src, flip: flip && step.deg !== 180, turned: true };
+  const frame = (i: number): Pose => {
+    const step = TURNS[Math.max(0, Math.min(TURNS.length - 1, i))];
+    return {
+      src: step.src ?? faceOn,
+      // the back view is symmetric, and 0° is the true render — neither mirrors
+      flip: flip && step.src != null && step.deg !== 180,
+      turned: step.src != null,
+    };
+  };
+  let i = TURNS.findIndex((t) => t.deg > mag);
+  if (i < 0) return { a: frame(TURNS.length - 1), b: frame(TURNS.length - 1), t: 0 };
+  if (i === 0) i = 1;
+  const lo = TURNS[i - 1].deg;
+  const hi = TURNS[i].deg;
+  return { a: frame(i - 1), b: frame(i), t: (mag - lo) / (hi - lo) };
 }
 
 /** Notes he lets off when poked — a practice app's bubbles. */
@@ -67,16 +91,18 @@ export function InkyImage({
   className = "",
   flipped = false,
   tinted = false,
+  style,
 }: {
   src: string;
   className?: string;
   flipped?: boolean;
   /** This frame is the black turnaround art and needs the colour applied. */
   tinted?: boolean;
+  style?: CSSProperties;
 }) {
   const way = colorway(useInkyLook((s) => s.colorway));
   return (
-    <span className={["inky-img", flipped ? "is-flipped" : "", className].join(" ")}>
+    <span className={["inky-img", flipped ? "is-flipped" : "", className].join(" ")} style={style}>
       <img src={src} alt="" draggable={false} />
       {tinted && way.tint && (
         <span
@@ -111,8 +137,10 @@ export function InkySprite({
   const resting = isResting(stats);
   const way = colorway(useInkyLook((s) => s.colorway));
   const [poke, setPoke] = useState(0);
-  const [swimStep, setSwimStep] = useState(-1);
+  const [swimming, setSwimming] = useState(false);
+  // The angle he is LEFT at — a swipe poses him and he stays posed.
   const [angle, setAngle] = useState(0);
+  const [dragging, setDragging] = useState(false);
   const [blink, setBlink] = useState(0);
   const [glancing, setGlancing] = useState(false);
   const drag = useRef<{ x: number; from: number; moved: boolean } | null>(null);
@@ -120,9 +148,8 @@ export function InkySprite({
 
   useEffect(() => () => timers.current.forEach(window.clearTimeout), []);
 
-  const swimming = swimStep >= 0;
-  const turning = Math.abs(angle) > 1;
-  const busy = swimming || turning;
+  const posed = Math.abs(((((angle + 180) % 360) + 360) % 360) - 180) > 6;
+  const busy = swimming || dragging;
 
   // Idle life. A face that never moves reads as a mask, so he blinks every few
   // seconds and now and then glances off to the side before coming back.
@@ -136,7 +163,7 @@ export function InkySprite({
         window.setTimeout(
           () => {
             if (!live) return;
-            if (n % 4 === 3) {
+            if (n % 4 === 3 && !posed) {
               setGlancing(true);
               idle.push(window.setTimeout(() => setGlancing(false), 1300));
             } else {
@@ -153,7 +180,7 @@ export function InkySprite({
       live = false;
       idle.forEach(window.clearTimeout);
     };
-  }, [interactive, busy, stage]);
+  }, [interactive, busy, stage, posed]);
 
   const onDown = (e: PointerEvent<HTMLSpanElement>) => {
     if (!interactive) return;
@@ -166,8 +193,12 @@ export function InkySprite({
     if (!d || stage === "egg") return;
     const dx = e.clientX - d.x;
     if (!d.moved && Math.abs(dx) < TURN_SLOP) return;
-    if (!d.moved) selectionChanged();
+    if (!d.moved) {
+      selectionChanged();
+      setDragging(true);
+    }
     d.moved = true;
+    // the finger drives the angle directly, wherever it goes
     setAngle(d.from + dx * TURN_RATE);
   };
 
@@ -176,23 +207,19 @@ export function InkySprite({
     drag.current = null;
     if (!d) return;
     if (d.moved) {
-      setAngle(0); // he drifts back to face you
+      // he stays exactly where you left him — no snapping back
+      setDragging(false);
       return;
     }
-    // a press, not a turn: he answers with a lap of the tank
+    // a press, not a turn: he swims a lap WITHOUT rotating (Ken's rule — a
+    // tap is a swim, never a twirl), so he keeps whatever pose he is in
     impactMedium();
     setPoke((n) => n + 1);
     timers.current.forEach(window.clearTimeout);
     timers.current = [];
     if (stage === "egg") return;
-    setSwimStep(0);
-    let at = 0;
-    SWIM.forEach((leg, i) => {
-      at += leg.ms;
-      timers.current.push(
-        window.setTimeout(() => setSwimStep(i + 1 < SWIM.length ? i + 1 : -1), at),
-      );
-    });
+    setSwimming(true);
+    timers.current.push(window.setTimeout(() => setSwimming(false), SWIM_MS));
   };
 
   const style: CSSProperties = {
@@ -203,12 +230,10 @@ export function InkySprite({
     ["--inky-swim-ms" as string]: `${SWIM_MS}ms`,
   };
 
-  const view = swimming
-    ? frameFor(SWIM[swimStep].deg, way.sprite)
-    : glancing && !turning
-      ? frameFor(45, way.sprite)
-      : frameFor(angle, way.sprite);
-  const reacting = poke > 0 && !turning;
+  const pose = poseFor(glancing && !posed ? 20 : angle, way.sprite);
+  const faceOn = !pose.a.turned && pose.t < 0.5;
+  const eyes = EYES[way.eyeKey];
+  const reacting = poke > 0 && !dragging;
 
   return (
     <div
@@ -217,7 +242,8 @@ export function InkySprite({
         `inky-${stage}`,
         resting ? "is-resting" : "",
         interactive ? "is-interactive" : "",
-        turning ? "is-turning" : "",
+        dragging ? "is-turning" : "",
+        posed ? "is-posed" : "",
         swimming ? "is-swimming" : "",
         className,
       ].join(" ")}
@@ -238,16 +264,39 @@ export function InkySprite({
         // touching HIM is playing with him — it never opens the den
         onClick={(e) => {
           e.stopPropagation();
-          if (turning) e.preventDefault();
+          if (dragging) e.preventDefault();
         }}
       >
-        <InkyImage
-          className={["inky-sprite", blink > 0 && !busy ? "is-blinking" : ""].join(" ")}
-          key={`b${blink}`}
-          src={view.src}
-          flipped={view.flip}
-          tinted={view.turned}
-        />
+        {/* two neighbouring frames, cross-faded: that is what makes a swipe
+            read as one continuous turn instead of a slideshow */}
+        <InkyImage className="inky-sprite" src={pose.a.src} flipped={pose.a.flip} tinted={pose.a.turned} />
+        {pose.t > 0.001 && (
+          <InkyImage
+            className="inky-sprite is-blend"
+            style={{ opacity: pose.t }}
+            src={pose.b.src}
+            flipped={pose.b.flip}
+            tinted={pose.b.turned}
+          />
+        )}
+        {/* he blinks — the lids sit on his own measured eyes */}
+        {eyes && faceOn && blink > 0 && !busy && (
+          <span className="inky-face" key={`b${blink}`} aria-hidden="true">
+            {eyes.eyes.map((eye, i) => (
+              <span
+                key={i}
+                className="inky-lid"
+                style={{
+                  left: `${(eye.x - eye.w / 2) * 100}%`,
+                  top: `${(eye.y - eye.h / 2) * 100}%`,
+                  width: `${eye.w * 100}%`,
+                  height: `${eye.h * 100}%`,
+                  background: `linear-gradient(180deg, ${eyes.lid[0]}, ${eyes.lid[1]})`,
+                }}
+              />
+            ))}
+          </span>
+        )}
       </span>
       {reacting && (
         <span className="inky-notes" key={`n${poke}`} aria-hidden="true">
