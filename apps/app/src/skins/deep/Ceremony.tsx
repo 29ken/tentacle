@@ -25,10 +25,7 @@ import {
   selectionStart,
   tapLight,
 } from "../../ui/haptics.ts";
-import { INKY_DEFAULT, INKY_SPRITE } from "./InkyHero.tsx";
-
-/** The just-hatched edition — the smallest render we have. */
-const INKY_HATCHLING = INKY_SPRITE.inklet;
+import { useInkyDefault } from "./InkyHero.tsx";
 import { CeremonyStage3D } from "./three/CeremonyStage3D.tsx";
 import { Concretion, TreasureArt, TreasureDefs } from "./treasures.tsx";
 import { treasureImg } from "./treasureImg.ts";
@@ -90,6 +87,7 @@ export function Ceremony({
   abbreviated: boolean;
   onDone: () => void;
 }) {
+  const inkySrc = useInkyDefault();
   const calm = reducedMotion();
   const [phase, setPhase] = useState<Phase>(abbreviated || calm ? "ready" : "approach");
   const [progress, setProgress] = useState(0); // pry progress 0..1, kept across releases
@@ -243,7 +241,7 @@ export function Ceremony({
           phase === "approach" ? "is-approach" : "",
           phase === "risen" ? "is-bounce" : "",
         ].join(" ")}
-        src={INKY_DEFAULT}
+        src={inkySrc}
         alt=""
         aria-hidden="true"
         draggable={false}
@@ -311,6 +309,7 @@ function useContainedEsc(cardUp: boolean, onDone: () => void) {
 
 /** The hatch — plays once, at the end of a brand-new player's first session. */
 export function HatchVignette({ onDone }: { onDone: () => void }) {
+  const inkySrc = useInkyDefault();
   const [stage, setStage] = useState<"wobble" | "crack" | "out">("wobble");
   const [card, setCard] = useState(false);
   useContainedEsc(card, onDone);
@@ -341,7 +340,7 @@ export function HatchVignette({ onDone }: { onDone: () => void }) {
             aria-hidden="true"
           />
         ) : (
-          <img className="cer-inky-img is-hatched" src={INKY_HATCHLING} alt="" aria-hidden="true" />
+          <img className="cer-inky-img is-hatched" src={inkySrc} alt="" aria-hidden="true" />
         )}
       </div>
       {card && (
@@ -358,6 +357,7 @@ export function HatchVignette({ onDone }: { onDone: () => void }) {
 
 /** The first encounter — an existing player meets Inky already grown. Quiet. */
 export function EncounterVignette({ hours, onDone }: { hours: number; onDone: () => void }) {
+  const inkySrc = useInkyDefault();
   const [card, setCard] = useState(false);
   useContainedEsc(card, onDone);
   useEffect(() => {
@@ -370,7 +370,7 @@ export function EncounterVignette({ hours, onDone }: { hours: number; onDone: ()
   return createPortal(
     <div className="cer" role="dialog" aria-modal="true" aria-label="A first encounter">
       <div className="cer-vignette">
-        <img className="cer-inky-img is-encounter" src={INKY_DEFAULT} alt="" aria-hidden="true" />
+        <img className="cer-inky-img is-encounter" src={inkySrc} alt="" aria-hidden="true" />
       </div>
       {card && (
         <button className="cer-card" onClick={onDone}>
