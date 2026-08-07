@@ -4,7 +4,7 @@ vi.mock("../api/student.ts", () => ({ recordStudioSession: vi.fn().mockResolvedV
 
 import { recordStudioSession } from "../api/student.ts";
 import { feedStudioPitch } from "./studioListener.ts";
-import { dayKey } from "./studioTime.ts";
+import { dayKey, todayMs } from "./studioTime.ts";
 import { useStudioPrefs } from "./useStudioPrefs.ts";
 import { useStudioSession } from "./useStudioSession.ts";
 
@@ -23,6 +23,7 @@ beforeEach(() => {
     sessionTools: [],
     sessionEvents: [],
     sessionBreakMs: 0,
+    breakTotals: { daily: {}, lifetimeMs: 0 },
     summary: null,
   });
 });
@@ -206,6 +207,74 @@ describe("useStudioSession — break mode", () => {
   });
 });
 
+describe("useStudioSession — the day's break time", () => {
+  beforeEach(() => vi.useFakeTimers({ now: Date.parse("2026-08-08T10:00:00.000Z") }));
+  afterEach(() => vi.useRealTimers());
+
+  const breakToday = () => todayMs(useStudioSession.getState().breakTotals);
+
+  it("banks each finished break into today's bucket", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().setBreak(true);
+    vi.advanceTimersByTime(40_000);
+    expect(breakToday()).toBe(0); // still running — the screen adds it live
+    useStudioSession.getState().setBreak(false);
+    expect(breakToday()).toBe(40_000);
+
+    useStudioSession.getState().startBreak();
+    vi.advanceTimersByTime(65_000);
+    useStudioSession.getState().resume();
+    expect(breakToday()).toBe(105_000);
+  });
+
+  it("banks a break the player was still on when they left", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(600_000);
+    useStudioSession.getState().startBreak();
+    vi.advanceTimersByTime(300_000);
+    useStudioSession.getState().leave("break-limit");
+
+    expect(breakToday()).toBe(300_000);
+  });
+
+  it("never banks more than one break's worth when the phone slept through it", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(600_000);
+    useStudioSession.getState().startBreak();
+    vi.advanceTimersByTime(8 * 3_600_000); // locked overnight, woken in the morning
+    useStudioSession.getState().leave("break-limit"); // the countdown expires on the first tick
+
+    expect(breakToday()).toBe(300_000); // the break ended at five minutes, not at dawn
+    expect(useStudioSession.getState().summary!.breakMs).toBe(300_000);
+  });
+
+  it("outlives the session that took the break", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(600_000);
+    useStudioSession.getState().setBreak(true);
+    vi.advanceTimersByTime(50_000);
+    useStudioSession.getState().setBreak(false);
+    useStudioSession.getState().leave();
+    expect(breakToday()).toBe(50_000);
+
+    // A second visit adds to the day rather than starting it over.
+    useStudioSession.getState().enter();
+    expect(breakToday()).toBe(50_000);
+    useStudioSession.getState().setBreak(true);
+    vi.advanceTimersByTime(20_000);
+    useStudioSession.getState().setBreak(false);
+    expect(breakToday()).toBe(70_000);
+  });
+
+  it("does not count browsing as break time twice", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().setBrowsing(true);
+    vi.advanceTimersByTime(30_000);
+    useStudioSession.getState().setBrowsing(false);
+    expect(breakToday()).toBe(30_000);
+  });
+});
+
 describe("useStudioSession — leave summary", () => {
   beforeEach(() => vi.useFakeTimers({ now: Date.parse("2026-07-29T10:00:00.000Z") }));
   afterEach(() => vi.useRealTimers());
@@ -264,11 +333,44 @@ describe("useStudioSession — leave summary", () => {
     expect(useStudioSession.getState().summary!.breakMs).toBe(75_000);
   });
 
+  it("says when the studio ended the session itself", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(600_000);
+    useStudioSession.getState().startBreak();
+    vi.advanceTimersByTime(300_000);
+    useStudioSession.getState().leave("break-limit");
+
+    expect(useStudioSession.getState().summary!.endedBy).toBe("break-limit");
+  });
+
+  it("reads a walk-out as 'left', even wired straight to a click handler", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(600_000);
+    // Buttons hand their event to whatever they call — it is not a reason.
+    (useStudioSession.getState().leave as (e: unknown) => void)({ type: "click" });
+
+    expect(useStudioSession.getState().summary!.endedBy).toBe("left");
+  });
+
   it("stays silent for a visit too short to be worth reporting", () => {
     useStudioSession.getState().enter();
     useStudioSession.getState().accrue(5_000);
     useStudioSession.getState().leave();
     expect(useStudioSession.getState().summary).toBeNull();
+  });
+
+  it("still reports a short visit the studio closed itself", () => {
+    // Walk in, take a break straight away, walk off: barely any practice, but
+    // the session ending is news — it wasn't the player's doing.
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(1_000);
+    useStudioSession.getState().startBreak();
+    vi.advanceTimersByTime(300_000);
+    useStudioSession.getState().leave("break-limit");
+
+    const s = useStudioSession.getState().summary!;
+    expect(s.endedBy).toBe("break-limit");
+    expect(s.breakMs).toBe(300_000);
   });
 
   it("clears on dismiss, and a new session clears a stale one", () => {
