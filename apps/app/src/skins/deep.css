@@ -627,31 +627,6 @@ html[data-skin="deep"] .inky-lid {
     transform: scaleY(0);
   }
 }
-html[data-skin="deep"] .inky-grin {
-  position: absolute;
-  overflow: visible;
-  animation: inky-grin 1s var(--spring) 1 both;
-  transform-origin: 50% 30%;
-}
-@keyframes inky-grin {
-  0% {
-    opacity: 0;
-    transform: scale(0.6);
-  }
-  25% {
-    opacity: 1;
-    transform: scale(1.08);
-  }
-  70% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(0.9);
-  }
-}
-
 /* a phrase of notes rises off him — this is a practice app, not an aquarium */
 html[data-skin="deep"] .inky-notes {
   position: absolute;
@@ -1162,5 +1137,52 @@ html[data-skin="deep"] .tr-ember {
   html[data-skin="deep"] .den-lift *,
   html[data-skin="deep"] .tr-ember {
     animation: none !important;
+  }
+}
+
+
+/* ---- the hoard, photographed ---------------------------------------------
+   Real objects shot on black: they sit in the den's water with their own
+   shadow, and the six rungs still borrowing a relative are tinted so no two
+   read as the same thing. */
+html[data-skin="deep"] .den-photo {
+  width: 92%;
+  height: 92%;
+  object-fit: contain;
+  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.7));
+}
+html[data-skin="deep"] .den-photo.is-stand-in {
+  filter: drop-shadow(0 0 10px var(--sk-hero-glow)) drop-shadow(0 4px 8px rgba(0, 0, 0, 0.7))
+    saturate(1.15);
+}
+html[data-skin="deep"] .den-lift-photo {
+  width: min(62%, 260px);
+  height: auto;
+  filter: drop-shadow(0 0 40px rgba(63, 224, 200, 0.35)) drop-shadow(0 14px 22px rgba(0, 0, 0, 0.7));
+  animation: inky-drift 7s ease-in-out infinite alternate;
+}
+
+/* the ceremony's prize rises over the opened shell */
+html[data-skin="deep"] .cer-treasure {
+  position: absolute;
+  left: 50%;
+  top: 34%;
+  width: clamp(120px, 34vw, 230px);
+  transform: translate(-50%, -50%);
+  filter: drop-shadow(0 0 52px rgba(63, 224, 200, 0.5)) drop-shadow(0 16px 24px rgba(0, 0, 0, 0.75));
+  animation: cer-treasure-rise 1.5s var(--emph-decel) both;
+  pointer-events: none;
+}
+@keyframes cer-treasure-rise {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 34%) scale(0.4);
+  }
+  60% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
   }
 }

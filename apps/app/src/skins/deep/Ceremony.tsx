@@ -31,6 +31,7 @@ import { INKY_DEFAULT, INKY_SPRITE } from "./InkyHero.tsx";
 const INKY_HATCHLING = INKY_SPRITE.inklet;
 import { CeremonyStage3D } from "./three/CeremonyStage3D.tsx";
 import { Concretion, TreasureArt, TreasureDefs } from "./treasures.tsx";
+import { treasureImg } from "./treasureImg.ts";
 
 /** One honor on the ceremony stage — a milestone rung or an award. */
 export interface CeremonyItem {
@@ -226,6 +227,11 @@ export function Ceremony({
           </g>
         )}
       </svg>
+      )}
+
+      {/* the treasure itself, photographed, rising into the bloom */}
+      {phase === "risen" && treasureImg(item.artId) && (
+        <img className="cer-treasure" src={treasureImg(item.artId)} alt="" aria-hidden="true" />
       )}
 
       {/* Inky, in the flesh — the same render as the home stage, riding over

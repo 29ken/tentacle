@@ -14,7 +14,7 @@
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { itemScale, toWorld, type PlacedItem } from "../denLayout.ts";
-import { buildConcretion, buildTreasure } from "./treasureMesh.ts";
+import { buildConcretion } from "./treasureMesh.ts";
 import { createStage, type Stage } from "./stage.ts";
 
 interface Piece {
@@ -96,16 +96,12 @@ export function Den3D({
     for (const it of itemsRef.current) perRow.set(it.row, (perRow.get(it.row) ?? 0) + 1);
 
     piecesRef.current = itemsRef.current
-      .filter((it) => it.kind !== "awaiting") // that one waits at the den mouth
+      // earned rungs are photographs in the DOM; the canvas holds the crusted
+      // rocks, where real relief and a glowing seam still beat any flat art
+      .filter((it) => it.kind === "locked")
       .map((it) => {
-        const built =
-          it.kind === "earned"
-            ? buildTreasure(it.artId)
-            : (() => {
-                const c = buildConcretion();
-                c.setState(it.seam, 0, 0);
-                return c;
-              })();
+        const built = buildConcretion();
+        built.setState(it.seam, 0, 0);
         const { x, y } = toWorld(it, world);
         const scale = itemScale(perRow.get(it.row) ?? 1, world);
         built.group.position.set(x, y, 0);
@@ -117,7 +113,7 @@ export function Den3D({
           group: built.group,
           update: built.update,
           phase: (it.nx + it.ny) * 6.2,
-          earned: it.kind === "earned",
+          earned: false,
         };
       });
     s.renderOnce();
