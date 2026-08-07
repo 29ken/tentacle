@@ -496,7 +496,8 @@ html[data-skin="deep"] .inky-swim {
   animation: inky-swim 9s ease-in-out infinite;
   will-change: transform;
 }
-html[data-skin="deep"] .inky.is-turning .inky-swim {
+html[data-skin="deep"] .inky.is-turning .inky-swim,
+html[data-skin="deep"] .inky.is-posed .inky-swim {
   animation: none;
 }
 /* a slow lap with a jet-pulse in it — he swims rather than hovers */
@@ -525,6 +526,17 @@ html[data-skin="deep"] .inky-img {
   position: relative;
   display: block;
   height: 100%;
+}
+/* the blend layer sits exactly over the base frame */
+html[data-skin="deep"] .inky-img.is-blend {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+html[data-skin="deep"] .inky-img.is-blend > img {
+  height: 100%;
+  width: auto;
 }
 html[data-skin="deep"] .inky-img > img {
   display: block;
@@ -1227,20 +1239,20 @@ html[data-skin="deep"] .inky.is-swimming .inky-swim {
   0% {
     transform: translate(0, 0) rotate(0deg) scale(1, 1);
   }
-  10% {
-    transform: translate(-4%, 4%) rotate(-3deg) scale(1.1, 0.9);
+  9% {
+    transform: translate(-3%, 5%) rotate(-2deg) scale(1.12, 0.88);
   }
-  30% {
-    transform: translate(28%, -16%) rotate(9deg) scale(0.94, 1.06);
+  26% {
+    transform: translate(22%, -18%) rotate(7deg) scale(0.93, 1.07);
   }
-  52% {
-    transform: translate(6%, -30%) rotate(-6deg) scale(0.96, 1.04);
+  46% {
+    transform: translate(2%, -32%) rotate(-4deg) scale(0.96, 1.04);
   }
-  74% {
-    transform: translate(-22%, -12%) rotate(-10deg) scale(0.97, 1.03);
+  68% {
+    transform: translate(-20%, -14%) rotate(-8deg) scale(0.97, 1.03);
   }
-  90% {
-    transform: translate(-5%, 3%) rotate(3deg) scale(1.04, 0.96);
+  87% {
+    transform: translate(-4%, 4%) rotate(2deg) scale(1.05, 0.95);
   }
   100% {
     transform: translate(0, 0) rotate(0deg) scale(1, 1);
