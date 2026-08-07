@@ -160,11 +160,14 @@ export function InkySprite({
   stats,
   className = "",
   interactive = false,
+  onSea,
 }: {
   stats: HeroProps["stats"];
   className?: string;
   /** Answer taps and drags (the home hero does; cameos don't). */
   interactive?: boolean;
+  /** Tapping the open water around him — the way into the den. */
+  onSea?: () => void;
 }) {
   const stage = inkyStage(stats);
   const resting = isResting(stats);
@@ -179,8 +182,43 @@ export function InkySprite({
 
   useEffect(() => () => timers.current.forEach(window.clearTimeout), []);
 
+  // Idle life. A face that never moves reads as a mask, so he blinks every
+  // few seconds and occasionally glances off to the side before coming back.
+  const [blink, setBlink] = useState(0);
+  const [glancing, setGlancing] = useState(false);
+  const busy = swimStep >= 0 || Math.abs(angle) > 1;
+  useEffect(() => {
+    if (!interactive || busy) return;
+    let live = true;
+    const idleTimers: number[] = [];
+    const schedule = () => {
+      if (!live) return;
+      // 3.5–8s apart, and every fourth-ish look is a glance rather than a blink
+      const gap = 3500 + ((Date.now() >> 7) % 4500);
+      idleTimers.push(
+        window.setTimeout(() => {
+          if (!live) return;
+          if (Date.now() % 4 === 0) {
+            setGlancing(true);
+            idleTimers.push(window.setTimeout(() => setGlancing(false), 1200));
+          } else {
+            setBlink((n) => n + 1);
+          }
+          schedule();
+        }, gap),
+      );
+    };
+    schedule();
+    return () => {
+      live = false;
+      idleTimers.forEach(window.clearTimeout);
+    };
+  }, [interactive, busy]);
+
+  // Turn art exists only for the bigger editions; the swim itself is motion,
+  // so EVERY edition gets it (an inklet darts about without changing view).
   const canTurn = interactive && stage !== "egg" && stage !== "inklet" && stage !== "settler";
-  const canSwim = canTurn;
+  const canSwim = interactive && stage !== "egg";
 
   const onDown = (e: PointerEvent<HTMLDivElement>) => {
     if (!interactive) return;
@@ -213,6 +251,11 @@ export function InkySprite({
     timers.current = [];
     if (!canSwim) return;
     setSwimStep(0);
+    if (!canTurn) {
+      // no turnaround art for this edition — hold his one view for the lap
+      timers.current.push(window.setTimeout(() => setSwimStep(-1), SWIM_MS));
+      return;
+    }
     let at = 0;
     SWIM.forEach((leg, i) => {
       at += leg.ms;
@@ -238,9 +281,13 @@ export function InkySprite({
       : INKY_SPRITE[stage];
   const swimming = swimStep >= 0;
   const view = swimming
-    ? SWIM[swimStep]
+    ? canTurn
+      ? SWIM[swimStep]
+      : { src: restSprite, flip: false }
     : canTurn
-      ? turnFrame(angle, restSprite)
+      ? glancing && Math.abs(angle) < 1
+        ? { src: inkyTurn45, flip: false } // a look off to the side
+        : turnFrame(angle, restSprite)
       : { src: restSprite, flip: false };
   const turning = Math.abs(angle) > 1;
   const reacting = poke > 0 && !turning;
@@ -257,27 +304,29 @@ export function InkySprite({
         className,
       ].join(" ")}
       style={style}
-      onPointerDown={onDown}
-      onPointerMove={onMove}
-      onPointerUp={onUp}
-      onPointerCancel={() => {
-        drag.current = null;
-        setAngle(0);
-      }}
-      // a turn must not also open the den
-      onClickCapture={(e) => {
-        if (turning) {
-          e.stopPropagation();
-          e.preventDefault();
-        }
-      }}
+      onClick={onSea}
     >
       {stage === "egg" && <img className="inky-egg" src={eggShell} alt="" aria-hidden="true" />}
-      <span className="inky-swim" key={swimming ? `s${poke}` : "idle"}>
+      <span
+        className="inky-swim"
+        key={swimming ? `s${poke}` : "idle"}
+        onPointerDown={onDown}
+        onPointerMove={onMove}
+        onPointerUp={onUp}
+        onPointerCancel={() => {
+          drag.current = null;
+          setAngle(0);
+        }}
+        // touching HIM is playing with him — it never opens the den
+        onClick={(e) => {
+          e.stopPropagation();
+          if (turning) e.preventDefault();
+        }}
+      >
         <InkyImage className="inky-sprite" src={view.src} flipped={view.flip} />
         {/* the blink, aligned to this render's own eyes (rest view only) */}
-        {eyes && reacting && !swimming && (
-          <span className="inky-face" key={`f${poke}`} aria-hidden="true">
+        {eyes && (reacting || blink > 0) && !swimming && !glancing && (
+          <span className="inky-face" key={`f${poke}-${blink}`} aria-hidden="true">
             {eyes.eyes.map((eye, i) => (
               <span
                 key={i}
@@ -306,6 +355,6 @@ export function InkySprite({
   );
 }
 
-export function InkyHero({ stats }: HeroProps) {
-  return <InkySprite stats={stats} className="inky-hero" interactive />;
+export function InkyHero({ stats, onSea }: HeroProps & { onSea?: () => void }) {
+  return <InkySprite stats={stats} className="inky-hero" interactive onSea={onSea} />;
 }

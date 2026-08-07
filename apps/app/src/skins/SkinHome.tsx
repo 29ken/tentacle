@@ -242,7 +242,7 @@ export function SkinHome(props: SkinHomeProps) {
         {/* The hero belongs to the creature: touching it plays with him and
             goes nowhere. The honorific below is the door to the collection. */}
         <div className="sk-hero">
-          <Hero stats={stats} tier={tier} />
+          <Hero stats={stats} tier={tier} onSea={skin === "deep" ? openCollection : undefined} />
         </div>
         {skin === "deep" && (
           <button
