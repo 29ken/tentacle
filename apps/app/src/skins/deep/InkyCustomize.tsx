@@ -12,11 +12,12 @@ import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeftIcon } from "../../ui/icons.tsx";
 import { selectionChanged, tapLight } from "../../ui/haptics.ts";
-import { FACE_SPRITE, INKY_DEFAULT, InkyImage } from "./InkyHero.tsx";
-import { COLORWAYS, FACES, useInkyLook } from "./useInkyLook.ts";
+import { InkyImage, useInkyDefault } from "./InkyHero.tsx";
+import { COLORWAYS, useInkyLook } from "./useInkyLook.ts";
 
 export function InkyCustomize({ onClose }: { onClose: () => void }) {
-  const { colorway, face, setColorway, setFace } = useInkyLook();
+  const { colorway, setColorway } = useInkyLook();
+  const inkySrc = useInkyDefault();
   const backRef = useRef<HTMLButtonElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -56,7 +57,7 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
 
       {/* him, wearing whatever is currently chosen */}
       <div className="ink-cust-stage">
-        <InkyImage className="ink-cust-preview" src={face === "normal" ? INKY_DEFAULT : FACE_SPRITE[face]} />
+        <InkyImage className="ink-cust-preview" src={inkySrc} />
       </div>
 
       <section className="ink-cust-section" aria-label="Colour">
@@ -69,7 +70,7 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
               aria-checked={colorway === c.id}
               aria-label={c.name}
               className={["ink-swatch", colorway === c.id ? "is-on" : ""].join(" ")}
-              style={{ ["--sw" as string]: c.tint ?? "#23272d" }}
+              style={{ ["--sw" as string]: c.swatch }}
               onClick={() => {
                 selectionChanged();
                 setColorway(c.id);
@@ -82,28 +83,8 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
         </div>
       </section>
 
-      <section className="ink-cust-section" aria-label="Expression">
-        <span className="sk-label">Expression</span>
-        <div className="ink-cust-faces" role="radiogroup" aria-label="Expression">
-          {FACES.map((f) => (
-            <button
-              key={f.id}
-              role="radio"
-              aria-checked={face === f.id}
-              className={["ink-face-opt", face === f.id ? "is-on" : ""].join(" ")}
-              onClick={() => {
-                selectionChanged();
-                setFace(f.id);
-              }}
-            >
-              <img src={FACE_SPRITE[f.id]} alt="" aria-hidden="true" />
-              <span>{f.name}</span>
-            </button>
-          ))}
-        </div>
-      </section>
 
-      <p className="den-hint">Accessories unlock with the den's honors.</p>
+      <p className="den-hint">Faces, cosmetics and hats are coming — accessories unlock with the den's honors.</p>
     </div>,
     document.body,
   );
