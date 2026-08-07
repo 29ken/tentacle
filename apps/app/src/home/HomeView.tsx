@@ -241,9 +241,10 @@ const STEP_HUE: Record<StepKind, string> = {
  *     each step checking itself off once done, with a progress ring.
  *
  * The plan frames the session ("here's roughly how to spend it"); the checklist
- * is what you tap to do it and track. Signed out / offline the plan bar simply
- * drops and the panel is your routine alone. Pressing the box (or "Open") opens
- * the full practice-set screen.
+ * is what you tap to do it and track — so both live inside ONE box, divided by a
+ * hairline, rather than a floating bar above a separate card. Signed out /
+ * offline the plan simply drops and the box is your routine alone. Pressing the
+ * list (or "Open") opens the full practice-set screen.
  *
  * Fetching the plan has one deliberate side effect: the server journals today's
  * n-of-1 experiment arm, so surfacing it here is what enrolls the day in the
@@ -303,66 +304,53 @@ function TodayPanel({
         </div>
       </div>
 
-      {/* Suggested focus from the student model — advisory, framing the routine
-          below. Only present when signed in / online (else it renders nothing). */}
-      {hasPlan && plan && (
-        <div style={{ marginBottom: 12 }}>
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "baseline",
-              marginBottom: 6,
-            }}
-          >
-            <span
-              style={{
-                fontSize: "0.68rem",
-                fontWeight: 700,
-                letterSpacing: "0.03em",
-                textTransform: "uppercase",
-                color: "var(--md-on-surface-variant)",
-              }}
-            >
-              Suggested focus
-            </span>
-            <span className="hint">{plan.total_minutes} min</span>
+      {/* One box holds both halves: the suggested focus up top and the routine it
+          frames below, divided by a hairline rather than split into two cards. */}
+      <div className="today-box">
+        {/* Suggested focus from the student model — advisory. Only present when
+            signed in / online (else the box is the routine alone). */}
+        {hasPlan && plan && (
+          <div className="today-plan">
+            <div className="today-plan-head">
+              <span className="today-plan-label">Suggested focus</span>
+              <span className="hint">{plan.total_minutes} min</span>
+            </div>
+            <PlanBar plan={plan} onLaunchRef={onLaunchRef} />
           </div>
-          <PlanBar plan={plan} onLaunchRef={onLaunchRef} />
-        </div>
-      )}
+        )}
 
-      <p className={`practice-reminder${allDone ? " all-done" : ""}`}>{reminder}</p>
-      <button className="practice-box" onClick={onOpen} aria-label="Open daily practice set">
-        <ol className="practice-list">
-          {steps.map((step, i) => {
-            const isDone = done.includes(step.id);
-            const isCurrent = !isDone && i === currentIdx;
-            return (
-              <li key={step.id} className={isDone ? "done" : isCurrent ? "current" : ""}>
-                <span className="practice-row preview">
-                  <span className="practice-row-no mono">{i + 1}</span>
-                  <span className={`practice-row-icon hue-${STEP_HUE[step.kind]}`} aria-hidden="true">
-                    {STEP_ICON[step.kind]}
-                  </span>
-                  <span className="practice-row-text">
-                    <span className="practice-row-title">
-                      {stepTitle(step)}
-                      {isCurrent && <span className="hb-upnext">Up next</span>}
+        <p className={`practice-reminder${allDone ? " all-done" : ""}`}>{reminder}</p>
+        <button className="practice-box" onClick={onOpen} aria-label="Open daily practice set">
+          <ol className="practice-list">
+            {steps.map((step, i) => {
+              const isDone = done.includes(step.id);
+              const isCurrent = !isDone && i === currentIdx;
+              return (
+                <li key={step.id} className={isDone ? "done" : isCurrent ? "current" : ""}>
+                  <span className="practice-row preview">
+                    <span className="practice-row-no mono">{i + 1}</span>
+                    <span className={`practice-row-icon hue-${STEP_HUE[step.kind]}`} aria-hidden="true">
+                      {STEP_ICON[step.kind]}
                     </span>
-                    {step.kind === "piece" && step.pieceTitle && stepTitle(step) !== step.pieceTitle && (
-                      <span className="practice-row-sub">{step.pieceTitle}</span>
-                    )}
+                    <span className="practice-row-text">
+                      <span className="practice-row-title">
+                        {stepTitle(step)}
+                        {isCurrent && <span className="hb-upnext">Up next</span>}
+                      </span>
+                      {step.kind === "piece" && step.pieceTitle && stepTitle(step) !== step.pieceTitle && (
+                        <span className="practice-row-sub">{step.pieceTitle}</span>
+                      )}
+                    </span>
+                    <span className="practice-row-check" aria-label={isDone ? "Completed today" : undefined}>
+                      {isDone && <CheckIcon />}
+                    </span>
                   </span>
-                  <span className="practice-row-check" aria-label={isDone ? "Completed today" : undefined}>
-                    {isDone && <CheckIcon />}
-                  </span>
-                </span>
-              </li>
-            );
-          })}
-        </ol>
-      </button>
+                </li>
+              );
+            })}
+          </ol>
+        </button>
+      </div>
     </section>
   );
 }
