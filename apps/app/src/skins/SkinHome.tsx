@@ -59,6 +59,7 @@ import {
 import { useHeroStats } from "./useHeroStats.ts";
 import { SkinCollection } from "./SkinCollection.tsx";
 import { Den } from "./deep/Den.tsx";
+import { InkyCustomize } from "./deep/InkyCustomize.tsx";
 import { pendingAwards, useDeepAwards } from "./deep/awards.ts";
 import { pendingCeremonies, useDeepState } from "./deep/deepState.ts";
 import { dayKey } from "../state/studioTime.ts";
@@ -139,6 +140,7 @@ export function SkinHome(props: SkinHomeProps) {
   const signedIn = useCommunityAuth((s) => s.token != null && s.user != null);
   const xp = useGamification((s) => s.xp);
   const [collectionOpen, setCollectionOpen] = useState(false);
+  const [customizeOpen, setCustomizeOpen] = useState(false);
 
   const recent = groupByPiece(runs).slice(0, 8);
   const next = nextMilestone(stats);
@@ -242,6 +244,18 @@ export function SkinHome(props: SkinHomeProps) {
         <div className="sk-hero">
           <Hero stats={stats} tier={tier} />
         </div>
+        {skin === "deep" && (
+          <button
+            className="sk-customize"
+            onClick={() => {
+              tapLight();
+              setCustomizeOpen(true);
+            }}
+            aria-label="Customize your Inky"
+          >
+            Your Inky
+          </button>
+        )}
         <button
           className="sk-rank"
           onClick={openCollection}
@@ -423,6 +437,8 @@ export function SkinHome(props: SkinHomeProps) {
 
       {/* room for the floating session pill + nav */}
       <div className="sk-tail" aria-hidden="true" />
+
+      {customizeOpen && <InkyCustomize onClose={() => setCustomizeOpen(false)} />}
 
       {collectionOpen &&
         (skin === "deep" ? (

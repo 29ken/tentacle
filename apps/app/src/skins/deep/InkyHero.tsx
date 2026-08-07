@@ -1,17 +1,17 @@
 /**
- * Inky — Ken's own toy renders, made to live.
+ * Inky — Ken's own toy renders, made to live and made yours.
  *
- * The sprite is the character; everything animate is the app's doing:
+ * The sprite is the character; the app supplies everything animate:
  *
  *   idle     a slow swim — buoyant drift with a jet-pulse every few cycles
- *   poke     he squashes, blinks, breaks into a wider grin, and a few musical
- *            notes rise off him (this is a practice app; he answers in music)
- *   drag     pull sideways and he turns — the turnaround views, mirrored for
- *            the other side, so you can look him over front to profile
+ *   poke     he darts off in a short loop (the turnaround views played as a
+ *            swim cycle), comes back delighted, and lets off musical notes
+ *   drag     pull sideways and he turns, front through profile, either flank
  *
- * The face overlay is aligned to each render's *measured* eye and smile
- * positions (FACES below), so the blink and the grin land on the real
- * features instead of floating over them.
+ * And made yours: a colourway tints the vinyl (a screen blend masked to his
+ * silhouette, so black lifts toward the hue while the white eyes and gold
+ * cheeks stay themselves) and a chosen expression is the face he wears at
+ * rest. See useInkyLook.
  *
  * Data contract unchanged: hours → edition + scale, today's minutes → glow,
  * streak → bioluminescence. Scores never reach here.
@@ -27,12 +27,17 @@ import {
   isResting,
   type InkyStage,
 } from "./inkyStages.ts";
+import { colorway, useInkyLook, type FaceId } from "./useInkyLook.ts";
 import inkyGrown from "./img/inky.webp";
 import inkyJuvenile from "./img/inky-front.webp";
 import inkyTurn45 from "./img/inky-3q.webp";
 import inkyTurn90 from "./img/inky-side.webp";
 import inkletSprite from "./img/inklet.webp";
 import eggShell from "./img/egg.webp";
+import faceNormal from "./img/face-normal.webp";
+import faceGrin from "./img/face-grin.webp";
+import faceWink from "./img/face-wink.webp";
+import faceSurprised from "./img/face-surprised.webp";
 
 /** Which render stands in for each edition. */
 export const INKY_SPRITE: Record<InkyStage, string> = {
@@ -46,6 +51,14 @@ export const INKY_SPRITE: Record<InkyStage, string> = {
 
 /** The sprite the rest of the skin (den, ceremony) shows him with. */
 export const INKY_DEFAULT = inkyGrown;
+
+/** The expression renders. "normal" keeps the high-resolution hero shot. */
+export const FACE_SPRITE: Record<FaceId, string> = {
+  normal: faceNormal,
+  grin: faceGrin,
+  wink: faceWink,
+  surprised: faceSurprised,
+};
 
 /** A feature box on a sprite, as fractions of that render's own frame. */
 interface Feature {
@@ -90,6 +103,15 @@ FACES.settler = FACES.inklet;
 /** Past this much drag the tap is a turn, not a press. */
 const TURN_SLOP = 10;
 
+/** The swim burst a poke sets off: which view, and for how long. */
+const SWIM: { src: string; flip: boolean; ms: number }[] = [
+  { src: inkyTurn45, flip: false, ms: 340 }, // he turns away
+  { src: inkyTurn90, flip: false, ms: 520 }, // and swims off
+  { src: inkyTurn45, flip: true, ms: 420 }, // banks around
+  { src: faceGrin, flip: false, ms: 720 }, // and comes back delighted
+];
+const SWIM_MS = SWIM.reduce((t, s) => t + s.ms, 0);
+
 /** Which view faces you at this turn angle (negatives mirror the same art). */
 function turnFrame(angle: number, base: string): { src: string; flip: boolean } {
   const a = Math.abs(angle);
@@ -101,6 +123,38 @@ function turnFrame(angle: number, base: string): { src: string; flip: boolean } 
 
 /** Notes he lets off when poked — a practice app's bubbles. */
 const NOTES = ["♪", "♫", "♩", "♬", "♪"];
+
+/** The character plus his colourway — one place so the den, the ceremony and
+ *  the hero all wear the same tint. */
+export function InkyImage({
+  src,
+  className = "",
+  flipped = false,
+}: {
+  src: string;
+  className?: string;
+  flipped?: boolean;
+}) {
+  const look = useInkyLook((s) => s.colorway);
+  const way = colorway(look);
+  return (
+    <span className={["inky-img", flipped ? "is-flipped" : "", className].join(" ")}>
+      <img src={src} alt="" draggable={false} />
+      {way.tint && (
+        <span
+          className="inky-tint"
+          aria-hidden="true"
+          style={{
+            background: way.tint,
+            opacity: way.strength,
+            WebkitMaskImage: `url(${src})`,
+            maskImage: `url(${src})`,
+          }}
+        />
+      )}
+    </span>
+  );
+}
 
 export function InkySprite({
   stats,
@@ -114,9 +168,11 @@ export function InkySprite({
 }) {
   const stage = inkyStage(stats);
   const resting = isResting(stats);
-  const face = FACES[stage];
-  // A counter, not a flag: poking again mid-answer restarts the reaction.
+  const eyes = FACES[stage];
+  const chosenFace = useInkyLook((s) => s.face);
+  // A counter, not a flag: poking again mid-swim restarts the burst.
   const [poke, setPoke] = useState(0);
+  const [swimStep, setSwimStep] = useState(-1);
   const [angle, setAngle] = useState(0);
   const drag = useRef<{ x: number; moved: boolean } | null>(null);
   const timers = useRef<number[]>([]);
@@ -124,6 +180,7 @@ export function InkySprite({
   useEffect(() => () => timers.current.forEach(window.clearTimeout), []);
 
   const canTurn = interactive && stage !== "egg" && stage !== "inklet" && stage !== "settler";
+  const canSwim = canTurn;
 
   const onDown = (e: PointerEvent<HTMLDivElement>) => {
     if (!interactive) return;
@@ -149,9 +206,20 @@ export function InkySprite({
       setAngle(0); // he drifts back to face you
       return;
     }
-    // a press, not a turn: he answers
+    // a press, not a turn: he answers with a lap of the tank
     impactMedium();
     setPoke((n) => n + 1);
+    timers.current.forEach(window.clearTimeout);
+    timers.current = [];
+    if (!canSwim) return;
+    setSwimStep(0);
+    let at = 0;
+    SWIM.forEach((leg, i) => {
+      at += leg.ms;
+      timers.current.push(
+        window.setTimeout(() => setSwimStep(i + 1 < SWIM.length ? i + 1 : -1), at),
+      );
+    });
   };
 
   const style: CSSProperties = {
@@ -159,8 +227,21 @@ export function InkySprite({
     ["--inky-glow" as string]: glowCharge(stats),
     // the streak, as bioluminescence rather than painted-on freckles
     ["--inky-lume" as string]: freckleCount(stats) / 14,
+    ["--inky-swim-ms" as string]: `${SWIM_MS}ms`,
   };
-  const view = canTurn ? turnFrame(angle, INKY_SPRITE[stage]) : { src: INKY_SPRITE[stage], flip: false };
+
+  // At rest he wears the face you chose; mid-swim the burst drives the view;
+  // a drag turns him. ("normal" keeps the high-resolution hero render.)
+  const restSprite =
+    (stage === "grown" || stage === "deep") && chosenFace !== "normal"
+      ? FACE_SPRITE[chosenFace]
+      : INKY_SPRITE[stage];
+  const swimming = swimStep >= 0;
+  const view = swimming
+    ? SWIM[swimStep]
+    : canTurn
+      ? turnFrame(angle, restSprite)
+      : { src: restSprite, flip: false };
   const turning = Math.abs(angle) > 1;
   const reacting = poke > 0 && !turning;
 
@@ -172,6 +253,7 @@ export function InkySprite({
         resting ? "is-resting" : "",
         interactive ? "is-interactive" : "",
         turning ? "is-turning" : "",
+        swimming ? "is-swimming" : "",
         className,
       ].join(" ")}
       style={style}
@@ -191,18 +273,12 @@ export function InkySprite({
       }}
     >
       {stage === "egg" && <img className="inky-egg" src={eggShell} alt="" aria-hidden="true" />}
-      <span className="inky-swim">
-        <img
-          key={poke}
-          className={["inky-sprite", reacting ? "is-poked" : "", view.flip ? "is-flipped" : ""].join(" ")}
-          src={view.src}
-          alt=""
-          draggable={false}
-        />
-        {/* the reaction, aligned to this render's own features */}
-        {face && reacting && (
+      <span className="inky-swim" key={swimming ? `s${poke}` : "idle"}>
+        <InkyImage className="inky-sprite" src={view.src} flipped={view.flip} />
+        {/* the blink, aligned to this render's own eyes (rest view only) */}
+        {eyes && reacting && !swimming && (
           <span className="inky-face" key={`f${poke}`} aria-hidden="true">
-            {face.eyes.map((eye, i) => (
+            {eyes.eyes.map((eye, i) => (
               <span
                 key={i}
                 className="inky-lid"
@@ -211,7 +287,7 @@ export function InkySprite({
                   top: `${(eye.y - eye.h / 2) * 100}%`,
                   width: `${eye.w * 100}%`,
                   height: `${eye.h * 100}%`,
-                  background: `linear-gradient(180deg, ${face.lid[0]}, ${face.lid[1]})`,
+                  background: `linear-gradient(180deg, ${eyes.lid[0]}, ${eyes.lid[1]})`,
                 }}
               />
             ))}
