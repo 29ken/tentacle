@@ -9940,6 +9940,70 @@ html.dark .home-bento {
   vertical-align: 2px;
 }
 
+/* Today: ONE box around the suggested focus and the practice set it frames.
+   The plan is advisory context for the routine, so they read as a single panel
+   (as the skins do) rather than a loose bar sitting above a separate card. The
+   box now carries the border/surface; the list inside gives them up. */
+.today-box {
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-xl);
+  background: var(--md-surface-container-low);
+  box-shadow: var(--elev-1);
+  overflow: hidden;
+  transition: border-color 200ms, box-shadow 240ms var(--emph);
+}
+@media (hover: hover) {
+  .today-box:hover {
+    border-color: var(--md-on-surface);
+  }
+}
+
+/* Upper half: the suggested-focus plan, its label sharing the box's padding. */
+.today-plan {
+  padding: 13px 16px 14px;
+}
+.today-plan-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.today-plan-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+
+/* Lower half: the routine. The reminder becomes the divider's caption. */
+.today-box .practice-reminder {
+  margin: 0;
+  padding: 12px 16px 2px;
+  font-size: 0.82rem;
+}
+.today-plan + .practice-reminder {
+  border-top: 1px solid var(--md-outline-variant);
+}
+.home-bento .today-box .practice-box {
+  border: none;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  padding: 2px 0 6px;
+}
+/* Inside the box the list no longer lifts on its own — it presses instead. */
+@media (hover: hover) {
+  .home-bento .today-box .practice-box:hover {
+    transform: none;
+    box-shadow: none;
+    background: color-mix(in srgb, var(--md-on-surface) 3%, transparent);
+  }
+}
+.home-bento .today-box .practice-box:active {
+  transform: none;
+  background: color-mix(in srgb, var(--md-on-surface) 6%, transparent);
+}
 /* Community peek: bigger avatars + a livelier hover nudge */
 .home-bento .feed-post {
   padding: 10px 8px;
