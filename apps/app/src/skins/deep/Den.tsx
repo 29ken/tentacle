@@ -32,6 +32,7 @@ import { dayKey } from "../../state/studioTime.ts";
 import { awardItems, pendingAwards, useDeepAwards, type AwardItem } from "./awards.ts";
 import { placeDen, type DenItem, type PlacedItem } from "./denLayout.ts";
 import { Den3D } from "./three/Den3D.tsx";
+import { SUBSTITUTED, treasureImg } from "./treasureImg.ts";
 import { pendingCeremonies, useDeepState } from "./deepState.ts";
 import { inkyStage } from "./inkyStages.ts";
 import { Ceremony, EncounterVignette, HatchVignette, type CeremonyItem } from "./Ceremony.tsx";
@@ -214,10 +215,20 @@ export function Den({
             aria-label={it.label}
             onClick={() => (it.kind === "earned" ? openLift(it) : setPeek(peek === it.id ? null : it.id))}
           >
-            <svg className="den-hit-art" viewBox="-20 -20 40 40" aria-hidden="true">
-              <TreasureDefs />
-              {it.kind === "earned" ? <TreasureArt id={it.artId} /> : <Concretion seam={it.seam} />}
-            </svg>
+            {it.kind === "earned" && treasureImg(it.artId) ? (
+              <img
+                className={["den-photo", SUBSTITUTED.has(it.artId) ? "is-stand-in" : ""].join(" ")}
+                src={treasureImg(it.artId)}
+                alt=""
+                aria-hidden="true"
+                draggable={false}
+              />
+            ) : (
+              <svg className="den-hit-art" viewBox="-20 -20 40 40" aria-hidden="true">
+                <TreasureDefs />
+                {it.kind === "earned" ? <TreasureArt id={it.artId} /> : <Concretion seam={it.seam} />}
+              </svg>
+            )}
             {it.peek && peek === it.id && <span className="den-chip">{it.peek}</span>}
           </button>
         ))}
@@ -257,7 +268,9 @@ export function Den({
       {/* earned-treasure inspection: lift into the light, no re-pry */}
       {lifted && (
         <button className="den-lift" onClick={() => setLifted(null)} aria-label="Put it back">
-          {!liftSvg ? (
+          {treasureImg(lifted.artId) ? (
+            <img className="den-lift-photo" src={treasureImg(lifted.artId)} alt="" aria-hidden="true" />
+          ) : !liftSvg ? (
             <TreasureViewer3D artId={lifted.artId} onUnavailable={() => setLiftSvg(true)} />
           ) : (
             <svg viewBox="0 0 200 150" aria-hidden="true">

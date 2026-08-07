@@ -56,7 +56,6 @@ interface Feature {
 }
 interface Face {
   eyes: [Feature, Feature];
-  smile: Feature;
   /** Lid tone sampled from the dome just above each eye. */
   lid: [string, string];
 }
@@ -68,7 +67,6 @@ const FACES: Partial<Record<InkyStage, Face>> = {
       { x: 0.388, y: 0.344, w: 0.135, h: 0.152 },
       { x: 0.628, y: 0.321, w: 0.125, h: 0.141 },
     ],
-    smile: { x: 0.517, y: 0.457, w: 0.159, h: 0.179 },
     lid: ["#1b1916", "#3a3633"],
   },
   juvenile: {
@@ -76,7 +74,6 @@ const FACES: Partial<Record<InkyStage, Face>> = {
       { x: 0.358, y: 0.314, w: 0.167, h: 0.171 },
       { x: 0.662, y: 0.32, w: 0.162, h: 0.166 },
     ],
-    smile: { x: 0.52, y: 0.476, w: 0.208, h: 0.213 },
     lid: ["#23211d", "#3d3b37"],
   },
   inklet: {
@@ -84,7 +81,6 @@ const FACES: Partial<Record<InkyStage, Face>> = {
       { x: 0.413, y: 0.302, w: 0.168, h: 0.172 },
       { x: 0.692, y: 0.296, w: 0.126, h: 0.129 },
     ],
-    smile: { x: 0.581, y: 0.465, w: 0.189, h: 0.193 },
     lid: ["#3a3633", "#28211c"],
   },
 };
@@ -219,24 +215,6 @@ export function InkySprite({
                 }}
               />
             ))}
-            <svg
-              className="inky-grin"
-              viewBox="-50 -30 100 60"
-              style={{
-                left: `${(face.smile.x - face.smile.w * 0.85) * 100}%`,
-                top: `${(face.smile.y - face.smile.h * 0.5) * 100}%`,
-                width: `${face.smile.w * 1.7 * 100}%`,
-                height: `${face.smile.h * 1.15 * 100}%`,
-              }}
-            >
-              <path
-                d="M -34 -12 Q 0 26 34 -12"
-                fill="none"
-                stroke="#f3f5f7"
-                strokeWidth="15"
-                strokeLinecap="round"
-              />
-            </svg>
           </span>
         )}
       </span>
