@@ -492,7 +492,10 @@ html[data-skin="deep"] .inky {
 html[data-skin="deep"] .inky-swim {
   position: relative;
   display: inline-block;
-  height: calc(var(--inky-scale, 1) * 74%);
+  /* the shared 512² canvas carries ~16% padding around the figure, so the box
+     is taller than he is — this keeps his on-screen size unchanged */
+  height: calc(var(--inky-scale, 1) * 88%);
+  aspect-ratio: 1;
   animation: inky-swim 9s ease-in-out infinite;
   will-change: transform;
 }
@@ -527,22 +530,26 @@ html[data-skin="deep"] .inky-img {
   display: block;
   height: 100%;
 }
-/* the blend layer sits exactly over the base frame */
+/* Every frame shares one 512² canvas — same scale, same rotation axis, same
+   floor — so the blend layer lands exactly on the base frame instead of
+   showing a second, offset octopus. */
 html[data-skin="deep"] .inky-img.is-blend {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-items: center;
 }
-html[data-skin="deep"] .inky-img.is-blend > img {
+html[data-skin="deep"] .inky-img.is-blend > img,
+html[data-skin="deep"] .inky-img.is-blend > .inky-tint {
+  width: 100%;
   height: 100%;
-  width: auto;
+}
+/* mid-turn the frames swap fast; a transition would smear them together */
+html[data-skin="deep"] .inky.is-turning .inky-sprite {
+  transition: none;
 }
 html[data-skin="deep"] .inky-img > img {
   display: block;
   height: 100%;
-  width: auto;
-  max-width: 100%;
+  width: 100%;
   object-fit: contain;
 }
 /* the colourway: a screen blend masked to his silhouette, so the vinyl lifts
