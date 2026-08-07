@@ -56,11 +56,20 @@ export interface Pose {
 }
 
 /**
- * The pose at an angle, as a CROSS-FADE between the two frames either side of
- * it. With a handful of stills that is what keeps a swipe continuous instead
- * of snapping from one picture to the next; `t` is how far into the second.
+ * Blending only tells the truth when the two frames are nearly the same view.
+ * Across a wide gap it doubles his face — you see three or four eyes — so past
+ * this many degrees apart we cut sharply to the nearer frame instead.
+ * (Denser turnaround art shrinks every gap below this and the whole spin
+ * becomes a true cross-fade.)
  */
-export function poseFor(deg: number, faceOn: string): { a: Pose; b: Pose; t: number } {
+export const BLEND_MAX_GAP = 24;
+
+/**
+ * The pose at an angle: the two frames either side of it and how far between
+ * them we are. Adjacent frames close together are cross-faded; frames far
+ * apart are cut between, because a blend of two different faces is a ghost.
+ */
+export function poseFor(deg: number, faceOn: string): { a: Pose; b: Pose; t: number; gap: number } {
   const wrapped = ((((deg + 180) % 360) + 360) % 360) - 180; // → (-180, 180]
   const mag = Math.abs(wrapped);
   const flip = wrapped < 0;
@@ -74,11 +83,21 @@ export function poseFor(deg: number, faceOn: string): { a: Pose; b: Pose; t: num
     };
   };
   let i = TURNS.findIndex((t) => t.deg > mag);
-  if (i < 0) return { a: frame(TURNS.length - 1), b: frame(TURNS.length - 1), t: 0 };
+  if (i < 0) {
+    const last = frame(TURNS.length - 1);
+    return { a: last, b: last, t: 0, gap: 0 };
+  }
   if (i === 0) i = 1;
   const lo = TURNS[i - 1].deg;
   const hi = TURNS[i].deg;
-  return { a: frame(i - 1), b: frame(i), t: (mag - lo) / (hi - lo) };
+  const gap = hi - lo;
+  const t = (mag - lo) / gap;
+  // too far apart to blend honestly → snap to whichever frame is nearer
+  if (gap > BLEND_MAX_GAP) {
+    const near = frame(t < 0.5 ? i - 1 : i);
+    return { a: near, b: near, t: 0, gap };
+  }
+  return { a: frame(i - 1), b: frame(i), t, gap };
 }
 
 /** Notes he lets off when poked — a practice app's bubbles. */

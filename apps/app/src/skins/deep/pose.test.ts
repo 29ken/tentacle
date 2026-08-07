@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { poseFor } from "./InkyHero.tsx";
+import { BLEND_MAX_GAP, poseFor } from "./InkyHero.tsx";
 
 const FACE = "face-on.webp";
 
@@ -11,15 +11,21 @@ describe("turning Inky", () => {
     expect(p.t).toBe(0);
   });
 
-  it("blends between the two frames either side of an angle", () => {
-    // 0° and 20° are neighbours: halfway is half of each
-    const p = poseFor(10, FACE);
-    expect(p.a.src).toBe(FACE);
-    expect(p.b.turned).toBe(true);
-    expect(p.t).toBeCloseTo(0.5);
-    // and the blend runs the whole way, never jumping
-    expect(poseFor(1, FACE).t).toBeLessThan(0.1);
-    expect(poseFor(19, FACE).t).toBeGreaterThan(0.9);
+  it("cross-fades only where the frames are close enough to be honest", () => {
+    // 0°–20° are 20° apart: near enough that a blend reads as one turn
+    const near = poseFor(10, FACE);
+    expect(near.gap).toBeLessThanOrEqual(BLEND_MAX_GAP);
+    expect(near.a.src).toBe(FACE);
+    expect(near.b.turned).toBe(true);
+    expect(near.t).toBeCloseTo(0.5);
+  });
+
+  it("cuts rather than blending across a wide gap (a blend would ghost him)", () => {
+    // 20°–70° is a 50° gap; blending those doubles his face
+    const wide = poseFor(45, FACE);
+    expect(wide.gap).toBeGreaterThan(BLEND_MAX_GAP);
+    expect(wide.t).toBe(0);
+    expect(wide.a.src).toBe(wide.b.src); // one frame, drawn once, sharp
   });
 
   it("mirrors for the other flank, so a swipe works both ways", () => {
