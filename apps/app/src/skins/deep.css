@@ -597,6 +597,13 @@ html[data-skin="deep"] .inky-egg + .inky-sprite {
 html[data-skin="deep"] .inky.is-interactive {
   cursor: pointer;
 }
+html[data-skin="deep"] .inky.is-interactive .inky-swim {
+  cursor: grab;
+  touch-action: none;
+}
+html[data-skin="deep"] .inky.is-turning .inky-swim {
+  cursor: grabbing;
+}
 html[data-skin="deep"] .inky-sprite.is-poked {
   animation: inky-poke 900ms var(--spring) 1;
 }
@@ -1350,8 +1357,20 @@ html[data-skin="deep"] .ink-face-opt img {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html[data-skin="deep"] .inky.is-swimming .inky-swim,
+  /* the lap stays — it IS the answer to a poke — but travels far less */
+  html[data-skin="deep"] .inky.is-swimming .inky-swim {
+    animation: inky-dart-calm 900ms ease-in-out 1 !important;
+  }
   html[data-skin="deep"] .ink-cust-preview {
     animation: none !important;
+  }
+}
+@keyframes inky-dart-calm {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1, 1);
+  }
+  40% {
+    transform: translate(4%, -6%) scale(0.98, 1.02);
   }
 }

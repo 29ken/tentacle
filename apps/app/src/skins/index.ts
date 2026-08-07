@@ -22,6 +22,8 @@ export type SkinId = Exclude<Skin, "classic">;
 
 export interface HeroProps {
   stats: HeroStats;
+  /** The Deep's hero: tapping the water around the creature opens the den. */
+  onSea?: () => void;
   /** Index into the hours milestone ladder (0 = nothing earned yet). */
   tier: number;
 }
