@@ -51,10 +51,6 @@ export interface Colorway {
   name: string;
   /** The face-on render in this colour. */
   sprite: string;
-  /** Tint for the black-only turnaround frames (null = he IS black). */
-  tint: string | null;
-  /** Strength of that tint, 0..1. */
-  strength: number;
   /** Swatch colour in the picker. */
   swatch: string;
   /** Key into EYES for this render, so the blink lands on his own eyes. */
@@ -63,15 +59,15 @@ export interface Colorway {
 
 /** Deep-sea colourways — each named for what it is down there. */
 export const COLORWAYS: Colorway[] = [
-  { id: "ink", name: "Ink", sprite: black, tint: null, strength: 0, swatch: "#23272d", eyeKey: "blk-0" },
-  { id: "abyss", name: "Abyss", sprite: cw0, tint: "#2b4c9e", strength: 0.62, swatch: "#2f4f9e", eyeKey: "cw-0" },
-  { id: "lume", name: "Lume", sprite: cw1, tint: "#1f9e93", strength: 0.62, swatch: "#1f9e93", eyeKey: "cw-1" },
-  { id: "jelly", name: "Jelly", sprite: cw2, tint: "#7a49b5", strength: 0.62, swatch: "#7a49b5", eyeKey: "cw-2" },
-  { id: "coral", name: "Coral", sprite: cw3, tint: "#d0453f", strength: 0.6, swatch: "#d0453f", eyeKey: "cw-3" },
-  { id: "sunset", name: "Sunset", sprite: cw4, tint: "#e0801e", strength: 0.6, swatch: "#e0801e", eyeKey: "cw-4" },
-  { id: "kelp", name: "Kelp", sprite: cw5, tint: "#3f8a3c", strength: 0.6, swatch: "#3f8a3c", eyeKey: "cw-5" },
-  { id: "rose", name: "Rose", sprite: cw6, tint: "#e0759c", strength: 0.6, swatch: "#e0759c", eyeKey: "cw-6" },
-  { id: "pebble", name: "Pebble", sprite: cw7, tint: "#9aa2a8", strength: 0.62, swatch: "#9aa2a8", eyeKey: "cw-7" },
+  { id: "ink", name: "Ink", sprite: black, swatch: "#23272d", eyeKey: "blk-0" },
+  { id: "abyss", name: "Abyss", sprite: cw0, swatch: "#2f4f9e", eyeKey: "cw-0" },
+  { id: "lume", name: "Lume", sprite: cw1, swatch: "#1f9e93", eyeKey: "cw-1" },
+  { id: "jelly", name: "Jelly", sprite: cw2, swatch: "#7a49b5", eyeKey: "cw-2" },
+  { id: "coral", name: "Coral", sprite: cw3, swatch: "#d0453f", eyeKey: "cw-3" },
+  { id: "sunset", name: "Sunset", sprite: cw4, swatch: "#e0801e", eyeKey: "cw-4" },
+  { id: "kelp", name: "Kelp", sprite: cw5, swatch: "#3f8a3c", eyeKey: "cw-5" },
+  { id: "rose", name: "Rose", sprite: cw6, swatch: "#e0759c", eyeKey: "cw-6" },
+  { id: "pebble", name: "Pebble", sprite: cw7, swatch: "#9aa2a8", eyeKey: "cw-7" },
 ];
 
 interface Persisted {
