@@ -813,13 +813,8 @@ export function PlayAlong({
           </div>
         </>
       }
-      hint={
-        loadError ? (
-          <span className="status-bad">{loadError}</span>
-        ) : (
-          "Play live counts you in one bar (4 beats in 4/4, 3 in 3/4), then you play along — each note colors green/yellow/red live, the cursor follows you on the notation, and the final score is your intonation across every note (missed notes count). Pick a bar range and Loop to woodshed a passage. Your take is recorded so you can hear yourself back — or send it for the full coaching report. On a multi-part piece, choose which part you play and turn on Accompaniment to hear the other parts under you. With headphones on you can play along to a melody guide or the accompaniment (both off by default so they can't bleed into the mic)."
-        )
-      }
+      // Errors only — the "how Play live works" blurb is gone.
+      hint={loadError ? <span className="status-bad">{loadError}</span> : undefined}
     />
   );
 }
