@@ -17,7 +17,7 @@ export interface ParentLink {
 /** A folder's live parent: its `parentId` if that folder still exists, else null (root).
  *  A stored link can go stale — the parent was deleted while this data sat in
  *  localStorage — and a stale link must read as "at the root", never as "invisible". */
-export function liveParentId(folders: ParentLink[], folder: ParentLink): string | null {
+export function liveParentId(folders: readonly ParentLink[], folder: ParentLink): string | null {
   const id = folder.parentId;
   return id != null && folders.some((f) => f.id === id) ? id : null;
 }

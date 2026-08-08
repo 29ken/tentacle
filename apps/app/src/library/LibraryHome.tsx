@@ -1,14 +1,14 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import type { LibraryScore } from "../api/client.ts";
-import { community } from "../api/community.ts";
-import { deleteImport } from "../api/imports.ts";
 import type { ScoreMode } from "./useActiveScore.ts";
 import { useLibraryDocs, type LibraryDoc } from "./useLibraryDocs.ts";
 import { captureFile } from "./importCapture.ts";
 import { ROOT_TARGET } from "./dragToFolder.ts";
 import { liveParentId } from "./folderNest.ts";
 import { useFolderDrag, type DragItem } from "./useFolderDrag.ts";
+import { deleteSelection, duplicateSelection, exportSelection, removeDoc } from "./bulkActions.ts";
+import { allSelected, planSelection, toggleSelected } from "./selection.ts";
 import {
   applyOrder,
   folderIdOf,
@@ -24,9 +24,6 @@ import {
   type LibraryFolder,
 } from "../state/useLibraryFolders.ts";
 import { useLibraryView, type LibraryView } from "../state/useLibraryView.ts";
-import { useCommunityAuth } from "../state/useCommunityAuth.ts";
-import { useImports } from "../state/useImports.ts";
-import { useDownloads } from "../state/useDownloads.ts";
 import { useReaderSession } from "../state/useReaderSession.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { BookIcon, SearchIcon } from "../ui/icons.tsx";
@@ -77,6 +74,12 @@ type GridItem =
  * useLibraryView; the toggle sits beside "New folder"). It is one sequence and one set of
  * gestures either way: the list is the board's tiles re-shaped by CSS, so a drag files and
  * re-sorts exactly as it does on the board.
+ *
+ * "Select", to the left of that toggle, turns the grid into checkboxes the way iOS Files
+ * does: a circle on the left of every folder and document, tap anywhere on a tile to tick
+ * it, and a bar along the bottom that exports, duplicates or deletes the whole tick list at
+ * once. A ticked folder stands for everything inside it (see selection.ts for that rule,
+ * bulkActions.ts for what each action does).
  */
 export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const { docs, loading, refresh } = useLibraryDocs();
@@ -112,6 +115,15 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const [menu, setMenu] = useState<string | null>(null);
   const [moving, setMoving] = useState<LibraryDoc | null>(null);
   const [query, setQuery] = useState("");
+
+  // --- Multi-select ("Select" in the header) -----------------------------------------
+  // The tick list holds the same grid item ids as the order and drag layers (a doc key, or
+  // `folder:<id>`), so nothing else has to learn a second identity for a tile.
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<string[]>([]);
+  // Which bulk action is running, and the one-line result of the last one ("3 duplicated").
+  const [bulkBusy, setBulkBusy] = useState<null | "export" | "duplicate" | "delete">(null);
+  const [bulkNote, setBulkNote] = useState<string | null>(null);
 
   // Scanned-PDF reader lives in the module store so a tab bounce doesn't drop it.
   const reading = useReaderSession((s) => s.open);
@@ -222,6 +234,66 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   // The ⋯ menus' keyboard-reachable equivalent of a drag: shuffle a tile one place.
   const onNudge = (itemId: string, delta: -1 | 1) =>
     reorder(scope, nudgeWithin(orderedIds, itemIds, itemId, delta));
+
+  // Drilling into (or out of) a folder shows a different set of tiles, so the ticks from
+  // the view you left would be invisible but still counted — drop them.
+  useEffect(() => {
+    setSelected([]);
+    setBulkNote(null);
+  }, [folderId]);
+
+  // What the ticks resolve to once folders are expanded: the documents covered, and which
+  // of them each action can actually take (see selection.ts).
+  const plan = useMemo(
+    () => planSelection({ selected, docs, folders, membership }),
+    [selected, docs, folders, membership],
+  );
+  const everythingTicked = allSelected(selected, itemIds);
+  const canDuplicateAny = plan.folderIds.length > 0 || plan.duplicable.length > 0;
+
+  const beginSelect = () => {
+    setMenu(null); // an open ⋯ menu belongs to the mode we're leaving
+    setBulkNote(null);
+    setSelecting(true);
+  };
+  const endSelect = () => {
+    setSelecting(false);
+    setSelected([]);
+    setBulkNote(null);
+  };
+  const toggleItem = (itemId: string) => {
+    setBulkNote(null); // a fresh tick means the last run's result is stale
+    setSelected((s) => toggleSelected(s, itemId));
+  };
+
+  // One at a time, and the tick list is cleared after — a batch that already ran shouldn't
+  // still be armed. Select mode stays on so the result line is readable and more can follow.
+  const runBulk = async (kind: "export" | "duplicate" | "delete", run: () => Promise<string>) => {
+    setBulkBusy(kind);
+    try {
+      const note = await run();
+      setSelected([]);
+      setBulkNote(note || null);
+    } catch (e) {
+      setBulkNote((e as Error).message || "That didn't work");
+    } finally {
+      setBulkBusy(null);
+    }
+  };
+
+  const onBulkDelete = () => {
+    const nFolders = plan.folderIds.length;
+    const nDocs = plan.docs.length;
+    const parts = [
+      nFolders ? `${nFolders} folder${nFolders === 1 ? "" : "s"}` : "",
+      nDocs ? `${nDocs} item${nDocs === 1 ? "" : "s"}` : "",
+    ].filter(Boolean);
+    // Say out loud that a folder takes its contents with it — this is the one place in the
+    // library where that happens (the ⋯ menu's "Delete folder" moves them up a level).
+    const inside = nFolders ? " Everything inside the folders goes too." : "";
+    if (!window.confirm(`Delete ${parts.join(" and ")}?${inside} This can't be undone.`)) return;
+    void runBulk("delete", () => deleteSelection(plan, refresh));
+  };
 
   const openDoc = (doc: LibraryDoc) => {
     setMenu(null);
@@ -354,7 +426,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const empty = items.length === 0;
 
   return (
-    <div className="panel library-home">
+    <div className={["panel library-home", selecting ? "is-selecting" : ""].filter(Boolean).join(" ")}>
       <div className="row library-home-head">
         <div>
           {current ? (
@@ -380,14 +452,37 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
                 : `${docs.length} item${docs.length === 1 ? "" : "s"}${folders.length ? ` · ${folders.length} folder${folders.length === 1 ? "" : "s"}` : ""}`}
           </div>
         </div>
+        {/* "Select" sits to the LEFT of the layout toggle, and in select mode becomes the
+            select-all / Done pair — the toggle keeps its place either way. */}
         <div className="library-home-actions">
-          <ViewToggle view={view} onChange={setView} />
-          <button className="tonal" onClick={onNewFolder}>
-            New folder
-          </button>
-          <button className="primary" onClick={() => setNewMode("choose")}>
-            + New Music
-          </button>
+          {selecting ? (
+            <>
+              <button
+                className="tonal"
+                onClick={() => setSelected(everythingTicked ? [] : itemIds)}
+                disabled={empty}
+              >
+                {everythingTicked ? "Deselect all" : "Select all"}
+              </button>
+              <ViewToggle view={view} onChange={setView} />
+              <button className="primary" onClick={endSelect}>
+                Done
+              </button>
+            </>
+          ) : (
+            <>
+              <button className="tonal" onClick={beginSelect} disabled={empty}>
+                Select
+              </button>
+              <ViewToggle view={view} onChange={setView} />
+              <button className="tonal" onClick={onNewFolder}>
+                New folder
+              </button>
+              <button className="primary" onClick={() => setNewMode("choose")}>
+                + New Music
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -427,6 +522,9 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
                 setMenu(null);
                 onNudge(item.id, delta);
               },
+              selecting,
+              selected: selected.includes(item.id),
+              onToggle: () => toggleItem(item.id),
             };
             return item.kind === "folder" ? (
               <FolderTile
@@ -468,6 +566,19 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
       {/* Click-away layer so an open card menu closes on the next tap anywhere. */}
       {menu && <div className="library-menu-scrim" onClick={() => setMenu(null)} />}
 
+      {selecting && (
+        <SelectBar
+          count={plan.count}
+          note={bulkNote}
+          busy={bulkBusy}
+          canExport={plan.exportable.length > 0}
+          canDuplicate={canDuplicateAny}
+          onExport={() => void runBulk("export", () => exportSelection(plan))}
+          onDuplicate={() => void runBulk("duplicate", () => duplicateSelection(plan, docs))}
+          onDelete={onBulkDelete}
+        />
+      )}
+
       {moving && (
         <MoveSheet
           doc={moving}
@@ -506,28 +617,6 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   );
 }
 
-/** Delete / un-save a document, origin-aware. Scans and imports are byte-destroying, so
- *  they confirm first; a starred or downloaded piece just drops the reference. */
-async function removeDoc(doc: LibraryDoc, refresh: () => void): Promise<void> {
-  const folders = useLibraryFolders.getState();
-  if (doc.origin === "scan" && doc.scan) {
-    if (!window.confirm(`Delete “${doc.title}”? This removes the scanned pages from this device.`)) return;
-    await useImports.getState().remove(doc.scan.id);
-  } else if (doc.origin === "import" && doc.score) {
-    if (!window.confirm(`Delete “${doc.title}”? This removes your imported score.`)) return;
-    await deleteImport(doc.score.ext_id);
-    refresh();
-  } else if (doc.origin === "repertoire" && doc.repertoireId != null) {
-    const token = useCommunityAuth.getState().token;
-    if (!token) return;
-    await community.removeRepertoire(token, doc.repertoireId);
-    refresh();
-  } else if (doc.origin === "download" && doc.score) {
-    await useDownloads.getState().remove(doc.score.uid);
-  }
-  folders.forget(doc.key);
-}
-
 /** Everything a tile needs to take part in the shared, hand-sortable grid. */
 interface TileChrome {
   /** Grid-order identity — a doc key, or `folder:<id>`. */
@@ -542,6 +631,10 @@ interface TileChrome {
   first: boolean;
   last: boolean;
   onNudge: (delta: -1 | 1) => void;
+  /** Select mode is on: this tile is a checkbox, not a shortcut into the document. */
+  selecting: boolean;
+  selected: boolean;
+  onToggle: () => void;
 }
 
 /** The tile's outer box: grid classes, the drop caret, and the rect the reorder gesture
@@ -549,14 +642,22 @@ interface TileChrome {
  *  both views, since a row is the same tile under `is-row` (see the list-view CSS).
  *
  *  `onNode` gets the same element as the reorder gesture does, so a folder in list view
- *  can claim the whole row as its drop target. */
+ *  can claim the whole row as its drop target.
+ *
+ *  In select mode the shell also carries the tick circle and, over the whole tile, the
+ *  surface that ticks it. One transparent layer rather than rewiring every handler
+ *  underneath: a tap anywhere on a tile — cover, name, subtitle — selects it, which is what
+ *  makes the mode feel like the Files app rather than a grid with checkboxes bolted on. */
 function TileShell({
   chrome,
+  label,
   extra,
   onNode,
   children,
 }: {
   chrome: TileChrome;
+  /** The tile's name — what the checkbox announces. */
+  label: string;
   extra?: string;
   onNode?: (node: HTMLElement | null) => void;
   children: ReactNode;
@@ -577,11 +678,28 @@ function TileShell({
         chrome.view === "list" ? "is-row" : "",
         chrome.dragging ? "dragging" : "",
         chrome.insert ? `insert-${chrome.insert}` : "",
+        chrome.selecting ? "selecting" : "",
+        chrome.selecting && chrome.selected ? "picked" : "",
         extra ?? "",
       ]
         .filter(Boolean)
         .join(" ")}
     >
+      {chrome.selecting && (
+        <>
+          <span className={["lib-check", chrome.selected ? "on" : ""].filter(Boolean).join(" ")} aria-hidden="true">
+            {chrome.selected && <TickGlyph />}
+          </span>
+          <button
+            type="button"
+            className="lib-select-hit"
+            role="checkbox"
+            aria-checked={chrome.selected}
+            aria-label={label}
+            onClick={chrome.onToggle}
+          />
+        </>
+      )}
       {children}
     </div>
   );
@@ -593,11 +711,13 @@ function TileShell({
 function TileName({
   list,
   label,
+  selecting,
   onOpen,
   onLift,
 }: {
   list: boolean;
   label: string;
+  selecting: boolean;
   onOpen: () => void;
   onLift: (e: ReactPointerEvent) => void;
 }) {
@@ -608,7 +728,13 @@ function TileName({
       </span>
     );
   return (
-    <button className="lib-name lib-name-btn" title={label} onClick={onOpen} onPointerDown={onLift}>
+    <button
+      className="lib-name lib-name-btn"
+      title={label}
+      onClick={onOpen}
+      onPointerDown={onLift}
+      tabIndex={selecting ? -1 : undefined}
+    >
       {label}
     </button>
   );
@@ -698,7 +824,12 @@ function FolderTile({
   );
 
   return (
-    <TileShell chrome={chrome} extra={dropOver ? "drop-over" : ""} onNode={onNode}>
+    <TileShell
+      chrome={chrome}
+      label={`${folder.name}, folder`}
+      extra={dropOver ? "drop-over" : ""}
+      onNode={onNode}
+    >
       <span className="lib-slot">
         <button
           ref={faceRef}
@@ -708,6 +839,9 @@ function FolderTile({
           // A folder is draggable too — between two tiles it reorders (it shares one
           // sequence with the documents), and onto another folder's centre it nests.
           onPointerDown={lift}
+          // Selecting: the tick layer above owns every tap, so keep the tab stop out of
+          // reach too — the checkbox is the control now.
+          tabIndex={chrome.selecting ? -1 : undefined}
           aria-label={`Open folder ${folder.name}`}
         >
           <FolderArt hasPapers={count > 0} />
@@ -715,10 +849,18 @@ function FolderTile({
         </button>
       </span>
       <div className="lib-cap">
-        <TileName list={list} label={folder.name} onOpen={onOpen} onLift={lift} />
-        <button className="lib-menu-btn" aria-label={`${folder.name} options`} onClick={onMenu}>
-          ⋯
-        </button>
+        <TileName
+          list={list}
+          label={folder.name}
+          selecting={chrome.selecting}
+          onOpen={onOpen}
+          onLift={lift}
+        />
+        {!chrome.selecting && (
+          <button className="lib-menu-btn" aria-label={`${folder.name} options`} onClick={onMenu}>
+            ⋯
+          </button>
+        )}
       </div>
       <span className="lib-sub">{count} item{count === 1 ? "" : "s"}</span>
 
@@ -805,9 +947,15 @@ function DocTile({
     : doc.composer;
 
   return (
-    <TileShell chrome={chrome}>
+    <TileShell chrome={chrome} label={`${doc.title}, ${doc.kind === "pdf" ? "scan" : "score"}`}>
       <span className="lib-slot">
-        <button className="lib-face lib-doc" data-kind={doc.kind} onClick={onOpen} onPointerDown={lift}>
+        <button
+          className="lib-face lib-doc"
+          data-kind={doc.kind}
+          onClick={onOpen}
+          onPointerDown={lift}
+          tabIndex={chrome.selecting ? -1 : undefined}
+        >
           <span className="lib-doc-cover" aria-hidden="true">
             {doc.kind === "pdf" ? <PageGlyph /> : <NoteGlyph />}
           </span>
@@ -816,10 +964,18 @@ function DocTile({
         </button>
       </span>
       <div className="lib-cap">
-        <TileName list={list} label={doc.title} onOpen={onOpen} onLift={lift} />
-        <button className="lib-menu-btn" aria-label={`${doc.title} options`} onClick={onMenu}>
-          ⋯
-        </button>
+        <TileName
+          list={list}
+          label={doc.title}
+          selecting={chrome.selecting}
+          onOpen={onOpen}
+          onLift={lift}
+        />
+        {!chrome.selecting && (
+          <button className="lib-menu-btn" aria-label={`${doc.title} options`} onClick={onMenu}>
+            ⋯
+          </button>
+        )}
       </div>
       {sub && <span className="lib-sub">{sub}</span>}
 
@@ -870,6 +1026,60 @@ function ViewToggle({ view, onChange }: { view: LibraryView; onChange: (v: Libra
       >
         <ListGlyph />
       </button>
+    </div>
+  );
+}
+
+/**
+ * The select-mode bar: what's ticked on the left, what you can do with it on the right.
+ * Fixed above the tab bar, like the Files app's action toolbar.
+ *
+ * An action is offered only when the selection can actually take it — Duplicate greys out
+ * for a pile of catalogue pieces (nothing there is this device's to copy), Export greys out
+ * when nothing has a file behind it. After a run, the count is replaced by what happened
+ * ("3 duplicated · 1 skipped") until the next tick, so a partly-skipped batch says so
+ * instead of looking like a clean success.
+ */
+function SelectBar({
+  count,
+  note,
+  busy,
+  canExport,
+  canDuplicate,
+  onExport,
+  onDuplicate,
+  onDelete,
+}: {
+  count: number;
+  note: string | null;
+  busy: null | "export" | "duplicate" | "delete";
+  canExport: boolean;
+  canDuplicate: boolean;
+  onExport: () => void;
+  onDuplicate: () => void;
+  onDelete: () => void;
+}) {
+  const idle = busy === null;
+  return (
+    <div className="library-select-bar" role="toolbar" aria-label="Selected items">
+      <span className="library-select-count" role="status">
+        {note ?? (count ? `${count} selected` : "Select items")}
+      </span>
+      <div className="library-select-acts">
+        <button className="text-btn" disabled={!idle || !canExport} onClick={onExport}>
+          {busy === "export" ? "Exporting…" : "Export"}
+        </button>
+        <button className="text-btn" disabled={!idle || !canDuplicate} onClick={onDuplicate}>
+          {busy === "duplicate" ? "Duplicating…" : "Duplicate"}
+        </button>
+        <button
+          className="text-btn library-select-danger"
+          disabled={!idle || count === 0}
+          onClick={onDelete}
+        >
+          {busy === "delete" ? "Deleting…" : "Delete"}
+        </button>
+      </div>
     </div>
   );
 }
@@ -1041,6 +1251,21 @@ function PageGlyph() {
     <svg width="34" height="34" viewBox="0 0 24 24" fill="none" aria-hidden="true">
       <path d="M6 3h8l4 4v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" fill="currentColor" opacity="0.9" />
       <path d="M14 3v4h4" fill="none" stroke="var(--md-surface-container-low)" strokeWidth="1.4" />
+    </svg>
+  );
+}
+// The tick inside a selected tile's circle. The ring itself is CSS (`.lib-check`), so
+// this is only the mark that appears once it fills in.
+function TickGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M5 12.5l4.5 4.5L19 7.5"
+        stroke="currentColor"
+        strokeWidth="3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }
