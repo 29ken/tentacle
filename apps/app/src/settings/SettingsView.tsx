@@ -19,6 +19,7 @@ import {
   type NotificationPrefs,
 } from "../state/useNotificationPrefs.ts";
 import { useStringAge } from "../state/useStringAge.ts";
+import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
 import { isoDay, stringStatus, STRING_INTERVAL_CHOICES } from "./stringAge.ts";
 import { Select } from "../ui/Select.tsx";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
@@ -99,6 +100,33 @@ function InstrumentRow() {
         onChange={(v) => setInstrument(v as InstrumentId)}
         options={STRING_INSTRUMENTS.map((i) => ({ value: i.id, label: i.name }))}
         title="Your instrument"
+      />
+    </div>
+  );
+}
+
+/**
+ * The A4 tuning reference — one app-wide pitch standard (state/useA4) that the
+ * tuner, the drones, every preview and every graded take share. It lives here
+ * and nowhere else: a per-take picker let a player grade against 442 while the
+ * accompaniment sounded at 440, which is an audible 8-cent lie.
+ */
+function TuningReferenceRow() {
+  const a4 = useA4((s) => s.a4);
+  const setA4 = useA4((s) => s.setA4);
+  return (
+    <div className="settings-row">
+      <div className="settings-row-text">
+        <span className="settings-row-title">Tuning reference</span>
+        <span className="settings-row-sub">
+          The pitch of A4 everything tunes, sounds and grades against.
+        </span>
+      </div>
+      <Select
+        value={String(a4)}
+        onChange={(v) => setA4(Number(v))}
+        options={A4_OPTIONS.map((hz) => ({ value: String(hz), label: `${hz} Hz` }))}
+        title="A4 tuning reference"
       />
     </div>
   );
@@ -936,6 +964,7 @@ export function SettingsView({
           <strong>{t("settings.practice")}</strong>
         </div>
         <InstrumentRow />
+        <TuningReferenceRow />
         <StringChangeRow />
         <LevelRow />
         <SheetSizeRow />
