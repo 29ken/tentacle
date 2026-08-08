@@ -1,15 +1,22 @@
 /**
- * The class Stream — Google Classroom's front page for a class:
+ * The class Stream — laid out like Google Classroom's front page for a class:
+ * a narrow rail on the left carrying the class code and what's due next, beside
+ * the feed itself.
  *
- *   · the class code (teacher only, with tap-to-copy + retire-and-mint-new)
+ *   · the class code (teacher only) — tap to copy, ⋮ for display-large and
+ *     retire-and-mint-new
  *   · "Upcoming" — work that's due soon, linking through to Classwork
  *   · the feed: the teacher's announcements interleaved with "posted a new
- *     assignment" activity, newest first
+ *     assignment" activity, newest first, one card each
+ *
+ * The rail stacks above the feed on a phone and sits beside it once there's
+ * width for two columns (iPad landscape and up).
  *
  * Announcements are the teacher's noticeboard, not a chat — students read the
  * stream but only the teacher writes to it (the server enforces this too).
  */
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import {
   community,
   requiresRecording,
@@ -18,7 +25,16 @@ import {
   type StreamPost,
 } from "../api/community.ts";
 import { timeAgo } from "../community/timeago.ts";
-import { ClassAvatar, NoteIcon, localToday } from "./shared.tsx";
+import {
+  ClassAvatar,
+  ExpandIcon,
+  MoreIcon,
+  NoteIcon,
+  PencilIcon,
+  PlusIcon,
+  StreamArt,
+  localToday,
+} from "./shared.tsx";
 
 export function StreamTab({
   token,
@@ -26,6 +42,7 @@ export function StreamTab({
   isTeacher,
   onChanged,
   onOpenClasswork,
+  onCreateAssignment,
 }: {
   token: string;
   cls: ClassroomDetail;
@@ -34,6 +51,9 @@ export function StreamTab({
   /** Jump to the Classwork tab (an assignment in the stream is a pointer, not
    *  the thing itself — the work lives on Classwork, as in Google Classroom). */
   onOpenClasswork: () => void;
+  /** Jump to Classwork with the assignment composer already open — the second
+   *  action beside "New announcement" (where Google Classroom puts "Repost"). */
+  onCreateAssignment?: () => void;
 }) {
   // One feed out of two sources: announcements and assignment postings, merged
   // on their timestamps, newest first.
@@ -47,64 +67,105 @@ export function StreamTab({
     ),
   ].sort((x, y) => (x.at < y.at ? 1 : x.at > y.at ? -1 : 0));
 
+  const [composing, setComposing] = useState(false);
+
   return (
-    <>
-      {/* The code is the teacher's to hand out — students never see it. */}
-      {isTeacher && cls.code && (
-        <div className="panel">
-          <CodeShare code={cls.code} token={token} classId={cls.id} onRefreshed={onChanged} />
-        </div>
-      )}
-
-      <UpcomingCard cls={cls} isTeacher={isTeacher} onOpenClasswork={onOpenClasswork} />
-
-      {isTeacher && <AnnouncementComposer token={token} classId={cls.id} onPosted={onChanged} />}
-
-      <div className="panel">
-        {items.length === 0 && (
-          <p className="hint" style={{ margin: 0 }}>
-            {isTeacher
-              ? "Nothing here yet — announce something, or post the first assignment on Classwork."
-              : "Nothing here yet. Check back soon!"}
-          </p>
+    <div className="stream-layout">
+      <aside className="stream-rail">
+        {/* The code is the teacher's to hand out — students never see it. */}
+        {isTeacher && cls.code && (
+          <CodeCard
+            code={cls.code}
+            className={cls.name}
+            token={token}
+            classId={cls.id}
+            onRefreshed={onChanged}
+          />
         )}
-        {items.map((item) =>
-          item.kind === "post" ? (
-            <AnnouncementRow
-              key={`p${item.post.id}`}
+        <UpcomingCard cls={cls} isTeacher={isTeacher} onOpenClasswork={onOpenClasswork} />
+      </aside>
+
+      <div className="stream-main">
+        {isTeacher &&
+          (composing ? (
+            <AnnouncementComposer
               token={token}
               classId={cls.id}
-              post={item.post}
-              isTeacher={isTeacher}
-              onChanged={onChanged}
+              onDone={(updated) => {
+                if (updated) onChanged(updated);
+                setComposing(false);
+              }}
             />
           ) : (
-            <button
-              key={`a${item.assignment.id}`}
-              className="stream-item stream-item-link"
-              onClick={onOpenClasswork}
-            >
-              <span className="stream-item-icon" aria-hidden="true">
-                <NoteIcon />
-              </span>
-              <span className="stream-item-main">
-                <span className="stream-item-head">
-                  {item.assignment.author.display_name} posted a new assignment ·{" "}
-                  {timeAgo(item.assignment.created_at)}
+            <div className="stream-actions">
+              <button className="tonal" onClick={() => setComposing(true)}>
+                <PencilIcon />
+                New announcement
+              </button>
+              {onCreateAssignment && (
+                <button className="text-btn stream-action-alt" onClick={onCreateAssignment}>
+                  <PlusIcon />
+                  New assignment
+                </button>
+              )}
+            </div>
+          ))}
+
+        {items.length === 0 ? (
+          <div className="panel stream-empty">
+            <StreamArt />
+            <div className="stream-empty-text">
+              <h3>
+                {isTeacher ? "This is where you can talk to your class" : "Nothing here yet"}
+              </h3>
+              <p className="hint">
+                {isTeacher
+                  ? "Use the stream to share announcements, post assignments, and answer your students' questions."
+                  : "Your teacher's announcements and new assignments will show up here."}
+              </p>
+            </div>
+          </div>
+        ) : (
+          items.map((item) =>
+            item.kind === "post" ? (
+              <AnnouncementCard
+                key={`p${item.post.id}`}
+                token={token}
+                classId={cls.id}
+                post={item.post}
+                isTeacher={isTeacher}
+                onChanged={onChanged}
+              />
+            ) : (
+              <button
+                key={`a${item.assignment.id}`}
+                className="panel stream-card stream-card-link"
+                onClick={onOpenClasswork}
+              >
+                <span className="stream-item-icon" aria-hidden="true">
+                  <NoteIcon />
                 </span>
-                <span className="stream-item-title">
-                  {item.assignment.title}
-                  {item.assignment.due_at && <span className="hint"> · Due {item.assignment.due_at}</span>}
+                <span className="stream-card-main">
+                  <span className="stream-card-head">
+                    {item.assignment.author.display_name} posted a new assignment ·{" "}
+                    {timeAgo(item.assignment.created_at)}
+                  </span>
+                  <span className="stream-card-title">
+                    {item.assignment.title}
+                    {item.assignment.due_at && (
+                      <span className="hint"> · Due {item.assignment.due_at}</span>
+                    )}
+                  </span>
                 </span>
-              </span>
-              <span className="assignment-piece-go" aria-hidden="true">
-                ›
-              </span>
-            </button>
-          ),
+                <span className="assignment-piece-go" aria-hidden="true">
+                  ›
+                </span>
+              </button>
+            ),
+          )
         )}
       </div>
-    </>
+    </div>
   );
 }
 
@@ -129,16 +190,11 @@ function UpcomingCard({
     .slice(0, 3);
 
   return (
-    <div className="panel">
-      <div className="row">
-        <strong>Upcoming</strong>
-        <button className="text-btn" onClick={onOpenClasswork}>
-          View all
-        </button>
-      </div>
+    <div className="panel rail-card">
+      <h3 className="rail-card-title">Upcoming</h3>
       {upcoming.length === 0 ? (
         <p className="hint" style={{ margin: 0 }}>
-          No work due soon.
+          No work due soon
         </p>
       ) : (
         upcoming.map((a) => (
@@ -148,19 +204,26 @@ function UpcomingCard({
           </button>
         ))
       )}
+      {/* Google Classroom parks "View all" in the card's bottom-right corner. */}
+      <div className="rail-card-foot">
+        <button className="text-btn" onClick={onOpenClasswork}>
+          View all
+        </button>
+      </div>
     </div>
   );
 }
 
-/** The teacher's "Announce something to your class" box. */
+/** The teacher's announcement box — opened from the "New announcement" pill, so
+ *  the stream isn't fronted by an empty text field the way it used to be. */
 function AnnouncementComposer({
   token,
   classId,
-  onPosted,
+  onDone,
 }: {
   token: string;
   classId: number;
-  onPosted: (updated: ClassroomDetail) => void;
+  onDone: (updated: ClassroomDetail | null) => void;
 }) {
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
@@ -170,27 +233,29 @@ function AnnouncementComposer({
     setBusy(true);
     setError(null);
     try {
-      onPosted(await community.addClassPost(token, classId, body.trim()));
-      setBody("");
+      onDone(await community.addClassPost(token, classId, body.trim()));
     } catch (e) {
       setError((e as Error).message);
-    } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="panel">
+    <div className="panel stream-composer">
       <textarea
         value={body}
         onChange={(e) => setBody(e.target.value)}
         placeholder="Announce something to your class"
-        rows={2}
+        rows={3}
         maxLength={2000}
+        autoFocus
       />
       {error && <p className="form-error">{error}</p>}
       <div className="row" style={{ justifyContent: "flex-end" }}>
-        <button className="primary" disabled={busy || !body.trim()} onClick={post}>
+        <button className="text-btn" onClick={() => onDone(null)} disabled={busy}>
+          Cancel
+        </button>
+        <button className="primary" disabled={busy || !body.trim()} onClick={() => void post()}>
           {busy ? "Posting…" : "Post"}
         </button>
       </div>
@@ -199,7 +264,7 @@ function AnnouncementComposer({
 }
 
 /** One announcement in the feed; the teacher can take it down. */
-function AnnouncementRow({
+function AnnouncementCard({
   token,
   classId,
   post,
@@ -222,40 +287,44 @@ function AnnouncementRow({
     }
   };
   return (
-    <div className="stream-item">
-      <ClassAvatar name={post.author.display_name} size={36} url={post.author.avatar} />
-      <span className="stream-item-main">
-        <span className="stream-item-head">
-          {post.author.display_name} · {timeAgo(post.created_at)}
+    <article className="panel stream-card">
+      <ClassAvatar name={post.author.display_name} size={40} url={post.author.avatar} />
+      <div className="stream-card-main">
+        <span className="stream-card-head">
+          <strong className="stream-card-author">{post.author.display_name}</strong> ·{" "}
+          {timeAgo(post.created_at)}
         </span>
         <p className="stream-item-body">{post.body}</p>
-      </span>
+      </div>
       {isTeacher && (
         <button className="text-btn danger" onClick={remove} disabled={busy} aria-label="Remove">
           ✕
         </button>
       )}
-    </div>
+    </article>
   );
 }
 
-/** Shows the join code with a tap-to-copy button, plus the teacher's manual
- *  refresh: minting a new code retires the old one, for when a code has been
- *  passed around past the students it was meant for. The refresh sits BESIDE the
- *  copy button rather than inside it — a button can't nest in a button — and asks
- *  once before it swaps the code out. */
-function CodeShare({
+/** The join code, as its own rail card: the code reads large and copies on tap,
+ *  and the ⋮ opens the two things a teacher does with it — throw it up on the
+ *  wall for the room to read, or retire it and mint a new one (for when a code
+ *  has been passed around past the students it was meant for). */
+function CodeCard({
   code,
+  className,
   token,
   classId,
   onRefreshed,
 }: {
   code: string;
+  className: string;
   token: string;
   classId: number;
   onRefreshed: (updated: ClassroomDetail) => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const [display, setDisplay] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -276,6 +345,7 @@ function CodeShare({
     try {
       onRefreshed(await community.refreshClassCode(token, classId));
       setConfirming(false);
+      setMenu(false);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -284,34 +354,88 @@ function CodeShare({
   };
 
   return (
-    <div>
-      <button className="class-code" onClick={copy} aria-label="Copy the class join code">
-        <span className="hint" style={{ margin: 0 }}>
-          Class code
-        </span>
-        <span className="mono class-code-value">{code}</span>
-        <span className="chip">{copied ? "Copied!" : "Tap to copy"}</span>
-      </button>
-      <div className="row" style={{ gap: 8, marginTop: 6 }}>
-        <span className="hint" style={{ margin: 0, flex: 1 }}>
-          {confirming
-            ? "New code? The old one stops working."
-            : "Share it with your students to let them join."}
-        </span>
-        {confirming && (
-          <button className="text-btn" onClick={() => setConfirming(false)} disabled={busy}>
-            Cancel
-          </button>
-        )}
+    <div className="panel rail-card">
+      <div className="rail-card-head">
+        <h3 className="rail-card-title">Class code</h3>
         <button
-          className="text-btn"
-          onClick={confirming ? refresh : () => setConfirming(true)}
-          disabled={busy}
+          className="rail-icon-btn"
+          onClick={() => {
+            setMenu(!menu);
+            setConfirming(false);
+          }}
+          aria-label="Class code actions"
+          aria-expanded={menu}
         >
-          {busy ? "…" : "New code"}
+          <MoreIcon />
         </button>
       </div>
-      {error && <p className="status-bad">{error}</p>}
+      <div className="class-code-row">
+        <button className="class-code-value mono" onClick={copy} aria-label="Copy the class code">
+          {code}
+        </button>
+        <button
+          className="rail-icon-btn"
+          onClick={() => setDisplay(true)}
+          aria-label="Display the code large"
+        >
+          <ExpandIcon />
+        </button>
+      </div>
+      {copied && <p className="hint class-code-copied">Copied</p>}
+
+      {menu && (
+        <div className="rail-card-menu">
+          <button className="text-btn" onClick={() => void copy()}>
+            Copy code
+          </button>
+          <button
+            className="text-btn"
+            onClick={() => {
+              setDisplay(true);
+              setMenu(false);
+            }}
+          >
+            Display code
+          </button>
+          {confirming ? (
+            <>
+              <p className="hint" style={{ margin: 0 }}>
+                New code? The old one stops working.
+              </p>
+              <div className="row" style={{ justifyContent: "flex-end", gap: 4 }}>
+                <button className="text-btn" onClick={() => setConfirming(false)} disabled={busy}>
+                  Cancel
+                </button>
+                <button className="text-btn danger" onClick={() => void refresh()} disabled={busy}>
+                  {busy ? "…" : "Reset code"}
+                </button>
+              </div>
+            </>
+          ) : (
+            <button className="text-btn" onClick={() => setConfirming(true)}>
+              Reset code
+            </button>
+          )}
+          {error && <p className="status-bad">{error}</p>}
+        </div>
+      )}
+
+      {/* Through a portal: inside the card, the page's own stacking context
+          leaves the code sitting UNDER the nav bar. */}
+      {display &&
+        createPortal(
+          <div
+            className="code-display"
+            role="dialog"
+            aria-label="Class code"
+            onClick={() => setDisplay(false)}
+          >
+            <span className="code-display-class">{className}</span>
+            <span className="code-display-value mono">{code}</span>
+            <span className="code-display-hint">Tap anywhere to close</span>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }
