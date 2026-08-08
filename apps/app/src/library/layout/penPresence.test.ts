@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   fingerNavigatesOnOpen,
+  notePenContact,
   notePenPointer,
   penModeNow,
   readEverSeenPen,
@@ -84,6 +85,45 @@ describe("the Pencil latch", () => {
     expect(usePenPresence.getState().seen).toBe(false);
     expect(readEverSeenPen()).toBe(false);
     expect(penModeNow()).toBe(false);
+  });
+});
+
+describe("a Pencil CONTACT hands the writing over", () => {
+  beforeEach(resetPenPresence);
+
+  it("takes the finger off writing the moment the pen touches down", () => {
+    usePenPresence.getState().setPenMode(false); // the user turned ✋ Draw-with-finger ON
+    notePenContact("pen");
+    expect(penModeNow()).toBe(true); // …and picking the Pencil up takes it back off
+    expect(usePenPresence.getState().seen).toBe(true); // the sighting is latched too
+  });
+
+  it("does NOT rewrite the stored preference — an automatic flip is not the user speaking", () => {
+    // The whole point of the stored value is "what the user last SET". If a contact wrote it, one
+    // pen touch would quietly cancel a standing "I draw with my finger" and they would have to say
+    // it again every session. The live mode moves; the remembered choice does not.
+    usePenPresence.getState().setPenMode(false);
+    notePenContact("pen");
+    expect(readPencilOnlyPref()).toBe(false);
+    relaunch();
+    syncPenModeForOpen();
+    expect(penModeNow()).toBe(false); // next open still opens the way they left it
+  });
+
+  it("fires again after the user re-arms the finger mid-session", () => {
+    notePenContact("pen");
+    usePenPresence.getState().setPenMode(false); // "no, I want to draw with my finger"
+    notePenContact("pen"); // …and then picks the Pencil back up
+    expect(penModeNow()).toBe(true);
+  });
+
+  it("ignores a finger, a mouse and an unknown pointer", () => {
+    usePenPresence.getState().setPenMode(false);
+    notePenContact("touch");
+    notePenContact("mouse");
+    notePenContact(undefined);
+    expect(penModeNow()).toBe(false);
+    expect(usePenPresence.getState().seen).toBe(false);
   });
 });
 

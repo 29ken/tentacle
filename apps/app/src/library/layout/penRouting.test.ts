@@ -6,6 +6,7 @@ import {
   isPenPointer,
   penSeenForRouting,
   routePointer,
+  secondFingerNavigates,
   WRITER_DEFAULT_TOOL,
   type AnnotTool,
 } from "./penRouting.ts";
@@ -158,6 +159,29 @@ describe("the finger gesture split — pen holds touch-action:none, so fingers a
   it("does nothing with no fingers down", () => {
     expect(fingerGesture(0, false)).toBe("none");
     expect(fingerGesture(0, true)).toBe("none");
+  });
+});
+
+describe("the second finger, while the FINGER is the writer", () => {
+  it("takes over as navigation, so pinch-zoom is reachable with Draw-with-finger on", () => {
+    // The reported bug: with the ✋ toggle on, the surface is `touch-action: none` for the whole
+    // session, so a pinch did nothing at all — you had to turn drawing off, zoom, turn it on.
+    expect(secondFingerNavigates("touch", true)).toBe(true);
+  });
+
+  it("leaves a resting palm swallowed once the PENCIL is the writer", () => {
+    // The palm-rejection promise: a touch beside a live pen line must never zoom the page out from
+    // under it. That is the whole reason this cannot simply be "two fingers always pinch".
+    expect(secondFingerNavigates("touch", false)).toBe(false);
+  });
+
+  it("never fires for a deliberate pointer — a Pencil beside a finger is a writer, not a pinch", () => {
+    expect(secondFingerNavigates("pen", true)).toBe(false);
+    expect(secondFingerNavigates("mouse", true)).toBe(false);
+    // An unknown type is trusted to draw (`UNKNOWN_POINTER_DRAWS`), so it is deliberate here too:
+    // the two questions must give the same answer or a stray contact could both draw AND pinch.
+    expect(secondFingerNavigates(undefined, true)).toBe(false);
+    expect(secondFingerNavigates("", true)).toBe(false);
   });
 });
 

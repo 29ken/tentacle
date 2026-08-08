@@ -177,3 +177,29 @@ export const notePenPointer = (pointerType: string | undefined): void => {
   if (usePenPresence.getState().seen) return;
   usePenPresence.getState().note();
 };
+
+/**
+ * A Pencil has TOUCHED the glass — a contact, never a hover. Latch `seen`, AND hand the writing
+ * over to it: a finger armed as the writer is demoted to navigation now.
+ *
+ * WHY A CONTACT MAY MOVE `penMode` WHEN A SIGHTING MAY NOT. `note()` deliberately ignores `penMode`
+ * because a Pencil resting beside an M-series iPad emits hover pointers with no contact, and
+ * re-arming on those would take finger-drawing away seconds after the user asked for it. A
+ * `pointerdown` is not a sighting: the tip is on the glass and the user is writing with it. Picking
+ * the Pencil up IS the choice, and making them also reach for the ✋ toggle first means the palm
+ * draws first — the exact failure `penMode` exists to prevent, and the one iPadOS sidesteps by
+ * never letting both write at once. So this is only ever called from a DOWN handler.
+ *
+ * WHY IT DOES NOT PERSIST. The stored preference is what the user SAID, and it is what the next
+ * tools-open reads back (`fingerNavigatesOnOpen`). An automatic demotion is not the user speaking:
+ * writing it would quietly rewrite a standing "I draw with my finger" the first time a Pencil
+ * touched the page, and they would have to set it again every session. So this moves the LIVE
+ * `penMode` only — the next open restores their own choice, and this fires again on the next pen
+ * contact if the Pencil is still the one writing.
+ */
+export const notePenContact = (pointerType: string | undefined): void => {
+  if (pointerType !== "pen") return;
+  const s = usePenPresence.getState();
+  if (!s.seen) s.note();
+  if (!s.penMode) usePenPresence.setState({ penMode: true });
+};

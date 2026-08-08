@@ -79,12 +79,19 @@ import {
   fingerGesture,
   isPenPointer,
   routePointer,
+  secondFingerNavigates,
   WRITER_DEFAULT_TOOL,
   type AnnotTool,
 } from "./layout/penRouting.ts";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 import { getReaderEntry, putReaderDoc, type ReaderCacheEntry } from "../state/useReaderSession.ts";
-import { usePenPresence, penModeNow, notePenPointer, syncPenModeForOpen } from "./layout/penPresence.ts";
+import {
+  usePenPresence,
+  penModeNow,
+  notePenContact,
+  notePenPointer,
+  syncPenModeForOpen,
+} from "./layout/penPresence.ts";
 import {
   budgetedPages,
   diskRestoreTargets,
@@ -849,6 +856,35 @@ export function PdfReader({
    * pen and trip a `pointercancel` that cuts the line.
    */
   const penStrokeActive = (): boolean => liveStrokeRef.current !== null;
+  /**
+   * The FINGER that is currently writing, and where it last was in client coords.
+   *
+   * The seed a second finger needs to turn the pair into a pinch (see `secondFingerNavigates`). The
+   * synthetic navigator works from client positions, and the first finger's are long gone by then —
+   * it went down the drawing path, which stores page-local points, and its landing event is not
+   * something a later handler can go back and read. So the one contact that might yet become half
+   * of a pinch is remembered here, cheaply, and handed to `overlayNavDown` when its partner lands.
+   *
+   * Only ever a FINGER: a pen contact leaves it null, which is what keeps a resting palm beside a
+   * Pencil swallowed as a palm (`secondFingerNavigates` says the same thing from the other side).
+   * Set for every writer action, not just ink, so the zoom is reachable whatever tool is armed.
+   */
+  const drawFingerRef = useRef<{ id: number; x: number; y: number } | null>(null);
+  /**
+   * Is the writing finger STILL on the glass? Asked of the DOM, not of a flag we keep.
+   *
+   * WebKit drops a `pointerup` here often enough that this file carries three separate recoveries
+   * for it, and a dropped one would leave `drawFingerRef` naming a finger that has already lifted.
+   * Pinching against that phantom starts a two-pointer gesture only one of whose pointers ever
+   * moves — and, worse, one whose `pointerup` will never arrive to end it, leaving the render
+   * freeze latched on. `deadPointers`' convention exactly: a pointer we never recorded a capture
+   * for is UNKNOWABLE, so it is trusted rather than judged.
+   */
+  const fingerStillDown = (id: number): boolean => {
+    const el = captureElRef.current.get(id);
+    if (!el) return true;
+    return el.isConnected && el.hasPointerCapture(id);
+  };
   /** Update the active page's live `<path>` straight in the DOM — no setState, no re-render. */
   const paintLive = (pageIndex: number, box: PageBox): void => {
     const path = livePathsRef.current.get(pageIndex);
@@ -914,21 +950,13 @@ export function PdfReader({
   const latestToolRef = useRef<{ tool: Tool; toolsOpen: boolean }>({ tool, toolsOpen });
   latestToolRef.current = { tool, toolsOpen };
   /**
-   * Latch that a Pencil is present — and ONLY that.
-   *
-   * It deliberately does NOT arm a writer or open the tools. Auto-arming on first contact is what
-   * let the pen draw on a freshly opened sheet with no annotation UI showing; writing is the user's
-   * explicit choice, made by opening the tools (`setTools`). What the latch still drives is the
-   * finger/pen split: once a Pencil is in the room the finger navigates, the ✋ read tool drops,
-   * and the ✐ toggle appears (see `penPresence.penMode`).
-   */
-  const notePenSeen = (): void => {
-    if (usePenPresence.getState().seen) return;
-    usePenPresence.getState().note();
-  };
-
-  /**
    * Show or hide the annotation tools — the SINGLE switch that decides whether a pointer writes.
+   *
+   * A Pencil contact goes through `notePenContact` (see `penPresence.ts`): it latches the sighting
+   * and hands the writing to the pen, demoting a finger that was armed as the writer. It still
+   * deliberately does NOT arm a writer or open the tools — auto-arming on first contact is what let
+   * the pen draw on a freshly opened sheet with no annotation UI showing. Writing is the user's
+   * explicit choice, made right here.
    *
    * Opening arms the pen (so pressing ✎ is immediately ready to draw, with the finger or the
    * Pencil per `penMode`); closing parks the tool back in read mode. That parking is not optional:
@@ -3242,6 +3270,25 @@ export function PdfReader({
   const onPageDown = (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>, box: PageBox): void => {
     if (annotLoading) return;
     hideHoverCursor(); // the tip has landed; the preview ring gives way to the real mark
+    // A SECOND FINGER, while the finger itself is the writer, is a PINCH — not a palm. It is the
+    // one gesture a drawing session's `touch-action: none` otherwise makes unreachable, so it is
+    // decided FIRST: the palm guard below would swallow the very contact that means "zoom".
+    // Discard the young stroke rather than commit it (see `secondFingerNavigates`), seed the
+    // navigator with the first finger's last position, and hand this contact over as the pinch's
+    // other half. From here both fingers are navigation until they lift.
+    const firstFinger = drawFingerRef.current;
+    if (
+      firstFinger &&
+      firstFinger.id !== e.pointerId &&
+      fingerStillDown(firstFinger.id) &&
+      secondFingerNavigates(e.pointerType, !penModeNow())
+    ) {
+      discardLiveStroke();
+      pointersRef.current.set(firstFinger.id, { x: firstFinger.x, y: firstFinger.y });
+      drawFingerRef.current = null;
+      overlayNavDown(e);
+      return;
+    }
     // A second pointer landing while an ink stroke is live needs one of two OPPOSITE responses,
     // and telling them apart is what fixes the "lift the pen and quickly rewrite, nothing appears"
     // bug.
@@ -3255,16 +3302,24 @@ export function PdfReader({
     //    forever (it has no watchdog, unlike `scrollingRef`/`gestureActiveRef`), so this guard then
     //    swallowed EVERY later contact — the pen quietly stopped writing. End the stale stroke and
     //    fall through to start this one, so the second stroke is the one that draws.
+    //  - A PEN pointerId → proof by TYPE, `MarkOverlay`'s rule ported here. A palm is never a `pen`
+    //    pointer and two Pencils cannot touch at once, so this is the Pencil taking over — the very
+    //    contact that has just demoted the finger to navigation. Commit what the finger drew (it is
+    //    real ink) and fall through, so the pen's first stroke draws instead of being swallowed as
+    //    a palm and needing a second try.
     if (penStrokeActive()) {
       const live = liveStrokeRef.current;
-      if (!live || live.pointerId !== e.pointerId) {
+      if (!live || (live.pointerId !== e.pointerId && !isPenPointer(e.pointerType))) {
         e.preventDefault();
         e.stopPropagation();
         return;
       }
       commitLiveStroke();
     }
-    if (isPenPointer(e.pointerType)) notePenSeen();
+    // A Pencil ON THE GLASS, not merely sighted: latch it AND hand the writing over, so a finger
+    // left armed as the writer is demoted to navigation before this very stroke is routed. Picking
+    // the Pencil up is the choice; without this the palm draws first (see `notePenContact`).
+    notePenContact(e.pointerType);
     const action = routePointer({
       tool: routeTool(tool),
       pointerType: e.pointerType,
@@ -3285,7 +3340,19 @@ export function PdfReader({
     // chrome toggle.
     e.preventDefault();
     e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    // Through `capturePointer`, not a bare `setPointerCapture`, so the capture is RECORDED: a
+    // writing finger that later becomes half of a pinch must be judgeable by the gesture watchdog,
+    // or a dropped `pointerup` would strand it in `pointersRef` with the render freeze latched on
+    // and nothing able to tell it had gone. (It also stops a failed capture from throwing here.)
+    capturePointer(e.currentTarget, e.pointerId);
+    // Remember this contact if it is a FINGER doing the writing, so its partner can turn the pair
+    // into a pinch (see `drawFingerRef`). The same predicate names both halves on purpose — the
+    // question "is this a finger while the finger writes?" must not drift between them. Set before
+    // the per-tool branches so a stamp/text/erase contact counts too: zoom stays reachable
+    // whichever tool is armed, not only with ink.
+    drawFingerRef.current = secondFingerNavigates(e.pointerType, !penModeNow())
+      ? { id: e.pointerId, x: e.clientX, y: e.clientY }
+      : null;
     const p = pointOn(e);
 
     if (tool === "stamp") {
@@ -3366,6 +3433,21 @@ export function PdfReader({
       showHoverCursor(e, box);
       return;
     }
+    // A pointer the NAVIGATOR took — a finger with a Pencil in use, or the finger whose stroke its
+    // partner just turned into a pinch — drives pan/pinch/turn and never ink. Asked of the pointer
+    // set rather than of the routing table, because a hijacked finger still routes as "draw" (the
+    // toggle has not moved); `onPageUp` has always made the same check for the same reason.
+    if (pointersRef.current.has(e.pointerId)) {
+      overlayNavMove(e);
+      return;
+    }
+    // Keep the writing finger's last position fresh, so a partner landing mid-stroke starts the
+    // pinch from where the finger IS rather than from where it first touched down.
+    const writing = drawFingerRef.current;
+    if (writing && writing.id === e.pointerId) {
+      writing.x = e.clientX;
+      writing.y = e.clientY;
+    }
     const action = routePointer({
       tool: routeTool(tool),
       pointerType: e.pointerType,
@@ -3398,6 +3480,22 @@ export function PdfReader({
       s.pressures.push(pressureOf(e));
     }
     paintLive(pageIndex, box);
+  };
+
+  /**
+   * Throw the live stroke away without committing it — the one path that must NOT keep the ink.
+   *
+   * Its only caller is the second finger of a pinch (`secondFingerNavigates`), where the "stroke"
+   * is the dot or flick the first finger laid down in the moment before its partner touched. Every
+   * other end-of-stroke path in this file deliberately COMMITS, including `pointercancel`, because
+   * silently losing ink the user drew is the failure class the whole layer was built to fix. This
+   * is the single exception, and it is one because the alternative is a stray mark on the page
+   * after every zoom.
+   */
+  const discardLiveStroke = (): void => {
+    const s = liveStrokeRef.current;
+    liveStrokeRef.current = null;
+    if (s) livePathsRef.current.get(s.page)?.setAttribute("d", "");
   };
 
   /**
@@ -3464,12 +3562,21 @@ export function PdfReader({
   };
 
   const onPageUp = (e: ReactPointerEvent<SVGSVGElement>): void => {
+    // This finger is off the glass, so it is no longer half of a possible pinch. Cleared FIRST, on
+    // every path out of this handler, so a lift can never leave a stale position behind for the
+    // next contact to pinch against.
+    if (drawFingerRef.current?.id === e.pointerId) drawFingerRef.current = null;
     // A navigation pointer (a finger, Pencil in use) is tracked in `pointersRef` — end its
     // pan/pinch/turn rather than trying to commit a stroke it never drew.
     if (pointersRef.current.has(e.pointerId)) {
       overlayNavUp(e);
       return;
     }
+    // Forget who captured this pointer. `onPageDown` records it (so a writing finger promoted into
+    // a pinch is judgeable by the watchdog), and the nav path's `releasePointer` is the only other
+    // place that clears it — without this a finished stroke would leave the Map holding its page's
+    // SVG alive after the page was recycled.
+    captureElRef.current.delete(e.pointerId);
     // This also fires on pointercancel (onPointerCancel={onUp}): a partial stroke is COMMITTED,
     // not dropped — losing the ink the user already drew is the exact failure this fix targets. The
     // imperative render should make cancel rare, but if one still fires the line is kept.
@@ -3761,9 +3868,10 @@ export function PdfReader({
 
   const onSurfacePointerDown = (e: ReactPointerEvent<HTMLDivElement>): void => {
     // In read mode the overlay is transparent to pointers, so the Pencil's first contact lands
-    // HERE. Latch it (which also arms a writer), so read mode auto-switches to drawing and the
-    // bar drops its ✋ without the user picking a tool first.
-    if (isPenPointer(e.pointerType)) notePenSeen();
+    // HERE. Latch it, and hand it the writing — a contact on the bare surface is the same choice as
+    // one on the overlay, and the tools may already be open behind it (a pen landing on the grey
+    // beside a page comes here too). See `notePenContact`.
+    notePenContact(e.pointerType);
     // A finger reaches here to ZOOM. Block it only in a finger-only drawing session — once a
     // Pencil is in use the pen owns drawing (on the overlay above, a captured pointer that never
     // bubbles here) and the finger navigates, pan AND zoom. See `fingerDrawLock`.
