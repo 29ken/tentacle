@@ -1,0 +1,277 @@
+import { api } from "../api/client.ts";
+import { community } from "../api/community.ts";
+import { deleteImport } from "../api/imports.ts";
+import { bytesFromBase64 } from "../state/base64.ts";
+import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useDownloads } from "../state/useDownloads.ts";
+import { useImports } from "../state/useImports.ts";
+import { useLibraryFolders } from "../state/useLibraryFolders.ts";
+import { fileStem, shareOrSaveFile } from "../ui/share.ts";
+import { deviceStorage, parseDoc, serializeDoc } from "./annot/markDoc.ts";
+import { liveParentId } from "./folderNest.ts";
+import type { LibraryDoc } from "./libraryDocs.ts";
+import {
+  canDuplicate,
+  copyName,
+  copyScanId,
+  folderSubtree,
+  resultLine,
+  type SelectionPlan,
+} from "./selection.ts";
+
+/**
+ * What the Library's select-mode bar actually does — export, duplicate, delete — applied
+ * to a whole tick list at once (the plan comes from selection.ts, which is where the rules
+ * about what a ticked folder covers live).
+ *
+ * These reach across every store that holds a slice of "my music" (scans in useImports,
+ * server imports, starred repertoire, offline pins) because a library document is a view
+ * over four of them, and a batch has to speak to whichever one owns each item.
+ *
+ * Each action returns a short line for the UI ("3 duplicated · 1 skipped") rather than
+ * throwing on a partial run: a batch of twenty where two files can't be read should
+ * deliver the eighteen and say so, not fail whole.
+ */
+
+// --- export -----------------------------------------------------------------
+
+/**
+ * Hand the selection to the OS share sheet — one sheet with every file where the platform
+ * supports multi-file sharing (iOS does), else one delivery per file via the single-file
+ * path (which itself falls back to a browser download on desktop).
+ */
+export async function exportSelection(plan: SelectionPlan): Promise<string> {
+  const files: File[] = [];
+  let unreadable = 0;
+  for (const doc of plan.exportable) {
+    const file = await fileForDoc(doc);
+    if (file) files.push(file);
+    else unreadable++;
+  }
+  // Anything with no file behind it was never exportable in the first place; add the ones
+  // whose bytes wouldn't come back (offline catalogue piece, evicted cache).
+  const skipped = plan.docs.length - plan.exportable.length + unreadable;
+  if (!files.length) return skipped ? "Nothing here could be exported" : "";
+  await shareFiles(files);
+  return resultLine([
+    [files.length, "exported"],
+    [skipped, "skipped"],
+  ]);
+}
+
+/** The real file behind a library document: a scan's pinned PDF bytes, or a piece's
+ *  MusicXML. Null when the bytes can't be produced (not pinned and offline). */
+async function fileForDoc(doc: LibraryDoc): Promise<File | null> {
+  if (doc.kind === "pdf" && doc.scan) {
+    const base64 = await useImports.getState().readBase64(doc.scan.id);
+    if (!base64) return null;
+    return new File([bytesFromBase64(base64)], `${fileStem(doc.title, "scan")}.pdf`, {
+      type: "application/pdf",
+    });
+  }
+  if (!doc.score) return null;
+  const url = api.libraryMusicXmlUrl(doc.score);
+  const name = fileStem(doc.title, "score");
+  // Fetch as a BLOB, never as text: a `.mxl` is a zip, and routing it through a string
+  // would corrupt it. The offline pin is text-only, so it's the fallback, not the
+  // first choice.
+  const blob = await fetchBlob(url);
+  if (blob) {
+    const ext = /\.mxl(\?|$)/i.test(url) ? "mxl" : "musicxml";
+    return new File([blob], `${name}.${ext}`, { type: blob.type || MUSICXML_TYPE });
+  }
+  const pinned = await useDownloads.getState().pinnedXml(url);
+  return pinned ? new File([pinned], `${name}.musicxml`, { type: MUSICXML_TYPE }) : null;
+}
+
+const MUSICXML_TYPE = "application/vnd.recordare.musicxml+xml";
+
+async function fetchBlob(url: string): Promise<Blob | null> {
+  try {
+    const res = await fetch(url);
+    return res.ok ? await res.blob() : null;
+  } catch {
+    return null; // offline — the caller tries the pinned copy
+  }
+}
+
+/** One share sheet for the whole batch where that's supported, else one per file. A
+ *  dismissed sheet counts as handled — we don't then also force downloads. */
+async function shareFiles(files: File[]): Promise<void> {
+  if (files.length > 1 && typeof navigator.share === "function") {
+    const batchable = typeof navigator.canShare === "function" ? navigator.canShare({ files }) : true;
+    if (batchable) {
+      try {
+        await navigator.share({ files, title: `${files.length} items from your library` });
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        // Anything else: fall through and deliver them one at a time.
+      }
+    }
+  }
+  for (const file of files) await shareOrSaveFile(file);
+}
+
+// --- duplicate --------------------------------------------------------------
+
+/**
+ * Copy the selection. A ticked document is copied beside itself ("Air" → "Air copy"); a
+ * ticked folder is copied whole — a new folder beside the original holding a copy of
+ * everything inside it, subfolders included.
+ *
+ * Only locally-owned scans can actually be copied (see canDuplicate in selection.ts);
+ * MusicXML-backed pieces are counted as skipped rather than silently doing nothing.
+ */
+export async function duplicateSelection(plan: SelectionPlan, allDocs: readonly LibraryDoc[]): Promise<string> {
+  let done = 0;
+  let skipped = 0;
+
+  for (const doc of plan.directDocs) {
+    if (!canDuplicate(doc)) {
+      skipped++;
+      continue;
+    }
+    // A copy lands in the same folder as its original.
+    const parent = useLibraryFolders.getState().membership[doc.key] ?? null;
+    if (await duplicateDoc(doc, parent)) done++;
+    else skipped++;
+  }
+
+  for (const folderId of plan.folderIds) {
+    const res = await duplicateFolder(folderId, allDocs);
+    done += res.done;
+    skipped += res.skipped;
+  }
+
+  return (
+    resultLine([
+      [done, "duplicated"],
+      [skipped, "skipped"],
+    ]) || "Nothing here could be duplicated"
+  );
+}
+
+/** Copy one scan: its bytes under a fresh id, its markings with it, filed where asked. */
+async function duplicateDoc(doc: LibraryDoc, folderId: string | null): Promise<boolean> {
+  if (doc.origin !== "scan" || !doc.scan) return false;
+  const imports = useImports.getState();
+  const base64 = await imports.readBase64(doc.scan.id);
+  if (!base64) return false;
+
+  const id = copyScanId(doc.scan.id, (candidate) => useImports.getState().has(candidate));
+  const title = copyName(doc.title, imports.list.map((d) => d.title));
+  // Everything about the original except the three fields a copy owns for itself.
+  const { id: _id, title: _title, addedAt: _addedAt, ...rest } = doc.scan;
+  const row = await imports.add({ ...rest, id, title }, base64);
+  if (!row) return false;
+
+  await copyMarks(doc.scan.id, id);
+  if (folderId) useLibraryFolders.getState().assign(`scan:${id}`, folderId);
+  return true;
+}
+
+/** Carry a scan's annotations onto its copy — marks are keyed by the scan id, so without
+ *  this a duplicate would open blank and lose the markings the copy was made for. */
+async function copyMarks(fromId: string, toId: string): Promise<void> {
+  try {
+    const raw = await deviceStorage.read(fromId);
+    if (!raw) return;
+    await deviceStorage.write(toId, serializeDoc(parseDoc(toId, raw)));
+  } catch {
+    /* best-effort — a copy without its markings still beats no copy */
+  }
+}
+
+/**
+ * Copy a folder and its whole subtree. The source's children are captured BEFORE the copy
+ * is created, so the walk can't wander into the copies it is making.
+ */
+async function duplicateFolder(
+  sourceId: string,
+  allDocs: readonly LibraryDoc[],
+  destParent?: string | null,
+): Promise<{ done: number; skipped: number }> {
+  const store = useLibraryFolders.getState();
+  const source = store.folders.find((f) => f.id === sourceId);
+  if (!source) return { done: 0, skipped: 1 };
+
+  const parent = destParent !== undefined ? destParent : liveParentId(store.folders, source);
+  const contents = allDocs.filter((d) => store.membership[d.key] === sourceId);
+  const children = store.folders.filter((f) => liveParentId(store.folders, f) === sourceId);
+  const siblingNames = store.folders
+    .filter((f) => liveParentId(store.folders, f) === parent)
+    .map((f) => f.name);
+
+  const copy = store.create(copyName(source.name, siblingNames), source.color);
+  if (parent) useLibraryFolders.getState().moveFolder(copy.id, parent);
+
+  let done = 1;
+  let skipped = 0;
+  for (const doc of contents) {
+    if (canDuplicate(doc) && (await duplicateDoc(doc, copy.id))) done++;
+    else skipped++;
+  }
+  for (const child of children) {
+    const res = await duplicateFolder(child.id, allDocs, copy.id);
+    done += res.done;
+    skipped += res.skipped;
+  }
+  return { done, skipped };
+}
+
+// --- delete -----------------------------------------------------------------
+
+/**
+ * Delete everything ticked. A ticked folder takes its contents with it — that is what the
+ * plan covers, and what the confirmation says out loud.
+ *
+ * NOTE this is deliberately stricter than a single tile's ⋯ "Delete folder", which moves
+ * the contents up a level. One-at-a-time, keeping the contents is the kind thing; in a
+ * batch, "select all → Delete" leaving every document behind would be baffling. The two
+ * are told apart by their wording, not left to be guessed.
+ */
+export async function deleteSelection(plan: SelectionPlan, refresh: () => void): Promise<string> {
+  let done = 0;
+  for (const doc of plan.docs) {
+    // Never prompt per item — the batch asked once, for all of it.
+    await removeDoc(doc, () => {}, false);
+    done++;
+  }
+  const store = useLibraryFolders.getState();
+  // The ticked folders AND their subfolders: `remove` re-parents a survivor up a level,
+  // so removing only the outer folder would strand its subfolders at the root.
+  for (const id of folderSubtree(store.folders, plan.folderIds)) {
+    useLibraryFolders.getState().remove(id);
+    done++;
+  }
+  refresh();
+  return resultLine([[done, "deleted"]]);
+}
+
+/**
+ * Delete / un-save one document, origin-aware. Scans and imports are byte-destroying, so
+ * they confirm first when `ask` is set (the ⋯ menu's single-item path); a starred or
+ * downloaded piece just drops the reference. A batch passes `ask: false`, having taken
+ * one confirmation for the whole run.
+ */
+export async function removeDoc(doc: LibraryDoc, refresh: () => void, ask = true): Promise<void> {
+  const folders = useLibraryFolders.getState();
+  if (doc.origin === "scan" && doc.scan) {
+    if (ask && !window.confirm(`Delete “${doc.title}”? This removes the scanned pages from this device.`))
+      return;
+    await useImports.getState().remove(doc.scan.id);
+  } else if (doc.origin === "import" && doc.score) {
+    if (ask && !window.confirm(`Delete “${doc.title}”? This removes your imported score.`)) return;
+    await deleteImport(doc.score.ext_id);
+    refresh();
+  } else if (doc.origin === "repertoire" && doc.repertoireId != null) {
+    const token = useCommunityAuth.getState().token;
+    if (!token) return;
+    await community.removeRepertoire(token, doc.repertoireId);
+    refresh();
+  } else if (doc.origin === "download" && doc.score) {
+    await useDownloads.getState().remove(doc.score.uid);
+  }
+  folders.forget(doc.key);
+}

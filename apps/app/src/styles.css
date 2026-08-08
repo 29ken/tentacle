@@ -11624,12 +11624,16 @@ html.dark {
   padding: 0;
   margin-right: 8px;
 }
+/* Four controls now share this row (Select, the layout toggle, New folder, + New Music).
+   It may shrink — that's what lets `flex-wrap` actually wrap it onto a second line on a
+   narrow phone; pinned at its max-content width it would simply run off the right edge
+   instead. Wrapped, it stays right-aligned under the title. */
 .library-home-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   flex-wrap: wrap;
-  flex-shrink: 0;
 }
 
 /* Board ⇄ list, to the left of "New folder" (see ViewToggle). A segmented pill of two
@@ -12255,6 +12259,172 @@ html.dark {
 }
 .lib-tile.is-row.insert-after::after {
   bottom: -2px;
+}
+
+/* ---------------------------------------------------------------------------------
+   Select mode — "Select" (left of the layout toggle) turns every tile into a checkbox,
+   and a bar along the bottom acts on the whole tick list (see LibraryHome / selection.ts).
+
+   The tile itself is untouched: a circle is laid over it and a transparent hit layer takes
+   the tap, so a folder still looks like a folder while it is being ticked, and leaving the
+   mode restores every gesture without anything having moved.
+   -------------------------------------------------------------------------------- */
+
+/* The circle. On the board it sits in the cell's top-left — the same spot whatever shape
+   the face is, which the eye can track down a row of mixed folders and covers; in list
+   view it becomes the row's first column, ahead of the cover chip. */
+.lib-check {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--shape-full);
+  border: 2px solid var(--md-outline);
+  background: color-mix(in srgb, var(--md-surface) 72%, transparent);
+  color: var(--md-on-primary);
+  pointer-events: none; /* the hit layer above owns every tap */
+  transition:
+    background 140ms var(--emph),
+    border-color 140ms var(--emph),
+    transform 200ms var(--spring);
+}
+.lib-check.on {
+  background: var(--md-primary);
+  border-color: var(--md-primary);
+  transform: scale(1.08);
+}
+
+/* One transparent layer over the whole tile, so tapping the cover, the name or the
+   subtitle all mean the same thing: tick this. */
+.lib-select-hit {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  padding: 0;
+  border: none;
+  background: transparent;
+  border-radius: var(--shape-l);
+  cursor: pointer;
+}
+.lib-select-hit:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Nothing lifts under the finger while selecting — a tile is a checkbox, not a door. */
+.lib-tile.selecting .lib-face,
+.lib-tile.selecting .lib-face:hover,
+.lib-tile.selecting .lib-face:active {
+  transform: none;
+  box-shadow: none;
+}
+
+/* A ticked tile: the whole cell is tinted, so the circle reads as the cell's own mark
+   rather than something floating on the artwork. The tint is painted by a spread shadow
+   as well as the background, so on the board it reaches into the gutter and the cover
+   sits in a filled panel instead of a tight rectangle. */
+.lib-tile.picked {
+  background: var(--md-primary-container);
+  border-radius: var(--shape-s);
+  box-shadow: 0 0 0 6px var(--md-primary-container);
+}
+.lib-tile.picked .lib-name,
+.lib-tile.picked .lib-sub {
+  color: var(--md-on-primary-container);
+}
+
+/* List view: the circle takes a column of its own at the head of the row. The ⋯ button
+   isn't rendered while selecting, so its column collapses to nothing on its own. */
+.lib-tile.is-row.selecting {
+  grid-template-columns: 30px 46px minmax(0, 1fr) auto;
+  grid-template-areas:
+    "check face name menu"
+    "check face sub  menu";
+}
+.lib-tile.is-row .lib-check {
+  position: static;
+  grid-area: check;
+  justify-self: center;
+}
+/* Rows sit flush against each other, so the board's spread tint would bleed onto the
+   neighbours — the row fills instead. */
+.lib-tile.is-row.picked {
+  box-shadow: none;
+}
+
+/* The action bar, docked above the tab bar.
+   Two numbers here are load-bearing. It sits BEHIND the tab bar (z-index under 50) and
+   pads its own bottom by more than the Karaoke button's overhang, because that button is
+   a 60px circle pulled 26px up out of the bar — flush against the tab bar and level with
+   it, the raised circle lands squarely on "Export". So the bar's background runs all the
+   way down to the tab bar (no strip of page showing through) while its controls sit above
+   the circle, and the circle draws over the empty strip rather than over a button. */
+.library-select-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--nav-h) + env(safe-area-inset-bottom, 0px));
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 14px 28px;
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border-top: 1px solid var(--md-outline-variant);
+}
+.library-select-count {
+  min-width: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.library-select-acts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.library-select-acts .text-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+.library-select-danger {
+  color: var(--md-error);
+}
+
+/* The last row has to clear the bar, which is fixed and therefore outside the flow. */
+.library-home.is-selecting .library-grid {
+  padding-bottom: 92px;
+}
+
+/* Wide screens lift the tab bar into a floating dock (see the 700px block above) — the
+   action bar becomes a pill of its own above it, clear of the raised Karaoke circle, so it
+   no longer needs the overhang padding. */
+@media (min-width: 700px) {
+  .library-select-bar {
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: calc(100% - 32px);
+    bottom: calc(46px + var(--nav-h) + env(safe-area-inset-bottom, 0px));
+    gap: 20px;
+    padding: 6px 10px 6px 18px;
+    border: 1px solid var(--md-outline-variant);
+    border-radius: var(--shape-full);
+    box-shadow: var(--elev-2);
+  }
 }
 
 /* Inside a folder, the "← Library" breadcrumb becomes a drop zone for filing a doc
