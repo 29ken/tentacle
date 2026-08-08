@@ -3173,7 +3173,9 @@ html.dark .score-wrap {
 }
 
 /* Detail actions — scale cleanly: a full-width primary on a phone with the
-   secondary actions wrapping below; one tidy row when there's room. */
+   secondary actions wrapping below; one tidy row when there's room. The two
+   ways to play a piece (live, or by uploading a take) travel together as a
+   pair; the file actions sit apart from them. */
 .library-actions {
   display: flex;
   flex-direction: column;
@@ -3181,8 +3183,20 @@ html.dark .score-wrap {
   margin-top: 16px;
 }
 
+.library-actions-play {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 .library-play {
   width: 100%;
+  order: 1; /* the primary leads on a phone */
+}
+
+.library-score-upload {
+  width: 100%;
+  order: 2;
 }
 
 .library-actions-secondary {
@@ -3199,9 +3213,21 @@ html.dark .score-wrap {
     justify-content: space-between;
   }
 
+  .library-actions-play {
+    order: 2; /* the play pair sits on the right */
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+
   .library-play {
     width: auto;
-    order: 2; /* primary sits on the right */
+    order: 2; /* primary sits on the right of the pair */
+  }
+
+  .library-score-upload {
+    width: auto;
+    order: 1; /* …with "score a recording" just to its left */
   }
 
   .library-actions-secondary {
