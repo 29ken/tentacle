@@ -30,13 +30,17 @@ import { create } from "zustand";
  *    screen to itself and pairs the rest — [1] [2,3] [4,5] … — the way a printed book opens, which
  *    is what a player wants when page 1 is a title/cover and the music proper starts on page 2.
  *    Only bites while a spread is actually showing; one page per screen is unaffected.
- *  - `pageAnim`: how a page turn animates — a swipe's settle as much as a bookmark jump or a
- *    filmstrip tap. `slide` is the smooth scroll the reader has always used; `book` jumps under a
- *    page-flip leaf; `instant` jumps with no animation. The DRAG is always direct manipulation
- *    (the pages track the finger in every mode); only the turn it commits to is animated. Note
- *    that anything but `slide` makes the reader drive the finger's turn by hand instead of leaving
- *    it to native scroll-snap, because a native turn offers no release to animate — see
- *    `handTurn` in PdfReader.
+ *  - `pageAnim`: how a page turn behaves — a swipe as much as a bookmark jump or a filmstrip tap.
+ *    The three settings differ in what the FINGER moves, not only in what plays afterwards:
+ *      · `slide` — the smooth scroll the reader has always used. The pages track the finger, the
+ *        next one peeking in at the edge, and the release glides it home.
+ *      · `book` — a real page flip. The sheet lifts off the spine and turns over under the thumb,
+ *        with the next page revealed beneath it; a spread turns one leaf about the gutter, the way
+ *        a book does. The pages themselves never move — see `buildFlip` in PdfReader.
+ *      · `instant` — the page is here or it is gone. Nothing moves during the swipe (a peek that
+ *        springs back is exactly the animation this setting turns off) and the release teleports.
+ *    Anything but `slide` makes the reader drive the finger's turn by hand instead of leaving it to
+ *    native scroll-snap, because a native turn offers no release to act on — see `handTurn`.
  */
 export type SpreadMode = "auto" | "single";
 export type PageAnim = "slide" | "book" | "instant";
