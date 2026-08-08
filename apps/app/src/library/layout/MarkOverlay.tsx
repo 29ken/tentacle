@@ -45,7 +45,12 @@ import {
 } from "./markRender.ts";
 import { fountainOutline, simplifyStroke } from "../annot/fountain.ts";
 import { TAPE_COLOR } from "../annot/exportPdf.ts";
-import { isPenPointer, routePointer, type AnnotTool } from "./penRouting.ts";
+import {
+  isPenPointer,
+  routePointer,
+  secondFingerNavigates,
+  type AnnotTool,
+} from "./penRouting.ts";
 
 interface MarkOverlayProps {
   marks: readonly Mark[];
@@ -82,16 +87,26 @@ interface MarkOverlayProps {
   /** How many marks could not be placed against the current layout. Never silent. */
   onSkipped?: (count: number) => void;
   /**
-   * Has a Pencil been seen on this surface this session? Owned by the parent (it also drives the
-   * tool bar), passed down so the touch-action below is REACTIVE: the frame a Pencil first
-   * lands, the finger must switch from drawing to scrolling, and a ref cannot re-render to make
-   * that happen. The synchronous routing still reads `penSeenRef` (a ref is the only value
-   * available inside a pointerdown before React commits), and the two agree because the same
-   * event that sets the ref calls `onPenSeen`.
+   * Is the PENCIL the writer right now — the parent's `penMode`, the inverse of the "Draw with
+   * finger" toggle? Owned by the parent (it also drives the tool bar) and passed down so this
+   * layer's routing is REACTIVE: the frame a Pencil takes over, the finger must switch from
+   * drawing to scrolling, and a ref cannot re-render to make that happen.
+   *
+   * Read as the ONLY routing input — a local sighting latch used to be OR-ed in, which meant one
+   * pen contact demoted the finger for the rest of the session, toggle be damned. The pen writes
+   * regardless of this (`isDeliberatePointer`), so its own first stroke needs no latch, and the
+   * contact that hands writing to the pen re-renders this prop through `onPenSeen`.
    */
   penSeen: boolean;
-  /** Fired the first time a `pen` pointer is observed, so the parent can latch its state and
-   *  arm a writer if it was in read mode. */
+  /**
+   * A `pen` pointer has TOUCHED this surface, so the parent can latch its state — and hand the
+   * writing to the Pencil, demoting a finger that was armed as the writer (`notePenContact`).
+   *
+   * Fired on EVERY pen contact, not only the first. It used to be latched behind a local
+   * "have we seen one?" ref, which is right for a one-way sighting but wrong for the demotion: a
+   * user who turns "Draw with finger" back on mid-session must have the next pen contact take it
+   * off again, and a latch that already fired would never tell the parent.
+   */
   onPenSeen: () => void;
   /** Tape colour, for the TAPE tool's strip and its live preview. `PdfReader`'s default when
    *  absent, so a surface that offers the tool without a colour picker still lays sane tape. */
@@ -108,8 +123,14 @@ interface MarkOverlayProps {
    * a gesture that scrolls the sheet out from under the Pencil, and iOS answers that with a
    * `pointercancel` that snaps the line off. Blocking navigation while a stroke is live removes
    * that whole class of interruption. Optional so a caller with no pan of its own can ignore it.
+   *
+   * `byPen` says WHOSE stroke it is, because only a PEN stroke wants that freeze. A second touch
+   * beside a Pencil is a palm; a second touch beside a drawing FINGER is the user pinching to zoom
+   * — the gesture that was unreachable while "Draw with finger" was on (see `secondFingerNavigates`
+   * in `penRouting.ts`). Parents gate their palm guard on `active && byPen` and keep any
+   * native-scroll freeze on `active` alone: a finger stroke must still hold the sheet still.
    */
-  onStrokeActiveChange?: (active: boolean) => void;
+  onStrokeActiveChange?: (active: boolean, byPen: boolean) => void;
   /**
    * Pointers this layer decided are NAVIGATION, handed back to the surface.
    *
@@ -144,6 +165,9 @@ interface LiveStroke {
   tool: AnnotTool;
   /** Straight-tape mode, captured with the tool for the same reason. */
   straight: boolean;
+  /** Was this drawn by a Pencil? Decides what a SECOND contact means — a palm to swallow, or the
+   *  other half of a pinch (see `onStrokeActiveChange` and `secondFingerNavigates`). */
+  byPen: boolean;
 }
 
 /** One clipPath id per mounted overlay — a plain counter, unique within the document without
@@ -183,7 +207,6 @@ export function MarkOverlay({
   onNavUp,
 }: MarkOverlayProps) {
   const svgRef = useRef<SVGSVGElement>(null);
-  const penSeenRef = useRef(false);
   const strokeRef = useRef<LiveStroke | null>(null);
   const erasedRef = useRef<Set<string>>(new Set());
   /**
@@ -221,7 +244,7 @@ export function MarkOverlay({
   const freezeRaisedRef = useRef(false);
   useEffect(
     () => () => {
-      if (freezeRaisedRef.current) strokeActiveCbRef.current?.(false);
+      if (freezeRaisedRef.current) strokeActiveCbRef.current?.(false, false);
     },
     [],
   );
@@ -318,6 +341,17 @@ export function MarkOverlay({
     //    re-contact is the stroke that draws.
     const active = strokeRef.current;
     if (active) {
+      // A SECOND FINGER beside a FINGER-drawn stroke is a PINCH, not a palm — checked first,
+      // because the palm guard below would otherwise swallow the very contact that means "zoom".
+      // Abandon the young stroke without committing it (see `secondFingerNavigates`), lower the
+      // freeze so the surface's own touch listeners are free to run their pinch, and swallow this
+      // pointer: the zoom is driven from touch events on the wrap, not from here.
+      if (!active.byPen && secondFingerNavigates(e.pointerType, !penSeen)) {
+        abandonStroke();
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       // Same id = the id was reused for the re-contact (fingers do this). A PEN down is the same
       // proof by TYPE: a palm is never a "pen" pointer, and two pens cannot touch at once — but
       // unlike a finger, the Pencil gets a FRESH pointerId every contact, so the id test alone
@@ -331,13 +365,12 @@ export function MarkOverlay({
         return;
       }
     }
-    // Latch the Pencil on its first contact, and tell the parent so the bar and the finger's
-    // touch-action re-render. The ref is what this handler reads synchronously below; the
-    // callback is what makes the change visible.
-    if (isPenPointer(e.pointerType) && !penSeenRef.current) {
-      penSeenRef.current = true;
-      onPenSeen();
-    }
+    // The Pencil is ON THE GLASS: tell the parent, which latches the sighting AND hands the writing
+    // to the pen (`notePenContact`) so a finger armed as the writer is demoted before this stroke
+    // is routed. EVERY contact, not just the first — this used to sit behind a local "seen one
+    // already?" latch, which is right for a one-way sighting but meant a user who re-armed the
+    // finger mid-session never got it taken back off (see `onPenSeen`).
+    if (isPenPointer(e.pointerType)) onPenSeen();
     // Route on the PROP alone. Both score shells pass `penMode` here — the user's own call, the
     // inverse of the "Draw with finger" toggle (set at tools-open and by the toggle, never by a
     // stray sighting). OR-ing in the local one-way latch — as this used to — meant one pen contact
@@ -403,6 +436,7 @@ export function MarkOverlay({
         previewWidthPx: 0,
         tool: "eraser",
         straight: false,
+        byPen: isPenPointer(e.pointerType),
       };
       // An erase drag owns the surface exactly as a drawing stroke does, so it raises the same
       // freeze. It did not before, which left the parent's "is a stroke live?" guards blind for
@@ -410,7 +444,7 @@ export function MarkOverlay({
       // sliding under an erasing pen deletes marks the user never went near, because every
       // sample is mapped through the layer's own moving bounding box.
       freezeRaisedRef.current = true;
-      onStrokeActiveChange?.(true);
+      onStrokeActiveChange?.(true, isPenPointer(e.pointerType));
       eraseAt(host);
       return;
     }
@@ -436,11 +470,12 @@ export function MarkOverlay({
       previewWidthPx,
       tool,
       straight: tapeStraight,
+      byPen: isPenPointer(e.pointerType),
     };
     // A pen/finger drawing stroke is now live — freeze the parent's finger navigation for its
     // duration (see `onStrokeActiveChange`). A stamp is a tap, not a drag, and never reaches here.
     freezeRaisedRef.current = true;
-    onStrokeActiveChange?.(true);
+    onStrokeActiveChange?.(true, isPenPointer(e.pointerType));
     // Every presentation attribute of the live path is written HERE, per stroke, never by React
     // (see the JSX note): the fountain is a FILLED outline, everything else a stroked centreline.
     // The live stroke is clipped to its STARTING page — `PdfReader`'s per-page capture cannot
@@ -503,6 +538,22 @@ export function MarkOverlay({
   };
 
   /**
+   * Throw the live stroke away WITHOUT committing it, and hand navigation straight back.
+   *
+   * Its only caller is the second finger of a pinch (`secondFingerNavigates`), where the "stroke"
+   * is the dot or flick the first finger laid down in the moment before its partner landed. Every
+   * other end-of-stroke path here deliberately COMMITS, `pointercancel` included, because silently
+   * losing ink the user drew is the failure class this whole layer exists to fix. This is the one
+   * exception, and it is one because the alternative is a stray mark after every single zoom.
+   */
+  const abandonStroke = () => {
+    strokeRef.current = null;
+    freezeRaisedRef.current = false;
+    onStrokeActiveChange?.(false, false);
+    paintPreview("");
+  };
+
+  /**
    * Finish a stroke: release the navigation freeze, clear the live preview, and commit the ink.
    * Factored out of the up handler so the down handler's dropped-pointerup RECOVERY (see
    * `handleDown`) can finish a stale stroke the same way before starting the next one — the ink
@@ -511,7 +562,7 @@ export function MarkOverlay({
   const endStroke = (stroke: LiveStroke) => {
     strokeRef.current = null;
     freezeRaisedRef.current = false;
-    onStrokeActiveChange?.(false); // stroke over — hand navigation back to the finger
+    onStrokeActiveChange?.(false, stroke.byPen); // stroke over — hand navigation back to the finger
     paintPreview(""); // clear the live path; the committed mark (if any) renders below
     const first = stroke.points[0];
     if (!first) return;
@@ -700,7 +751,7 @@ export function MarkOverlay({
     if (interactive || !freezeRaisedRef.current) return;
     strokeRef.current = null;
     freezeRaisedRef.current = false;
-    strokeActiveCbRef.current?.(false);
+    strokeActiveCbRef.current?.(false, false);
   }, [interactive]);
 
   return (

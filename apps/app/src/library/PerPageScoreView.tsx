@@ -79,7 +79,7 @@ import { mergePerPageSnapshot, type PageSliceBoxes } from "./layout/perPageSnaps
 import { beatAtPagePoint, cursorRectForBeat, measureRectForBeat } from "./layout/perPageCursor.ts";
 import type { RenderGeometry } from "./layout/markRender.ts";
 import type { LayoutSnapshot } from "./annot/anchors.ts";
-import { usePenPresence } from "./layout/penPresence.ts";
+import { notePenContact, usePenPresence } from "./layout/penPresence.ts";
 import { fingerDrawLock, isPenPointer } from "./layout/penRouting.ts";
 import { naturalPageBreaks } from "./layout/naturalBreaks.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
@@ -398,6 +398,12 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     const notePenSeen = (): void => {
       usePenPresence.getState().note();
     };
+    /** The Pencil ON THE GLASS: the sighting, plus handing the writing over so a finger armed as
+     *  the writer is demoted. Split from the sighting because a HOVER must never revoke the "Draw
+     *  with finger" toggle — see the twin in `ScoreView` and `notePenContact`. */
+    const notePenWriting = (): void => {
+      notePenContact("pen");
+    };
     /** Is a FINGER the navigator right now — a tool armed AND the Pencil is the writer (`penMode`) —
      *  so the finger pans/turns while the pen draws on the (touch-action:none) overlay. A ref: the
      *  once-registered touch listeners must read the latest value without re-subscribing. */
@@ -414,9 +420,11 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
      *  scroll must die even off the marks overlay. See the twin in `ScoreView`. */
     const annotToolArmedRef = useRef(false);
     annotToolArmedRef.current = toolArmed;
-    /** True while a stroke is under the pen/finger — the wrap's touch listeners STAND DOWN for its
+    /** True while a stroke is under THE PEN — the wrap's touch listeners STAND DOWN for its
      *  duration so a resting palm can't scroll the sheet out from under the line (iOS answers that
-     *  with a `pointercancel` that snaps the line off). Set by `MarkOverlay.onStrokeActiveChange`. */
+     *  with a `pointercancel` that snaps the line off). A finger-drawn stroke deliberately does not
+     *  raise it, so a second finger can pinch to zoom while "Draw with finger" is on. Set by
+     *  `MarkOverlay.onStrokeActiveChange`. */
     const penStrokeActiveRef = useRef(false);
     /** The same signal as a re-rendering STATE — the cursor's page-follow reads it as a dependency so
      *  a page the cursor crossed onto mid-stroke gets scrolled into view the moment the pen lifts (the
@@ -1383,8 +1391,11 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       };
 
       const onTouchStart = (e: TouchEvent) => {
-        // A stroke is under the pen/finger — do not let a concurrent finger/palm start a pan, pinch
-        // or turn, any of which scrolls the sheet and cancels the line. Cleared the instant it ends.
+        // A stroke is under THE PEN — do not let a concurrent finger/palm start a pan, pinch or
+        // turn, any of which scrolls the sheet and cancels the line. Cleared the instant it ends.
+        // A FINGER-drawn stroke does not raise this: there a second touch is a pinch, and the
+        // overlay has already abandoned the stroke (see `secondFingerNavigates`). The one-finger
+        // branches below stay unreachable while the finger writes — they need `!toolArmedRef`.
         if (penStrokeActiveRef.current) return;
         const f = fingers(e.touches);
         if (f.length === 2) {
@@ -1729,7 +1740,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           // immersive `ScoreView` does — and arm NOTHING: in read mode a pen tap is the shell's
           // chrome toggle. A hovering pen fires moves before contact — latch on that too.
           onPointerDown={(e: ReactPointerEvent<HTMLDivElement>) => {
-            if (annotation && isPenPointer(e.pointerType) && !penSeen) notePenSeen();
+            if (annotation && isPenPointer(e.pointerType)) notePenWriting();
             onSeekPointerDown(e); // a grab ON the cursor line starts a seek drag; elsewhere scrolls
           }}
           onClick={onSeekClick}
@@ -1834,12 +1845,15 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
                   onErase={annotation.onErase}
                   onSkipped={annotation.onSkippedChange}
                   penSeen={penMode}
-                  onPenSeen={notePenSeen}
+                  onPenSeen={notePenWriting}
                   tapeColor={annotation.tapeColor}
                   tapeStraight={annotation.tapeStraight}
                   inkWidthScale={annotation.inkWidthScale}
-                  onStrokeActiveChange={(a) => {
-                    penStrokeActiveRef.current = a;
+                  onStrokeActiveChange={(a, byPen) => {
+                    // Only a PEN stroke stands the touch listeners down (the palm guard). Beside a
+                    // drawing FINGER a second touch is a pinch, and the overlay has already thrown
+                    // that stroke away — see `secondFingerNavigates` and the twin in `ScoreView`.
+                    penStrokeActiveRef.current = a && byPen;
                     setPenStrokeActive(a); // the cursor-follow effect depends on this to retry on lift
                   }}
                 />

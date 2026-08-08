@@ -112,7 +112,7 @@ import {
   turnSnapActive,
 } from "../library/layout/pageSnap.ts";
 import { fingerDrawLock, isPenPointer, type AnnotTool } from "../library/layout/penRouting.ts";
-import { usePenPresence } from "../library/layout/penPresence.ts";
+import { notePenContact, usePenPresence } from "../library/layout/penPresence.ts";
 import { BreakEditor } from "../library/layout/BreakEditor.tsx";
 import {
   EMPTY_OVERRIDES,
@@ -597,6 +597,19 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     usePenPresence.getState().note();
   };
   /**
+   * The Pencil is ON THE GLASS — the sighting, plus the one thing a sighting may not do: hand the
+   * writing over, demoting a finger that was armed as the writer.
+   *
+   * Kept separate from `notePenSeen` because the difference is the whole rule. A HOVER latches the
+   * sighting (an M-series Pencil emits pen moves from above the glass, and dropping the ✋ as it
+   * approaches is right), but must never take finger-drawing away — a Pencil resting beside the
+   * iPad would revoke the toggle seconds after the user asked for it. A CONTACT is the user
+   * choosing the pen. So: hovers call `notePenSeen`, downs call this. See `notePenContact`.
+   */
+  const notePenWriting = (): void => {
+    notePenContact("pen");
+  };
+  /**
    * Is a FINGER the navigator right now — a tool is armed AND a Pencil is in use, so the pen owns
    * drawing on the overlay (which is `touch-action: none`, see MarkOverlay) and a touch can no
    * longer scroll the sheet natively? When true the wrap's own touch listeners pan and pinch the
@@ -627,11 +640,17 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   const annotToolArmedRef = useRef(false);
   annotToolArmedRef.current = toolArmed;
   /**
-   * True while the marks overlay has a stroke under the pen. The wrap's own touch listeners read
+   * True while the marks overlay has a stroke under THE PEN. The wrap's own touch listeners read
    * it to STAND DOWN for the stroke's duration: a resting palm reaches those listeners as a
    * one-finger touch and would start a hand-driven pan that scrolls the sheet out from under the
    * Pencil, which iOS punishes with a `pointercancel` that breaks the line. A ref because the
    * listeners are registered once and must see the latest value without re-subscribing.
+   *
+   * A FINGER-drawn stroke deliberately does NOT raise it, which is what lets a second finger pinch
+   * to zoom while "Draw with finger" is on: there is no line to protect from a palm, because the
+   * overlay abandons that stroke the instant the second finger lands (`secondFingerNavigates`).
+   * Ordering-proof both ways — whichever of `touchstart` and `pointerdown` WebKit delivers first,
+   * this flag was already false.
    */
   const penStrokeActiveRef = useRef(false);
   /** The same signal as re-rendering STATE, for the wrap's `marking` class: touch-action is
@@ -1763,8 +1782,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     // the overlay takes no events when the tool is `select`, so the sheet itself is where the
     // first pen contact lands. Latch it here too, so the bar drops its ✋ and the ✐ toggle
     // appears. It arms NOTHING — in read mode this tap is the shell's chrome toggle, exactly as
-    // a finger's is (see `notePenSeen`).
-    if (annotation && isPenPointer(e.pointerType) && !penSeen) notePenSeen();
+    // a finger's is (see `notePenSeen`). A CONTACT also hands the writing to the pen, so it runs on
+    // every one, not only the first: a user who re-arms the finger mid-session must have the next
+    // pen contact take it back off (see `notePenWriting`).
+    if (annotation && isPenPointer(e.pointerType)) notePenWriting();
     // A finger, once the Pencil is in use, is a navigator (it bubbles up here from the overlay's
     // "pan" route) — the wrap's touch listeners pan/pinch it, so it must not also start a
     // cursor-seek drag. Read mode leaves `navByFingerRef` false, so tap/drag-to-seek is untouched.
@@ -2069,10 +2090,15 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     };
 
     const onTouchStart = (e: TouchEvent) => {
-      // A stroke is under the pen: do not let a concurrent finger/palm start a pan or pinch, which
+      // A stroke is under the PEN: do not let a concurrent finger/palm start a pan or pinch, which
       // would scroll the sheet and cancel the Pencil mid-line. The pen draws on the overlay above
       // (a stylus touch, filtered out of `fingers()` anyway); this guards the human hand resting
       // on the glass. Cleared the instant the stroke ends (see `penStrokeActiveRef`).
+      //
+      // A FINGER-drawn stroke deliberately leaves this false, so the two-finger branch below is
+      // reachable while "Draw with finger" is on — that is how zoom works there. The one-finger
+      // branches stay shut regardless: both require `!toolArmedRef.current`, which is exactly
+      // "the finger is not the writer".
       if (penStrokeActiveRef.current) return;
       const f = fingers(e.touches);
       if (f.length === 2) {
@@ -2951,13 +2977,17 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
                 onErase={annotation.onErase}
                 onSkipped={annotation.onSkippedChange}
                 penSeen={penMode}
-                onPenSeen={notePenSeen}
+                onPenSeen={notePenWriting}
                 tapeColor={annotation.tapeColor}
                 tapeStraight={annotation.tapeStraight}
                 inkWidthScale={annotation.inkWidthScale}
-                onStrokeActiveChange={(a) => {
-                  penStrokeActiveRef.current = a;
-                  setPenStrokeLive(a); // the wrap's `marking` class freezes native scroll for it
+                onStrokeActiveChange={(a, byPen) => {
+                  // The palm guard is for a PEN stroke only. A second touch beside a drawing FINGER
+                  // is the user pinching to zoom — the overlay has already thrown that stroke away
+                  // (see `secondFingerNavigates`), and these listeners must be free to run the
+                  // pinch rather than stand down for a stroke that no longer exists.
+                  penStrokeActiveRef.current = a && byPen;
+                  setPenStrokeLive(a); // the wrap's `marking` class freezes native scroll for either
                 }}
               />
             )}

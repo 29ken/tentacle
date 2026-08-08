@@ -100,6 +100,29 @@ export const penSeenForRouting = (latched: boolean, localRef: boolean): boolean 
 export const fingerDrawLock = (drawing: boolean, fingerNavigates: boolean): boolean =>
   drawing && !fingerNavigates;
 
+/**
+ * Does a NEW contact turn a finger-drawn stroke into a two-finger NAVIGATION gesture?
+ *
+ * The other half of "Draw with finger". With the finger armed as the writer the drawing surface is
+ * `touch-action: none` for the whole session — that is what stops iOS deciding a 1cm drag is a
+ * scroll and killing the line — and the finger's native pinch-zoom dies with it. So zooming was
+ * simply unreachable while the ✋ toggle was on: you had to turn drawing off, zoom, and turn it back
+ * on. One finger draws; the SECOND finger means zoom, which is how GoodNotes reads the same two
+ * contacts and what the hand already expects.
+ *
+ * The stroke the first finger began is DISCARDED, not committed. It is at most the flick laid down
+ * in the moment before its partner landed, and committing it would leave a stray mark on the page
+ * every single time the user zoomed — a mark they then have to notice, hunt down and undo.
+ *
+ * A DELIBERATE pointer never hijacks: a Pencil landing beside a finger is a writer, not a pinch.
+ * And once the Pencil is the writer (`fingerWrites` false) a bare touch is a resting palm again,
+ * which must stay swallowed rather than zoom the page out from under a live line.
+ */
+export const secondFingerNavigates = (
+  pointerType: string | undefined,
+  fingerWrites: boolean,
+): boolean => fingerWrites && !isDeliberatePointer(pointerType);
+
 /** What the finger(s) currently on the glass are asking the surface to do. */
 export type FingerGesture = "pinch" | "pan" | "turn" | "none";
 
