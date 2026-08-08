@@ -46,6 +46,11 @@ html[data-skin="deep"] {
   --sk-deep-fish: #6c8b90;
   --sk-deep-far: #9cb9bc; /* distant silhouettes (whale, lure stalk) */
   --sk-deep-lure: #dfa63f;
+
+  /* the page behind the water — flat paper. The banner's bottom fade ends on
+     this exact value, which is the whole trick to an invisible seam. */
+  --sk-page: #ffffff;
+  --sk-page-rgb: 255, 255, 255;
 }
 
 /* ---- dark (the abyss) ---- */
@@ -85,36 +90,20 @@ html[data-skin="deep"].dark {
   --sk-deep-fish: #a8dbe8;
   --sk-deep-far: #315575;
   --sk-deep-lure: #ffd98a;
+
+  --sk-page: #000000;
+  --sk-page-rgb: 0, 0, 0;
 }
 
 /* ---- atmosphere ------------------------------------------------------------
-   Light: sun through morning water — warm bloom top-left, soft sun bands
-   raking down, sea-glass deepening toward the bottom.
-   Dark: the descent — lighter blue up top, true abyss below, one teal bloom
-   where the surface was, a violet jelly-glow low right, and an ultra-faint
-   horizontal marine-snow lamination. --------------------------------------- */
-html[data-skin="deep"] .sk-atmo {
-  background:
-    radial-gradient(120% 65% at 50% -18%, rgba(255, 255, 255, 0.72), transparent 62%),
-    radial-gradient(90% 48% at 20% -8%, rgba(255, 243, 210, 0.5), transparent 56%),
-    repeating-linear-gradient(
-      104deg,
-      transparent 0 46px,
-      rgba(255, 255, 255, 0.12) 58px,
-      transparent 70px 122px
-    ),
-    linear-gradient(180deg, #f4faf9 0%, var(--md-surface) 46%, #cfe0dc 82%, #c3d7d2 100%);
-}
+   TEST (2026-08-08): the page under the water is flat paper — pure white by
+   day, pure black by night — so nothing but the banner carries colour and the
+   only transition on the screen is the banner's own fade. Every band, shaft
+   and bloom is gone on purpose: each one of them met the banner's fade at a
+   different value and that mismatch *was* the seam. */
+html[data-skin="deep"] .sk-atmo,
 html[data-skin="deep"].dark .sk-atmo {
-  background:
-    radial-gradient(110% 55% at 50% -14%, rgba(63, 224, 200, 0.14), transparent 60%),
-    radial-gradient(70% 45% at 82% 108%, rgba(139, 124, 240, 0.1), transparent 62%),
-    repeating-linear-gradient(
-      180deg,
-      transparent 0 3px,
-      rgba(159, 216, 232, 0.016) 3px 4px
-    ),
-    linear-gradient(180deg, #0b1c30 0%, #071120 28%, var(--md-surface) 58%, #010207 100%);
+  background: var(--sk-page);
 }
 
 /* ---- hero scene: per-variant light levels --------------------------------
@@ -461,12 +450,54 @@ html[data-skin="deep"] .sk-banner::after {
 html[data-skin="deep"] .sk-banner::before {
   top: 0;
   height: 46%;
-  background: linear-gradient(180deg, rgba(2, 6, 14, 0.55), transparent);
+  /* eased the same way, so the scrim's tail has no edge either */
+  background: linear-gradient(
+    180deg,
+    rgba(2, 6, 14, 0.55) 0%,
+    rgba(2, 6, 14, 0.535) 10%,
+    rgba(2, 6, 14, 0.493) 20%,
+    rgba(2, 6, 14, 0.431) 30%,
+    rgba(2, 6, 14, 0.356) 40%,
+    rgba(2, 6, 14, 0.275) 50%,
+    rgba(2, 6, 14, 0.194) 60%,
+    rgba(2, 6, 14, 0.119) 70%,
+    rgba(2, 6, 14, 0.057) 80%,
+    rgba(2, 6, 14, 0.015) 90%,
+    rgba(2, 6, 14, 0) 100%
+  );
 }
+/* The dissolve. A straight `transparent → colour` ramp has a corner in it at
+   both ends, and the eye finds corners (Mach bands) — that is what read as a
+   "border". These stops are a smoothstep (3x²−2x³) in alpha, so the ramp
+   leaves the water and arrives at the page with zero slope and there is no
+   line to see anywhere along it. It is tall on purpose: spread over ~250px
+   the per-pixel step is under one 8-bit level, and the photo's own grain
+   dithers what is left. It lands on --sk-page, the exact colour .sk-atmo is
+   painting behind it, so the last stop and the page are the same pixel. */
 html[data-skin="deep"] .sk-banner::after {
   bottom: 0;
-  height: 42%;
-  background: linear-gradient(180deg, transparent, var(--md-surface));
+  height: 58%;
+  background: linear-gradient(
+    180deg,
+    rgba(var(--sk-page-rgb), 0) 0%,
+    rgba(var(--sk-page-rgb), 0.007) 8%,
+    rgba(var(--sk-page-rgb), 0.028) 16%,
+    rgba(var(--sk-page-rgb), 0.061) 24%,
+    rgba(var(--sk-page-rgb), 0.104) 32%,
+    rgba(var(--sk-page-rgb), 0.216) 44%,
+    rgba(var(--sk-page-rgb), 0.352) 54%,
+    rgba(var(--sk-page-rgb), 0.5) 62%,
+    rgba(var(--sk-page-rgb), 0.648) 70%,
+    rgba(var(--sk-page-rgb), 0.784) 78%,
+    rgba(var(--sk-page-rgb), 0.896) 86%,
+    rgba(var(--sk-page-rgb), 0.958) 92%,
+    /* fully opaque a little before the edge, then held: the bottom row of the
+       banner is then the page colour bit-for-bit, so the join cannot show even
+       a 1/255 step. The corner here is invisible — by 96% the water is already
+       contributing under 1%. */
+    rgba(var(--sk-page-rgb), 1) 96%,
+    rgba(var(--sk-page-rgb), 1) 100%
+  );
 }
 /* the hero fills the banner's width; its height tracks the viewport */
 html[data-skin="deep"] .sk-hero {
