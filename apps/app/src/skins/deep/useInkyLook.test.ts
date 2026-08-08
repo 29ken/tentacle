@@ -4,17 +4,17 @@ import { COLORWAYS, colorway, useInkyLook } from "./useInkyLook.ts";
 describe("your Inky", () => {
   it("starts as the vinyl was photographed, with his own face", () => {
     expect(useInkyLook.getState().colorway).toBe("ink");
-    expect(colorway("ink").tint).toBeNull(); // he IS black — nothing to tint
+    expect(colorway("ink").sprite).toBeTruthy();
   });
 
   it("every colourway is a real, distinct choice", () => {
     const ids = COLORWAYS.map((c) => c.id);
     expect(new Set(ids).size).toBe(ids.length);
-    const tints = COLORWAYS.filter((c) => c.tint).map((c) => c.tint);
-    expect(new Set(tints).size).toBe(tints.length);
+    const swatches = COLORWAYS.map((c) => c.swatch);
+    expect(new Set(swatches).size).toBe(swatches.length);
     for (const c of COLORWAYS) {
-      expect(c.strength).toBeGreaterThanOrEqual(0);
-      expect(c.strength).toBeLessThanOrEqual(1);
+      expect(c.swatch).toMatch(/^#[0-9a-f]{6}$/);
+      expect(c.eyeKey).toBeTruthy();
     }
   });
 
@@ -26,7 +26,7 @@ describe("your Inky", () => {
     useInkyLook.getState().setColorway("ink"); // reset for other tests
   });
 
-  it("falls back to the untinted vinyl for an unknown colourway", () => {
+  it("falls back to the plain vinyl for an unknown colourway", () => {
     expect(colorway("nope").id).toBe("ink");
   });
 
