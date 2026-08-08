@@ -70,6 +70,7 @@ export function InkySprite({
   const [blink, setBlink] = useState(0);
   const timers = useRef<number[]>([]);
   const down = useRef<{ x: number; y: number } | null>(null);
+  const pokedAt = useRef(0);
 
   useEffect(() => () => timers.current.forEach(window.clearTimeout), []);
 
@@ -101,6 +102,7 @@ export function InkySprite({
 
   const onPoke = () => {
     if (!interactive) return;
+    pokedAt.current = Date.now();
     impactMedium();
     setPoke((n) => n + 1);
     timers.current.forEach(window.clearTimeout);
@@ -132,7 +134,13 @@ export function InkySprite({
         className,
       ].join(" ")}
       style={style}
-      onClick={onSea}
+      // the water around him opens the den — but never as the tail of a poke,
+      // whose click can land here if he has already darted out from under the
+      // finger
+      onClick={() => {
+        if (Date.now() - pokedAt.current < 500) return;
+        onSea?.();
+      }}
     >
       {stage === "egg" && <img className="inky-egg" src={eggShell} alt="" aria-hidden="true" />}
       <span
@@ -142,15 +150,22 @@ export function InkySprite({
         onPointerDown={(e) => {
           down.current = { x: e.clientX, y: e.clientY };
         }}
-        // touching HIM is playing with him — it never opens the den
-        onClick={(e) => {
-          e.stopPropagation();
+        // The poke rides pointerup, NOT click: a real thumb drifts a few pixels,
+        // and iOS reads that as the start of a scroll and swallows the click
+        // entirely — so a click-driven poke simply never fires on a phone.
+        // pointerup still arrives; a gesture that truly becomes a scroll gets
+        // pointercancel instead, which is exactly when we don't want a poke.
+        onPointerUp={(e) => {
           const from = down.current;
           down.current = null;
-          // dragging or scrolling across him isn't a poke, only a tap is
           if (from && Math.hypot(e.clientX - from.x, e.clientY - from.y) > TAP_SLOP) return;
           onPoke();
         }}
+        onPointerCancel={() => {
+          down.current = null;
+        }}
+        // touching HIM is playing with him — it never opens the den
+        onClick={(e) => e.stopPropagation()}
       >
         <InkyImage className="inky-sprite" src={way.sprite} />
         {/* he blinks — the lids sit on his own measured eyes */}
