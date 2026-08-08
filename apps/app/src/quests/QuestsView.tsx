@@ -4,7 +4,7 @@
  * achievement medal cabinet. All data derives from practice history + the
  * persisted gamification store; nothing here talks to the server.
  */
-import { type CSSProperties, type ReactNode } from "react";
+import { type CSSProperties } from "react";
 import { dailyQuests, hoursToRollover, levelFromXp, questProgress } from "../state/quests.ts";
 import {
   ACHIEVEMENTS,
@@ -57,9 +57,7 @@ const HEADER_BTN: CSSProperties = {
   cursor: "pointer",
 };
 
-/** `afterQuests` renders between today's quests and the achievement cabinet, so
- *  the Account tab can slot its "Analytics & History" group in that gap. */
-export function QuestsView({ afterQuests }: { afterQuests?: ReactNode }) {
+export function QuestsView() {
   const runs = useHistory((s) => s.runs);
   const xp = useGamification((s) => s.xp);
   const bestStreak = useGamification((s) => s.bestStreak);
@@ -124,8 +122,6 @@ export function QuestsView({ afterQuests }: { afterQuests?: ReactNode }) {
           section.
         </p>
       </div>
-
-      {afterQuests}
 
       <div className="panel">
         {/* The cabinet folds — see useAchievementsOpen for why it remembers. The
