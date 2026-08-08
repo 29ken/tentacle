@@ -395,13 +395,20 @@ export function LibraryDetail({
                 hint says how to cross it. Download/offline stay: pinning offline IS the save. */}
             {saved ? (
               <>
-                <button className="primary library-play" onClick={() => onPractice(score, "live")}>
-                  Play along live
-                </button>
-                <div className="library-actions-secondary">
-                  <button className="tonal" onClick={() => onPractice(score, "upload")}>
+                {/* Both ways to play the piece live together on the right; the file
+                    actions (download, offline pin) keep the left. */}
+                <div className="library-actions-play">
+                  <button className="primary library-play" onClick={() => onPractice(score, "live")}>
+                    Play along live
+                  </button>
+                  <button
+                    className="tonal library-score-upload"
+                    onClick={() => onPractice(score, "upload")}
+                  >
                     Score a recording
                   </button>
+                </div>
+                <div className="library-actions-secondary">
                   <a className="text-btn" href={url} target="_blank" rel="noreferrer" download>
                     Download
                   </a>
