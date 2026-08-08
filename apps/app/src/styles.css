@@ -7280,12 +7280,17 @@ html:not(.dark) .app-shell.shell-account .panel {
   flex: 1;
   display: flex;
   flex-direction: column;
-  /* Everything keeps its own rhythm and the room's spare height goes AROUND the
-     column, not inside it: on a phone the content fills the screen and this is a
-     no-op, on an iPad it centres instead of stranding the path in the middle of
-     two voids. Safe when the set is long — a column flex item can't shrink below
-     its content, so there's no free space left to centre and the page scrolls. */
-  justify-content: center;
+  /* The room's spare height goes INTO the blocks, never around them. On a phone
+     there IS no spare height — the content already overflows and scrolls — so
+     every grow factor below is inert and the layout is unchanged. On a taller
+     screen (iPad portrait) each block takes a share of the slack so the page
+     fills top to bottom, instead of floating a phone-height column between two
+     voids. Centring it (what this used to do) only moved the void: half above
+     the clock, half under the trail.
+     Shares track each block's natural height (header 3 : tools 1 : set 6) so they
+     grow together and nothing reads as stretched — the earlier version that
+     handed the whole slack to the trail alone was too spread out. */
+  justify-content: flex-start;
   /* Generous, because the clock and the Anytime strip are the only things
      above the path and they were reading as one bunched-up block. */
   gap: 28px;
@@ -7299,6 +7304,11 @@ html:not(.dark) .app-shell.shell-account .panel {
 .studio-head {
   display: flex;
   flex-direction: column;
+  /* Takes the biggest share of a tall screen's slack (see .studio) and spends it
+     as air around its two rows, so it grows into a roomier card rather than a
+     phone-sized card with a gap over it. */
+  flex: 3 0 auto;
+  justify-content: center;
   gap: 14px;
   padding: 16px;
   border: 1px solid var(--md-outline-variant);
@@ -7501,6 +7511,10 @@ html:not(.dark) .app-shell.shell-account .panel {
 .studio-anytime {
   display: flex;
   flex-direction: column;
+  /* Smallest share of a tall screen's slack — a label and one row of chips, so it
+     only needs a little air under the chips (see .studio). */
+  flex: 1 0 auto;
+  justify-content: center;
   gap: 10px;
 }
 .studio-chips {
@@ -7553,12 +7567,13 @@ html:not(.dark) .app-shell.shell-account .panel {
 
    Colour is the app's existing mint/ink/surface set throughout; the emphasis
    is size and the dashed line, not a new hue. */
-/* Natural height — the room centres the whole column (see .studio) rather than
-   this one block absorbing the slack, which pulled the path away from the
-   Anytime strip above it and left a void underneath. */
+/* Takes the largest share of a tall screen's slack, spent on the trail inside it
+   (see .studio) — a share, not the lot: absorbing all of it here was the version
+   that pulled the path away from the Anytime strip and read as too spread out. */
 .studio-set {
   display: flex;
   flex-direction: column;
+  flex: 6 0 auto;
   gap: 10px;
 }
 /* Title left, then "Edit today's set" and the count paired at the right end —
@@ -7582,6 +7597,10 @@ html:not(.dark) .app-shell.shell-account .panel {
   font-variant-numeric: tabular-nums;
   color: var(--md-on-surface-variant);
 }
+/* No trail to deepen, so this one centres its own share of the slack instead. */
+.studio-set.is-empty {
+  justify-content: center;
+}
 .studio-set-empty {
   margin: 0 2px;
 }
@@ -7593,21 +7612,23 @@ html:not(.dark) .app-shell.shell-account .panel {
   list-style: none;
   display: flex;
   flex-direction: column;
+  /* Where the set's share of a tall screen's slack lands. */
+  flex: 1 0 auto;
   gap: 10px;
   margin: 0;
   padding: 0;
 }
-/* Fixed rhythm, a little roomier than a list — enough air between steps to feel
-   like a walk, not so much that they stop reading as one group. (Letting nodes
-   absorb the room's whole spare height was the "too spread out" version; the
-   column is centred instead — see .studio.) */
+/* Phone rhythm as the floor (min-height), then an equal share of whatever height
+   the trail was given — the STEPS deepen, never the gaps between them: the dashed
+   connector is drawn per node and only reaches 6px past its box, so spacing the
+   nodes apart would break the line into islands. */
 .studio-node {
   position: relative;
   display: grid;
   grid-template-columns: 52px 1fr;
   align-items: center;
   gap: 12px;
-  flex: none;
+  flex: 1 0 auto;
   min-height: 68px;
 }
 /* The trail itself — a dashed rule threaded behind every dot. Trimmed to a
