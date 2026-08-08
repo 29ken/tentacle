@@ -19,8 +19,7 @@ import { Heatmap } from "../scoring/Heatmap.tsx";
 import { countGrades, runId, slimNotes } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { currentGraderStamp } from "../state/useSkillLevel.ts";
-import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
-import { Select } from "../ui/Select.tsx";
+import { useA4 } from "../state/useA4.ts";
 
 // OSMD is heavy — AnnotatedScore must load lazily like every other OSMD viewer,
 // or its static import hoists the whole ~1 MB into the main bundle.
@@ -49,9 +48,9 @@ export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
   const [own, setOwn] = useState<OwnPiece | null>(null);
   const [ownLoading, setOwnLoading] = useState(false);
   const [ownError, setOwnError] = useState<string | null>(null);
-  // Shared persisted A4 (state/useA4) — grading and previews use one reference.
+  // Shared persisted A4 (state/useA4) — grading and previews use one reference,
+  // chosen once in Settings rather than per take.
   const tuningA = useA4((s) => s.a4);
-  const setTuningA = useA4((s) => s.setA4);
   const [report, setReport] = useState<PerformanceReport | null>(null);  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState<ScoreMode>("upload");
@@ -294,43 +293,19 @@ export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
     [havePiece, usingOwn, own, target, tuningA, expressive, setRecording, recordRun, saveSheet, libraryScore, pieceTitle],
   );
 
-  const pieceBar = (
-    // The piece label on its own full-width line — pieces arrive from the
-    // Library tab or a practice-set hand-off; there is no in-place upload here.
-    <span className="hint" style={{ display: "block", marginTop: 12 }}>
-      {ownLoading ? (
-        "Loading…"
-      ) : usingOwn ? (
-        <>
-          Your piece: <strong>{own!.title}</strong>
-        </>
-      ) : libraryScore ? (
-        <>
-          From library: <strong>{libraryScore.title}</strong>
-          {libraryScore.composer ? ` · ${libraryScore.composer}` : ""}
-        </>
-      ) : (
-        "Pick a piece from the Library tab to practice it."
-      )}
-    </span>
-  );
+  // Only the empty state says anything here — once a piece is loaded its title
+  // is already on the take's own header, so a second label just repeats it.
+  const pieceBar =
+    ownLoading || havePiece ? null : (
+      <span className="hint" style={{ display: "block", marginTop: 12 }}>
+        Pick a piece from the Library tab to practice it.
+      </span>
+    );
 
   return (
     <div className="panel">
-      {/* A4 here tunes the upload grader; live mode has its own A4 in PlayAlong. */}
-      {mode === "upload" && (
-        <div className="row" style={{ gap: 12, alignItems: "center" }}>
-          <label className="a-ref">
-            A4
-            <Select
-              value={tuningA}
-              onChange={(v) => setTuningA(Number(v))}
-              options={A4_OPTIONS.map((hz) => ({ value: String(hz), label: `${hz} Hz` }))}
-            />
-          </label>
-        </div>
-      )}
-
+      {/* The A4 the grader tunes to is the app-wide one (Settings → Tuning
+          reference) — it is not re-picked per take. */}
       <div className="segmented" role="tablist" aria-label="Practice mode" style={{ marginTop: 12 }}>
         <button
           role="tab"

@@ -24,8 +24,6 @@ import { ReportSummary } from "../scoring/ReportSummary.tsx";
 import { countGrades, runId } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { currentGraderStamp } from "../state/useSkillLevel.ts";
-import { A4_OPTIONS } from "../state/useA4.ts";
-import { Select } from "../ui/Select.tsx";
 
 // OSMD notation, lazy (shared chunk with the library/OMR viewers).
 const ScoreView = lazy(() =>
@@ -522,17 +520,6 @@ export function PlayAlong({
       // The take is played on the full-screen sheet, so bring the result back into view when
       // that closes.
       scrollToScoreOnDone={Boolean(musicXmlUrl || musicXml)}
-      headerRight={
-        <label className="a-ref">
-          A4
-          <Select
-            value={live.a4}
-            onChange={(v) => live.setA4(Number(v))}
-            disabled={busy}
-            options={A4_OPTIONS.map((hz) => ({ value: String(hz), label: `${hz} Hz` }))}
-          />
-        </label>
-      }
       controls={
         <>
           {/* The sheet on the SETUP screen is now a preview — one line of music, at reading
