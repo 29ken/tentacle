@@ -2,8 +2,9 @@
  * Studio session + practice-time store (Zustand).
  *
  * Two halves:
- *   • the durable practice totals (per-day buckets + lifetime) — PERSISTED to
- *     localStorage, same guarded pattern as useHistory/useDailyProgress; and
+ *   • the durable time totals (per-day buckets + lifetime, for practice and for
+ *     breaks alike) — PERSISTED to localStorage, same guarded pattern as
+ *     useHistory/useDailyProgress; and
  *   • the live session ({ startedAt, visibility } + onBreak) — runtime only, NOT
  *     persisted, so a killed app doesn't relaunch with a phantom "open" studio.
  *
@@ -27,6 +28,7 @@ import {
 } from "./studioListener.ts";
 import {
   addMs,
+  BREAK_LIMIT_MS,
   emptyTotals,
   pruneDaily,
   STUDIO_VERSION,
@@ -53,7 +55,13 @@ export interface StudioLeaveSummary {
   wallMs: number;
   tools: string[];
   events: StudioTimelineEvent[];
+  /** Who ended it — the summary explains itself when the studio did. */
+  endedBy: StudioLeaveReason;
 }
+
+/** Why a session ended: the player walked out, or their break ran out and the
+ *  studio closed it for them (BREAK_LIMIT_MS — see BreakScreen). */
+export type StudioLeaveReason = "left" | "break-limit";
 
 /** How a session began: "studio" = the player opened the door themselves;
  *  "ambient" = auto-started in the background by a graded run (ensureAmbient). */
@@ -69,44 +77,62 @@ export interface StudioSession {
 interface Persisted {
   version: number;
   totals: StudioTotals;
+  /** Break time, in the same day buckets. Written since the break screen began
+   *  reporting the day's break total; absent in older blobs, which read empty. */
+  breakTotals?: StudioTotals;
 }
 
-function parseTotals(raw: string | null): StudioTotals {
+/** Both halves of the stored blob — practice time, and time on breaks. */
+interface StoredTime {
+  totals: StudioTotals;
+  breakTotals: StudioTotals;
+}
+
+function emptyStored(): StoredTime {
+  return { totals: emptyTotals(), breakTotals: emptyTotals() };
+}
+
+/** Coerce one persisted totals object; anything malformed reads as empty. */
+function readTotals(value: StudioTotals | undefined): StudioTotals {
+  const daily = value?.daily;
+  const lifetimeMs = value?.lifetimeMs;
+  if (!daily || typeof daily !== "object" || typeof lifetimeMs !== "number") return emptyTotals();
+  // Drop any non-numeric day entries defensively.
+  const clean: Record<string, number> = {};
+  for (const [k, v] of Object.entries(daily)) if (typeof v === "number" && v >= 0) clean[k] = v;
+  return pruneDaily({ daily: clean, lifetimeMs });
+}
+
+function parseStored(raw: string | null): StoredTime {
   try {
-    if (!raw) return emptyTotals();
+    if (!raw) return emptyStored();
     const parsed = JSON.parse(raw) as Partial<Persisted>;
-    const daily = parsed?.totals?.daily;
-    const lifetimeMs = parsed?.totals?.lifetimeMs;
-    if (!daily || typeof daily !== "object" || typeof lifetimeMs !== "number") return emptyTotals();
-    // Drop any non-numeric day entries defensively.
-    const clean: Record<string, number> = {};
-    for (const [k, v] of Object.entries(daily)) if (typeof v === "number" && v >= 0) clean[k] = v;
-    return pruneDaily({ daily: clean, lifetimeMs });
+    return { totals: readTotals(parsed?.totals), breakTotals: readTotals(parsed?.breakTotals) };
   } catch {
-    return emptyTotals();
+    return emptyStored();
   }
 }
 
-function loadTotals(): StudioTotals {
-  if (!canStore()) return emptyTotals();
+function loadStored(): StoredTime {
+  if (!canStore()) return emptyStored();
   try {
-    return parseTotals(localStorage.getItem(scopedKey(KEY)));
+    return parseStored(localStorage.getItem(scopedKey(KEY)));
   } catch {
-    return emptyTotals();
+    return emptyStored();
   }
 }
 
 // Throttle disk writes: the ticker accrues every second, but a tiny JSON blob
 // need not hit storage that often. Flush at most every 10s, and force a flush on
-// the events that matter (leaving the studio, app backgrounding).
+// the events that matter (leaving the studio, app backgrounding, a break ending).
 let lastPersist = 0;
-function persistTotals(totals: StudioTotals, force = false): void {
+function persistTotals(stored: StoredTime, force = false): void {
   if (!canStore()) return;
   const now = Date.now();
   if (!force && now - lastPersist < 10_000) return;
   lastPersist = now;
   try {
-    const payload: Persisted = { version: STUDIO_VERSION, totals };
+    const payload: Persisted = { version: STUDIO_VERSION, ...stored };
     localStorage.setItem(scopedKey(KEY), JSON.stringify(payload));
   } catch {
     /* over quota / disabled — keep the in-memory totals */
@@ -115,8 +141,10 @@ function persistTotals(totals: StudioTotals, force = false): void {
 
 /** Don't bother the student model with sub-minute studio visits. */
 const MIN_RECORD_MS = 60_000;
-/** Below this much practice, leaving is silent — a mis-tap in and straight back
- *  out doesn't deserve a full-screen report. */
+/** Below this much practice, *walking out* is silent — a mis-tap in and straight
+ *  back out doesn't deserve a full-screen report. A session the studio closed on
+ *  an expired break always reports, however little was played: something the
+ *  player didn't ask for happened, and the report is how they hear about it. */
 const MIN_SUMMARY_MS = 10_000;
 /** Journal cap: keeps the leave() payload bounded on marathon sessions. */
 const MAX_TIMELINE_EVENTS = 500;
@@ -124,13 +152,15 @@ const MAX_TIMELINE_EVENTS = 500;
 /**
  * Snapshot the session that is ending. Called from leave() *before* the reset,
  * so it reads the live counters; returns null for a visit too short to report.
+ * `breakMs` comes in already banked (a break still running at the door counts).
  */
-function buildSummary(s: StudioState, session: StudioSession): StudioLeaveSummary | null {
-  if (s.sessionMs < MIN_SUMMARY_MS) return null;
-  // A break still running when they walk out still happened — bank it here too.
-  const breakMs =
-    s.sessionBreakMs +
-    (s.onBreak && s.breakSince != null ? Math.max(0, Date.now() - s.breakSince) : 0);
+function buildSummary(
+  s: StudioState,
+  session: StudioSession,
+  breakMs: number,
+  endedBy: StudioLeaveReason,
+): StudioLeaveSummary | null {
+  if (s.sessionMs < MIN_SUMMARY_MS && endedBy !== "break-limit") return null;
   const started = Date.parse(session.startedAt);
   const wall = Number.isFinite(started) ? Math.max(0, Date.now() - started) : 0;
   return {
@@ -143,6 +173,7 @@ function buildSummary(s: StudioState, session: StudioSession): StudioLeaveSummar
     wallMs: Math.max(wall, s.sessionMs + breakMs),
     tools: s.sessionTools,
     events: s.sessionEvents,
+    endedBy,
   };
 }
 
@@ -175,10 +206,15 @@ interface StudioState {
    *     you have walked away and wrong when you are standing here playing.
    */
   browsing: boolean;
-  /** Date.now() when the current break began — the break screen counts up from
-   *  here. Null whenever the clock is running. */
+  /** Date.now() when the current break began — the break screen counts the five
+   *  minutes down from here. Null whenever the clock is running. */
   breakSince: number | null;
   totals: StudioTotals;
+  /** Wall time spent on breaks, in the same per-day buckets as `totals` and
+   *  persisted beside them: "how long have I been on breaks today" is a question
+   *  about the day, not about the session that happens to be open. Banked as
+   *  each break ends, so a running break is added on top for display. */
+  breakTotals: StudioTotals;
   /** What the player is practising right now ("" in the lobby) — reported to
    *  anyone watching a public/friends studio (see useStudioPresence). */
   activeTool: string;
@@ -215,8 +251,9 @@ interface StudioState {
    *  deliberate one (break screen + practice lock apply from here on). */
   adopt: () => void;
   setActiveTool: (tool: string) => void;
-  /** Close the studio; flushes totals to disk and raises the summary. */
-  leave: () => void;
+  /** Close the studio; flushes totals to disk and raises the summary. Pass
+   *  "break-limit" when the studio closed itself on an expired break. */
+  leave: (reason?: StudioLeaveReason) => void;
   /** Dismiss the summary screen (its "Done"). */
   dismissSummary: () => void;
   setVisibility: (v: StudioVisibility) => void;
@@ -252,9 +289,25 @@ export const useStudioSession = create<StudioState>((set, get) => {
     return next.length > MAX_TIMELINE_EVENTS ? next.slice(-MAX_TIMELINE_EVENTS) : next;
   };
 
-  /** Bank the running break's wall time — call whenever a break ends. */
-  const bankBreak = (s: Pick<StudioState, "breakSince" | "sessionBreakMs">): number =>
-    s.breakSince != null ? s.sessionBreakMs + Math.max(0, Date.now() - s.breakSince) : s.sessionBreakMs;
+  /** Bank the running break's wall time — call whenever a break ends. It lands
+   *  in two places: this session's tally (for the summary) and today's bucket
+   *  (which outlives the session). Both are unchanged when no break is running. */
+  const bankBreak = (
+    s: Pick<StudioState, "breakSince" | "sessionBreakMs" | "breakTotals">,
+    capMs = Infinity,
+  ): Pick<StudioState, "sessionBreakMs" | "breakTotals"> => {
+    if (s.breakSince == null) return { sessionBreakMs: s.sessionBreakMs, breakTotals: s.breakTotals };
+    const ms = Math.min(Math.max(0, Date.now() - s.breakSince), capMs);
+    return { sessionBreakMs: s.sessionBreakMs + ms, breakTotals: addMs(s.breakTotals, ms) };
+  };
+
+  /** Force today's break bucket to disk when a break just added to it — the 10s
+   *  accrual throttle would otherwise lose it if the app dies before the next
+   *  tick, and this runs at most once per break rather than once per second. */
+  const persistBankedBreak = (before: StudioTotals): void => {
+    const { totals, breakTotals } = get();
+    if (breakTotals !== before) persistTotals({ totals, breakTotals }, true);
+  };
 
   /** Reset every per-session field and open a fresh session. */
   const begin = (visibility: StudioVisibility, origin: StudioOrigin) => {
@@ -280,7 +333,7 @@ export const useStudioSession = create<StudioState>((set, get) => {
     breakManual: false,
     browsing: false,
     breakSince: null,
-    totals: loadTotals(),
+    ...loadStored(),
     activeTool: "",
     sessionMs: 0,
     sessionTools: [],
@@ -318,10 +371,22 @@ export const useStudioSession = create<StudioState>((set, get) => {
         return { activeTool, sessionTools, sessionEvents };
       }),
 
-    leave: () => {
+    leave: (reason) => {
       const state = get();
       const { session, sessionMs, sessionTools, sessionEvents, totals } = state;
-      persistTotals(totals, true);
+      // Anything but the explicit reason is a plain walk-out — leave() is also
+      // wired straight to buttons, so treat an unexpected argument as "left".
+      const endedBy: StudioLeaveReason = reason === "break-limit" ? "break-limit" : "left";
+      // A break still running at the door still happened: bank it before the
+      // reset, so it reaches both the summary and today's break bucket. On the
+      // expiry path it is banked at the limit, never past it — a phone that
+      // slept through the break wakes, expires, and would otherwise book the
+      // whole night as break time, when the break itself ended at five minutes.
+      const { sessionBreakMs, breakTotals } = bankBreak(
+        state,
+        endedBy === "break-limit" ? BREAK_LIMIT_MS : undefined,
+      );
+      persistTotals({ totals, breakTotals }, true);
       // Always collect (and thereby stop) the passive listener, even for
       // sessions too short to post — it must not keep observing after leave.
       const observation = takeStudioObservation();
@@ -348,7 +413,8 @@ export const useStudioSession = create<StudioState>((set, get) => {
         sessionTools: [],
         sessionEvents: [],
         sessionBreakMs: 0,
-        summary: session ? buildSummary(state, session) : null,
+        breakTotals,
+        summary: session ? buildSummary(state, session, sessionBreakMs, endedBy) : null,
       });
     },
 
@@ -357,22 +423,28 @@ export const useStudioSession = create<StudioState>((set, get) => {
     setVisibility: (visibility) =>
       set((s) => (s.session ? { session: { ...s.session, visibility } } : s)),
 
-    setBreak: (onBreak) =>
+    setBreak: (onBreak) => {
+      const before = get().breakTotals;
       set((s) => {
         if (s.onBreak === onBreak) return s;
         // A chosen break outranks the detector — only resume() ends one, so a
         // note played while the break screen is up can't restart the clock.
         if (!onBreak && s.breakManual) return s;
+        const banked = onBreak ? null : bankBreak(s);
         return {
           onBreak,
           breakManual: false,
           breakSince: onBreak ? Date.now() : null,
-          sessionBreakMs: onBreak ? s.sessionBreakMs : bankBreak(s),
+          sessionBreakMs: banked ? banked.sessionBreakMs : s.sessionBreakMs,
+          breakTotals: banked ? banked.breakTotals : s.breakTotals,
           sessionEvents: journal(s, onBreak ? "break_start" : "break_end"),
         };
-      }),
+      });
+      persistBankedBreak(before);
+    },
 
-    setBrowsing: (browsing) =>
+    setBrowsing: (browsing) => {
+      const before = get().breakTotals;
       set((s) => {
         if (!s.session || s.browsing === browsing) return s;
         if (browsing) {
@@ -402,10 +474,12 @@ export const useStudioSession = create<StudioState>((set, get) => {
           browsing,
           onBreak: false,
           breakSince: null,
-          sessionBreakMs: bankBreak(s),
+          ...bankBreak(s),
           sessionEvents: journal(s, "break_end"),
         };
-      }),
+      });
+      persistBankedBreak(before);
+    },
 
     startBreak: () =>
       set((s) => {
@@ -425,46 +499,60 @@ export const useStudioSession = create<StudioState>((set, get) => {
       // BREAK_AFTER_MS, so without this the next tick would immediately re-break
       // (nothing has fed the signal — the lobby mic monitor is released on break).
       markPlaying();
+      const before = get().breakTotals;
       set((s) => {
         if (!s.onBreak) return s;
         return {
           onBreak: false,
           breakManual: false,
           breakSince: null,
-          sessionBreakMs: bankBreak(s),
+          ...bankBreak(s),
           sessionEvents: journal(s, "break_end"),
         };
       });
+      persistBankedBreak(before);
     },
 
     accrue: (ms) => {
       if (!(ms > 0)) return;
       const totals = addMs(get().totals, ms);
-      persistTotals(totals);
+      persistTotals({ totals, breakTotals: get().breakTotals });
       const sessionMs = get().sessionMs + ms;
       setStudioListenerActiveMs(sessionMs); // keep the listener's fatigue clock in step
       set({ totals, sessionMs });
     },
 
-    flush: () => persistTotals(get().totals, true),
+    flush: () => persistTotals({ totals: get().totals, breakTotals: get().breakTotals }, true),
   };
 });
+
+/** Add one set of day buckets into another — both halves absorb the same way. */
+function mergeTotals(cur: StudioTotals, anon: StudioTotals): StudioTotals {
+  const daily = { ...cur.daily };
+  for (const [day, ms] of Object.entries(anon.daily)) daily[day] = (daily[day] ?? 0) + ms;
+  return pruneDaily({ daily, lifetimeMs: cur.lifetimeMs + anon.lifetimeMs });
+}
+
+function isEmpty(t: StudioTotals): boolean {
+  return t.lifetimeMs <= 0 && Object.keys(t.daily).length === 0;
+}
 
 accountScope.register({
   // The live session (if any) keeps running — only whose totals we accrue
   // into changes with the scope.
-  reload: () => useStudioSession.setState({ totals: loadTotals() }),
+  reload: () => useStudioSession.setState(loadStored()),
   absorbAnon: (readAnon) => {
-    const anon = parseTotals(readAnon(KEY));
-    if (anon.lifetimeMs <= 0 && Object.keys(anon.daily).length === 0) return;
+    const anon = parseStored(readAnon(KEY));
+    if (isEmpty(anon.totals) && isEmpty(anon.breakTotals)) return;
     // One-time absorption of time accrued signed out on this device, so the
     // buckets are disjoint accruals: summing is correct (unlike the account
     // backup's re-mergeable snapshots, where max wins).
-    const cur = useStudioSession.getState().totals;
-    const daily = { ...cur.daily };
-    for (const [day, ms] of Object.entries(anon.daily)) daily[day] = (daily[day] ?? 0) + ms;
-    const totals = pruneDaily({ daily, lifetimeMs: cur.lifetimeMs + anon.lifetimeMs });
-    persistTotals(totals, true);
-    useStudioSession.setState({ totals });
+    const cur = useStudioSession.getState();
+    const stored: StoredTime = {
+      totals: mergeTotals(cur.totals, anon.totals),
+      breakTotals: mergeTotals(cur.breakTotals, anon.breakTotals),
+    };
+    persistTotals(stored, true);
+    useStudioSession.setState(stored);
   },
 });

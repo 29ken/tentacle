@@ -11,11 +11,34 @@ import { canStore } from "./canStore.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
 
+/**
+ * UI style ("skin") — a whole visual identity, orthogonal to light/dark:
+ *  - "classic":  the shipped UI, untouched (no data-skin attribute at all).
+ *  - others:     complete second design systems (tokens + new shell chrome +
+ *                hero home) living under `html[data-skin=<id>]` in skins/*.css.
+ * Each identity ships BOTH a light and a dark variant, so the mode axis keeps
+ * meaning whatever the skin.
+ */
+export type Skin = "classic" | "deep" | "hall" | "atelier" | "nocturne";
+export const SKIN_IDS: Skin[] = ["classic", "deep", "hall", "atelier", "nocturne"];
+
 const KEY = "tentacle.theme";
+const SKIN_KEY = "tentacle.skin";
 const CB_KEY = "tentacle.colorblind";
 const SCALE_KEY = "tentacle.textScale";
 const LIGHT_BG = "#e8dbc0";
 const DARK_BG = "#100c0a";
+
+/** Surface color per skin × appearance — keeps <meta theme-color> and the native
+ *  status bar in step with whichever world is active (mirrors each skin's
+ *  --md-surface in skins/<id>.css — skins.test.ts holds the two in sync). */
+export const SKIN_BG: Record<Skin, { light: string; dark: string }> = {
+  classic: { light: LIGHT_BG, dark: DARK_BG },
+  deep: { light: "#e3edec", dark: "#04080f" },
+  hall: { light: "#ece2d5", dark: "#0d0a09" },
+  atelier: { light: "#f2e7d2", dark: "#140d07" },
+  nocturne: { light: "#e9ecf4", dark: "#060911" },
+};
 
 function load(): ThemeMode {
   // Dark-first: a fresh install opens dark (the site's default look).
@@ -42,12 +65,26 @@ export function resolveTheme(mode: ThemeMode, sysDark: boolean): "light" | "dark
   return mode;
 }
 
+function loadSkin(): Skin {
+  if (!canStore()) return "classic";
+  try {
+    const v = localStorage.getItem(SKIN_KEY);
+    return v && v !== "classic" && (SKIN_IDS as string[]).includes(v) ? (v as Skin) : "classic";
+  } catch {
+    return "classic";
+  }
+}
+
 /** Push the effective theme into the DOM, browser chrome, and native status bar. */
-function apply(mode: ThemeMode): void {
+function apply(mode: ThemeMode, skin: Skin): void {
   if (typeof document === "undefined") return;
   const effective = resolveTheme(mode, systemPrefersDark());
   document.documentElement.classList.toggle("dark", effective === "dark");
-  const bg = effective === "dark" ? DARK_BG : LIGHT_BG;
+  // Classic renders with NO attribute, so every existing selector is untouched;
+  // the new identities live entirely under html[data-skin=…].
+  if (skin === "classic") document.documentElement.removeAttribute("data-skin");
+  else document.documentElement.setAttribute("data-skin", skin);
+  const bg = SKIN_BG[skin][effective];
   document.querySelectorAll('meta[name="theme-color"]').forEach((m) => {
     m.setAttribute("content", bg);
   });
@@ -108,6 +145,9 @@ function applyTextScale(scale: number): void {
 interface ThemeState {
   mode: ThemeMode;
   setMode: (mode: ThemeMode) => void;
+  /** Active UI style — "classic" or one of the skin identities (drives html[data-skin]). */
+  skin: Skin;
+  setSkin: (skin: Skin) => void;
   /** Opt-in colorblind-safe grade palette (drives html[data-cb]). */
   colorblind: boolean;
   setColorblind: (on: boolean) => void;
@@ -116,7 +156,7 @@ interface ThemeState {
   setTextScale: (scale: number) => void;
 }
 
-export const useTheme = create<ThemeState>((set) => ({
+export const useTheme = create<ThemeState>((set, get) => ({
   mode: load(),
   setMode: (mode) => {
     if (canStore()) {
@@ -126,8 +166,20 @@ export const useTheme = create<ThemeState>((set) => ({
         /* ignore */
       }
     }
-    apply(mode);
+    apply(mode, get().skin);
     set({ mode });
+  },
+  skin: loadSkin(),
+  setSkin: (skin) => {
+    if (canStore()) {
+      try {
+        localStorage.setItem(SKIN_KEY, skin);
+      } catch {
+        /* ignore */
+      }
+    }
+    apply(get().mode, skin);
+    set({ skin });
   },
   colorblind: loadColorblind(),
   setColorblind: (on) => {
@@ -158,13 +210,14 @@ export const useTheme = create<ThemeState>((set) => ({
 
 /** Apply the persisted theme at startup and track the OS while in System mode. */
 export function initTheme(): void {
-  apply(useTheme.getState().mode);
+  apply(useTheme.getState().mode, useTheme.getState().skin);
   applyColorblind(useTheme.getState().colorblind);
   applyTextScale(useTheme.getState().textScale);
   if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const onChange = () => {
-      if (useTheme.getState().mode === "system") apply("system");
+      const s = useTheme.getState();
+      if (s.mode === "system") apply("system", s.skin);
     };
     if (typeof mq.addEventListener === "function") mq.addEventListener("change", onChange);
   }

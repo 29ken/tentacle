@@ -25,6 +25,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from statistics import pstdev
 
+from . import diagnostic
 from .behavior import Experiment, assignment_arm
 from .model import (
     Goal,
@@ -296,6 +297,12 @@ def _parse_iso(ts: str):
 # ---------------------------------------------------------------------------
 
 
+# Skills no generic extractor can read off a take, but that a TARGETED drill makes
+# observable — the drill is constructed so its own accuracy is the skill. Seeded only
+# when a diagnostic probe declares them (see the drill block in extract_observations).
+_DRILL_SKILLS: frozenset[str] = frozenset({"shifting", "string_crossing"})
+
+
 def extract_observations(session: PracticeSession) -> dict[str, tuple[float, float, str]]:
     """Read every analysis payload on the session and produce per-skill
     observations as (value 0-100, weight, source). ``source`` is the modality
@@ -306,6 +313,10 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
 
     obs: dict[str, list[tuple[float, float, str]]] = {}
     piece_difficulty = _piece_difficulty(session)
+    # A diagnostic probe declares exactly which skills it is allowed to seed. Outside
+    # the placement this is None and nothing is filtered — ordinary practice still
+    # seeds everything it legitimately observes.
+    probe_reveals = diagnostic.reveals_for(session.metadata.get("diagnostic_probe"))
 
     def add(skill: str, value: float, weight: float, source: str) -> None:
         # Graded takes are difficulty-adjusted (a hard piece played well means more);
@@ -410,10 +421,11 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
         # flagged octave that is also badly off within the octave counts wrong.
         # Full weight — a direct per-note count — but only when the score-to-audio
         # alignment is trustworthy (see _alignment_ok).
+        accuracy: float | None = None
         if acc_rows and aligned:
             correct = sum(1 for n in acc_rows if _note_correct(n))
-            add("note_accuracy", 100.0 * correct / len(acc_rows),
-                float(len(acc_rows)), "graded_take")
+            accuracy = 100.0 * correct / len(acc_rows)
+            add("note_accuracy", accuracy, float(len(acc_rows)), "graded_take")
 
         # Rhythm accuracy — and the tempo-stability strand below — are read off
         # the same score-to-audio grid that `_alignment_ok` judges. When that grid
@@ -483,6 +495,20 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
         # AGC flattens loudness); tone needs a spectral timbre model. Both are
         # declared teacher-observable (blind spots) in skills.py rather than faked.
 
+        # Targeted-drill skills. `shifting` and `string_crossing` have no generic
+        # extractor — nothing in a performance report says "that was a shift" — which
+        # is why skills.py declared them vision/teacher-only. A DRILL changes that:
+        # the shift-and-return exercise is built so every second note is the landing
+        # after a shift, and the bariolage so every note is a crossing. On those
+        # exercises the take's own accuracy IS the skill, the same argument that makes
+        # the reference-free bow take honest (a known target). Only fires for a probe
+        # that declares the skill, so ordinary practice never fakes these.
+        if probe_reveals and aligned:
+            for skill in sorted(probe_reveals & _DRILL_SKILLS):
+                parts = [v for v in (intonation, accuracy) if isinstance(v, (int, float))]
+                if parts:
+                    add(skill, sum(parts) / len(parts), float(len(acc_rows)), "graded_take")
+
         # A take explicitly flagged as a first read also observes sight reading:
         # how well they held pitch and time on a piece they'd never seen.
         #
@@ -506,6 +532,14 @@ def extract_observations(session: PracticeSession) -> dict[str, tuple[float, flo
     # the source credited is the one that contributed the most weight.
     out: dict[str, tuple[float, float, str]] = {}
     for skill, triples in obs.items():
+        # A diagnostic probe seeds ONLY what it declares. Without this the probes
+        # cross-contaminate: the slow intonation probe emitted rhythm and
+        # tempo_stability (and, being source="scales", took the tempo-adherence
+        # penalty against a tempo its own instructions tell the player to ignore),
+        # while the timing probe re-seeded intonation at a faster tempo. Isolating
+        # here rather than in the client keeps it true for any future renderer.
+        if probe_reveals is not None and skill not in probe_reveals:
+            continue
         total_w = sum(w for _, w, _ in triples)
         value = sum(v * w for v, w, _ in triples) / total_w
         src_w: dict[str, float] = {}

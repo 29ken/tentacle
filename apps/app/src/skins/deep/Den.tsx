@@ -1,0 +1,321 @@
+/**
+ * The Den ("the Ledge") — The Deep's collection, as a place instead of a list.
+ * Heavy accreted treasures (hours) REST on the basalt shelf in a tier arc;
+ * light-line pieces (streak) FLOAT above on kelp tethers. Locked rungs sit in
+ * place as crusted concretions whose glow seams lengthen with progress —
+ * anticipation rendered in the crust. Inky idles beside whichever shell you're
+ * closest to opening; that is the only nudge this system gives.
+ *
+ * Also the ceremony gate: the one-time vignettes (hatch / first encounter)
+ * play here, and pending retrievals surface as a glowing shell at the den
+ * mouth — mined, not shown.
+ *
+ * Portalled to <body> (same stacking lesson as SkinCollection).
+ */
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { ArrowLeftIcon } from "../../ui/icons.tsx";
+import { tapLight } from "../../ui/haptics.ts";
+import {
+  HOUR_MILESTONES,
+  MILESTONES,
+  STREAK_MILESTONES,
+  isEarned,
+  milestoneFrac,
+  milestoneValue,
+  type HeroStats,
+  type Milestone,
+} from "../milestones.ts";
+import { useHistory } from "../../state/useHistory.ts";
+import { useStudioSession } from "../../state/useStudioSession.ts";
+import { dayKey } from "../../state/studioTime.ts";
+import { awardItems, pendingAwards, useDeepAwards, type AwardItem } from "./awards.ts";
+import { placeDen, type DenItem, type PlacedItem } from "./denLayout.ts";
+import { Den3D } from "./three/Den3D.tsx";
+import { SUBSTITUTED, treasureImg } from "./treasureImg.ts";
+import { pendingCeremonies, useDeepState } from "./deepState.ts";
+import { inkyStage } from "./inkyStages.ts";
+import { Ceremony, EncounterVignette, HatchVignette, type CeremonyItem } from "./Ceremony.tsx";
+import { useInkyDefault } from "./InkyHero.tsx";
+import { TreasureViewer3D } from "./three/CeremonyStage3D.tsx";
+import { Concretion, TreasureArt, TreasureDefs } from "./treasures.tsx";
+
+/** A milestone rung dressed for the ceremony stage / the lift overlay. */
+function milestoneItem(m: Milestone): CeremonyItem {
+  return {
+    id: m.id,
+    artId: m.id,
+    name: m.names.deep,
+    subtitle:
+      m.axis === "hours" ? `${m.threshold} hours at depth` : `${m.threshold} consecutive days`,
+  };
+}
+
+export function Den({
+  stats,
+  onClose,
+}: {
+  stats: HeroStats;
+  onClose: () => void;
+}) {
+  const deep = useDeepState();
+  const inkySrc = useInkyDefault();
+  const awards = useDeepAwards();
+  const [vignette, setVignette] = useState<"hatch" | "encounter" | null>(null);
+  const [queue, setQueue] = useState<CeremonyItem[] | null>(null); // active ceremony run
+  const [lifted, setLifted] = useState<CeremonyItem | null>(null); // earned treasure inspection
+  const [liftSvg, setLiftSvg] = useState(false); // WebGL refused → SVG turntable
+  const [scene3d, setScene3d] = useState(true); // the shelf renders in 3D until WebGL says no
+  const [peek, setPeek] = useState<string | null>(null); // locked shell fraction chip
+  const scroller = useRef<HTMLDivElement | null>(null);
+  // The rarest rung of a run gets the full approach; the rest play abbreviated.
+  const fullCeremonyId = useRef<string | null>(null);
+
+  // Adoption + the honors scan are idempotent; the vignettes play once, here.
+  useEffect(() => {
+    deep.ensureAdopted(stats);
+    useDeepAwards
+      .getState()
+      .sync(useHistory.getState().runs, useStudioSession.getState().totals, dayKey());
+    const s = useDeepState.getState();
+    if (!s.encounterSeen && s.adopted != null) setVignette("encounter");
+    else if (!s.hatchSeen && inkyStage(stats) !== "egg") setVignette("hatch");
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on open
+  }, []);
+
+  // Esc closes; focus lands on Back (same dialog manners as SkinCollection).
+  // Two separate mount-once effects: onClose is an inline arrow whose identity
+  // changes every parent render (and the parent re-renders once a second during
+  // a live studio session), so an effect keyed on it would re-steal focus —
+  // including from a live ceremony overlay.
+  const backRef = useRef<HTMLButtonElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCloseRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  useEffect(() => {
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    backRef.current?.focus();
+    return () => prev?.focus();
+  }, []);
+
+  // One unified retrieval queue: ladder rungs first (rarest leads), then the
+  // playing honors, oldest kind first.
+  const pending: CeremonyItem[] = [
+    ...pendingCeremonies(stats, deep.collected).map(milestoneItem),
+    ...pendingAwards(awards),
+  ];
+
+  // Inky idles beside the closest-to-open locked shell (or by the den mouth).
+  const nearest = useMemo(() => {
+    const locked = [...HOUR_MILESTONES, ...STREAK_MILESTONES].filter((m) => !isEarned(m, stats));
+    if (locked.length === 0) return null;
+    return locked.reduce((a, b) => (milestoneFrac(b, stats) > milestoneFrac(a, stats) ? b : a));
+  }, [stats]);
+  // Everything on one shelf, in screen fractions: the light line floats, the
+  // accretion line rests, the playing honors line the near ledge.
+  const placed = useMemo(() => {
+    const rung = (m: Milestone): DenItem => {
+      const earned = isEarned(m, stats);
+      const collected = deep.collected.includes(m.id);
+      return {
+        id: m.id,
+        artId: m.id,
+        kind: earned ? (collected ? "earned" : "awaiting") : "locked",
+        seam: milestoneFrac(m, stats),
+        label: earned
+          ? `${m.names.deep} — earned`
+          : `${m.names.deep} — ${Math.floor(milestoneValue(m, stats))} of ${m.threshold}${m.axis === "hours" ? " hours" : " days"}`,
+        peek: earned
+          ? undefined
+          : `${Math.floor(milestoneValue(m, stats))}/${m.threshold}${m.axis === "hours" ? "h" : "d"}`,
+      };
+    };
+    const honor = (a: AwardItem): DenItem => ({
+      id: a.id,
+      artId: a.artId,
+      kind: a.earned ? "earned" : "locked",
+      seam: a.frac ?? 0,
+      label: `${a.name} — ${a.subtitle}`,
+      peek: a.earned ? a.peek : a.subtitle,
+    });
+    return placeDen([
+      STREAK_MILESTONES.map(rung),
+      HOUR_MILESTONES.map(rung),
+      awardItems(awards).map(honor),
+    ]);
+  }, [stats, deep.collected, awards]);
+
+  const inkyAt = useMemo(() => {
+    const slot = nearest ? placed.find((p) => p.id === nearest.id) : null;
+    if (!slot) return { nx: 0.5, ny: 0.62 };
+    // just off his shoulder, kept clear of the screen edges
+    return { nx: Math.min(0.88, Math.max(0.12, slot.nx + 0.08)), ny: slot.ny - 0.02 };
+  }, [nearest, placed]);
+
+  const startRetrievals = () => {
+    tapLight();
+    fullCeremonyId.current = pending[0]?.id ?? null;
+    setQueue(pending);
+  };
+
+  const finishOne = () => {
+    if (!queue || queue.length === 0) return setQueue(null);
+    const [done, ...rest] = queue;
+    // Route to the right ledger: ladder rungs live in deepState, honors in awards.
+    if (MILESTONES.some((m) => m.id === done.id)) deep.markCollected(done.id);
+    else useDeepAwards.getState().markCollected(done.id);
+    setQueue(rest.length > 0 ? rest : null);
+  };
+
+  const openLift = (it: PlacedItem) => {
+    tapLight();
+    const m = MILESTONES.find((x) => x.id === it.id);
+    setLifted(
+      m
+        ? milestoneItem(m)
+        : { id: it.id, artId: it.artId, name: it.label.split(" — ")[0], subtitle: it.label.split(" — ")[1] ?? "" },
+    );
+  };
+
+  return createPortal(
+    <div className="sk-collection den" role="dialog" aria-modal="true" aria-label="The den">
+      <header className="sk-collection-top">
+        <button
+          ref={backRef}
+          className="sk-iconbtn"
+          aria-label="Back"
+          onClick={() => {
+            tapLight();
+            onClose();
+          }}
+        >
+          <ArrowLeftIcon />
+        </button>
+        <div className="sk-collection-heading">
+          <span className="sk-label">The Deep</span>
+          <h1 className="sk-collection-title">The Den</h1>
+        </div>
+      </header>
+
+      {/* The shelf: real objects in one WebGL context, with DOM hit targets on
+          the very same screen fractions (see denLayout). */}
+      <div className={["den-stage", scene3d ? "has-3d" : ""].join(" ")} ref={scroller}>
+        {scene3d && <Den3D items={placed} onUnavailable={() => setScene3d(false)} />}
+
+        {placed.map((it) => (
+          <button
+            key={it.id}
+            className={["den-hit", `is-${it.kind}`, peek === it.id ? "is-peeking" : ""].join(" ")}
+            style={{ left: `${it.nx * 100}%`, top: `${it.ny * 100}%` }}
+            aria-label={it.label}
+            onClick={() => (it.kind === "earned" ? openLift(it) : setPeek(peek === it.id ? null : it.id))}
+          >
+            {it.kind === "earned" && treasureImg(it.artId) ? (
+              <img
+                className={["den-photo", SUBSTITUTED.has(it.artId) ? "is-stand-in" : ""].join(" ")}
+                src={treasureImg(it.artId)}
+                alt=""
+                aria-hidden="true"
+                draggable={false}
+              />
+            ) : (
+              <svg className="den-hit-art" viewBox="-20 -20 40 40" aria-hidden="true">
+                <TreasureDefs />
+                {it.kind === "earned" ? <TreasureArt id={it.artId} /> : <Concretion seam={it.seam} />}
+              </svg>
+            )}
+            {it.peek && peek === it.id && <span className="den-chip">{it.peek}</span>}
+          </button>
+        ))}
+
+        {/* Inky, idling beside whatever you are closest to opening */}
+        <img
+          className="den-inky"
+          src={inkySrc}
+          alt=""
+          aria-hidden="true"
+          style={{ left: `${inkyAt.nx * 100}%`, top: `${inkyAt.ny * 100}%` }}
+        />
+
+        {/* what Inky brought back, waiting at the den mouth */}
+        {pending.length > 0 && !queue && (
+          <button className="den-pending" onClick={startRetrievals}>
+            <span className="den-pending-shell" aria-hidden="true">
+              <svg viewBox="-20 -20 40 40">
+                <TreasureDefs />
+                <Concretion seam={1} />
+              </svg>
+            </span>
+            <span className="den-pending-label">
+              {pending.length === 1 ? "Something is waiting" : `${pending.length} waiting`}
+            </span>
+          </button>
+        )}
+      </div>
+      <p className="den-hint">
+        {pending.length > 0
+          ? "Tap the shell at the den mouth."
+          : nearest
+            ? `Nearest: ${nearest.names.deep} — ${Math.floor(milestoneValue(nearest, stats))}/${nearest.threshold}${nearest.axis === "hours" ? "h" : "d"}`
+            : "The den is complete."}
+      </p>
+
+      {/* earned-treasure inspection: lift into the light, no re-pry */}
+      {lifted && (
+        <button className="den-lift" onClick={() => setLifted(null)} aria-label="Put it back">
+          {treasureImg(lifted.artId) ? (
+            <img className="den-lift-photo" src={treasureImg(lifted.artId)} alt="" aria-hidden="true" />
+          ) : !liftSvg ? (
+            <TreasureViewer3D artId={lifted.artId} onUnavailable={() => setLiftSvg(true)} />
+          ) : (
+            <svg viewBox="0 0 200 150" aria-hidden="true">
+              <TreasureDefs />
+              <circle cx="100" cy="64" r="44" fill="var(--sk-hero-glow)" opacity="0.12" />
+              <g transform="translate(100 64) scale(2.2)">
+                <g className="cer-turn">
+                  <TreasureArt id={lifted.artId} />
+                </g>
+              </g>
+            </svg>
+          )}
+          <span className="cer-card-name">{lifted.name}</span>
+          <span className="cer-card-sub">{lifted.subtitle}</span>
+        </button>
+      )}
+
+      {vignette === "hatch" && (
+        <HatchVignette
+          onDone={() => {
+            useDeepState.getState().markHatchSeen();
+            setVignette(null);
+          }}
+        />
+      )}
+      {vignette === "encounter" && (
+        <EncounterVignette
+          hours={stats.lifetimeMin / 60}
+          onDone={() => {
+            useDeepState.getState().markEncounterSeen();
+            setVignette(null);
+          }}
+        />
+      )}
+
+      {queue && queue.length > 0 && (
+        <Ceremony
+          key={queue[0].id}
+          item={queue[0]}
+          abbreviated={queue[0].id !== fullCeremonyId.current}
+          onDone={finishOne}
+        />
+      )}
+    </div>,
+    document.body,
+  );
+}

@@ -113,6 +113,27 @@ export function CheckIcon(_: IconProps) {
   );
 }
 
+export function ClockIcon(_: IconProps) {
+  return (
+    <svg {...base} aria-hidden="true">
+      <circle cx="12" cy="12" r="8" />
+      <path d="M12 7.5V12l3 2" />
+    </svg>
+  );
+}
+
+/** Achievements — a two-handled cup on a stem. */
+export function TrophyIcon(_: IconProps) {
+  return (
+    <svg {...base} aria-hidden="true">
+      <path d="M7 4h10v5a5 5 0 0 1-10 0z" />
+      <path d="M7 6H4.5A2.5 2.5 0 0 0 7 8.5" />
+      <path d="M17 6h2.5A2.5 2.5 0 0 1 17 8.5" />
+      <path d="M12 14v5M9.5 19h5" />
+    </svg>
+  );
+}
+
 export function TuningForkIcon(_: IconProps) {
   return (
     <svg {...base} aria-hidden="true">

@@ -76,6 +76,30 @@ export function pruneDaily(totals: StudioTotals, keep: number = MAX_DAILY_DAYS):
   return { daily, lifetimeMs: totals.lifetimeMs };
 }
 
+/* --- Breaks --------------------------------------------------------------
+   A break is a fixed five minutes, not an open-ended pause. Once it runs out
+   the studio closes the session itself (see BreakScreen) instead of leaving a
+   stopped clock up for the rest of the afternoon: a session you walked away
+   from an hour ago is over, and ending it there is what keeps the summary —
+   and the day's totals it feeds — honest. */
+
+/** How long a break runs before the session wraps itself up. */
+export const BREAK_LIMIT_MS = 5 * 60_000;
+/** The tail of the countdown, shown in red: come back now, or it closes. */
+export const BREAK_URGENT_MS = 60_000;
+
+/**
+ * Ms left on the break countdown, clamped to [0, BREAK_LIMIT_MS].
+ *
+ * Derived from the wall clock rather than counted down tick by tick, so a phone
+ * that slept through the break comes back to the truth (and expires straight
+ * away) instead of to a timer that quietly stopped with the screen.
+ */
+export function breakRemainingMs(since: number | null, now: number): number {
+  if (since == null) return BREAK_LIMIT_MS;
+  return Math.min(BREAK_LIMIT_MS, Math.max(0, since + BREAK_LIMIT_MS - now));
+}
+
 /** Clock-style duration so the live practice clock visibly ticks the seconds:
  *  "0:45", "1:00", "23:30" under an hour; "1:23:05" once past an hour. */
 export function formatDuration(ms: number): string {
@@ -161,6 +185,63 @@ export function buildStudioTimeline(
     else out.push({ ...m, durationMs });
   }
   return out;
+}
+
+/** One activity's whole share of a session, as the leave summary reports it. */
+export interface StudioActivity {
+  kind: "lobby" | "tool";
+  /** What to call it — already folded (e.g. "Scales", "Repertoire"). */
+  label: string;
+  /** The journal name behind it, to look an icon up by: the longest-running of
+   *  the names that folded into this row. */
+  iconKey: string;
+  /** Every stretch of it, added up, in wall ms. */
+  totalMs: number;
+}
+
+/**
+ * Fold the session's stretches into one line per activity — how the summary
+ * reports a visit. Nobody wants a blow-by-blow of eleven tool switches; they
+ * want "scales 20m, repertoire 35m, tuning 2m".
+ *
+ * `rename` maps a journaled tool name onto the activity it belongs to, so two
+ * doors into the same room (a "Fundamentals" tap and a "Scales & arpeggios"
+ * practice-set step) come out as one row. Breaks are dropped: they aren't work,
+ * and the summary already reports them as their own headline number — which
+ * also makes these rows add up to the session total.
+ *
+ * Longest first, since "where did the time go" is the question being asked.
+ */
+export function tallyStudioActivity(
+  segments: readonly StudioSegment[],
+  rename: (label: string) => string = (l) => l,
+): StudioActivity[] {
+  const byLabel = new Map<string, StudioActivity & { iconMs: number }>();
+  for (const seg of segments) {
+    if (seg.kind === "break") continue;
+    const label = rename(seg.label);
+    const row = byLabel.get(label);
+    if (!row) {
+      byLabel.set(label, {
+        kind: seg.kind,
+        label,
+        iconKey: seg.label,
+        iconMs: seg.durationMs,
+        totalMs: seg.durationMs,
+      });
+      continue;
+    }
+    row.totalMs += seg.durationMs;
+    // The row wears the face of whichever stretch it mostly was.
+    if (seg.durationMs > row.iconMs) {
+      row.kind = seg.kind;
+      row.iconKey = seg.label;
+      row.iconMs = seg.durationMs;
+    }
+  }
+  return [...byLabel.values()]
+    .sort((a, b) => b.totalMs - a.totalMs)
+    .map(({ iconMs: _iconMs, ...row }) => row);
 }
 
 /** Coarse total for profiles / the leaderboard: "45m", "3h", "12h 30m". Whole

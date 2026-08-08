@@ -3173,7 +3173,9 @@ html.dark .score-wrap {
 }
 
 /* Detail actions — scale cleanly: a full-width primary on a phone with the
-   secondary actions wrapping below; one tidy row when there's room. */
+   secondary actions wrapping below; one tidy row when there's room. The two
+   ways to play a piece (live, or by uploading a take) travel together as a
+   pair; the file actions sit apart from them. */
 .library-actions {
   display: flex;
   flex-direction: column;
@@ -3181,8 +3183,20 @@ html.dark .score-wrap {
   margin-top: 16px;
 }
 
+.library-actions-play {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 .library-play {
   width: 100%;
+  order: 1; /* the primary leads on a phone */
+}
+
+.library-score-upload {
+  width: 100%;
+  order: 2;
 }
 
 .library-actions-secondary {
@@ -3199,9 +3213,21 @@ html.dark .score-wrap {
     justify-content: space-between;
   }
 
+  .library-actions-play {
+    order: 2; /* the play pair sits on the right */
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+
   .library-play {
     width: auto;
-    order: 2; /* primary sits on the right */
+    order: 2; /* primary sits on the right of the pair */
+  }
+
+  .library-score-upload {
+    width: auto;
+    order: 1; /* …with "score a recording" just to its left */
   }
 
   .library-actions-secondary {
@@ -3736,10 +3762,10 @@ html.dark .score-wrap {
 /* ----------------------------------------------------------------------------
    17. GAMIFICATION — quests, streak, badges (the cute layer)
    -------------------------------------------------------------------------- */
-/* Home widget strip — two tiles, one tap opens Quests */
+/* Home widget strip — streak · this week · today, one tap opens Quests */
 .home-widgets {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 12px;
   width: 100%;
   max-width: 560px;
@@ -3854,6 +3880,77 @@ html.dark .score-wrap {
 .widget-today .level-ring {
   grid-row: 1 / 4;
   grid-column: 2;
+}
+
+/* "This week" tile — the studio clock's Monday-started practice total, with a
+   quiet glyph standing where the streak flame and the level ring stand. */
+.widget-glyph {
+  display: inline-flex;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface-variant);
+}
+
+.widget-glyph svg {
+  width: 19px;
+  height: 19px;
+}
+
+/* Three tiles across a phone can't hold the side-by-side glyph + figures layout
+   (the week dots alone are wider than a third of the screen), so below 560px
+   each tile stacks: glyph/flame/ring on top, figures beneath. The signed-out
+   card is one full-width tile, so it keeps its row. */
+@media (max-width: 559px) {
+  .home-widgets {
+    gap: 8px;
+  }
+
+  .home-widgets:not(.home-widgets-cta) .widget {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 12px 10px;
+  }
+
+  .widget-today {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto auto auto;
+    justify-items: start;
+    row-gap: 0;
+  }
+
+  .widget-today .level-ring {
+    grid-row: auto;
+    grid-column: 1;
+    order: -1; /* the ring rides on top, where the flame and clock glyph sit */
+    margin-bottom: 8px;
+  }
+
+  .widget-big {
+    font-size: 1.15rem;
+  }
+
+  .widget-streak .week-dots-sm {
+    gap: 4px;
+  }
+}
+
+/* Narrowest phones: shave the dots again so the streak tile stays inside its
+   third of the row. */
+@media (max-width: 400px) {
+  .widget-streak .week-dots-sm {
+    gap: 3px;
+  }
+
+  .widget-streak .week-dots-sm .week-dot i {
+    width: 7px;
+    height: 7px;
+  }
 }
 
 /* Inky the octopus — always gently afloat; livelier bob when happy. */
@@ -7169,86 +7266,188 @@ html:not(.dark) .app-shell.shell-account .panel {
 
 /* Karaoke warm-up shortcuts (karaoke/KaraokeView.tsx). */
 /* The studio surface (replaces the karaoke door while a session is open). */
-.studio {
+/* The room owns the whole screen, the same way the door it replaces does (see
+   .tab-main:has(.studio-door)). Two things were leaving it in the top half:
+   the Karaoke tab never renders the bottom nav (App.tsx `hideNav`) yet the tab
+   frame still reserved --nav-h for it, and <main> is a block, so the studio
+   sized to its content instead of stretching. */
+.tab-main:has(.studio) {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding-top: 8px;
+  padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
 }
-/* The clock slab — status line, then the headline number with the break button
-   beside it, then week/all-time under a hairline. Left-aligned rather than a
-   centred stack: the shelf below it reads as a left-aligned list, and one
-   alignment down the page is calmer than two. */
+.studio {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  /* Everything keeps its own rhythm and the room's spare height goes AROUND the
+     column, not inside it: on a phone the content fills the screen and this is a
+     no-op, on an iPad it centres instead of stranding the path in the middle of
+     two voids. Safe when the set is long — a column flex item can't shrink below
+     its content, so there's no free space left to centre and the page scrolls. */
+  justify-content: center;
+  /* Generous, because the clock and the Anytime strip are the only things
+     above the path and they were reading as one bunched-up block. */
+  gap: 28px;
+  padding-top: 10px;
+}
+
+/* --- the stat header ------------------------------------------------------
+   Clock, then focus, then the streak: the eye runs time → attention → reward,
+   and the flame lands last as the payoff. The focus ring reads the live
+   session's own counters (see sessionFocus in studio/studioStats.ts). */
 .studio-head {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 16px 18px 14px;
+  padding: 16px;
+  border: 1px solid var(--md-outline-variant);
   border-radius: var(--shape-xl);
-  background: var(--mint-container);
-  color: var(--on-mint-container);
+  background: var(--md-surface-container-low);
 }
-.studio-head-status {
+/* Wraps rather than squeezing: at a phone's ~358px the clock takes the first
+   row and the week + streak drop to a second, while an iPad's 680px column
+   keeps all three across. */
+.studio-head-top {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-.studio-head-main {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px;
+  align-items: stretch;
+  flex-wrap: wrap;
+  gap: 14px 16px;
 }
 .studio-clock-wrap {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
+  justify-content: center;
+  gap: 4px;
+  flex: 1 1 190px;
   min-width: 0;
 }
 .studio-clock-label {
-  font-size: 0.72rem;
-  letter-spacing: 0.06em;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.15em;
   text-transform: uppercase;
-  opacity: 0.7;
+  color: var(--md-on-surface-variant);
 }
+/* Big number, small units — 48m 32s reads as a duration, not a timestamp. */
 .studio-clock {
-  font-size: 2.9rem;
-  font-weight: 800;
-  line-height: 1;
-  letter-spacing: -0.02em;
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
   font-variant-numeric: tabular-nums;
   transition: opacity 300ms ease;
+}
+.studio-clock b {
+  font-size: 2.8rem;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.03em;
+}
+.studio-clock small {
+  margin-right: 6px;
+  font-size: 1.1rem;
+  font-weight: 700;
+  color: var(--md-on-surface-variant);
 }
 .studio-clock.is-break {
   opacity: 0.45;
 }
-.studio-head-totals {
-  display: flex;
-  gap: 20px;
-  padding-top: 12px;
-  border-top: 1px solid color-mix(in srgb, var(--on-mint-container) 18%, transparent);
+.studio-head-meta {
+  font-size: 0.76rem;
+  color: var(--md-on-surface-variant);
 }
-/* Value first, then its name — the two totals scan as figures, not a sentence.
-   Coloured (not opacity-dimmed) so the value can sit at full strength inside a
-   muted cell; opacity on the parent would cap the child. */
-.studio-total {
+/* Session focus, as a ring — same conic-gradient language as the grade rings
+   elsewhere, sized for the header row. Honest gating: with too little played
+   to judge, the ring is empty and holds a dash, never a confident 0%. */
+.studio-focus {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  font-size: 0.68rem;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: color-mix(in srgb, var(--on-mint-container) 70%, transparent);
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1 1 150px;
+  min-width: 0;
 }
-.studio-total b {
-  font-size: 0.95rem;
-  font-weight: 700;
-  letter-spacing: 0;
-  text-transform: none;
+.studio-focus-ring {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 86px;
+  height: 86px;
+  border-radius: 50%;
+  background: conic-gradient(
+    from -90deg,
+    var(--accent) calc(var(--p, 0) * 1%),
+    var(--md-outline-variant) 0
+  );
+}
+.studio-focus-ring::after {
+  content: "";
+  position: absolute;
+  inset: 7px;
+  border-radius: 50%;
+  background: var(--md-surface-container-low);
+}
+.studio-focus-in {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 1px;
+}
+.studio-focus-value {
+  font-size: 1.6rem;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
+}
+.studio-focus-unit {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--md-on-surface-variant);
+}
+.studio-focus-label {
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+
+/* The streak — the reward at the end of the header. */
+.studio-streak {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  flex: 0 0 100px;
+  padding: 10px;
+  border-radius: var(--shape-l);
+  background: var(--mint-container);
   color: var(--on-mint-container);
+}
+.studio-streak b {
+  font-size: 1.9rem;
+  font-weight: 800;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+}
+.studio-streak span {
+  font-size: 0.68rem;
+  font-weight: 600;
+  opacity: 0.8;
+}
+
+.studio-head-bottom {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--md-outline-variant);
 }
 .studio-live,
 .studio-break {
@@ -7256,17 +7455,20 @@ html:not(.dark) .app-shell.shell-account .panel {
   align-items: center;
   gap: 7px;
   margin: 0;
-  font-size: 0.85rem;
+  flex: 1;
+  min-width: 0;
+  font-size: 0.84rem;
   font-weight: 600;
 }
 .studio-break {
   opacity: 0.75;
 }
 .studio-live-dot {
-  width: 9px;
-  height: 9px;
+  flex: none;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background: currentColor;
+  background: var(--accent);
   animation: studio-pulse 1.6s var(--emph) infinite;
 }
 @keyframes studio-pulse {
@@ -7286,370 +7488,323 @@ html:not(.dark) .app-shell.shell-account .panel {
     opacity: 1;
   }
 }
-/* --- today's set: the studio's centrepiece -------------------------------
-   The reason the room is open, so it leads the lobby. One list, with the step
-   you're up to expanded IN PLACE — you see it inside the routine (what's
-   ticked, what's coming) instead of as a separate hero card repeating a row
-   below it. Colour is the app's existing mint/surface pair throughout; the
-   emphasis is size, weight and the mint fill on one row. */
-.studio-set {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px 14px 10px;
-  border: 1px solid var(--md-outline-variant);
-  border-radius: var(--shape-xl);
-  background: var(--md-surface-container-low);
-  /* The shared progress ring punches its hole with this (see .hb-ring::before),
-     so it has to name the surface the ring actually sits on. */
-  --hb-bg: var(--md-surface-container-low);
-}
-.studio-set-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 0 4px;
-}
-.studio-set-title {
-  margin: 0;
-  font-size: 1.05rem;
-  font-weight: 700;
-}
-.studio-set-empty {
-  margin: 0 4px;
-}
-.studio-set.is-empty .primary {
-  align-self: flex-start;
-  margin: 0 4px 6px;
-}
-.studio-set-complete {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  padding: 10px 12px;
-  border-radius: var(--shape-m);
-  background: var(--mint-container);
-  color: var(--on-mint-container);
-  font-size: 0.88rem;
-  font-weight: 600;
-}
-.studio-set-complete svg {
-  flex: none;
-  width: 18px;
-  height: 18px;
-}
-.studio-set-list {
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-}
-.studio-step-btn {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  padding: 9px 10px;
-  border: none;
-  border-radius: var(--shape-m);
-  background: none;
-  color: var(--md-on-surface);
-  text-align: left;
-  cursor: pointer;
-  transition: background 160ms, transform 200ms var(--spring);
-}
-.studio-step-btn:active {
-  transform: scale(0.985);
-}
-@media (hover: hover) {
-  .studio-step-btn:hover {
-    background: var(--md-surface-container);
-  }
-}
-/* The step number, or a tick once it's been done today. */
-.studio-step-mark {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  border: 1px solid var(--md-outline-variant);
-  font-size: 0.78rem;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  color: var(--md-on-surface-variant);
-}
-.studio-step-mark svg {
-  width: 15px;
-  height: 15px;
-}
-.studio-step-text {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  flex: 1;
-  min-width: 0;
-}
-.studio-step-label {
-  font-size: 0.92rem;
-  font-weight: 600;
-}
-.studio-step-btn > svg {
-  flex: none;
-  width: 18px;
-  height: 18px;
-  color: var(--md-on-surface-variant);
-}
 
-/* Done — ticked, quietened, still tappable to run again. */
-.studio-step.is-done .studio-step-mark {
-  border-color: transparent;
-  background: var(--mint-container);
-  color: var(--on-mint-container);
-}
-/* Muted, not struck through — a finished step is still a live shortcut to run
-   the activity again, and a crossed-out line reads as closed. */
-.studio-step.is-done .studio-step-label {
-  font-weight: 500;
-  color: var(--md-on-surface-variant);
-}
-
-/* Up next — the one thing the studio is asking you to do, expanded in place.
-   Start spans its own line: sharing the row with the title squeezed longer
-   step names ("Scales & arpeggios") onto two cramped lines. */
-.studio-step.is-next .studio-step-btn {
-  flex-wrap: wrap;
-  gap: 12px 14px;
-  padding: 14px 12px;
-  background: var(--mint-container);
-  color: var(--on-mint-container);
-}
-@media (hover: hover) {
-  .studio-step.is-next .studio-step-btn:hover {
-    background: var(--mint-container);
-  }
-}
-.studio-step.is-next .studio-step-mark {
-  width: 46px;
-  height: 46px;
-  border: none;
-  border-radius: var(--shape-m);
-  background: color-mix(in srgb, var(--on-mint-container) 14%, transparent);
-  color: inherit;
-}
-.studio-step.is-next .studio-step-mark svg {
-  width: 24px;
-  height: 24px;
-}
-.studio-step-kicker {
+/* --- the tool row --------------------------------------------------------- */
+.studio-sec {
+  margin: 0 2px -4px;
   font-size: 0.66rem;
-  font-weight: 800;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-  opacity: 0.72;
-}
-.studio-step.is-next .studio-step-label {
-  font-size: 1.12rem;
   font-weight: 700;
-  line-height: 1.2;
-  letter-spacing: -0.01em;
-}
-.studio-step-sub {
-  font-size: 0.78rem;
-  line-height: 1.3;
-  opacity: 0.78;
-}
-.studio-step-start {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  flex: 1 0 100%;
-  padding: 11px 16px;
-  border-radius: var(--shape-full);
-  background: var(--on-mint-container);
-  color: var(--mint-container);
-  font-size: 0.9rem;
-  font-weight: 700;
-}
-.studio-step-start svg {
-  width: 15px;
-  height: 15px;
-}
-.studio-set-edit {
-  align-self: center;
-}
-
-/* --- the tool shelf ------------------------------------------------------
-   Seven equal squares said every tool matters equally, which is false: the
-   practice set and a piece carry a session, scales and bow control are drills
-   inside one, and the tuner/metronome are ten-second setup. So the shelf is
-   ranked (studioTools.tsx `size`) and each rank gets its own shape — wide
-   blurbed rows, half-width tiles, then small pills. Colour is untouched: every
-   rank uses the same surface + mint icon chip as before, so the hierarchy is
-   carried by size, order and grouping alone. */
-.studio-shelf {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.studio-shelf-head {
-  margin: 8px 2px 0;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--md-on-surface-variant);
 }
-.studio-shelf-head:first-child {
-  margin-top: 0;
-}
-.studio-rows {
+.studio-anytime {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-}
-.studio-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
   gap: 10px;
 }
 .studio-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
 }
-
-/* Shared by all three ranks. */
 .studio-tool {
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  gap: 7px;
+  padding: 6px 14px 6px 6px;
   border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-full);
   background: var(--md-surface-container-low);
   color: var(--md-on-surface);
-  text-align: left;
+  font-size: 0.82rem;
+  font-weight: 600;
   cursor: pointer;
   transition: transform 200ms var(--spring), border-color 200ms;
-  /* Dealt out in shelf order on open (delay set inline per tool). */
-  animation: fade-up 360ms var(--emph-decel) backwards;
 }
 .studio-tool:active {
-  transform: scale(0.97);
+  transform: scale(0.96);
 }
 @media (hover: hover) {
   .studio-tool:hover {
     border-color: var(--md-on-surface);
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .studio-tool {
-    animation: none;
-  }
-}
 .studio-tool-icon {
   display: grid;
   place-items: center;
   flex: none;
-  border-radius: var(--shape-m);
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
   background: var(--hc, var(--mint-container));
   color: var(--on-hc, var(--on-mint-container));
 }
-.studio-tool-text {
+.studio-tool-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* --- the path -----------------------------------------------------------
+   Today's set as a trail you walk down. Done steps sit behind you, the step
+   you're on is a card you can start from, and the trail ends at the streak
+   it's protecting. Progress reads as POSITION, not a percentage — which is
+   the whole reason this shape beats a checklist.
+
+   Colour is the app's existing mint/ink/surface set throughout; the emphasis
+   is size and the dashed line, not a new hue. */
+/* Natural height — the room centres the whole column (see .studio) rather than
+   this one block absorbing the slack, which pulled the path away from the
+   Anytime strip above it and left a void underneath. */
+.studio-set {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  flex: 1;
-  min-width: 0;
+  gap: 10px;
 }
-.studio-tool-label {
+/* Title left, then "Edit today's set" and the count paired at the right end —
+   the edit control travels with the thing it edits, and `auto` on the title
+   (not space-between) keeps that pair together instead of stranding the button
+   in the middle of the row. */
+.studio-set-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 2px;
+}
+.studio-set-title {
+  margin: 0 auto 0 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+.studio-set-count {
+  font-size: 0.78rem;
   font-weight: 600;
-  font-size: 0.95rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--md-on-surface-variant);
 }
-.studio-tool-blurb {
+.studio-set-empty {
+  margin: 0 2px;
+}
+.studio-set.is-empty .primary {
+  align-self: flex-start;
+  margin: 2px 2px 0;
+}
+.studio-trail {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+}
+/* Fixed rhythm, a little roomier than a list — enough air between steps to feel
+   like a walk, not so much that they stop reading as one group. (Letting nodes
+   absorb the room's whole spare height was the "too spread out" version; the
+   column is centred instead — see .studio.) */
+.studio-node {
+  position: relative;
+  display: grid;
+  grid-template-columns: 52px 1fr;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+  min-height: 68px;
+}
+/* The trail itself — a dashed rule threaded behind every dot. Trimmed to a
+   half-length at the two ends so the path starts and stops AT a node rather
+   than dangling past it. */
+.studio-node::before {
+  content: "";
+  position: absolute;
+  left: 25px;
+  top: -6px;
+  bottom: -6px;
+  width: 2px;
+  background: repeating-linear-gradient(
+    var(--md-outline-variant) 0 5px,
+    transparent 5px 10px
+  );
+}
+.studio-node:first-child::before {
+  top: 50%;
+}
+.studio-node:last-child::before {
+  bottom: 50%;
+}
+.studio-node-dot {
+  position: relative;
+  z-index: 1;
+  justify-self: center;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  /* Ringed in the page colour so the dashed line stops cleanly at the dot. */
+  border: 2px solid var(--md-surface);
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+.studio-node-dot svg {
+  width: 18px;
+  height: 18px;
+}
+.studio-node-btn {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 8px 6px;
+  border: none;
+  border-radius: var(--shape-m);
+  background: none;
+  color: var(--md-on-surface);
+  text-align: left;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 160ms, transform 200ms var(--spring);
+}
+.studio-node-btn:active {
+  transform: scale(0.985);
+}
+@media (hover: hover) {
+  .studio-node-btn:hover {
+    background: var(--md-surface-container);
+  }
+}
+
+/* Behind you — ticked and quietened, still tappable to run again. */
+.studio-node.is-done .studio-node-btn {
+  color: var(--md-on-surface-variant);
+  font-weight: 500;
+}
+
+/* Ahead of you — an outlined, dashed stop you haven't reached. */
+.studio-node.is-todo .studio-node-dot {
+  background: var(--md-surface);
+  border: 2px dashed var(--md-outline-variant);
+  color: var(--md-on-surface-variant);
+}
+
+/* Where you're standing. The dot goes ink and gains a halo; the label becomes
+   a card you can start from without choosing anything. */
+.studio-node.is-now {
+  min-height: auto;
+}
+.studio-node.is-now .studio-node-dot {
+  width: 52px;
+  height: 52px;
+  border-color: var(--md-surface);
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.studio-node.is-now .studio-node-dot svg {
+  width: 24px;
+  height: 24px;
+}
+.studio-now-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  padding: 13px 14px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 200ms var(--spring), border-color 200ms;
+}
+.studio-now-card:active {
+  transform: scale(0.985);
+}
+@media (hover: hover) {
+  .studio-now-card:hover {
+    border-color: var(--md-on-surface);
+  }
+}
+.studio-now-kicker {
+  font-size: 0.6rem;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.studio-now-title {
+  font-size: 1.12rem;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+}
+.studio-now-sub {
+  margin-top: -6px;
   font-size: 0.78rem;
   line-height: 1.3;
   color: var(--md-on-surface-variant);
 }
-
-/* Row — a whole practice activity. */
-.studio-tool.is-row {
-  gap: 14px;
-  padding: 14px;
-  border-radius: var(--shape-l);
-}
-.studio-tool.is-row .studio-tool-icon {
-  width: 46px;
-  height: 46px;
-}
-.studio-tool.is-row .studio-tool-icon svg {
-  width: 24px;
-  height: 24px;
-}
-.studio-tool.is-row .studio-tool-label {
-  font-size: 1.05rem;
+.studio-now-go {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 11px;
+  border-radius: var(--shape-full);
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  font-size: 0.9rem;
   font-weight: 700;
 }
-.studio-tool.is-row > svg {
-  flex: none;
-  width: 20px;
-  height: 20px;
-  color: var(--md-on-surface-variant);
+.studio-now-go svg {
+  width: 16px;
+  height: 16px;
 }
 
-/* Tile — a focused drill. */
-.studio-tool.is-tile {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 14px;
-  border-radius: var(--shape-l);
-}
-.studio-tool.is-tile .studio-tool-icon {
-  width: 38px;
-  height: 38px;
-}
-.studio-tool.is-tile .studio-tool-icon svg {
-  width: 20px;
-  height: 20px;
-}
-.studio-tool.is-tile .studio-tool-label {
-  font-size: 0.92rem;
-}
-/* An odd tile out (Lessons, on accounts that get it) widens across the row
-   instead of leaving a hole beside it. */
-.studio-grid .studio-tool.is-tile:last-child:nth-child(odd) {
-  grid-column: 1 / -1;
-  flex-direction: row;
+/* The end of the trail: what finishing is worth. Not a step — no dashed line
+   runs past it, and it isn't tappable. */
+.studio-trail-end {
+  display: grid;
+  grid-template-columns: 52px 1fr;
   align-items: center;
   gap: 12px;
-}
-
-/* Chip — ten-second setup, sized to its own label so it stays minor. */
-.studio-tool.is-chip {
-  gap: 9px;
-  padding: 8px 16px 8px 8px;
-  border-radius: var(--shape-full);
-}
-.studio-tool.is-chip .studio-tool-icon {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-}
-.studio-tool.is-chip .studio-tool-icon svg {
-  width: 17px;
-  height: 17px;
-}
-.studio-tool.is-chip .studio-tool-label {
-  font-size: 0.85rem;
-}
-.studio-leave {
-  align-self: center;
   margin-top: 2px;
+}
+.studio-trail-end .studio-end-dot {
+  justify-self: center;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 2px dashed var(--md-outline-variant);
+}
+.studio-end-label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+}
+.studio-set.is-complete .studio-end-dot {
+  border-style: solid;
+  border-color: transparent;
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+}
+.studio-set.is-complete .studio-end-label {
+  color: var(--md-on-surface);
+}
+/* Sits inline on the heading row (see .studio-set-head), so it drops the
+   text-btn tap-target height that would otherwise deepen the whole row —
+   the row itself is comfortably tappable at this size. */
+.studio-set-edit {
+  min-height: 0;
+  margin: 0;
+  padding: 4px 8px;
+  font-size: 0.78rem;
+  white-space: nowrap;
 }
 
 /* "In the studio" mini-bar — follows the player above the bottom nav onto
@@ -7825,8 +7980,11 @@ html:not(.dark) .app-shell.shell-account .panel {
   }
 }
 
-/* "Take a break" — a quiet pill on the mint studio header (StudioView.tsx). */
-.studio-break-btn {
+/* "Take a break" and "Leave studio" — the two quiet pills that end the mint
+   studio header (StudioView.tsx). Same shape on purpose: they're the pair of
+   ways to stop, so neither should out-shout the other. */
+.studio-break-btn,
+.studio-leave-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -7841,15 +7999,18 @@ html:not(.dark) .app-shell.shell-account .panel {
   cursor: pointer;
   transition: transform 200ms var(--spring), background 140ms;
 }
-.studio-break-btn svg {
+.studio-break-btn svg,
+.studio-leave-btn svg {
   width: 16px;
   height: 16px;
 }
-.studio-break-btn:active {
+.studio-break-btn:active,
+.studio-leave-btn:active {
   transform: scale(0.97);
 }
 @media (hover: hover) {
-  .studio-break-btn:hover {
+  .studio-break-btn:hover,
+  .studio-leave-btn:hover {
     background: color-mix(in srgb, var(--on-mint-container) 20%, transparent);
   }
 }
@@ -7930,11 +8091,22 @@ html:not(.dark) .app-shell.shell-account .panel {
   font-weight: 800;
   line-height: 1;
   font-variant-numeric: tabular-nums;
+  transition: color 200ms var(--emph-decel, ease-out);
+}
+/* The last minute before the studio closes the session — the number turns red
+   rather than the copy changing, so it reads at a glance from across the room. */
+.break-clock.is-urgent {
+  color: var(--md-error);
 }
 .break-today {
   margin: 14px 0 0;
   color: var(--md-on-surface-variant);
   font-size: 0.9rem;
+}
+/* The day's break total sits right under the countdown, with practice time
+   under that — one gap between the clock and the pair, not two. */
+.break-today + .break-today {
+  margin-top: 2px;
 }
 .break-today strong {
   margin-left: 6px;
@@ -8776,6 +8948,8 @@ html.dark {
   display: flex;
   flex-direction: column;
   align-items: stretch;
+  /* Square tiles: the column width is set by the grid, the height follows it. */
+  aspect-ratio: 1;
   padding: 0;
   border: 1px solid var(--md-outline-variant, color-mix(in srgb, var(--md-on-surface) 14%, transparent));
   border-radius: var(--shape-medium, 14px);
@@ -8786,18 +8960,26 @@ html.dark {
   text-align: left;
   cursor: pointer;
 }
+/* The colour band is only the card's top third — the body below stays surface,
+   as on a Google Classroom card. */
 .class-card-banner {
   display: flex;
+  flex: 0 0 auto;
+  min-height: 34%;
   flex-direction: column;
   gap: 2px;
-  padding: 14px 14px 18px;
+  padding: 14px 14px 12px;
   background: var(--accent-community);
   color: #fff;
 }
 .class-card-name {
   font-weight: 700;
-  font-size: 1.05rem;
-  line-height: 1.25;
+  font-size: 1.3rem;
+  line-height: 1.2;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .class-card-owner {
   font-size: 0.82rem;
@@ -8807,7 +8989,7 @@ html.dark {
    Classroom card. */
 .class-card-avatar {
   align-self: flex-end;
-  margin: -22px 14px 0;
+  margin: -32px 14px 0;
   z-index: 1;
 }
 .class-card-avatar .avatar {
@@ -8815,11 +8997,23 @@ html.dark {
 }
 .class-card-body {
   display: flex;
-  align-items: center;
+  flex: 1;
+  min-height: 0;
+  align-items: flex-start;
   gap: 8px;
   flex-wrap: wrap;
-  padding: 2px 14px 12px;
-  min-height: 40px;
+  padding: 4px 14px 8px;
+}
+/* Google Classroom's card ends in a divided action bar; ours carries the counts
+   (or the pending card's Cancel) instead of icon buttons. */
+.class-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-height: 48px;
+  padding: 6px 14px;
+  border-top: 1px solid var(--md-outline-variant, color-mix(in srgb, var(--md-on-surface) 14%, transparent));
 }
 .class-card-pending {
   opacity: 0.85;
@@ -9783,6 +9977,70 @@ html.dark .home-bento {
   vertical-align: 2px;
 }
 
+/* Today: ONE box around the suggested focus and the practice set it frames.
+   The plan is advisory context for the routine, so they read as a single panel
+   (as the skins do) rather than a loose bar sitting above a separate card. The
+   box now carries the border/surface; the list inside gives them up. */
+.today-box {
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-xl);
+  background: var(--md-surface-container-low);
+  box-shadow: var(--elev-1);
+  overflow: hidden;
+  transition: border-color 200ms, box-shadow 240ms var(--emph);
+}
+@media (hover: hover) {
+  .today-box:hover {
+    border-color: var(--md-on-surface);
+  }
+}
+
+/* Upper half: the suggested-focus plan, its label sharing the box's padding. */
+.today-plan {
+  padding: 13px 16px 14px;
+}
+.today-plan-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.today-plan-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+
+/* Lower half: the routine. The reminder becomes the divider's caption. */
+.today-box .practice-reminder {
+  margin: 0;
+  padding: 12px 16px 2px;
+  font-size: 0.82rem;
+}
+.today-plan + .practice-reminder {
+  border-top: 1px solid var(--md-outline-variant);
+}
+.home-bento .today-box .practice-box {
+  border: none;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  padding: 2px 0 6px;
+}
+/* Inside the box the list no longer lifts on its own — it presses instead. */
+@media (hover: hover) {
+  .home-bento .today-box .practice-box:hover {
+    transform: none;
+    box-shadow: none;
+    background: color-mix(in srgb, var(--md-on-surface) 3%, transparent);
+  }
+}
+.home-bento .today-box .practice-box:active {
+  transform: none;
+  background: color-mix(in srgb, var(--md-on-surface) 6%, transparent);
+}
 /* Community peek: bigger avatars + a livelier hover nudge */
 .home-bento .feed-post {
   padding: 10px 8px;

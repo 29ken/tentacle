@@ -5,16 +5,40 @@
  * in on EVERY app open, on any tab or screen, until the diagnostic is complete. It
  * behaves like an iOS notification: swipe up to dismiss, or tap it to open the check
  * (intro listing the probes → the runner). The runner drives each probe through the
- * normal ScalePractice screen via its `preset` prop (see practice: ScalePreset). Each
- * take is graded on-device, tagged `metadata.diagnostic_probe`, and seeds the skill
- * model through the usual ingest; `onGraded` advances to the next probe. `dismissed` is
- * session-only, so a swipe-away nudge returns next launch until it's actually complete.
+ * normal ScalePractice screen — or, for the bow probe, BowCheck — via its `preset`
+ * prop. Each take is graded on-device, tagged `metadata.diagnostic_probe`, and seeds
+ * the skill model through the usual ingest. `dismissed` is session-only, so a
+ * swipe-away nudge returns next launch until it's actually complete.
+ *
+ * A graded take is HELD, not sent. `holdTake` gives the runner the `commit`, and the take
+ * only reaches the student model once the player keeps it — up to MAX_ATTEMPTS goes, then
+ * the last is kept automatically. Retried attempts are DISCARDED rather than averaged:
+ * a fumble would otherwise seed a wrong estimate that later takes only half-correct
+ * (alpha ~0.5 on the second observation), while still raising the model's confidence in
+ * a blend matching no performance actually given. On the very first take there is no
+ * prior at all, so it lands as the level verbatim — which is what makes holding it worth
+ * the plumbing.
+ *
+ * The check RESUMES: closing it half-way (or force-quitting the app) picks up at the
+ * first probe you haven't recorded rather than replaying probe 1, because the cursor
+ * comes from which probes are done (see state/useDiagnostic: server's
+ * `completed_probe_ids` ∪ this session's) and not from where the runner happened to
+ * start. Opening a check that's already finished is a deliberate re-take, so that one
+ * case starts from the top.
  */
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
-import { shouldShowDiagnostic, useDiagnostic } from "../state/useDiagnostic.ts";
+import {
+  advanceProbeIndex,
+  completedProbeIds,
+  coreProbes,
+  nextProbeIndex,
+  shouldShowDiagnostic,
+  useDiagnostic,
+} from "../state/useDiagnostic.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import type { DiagnosticProbe } from "../api/student.ts";
 import { ScalePractice, type ScalePreset } from "../scales/ScalePractice.tsx";
+import { BowCheck, type BowPreset } from "../practice/BowCheck.tsx";
 
 const veil: CSSProperties = {
   position: "fixed",
@@ -35,11 +59,46 @@ const runnerWrap: CSSProperties = {
   overflowY: "auto",
   padding: "12px 12px 40px",
 };
+// Pinned to the bottom: a graded take leaves the player scrolled down at the
+// report, so a keep/retry bar at the top of the scroller would be missed.
+const endorseBar: CSSProperties = {
+  position: "fixed",
+  left: 0,
+  right: 0,
+  bottom: 0,
+  zIndex: 71,
+  padding: "12px 16px calc(12px + env(safe-area-inset-bottom, 0px))",
+  background: "var(--md-sys-color-surface-container-high, #1c2126)",
+  borderTop: "1px solid var(--md-sys-color-outline-variant, #3a4048)",
+};
 
-/** Map a server probe (client-vocabulary params) to a ScalePractice preset. */
-function presetFor(probe: DiagnosticProbe, onGraded: () => void): ScalePreset {
+/**
+ * How many goes at one probe before the last take is kept automatically.
+ *
+ * Retrying exists to rescue a fumble, not to hunt a ceiling. Uncapped it becomes
+ * best-of-N, which reads high — and over-estimating is the expensive direction:
+ * it recommends material the player flounders on, where under-estimating just
+ * means easy material the model corrects within a few real sessions.
+ */
+const MAX_ATTEMPTS = 3;
+
+/**
+ * Map a server probe (client-vocabulary params) to a ScalePractice preset.
+ *
+ * `root` / `start_octave` are normally ABSENT from the spec and stay undefined
+ * here on purpose — ScalePractice then falls back to the player's own instrument
+ * register, so a cellist gets a cello-register drill rather than the violin key
+ * the probes used to hardcode. They're still mapped so a future probe can pin a
+ * key deliberately.
+ */
+function presetFor(
+  probe: DiagnosticProbe,
+  attempt: number,
+  holdTake: (commit: () => void) => void,
+): ScalePreset {
   const p = (probe.params ?? {}) as Record<string, unknown>;
   return {
+    attempt,
     family: p.family as ScalePreset["family"],
     rootName: p.root as string | undefined,
     typeId: p.scale_type as string | undefined,
@@ -48,13 +107,34 @@ function presetFor(probe: DiagnosticProbe, onGraded: () => void): ScalePreset {
     octaves: p.octaves as number | undefined,
     direction: p.direction as ScalePreset["direction"],
     bpm: p.bpm as number | undefined,
+    shiftPattern: p.shift_pattern as ScalePreset["shiftPattern"],
+    pedalMidi: p.pedal_midi as number | undefined,
+    beats: p.beats as number | undefined,
     tag: probe.id,
-    onGraded,
+    holdTake,
+  };
+}
+
+/** Same, for the open-string bow probe (rendered by the warm-up, not a score). */
+function bowPresetFor(
+  probe: DiagnosticProbe,
+  attempt: number,
+  holdTake: (commit: () => void) => void,
+): BowPreset {
+  const p = (probe.params ?? {}) as Record<string, unknown>;
+  return {
+    bpm: p.bpm as number | undefined,
+    beatsPerBow: p.beats_per_bow as number | undefined,
+    tag: probe.id,
+    attempt,
+    holdTake,
   };
 }
 
 /** Sequences the probes: renders ScalePractice preset to the current probe; when a
- *  take is graded (`onGraded`) it advances, and finishes after the last one. */
+ *  take is kept (`holdTake` → "Use this take") it advances past every probe still outstanding, and
+ *  finishes after the last one. Starts at the first unrecorded probe, so a check
+ *  closed half-way resumes instead of restarting. */
 export function DiagnosticRunner({
   probes,
   onClose,
@@ -62,34 +142,88 @@ export function DiagnosticRunner({
   probes: DiagnosticProbe[];
   onClose: () => void;
 }) {
-  const { markComplete, refresh } = useDiagnostic();
-  const [i, setI] = useState(0);
+  const { info, localDone, markComplete, markProbeDone, refresh } = useDiagnostic();
+
+  // Where to pick up, decided once at mount. Opening a check that's already
+  // finished means "re-take" (Settings offers exactly that), so it starts at the
+  // top with nothing to skip; otherwise we resume at the first outstanding probe
+  // and step over any later one that's already recorded.
+  const [plan] = useState(() => {
+    const done = completedProbeIds({ info, localDone });
+    const retake = probes.length > 0 && probes.every((p) => done.has(p.id));
+    return { start: retake ? 0 : nextProbeIndex(probes, done), skip: retake ? new Set<string>() : done };
+  });
+  const [i, setI] = useState(plan.start);
+  const skipRef = useRef(plan.skip);
+  const iRef = useRef(i);
+  iRef.current = i;
+
+  // A graded take waits here until the player keeps it. Holding the `commit`
+  // rather than sending on grade is the whole point: a retried attempt is simply
+  // never committed, so it can't move the estimate. That matters most on the very
+  // first take, which DEFINES the level outright (no prior to smooth against);
+  // after that a second take of the same probe would average in at ~50% and, worse,
+  // still raise `confidence` in a blend that matches no performance actually given.
+  const [attempt, setAttempt] = useState(1);
+  const [pending, setPending] = useState<(() => void) | null>(null);
+
+  const holdTake = useCallback((commit: () => void) => {
+    setPending(() => commit); // stored, not called — see above
+  }, []);
 
   const advance = useCallback(() => {
-    setI((prev) => {
-      const next = prev + 1;
-      if (next >= probes.length) {
-        markComplete();
-        void refresh();
-        onClose();
-        return prev;
-      }
-      return next;
-    });
-  }, [probes.length, markComplete, refresh, onClose]);
+    const current = probes[iRef.current];
+    if (current) {
+      skipRef.current.add(current.id);
+      markProbeDone(current.id); // so closing now still resumes past this probe
+    }
+    void refresh();
+    const next = advanceProbeIndex(probes, skipRef.current, iRef.current);
+    iRef.current = next;
+    setI(next);
+  }, [probes, markProbeDone, refresh]);
+
+  /** Send the held take and move on. */
+  const keep = useCallback(() => {
+    pending?.();
+    setPending(null);
+    setAttempt(1);
+    advance();
+  }, [pending, advance]);
+
+  /** Discard the held take and play the probe again — it never reaches the model.
+   *  A re-take weeks later is different: that goes through the normal ingest as a
+   *  genuine second observation, because by then the player really has changed. */
+  const retry = useCallback(() => {
+    setPending(null);
+    setAttempt((a) => a + 1);
+  }, []);
+
+  // Finishing closes the runner — from an effect, not mid-render, and once only
+  // (both call sites pass a fresh `onClose` identity every render).
+  const finished = useRef(false);
+  useEffect(() => {
+    if (i < probes.length || finished.current) return;
+    finished.current = true;
+    if (probes.length > 0) markComplete();
+    void refresh();
+    onClose();
+  }, [i, probes.length, markComplete, refresh, onClose]);
 
   const probe = probes[i];
-  if (!probe) {
-    onClose();
-    return null;
-  }
+  if (!probe) return null;
+
+  const lastGo = attempt >= MAX_ATTEMPTS;
 
   return (
-    <div style={runnerWrap}>
+    // Extra bottom room while the keep/retry bar is up, so it can't cover the report
+    // the player is deciding on.
+    <div style={pending ? { ...runnerWrap, paddingBottom: 160 } : runnerWrap}>
       <div className="panel">
         <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
           <span className="hint">
             Skill check · {i + 1} of {probes.length}
+            {attempt > 1 && ` · go ${attempt} of ${MAX_ATTEMPTS}`}
           </span>
           <button className="text-btn" onClick={onClose}>
             Close
@@ -97,11 +231,44 @@ export function DiagnosticRunner({
         </div>
         <h2 style={{ margin: "4px 0" }}>{probe.title}</h2>
         <p className="hint">
-          {probe.instructions} Record it below — we grade it automatically and move on.
+          {probe.instructions} Record it below — you can play it again if you&apos;re not
+          happy with the take.
         </p>
       </div>
-      {/* Remount per probe (key) so ScalePractice re-initialises from the new preset. */}
-      <ScalePractice key={probe.id} preset={presetFor(probe, advance)} />
+      {/* Remount per probe AND per attempt (key) so a retry starts the renderer clean.
+          The bow probe has no score to read — it's the open-string warm-up, whose
+          own grader is what measures the right hand. */}
+      {probe.kind === "bow" ? (
+        <BowCheck
+          key={`${probe.id}:${attempt}`}
+          preset={bowPresetFor(probe, attempt, holdTake)}
+        />
+      ) : (
+        <ScalePractice
+          key={`${probe.id}:${attempt}`}
+          preset={presetFor(probe, attempt, holdTake)}
+        />
+      )}
+
+      {pending && (
+        <div style={endorseBar}>
+          <p className="hint" style={{ margin: "0 0 8px" }}>
+            {lastGo
+              ? "Last go — we'll use this take."
+              : "Only the take you keep counts towards your skill map."}
+          </p>
+          <div className="row" style={{ gap: 8 }}>
+            {!lastGo && (
+              <button className="text-btn" onClick={retry}>
+                Play it again
+              </button>
+            )}
+            <button className="primary" onClick={keep}>
+              Use this take
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -117,7 +284,7 @@ const TAP_SLOP = 8;
  * dismiss for the session; tap to open the guided runner.
  */
 export function DiagnosticBanner() {
-  const { info, dismissed, dismiss, refresh } = useDiagnostic();
+  const { info, dismissed, localDone, clearLocalDone, dismiss, refresh } = useDiagnostic();
   const username = useCommunityAuth((s) => s.user?.username ?? null);
   const [phase, setPhase] = useState<"idle" | "intro" | "run">("idle");
   const [pull, setPull] = useState(0); // px the banner has been dragged upward (>= 0)
@@ -130,21 +297,32 @@ export function DiagnosticBanner() {
   // Re-fetch whenever the signed-in user changes. The auth token restores
   // asynchronously at cold start (so at first paint we may look signed out), and the
   // user can sign in/out mid-session — refetch to match, or the banner never appears
-  // on the first launch (or lingers with a stale check after sign-out).
+  // on the first launch (or lingers with a stale check after sign-out). This
+  // session's probe progress belongs to whoever was signed in, so it goes too.
   useEffect(() => {
+    clearLocalDone();
     void refresh();
-  }, [username, refresh]);
+  }, [username, refresh, clearLocalDone]);
 
   const beginDismiss = useCallback(() => {
     setDismissing(true);
     window.setTimeout(() => dismiss(), 240); // let it slide up before it unmounts
   }, [dismiss]);
 
+  // The nudge runs the CORE sequence only — the extended drills are opt-in and
+  // reachable from Settings, which runs the full list (see coreProbes).
+  const probes = coreProbes(info);
+
   if (phase === "run" && info) {
-    return <DiagnosticRunner probes={info.probes} onClose={() => setPhase("idle")} />;
+    return <DiagnosticRunner probes={probes} onClose={() => setPhase("idle")} />;
   }
 
-  const show = phase === "idle" && !!info && shouldShowDiagnostic({ info, dismissed });
+  const show = phase === "idle" && !!info && shouldShowDiagnostic({ info, dismissed, localDone });
+
+  // Progress, for the intro: which probes are already recorded and how many are left.
+  const done = completedProbeIds({ info, localDone });
+  const left = probes.filter((p) => !done.has(p.id)).length;
+  const resuming = left > 0 && left < probes.length;
 
   const onTouchStart = (e: React.TouchEvent) => {
     startY.current = e.touches[0]?.clientY ?? null;
@@ -220,17 +398,24 @@ export function DiagnosticBanner() {
       {phase === "intro" && info && (
         <div style={veil} onClick={() => setPhase("idle")}>
           <div className="panel" style={card} onClick={(e) => e.stopPropagation()}>
-            <h2>Skill check — {info.probes.length} short takes</h2>
+            <h2>
+              {resuming
+                ? `Skill check — ${left} take${left === 1 ? "" : "s"} left`
+                : `Skill check — ${probes.length} short takes`}
+            </h2>
             <p className="hint">
-              We grade each take and seed your skill map, so your first recommendations
-              aren&apos;t guesses. It only measures what a mic can hear — bowing, shifting and
-              tone come later.
+              One take each for your left hand, your timing and your bow. We grade them and
+              seed your skill map, so your first recommendations aren&apos;t guesses. It only
+              measures what a mic can hear — tone and vibrato still need a teacher&apos;s ear.
             </p>
             <ol style={{ paddingLeft: 20, margin: "12px 0" }}>
-              {info.probes.map((p) => (
-                <li key={p.id} style={{ marginBottom: 10 }}>
-                  <strong>{p.title}</strong>
-                  <div className="hint">{p.instructions}</div>
+              {probes.map((p) => (
+                <li key={p.id} style={{ marginBottom: 10, opacity: done.has(p.id) ? 0.55 : 1 }}>
+                  <strong>
+                    {done.has(p.id) && "✓ "}
+                    {p.title}
+                  </strong>
+                  <div className="hint">{done.has(p.id) ? "Recorded" : p.instructions}</div>
                 </li>
               ))}
             </ol>
@@ -239,7 +424,7 @@ export function DiagnosticBanner() {
                 Not now
               </button>
               <button className="primary" onClick={() => setPhase("run")}>
-                Begin skill check
+                {resuming ? "Resume skill check" : "Begin skill check"}
               </button>
             </div>
           </div>

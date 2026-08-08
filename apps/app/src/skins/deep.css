@@ -1,0 +1,1327 @@
+/* ============================================================================
+   THE DEEP — abyss & bioluminescence
+   ----------------------------------------------------------------------------
+   Dark: the midnight ocean — blue-black water, bioluminescent teal, a pearl.
+   Light: the shallows — sea-glass morning, sun shafts through water.
+   Surfaces must stay in step with SKIN_BG in state/useTheme.ts
+   (--md-surface is LOCKED: #e3edec light / #04080f dark).
+   The hero scene (heroes/DeepHero.tsx) draws with the --sk-* tokens below and
+   takes all of its idle motion from the keyframes at the bottom of this file.
+   ========================================================================== */
+
+/* ---- light (the shallows) ---- */
+html[data-skin="deep"] {
+  --accent: #0e7f74;
+  --on-accent: #eafaf7;
+  --mint-container: #d9e8e6;
+  --on-mint-container: #103a35;
+  --md-primary: #133c40;
+  --md-on-primary: #e7f3f1;
+  --md-secondary-container: #d9e8e6;
+  --md-on-secondary-container: #12262b;
+  --md-surface: #e3edec;
+  --md-surface-container-lowest: #f7fbfa;
+  --md-surface-container-low: #eaf2f1;
+  --md-surface-container: #eef5f4;
+  --md-surface-container-high: #f4f9f8;
+  --md-surface-container-highest: #fafdfc;
+  --md-on-surface: #12262b;
+  --md-on-surface-variant: #47646a;
+  --md-outline: #7d9599;
+  --md-outline-variant: #bfd2d1;
+
+  /* hero — nacre in morning water */
+  --sk-hero-hi: #ffffff;
+  --sk-hero-core: #e9f2f0;
+  --sk-hero-lo: #9dc3bf;
+  --sk-hero-glow: #0e7f74;
+  --sk-iris-a: #0e7f74;
+  --sk-iris-b: #6a5bd8;
+  --sk-iris-c: #d16a9b;
+  --sk-mote: #c9a23e; /* motes read as sun sparkles by day */
+  --sk-ray: #ffffff;
+  --sk-floor: #d3c7a4; /* sandy shallows */
+  --sk-floor-hi: #e6ddc0;
+  --sk-deep-kelp: #79a294;
+  --sk-deep-fish: #6c8b90;
+  --sk-deep-far: #9cb9bc; /* distant silhouettes (whale, lure stalk) */
+  --sk-deep-lure: #dfa63f;
+}
+
+/* ---- dark (the abyss) ---- */
+html[data-skin="deep"].dark {
+  --accent: #3fe0c8;
+  --on-accent: #04211c;
+  --mint-container: #0f2b33;
+  --on-mint-container: #bfe8e2;
+  --md-primary: #d7f3ee;
+  --md-on-primary: #062a26;
+  --md-secondary-container: #0f2233;
+  --md-on-secondary-container: #cfe8e4;
+  --md-surface: #04080f;
+  --md-surface-container-lowest: #030609;
+  --md-surface-container-low: #081020;
+  --md-surface-container: #0b1526;
+  --md-surface-container-high: #101c30;
+  --md-surface-container-highest: #15243c;
+  --md-on-surface: #dcebf2;
+  --md-on-surface-variant: #8fa9b8;
+  --md-outline: #4a6070;
+  --md-outline-variant: #22364a;
+
+  /* hero — nacre lit by its own bioluminescence */
+  --sk-hero-hi: #f6fffd;
+  --sk-hero-core: #bfe8e2;
+  --sk-hero-lo: #5fa39c;
+  --sk-hero-glow: #3fe0c8;
+  --sk-iris-a: #3fe0c8;
+  --sk-iris-b: #8b7cf0;
+  --sk-iris-c: #ff9ac4;
+  --sk-mote: #7ef0da;
+  --sk-ray: #9fd8e8;
+  --sk-floor: #16283c;
+  --sk-floor-hi: #1e3450;
+  --sk-deep-kelp: #1b4552;
+  --sk-deep-fish: #a8dbe8;
+  --sk-deep-far: #315575;
+  --sk-deep-lure: #ffd98a;
+}
+
+/* ---- atmosphere ------------------------------------------------------------
+   Light: sun through morning water — warm bloom top-left, soft sun bands
+   raking down, sea-glass deepening toward the bottom.
+   Dark: the descent — lighter blue up top, true abyss below, one teal bloom
+   where the surface was, a violet jelly-glow low right, and an ultra-faint
+   horizontal marine-snow lamination. --------------------------------------- */
+html[data-skin="deep"] .sk-atmo {
+  background:
+    radial-gradient(120% 65% at 50% -18%, rgba(255, 255, 255, 0.72), transparent 62%),
+    radial-gradient(90% 48% at 20% -8%, rgba(255, 243, 210, 0.5), transparent 56%),
+    repeating-linear-gradient(
+      104deg,
+      transparent 0 46px,
+      rgba(255, 255, 255, 0.12) 58px,
+      transparent 70px 122px
+    ),
+    linear-gradient(180deg, #f4faf9 0%, var(--md-surface) 46%, #cfe0dc 82%, #c3d7d2 100%);
+}
+html[data-skin="deep"].dark .sk-atmo {
+  background:
+    radial-gradient(110% 55% at 50% -14%, rgba(63, 224, 200, 0.14), transparent 60%),
+    radial-gradient(70% 45% at 82% 108%, rgba(139, 124, 240, 0.1), transparent 62%),
+    repeating-linear-gradient(
+      180deg,
+      transparent 0 3px,
+      rgba(159, 216, 232, 0.016) 3px 4px
+    ),
+    linear-gradient(180deg, #0b1c30 0%, #071120 28%, var(--md-surface) 58%, #010207 100%);
+}
+
+/* ---- hero scene: per-variant light levels --------------------------------
+   By day the shafts carry the scene and the far shapes sit in bright haze;
+   by night the rays are a memory of the surface and the glow does the work. */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-rays {
+  opacity: 0.55;
+}
+html[data-skin="deep"].dark .sk-hero-deep .sk-deep-rays {
+  opacity: 0.3;
+}
+html[data-skin="deep"] .sk-hero-deep .sk-deep-whale {
+  opacity: 0.5;
+}
+html[data-skin="deep"].dark .sk-hero-deep .sk-deep-whale {
+  opacity: 0.45;
+}
+html[data-skin="deep"] .sk-hero-deep .sk-deep-caustic {
+  opacity: 0.2;
+}
+html[data-skin="deep"].dark .sk-hero-deep .sk-deep-caustic {
+  opacity: 0.3;
+}
+
+/* ---- idle motion (transform/opacity only; 6–14s; all guarded below) ------ */
+
+/* the whole pearl breathes — a slow neutral-buoyancy rise and settle */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-pearl-g {
+  animation: deep-float 11s ease-in-out infinite alternate;
+}
+
+/* nacre luster slowly turns across the pearl's shoulder */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-sheen {
+  transform: rotate(-24deg); /* resting pose when motion is reduced */
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0.2;
+  animation: deep-luster 13s ease-in-out infinite alternate;
+}
+
+/* light shafts sway from their anchor at the surface */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-ray {
+  transform-box: fill-box;
+  transform-origin: 50% 0%;
+  animation: deep-ray 12s ease-in-out infinite alternate;
+}
+html[data-skin="deep"] .sk-hero-deep .sk-deep-ray:nth-of-type(2) {
+  animation-duration: 9.5s;
+  animation-delay: -4s;
+}
+html[data-skin="deep"] .sk-hero-deep .sk-deep-ray:nth-of-type(3) {
+  animation-duration: 14s;
+  animation-delay: -7s;
+}
+
+/* motes drift upward like slow plankton; three staggered tempos */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-mote {
+  animation: deep-mote 11s ease-in-out infinite alternate;
+}
+html[data-skin="deep"] .sk-hero-deep .sk-deep-mote-1 {
+  animation-duration: 13.5s;
+  animation-delay: -5s;
+}
+html[data-skin="deep"] .sk-hero-deep .sk-deep-mote-2 {
+  animation-duration: 8.5s;
+  animation-delay: -2.5s;
+}
+
+/* kelp sways from its roots */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-kelp path {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: deep-kelp 10s ease-in-out infinite alternate;
+}
+html[data-skin="deep"] .sk-hero-deep .sk-deep-kelp path:nth-of-type(odd) {
+  animation-duration: 12.5s;
+  animation-delay: -6s;
+}
+
+/* the school noses along together */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-school {
+  animation: deep-school 14s ease-in-out infinite alternate;
+}
+
+/* the whale barely moves — distance reads as slowness */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-whale {
+  animation: deep-far 14s ease-in-out infinite alternate;
+}
+
+/* the anglerfish lure blinks its invitation */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-lure-spark {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: deep-lure 7s ease-in-out infinite;
+}
+
+/* the caustic ring dilates with the water */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-caustic {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: deep-caustic 9s ease-in-out infinite alternate;
+}
+
+/* tier 9: the orbit ring shimmers — rationed iridescence at full earn */
+html[data-skin="deep"] .sk-hero-deep .sk-deep-orbit {
+  opacity: 0.75;
+  animation: deep-orbit 11s ease-in-out infinite alternate;
+}
+
+@keyframes deep-float {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(-3px);
+  }
+}
+@keyframes deep-luster {
+  from {
+    transform: rotate(-31deg);
+    opacity: 0.15;
+  }
+  to {
+    transform: rotate(-17deg);
+    opacity: 0.27;
+  }
+}
+@keyframes deep-ray {
+  from {
+    transform: skewX(0deg);
+  }
+  to {
+    transform: skewX(2.5deg);
+  }
+}
+@keyframes deep-mote {
+  from {
+    transform: translate(0, 0);
+  }
+  to {
+    transform: translate(2px, -6px);
+  }
+}
+@keyframes deep-kelp {
+  from {
+    transform: rotate(-1.6deg);
+  }
+  to {
+    transform: rotate(1.8deg);
+  }
+}
+@keyframes deep-school {
+  from {
+    transform: translate(0, 0);
+  }
+  to {
+    transform: translate(9px, -4px);
+  }
+}
+@keyframes deep-far {
+  from {
+    transform: translate(0, 0);
+  }
+  to {
+    transform: translate(7px, 2px);
+  }
+}
+@keyframes deep-lure {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(1);
+  }
+  12% {
+    opacity: 1;
+    transform: scale(1.35);
+  }
+  24% {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+}
+@keyframes deep-caustic {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.045);
+  }
+}
+@keyframes deep-orbit {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 0.9;
+  }
+}
+
+/* ---- calm under reduced motion ------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  html[data-skin="deep"] .sk-hero-deep * {
+    animation: none !important;
+  }
+}
+
+/* ============================================================================
+   INKY, THE DEN & THE RETRIEVAL — The Deep's creature layer (v1, procedural)
+   All scoped under html[data-skin="deep"]; ceremony/den portal to <body>,
+   which still sits under the attribute, so scoping holds there too.
+   ========================================================================== */
+
+/* ---- Inky's vinyl material ---- */
+html[data-skin="deep"] {
+  --inky-vinyl: #23272d;
+  --inky-arm: #14171c;
+  --inky-eye: #f3f5f7;
+  --inky-pupil: #101318;
+  --inky-cheek: #d9a13b;
+  --inky-freckle: #12a390;
+  --sk-egg-shell: rgba(18, 38, 43, 0.08);
+  --sk-egg-rim: #0e7f74;
+  --sk-crust: #a9bdbb;
+  --sk-crust-rim: #8ba39f;
+  --sk-peek-bg: rgba(255, 255, 255, 0.94);
+  --sk-ledge: #9cb4b1;
+  --sk-ledge-fill: rgba(201, 219, 217, 0.5);
+  --sk-tether: #9fb4b2;
+}
+html[data-skin="deep"].dark {
+  --inky-vinyl: #20242a;
+  --inky-arm: #13161b;
+  --inky-eye: #f3f5f7;
+  --inky-pupil: #101318;
+  --inky-cheek: #e2b256;
+  --inky-freckle: #7ef0da;
+  --sk-egg-shell: rgba(220, 235, 242, 0.1);
+  --sk-egg-rim: #3fe0c8;
+  --sk-crust: #182234;
+  --sk-crust-rim: #223048;
+  --sk-peek-bg: rgba(16, 28, 48, 0.95);
+  --sk-ledge: #22364a;
+  --sk-ledge-fill: rgba(11, 21, 38, 0.7);
+  --sk-tether: #2c405c;
+}
+
+/* ---- idle life ---- */
+html[data-skin="deep"] .inky-idle,
+html[data-skin="deep"] .inky-body,
+html[data-skin="deep"] .inky-egg-pulse,
+html[data-skin="deep"] .cer-turn,
+html[data-skin="deep"] .cer-inky-bounce,
+html[data-skin="deep"] .den-inky,
+html[data-skin="deep"] .cer-shell-strain,
+html[data-skin="deep"] .cer-egg-wobble {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+html[data-skin="deep"] .inky-idle {
+  animation: inky-bob 6s ease-in-out infinite alternate;
+}
+html[data-skin="deep"] .inky-body {
+  animation: inky-breathe 7s ease-in-out infinite;
+}
+html[data-skin="deep"] .inky-resting .inky-body {
+  animation-duration: 10s;
+}
+html[data-skin="deep"] .inky-freckle {
+  animation: inky-freckle 8s ease-in-out infinite;
+}
+html[data-skin="deep"] .inky-egg-pulse {
+  animation: inky-eggpulse 4.5s ease-out infinite;
+}
+@keyframes inky-bob {
+  from { transform: translateY(0); }
+  to { transform: translateY(-5px); }
+}
+@keyframes inky-breathe {
+  0%, 100% { transform: scale(1, 1); }
+  50% { transform: scale(1.015, 0.985); }
+}
+@keyframes inky-freckle {
+  0%, 100% { opacity: 0.35; }
+  55% { opacity: 0.95; }
+}
+@keyframes inky-eggpulse {
+  0% { transform: scale(0.86); opacity: 0.5; }
+  70%, 100% { transform: scale(1.06); opacity: 0; }
+}
+
+/* the quiet "something is waiting" dot, on the door (skins.css places it) */
+html[data-skin="deep"] .sk-hero {
+  position: relative;
+}
+html[data-skin="deep"] .sk-den-waiting {
+  background: var(--sk-hero-glow);
+  box-shadow: 0 0 12px 2px var(--sk-hero-glow);
+  animation: inky-freckle 5s ease-in-out infinite;
+}
+
+/* ---- the 3D hosts ---- */
+html[data-skin="deep"] .cer3d-host {
+  width: min(100%, 460px);
+  aspect-ratio: 320 / 300;
+}
+html[data-skin="deep"] .lift3d-host {
+  width: min(70%, 300px);
+  aspect-ratio: 4 / 3;
+}
+
+/* ---- the banner: real water, edge to edge -------------------------------
+   The plate bleeds through the page's side padding and up under the status
+   bar, in every orientation — `cover` crops it rather than letterboxing, so
+   a phone held sideways or an iPad in portrait each get a full-width sea.
+   The height follows the viewport (never more than half of a landscape
+   screen) and the bottom fades into the page so the seam disappears. */
+html[data-skin="deep"] .sk-home {
+  padding-top: 0;
+}
+html[data-skin="deep"] .sk-banner {
+  position: relative;
+  margin-inline: -18px; /* exactly the page padding — reaches both edges */
+  padding: calc(14px + env(safe-area-inset-top, 0px)) 18px 18px;
+  gap: 10px;
+  background-image: url(./deep/img/home-light.jpg);
+  background-size: cover;
+  background-position: center 38%;
+  background-repeat: no-repeat;
+  isolation: isolate;
+}
+html[data-skin="deep"].dark .sk-banner {
+  background-image: url(./deep/img/home-dark.jpg);
+}
+/* the fade into the page, and a top scrim so the wordmark row stays legible */
+html[data-skin="deep"] .sk-banner::before,
+html[data-skin="deep"] .sk-banner::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  z-index: -1;
+}
+html[data-skin="deep"] .sk-banner::before {
+  top: 0;
+  height: 46%;
+  background: linear-gradient(180deg, rgba(2, 6, 14, 0.55), transparent);
+}
+html[data-skin="deep"] .sk-banner::after {
+  bottom: 0;
+  height: 42%;
+  background: linear-gradient(180deg, transparent, var(--md-surface));
+}
+/* the hero fills the banner's width; its height tracks the viewport */
+html[data-skin="deep"] .sk-hero {
+  width: 100%;
+  height: clamp(210px, 40vh, 400px);
+  padding: 0;
+}
+@media (orientation: landscape) {
+  html[data-skin="deep"] .sk-hero {
+    height: clamp(170px, 46vh, 360px);
+  }
+}
+
+/* ---- Inky, as photographed --------------------------------------------- */
+html[data-skin="deep"] .inky {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+}
+/* the swimmer: the wrapper carries the stroke, the sprite the reaction */
+html[data-skin="deep"] .inky-swim {
+  position: relative;
+  display: inline-block;
+  /* the render sits on a 512² canvas with ~16% padding around the figure, so
+     the box is taller than he is — this keeps his on-screen size right */
+  height: calc(var(--inky-scale, 1) * 88%);
+  aspect-ratio: 1;
+  animation: inky-swim 9s ease-in-out infinite;
+  will-change: transform;
+}
+/* a slow lap with a jet-pulse in it — he swims rather than hovers */
+@keyframes inky-swim {
+  0% {
+    transform: translate(0, 2px) rotate(0deg);
+  }
+  22% {
+    transform: translate(-7px, -6px) rotate(-2.2deg);
+  }
+  38% {
+    transform: translate(-4px, -12px) rotate(-1deg) scaleY(1.04) scaleX(0.97);
+  }
+  55% {
+    transform: translate(4px, -4px) rotate(1.6deg);
+  }
+  74% {
+    transform: translate(8px, -9px) rotate(2.4deg) scaleY(1.03) scaleX(0.98);
+  }
+  100% {
+    transform: translate(0, 2px) rotate(0deg);
+  }
+}
+
+html[data-skin="deep"] .inky-img {
+  position: relative;
+  display: block;
+  height: 100%;
+}
+html[data-skin="deep"] .inky-img > img {
+  display: block;
+  height: 100%;
+  width: 100%;
+  object-fit: contain;
+}
+html[data-skin="deep"] .inky-sprite {
+  height: 100%;
+  display: block;
+  transition: opacity 120ms linear;
+  /* the streak reads as bioluminescence around him; today's practice warms
+     the water he's standing in */
+  filter: drop-shadow(
+      0 calc(6px + 10px * var(--inky-glow, 0)) calc(14px + 26px * var(--inky-glow, 0))
+        rgba(63, 224, 200, calc(0.18 + 0.5 * var(--inky-lume, 0)))
+    )
+    drop-shadow(0 10px 18px rgba(0, 0, 0, 0.55));
+}
+/* asleep: dimmer and slower, never sad */
+html[data-skin="deep"] .inky.is-resting .inky-sprite {
+  filter: brightness(0.68) saturate(0.85) drop-shadow(0 8px 16px rgba(0, 0, 0, 0.5));
+}
+html[data-skin="deep"] .inky.is-resting .inky-swim {
+  animation-duration: 16s;
+}
+/* the contact shadow he stands in */
+html[data-skin="deep"] .inky-floor {
+  position: absolute;
+  bottom: 8%;
+  width: calc(var(--inky-scale, 1) * 34%);
+  height: 10px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.55), transparent 72%);
+  filter: blur(2px);
+}
+/* pre-hatch: the real glass egg, with him curled dimly inside it */
+html[data-skin="deep"] img.inky-egg {
+  position: absolute;
+  height: 62%;
+  width: auto;
+  filter: drop-shadow(0 0 34px rgba(63, 224, 200, 0.4));
+  animation: inky-drift 8s ease-in-out infinite alternate;
+}
+html[data-skin="deep"] .inky-egg + .inky-sprite {
+  height: 26%;
+  opacity: 0.36;
+  filter: blur(1.1px) drop-shadow(0 0 10px rgba(63, 224, 200, 0.4));
+}
+
+/* ---- he answers a poke ---- */
+html[data-skin="deep"] .inky.is-interactive {
+  cursor: pointer;
+}
+/* he blinks — lids drawn onto the render's own eyes */
+html[data-skin="deep"] .inky-face {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+html[data-skin="deep"] .inky-lid {
+  position: absolute;
+  border-radius: 50%;
+  transform-origin: 50% 0;
+  animation: inky-blink 900ms ease-in-out 1 both;
+}
+/* two quick closes, then his eyes stay open and happy */
+@keyframes inky-blink {
+  0%,
+  6% {
+    transform: scaleY(0);
+  }
+  12% {
+    transform: scaleY(1);
+  }
+  22%,
+  34% {
+    transform: scaleY(0);
+  }
+  42% {
+    transform: scaleY(1);
+  }
+  56%,
+  100% {
+    transform: scaleY(0);
+  }
+}
+/* a phrase of notes rises off him — this is a practice app, not an aquarium */
+html[data-skin="deep"] .inky-notes {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+html[data-skin="deep"] .inky-notes i {
+  position: absolute;
+  bottom: 36%;
+  left: 50%;
+  font-style: normal;
+  font-size: clamp(15px, 3.6vw, 26px);
+  line-height: 1;
+  color: var(--sk-hero-glow);
+  text-shadow: 0 0 12px var(--sk-hero-glow);
+  opacity: 0;
+  animation: inky-note 1.6s ease-out 1 forwards;
+}
+html[data-skin="deep"] .inky-notes i:nth-child(1) {
+  margin-left: -46px;
+  animation-delay: 30ms;
+}
+html[data-skin="deep"] .inky-notes i:nth-child(2) {
+  margin-left: -18px;
+  font-size: clamp(12px, 2.8vw, 20px);
+  animation-delay: 160ms;
+}
+html[data-skin="deep"] .inky-notes i:nth-child(3) {
+  margin-left: 10px;
+  color: var(--inky-cheek);
+  text-shadow: 0 0 12px rgba(226, 178, 86, 0.7);
+  animation-delay: 0ms;
+}
+html[data-skin="deep"] .inky-notes i:nth-child(4) {
+  margin-left: 38px;
+  animation-delay: 230ms;
+}
+html[data-skin="deep"] .inky-notes i:nth-child(5) {
+  margin-left: 60px;
+  font-size: clamp(11px, 2.4vw, 17px);
+  animation-delay: 110ms;
+}
+/* they drift up and sway, the way a note carries */
+@keyframes inky-note {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) rotate(-8deg) scale(0.6);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-6px, -22px) rotate(6deg) scale(1);
+  }
+  60% {
+    opacity: 0.9;
+    transform: translate(8px, -68px) rotate(-6deg) scale(1.05);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-4px, -120px) rotate(8deg) scale(1.1);
+  }
+}
+@keyframes inky-drift {
+  from {
+    transform: translateY(3px);
+  }
+  to {
+    transform: translateY(-7px);
+  }
+}
+
+/* Inky in the den scene (SVG image) and on the ceremony stage (DOM sprite). */
+html[data-skin="deep"] .cer-inky-img {
+  position: absolute;
+  right: 12%;
+  bottom: 26%;
+  width: clamp(88px, 22vw, 150px);
+  filter: drop-shadow(0 0 22px rgba(63, 224, 200, 0.3)) drop-shadow(0 10px 16px rgba(0, 0, 0, 0.6));
+  pointer-events: none;
+  animation: inky-drift 7s ease-in-out infinite alternate;
+}
+html[data-skin="deep"] .cer-inky-img.is-approach {
+  animation: cer-haul 2.9s var(--emph-decel) both;
+}
+html[data-skin="deep"] .cer-inky-img.is-bounce {
+  animation: cer-bounce 900ms var(--spring) 1;
+}
+html[data-skin="deep"] .cer-inky-img.is-hatched,
+html[data-skin="deep"] .cer-inky-img.is-encounter {
+  position: static;
+  width: clamp(120px, 40vw, 260px);
+  animation: cer-meet 1.6s var(--emph-decel) both;
+}
+@keyframes cer-haul {
+  0% {
+    transform: translateX(46vw);
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+/* the vignettes are a single centred figure, no scene */
+html[data-skin="deep"] .cer-vignette {
+  display: grid;
+  place-items: center;
+  min-height: 46vh;
+}
+html[data-skin="deep"] .cer-egg-shell {
+  width: clamp(150px, 42vw, 260px);
+  aspect-ratio: 3 / 4;
+  background: url(./deep/img/egg.webp) center / contain no-repeat;
+  filter: drop-shadow(0 0 60px rgba(63, 224, 200, 0.45));
+}
+html[data-skin="deep"] .cer-egg-shell.is-wobble {
+  animation: cer-wobble 1.3s ease-in-out 2;
+}
+html[data-skin="deep"] .cer-egg-shell.is-cracking {
+  animation: cer-crack 700ms var(--spring) both;
+}
+@keyframes cer-crack {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.06, 0.94);
+  }
+  100% {
+    transform: scale(1.02);
+    opacity: 0.7;
+  }
+}
+html[data-skin="deep"] .cer3d-host {
+  width: min(100%, 460px);
+  aspect-ratio: 320 / 300;
+}
+html[data-skin="deep"] .lift3d-host {
+  width: min(70%, 300px);
+  aspect-ratio: 4 / 3;
+}
+
+/* ---- the ceremony stage ---- */
+/* Every reveal is a dive: the stage is dark in BOTH variants, so the material
+   vars must be the dark set here — the light shallows' pale crust and faint
+   egg shell would vanish against #02040a. Same for the den's lift overlay. */
+html[data-skin="deep"] .cer,
+html[data-skin="deep"] .den-lift {
+  --sk-egg-shell: rgba(220, 235, 242, 0.1);
+  --sk-egg-rim: #3fe0c8;
+  --sk-crust: #182234;
+  --sk-crust-rim: #223048;
+  --sk-hero-glow: #3fe0c8;
+}
+html[data-skin="deep"] .cer {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(80% 45% at 50% 30%, rgba(63, 224, 200, 0.05), transparent 65%),
+    url(./deep/img/ceremony.jpg) center / cover no-repeat,
+    #02040a;
+  animation: cer-in 900ms var(--emph-decel);
+}
+@keyframes cer-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+html[data-skin="deep"] .cer-scene {
+  width: min(100%, 430px);
+  height: auto;
+  display: block;
+}
+html[data-skin="deep"] .cer-inky-approach {
+  animation: cer-approach 2.9s var(--emph-decel) both;
+}
+@keyframes cer-approach {
+  0% { transform: translateX(130px); opacity: 0; }
+  30% { opacity: 1; }
+  100% { transform: translateX(0); opacity: 1; }
+}
+html[data-skin="deep"] .cer-inky-watch {
+  animation: inky-bob 6s ease-in-out infinite alternate;
+}
+html[data-skin="deep"] .cer-inky-bounce {
+  animation: cer-bounce 900ms var(--spring) 1;
+}
+@keyframes cer-bounce {
+  0% { transform: scale(1, 1); }
+  30% { transform: scale(1.12, 0.86) translateY(4px); }
+  60% { transform: scale(0.94, 1.08) translateY(-7px); }
+  100% { transform: scale(1, 1); }
+}
+html[data-skin="deep"] .cer-shell-carried {
+  animation: cer-shell-set 2.9s var(--emph-decel) both;
+}
+@keyframes cer-shell-set {
+  0%, 55% { opacity: 0; }
+  75% { opacity: 1; }
+  100% { opacity: 1; }
+}
+html[data-skin="deep"] .cer-shell-strain {
+  animation: cer-strain 360ms ease-in-out infinite;
+}
+@keyframes cer-strain {
+  0%, 100% { transform: rotate(0.001deg); }
+  25% { transform: translateX(-0.6px) rotate(-0.5deg); }
+  75% { transform: translateX(0.6px) rotate(0.5deg); }
+}
+html[data-skin="deep"] .cer-silt-dot {
+  fill: var(--sk-crust-rim);
+  opacity: 0.8;
+  animation: cer-fall 1.2s ease-in both;
+}
+@keyframes cer-fall {
+  from { transform: translateY(0); opacity: 0.8; }
+  to { transform: translateY(28px); opacity: 0; }
+}
+html[data-skin="deep"] .cer-risen .cer-bloom {
+  animation: cer-bloomin 1.4s var(--emph-decel) both;
+}
+@keyframes cer-bloomin {
+  from { transform: scale(0.4); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+html[data-skin="deep"] .cer-turn {
+  animation: cer-turn 26s linear infinite;
+}
+@keyframes cer-turn {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+html[data-skin="deep"] .cer-egg-wobble {
+  animation: cer-wobble 1.3s ease-in-out 2;
+}
+@keyframes cer-wobble {
+  0%, 100% { transform: rotate(0deg); }
+  30% { transform: rotate(-4deg); }
+  70% { transform: rotate(4deg); }
+}
+html[data-skin="deep"] .cer-encounter {
+  animation: cer-meet 2.6s var(--emph-decel) both;
+}
+@keyframes cer-meet {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* press surface + prompt + honorific */
+html[data-skin="deep"] .cer-press {
+  position: absolute;
+  inset: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: none;
+}
+html[data-skin="deep"] .cer-prompt {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 22%;
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: rgba(223, 233, 242, 0.75);
+  animation: inky-freckle 4s ease-in-out infinite;
+}
+html[data-skin="deep"] .cer-prompt-quiet {
+  opacity: 0.35;
+  animation: none;
+}
+html[data-skin="deep"] .cer-card {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 12%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: none;
+  cursor: pointer;
+  color: inherit;
+  animation: cer-cardin 700ms var(--emph-decel) both;
+}
+@keyframes cer-cardin {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+html[data-skin="deep"] .cer-card-name {
+  font-family: var(--font-display);
+  font-size: 30px;
+  color: #f2ead8;
+}
+html[data-skin="deep"] .cer-card-sub {
+  font-size: 13px;
+  color: rgba(223, 233, 242, 0.6);
+  font-variant-numeric: tabular-nums;
+}
+html[data-skin="deep"] .cer-card-hint {
+  margin-top: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: rgba(223, 233, 242, 0.4);
+}
+
+/* ---- the den ---- */
+/* The abyss plate fills the entire screen in any orientation. It is composed
+   so the ledge occupies the bottom quarter and open water the rest — anchored
+   to the bottom edge, so the rock never drifts up into the shelf. */
+html[data-skin="deep"] .den {
+  background: url(./deep/img/den.jpg) center bottom / cover no-repeat var(--md-surface);
+}
+html[data-skin="deep"] .den::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, rgba(2, 6, 14, 0.82) 0%, rgba(2, 6, 14, 0.24) 34%, rgba(2, 6, 14, 0.72) 100%);
+}
+/* on the photograph the drawn shelf is a hint, not a slab */
+html[data-skin="deep"] .den {
+  --sk-ledge-fill: rgba(6, 14, 28, 0.35);
+}
+/* treasures sit IN the scene: each casts its own light and shadow */
+html[data-skin="deep"] .den-slot {
+  filter: drop-shadow(0 6px 8px rgba(0, 0, 0, 0.6));
+}
+html[data-skin="deep"] .den-earned {
+  filter: drop-shadow(0 0 10px rgba(63, 224, 200, 0.35)) drop-shadow(0 6px 8px rgba(0, 0, 0, 0.6));
+}
+html[data-skin="deep"] .den-inky {
+  filter: drop-shadow(0 0 16px rgba(63, 224, 200, 0.28)) drop-shadow(0 8px 10px rgba(0, 0, 0, 0.65));
+}
+
+/* The shelf fills the screen: one canvas, and DOM hit targets positioned by
+   the same screen fractions the 3D scene uses (skins/deep/denLayout). */
+html[data-skin="deep"] .den-stage {
+  position: relative;
+  flex: 1;
+  min-height: 46vh;
+  width: 100%;
+}
+html[data-skin="deep"] .den3d-host {
+  position: absolute;
+  inset: 0;
+}
+html[data-skin="deep"] .den-hit {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: 15%;
+  max-width: 92px;
+  min-width: 46px;
+  aspect-ratio: 1;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+html[data-skin="deep"] .den-hit:active {
+  transform: translate(-50%, -50%) scale(0.92);
+}
+html[data-skin="deep"] .den-hit-art {
+  width: 100%;
+  height: 100%;
+}
+/* with the real objects on screen the SVG shelf is only the fallback */
+html[data-skin="deep"] .den-stage.has-3d .den-hit-art {
+  display: none;
+}
+html[data-skin="deep"] .den-hit.is-awaiting {
+  display: none;
+}
+html[data-skin="deep"] .den-chip {
+  position: absolute;
+  bottom: -6px;
+  padding: 2px 8px;
+  border-radius: var(--shape-full);
+  background: var(--sk-peek-bg);
+  color: var(--md-on-surface);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* Inky idles on the shelf too */
+html[data-skin="deep"] img.den-inky {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  width: clamp(56px, 11vw, 104px);
+  pointer-events: none;
+  animation: inky-drift 8s ease-in-out infinite alternate;
+}
+
+/* what he brought back, glowing at the den mouth */
+html[data-skin="deep"] .den-pending {
+  position: absolute;
+  left: 50%;
+  bottom: 3%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px 8px 8px;
+  border: 1px solid color-mix(in srgb, var(--sk-hero-glow) 45%, transparent);
+  border-radius: var(--shape-full);
+  background: color-mix(in srgb, #04101c 78%, transparent);
+  color: var(--md-on-surface);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  cursor: pointer;
+  animation: inky-freckle 4s ease-in-out infinite;
+}
+html[data-skin="deep"] .den-pending-shell svg {
+  width: 38px;
+  height: 38px;
+  display: block;
+  filter: drop-shadow(0 0 10px var(--sk-hero-glow));
+}
+html[data-skin="deep"] .den-pending-label {
+  font-size: 13px;
+  font-weight: 600;
+}
+html[data-skin="deep"] .den-hint {
+  margin: 6px 18px 14px;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+html[data-skin="deep"] .den-slot {
+  cursor: pointer;
+}
+html[data-skin="deep"] .den-slot:focus {
+  outline: none;
+}
+html[data-skin="deep"] .den-slot:focus-visible circle,
+html[data-skin="deep"] .den-slot:focus-visible path {
+  filter: drop-shadow(0 0 6px var(--sk-hero-glow));
+}
+html[data-skin="deep"] .den-pending-glow {
+  animation: inky-freckle 4s ease-in-out infinite;
+}
+html[data-skin="deep"] .den-peek-text {
+  fill: var(--md-on-surface);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+html[data-skin="deep"] .den-inky {
+  animation: inky-bob 7s ease-in-out infinite alternate;
+}
+html[data-skin="deep"] .den-lift {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: none;
+  cursor: pointer;
+  background: rgba(2, 4, 10, 0.92);
+  color: inherit;
+  animation: cer-in 400ms var(--emph-decel);
+}
+html[data-skin="deep"] .den-lift svg {
+  width: min(70%, 300px);
+  height: auto;
+}
+html[data-skin="deep"] .tr-ember {
+  animation: inky-freckle 5s ease-in-out infinite;
+}
+
+/* calm under reduced motion — every creature/ceremony/den animation stops */
+@media (prefers-reduced-motion: reduce) {
+  html[data-skin="deep"] .inky-idle,
+  html[data-skin="deep"] .inky-body,
+  html[data-skin="deep"] .inky-freckle,
+  html[data-skin="deep"] .inky-egg-pulse,
+  html[data-skin="deep"] .sk-den-waiting,
+  html[data-skin="deep"] .cer,
+  html[data-skin="deep"] .cer *,
+  html[data-skin="deep"] .den-inky,
+  html[data-skin="deep"] .den-pending-glow,
+  html[data-skin="deep"] .den-lift,
+  html[data-skin="deep"] .den-lift *,
+  html[data-skin="deep"] .tr-ember {
+    animation: none !important;
+  }
+}
+
+
+/* ---- the hoard, photographed ---------------------------------------------
+   Real objects shot on black: they sit in the den's water with their own
+   shadow, and the six rungs still borrowing a relative are tinted so no two
+   read as the same thing. */
+html[data-skin="deep"] .den-photo {
+  width: 92%;
+  height: 92%;
+  object-fit: contain;
+  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.7));
+}
+html[data-skin="deep"] .den-photo.is-stand-in {
+  filter: drop-shadow(0 0 10px var(--sk-hero-glow)) drop-shadow(0 4px 8px rgba(0, 0, 0, 0.7))
+    saturate(1.15);
+}
+html[data-skin="deep"] .den-lift-photo {
+  width: min(62%, 260px);
+  height: auto;
+  filter: drop-shadow(0 0 40px rgba(63, 224, 200, 0.35)) drop-shadow(0 14px 22px rgba(0, 0, 0, 0.7));
+  animation: inky-drift 7s ease-in-out infinite alternate;
+}
+
+/* the ceremony's prize rises over the opened shell */
+html[data-skin="deep"] .cer-treasure {
+  position: absolute;
+  left: 50%;
+  top: 34%;
+  width: clamp(120px, 34vw, 230px);
+  transform: translate(-50%, -50%);
+  filter: drop-shadow(0 0 52px rgba(63, 224, 200, 0.5)) drop-shadow(0 16px 24px rgba(0, 0, 0, 0.75));
+  animation: cer-treasure-rise 1.5s var(--emph-decel) both;
+  pointer-events: none;
+}
+@keyframes cer-treasure-rise {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 34%) scale(0.4);
+  }
+  60% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+
+/* ---- the swim burst a poke sets off ------------------------------------- */
+html[data-skin="deep"] .inky.is-swimming .inky-swim {
+  animation: inky-dart var(--inky-swim-ms, 2s) cubic-bezier(0.3, 0.1, 0.2, 1) 1;
+}
+/* he darts off, banks around, and comes back to you */
+@keyframes inky-dart {
+  0% {
+    transform: translate(0, 0) rotate(0deg) scale(1, 1);
+  }
+  9% {
+    transform: translate(-3%, 5%) rotate(-2deg) scale(1.12, 0.88);
+  }
+  26% {
+    transform: translate(22%, -18%) rotate(7deg) scale(0.93, 1.07);
+  }
+  46% {
+    transform: translate(2%, -32%) rotate(-4deg) scale(0.96, 1.04);
+  }
+  68% {
+    transform: translate(-20%, -14%) rotate(-8deg) scale(0.97, 1.03);
+  }
+  87% {
+    transform: translate(-4%, 4%) rotate(2deg) scale(1.05, 0.95);
+  }
+  100% {
+    transform: translate(0, 0) rotate(0deg) scale(1, 1);
+  }
+}
+
+/* ---- "Your Inky" ---------------------------------------------------------- */
+html[data-skin="deep"] .sk-customize {
+  align-self: center;
+  margin-top: -6px;
+  padding: 5px 14px;
+  border: 1px solid color-mix(in srgb, var(--sk-hero-glow) 40%, transparent);
+  border-radius: var(--shape-full);
+  background: color-mix(in srgb, #04101c 55%, transparent);
+  color: var(--md-on-surface);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+}
+html[data-skin="deep"] .sk-customize:active {
+  transform: scale(0.96);
+}
+
+html[data-skin="deep"] .ink-cust {
+  background: url(./deep/img/home-dark.jpg) center / cover no-repeat var(--md-surface);
+}
+html[data-skin="deep"] .ink-cust::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(180deg, rgba(2, 6, 14, 0.7), rgba(2, 6, 14, 0.45) 40%, rgba(2, 6, 14, 0.85));
+}
+html[data-skin="deep"] .ink-cust-stage {
+  display: grid;
+  place-items: center;
+  padding: 8px 0 16px;
+}
+html[data-skin="deep"] .ink-cust-preview {
+  height: clamp(130px, 26vh, 230px);
+  filter: drop-shadow(0 0 40px rgba(63, 224, 200, 0.35)) drop-shadow(0 12px 20px rgba(0, 0, 0, 0.6));
+  animation: inky-drift 7s ease-in-out infinite alternate;
+}
+html[data-skin="deep"] .ink-cust-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 18px 22px;
+}
+html[data-skin="deep"] .ink-cust-swatches {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
+  gap: 10px;
+}
+html[data-skin="deep"] .ink-swatch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 4px;
+  border: 1.5px solid transparent;
+  border-radius: var(--shape-l);
+  background: color-mix(in srgb, #04101c 45%, transparent);
+  color: var(--md-on-surface-variant);
+  font-size: 11px;
+  cursor: pointer;
+}
+html[data-skin="deep"] .ink-swatch.is-on {
+  border-color: var(--sk-hero-glow);
+  color: var(--md-on-surface);
+}
+html[data-skin="deep"] .ink-swatch-dot {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  /* the swatch shows the vinyl as that colourway would lift it */
+  background: radial-gradient(circle at 34% 30%, color-mix(in srgb, var(--sw) 70%, #ffffff), var(--sw) 55%, #16181c);
+}
+html[data-skin="deep"] .ink-cust-faces {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+html[data-skin="deep"] .ink-face-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 4px;
+  border: 1.5px solid transparent;
+  border-radius: var(--shape-l);
+  background: color-mix(in srgb, #04101c 45%, transparent);
+  color: var(--md-on-surface-variant);
+  font-size: 11px;
+  cursor: pointer;
+}
+html[data-skin="deep"] .ink-face-opt.is-on {
+  border-color: var(--sk-hero-glow);
+  color: var(--md-on-surface);
+}
+html[data-skin="deep"] .ink-face-opt img {
+  width: 100%;
+  max-width: 62px;
+  height: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* the lap stays — it IS the answer to a poke — but travels far less */
+  html[data-skin="deep"] .inky.is-swimming .inky-swim {
+    animation: inky-dart-calm 900ms ease-in-out 1 !important;
+  }
+  html[data-skin="deep"] .ink-cust-preview {
+    animation: none !important;
+  }
+}
+@keyframes inky-dart-calm {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1, 1);
+  }
+  40% {
+    transform: translate(4%, -6%) scale(0.98, 1.02);
+  }
+}

@@ -18,9 +18,19 @@
       "Bash(npm run test:*)",
       "Bash(npx vitest:*)",
       "Bash(npx tsc:*)",
+      "Bash(gh pr create:*)",
+      "Bash(gh pr list:*)",
+      "Bash(gh pr view:*)",
+      "Bash(gh pr status:*)",
+      "Bash(gh pr diff:*)",
+      "Bash(gh pr checks:*)",
+      "Bash(gh pr merge:*)",
+      "Bash(gh auth status:*)",
+      "Bash(gh repo view:*)",
       "Skill(section)",
       "Skill(ios-run)"
-    ]
+    ],
+    "deny": []
   },
   "hooks": {
     "PreToolUse": [

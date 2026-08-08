@@ -1,0 +1,240 @@
+/**
+ * The Deep's WebGL stage — one tiny harness shared by the hero, the ceremony
+ * and the treasure viewer, so every scene gets the same underwater light and
+ * the same discipline:
+ *
+ *   · 30fps cap, paused when the tab is hidden or the canvas leaves the view
+ *   · devicePixelRatio capped at 2 (iPhone XS is a 2018 GPU)
+ *   · prefers-reduced-motion renders stills instead of looping
+ *   · full disposal on unmount — geometries, materials, the GL context
+ *   · returns null when WebGL is unavailable → callers fall back to the SVG
+ *
+ * The water is three lights and a fog: a cool key from the surface, a teal rim
+ * and a violet rim from the sides (the skin's bioluminescent palette), plus
+ * drifting marine-snow points. Scenes add their objects on top.
+ */
+import * as THREE from "three";
+
+export const DEEP = {
+  water: 0x04080f,
+  teal: 0x3fe0c8,
+  violet: 0x8b7cf0,
+  foam: 0xdcebf2,
+  vinyl: 0x23272d,
+  gold: 0xe2b256,
+} as const;
+
+const FRAME_MS = 1000 / 30;
+
+export interface StageOpts {
+  /** Flat-on projection — screen fractions map linearly to world units, so the
+   *  den can place objects at the same coordinates as its DOM hit targets. */
+  ortho?: boolean;
+  /** World height the ortho frustum spans (width follows the aspect). */
+  frustumH?: number;
+  /** Depth haze — right for a single hero object, wrong for a spread-out
+   *  shelf where it would just darken the ends. */
+  fog?: boolean;
+  snow?: boolean;
+}
+
+export interface Stage {
+  scene: THREE.Scene;
+  camera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
+  /** Current world extent of the viewport (ortho stages place against this). */
+  world: () => { w: number; h: number };
+  /** Begin the loop (or render one still under reduced motion). */
+  start(update?: (t: number, dt: number) => void): void;
+  /** Render a single frame now (used after imperative scene changes). */
+  renderOnce(): void;
+  dispose(): void;
+}
+
+export function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+/** Marine snow — a slow drift of points, shared by every scene. */
+function addSnow(scene: THREE.Scene): (t: number) => void {
+  const N = 90;
+  const pos = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) {
+    pos[i * 3] = ((i * 0.7548776662) % 1) * 12 - 6;
+    pos[i * 3 + 1] = ((i * 0.5698402909) % 1) * 8 - 3;
+    pos[i * 3 + 2] = ((i * 0.3183098861) % 1) * 6 - 4;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  const mat = new THREE.PointsMaterial({
+    color: DEEP.foam,
+    size: 0.025,
+    transparent: true,
+    opacity: 0.35,
+    depthWrite: false,
+  });
+  const points = new THREE.Points(geo, mat);
+  scene.add(points);
+  return (t) => {
+    points.position.y = -((t * 0.02) % 8);
+    points.rotation.y = t * 0.008;
+  };
+}
+
+/**
+ * Create a stage inside `host` (fills it; transparent over the CSS
+ * atmosphere). Returns null if a GL context can't be had.
+ */
+export function createStage(host: HTMLElement, opts: StageOpts = {}): Stage | null {
+  let renderer: THREE.WebGLRenderer;
+  try {
+    renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      powerPreference: "low-power",
+    });
+  } catch {
+    return null;
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setClearColor(0x000000, 0);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.1;
+  const canvas = renderer.domElement;
+  canvas.style.width = "100%";
+  canvas.style.height = "100%";
+  canvas.style.display = "block";
+  host.appendChild(canvas);
+
+  const scene = new THREE.Scene();
+  if (opts.fog !== false) scene.fog = new THREE.FogExp2(DEEP.water, 0.16);
+
+  const frustumH = opts.frustumH ?? 10;
+  const camera: THREE.PerspectiveCamera | THREE.OrthographicCamera = opts.ortho
+    ? new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 100)
+    : new THREE.PerspectiveCamera(38, 1, 0.1, 60);
+  camera.position.set(0, opts.ortho ? 0 : 0.4, opts.ortho ? 20 : 6);
+  camera.lookAt(0, 0, 0);
+  let worldW = frustumH;
+  let worldH = frustumH;
+
+  // The underwater light rig.
+  scene.add(new THREE.AmbientLight(DEEP.water, 2.2));
+  const key = new THREE.DirectionalLight(0xbfe0ea, 2.4);
+  key.position.set(1.5, 6, 3);
+  scene.add(key);
+  const teal = new THREE.PointLight(DEEP.teal, 14, 18, 1.8);
+  teal.position.set(-4, 1.2, 2.5);
+  scene.add(teal);
+  const violet = new THREE.PointLight(DEEP.violet, 10, 18, 1.8);
+  violet.position.set(4.2, -0.6, 1.6);
+  scene.add(violet);
+
+  const snow = opts.snow === false ? () => {} : addSnow(scene);
+
+  const size = () => {
+    const w = host.clientWidth || 1;
+    const h = host.clientHeight || 1;
+    renderer.setSize(w, h, false);
+    const aspect = w / h;
+    if (camera instanceof THREE.OrthographicCamera) {
+      worldH = frustumH;
+      worldW = frustumH * aspect;
+      camera.left = -worldW / 2;
+      camera.right = worldW / 2;
+      camera.top = worldH / 2;
+      camera.bottom = -worldH / 2;
+    } else {
+      camera.aspect = aspect;
+    }
+    camera.updateProjectionMatrix();
+  };
+  size();
+  const ro = new ResizeObserver(size);
+  ro.observe(host);
+
+  let raf = 0;
+  let running = false;
+  let visible = true;
+  let onscreen = true;
+  let last = 0;
+  let userUpdate: ((t: number, dt: number) => void) | undefined;
+  const t0 = performance.now();
+
+  const frame = (now: number) => {
+    raf = requestAnimationFrame(frame);
+    if (now - last < FRAME_MS) return;
+    const dt = Math.min(now - last, 100) / 1000;
+    last = now;
+    const t = (now - t0) / 1000;
+    snow(t);
+    userUpdate?.(t, dt);
+    renderer.render(scene, camera);
+  };
+
+  const play = () => {
+    if (!running || !visible || !onscreen || raf) return;
+    last = 0;
+    raf = requestAnimationFrame(frame);
+  };
+  const pause = () => {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+  };
+
+  const onVis = () => {
+    visible = document.visibilityState === "visible";
+    visible ? play() : pause();
+  };
+  document.addEventListener("visibilitychange", onVis);
+  const io = new IntersectionObserver((entries) => {
+    // Batched deliveries arrive oldest-first — only the newest record is truth.
+    const e = entries[entries.length - 1];
+    onscreen = e?.isIntersecting !== false;
+    onscreen ? play() : pause();
+  });
+  io.observe(host);
+
+  const renderOnce = () => {
+    const t = (performance.now() - t0) / 1000;
+    snow(t);
+    userUpdate?.(t, 1 / 30);
+    renderer.render(scene, camera);
+  };
+
+  return {
+    scene,
+    camera,
+    world: () => ({ w: worldW, h: worldH }),
+    start(update) {
+      userUpdate = update;
+      if (prefersReducedMotion()) {
+        renderOnce();
+        return;
+      }
+      running = true;
+      play();
+    },
+    renderOnce,
+    dispose() {
+      running = false;
+      pause();
+      document.removeEventListener("visibilitychange", onVis);
+      io.disconnect();
+      ro.disconnect();
+      scene.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.geometry) mesh.geometry.dispose();
+        const m = mesh.material as THREE.Material | THREE.Material[] | undefined;
+        if (Array.isArray(m)) m.forEach((x) => x.dispose());
+        else m?.dispose();
+      });
+      renderer.dispose();
+      canvas.remove();
+    },
+  };
+}

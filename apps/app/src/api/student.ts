@@ -194,16 +194,26 @@ export interface DiagnosticProbe {
   id: string;
   title: string;
   instructions: string;
-  kind: "scale" | "double_stops";
+  /** Which renderer drives it — "bow" is the open-string warm-up (BowCheck),
+   *  everything else is a generated exercise on ScalePractice. */
+  kind: "scale" | "double_stops" | "bow";
+  /** "core" runs at onboarding (one probe per faculty); "extended" is the
+   *  opt-in sharpening pass. Absent on older servers = treat as core. */
+  tier?: "core" | "extended";
   focus?: string;
   params?: Record<string, unknown>;
-  reveals: string[]; // skills this probe seeds
+  reveals: string[]; // skills this probe seeds — and, server-side, all it seeds
 }
 
 export interface DiagnosticInfo {
   probes: DiagnosticProbe[];
+  /** The onboarding subset. Absent on older servers = every probe is core. */
+  core_probe_ids?: string[];
   completed_probe_ids: string[];
+  /** The CORE sequence is done — what the nudge waits on. */
   is_complete: boolean;
+  /** Core + the extended drills are all done. Absent on older servers. */
+  is_complete_all?: boolean;
   provisional_level: string; // rough quality hint; "" until a probe is done
   note?: string;
 }
@@ -721,6 +731,11 @@ export interface BowTake {
   string?: string;
   /** Metronome tempo the take was bowed to. */
   bpm?: number;
+  /** Placement probe this take answers, if any — tags the session so the server
+   *  can tick the probe off (server: student/diagnostic.py). */
+  tag?: string;
+  /** Which attempt at that probe this was (1-based). */
+  attempt?: number;
 }
 
 export async function recordBowTake(t: BowTake): Promise<boolean> {
@@ -731,7 +746,12 @@ export async function recordBowTake(t: BowTake): Promise<boolean> {
     await postStudentSession(token, {
       started_at: new Date().toISOString(),
       source: "practice",
-      metadata: { exercise: "bowcheck", string: t.string, bpm: t.bpm },
+      metadata: {
+        exercise: "bowcheck",
+        string: t.string,
+        bpm: t.bpm,
+        ...(t.tag ? { diagnostic_probe: t.tag, diagnostic_attempt: t.attempt ?? 1 } : {}),
+      },
       analyses: [
         {
           kind: "bow_report",

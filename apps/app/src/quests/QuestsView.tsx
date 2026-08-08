@@ -15,13 +15,15 @@ import {
   type Tier,
 } from "../state/achievements.ts";
 import { useStudioSession } from "../state/useStudioSession.ts";
-import { formatPractisedTime } from "../state/studioTime.ts";
+import { formatPractisedTime, weekMs } from "../state/studioTime.ts";
 import { dayOf, streakDays, type PracticeRun } from "../state/history.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useStreakOverride } from "../state/useStreakOverride.ts";
-import { PersonIcon } from "../ui/icons.tsx";
+import { useAchievementsOpen } from "../state/useAchievementsOpen.ts";
+import { tapLight } from "../ui/haptics.ts";
+import { ChevronRightIcon, ClockIcon, PersonIcon } from "../ui/icons.tsx";
 import {
   Badge,
   GlyphIcon,
@@ -40,6 +42,21 @@ const TIER_BLURB: Record<Tier, string> = {
   gold: "The long-haul mastery badges",
 };
 
+/** The cabinet's fold control is the panel's own heading row, so it strips the
+ *  button chrome and inherits the panel's text rather than looking like a
+ *  control bolted on top of the heading. */
+const HEADER_BTN: CSSProperties = {
+  background: "none",
+  border: "none",
+  padding: 0,
+  width: "100%",
+  minHeight: 0,
+  font: "inherit",
+  color: "inherit",
+  textAlign: "left",
+  cursor: "pointer",
+};
+
 /** `afterQuests` renders between today's quests and the achievement cabinet, so
  *  the Account tab can slot its "Analytics & History" group in that gap. */
 export function QuestsView({ afterQuests }: { afterQuests?: ReactNode }) {
@@ -49,6 +66,10 @@ export function QuestsView({ afterQuests }: { afterQuests?: ReactNode }) {
   const unlocked = useGamification((s) => s.unlocked);
   const totals = useGamification((s) => s.totals);
   const practiceMs = useStudioSession((s) => s.totals.lifetimeMs);
+  // Whether the medal cabinet is unfolded — restored from however the player
+  // left it last time (see useAchievementsOpen).
+  const achievementsOpen = useAchievementsOpen((s) => s.open);
+  const setAchievementsOpen = useAchievementsOpen((s) => s.setOpen);
 
   const now = new Date();
   const quests = questProgress(dailyQuests(dayOf(now.toISOString())), runs, now);
@@ -107,74 +128,109 @@ export function QuestsView({ afterQuests }: { afterQuests?: ReactNode }) {
       {afterQuests}
 
       <div className="panel">
-        <div className="row">
+        {/* The cabinet folds — see useAchievementsOpen for why it remembers. The
+            header stays a full-width row so the whole line is the hit target. */}
+        <button
+          className="row"
+          style={HEADER_BTN}
+          onClick={() => {
+            tapLight();
+            setAchievementsOpen(!achievementsOpen);
+          }}
+          aria-expanded={achievementsOpen}
+          // Only points at the cabinet while it exists — folded, it is unmounted.
+          aria-controls={achievementsOpen ? "achievement-cabinet" : undefined}
+        >
           <strong>Achievements</strong>
-          <span className="streak-chip">{badges}/{ACHIEVEMENTS.length}</span>
-        </div>
-        {recent.length > 0 && (
-          <div className="badge-recent">
-            <span className="badge-recent-head hint">Just earned</span>
-            <ul className="badge-recent-list">
-              {recent.slice(0, 4).map(({ def, at }) => (
-                <li key={def.id} className={`badge-recent-item badge-${def.tier}`}>
-                  <span className="badge-recent-glyph" aria-hidden="true">
-                    <GlyphIcon glyph={def.glyph} />
-                  </span>
-                  <span className="badge-recent-title">{def.title}</span>
-                  <span className="badge-recent-when hint">
-                    {new Date(at).toLocaleDateString(undefined, {
-                      month: "short",
-                      day: "numeric",
-                    })}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-        {closest && (
-          <div className="closest-badge">
-            <span className="closest-glyph" aria-hidden="true">
-              <GlyphIcon glyph={closest.def.glyph} />
+          <span className="row" style={{ gap: 8, flex: "none" }}>
+            <span className="streak-chip">{badges}/{ACHIEVEMENTS.length}</span>
+            <span
+              aria-hidden="true"
+              style={{
+                display: "inline-flex",
+                color: "var(--md-on-surface-variant)",
+                transform: achievementsOpen ? "rotate(90deg)" : "none",
+                transition: "transform 160ms ease",
+              }}
+            >
+              <ChevronRightIcon />
             </span>
-            <span className="closest-text">
-              <strong>Closest: {closest.def.title}</strong>
-              <span className="hint" style={{ margin: 0 }}>
-                {closest.current.toLocaleString()} / {closest.target.toLocaleString()}
-                {closest.unit ? ` ${closest.unit}` : ""} — {closest.def.blurb.toLowerCase()}
-              </span>
-            </span>
-          </div>
-        )}
-        {TIER_ORDER.map((tier) => {
-          const defs = ACHIEVEMENTS.filter((a) => a.tier === tier);
-          const got = defs.filter((a) => a.id in unlocked).length;
-          return (
-            <section key={tier} className={`badge-tier badge-tier-${tier}`}>
-              <div className="badge-tier-head">
-                <span className={`tier-pip tier-${tier}`} aria-hidden="true" />
-                <span className="badge-tier-name">{TIER_LABEL[tier]}</span>
-                <span className="badge-tier-blurb hint">{TIER_BLURB[tier]}</span>
-                <span className="streak-chip">
-                  {got}/{defs.length}
+          </span>
+        </button>
+        {achievementsOpen && (
+          <div id="achievement-cabinet">
+            {recent.length > 0 && (
+              <div className="badge-recent">
+                <span className="badge-recent-head hint">Just earned</span>
+                <ul className="badge-recent-list">
+                  {recent.slice(0, 4).map(({ def, at }) => (
+                    <li key={def.id} className={`badge-recent-item badge-${def.tier}`}>
+                      <span className="badge-recent-glyph" aria-hidden="true">
+                        <GlyphIcon glyph={def.glyph} />
+                      </span>
+                      <span className="badge-recent-title">{def.title}</span>
+                      <span className="badge-recent-when hint">
+                        {new Date(at).toLocaleDateString(undefined, {
+                          month: "short",
+                          day: "numeric",
+                        })}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {closest && (
+              <div className="closest-badge">
+                <span className="closest-glyph" aria-hidden="true">
+                  <GlyphIcon glyph={closest.def.glyph} />
+                </span>
+                <span className="closest-text">
+                  <strong>Closest: {closest.def.title}</strong>
+                  <span className="hint" style={{ margin: 0 }}>
+                    {closest.current.toLocaleString()} / {closest.target.toLocaleString()}
+                    {closest.unit ? ` ${closest.unit}` : ""} — {closest.def.blurb.toLowerCase()}
+                  </span>
                 </span>
               </div>
-              <ul className="badge-grid">
-                {defs.map((a) => (
-                  <Badge key={a.id} def={a} unlockedDate={unlocked[a.id]} progress={a.progress?.(ctx)} />
-                ))}
-              </ul>
-            </section>
-          );
-        })}
+            )}
+            {TIER_ORDER.map((tier) => {
+              const defs = ACHIEVEMENTS.filter((a) => a.tier === tier);
+              const got = defs.filter((a) => a.id in unlocked).length;
+              return (
+                <section key={tier} className={`badge-tier badge-tier-${tier}`}>
+                  <div className="badge-tier-head">
+                    <span className={`tier-pip tier-${tier}`} aria-hidden="true" />
+                    <span className="badge-tier-name">{TIER_LABEL[tier]}</span>
+                    <span className="badge-tier-blurb hint">{TIER_BLURB[tier]}</span>
+                    <span className="streak-chip">
+                      {got}/{defs.length}
+                    </span>
+                  </div>
+                  <ul className="badge-grid">
+                    {defs.map((a) => (
+                      <Badge
+                        key={a.id}
+                        def={a}
+                        unlockedDate={unlocked[a.id]}
+                        progress={a.progress?.(ctx)}
+                      />
+                    ))}
+                  </ul>
+                </section>
+              );
+            })}
+          </div>
+        )}
       </div>
     </>
   );
 }
 
 /**
- * The home-screen widget strip: a compact streak tile (mini mascot + dots) and
- * a today tile (quest count + level ring). One tap opens the Quests section.
+ * The home-screen widget strip: a compact streak tile (mini mascot + dots), a
+ * this-week practice-time tile (the studio clock's Monday-started total), and a
+ * today tile (quest count + level ring). One tap opens the Quests section.
  */
 export function HomeWidgets({ onOpen, onSignIn }: { onOpen: () => void; onSignIn?: () => void }) {
   const token = useCommunityAuth((s) => s.token);
@@ -183,6 +239,9 @@ export function HomeWidgets({ onOpen, onSignIn }: { onOpen: () => void; onSignIn
   const runs = useHistory((s) => s.runs);
   const xp = useGamification((s) => s.xp);
   const frozenDays = useGamification((s) => s.frozenDays);
+  // Select the whole minutes, not the totals object: a live studio session
+  // accrues every tick, and only a minute rolling over changes what's drawn.
+  const weekMin = useStudioSession((s) => Math.floor(weekMs(s.totals) / 60_000));
 
   // Streak, quests and level belong to the account — signed out (including after
   // skipping Welcome) the slot becomes a sign-in invite that opens Welcome.
@@ -215,9 +274,19 @@ export function HomeWidgets({ onOpen, onSignIn }: { onOpen: () => void; onSignIn
   const questColor = `hsl(${Math.round(questRatio * 130)}, 62%, ${Math.round(52 - questRatio * 9)}%)`;
 
   return (
-    <button className="home-widgets" onClick={onOpen} aria-label="Quests, streak and badges">
+    <button className="home-widgets" onClick={onOpen} aria-label="Streak, practice time, quests and badges">
       <span className="widget widget-streak">
         <Mini runs={runs} frozen={new Set(frozenDays)} />
+      </span>
+      <span className="widget widget-week">
+        <span className="widget-glyph" aria-hidden="true">
+          <ClockIcon />
+        </span>
+        <span className="widget-figures">
+          <span className="widget-label">This week</span>
+          <span className="widget-big">{formatPractisedTime(weekMin)}</span>
+          <span className="widget-sub">practised</span>
+        </span>
       </span>
       <span className="widget widget-today">
         <span className="widget-label">Today</span>

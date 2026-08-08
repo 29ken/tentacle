@@ -210,10 +210,16 @@ def get_diagnostic(user=Depends(current_user), svc: StudentModelService = Depend
     sessions = svc.sessions(user["id"], limit=50)
     return {
         "probes": diagnostic.probes(),
+        "core_probe_ids": diagnostic.core_probe_ids(),
         "completed_probe_ids": sorted(diagnostic.completed_probe_ids(sessions)),
+        # `is_complete` = the CORE sequence (what onboarding waits on); the extended
+        # drills are an opt-in sharpening pass, reported separately so the client can
+        # offer them without the banner nagging a student who skipped them.
         "is_complete": diagnostic.is_complete(sessions),
+        "is_complete_all": diagnostic.is_complete_all(sessions),
         "provisional_level": diagnostic.inferred_level(svc.get_model(user["id"])),
-        "note": "Seeds the 6 audio-measurable skills; a precise level comes later from an adaptive pass.",
+        "note": "Core seeds pitch, timing and the bow; the extended drills add crossings, "
+                "shifts and double stops. A precise level comes later from an adaptive pass.",
     }
 
 

@@ -1,0 +1,201 @@
+/* ============================================================================
+   AFTER HOURS — the concert hall at night
+   ----------------------------------------------------------------------------
+   Dark: velvet blackness, one tungsten spotlight, varnished spruce and brass.
+   Light: the matinee — the same hall by day, warm plaster and a window shaft.
+   Surfaces must stay in step with SKIN_BG in state/useTheme.ts
+   (--md-surface is LOCKED: light #ece2d5 / dark #0d0a09).
+   ========================================================================== */
+
+/* ---- light (the matinee) ---- */
+html[data-skin="hall"] {
+  --accent: #8a5e1d;
+  --on-accent: #f7efdf;
+  --mint-container: #e9dcc6;
+  --on-mint-container: #4a3510;
+  --md-primary: #33241a;
+  --md-on-primary: #f0e6d6;
+  --md-secondary-container: #e9dcc6;
+  --md-on-secondary-container: #241a12;
+  --md-surface: #ece2d5;
+  --md-surface-container-lowest: #faf5ec;
+  --md-surface-container-low: #f0e7d9;
+  --md-surface-container: #f3ebde;
+  --md-surface-container-high: #f7f0e4;
+  --md-surface-container-highest: #fbf6ec;
+  --md-on-surface: #241a12;
+  --md-on-surface-variant: #6d5c4b;
+  --md-outline: #99866f;
+  --md-outline-variant: #cdbda6;
+
+  /* hero — the stage by day */
+  --sk-spot: #dfc08a;
+  --sk-wood-hi: #9a5c2c;
+  --sk-wood-lo: #4e2f18;
+  --sk-fhole: #2a180c;
+  --sk-strings: #6d5c4b;
+  --sk-bridge: #7a5230;
+  --sk-boards: #c2ae94;
+  --sk-mote: #b9954e;
+  --sk-stand: #4a3a2b;
+  --sk-rail: #a58a68;
+  --sk-brass: #8a6a33;
+  --sk-curtain-hi: #9c3f4b;
+  --sk-curtain-lo: #5c1f29;
+
+  /* rationed iridescence (track hairline) + brass sigils */
+  --sk-iris-a: #8a5e1d;
+  --sk-iris-b: #8f2e42;
+  --sk-iris-c: #6d5c4b;
+  --sk-sigil-hi: #f0dcae;
+  --sk-sigil-lo: #8a6425;
+  --sk-sigil-rim: #b98d3f;
+  --sk-sigil-facet: #fff6e2;
+}
+
+/* ---- dark (after hours) ---- */
+html[data-skin="hall"].dark {
+  --accent: #e0a84e;
+  --on-accent: #241703;
+  --mint-container: #2a1e10;
+  --on-mint-container: #ecc888;
+  --md-primary: #f4e7d3;
+  --md-on-primary: #170f08;
+  --md-secondary-container: #241a15;
+  --md-on-secondary-container: #ecdfcc;
+  --md-surface: #0d0a09;
+  --md-surface-container-lowest: #080606;
+  --md-surface-container-low: #141010;
+  --md-surface-container: #191312;
+  --md-surface-container-high: #1f1815;
+  --md-surface-container-highest: #291f1a;
+  --md-on-surface: #f2e8dc;
+  --md-on-surface-variant: #b3a293;
+  --md-outline: #74655a;
+  --md-outline-variant: #3a2f28;
+
+  /* hero — the stage under the lamp */
+  --sk-spot: #ffd98f;
+  --sk-wood-hi: #a35d2b;
+  --sk-wood-lo: #35200f;
+  --sk-fhole: #140904;
+  --sk-strings: #e8d9b8;
+  --sk-bridge: #d9bd8e;
+  --sk-boards: #2b1e15;
+  --sk-mote: #ffe4ad;
+  --sk-stand: #120b06;
+  --sk-rail: #7a6148;
+  --sk-brass: #c9973f;
+  --sk-curtain-hi: #56141f;
+  --sk-curtain-lo: #1c0509;
+
+  --sk-iris-a: #e0a84e;
+  --sk-iris-b: #a4344a;
+  --sk-iris-c: #f2e8dc;
+  --sk-sigil-hi: #f6dfa4;
+  --sk-sigil-lo: #9c6a1f;
+  --sk-sigil-rim: #e2b45e;
+  --sk-sigil-facet: #fff3d2;
+}
+
+/* ---- atmosphere ----
+   Matinee: warm plaster, a diagonal window-light band, wood warmth pooling at
+   the floor. After hours: near-black, a faint tungsten bloom high up, the
+   merest deep-red velvet wash at the very bottom, and whisper-faint pleats. */
+html[data-skin="hall"] .sk-atmo {
+  background:
+    linear-gradient(112deg, transparent 30%, rgba(255, 246, 224, 0.5) 42%, rgba(255, 240, 208, 0.3) 53%, transparent 66%),
+    radial-gradient(80% 50% at 50% -8%, rgba(255, 252, 242, 0.85), transparent 65%),
+    radial-gradient(120% 36% at 50% 112%, rgba(154, 92, 44, 0.12), transparent 65%),
+    linear-gradient(180deg, #f6efe3 0%, var(--md-surface) 55%, #ddccb2 100%);
+}
+html[data-skin="hall"].dark .sk-atmo {
+  background:
+    radial-gradient(58% 40% at 50% -6%, rgba(255, 217, 143, 0.16), transparent 62%),
+    radial-gradient(130% 42% at 50% 114%, rgba(122, 28, 40, 0.16), transparent 66%),
+    repeating-linear-gradient(90deg, rgba(255, 231, 186, 0.016) 0 2px, transparent 2px 56px),
+    linear-gradient(180deg, #130d0a 0%, var(--md-surface) 52%, #060404 100%);
+}
+
+/* ---- hero: variant plumbing ----
+   The lamp cone belongs to the night; the matinee swaps in the window shaft.
+   (Opacity gating lives on wrapper <g>s so the streak-driven attribute
+   opacities inside them still multiply through.) */
+html[data-skin="hall"] .sk-hall-cone {
+  opacity: 0;
+}
+html[data-skin="hall"].dark .sk-hall-cone {
+  opacity: 1;
+}
+html[data-skin="hall"] .sk-hall-shaft {
+  opacity: 1;
+}
+html[data-skin="hall"].dark .sk-hall-shaft {
+  opacity: 0;
+}
+
+/* The violin in the polish — deeper in the night-black lacquer. */
+html[data-skin="hall"] .sk-hall-reflect {
+  opacity: 0.12;
+}
+html[data-skin="hall"].dark .sk-hall-reflect {
+  opacity: 0.18;
+}
+
+/* ---- hero: idle motion ----
+   Dust drifts in the light on three slow clocks; the lamp core breathes just
+   perceptibly; the chandelier glint catches and releases. Transform/opacity
+   only, all gentle, all stilled under reduced motion. */
+html[data-skin="hall"] .sk-hall-mote-0 {
+  animation: sk-hall-drift 9s ease-in-out -2s infinite;
+}
+html[data-skin="hall"] .sk-hall-mote-1 {
+  animation: sk-hall-drift 11.5s ease-in-out -6s infinite;
+}
+html[data-skin="hall"] .sk-hall-mote-2 {
+  animation: sk-hall-drift 14s ease-in-out -4s infinite;
+}
+html[data-skin="hall"] .sk-hall-breathe {
+  animation: sk-hall-breathe 12s ease-in-out infinite;
+}
+html[data-skin="hall"] .sk-hall-spark {
+  animation: sk-hall-twinkle 7s ease-in-out infinite;
+}
+
+@keyframes sk-hall-drift {
+  0%,
+  100% {
+    transform: translateY(3.5px);
+  }
+  50% {
+    transform: translateY(-4.5px);
+  }
+}
+@keyframes sk-hall-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+@keyframes sk-hall-twinkle {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  55% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-skin="hall"] .sk-hall-mote-0,
+  html[data-skin="hall"] .sk-hall-mote-1,
+  html[data-skin="hall"] .sk-hall-mote-2,
+  html[data-skin="hall"] .sk-hall-breathe,
+  html[data-skin="hall"] .sk-hall-spark {
+    animation: none;
+  }
+}

@@ -6,6 +6,7 @@ import { formatPractisedTime } from "../state/studioTime.ts";
 import { HistoryView } from "../history/HistoryView.tsx";
 import { QuestsView } from "../quests/QuestsView.tsx";
 import { YourSkillsCard } from "./YourSkillsCard.tsx";
+import { Avatar } from "../community/CommunityView.tsx";
 import { ChevronRightIcon, PersonIcon } from "../ui/icons.tsx";
 
 /**
@@ -75,13 +76,9 @@ export function AccountView({
         onClick={onOpenProfile}
         aria-label="Open your public profile"
       >
-        <span className="account-avatar" aria-hidden="true">
-          {user.avatar ? (
-            <img src={user.avatar} alt="" className="avatar-img" />
-          ) : (
-            <PersonIcon filled />
-          )}
-        </span>
+        {/* Same face as everywhere else: the picture when set, else the
+            initial-letter circle — not a generic person glyph. */}
+        <Avatar name={user.display_name} size={52} url={user.avatar || undefined} />
         <div className="account-id">
           <strong>{user.display_name}</strong>
           <span className="post-handle mono">@{user.username}</span>
@@ -95,38 +92,34 @@ export function AccountView({
         </span>
       </button>
 
-      {/* Motivation loop first (streak, level, today's quests), then the
-          "Analytics & History" group — growth, the skills radar and practice
-          history — slotted in ahead of the achievement cabinet. */}
-      <QuestsView
-        afterQuests={
-          <>
-            <div className="row" style={{ margin: "18px 4px 4px" }}>
-              <strong style={{ fontSize: "1.05rem" }}>Analytics &amp; History</strong>
-            </div>
+      {/* Motivation loop first (streak, level, today's quests, achievement
+          cabinet), then the "Analytics & History" group — growth, the skills
+          radar and practice history. */}
+      <QuestsView />
 
-            <button
-              className="panel account-head account-head-btn"
-              onClick={onOpenGrowth}
-              aria-label="Open your growth over time"
-            >
-              <div className="account-id">
-                <strong>Your growth over time</strong>
-                <span className="hint" style={{ margin: 0 }}>
-                  Lifetime hours, repertoire, skills and lessons — kept with your account, not this phone.
-                </span>
-              </div>
-              <span className="account-head-go" aria-hidden="true">
-                <ChevronRightIcon />
-              </span>
-            </button>
+      <div className="row" style={{ margin: "18px 4px 4px" }}>
+        <strong style={{ fontSize: "1.05rem" }}>Analytics &amp; History</strong>
+      </div>
 
-            <YourSkillsCard token={token} onOpenSkills={onOpenSkills} />
+      <button
+        className="panel account-head account-head-btn"
+        onClick={onOpenGrowth}
+        aria-label="Open your growth over time"
+      >
+        <div className="account-id">
+          <strong>Your growth over time</strong>
+          <span className="hint" style={{ margin: 0 }}>
+            Lifetime hours, repertoire, skills and lessons — kept with your account, not this phone.
+          </span>
+        </div>
+        <span className="account-head-go" aria-hidden="true">
+          <ChevronRightIcon />
+        </span>
+      </button>
 
-            <HistoryView />
-          </>
-        }
-      />
+      <YourSkillsCard token={token} onOpenSkills={onOpenSkills} />
+
+      <HistoryView />
     </>
   );
 }

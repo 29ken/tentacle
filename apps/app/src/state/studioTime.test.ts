@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { StudioTimelineEvent } from "../api/student.ts";
 import {
   addMs,
+  BREAK_LIMIT_MS,
+  BREAK_URGENT_MS,
+  breakRemainingMs,
   buildStudioTimeline,
   dayKey,
   emptyTotals,
@@ -10,10 +13,41 @@ import {
   formatSpan,
   LOBBY_LABEL,
   pruneDaily,
+  type StudioSegment,
+  tallyStudioActivity,
   todayMs,
   weekDayKeys,
   weekMs,
 } from "./studioTime.ts";
+
+describe("studioTime — break countdown", () => {
+  const since = Date.parse("2026-08-08T10:00:00.000Z");
+
+  it("counts down from five minutes", () => {
+    expect(BREAK_LIMIT_MS).toBe(300_000);
+    expect(breakRemainingMs(since, since)).toBe(BREAK_LIMIT_MS);
+    expect(breakRemainingMs(since, since + 60_000)).toBe(240_000);
+    expect(formatDuration(breakRemainingMs(since, since + 60_000))).toBe("4:00");
+  });
+
+  it("turns urgent for the final minute only", () => {
+    expect(breakRemainingMs(since, since + 239_000)).toBeGreaterThan(BREAK_URGENT_MS);
+    expect(breakRemainingMs(since, since + 240_001)).toBeLessThanOrEqual(BREAK_URGENT_MS);
+  });
+
+  it("floors at zero, however long the phone was asleep", () => {
+    expect(breakRemainingMs(since, since + 300_000)).toBe(0);
+    expect(breakRemainingMs(since, since + 86_400_000)).toBe(0);
+  });
+
+  it("never reads over the limit if the clock steps backwards", () => {
+    expect(breakRemainingMs(since, since - 10_000)).toBe(BREAK_LIMIT_MS);
+  });
+
+  it("is a full break when nothing is running", () => {
+    expect(breakRemainingMs(null, since)).toBe(BREAK_LIMIT_MS);
+  });
+});
 
 describe("studioTime — day keys", () => {
   it("formats a local calendar day, zero-padded", () => {
@@ -166,5 +200,66 @@ describe("studioTime — session timeline", () => {
     expect(formatSpan(240_000)).toBe("4m");
     expect(formatSpan(3_900_000)).toBe("1h 05m");
     expect(formatSpan(7_200_000)).toBe("2h");
+  });
+});
+
+describe("studioTime — activity tally", () => {
+  const seg = (
+    kind: StudioSegment["kind"],
+    label: string,
+    atMs: number,
+    durationMs: number,
+  ): StudioSegment => ({ kind, label, atMs, durationMs });
+
+  it("adds up every visit to a tool into one line", () => {
+    const out = tallyStudioActivity([
+      seg("lobby", LOBBY_LABEL, 0, 60_000),
+      seg("tool", "Tuner", 60_000, 120_000),
+      seg("tool", "Play a piece", 180_000, 300_000),
+      seg("tool", "Tuner", 480_000, 60_000),
+    ]);
+    expect(out.map((a) => [a.label, a.totalMs])).toEqual([
+      ["Play a piece", 300_000],
+      ["Tuner", 180_000], // both visits, one row
+      [LOBBY_LABEL, 60_000],
+    ]);
+  });
+
+  it("folds two doors into the same room onto one line", () => {
+    const rename = (l: string) =>
+      l === "Fundamentals" || l === "Scales & arpeggios" ? "Scales" : l;
+    const out = tallyStudioActivity(
+      [
+        seg("tool", "Fundamentals", 0, 300_000),
+        seg("tool", "Scales & arpeggios", 300_000, 600_000),
+      ],
+      rename,
+    );
+    expect(out).toEqual([
+      { kind: "tool", label: "Scales", iconKey: "Scales & arpeggios", totalMs: 900_000 },
+    ]);
+  });
+
+  it("drops breaks — they are their own headline number", () => {
+    const out = tallyStudioActivity([
+      seg("tool", "Tuner", 0, 60_000),
+      seg("break", "Break", 60_000, 600_000),
+    ]);
+    expect(out).toEqual([{ kind: "tool", label: "Tuner", iconKey: "Tuner", totalMs: 60_000 }]);
+  });
+
+  it("orders longest first", () => {
+    const out = tallyStudioActivity([
+      seg("tool", "Metronome", 0, 30_000),
+      seg("tool", "Lessons", 30_000, 900_000),
+      seg("tool", "Tuner", 930_000, 120_000),
+    ]);
+    expect(out.map((a) => a.label)).toEqual(["Lessons", "Tuner", "Metronome"]);
+  });
+
+  it("a session that never left the lobby is one free-practice line", () => {
+    expect(tallyStudioActivity(buildStudioTimeline([], 600_000))).toEqual([
+      { kind: "lobby", label: LOBBY_LABEL, iconKey: LOBBY_LABEL, totalMs: 600_000 },
+    ]);
   });
 });
