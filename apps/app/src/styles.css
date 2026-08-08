@@ -8916,26 +8916,6 @@ html.dark {
 .celebrate-gold { background: var(--tier-gold-grad); color: #5c4200; }
 
 /* --- Classrooms ----------------------------------------------------------- */
-/* The tap-to-copy join code on a class page. */
-.class-code {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 10px 12px;
-  border: 1px solid var(--md-outline-variant, color-mix(in srgb, var(--md-on-surface) 14%, transparent));
-  border-radius: var(--shape-medium, 14px);
-  background: var(--md-surface-container-high);
-  cursor: pointer;
-  text-align: left;
-}
-.class-code-value {
-  flex: 1;
-  font-size: 1.3rem;
-  font-weight: 700;
-  letter-spacing: 0.18em;
-  color: var(--md-on-surface);
-}
 
 /* --- Class cards (the Classes tab — Google-Classroom-style home grid) ------ */
 .class-cards {
@@ -9019,24 +8999,92 @@ html.dark {
   opacity: 0.85;
 }
 
-/* --- Class screen: banner + Stream/Classwork/People/Grades tabs ------------ */
-.class-banner {
+/* --- Class screen: hero banner + Stream/Classwork/People/Grades tabs ------- */
+/* Google Classroom's hero: a tall colour band with the class name large in the
+   top-left corner, its themed artwork bled off the right edge, and the one
+   thing you can change about the class (here: its name) in the far corner. */
+.class-hero {
+  position: relative;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 16px 14px;
+  align-items: flex-start;
+  gap: 12px;
+  min-height: 150px;
+  padding: 18px 16px;
   margin: 10px 0;
   border-radius: var(--shape-medium, 14px);
   background: var(--accent-community);
   color: #fff;
+  overflow: hidden;
 }
-.class-banner-name {
-  font-size: 1.25rem;
+@media (min-width: 700px) {
+  .class-hero {
+    min-height: 210px;
+    padding: 24px 22px;
+  }
+}
+.class-hero-art {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(64%, 460px);
+  height: 100%;
+  color: #fff;
+  opacity: 0.16;
+  pointer-events: none;
+}
+.class-hero-text {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+.class-hero-name {
+  font-size: clamp(1.6rem, 5.5vw, 2.4rem);
   font-weight: 700;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
 }
-.class-banner-sub {
+.class-hero-sub {
   font-size: 0.85rem;
-  opacity: 0.85;
+  opacity: 0.9;
+}
+/* The white action pill in the banner's corner (Classroom's "Customize"). */
+.class-hero-btn {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 18px;
+  border: none;
+  border-radius: var(--shape-full);
+  background: var(--md-surface);
+  color: var(--md-primary);
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: var(--elev-1);
+  transition:
+    transform 240ms var(--spring),
+    border-radius 240ms var(--spring);
+}
+.class-hero-btn:active {
+  transform: scale(0.97);
+  border-radius: var(--shape-l);
+}
+@media (max-width: 559px) {
+  .class-hero-btn {
+    width: 40px;
+    padding: 0;
+    justify-content: center;
+  }
+  .class-hero-btn-label {
+    display: none;
+  }
 }
 .class-tab-badge {
   display: inline-block;
@@ -9050,30 +9098,226 @@ html.dark {
 }
 
 /* --- Stream (announcements + posted-work activity) ------------------------- */
-.stream-item {
+/* Google Classroom's two columns: a rail of small cards (class code, what's due
+   next) beside the feed. There's only room for that on a tablet — on a phone the
+   rail stacks above the feed, which is Classroom's own narrow layout. */
+.stream-layout {
+  display: flex;
+  flex-direction: column;
+}
+.stream-rail,
+.stream-main {
+  min-width: 0;
+}
+@media (min-width: 900px) {
+  .stream-layout {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 16px;
+  }
+  .stream-rail {
+    flex: 0 0 270px;
+  }
+  .stream-main {
+    flex: 1;
+  }
+}
+
+/* The rail's cards are tighter than a full-width panel. */
+.rail-card {
+  padding: 14px 16px;
+}
+.rail-card-head {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  width: 100%;
-  padding: 10px 0;
+  justify-content: space-between;
+  gap: 8px;
+}
+.rail-card-title {
+  margin: 0 0 6px;
+  font-size: 1rem;
+  font-weight: 700;
+}
+.rail-card-head .rail-card-title {
+  margin-bottom: 2px;
+}
+.rail-card-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin: 4px -6px -4px 0;
+}
+.rail-card-menu {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  margin: 8px -6px 0;
+  padding: 8px 6px 0;
   border-top: 1px solid var(--md-outline-variant, color-mix(in srgb, var(--md-on-surface) 14%, transparent));
 }
-.stream-item:first-child {
-  border-top: none;
-  padding-top: 0;
-}
-/* The button variant (an assignment posting that jumps to Classwork). */
-.stream-item-link {
+.rail-icon-btn {
+  flex: none;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
   background: none;
-  color: inherit;
-  font: inherit;
-  border-left: none;
-  border-right: none;
-  border-bottom: none;
-  border-radius: 0;
+  border: none;
+  border-radius: 50%;
+  color: var(--md-on-surface-variant);
+  cursor: pointer;
+  transition:
+    background 140ms,
+    transform 240ms var(--spring);
+}
+@media (hover: hover) {
+  .rail-icon-btn:hover {
+    background: color-mix(in srgb, var(--md-on-surface) 8%, transparent);
+  }
+}
+.rail-icon-btn:active {
+  background: color-mix(in srgb, var(--md-on-surface) 12%, transparent);
+  transform: scale(0.94);
+}
+
+/* The join code reads as the card's headline and copies on tap. */
+.class-code-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.class-code-value {
+  flex: 1;
+  min-width: 0;
+  padding: 2px 0;
+  background: none;
+  border: none;
   text-align: left;
   cursor: pointer;
+  font-size: 1.5rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--md-on-surface);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.class-code-copied {
+  margin: 2px 0 0;
+}
+
+/* "Display code" — the code on the wall, for a room joining at once. */
+.code-display {
+  position: fixed;
+  inset: 0;
+  z-index: 9400; /* over the app + nav, under Welcome (9500) */
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  background: var(--accent-community);
+  color: #fff;
+  text-align: center;
+  cursor: pointer;
+}
+.code-display-class {
+  font-size: 1.1rem;
+  opacity: 0.85;
+}
+.code-display-value {
+  font-size: clamp(2.6rem, 17vw, 9rem);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  overflow-wrap: anywhere;
+}
+.code-display-hint {
+  font-size: 0.85rem;
+  opacity: 0.7;
+}
+
+/* The stream's own actions: Classroom's filled "New announcement" pill, with
+   the second slot (its "Repost") spent on posting work instead. */
+.stream-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.stream-action-alt {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.stream-composer {
+  padding: 14px 16px;
+}
+.stream-composer textarea {
+  width: 100%;
+}
+
+/* One card per stream entry (Classroom gives each post its own card). */
+.stream-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 16px;
+  text-align: left;
+}
+/* The button variant (an assignment posting that jumps to Classwork). */
+.stream-card-link {
+  align-items: center;
+  color: inherit;
+  font: inherit;
+  border: none;
+  cursor: pointer;
+}
+.stream-card-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.stream-card-head {
+  font-size: 0.82rem;
+  color: var(--md-on-surface-variant);
+}
+.stream-card-author {
+  color: var(--md-on-surface);
+  font-weight: 600;
+}
+.stream-card-title {
+  font-weight: 600;
+}
+
+/* The empty stream: a drawing beside the "here's what this is for" copy. */
+.stream-empty {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 22px 18px;
+}
+.stream-empty-art {
+  flex: none;
+  width: clamp(84px, 24vw, 138px);
+  height: auto;
+  color: var(--md-on-surface-variant);
+  opacity: 0.45;
+}
+.stream-empty-text h3 {
+  margin: 0 0 6px;
+  font-size: clamp(1.1rem, 3.4vw, 1.5rem);
+  font-weight: 500;
+  line-height: 1.25;
+}
+.stream-empty-text .hint {
+  margin: 0;
 }
 .stream-item-icon {
   flex: none;
@@ -9084,20 +9328,6 @@ html.dark {
   place-items: center;
   background: var(--accent-community);
   color: #fff;
-}
-.stream-item-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.stream-item-head {
-  font-size: 0.8rem;
-  color: var(--md-on-surface-variant);
-}
-.stream-item-title {
-  font-weight: 600;
 }
 .stream-item-body {
   margin: 0;

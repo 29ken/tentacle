@@ -74,6 +74,8 @@ export function ClassworkTab({
   onChanged,
   onPlayScore,
   onOpenScales,
+  startComposing,
+  onComposeOpened,
 }: {
   token: string;
   cls: ClassroomDetail;
@@ -82,9 +84,22 @@ export function ClassworkTab({
   onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
   /** Open the Scales tool — where an assigned scale is played and graded. */
   onOpenScales?: () => void;
+  /** Arrive with the assignment composer already open (the Stream's "New
+   *  assignment" hands the teacher straight into it). */
+  startComposing?: boolean;
+  /** Told once the composer has been opened, so the request isn't replayed. */
+  onComposeOpened?: () => void;
 }) {
   // Which composer the teacher's "+ Create" bar has open, if any.
-  const [creating, setCreating] = useState<"assignment" | "topic" | null>(null);
+  const [creating, setCreating] = useState<"assignment" | "topic" | null>(
+    startComposing && isTeacher ? "assignment" : null,
+  );
+  useEffect(() => {
+    if (startComposing && isTeacher) {
+      setCreating("assignment");
+      onComposeOpened?.();
+    }
+  }, [startComposing, isTeacher, onComposeOpened]);
 
   const topics = cls.topics ?? [];
   const topicIds = new Set(topics.map((t) => t.id));

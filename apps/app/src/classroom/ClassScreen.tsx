@@ -19,6 +19,7 @@ import { ClassworkTab } from "./ClassworkTab.tsx";
 import { PeopleTab } from "./PeopleTab.tsx";
 import { GradesTab } from "./GradesTab.tsx";
 import { MyGradesTab } from "./MyGradesTab.tsx";
+import { BannerArt, PencilIcon } from "./shared.tsx";
 
 type ClassTab = "stream" | "classwork" | "people" | "grades";
 
@@ -43,6 +44,9 @@ export function ClassroomScreen({
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<ClassTab>("stream");
   const [renaming, setRenaming] = useState(false);
+  // Set when the Stream's "New assignment" sent us to Classwork: the composer
+  // opens itself there, then clears the flag so a later visit starts closed.
+  const [composeWork, setComposeWork] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -91,34 +95,39 @@ export function ClassroomScreen({
           </button>
           <strong>{cls.name}</strong>
         </div>
-        <div className="class-banner">
-          {renaming ? (
-            <ClassRename
-              token={token}
-              classId={cls.id}
-              current={cls.name}
-              onDone={(updated) => {
-                if (updated) setCls(updated);
-                setRenaming(false);
-              }}
-            />
-          ) : (
-            <span className="class-banner-name">{cls.name}</span>
-          )}
-          <span className="class-banner-sub">
-            {isTeacher ? "You teach this class" : `Taught by ${cls.owner.display_name}`} ·{" "}
-            {cls.member_count} {cls.member_count === 1 ? "member" : "members"}
-            {/* A class named in a hurry on day one shouldn't have to be rebuilt
-                to get a better name. */}
-            {isTeacher && !renaming && (
-              <>
-                {" · "}
-                <button className="text-btn" onClick={() => setRenaming(true)}>
-                  Rename
-                </button>
-              </>
+        {/* Google Classroom's hero: the class name large on a colour band, with
+            the one thing you can change about it parked in the far corner. */}
+        <div className="class-hero">
+          <BannerArt />
+          <div className="class-hero-text">
+            {renaming ? (
+              <ClassRename
+                token={token}
+                classId={cls.id}
+                current={cls.name}
+                onDone={(updated) => {
+                  if (updated) setCls(updated);
+                  setRenaming(false);
+                }}
+              />
+            ) : (
+              <span className="class-hero-name">{cls.name}</span>
             )}
-          </span>
+            <span className="class-hero-sub">
+              {isTeacher ? "You teach this class" : `Taught by ${cls.owner.display_name}`} ·{" "}
+              {cls.member_count} {cls.member_count === 1 ? "member" : "members"}
+            </span>
+          </div>
+          {/* A class named in a hurry on day one shouldn't have to be rebuilt
+              to get a better name. */}
+          {isTeacher && !renaming && (
+            <button className="class-hero-btn" onClick={() => setRenaming(true)} aria-label="Rename">
+              <PencilIcon />
+              {/* On a phone the pill drops to the pencil alone — a labelled one
+                  squeezes the class name into three lines. */}
+              <span className="class-hero-btn-label">Rename</span>
+            </button>
+          )}
         </div>
         <div className="segmented class-tabs" role="tablist">
           {tabs.map(([id, label]) => (
@@ -146,6 +155,14 @@ export function ClassroomScreen({
           isTeacher={isTeacher}
           onChanged={setCls}
           onOpenClasswork={() => setTab("classwork")}
+          onCreateAssignment={
+            isTeacher
+              ? () => {
+                  setComposeWork(true);
+                  setTab("classwork");
+                }
+              : undefined
+          }
         />
       )}
       {tab === "classwork" && (
@@ -156,6 +173,8 @@ export function ClassroomScreen({
           onChanged={setCls}
           onPlayScore={onPlayScore}
           onOpenScales={onOpenScales}
+          startComposing={composeWork}
+          onComposeOpened={() => setComposeWork(false)}
         />
       )}
       {tab === "people" && (
