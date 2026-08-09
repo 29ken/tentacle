@@ -15,6 +15,11 @@ import type { SectionRect } from "./perPageCursor.ts";
  * and flags the true ends; only those get handles, so a section spanning three systems reads as one
  * selection with a single opening and a single closing, not three boxed fragments.
  *
+ * HALF A PICK IS ONE HANDLE (`openOnly`). Between the two taps there is a start and no end, and the
+ * drawing says exactly that: the opening handle alone, no closing handle and no wash. Filling in the
+ * first bar instead read as "this bar is selected" — a finished answer to a question still being
+ * asked — which is not what the player just did.
+ *
  * IT NEVER TAKES A TAP (`pointerEvents: none`). The bracket is drawn during the very interaction
  * that is asking the player to tap bars, and it sits over the music by construction — catching a
  * pointer here would eat the second tap of a two-tap pick, on the bar the first tap just chose.
@@ -36,12 +41,35 @@ const RADIUS = 9;
 export function SectionBracket({
   rects,
   pageOrigins,
+  openOnly = false,
 }: {
   rects: readonly SectionRect[];
   /** Each page's top-left inside the layer — the snapshot's boxes are page-local without it. */
   pageOrigins: readonly { x: number; y: number }[];
+  /**
+   * Only the START is chosen so far: drop the opening handle and NOTHING else — no closing handle,
+   * no rails, no wash. Half a selection is not a selection, and showing the first bar filled in
+   * said the opposite of what was true ("this bar is picked" rather than "the section starts
+   * here"). Photos does the same: you set one end, and the other is still open.
+   */
+  openOnly?: boolean;
 }) {
   if (rects.length === 0) return null;
+  if (openOnly) {
+    // The first rect in reading order holds the chosen bar; the handle stands at its left edge.
+    const r = rects[0];
+    const o = pageOrigins[r.page] ?? { x: 0, y: 0 };
+    return (
+      <div aria-hidden style={groupStyle}>
+        <Handle
+          x={o.x + r.x}
+          top={o.y + r.y - PAD_Y}
+          height={r.height + PAD_Y * 2}
+          side="open"
+        />
+      </div>
+    );
+  }
   return (
     <>
       {rects.map((r, i) => {

@@ -216,8 +216,11 @@ interface ScoreViewProps {
    * The stretch the player has selected to play, as a written-beat window — drawn as the yellow
    * trim bracket (`SectionBracket`) around the bars it covers. The window is the one the transport
    * will actually slice, so the bracket and the run can never disagree. Null/omitted draws nothing.
+   *
+   * `pending` = only the START has been chosen and the window is just that bar: the bracket then
+   * shows its opening handle alone, no closing handle and no wash.
    */
-  sectionBeats?: { from: number; to: number } | null;
+  sectionBeats?: { from: number; to: number; pending?: boolean } | null;
   /**
    * Whether a plain TAP seeks (the default). The fullscreen shell turns this off so a tap can
    * toggle its chrome instead — dragging the cursor line (and the shell's own scrubber) remain
@@ -2995,7 +2998,11 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
             {/* The picked section, bracketed on the music itself. Inside the transformed layer so
                 it zooms and turns with the page; never takes a pointer (see SectionBracket). */}
             {geometry && (
-              <SectionBracket rects={sectionRects} pageOrigins={geometry.pageOrigins} />
+              <SectionBracket
+                rects={sectionRects}
+                pageOrigins={geometry.pageOrigins}
+                openOnly={Boolean(sectionBeats?.pending)}
+              />
             )}
             {annotation && frozen && geometry && (
               <MarkOverlay

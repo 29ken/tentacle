@@ -262,9 +262,9 @@ interface PerPageScoreViewProps {
   /**
    * The stretch selected to play, as a written-beat window — drawn as the yellow trim bracket
    * (`SectionBracket`). Matches `ScoreView.sectionBeats`: a piece read either way gets the same
-   * selection shown the same way.
+   * selection shown the same way, `pending` (start chosen, end not) included.
    */
-  sectionBeats?: { from: number; to: number } | null;
+  sectionBeats?: { from: number; to: number; pending?: boolean } | null;
 }
 
 /** Whole-page turns above this stay snap-per-flick; a page taller than the screen scrolls freely
@@ -1840,7 +1840,11 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
               )}
               {/* The picked section, bracketed on the music — same layer, same pixels, same
                   component as the immersive reader draws (see SectionBracket). */}
-              <SectionBracket rects={sectionRects} pageOrigins={pageOrigins} />
+              <SectionBracket
+                rects={sectionRects}
+                pageOrigins={pageOrigins}
+                openOnly={Boolean(sectionBeats?.pending)}
+              />
               {/* The playback cursor — a sibling of the pages in the scaled layer (so it rides the
                   pinch transform and shares the pages' pixel space), positioned by `perPageCursor`
                   from the merged snapshot. Non-interactive: it only shows the play position; seeking
