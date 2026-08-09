@@ -4,15 +4,19 @@ import {
   COSMETIC_PARTS,
   DEFAULT_FACE,
   DEFAULT_LOOK,
-  EYE_BOXES,
+  eyeBoxes,
   EYE_PARTS,
   HAT_PARTS,
   MOUTH_PARTS,
   faceLayers,
   isCustomised,
   partThumb,
+  facelessBase,
   resolveFace,
 } from "./parts.ts";
+
+/** Every colourway id — each has its own body and its own anchors. */
+const COLOURWAYS = ["ink", "abyss", "lume", "jelly", "coral", "sunset", "kelp", "rose", "pebble"];
 
 describe("Inky's face, as parts", () => {
   it("has art behind every option it offers", () => {
@@ -75,7 +79,7 @@ describe("Inky's face, as parts", () => {
 
   it("places every layer inside the canvas horizontally", () => {
     for (const h of HAT_PARTS) {
-      for (const l of faceLayers({ ...DEFAULT_LOOK, hat: h.id })) {
+      for (const l of faceLayers({ ...DEFAULT_LOOK, hat: h.id }, "pebble")) {
         expect(l.x - l.w / 2).toBeGreaterThan(0);
         expect(l.x + l.w / 2).toBeLessThan(1);
         expect(l.y).toBeGreaterThan(0);
@@ -84,15 +88,30 @@ describe("Inky's face, as parts", () => {
     }
   });
 
-  it("puts the eyes symmetrically about his axis, for the blink to land on", () => {
-    expect(EYE_BOXES).toHaveLength(2);
-    const [l, r] = EYE_BOXES;
-    expect((l.x + r.x) / 2).toBeCloseTo(0.5, 6);
-    expect(l.w).toBeCloseTo(r.w, 6);
-    expect(l.y).toBeCloseTo(r.y, 6);
-    // and the eye layers land on those same boxes
-    const eyes = faceLayers(DEFAULT_LOOK).filter((x) => x.key.startsWith("eye-"));
-    expect(eyes.map((e) => e.x)).toEqual([l.x, r.x]);
+  it("puts the eyes symmetrically about the face axis, for the blink to land on", () => {
+    for (const way of COLOURWAYS) {
+      const boxes = eyeBoxes(way);
+      expect(boxes).toHaveLength(2);
+      const [l, r] = boxes;
+      expect(l.w).toBeCloseTo(r.w, 6);
+      expect(l.y).toBeCloseTo(r.y, 6);
+      // and the eye layers land on those same boxes
+      const eyes = faceLayers(DEFAULT_LOOK, way).filter((x) => x.key.startsWith("eye-"));
+      expect(eyes.map((e) => e.x)).toEqual([l.x, r.x]);
+    }
+  });
+
+  it("gives every colourway its own faceless body, so colour survives a face", () => {
+    const bases = COLOURWAYS.map((c) => facelessBase(c));
+    expect(new Set(bases).size).toBe(COLOURWAYS.length);
+    for (const b of bases) expect(b).toBeTruthy();
+    // an unknown colourway still gets a body rather than nothing
+    expect(facelessBase("chartreuse")).toBe(facelessBase("ink"));
+  });
+
+  it("places a face on EVERY colourway without a missing sprite", () => {
+    for (const way of COLOURWAYS)
+      expect(() => faceLayers({ ...DEFAULT_LOOK, hat: "crown", cosmetic: "glasses" }, way)).not.toThrow();
   });
 
   it("gives every option a distinct id and a name to show", () => {

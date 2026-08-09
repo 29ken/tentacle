@@ -5,9 +5,8 @@
  * Deliberately not a shop: nothing here is priced, timed, or randomised.
  * Everything is unlocked from the first visit.
  *
- * Colour and a built face cannot combine yet — the parts need the FACELESS
- * render to sit on and that exists in black only, so choosing a part shows him
- * in black. See parts.ts.
+ * Colour and a built face combine freely: the parts sit on his own render with
+ * the painted face erased, and there is one of those per colourway.
  */
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
@@ -170,7 +169,6 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
             </button>
           ))}
         </div>
-        {built && <p className="den-hint">A face you build comes in black for now.</p>}
       </section>
     </div>,
     document.body,
