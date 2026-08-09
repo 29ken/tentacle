@@ -210,8 +210,14 @@ interface PerPageScoreViewProps {
    * `useSheetPrefs.landscapeSpread`, which the shell threads through to both readers.
    */
   spreadInLandscape?: boolean;
-  /** Page count + the page under the viewport — the shell's counter + filmstrip highlight. Deduped. */
-  onPageInfo?: (info: { count: number; current: number }) => void;
+  /**
+   * Page count + the page under the viewport — the shell's counter + filmstrip highlight. Deduped.
+   *
+   * `spread` is the ARRANGEMENT that page is being read in, not a second page: the shell counts in
+   * pages and a two-up row reports its LEFT leaf, so without this the strip cannot tell that the
+   * facing leaf is on screen too and would ring only half the open book.
+   */
+  onPageInfo?: (info: { count: number; current: number; spread: boolean }) => void;
   /** All page SVGs have landed (or a resize re-measured) — the shell (re)builds thumbnails on this. */
   onRendered?: () => void;
   /**
@@ -723,7 +729,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     onPageInfoRef.current = onPageInfo;
     const onRenderedRef = useRef(onRendered);
     onRenderedRef.current = onRendered;
-    const lastPageInfoRef = useRef<{ count: number; current: number } | null>(null);
+    const lastPageInfoRef = useRef<{ count: number; current: number; spread: boolean } | null>(null);
 
     const applyView = useCallback((scale: number) => {
       const v = clampView(scale, fitRef.current);
@@ -814,12 +820,17 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         }
       }
       // The counter/filmstrip count in PAGES, so a spread's row reports its LEFT leaf as current;
-      // the single column's stop already IS the page.
-      const current = spreadActiveRef.current ? leftPageOfRow(nearest) : nearest;
+      // the single column's stop already IS the page. The arrangement rides along so the shell can
+      // reconstruct the facing leaf — see `onPageInfo`.
+      const spread = spreadActiveRef.current;
+      const current = spread ? leftPageOfRow(nearest) : nearest;
       const last = lastPageInfoRef.current;
-      if (last && last.count === count && last.current === current) return;
-      lastPageInfoRef.current = { count, current };
-      cb({ count, current });
+      // `spread` is part of the dedup key: a rotation can flip the arrangement while the reader
+      // stays on the same page, and a report suppressed there would strand the strip's highlight
+      // in the previous orientation's shape.
+      if (last && last.count === count && last.current === current && last.spread === spread) return;
+      lastPageInfoRef.current = { count, current, spread };
+      cb({ count, current, spread });
     }, []);
 
     useImperativeHandle(
@@ -1120,7 +1131,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
             setLoading(false);
             // Collapse the shell's page counter + filmstrip (both gate on count > 1) so they don't
             // keep showing the previous reader's stale pages behind the error.
-            onPageInfoRef.current?.({ count: 0, current: 0 });
+            onPageInfoRef.current?.({ count: 0, current: 0, spread: false });
           }
         }
       })();

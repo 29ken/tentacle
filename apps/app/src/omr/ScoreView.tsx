@@ -271,9 +271,13 @@ interface ScoreViewProps {
   /**
    * Page count + the page under the viewport, reported after each real render and as the user
    * scrolls. What a shell's page counter and filmstrip highlight read. Deduplicated — fires only
-   * when either number actually changes.
+   * when something here actually changes.
+   *
+   * `spread` is the ARRANGEMENT that page is being read in, not a second page: the shell counts in
+   * pages and a two-up row reports its LEFT leaf, so without this the strip cannot tell that the
+   * facing leaf is on screen too and would ring only half the open book.
    */
-  onPageInfo?: (info: { count: number; current: number }) => void;
+  onPageInfo?: (info: { count: number; current: number; spread: boolean }) => void;
   /**
    * A real engraving render just landed (first layout, a pagination reflow, the blank-sheet
    * self-heal). The signal a shell uses to (re)build page thumbnails — scroll and zoom never
@@ -1082,8 +1086,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   onPageInfoRef.current = onPageInfo;
   const onRenderedRef = useRef(onRendered);
   onRenderedRef.current = onRendered;
-  const lastPageInfoRef = useRef<{ count: number; current: number } | null>(null);
-  /** Report {count, current} when either changes. Cheap enough to be the scroll handler. */
+  const lastPageInfoRef = useRef<{ count: number; current: number; spread: boolean } | null>(null);
+  /** Report {count, current, spread} when any changes. Cheap enough to be the scroll handler. */
   const reportPageInfo = useCallback(() => {
     const cb = onPageInfoRef.current;
     const wrap = wrapRef.current;
@@ -1107,10 +1111,15 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         current = i;
       }
     }
+    // The arrangement rides along so the shell can reconstruct the facing leaf — see `onPageInfo`.
+    // It is part of the dedup key too: a rotation can flip the spread while the reader stays on the
+    // same page, and a report suppressed there would strand the strip's highlight in the previous
+    // orientation's shape.
+    const spread = spreadRef.current;
     const last = lastPageInfoRef.current;
-    if (last && last.count === count && last.current === current) return;
-    lastPageInfoRef.current = { count, current };
-    cb({ count, current });
+    if (last && last.count === count && last.current === current && last.spread === spread) return;
+    lastPageInfoRef.current = { count, current, spread };
+    cb({ count, current, spread });
   }, []);
 
   /** The shell's imperative surface — see `ScoreViewHandle`. */
