@@ -88,6 +88,8 @@ import {
 } from "../library/layout/frozenLayout.ts";
 import { densestPageMeasures } from "../library/layout/pageFit.ts";
 import { buildSnapshot, type FrozenSnapshot } from "../library/layout/snapshot.ts";
+import { sectionRectsForBeats, type SectionRect } from "../library/layout/perPageCursor.ts";
+import { SectionBracket } from "../library/layout/SectionBracket.tsx";
 import { naturalPageBreaks } from "../library/layout/naturalBreaks.ts";
 import { leftPageOfRow, PAGES_PER_ROW, rowOfPage } from "../library/layout/spreadRows.ts";
 import { pageAtBeat, pageStartBeats } from "../library/layout/cursorPaging.ts";
@@ -210,6 +212,12 @@ interface ScoreViewProps {
    * this with the beat that was landed on. Omit to disable seeking.
    */
   onSeekBeat?: (beat: number) => void;
+  /**
+   * The stretch the player has selected to play, as a written-beat window — drawn as the yellow
+   * trim bracket (`SectionBracket`) around the bars it covers. The window is the one the transport
+   * will actually slice, so the bracket and the run can never disagree. Null/omitted draws nothing.
+   */
+  sectionBeats?: { from: number; to: number } | null;
   /**
    * Whether a plain TAP seeks (the default). The fullscreen shell turns this off so a tap can
    * toggle its chrome instead — dragging the cursor line (and the shell's own scrubber) remain
@@ -341,6 +349,8 @@ export interface ScoreViewHandle {
 // Stable defaults so callers passing nothing don't churn the load effect.
 const NO_FLAGS: number[] = [];
 const NO_OVERRIDES: BreakOverrides = { added: [], removed: [] };
+/** Stable empty, so "no section picked" never re-renders the overlay every pass. */
+const NO_SECTION: SectionRect[] = [];
 
 /**
  * What one pagination pass produced: whether the renderer must redraw, and the layout facts
@@ -546,6 +556,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   flaggedMeasures = NO_FLAGS,
   cursorBeat,
   onSeekBeat,
+  sectionBeats,
   seekOnTap = true,
   autoFit = false,
   previewOnly = false,
@@ -2761,6 +2772,20 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     return out;
   }, [flaggedKey, frozen, geometry]);
 
+  /**
+   * The section bracket's boxes. Read off the same snapshot as everything else, so they ride the
+   * zoom with the engraving; recomputed only when the window or the layout changes, never per frame.
+   */
+  const sectionRects = useMemo(() => {
+    if (!sectionBeats || !frozen) return NO_SECTION;
+    return sectionRectsForBeats(
+      frozen.snapshot.notes,
+      frozen.snapshot.measures,
+      sectionBeats.from,
+      sectionBeats.to,
+    );
+  }, [sectionBeats?.from, sectionBeats?.to, frozen]);
+
   const percent = viewPercent(view, fit);
 
   /**
@@ -2967,6 +2992,11 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
                 style={{ left: o.left, top: o.top, width: o.width, height: o.height }}
               />
             ))}
+            {/* The picked section, bracketed on the music itself. Inside the transformed layer so
+                it zooms and turns with the page; never takes a pointer (see SectionBracket). */}
+            {geometry && (
+              <SectionBracket rects={sectionRects} pageOrigins={geometry.pageOrigins} />
+            )}
             {annotation && frozen && geometry && (
               <MarkOverlay
                 marks={annotation.marks}
