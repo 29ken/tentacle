@@ -44,7 +44,14 @@ interface OwnPiece {
  *    adapted from 29ken/main-tentacles) to grade.
  * The piece is one chosen from the Library tab (or handed off by a practice set).
  */
-export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
+export function ScorePractice({
+  onStarted,
+  onExit,
+}: {
+  onStarted?: () => void;
+  /** Close this screen (the shell's back) — what the sheet's ✕ does when the sheet IS the screen. */
+  onExit?: () => void;
+} = {}) {
   const [own, setOwn] = useState<OwnPiece | null>(null);
   const [ownLoading, setOwnLoading] = useState(false);
   const [ownError, setOwnError] = useState<string | null>(null);
@@ -377,6 +384,13 @@ export function ScorePractice({ onStarted }: { onStarted?: () => void } = {}) {
             wrapperClass=""
             analyzeScoreFile={usingOwn ? own!.file : undefined}
             onStarted={onStarted}
+            // "Play along live" opens the SHEET, not a page about the sheet: with notation to
+            // put the run's controls on, this setup screen has nothing left to say (see
+            // PlayAlong's `stageOnly`). Without notation there is nowhere to dock them, so that
+            // one case still gets the page.
+            stageOnly={Boolean(usingOwn ? own?.xml : pieceXmlUrl)}
+            onExit={onExit}
+            onExpressiveChange={setExpressive}
           />
         ) : (
           <p className="hint" style={{ marginTop: 12 }}>
