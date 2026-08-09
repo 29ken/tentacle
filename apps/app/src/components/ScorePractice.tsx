@@ -402,6 +402,11 @@ export function ScorePractice({
             // one case still gets the page.
             stageOnly={Boolean(usingOwn ? own?.xml : pieceXmlUrl)}
             onExit={onExit}
+            // The other half of the question, on the sheet's own bar beside Play live. With the
+            // piece page gone (a library tap opens the reader), this is where live-or-upload is
+            // asked — and answering it here just flips this screen's mode, so the same piece
+            // carries over rather than being re-picked.
+            onScoreRecording={() => setMode("upload")}
             onExpressiveChange={setExpressive}
           />
         ) : (
