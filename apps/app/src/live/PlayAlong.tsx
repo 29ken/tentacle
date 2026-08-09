@@ -77,6 +77,12 @@ interface PlayAlongProps {
   stageOnly?: boolean;
   /** Leave the piece entirely — the ✕ on the sheet when there is no take behind it to show. */
   onExit?: () => void;
+  /**
+   * Switch this piece to the upload-and-grade path — offered on the sheet's own bar, beside
+   * Play live (see `PerformStage.onScoreRecording`). The library piece page that used to ask
+   * live-or-upload is gone, so the sheet is where the question now lives.
+   */
+  onScoreRecording?: () => void;
   /** Let the sheet's Expressive chip write back to whoever owns that grading option. */
   onExpressiveChange?: (on: boolean) => void;
 }
@@ -102,6 +108,7 @@ export function PlayAlong({
   onStarted,
   stageOnly = false,
   onExit,
+  onScoreRecording,
   onExpressiveChange,
 }: PlayAlongProps) {
   const live = useLiveScore();
@@ -662,6 +669,7 @@ export function PlayAlong({
               onClose={closeStage}
               onPlay={beginRun}
               canPlay={Boolean(timeline)}
+              onScoreRecording={onScoreRecording}
               // The run's conditions, on the sheet they are about (see `StageControls`). They are
               // the same state the setup screen edits — one source, two places to reach it.
               controls={

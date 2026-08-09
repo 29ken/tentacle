@@ -131,6 +131,16 @@ export interface PerformStageProps {
   /** Begin a graded run from inside the reader. Omitted (or `canPlay` false) hides the button. */
   onPlay?: () => void;
   canPlay?: boolean;
+  /**
+   * The OTHER way to be graded on this piece: hand the engine a finished recording instead of
+   * playing to a count-in. It sits immediately left of Play live because the two are the same
+   * question — "grade me on this" — asked of a take that hasn't happened yet vs one that has.
+   *
+   * It lives here because the page that used to ask it is gone: opening a library piece now
+   * lands on the sheet, so the stage bar is where both answers are. Omitted (a generated drill,
+   * a scale) hides it — there is no piece to upload a take of.
+   */
+  onScoreRecording?: () => void;
   /** Anything else the caller wants in the banner while idle (a part picker, a tempo read-out). */
   idleExtra?: ReactNode;
   /**
@@ -176,6 +186,7 @@ export function PerformStage({
   onClose,
   onPlay,
   canPlay = true,
+  onScoreRecording,
   idleExtra,
   controls,
   picking = false,
@@ -532,6 +543,13 @@ export function PerformStage({
                 <span style={idleStatStyle}>{idleExtra}</span>
                 {controls}
               </div>
+              {/* Upload-and-grade, then play-and-be-graded — the quieter answer first, so the
+                  primary button keeps the end of the bar it has always held. */}
+              {onScoreRecording && (
+                <button className="tonal" onClick={onScoreRecording}>
+                  Score a recording
+                </button>
+              )}
               {onPlay && (
                 <button className="primary" disabled={!canPlay} onClick={onPlay}>
                   <PlayIcon /> Play live
