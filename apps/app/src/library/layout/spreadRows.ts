@@ -49,6 +49,20 @@ export const columnOfPage = (pageIndex: number): number =>
 export const leftPageOfRow = (row: number): number => Math.max(0, row) * PAGES_PER_ROW;
 
 /**
+ * Is page `a` part of the same thing the reader is LOOKING AT as page `b`? The filmstrip's highlight
+ * rule, and the reason it is a rule rather than `a === b`: with the spread on, a screen is an open
+ * BOOK, so both of its leaves are current and both tiles get the ring — the scan reader's
+ * `screenOfPage(a) === screenOfPage(b)` said for rows.
+ *
+ * The counter reports a row as its LEFT leaf (`leftPageOfRow`), which is exactly why the strip
+ * cannot compare page indices: the right leaf is on screen but is never the reported page, so it
+ * used to sit unringed beside a highlighted twin. Spread off, a page is only itself — the
+ * degenerate one-page-per-row case, kept here so both arrangements answer from one tested place.
+ */
+export const sharesSpread = (a: number, b: number, spread: boolean): boolean =>
+  spread ? rowOfPage(a) === rowOfPage(b) : a === b;
+
+/**
  * The canonical (pre-view-scale) top of every ROW — the flick snap grid in a spread. One entry per
  * row (NOT per page): the two pages of a row share this top, which is what makes a single flick turn
  * a whole open-book row rather than one leaf. `rowPitch` is the page-box height plus the inter-row

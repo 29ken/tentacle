@@ -40,6 +40,7 @@ import {
 import { loadScoreSize, saveScoreSize } from "./layout/scoreSize.ts";
 import { isEmptyOverrides, loadOverrides, serializeOverrides } from "./layout/breakOverrides.ts";
 import { loadReaderMode, resolveReaderMode, saveReaderMode } from "./layout/readerMode.ts";
+import { sharesSpread } from "./layout/spreadRows.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { useReaderPrefs } from "../state/useReaderPrefs.ts";
 import { WRITER_DEFAULT_TOOL, type AnnotTool } from "./layout/penRouting.ts";
@@ -247,7 +248,13 @@ export function FullscreenScore({
   /** Pending single-tap chrome toggle, cancellable by a second tap (= double-tap zoom). */
   const tapTimerRef = useRef(0);
   useEffect(() => () => window.clearTimeout(tapTimerRef.current), []);
-  const [pageInfo, setPageInfo] = useState({ count: 0, current: 0 });
+  /**
+   * What the reader below is showing: how many pages, which one is under the viewport, and whether
+   * it is arranged as a two-up SPREAD. `current` is always a single page — a spread reports its
+   * LEFT leaf — so `spread` is what tells the counter's filmstrip that the facing leaf is on screen
+   * beside it (see the strip's `sharesSpread`).
+   */
+  const [pageInfo, setPageInfo] = useState({ count: 0, current: 0, spread: false });
 
   /**
    * The ⚙ menu — `PdfReader`'s, down to the two pages (a main list, and a Display sub-panel for
@@ -1600,24 +1607,31 @@ export function FullscreenScore({
               preview off in ⚙ (the same pref, and the same derived rule, as the scan reader). */}
           {pageInfo.count > 1 && miniPreview && (
             <div ref={stripRef} style={stripStyle} onScroll={onStripScroll}>
-              {Array.from({ length: pageInfo.count }, (_, i) => (
-                <button
-                  key={i}
-                  type="button"
-                  aria-label={`Go to page ${i + 1}`}
-                  aria-current={i === pageInfo.current}
-                  style={thumbTileStyle(i === pageInfo.current)}
-                  // `goToPage` stops playback first: a jump mid-playback would be yanked straight
-                  // back by the cursor follow, so the tap would look like it did nothing.
-                  onClick={() => goToPage(i + 1)}
-                >
-                  {thumbs[i] ? (
-                    <img src={thumbs[i]} alt="" style={thumbImgStyle} draggable={false} />
-                  ) : (
-                    <span style={thumbNumStyle}>{i + 1}</span>
-                  )}
-                </button>
-              ))}
+              {Array.from({ length: pageInfo.count }, (_, i) => {
+                // The whole SCREEN is current, not just one page: sideways with the spread on, a
+                // screen is an open book and BOTH its leaves are what you are looking at — the scan
+                // reader's rule, which this strip used to miss because it compared page indices
+                // against a `current` that is only ever the row's left leaf.
+                const onScreen = sharesSpread(i, pageInfo.current, pageInfo.spread);
+                return (
+                  <button
+                    key={i}
+                    type="button"
+                    aria-label={`Go to page ${i + 1}`}
+                    aria-current={onScreen}
+                    style={thumbTileStyle(onScreen)}
+                    // `goToPage` stops playback first: a jump mid-playback would be yanked straight
+                    // back by the cursor follow, so the tap would look like it did nothing.
+                    onClick={() => goToPage(i + 1)}
+                  >
+                    {thumbs[i] ? (
+                      <img src={thumbs[i]} alt="" style={thumbImgStyle} draggable={false} />
+                    ) : (
+                      <span style={thumbNumStyle}>{i + 1}</span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>

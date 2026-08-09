@@ -7,6 +7,7 @@ import {
   pageBoxOrigins,
   pageTurnStops,
   rowOfPage,
+  sharesSpread,
   spreadRowCount,
   spreadRowTops,
 } from "./spreadRows.ts";
@@ -56,6 +57,39 @@ describe("leftPageOfRow", () => {
 
   it("agrees with PAGES_PER_ROW", () => {
     expect(leftPageOfRow(3)).toBe(3 * PAGES_PER_ROW);
+  });
+});
+
+describe("sharesSpread", () => {
+  it("lights BOTH leaves of the open book — the filmstrip bug", () => {
+    // The counter reports row 1 as its left leaf, page 2. Page 3 faces it on the same screen, so
+    // the strip must ring it too; comparing indices left it dark beside its twin.
+    expect(sharesSpread(2, 2, true)).toBe(true);
+    expect(sharesSpread(3, 2, true)).toBe(true);
+  });
+
+  it("does not spill onto the neighbouring book", () => {
+    expect(sharesSpread(1, 2, true)).toBe(false); // right leaf of the row above
+    expect(sharesSpread(4, 2, true)).toBe(false); // left leaf of the row below
+  });
+
+  it("rings one tile with the spread off — a page is only itself", () => {
+    expect(sharesSpread(2, 2, false)).toBe(true);
+    expect(sharesSpread(3, 2, false)).toBe(false);
+  });
+
+  it("leaves a lone final page alone (odd count — nothing faces it)", () => {
+    // 5 pages: rows [0,1] [2,3] [4]. Only page 4 is on the last row.
+    const onLastRow = [0, 1, 2, 3, 4].filter((i) => sharesSpread(i, 4, true));
+    expect(onLastRow).toEqual([4]);
+  });
+
+  it("agrees with rowOfPage for every page of a spread", () => {
+    for (const current of [0, 2, 4]) {
+      for (const i of [0, 1, 2, 3, 4, 5]) {
+        expect(sharesSpread(i, current, true)).toBe(rowOfPage(i) === rowOfPage(current));
+      }
+    }
   });
 });
 
