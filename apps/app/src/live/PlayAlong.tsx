@@ -207,6 +207,25 @@ export function PlayAlong({
     [timeline, sectionPick, pendingFrom],
   );
 
+  /**
+   * The beat window a printed bar range occupies — bar 1 starting at beat 0 so it carries any
+   * anacrusis with it, as `barCount`/`barAtBeat` have it. One formula, used both to CUT the take
+   * and to BRACKET it on the page, so the yellow marks can never sit where the music won't.
+   */
+  const barWindow = useCallback(
+    (from: number, to: number): { lo: number; hi: number } | null => {
+      if (!timeline) return null;
+      const per = timeline.beatsPerMeasure;
+      const f = Math.max(1, Math.min(from, barCount));
+      const t = Math.max(f, Math.min(to, barCount));
+      return {
+        lo: f === 1 ? 0 : timeline.pickupBeats + (f - 1) * per,
+        hi: Math.min(timeline.totalBeats, timeline.pickupBeats + t * per),
+      };
+    },
+    [timeline, barCount],
+  );
+
   // The timeline actually played: the full piece, or the chosen bar range cut
   // out of it. The slice is rebased to beat 0; `lo` maps positions back onto
   // the full notation for the cursor.
@@ -217,12 +236,23 @@ export function PlayAlong({
     if (from <= 1 && to >= barCount) {
       return { tl: timeline, lo: 0, hi: timeline.totalBeats, sliceTag: null as string | null };
     }
-    const bar = timeline.beatsPerMeasure;
-    const lo = from === 1 ? 0 : timeline.pickupBeats + (from - 1) * bar;
-    const hi = Math.min(timeline.totalBeats, timeline.pickupBeats + to * bar);
+    const { lo, hi } = barWindow(from, to)!;
     const sliceTag = `bars ${from}–${to}`;
     return { tl: sliceTimeline(timeline, lo, hi, `${title} · ${sliceTag}`), lo, hi, sliceTag };
-  }, [timeline, fromBar, toBar, barCount, title]);
+  }, [timeline, fromBar, toBar, barCount, title, barWindow]);
+
+  /**
+   * What the sheet brackets in yellow: the picked section — or, mid-pick, just the bar the first
+   * tap landed on, so the choice is visible before it is finished. Nothing while the whole piece
+   * is selected: a bracket around everything says nothing and would only sit over the music.
+   */
+  const sectionBeats = useMemo(() => {
+    if (sectionPick === "end" && pendingFrom != null) {
+      const w = barWindow(pendingFrom, pendingFrom);
+      return w && { from: w.lo, to: w.hi };
+    }
+    return play?.sliceTag ? { from: play.lo, to: play.hi } : null;
+  }, [sectionPick, pendingFrom, play, barWindow]);
 
   // Map a recording-playback time (seconds) onto a full-score beat for the cursor.
   // A live take is played to the metronome at the RUN tempo, so that tempo (not the
@@ -657,6 +687,7 @@ export function PlayAlong({
               }
               picking={sectionPick !== null}
               onPickBeat={pickBeat}
+              sectionBeats={sectionBeats}
               // An open panel holds the bar up (it lives in it) and a tap on the page puts it away.
               pinChrome={stagePanel !== null}
               onDismiss={() => {

@@ -154,6 +154,12 @@ export interface PerformStageProps {
    */
   pinChrome?: boolean;
   onDismiss?: () => void;
+  /**
+   * The stretch the player has picked, as a written-beat window — bracketed on the music in yellow
+   * (`SectionBracket`), so "bars 5–8" is something you SEE on the page rather than a label to hold
+   * in your head. Passed to whichever reader is mounted; null draws nothing.
+   */
+  sectionBeats?: { from: number; to: number } | null;
 }
 
 export function PerformStage({
@@ -175,6 +181,7 @@ export function PerformStage({
   onPickBeat,
   pinChrome = false,
   onDismiss,
+  sectionBeats,
 }: PerformStageProps) {
   const running = live.phase === "countin" || live.phase === "playing";
 
@@ -396,6 +403,7 @@ export function PerformStage({
               // reader's own hit-testing is exactly what turns a tap into a bar number.
               seekOnTap={picking}
               onSeekBeat={picking ? onPickBeat : undefined}
+              sectionBeats={sectionBeats}
               spreadInLandscape={landscapeSpread}
               onPageInfo={setPageInfo}
               annotation={annotation}
@@ -408,6 +416,7 @@ export function PerformStage({
               cursorBeat={cursorBeat}
               seekOnTap={picking}
               onSeekBeat={picking ? onPickBeat : undefined}
+              sectionBeats={sectionBeats}
               immersive
               spreadInLandscape={landscapeSpread}
               onPageInfo={setPageInfo}
