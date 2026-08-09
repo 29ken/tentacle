@@ -4,7 +4,8 @@
    Dark: the midnight ocean — blue-black water, bioluminescent teal, a pearl.
    Light: the shallows — sea-glass morning, sun shafts through water.
    Surfaces must stay in step with SKIN_BG in state/useTheme.ts
-   (--md-surface is LOCKED: #e3edec light / #04080f dark).
+   (--md-surface is LOCKED: #ffffff light / #000000 dark — TEST, was #e3edec /
+   #04080f; SKIN_BG.deep was changed to match).
    The hero scene (heroes/DeepHero.tsx) draws with the --sk-* tokens below and
    takes all of its idle motion from the keyframes at the bottom of this file.
    ========================================================================== */
@@ -19,16 +20,20 @@ html[data-skin="deep"] {
   --md-on-primary: #e7f3f1;
   --md-secondary-container: #d9e8e6;
   --md-on-secondary-container: #12262b;
-  --md-surface: #e3edec;
-  --md-surface-container-lowest: #f7fbfa;
-  --md-surface-container-low: #eaf2f1;
-  --md-surface-container: #eef5f4;
-  --md-surface-container-high: #f4f9f8;
-  --md-surface-container-highest: #fafdfc;
+  /* TEST: the page is literal #FFFFFF, and every other surface is the neutral
+     grey of the SAME luminance as the sea-glass tint it replaces — so the card
+     /nav hierarchy keeps exactly its old contrast and only the blue cast dies.
+     (Cards stay legible on white via .sk-card's --md-outline-variant border.) */
+  --md-surface: #ffffff;
+  --md-surface-container-lowest: #fafafa;
+  --md-surface-container-low: #f0f0f0;
+  --md-surface-container: #f3f3f3;
+  --md-surface-container-high: #f8f8f8;
+  --md-surface-container-highest: #fcfcfc;
   --md-on-surface: #12262b;
   --md-on-surface-variant: #47646a;
-  --md-outline: #7d9599;
-  --md-outline-variant: #bfd2d1;
+  --md-outline: #909090;
+  --md-outline-variant: #cecece;
 
   /* hero — nacre in morning water */
   --sk-hero-hi: #ffffff;
@@ -63,16 +68,17 @@ html[data-skin="deep"].dark {
   --md-on-primary: #062a26;
   --md-secondary-container: #0f2233;
   --md-on-secondary-container: #cfe8e4;
-  --md-surface: #04080f;
-  --md-surface-container-lowest: #030609;
-  --md-surface-container-low: #081020;
-  --md-surface-container: #0b1526;
-  --md-surface-container-high: #101c30;
-  --md-surface-container-highest: #15243c;
+  /* TEST: literal #000000, same luminance-matched-neutral treatment as light. */
+  --md-surface: #000000;
+  --md-surface-container-lowest: #060606;
+  --md-surface-container-low: #0f0f0f;
+  --md-surface-container: #141414;
+  --md-surface-container-high: #1b1b1b;
+  --md-surface-container-highest: #232323;
   --md-on-surface: #dcebf2;
   --md-on-surface-variant: #8fa9b8;
-  --md-outline: #4a6070;
-  --md-outline-variant: #22364a;
+  --md-outline: #5d5d5d;
+  --md-outline-variant: #333333;
 
   /* hero — nacre lit by its own bioluminescence */
   --sk-hero-hi: #f6fffd;
