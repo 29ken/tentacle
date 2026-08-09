@@ -157,9 +157,10 @@ export interface PerformStageProps {
   /**
    * The stretch the player has picked, as a written-beat window — bracketed on the music in yellow
    * (`SectionBracket`), so "bars 5–8" is something you SEE on the page rather than a label to hold
-   * in your head. Passed to whichever reader is mounted; null draws nothing.
+   * in your head. Passed to whichever reader is mounted; null draws nothing. `pending` marks the
+   * half-made pick (start tapped, end not), which draws the opening handle alone.
    */
-  sectionBeats?: { from: number; to: number } | null;
+  sectionBeats?: { from: number; to: number; pending?: boolean } | null;
 }
 
 export function PerformStage({

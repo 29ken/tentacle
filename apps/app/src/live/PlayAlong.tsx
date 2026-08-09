@@ -242,14 +242,20 @@ export function PlayAlong({
   }, [timeline, fromBar, toBar, barCount, title, barWindow]);
 
   /**
-   * What the sheet brackets in yellow: the picked section — or, mid-pick, just the bar the first
-   * tap landed on, so the choice is visible before it is finished. Nothing while the whole piece
-   * is selected: a bracket around everything says nothing and would only sit over the music.
+   * What the sheet brackets in yellow.
+   *
+   * Between the two taps the pick is HALF MADE — a start and no end — and it is drawn that way:
+   * `pending` puts the opening handle at the first-tapped bar and nothing else, so the page shows
+   * "the section starts here", not "this bar is chosen". The second tap is what closes the bracket
+   * and washes the span.
+   *
+   * Nothing at all while the whole piece is selected: a bracket around everything says nothing and
+   * would only sit over the music.
    */
   const sectionBeats = useMemo(() => {
     if (sectionPick === "end" && pendingFrom != null) {
       const w = barWindow(pendingFrom, pendingFrom);
-      return w && { from: w.lo, to: w.hi };
+      return w && { from: w.lo, to: w.hi, pending: true };
     }
     return play?.sliceTag ? { from: play.lo, to: play.hi } : null;
   }, [sectionPick, pendingFrom, play, barWindow]);
