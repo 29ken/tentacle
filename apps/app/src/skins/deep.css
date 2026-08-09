@@ -563,11 +563,26 @@ html[data-skin="deep"] .inky-img {
   display: block;
   height: 100%;
 }
-html[data-skin="deep"] .inky-img > img {
+/* the base render fills the box; the face parts placed over it must NOT be
+   caught by this rule, or every one of them stretches to the whole canvas */
+html[data-skin="deep"] .inky-img > img:not(.inky-part) {
   display: block;
   height: 100%;
   width: 100%;
   object-fit: contain;
+}
+/* A built face: each part sits at its own spot on the same canvas as the base,
+   sized as a fraction of it, so the face scales with him. A tall hat is
+   allowed to stand proud of the box — nothing here clips. */
+html[data-skin="deep"] .inky-part {
+  position: absolute;
+  display: block;
+  height: auto;
+  pointer-events: none;
+}
+/* a hat needs headroom, so he gives a little height back to make room for it */
+html[data-skin="deep"] .inky.has-hat .inky-swim {
+  height: calc(var(--inky-scale, 1) * 78%);
 }
 html[data-skin="deep"] .inky-sprite {
   height: 100%;
@@ -1258,6 +1273,73 @@ html[data-skin="deep"] .sk-customize {
 }
 html[data-skin="deep"] .sk-customize:active {
   transform: scale(0.96);
+}
+
+/* ---- the parts picker ---------------------------------------------------- */
+/* one scrolling row per slot: every option is the actual art, so you choose by
+   looking at the thing rather than reading its name */
+html[data-skin="deep"] .ink-parts {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 0 4px;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+html[data-skin="deep"] .ink-parts::-webkit-scrollbar {
+  display: none;
+}
+html[data-skin="deep"] .ink-part {
+  flex: 0 0 auto;
+  width: 74px;
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  padding: 9px 4px 7px;
+  border: 1px solid transparent;
+  border-radius: 16px;
+  background: color-mix(in srgb, #04101c 55%, transparent);
+  color: inherit;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease;
+}
+html[data-skin="deep"] .ink-part.is-on {
+  border-color: color-mix(in srgb, var(--sk-hero-glow) 70%, transparent);
+  background: color-mix(in srgb, var(--sk-hero-glow) 15%, #04101c 55%);
+}
+html[data-skin="deep"] .ink-part:active {
+  transform: scale(0.96);
+}
+html[data-skin="deep"] .ink-part-art {
+  display: block;
+  width: 46px;
+  height: 46px;
+  object-fit: contain;
+}
+html[data-skin="deep"] .ink-part-none {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  border: 1px dashed color-mix(in srgb, currentColor 38%, transparent);
+}
+html[data-skin="deep"] .ink-part-name {
+  font-size: 11px;
+  line-height: 1.1;
+  text-align: center;
+  opacity: 0.78;
+}
+html[data-skin="deep"] .ink-cust-reset {
+  align-self: center;
+  margin-top: 4px;
+  padding: 5px 14px;
+  border: 1px solid color-mix(in srgb, var(--sk-hero-glow) 40%, transparent);
+  border-radius: var(--shape-full);
+  background: color-mix(in srgb, #04101c 55%, transparent);
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
 }
 
 html[data-skin="deep"] .ink-cust {
