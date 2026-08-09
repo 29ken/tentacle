@@ -658,6 +658,7 @@ export function App() {
       onActivityStarted: markRunningStepDone,
       onSignedOut: signOutToWelcome,
       onOpenNotificationTarget: openNotificationTarget,
+      onPop: pop,
     });
     return (
       <>
@@ -863,6 +864,8 @@ function pushedNode(
     onSignedOut: () => void;
     /** Open what a tapped notification points at (a profile, a class, the feed). */
     onOpenNotificationTarget: (target: NotificationTarget) => void;
+    /** Pop this pushed view — for a screen whose own full-screen surface owns the way out. */
+    onPop: () => void;
   },
 ): ReactNode {
   switch (p) {
@@ -879,7 +882,9 @@ function pushedNode(
     case "practiceset":
       return <PracticeSetView onStartStep={cb.onStartStep} />;
     case "play":
-      return <ScorePractice onStarted={() => cb.onActivityStarted("piece")} />;
+      // Playing live opens straight onto the full-screen sheet, whose ✕ is the only way out of
+      // it — so it needs this screen's back, not just the header's.
+      return <ScorePractice onStarted={() => cb.onActivityStarted("piece")} onExit={cb.onPop} />;
     case "settings":
       return (
         <SettingsView

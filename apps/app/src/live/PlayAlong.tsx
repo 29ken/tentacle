@@ -7,7 +7,14 @@ import HomeworkTurnIn from "../classroom/HomeworkTurnIn.tsx";
 import { liveNoteResults } from "./liveReport.ts";
 import { useLiveScore } from "./useLiveScore.ts";
 import { useWakeLock } from "./useWakeLock.ts";
-import { countInBeatsFor, sliceTimeline, timelineFromNotes, type PlayTimeline } from "./timeline.ts";
+import {
+  barAtBeat,
+  barCount as barsIn,
+  countInBeatsFor,
+  sliceTimeline,
+  timelineFromNotes,
+  type PlayTimeline,
+} from "./timeline.ts";
 import {
   defaultPlayPart,
   fetchAccompaniment,
@@ -18,6 +25,7 @@ import { LivePlayView } from "./LivePlayView.tsx";
 import { PerformStage } from "./PerformStage.tsx";
 import { markScoreId } from "../library/layout/readerGeometry.ts";
 import { LiveSettingsBar, useLiveSettings, type PartChoice } from "./LiveSettings.tsx";
+import { StageControls, type SectionPick, type StagePanel } from "./StageControls.tsx";
 import { PracticePlan } from "../scoring/PracticePlan.tsx";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
 import { ReportSummary } from "../scoring/ReportSummary.tsx";
@@ -56,6 +64,21 @@ interface PlayAlongProps {
   /** Fires when a live run actually starts (count-in begins) — lets a practice
    *  step check itself off only once the player really plays, not on open. */
   onStarted?: () => void;
+  /**
+   * Skip the setup screen: open straight onto the full-screen sheet, with the run's conditions
+   * on its own bottom bar (see `StageControls`). This is what "Play along live" now means — the
+   * setup page in front of the music was the thing being asked about, and every control it held
+   * makes more sense over the notation it refers to. What stays behind the sheet is only the
+   * REPORT, which is where a finished take lands.
+   *
+   * Only for a piece that HAS a sheet: a generated drill with no notation still needs the setup
+   * screen, because there is no page to put anything on.
+   */
+  stageOnly?: boolean;
+  /** Leave the piece entirely — the ✕ on the sheet when there is no take behind it to show. */
+  onExit?: () => void;
+  /** Let the sheet's Expressive chip write back to whoever owns that grading option. */
+  onExpressiveChange?: (on: boolean) => void;
 }
 
 /**
@@ -77,6 +100,9 @@ export function PlayAlong({
   analyzeScoreFile,
   onRunDone,
   onStarted,
+  stageOnly = false,
+  onExit,
+  onExpressiveChange,
 }: PlayAlongProps) {
   const live = useLiveScore();
   const settings = useLiveSettings();
@@ -109,7 +135,11 @@ export function PlayAlong({
    * played ON the sheet, not on the setup screen — and by the preview, so the piece can also
    * just be READ full screen before anything is graded.
    */
-  const [stageOpen, setStageOpen] = useState(false);
+  const [stageOpen, setStageOpen] = useState(stageOnly);
+  /** Which of the stage's control panels is open, and where the section pick has got to. */
+  const [stagePanel, setStagePanel] = useState<StagePanel>(null);
+  const [sectionPick, setSectionPick] = useState<SectionPick>(null);
+  const [pendingFrom, setPendingFrom] = useState<number | null>(null);
   const onRunDoneRef = useRef(onRunDone);
   onRunDoneRef.current = onRunDone;
   const onStartedRef = useRef(onStarted);
@@ -154,13 +184,28 @@ export function PlayAlong({
     parts.length >= 2 ? { parts, playPart: playedPart, setPlayPart: setPlayPart } : undefined;
 
   // How many printed bars the piece spans (bar 1 includes any anacrusis).
-  const barCount = useMemo(() => {
-    if (!timeline) return 1;
-    return Math.max(
-      1,
-      Math.ceil((timeline.totalBeats - timeline.pickupBeats) / timeline.beatsPerMeasure),
-    );
-  }, [timeline]);
+  const barCount = useMemo(() => (timeline ? barsIn(timeline) : 1), [timeline]);
+
+  /** A tap on the notation while picking: first tap sets the start, second closes the range.
+   *  Tapped in either order — the pair is sorted, so "from the end backwards" works too. */
+  const pickBeat = useCallback(
+    (beat: number) => {
+      if (!timeline) return;
+      const bar = barAtBeat(timeline, beat);
+      if (sectionPick === "start") {
+        setPendingFrom(bar);
+        setSectionPick("end");
+        return;
+      }
+      if (sectionPick !== "end") return;
+      const first = pendingFrom ?? bar;
+      setFromBar(Math.min(first, bar));
+      setToBar(Math.max(first, bar));
+      setPendingFrom(null);
+      setSectionPick(null);
+    },
+    [timeline, sectionPick, pendingFrom],
+  );
 
   // The timeline actually played: the full piece, or the chosen bar range cut
   // out of it. The slice is rebased to beat 0; `lo` maps positions back onto
@@ -328,9 +373,27 @@ export function PlayAlong({
    */
   const beginRun = useCallback(() => {
     if (!play) return;
+    // Nothing from the set-up stays over the music once it is being played.
+    setStagePanel(null);
+    setSectionPick(null);
     setStageOpen(true);
     startRun({ ...play.tl, bpm: bpm ?? play.tl.bpm });
   }, [play, bpm, startRun]);
+
+  /**
+   * Leave the sheet. With the setup screen gone (`stageOnly`) the sheet IS the piece, so ✕ goes
+   * back to where the piece was opened from — EXCEPT once there is a finished take, when what is
+   * behind the sheet is that take's report and closing means "show me it".
+   */
+  const closeStage = useCallback(() => {
+    setStagePanel(null);
+    setSectionPick(null);
+    if (stageOnly && onExit && live.phase !== "done") {
+      onExit();
+      return;
+    }
+    setStageOpen(false);
+  }, [stageOnly, onExit, live.phase]);
 
   // A finished take hands the screen back to the report below — unless Loop is on, when the
   // sheet stays up for the next pass through the selection.
@@ -529,7 +592,7 @@ export function PlayAlong({
               engraving that matters warms up behind it.
               Once the deep report loads, both give way to the graded annotated sheet — no two
               sheets stacked. */}
-          {(musicXmlUrl || musicXml) && !fullReport && (
+          {(musicXmlUrl || musicXml) && !fullReport && !stageOnly && (
             <div className="play-notation">
               <Suspense
                 fallback={
@@ -560,9 +623,46 @@ export function PlayAlong({
               subtitle={play?.sliceTag ?? subtitle}
               scoreId={target ? markScoreId(target) : undefined}
               open={stageOpen || active}
-              onClose={() => setStageOpen(false)}
+              onClose={closeStage}
               onPlay={beginRun}
               canPlay={Boolean(timeline)}
+              // The run's conditions, on the sheet they are about (see `StageControls`). They are
+              // the same state the setup screen edits — one source, two places to reach it.
+              controls={
+                timeline && bpm !== null ? (
+                  <StageControls
+                    bpm={bpm}
+                    scoreBpm={scoreBpm}
+                    onBpm={setBpm}
+                    barCount={barCount}
+                    fromBar={fromBar}
+                    toBar={toBar}
+                    onClearSection={() => {
+                      setFromBar(null);
+                      setToBar(null);
+                      setLoop(false);
+                    }}
+                    pick={sectionPick}
+                    onPick={setSectionPick}
+                    pendingFrom={pendingFrom}
+                    loop={loop}
+                    onLoop={setLoop}
+                    settings={settings}
+                    expressive={expressive}
+                    onExpressive={onExpressiveChange}
+                    panel={stagePanel}
+                    onPanel={setStagePanel}
+                  />
+                ) : undefined
+              }
+              picking={sectionPick !== null}
+              onPickBeat={pickBeat}
+              // An open panel holds the bar up (it lives in it) and a tap on the page puts it away.
+              pinChrome={stagePanel !== null}
+              onDismiss={() => {
+                setStagePanel(null);
+                setSectionPick(null);
+              }}
               // Follow the player on the notation. The current note's beat is mapped from the
               // (possibly sliced) play timeline back onto the full score via the slice offset.
               cursorBeat={
@@ -570,16 +670,27 @@ export function PlayAlong({
                   ? play.lo + (play.tl.notes[live.index]?.beatStart ?? 0)
                   : null
               }
+              // What this run will be — or why there isn't one. The sheet can be up before (or
+              // without) its notes, and with no setup screen behind it this line is the only
+              // place a failed load can say so.
               idleExtra={
                 <span className="mono" style={{ fontSize: "0.78rem", opacity: 0.85 }}>
-                  {noteCount} notes · {bpm ?? (timeline ? Math.round(timeline.bpm) : "—")} bpm
+                  {loading
+                    ? "Loading notes…"
+                    : loadError
+                      ? "Could not load this piece"
+                      : `${noteCount} notes · ${bpm ?? (timeline ? Math.round(timeline.bpm) : "—")} bpm`}
                 </span>
               }
             />
           )}
           {/* Setup ("the conditions" — tempo, practice bars, accompaniment). This whole page is
               the SETUP now: once a run starts it is covered by `PerformStage`, so there is
-              nothing left to hide by hand. */}
+              nothing left to hide by hand.
+              For a piece WITH a sheet this page no longer exists at all (`stageOnly`) — every
+              control below is on the sheet's own bar instead. What is left here is the surface a
+              generated drill still needs, which has no notation to dock anything to. */}
+          {!stageOnly && (
           <div className="play-setup">
           {timeline && bpm !== null && (
             <TempoSlider bpm={bpm} onChange={setBpm} scoreBpm={scoreBpm} disabled={busy} />
@@ -635,8 +746,12 @@ export function PlayAlong({
             />
           )}
           </div>
+          )}
           {/* Transport — stays put while performing (pinned to the bottom of the
-              stage), so Play live / Reset / Stop & analyze are always reachable. */}
+              stage), so Play live / Reset / Stop & analyze are always reachable.
+              `stageOnly` has its own on the sheet; this one would only be a second
+              Play button behind it. */}
+          {!stageOnly && (
           <div className="row play-transport" style={{ marginTop: 12, justifyContent: "space-between", gap: 8 }}>
             <span className="hint" style={{ flex: 1 }}>
               {loading
@@ -676,9 +791,19 @@ export function PlayAlong({
               </div>
             )}
           </div>
+          )}
           {/* Post-run results (hear-your-take, full coaching report, annotated
               sheet). Hidden during a run; shown inline once it's done. */}
           <div className="play-results">
+          {/* The take is over and the sheet has stepped aside for the report — this is the way
+              back onto it for another go (there is no setup screen behind it to press Play on). */}
+          {stageOnly && live.phase === "done" && !fullReport && (
+            <div className="row" style={{ gap: 8, marginBottom: 8, justifyContent: "flex-end" }}>
+              <button className="tonal" onClick={() => setStageOpen(true)}>
+                Back to the sheet
+              </button>
+            </div>
+          )}
           {advice && bpm != null && (
             <div
               className="row"

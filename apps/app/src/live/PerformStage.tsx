@@ -48,9 +48,11 @@ const PerPageScoreView = lazy(() =>
  * mounts, at the same engraving size the player reads this very piece at in the library
  * (`loadScoreSize` → their default), with the same two-page landscape spread, the same page cards
  * and the same page turns. What is added is only what a live run needs and a reader does not: a
- * count-in numeral over the page, the metronome under it, the note strip, and a transport that
- * stops the take. What is deliberately NOT taken from the reader is the warm-paper tint — see the
- * white-paper note at the render site.
+ * count-in numeral over the page, the metronome under it, the note strip, a transport that stops
+ * the take — and, since the setup screen that used to precede a run is gone, the run's own
+ * conditions beside it (`StageControls`: tempo, section, metronome, guide, expressive). What is
+ * deliberately NOT taken from the reader is the warm-paper tint — see the white-paper note at the
+ * render site.
  *
  * THE SAME PAGE, NOT JUST THE SAME COMPONENT. A piece is not only its notes: it is the note size
  * this player reads it at, the page turns they moved, whether their pages sit two-up — and the
@@ -131,6 +133,27 @@ export interface PerformStageProps {
   canPlay?: boolean;
   /** Anything else the caller wants in the banner while idle (a part picker, a tempo read-out). */
   idleExtra?: ReactNode;
+  /**
+   * The run's own controls, docked beside Play live while idle — tempo, section, metronome,
+   * melody guide, expressive (see `StageControls`). They belong on the sheet because that is
+   * what they are about; the caller still owns their state.
+   */
+  controls?: ReactNode;
+  /**
+   * Measure picking: a tap on the music reports the beat it landed on instead of toggling the
+   * chrome, so the section control can be answered by pointing at the notation. The chrome also
+   * stops auto-hiding while this is on — the prompt is in it.
+   */
+  picking?: boolean;
+  onPickBeat?: (beat: number) => void;
+  /**
+   * Something in the bar is open (a control's panel) and must not be taken away by the reader's
+   * 3s auto-hide — the panel lives INSIDE the bar, so fading the bar would fade the thing the
+   * player is using. A tap on the page then means "dismiss it" (`onDismiss`), the way a tap
+   * outside closes any menu, rather than the usual chrome toggle.
+   */
+  pinChrome?: boolean;
+  onDismiss?: () => void;
 }
 
 export function PerformStage({
@@ -147,6 +170,11 @@ export function PerformStage({
   onPlay,
   canPlay = true,
   idleExtra,
+  controls,
+  picking = false,
+  onPickBeat,
+  pinChrome = false,
+  onDismiss,
 }: PerformStageProps) {
   const running = live.phase === "countin" || live.phase === "playing";
 
@@ -266,18 +294,24 @@ export function PerformStage({
    * They never fade during a RUN. The banner is the metronome and the count is the thing being
    * watched; hiding it three seconds into a take would take away the one read-out the player is
    * relying on. A tap still hides it by hand for anyone who wants nothing but paper.
+   *
+   * Nor while a measure is being PICKED, or while a control's panel is open (`pinChrome`): the
+   * bar is then holding something the player is in the middle of using — the prompt that says
+   * what the next tap will do, or the panel itself — and it lives in the bar, so fading the bar
+   * takes it with it.
    */
   useEffect(() => {
-    if (!open || !chrome || running) return;
+    if (!open || !chrome || running || picking || pinChrome) return;
     const t = window.setTimeout(() => setChrome(false), CHROME_AUTOHIDE_MS);
     return () => window.clearTimeout(t);
-  }, [open, chrome, running]);
+  }, [open, chrome, running, picking, pinChrome]);
 
   // A run beginning or ending brings the bars back: the metronome on the way in, and on the way
-  // out the transport, which must never be left hidden behind a tap nobody knows to make.
+  // out the transport, which must never be left hidden behind a tap nobody knows to make. Opening
+  // a panel (or asking for a measure) does the same — what it puts up lives in that bar.
   useEffect(() => {
     setChrome(true);
-  }, [running]);
+  }, [running, picking, pinChrome]);
 
   // Full-bleed pages: hide the iOS clock/battery while the stage is up, if that is how this
   // player reads. Restored on the way out — the same mount/unmount pattern both readers use.
@@ -327,14 +361,20 @@ export function PerformStage({
   return createPortal(
     <div style={overlayStyle(open)} aria-hidden={!open}>
       {/* The sheet. A tap flips the chrome, the library readers' habit — seeking is not offered
-          here at all (no `onSeekBeat`): during a take the line is the scorer's, not a handle. */}
+          here at all (no `onSeekBeat`): during a take the line is the scorer's, not a handle.
+          The one exception is measure picking, where the tap IS the answer to the question in the
+          bar — so it must not also flip the bar away. */}
       <div
         ref={sheetRef}
         // `paddingBottom`, not a smaller box: the sheet still spans the overlay (so its own bottom
         // edge — what the inset is measured against — never moves), and the reader re-fits the page
         // into the shorter room by itself.
         style={{ ...scoreFillStyle, paddingBottom: bottomInset }}
-        onClick={() => setChrome((c) => !c)}
+        onClick={() => {
+          if (picking) return; // the reader is taking this tap as the answer
+          if (pinChrome) return onDismiss?.(); // a panel is open — tapping away closes it
+          setChrome((c) => !c);
+        }}
       >
         <Suspense
           fallback={
@@ -352,7 +392,10 @@ export function PerformStage({
               musicXmlUrl={musicXmlUrl}
               engravingUnits={units}
               cursorBeat={cursorBeat}
-              seekOnTap={false}
+              // Taps are the shell's (chrome) — except while a measure is being picked, when the
+              // reader's own hit-testing is exactly what turns a tap into a bar number.
+              seekOnTap={picking}
+              onSeekBeat={picking ? onPickBeat : undefined}
               spreadInLandscape={landscapeSpread}
               onPageInfo={setPageInfo}
               annotation={annotation}
@@ -363,7 +406,8 @@ export function PerformStage({
               musicXml={musicXml}
               engravingUnits={units}
               cursorBeat={cursorBeat}
-              seekOnTap={false}
+              seekOnTap={picking}
+              onSeekBeat={picking ? onPickBeat : undefined}
               immersive
               spreadInLandscape={landscapeSpread}
               onPageInfo={setPageInfo}
@@ -463,7 +507,13 @@ export function PerformStage({
             </>
           ) : (
             <>
-              <span style={{ flex: 1, minWidth: 0 }}>{idleExtra}</span>
+              {/* Idle: what this run WILL be — the read-out and the conditions that set it —
+                  then the one button that starts it. The conditions wrap onto their own lines on
+                  a narrow screen rather than squeezing Play live off the end. */}
+              <div style={idleLeftStyle}>
+                <span style={idleStatStyle}>{idleExtra}</span>
+                {controls}
+              </div>
               {onPlay && (
                 <button className="primary" disabled={!canPlay} onClick={onPlay}>
                   <PlayIcon /> Play live
@@ -596,6 +646,7 @@ const transportRow: CSSProperties = {
   alignItems: "center",
   justifyContent: "flex-end",
   gap: 8,
+  flexWrap: "wrap",
   width: "100%",
   color: "#fff",
 };
@@ -603,6 +654,28 @@ const transportRow: CSSProperties = {
 const runStatStyle: CSSProperties = {
   flex: 1,
   minWidth: 0,
+  fontSize: "0.78rem",
+  opacity: 0.85,
+};
+
+/** The idle half of the transport: the read-out plus the run's conditions, wrapping as needed. */
+const idleLeftStyle: CSSProperties = {
+  flex: "1 1 auto",
+  minWidth: 0,
+  display: "flex",
+  alignItems: "center",
+  gap: 8,
+  flexWrap: "wrap",
+};
+
+/**
+ * The idle read-out keeps its own width and lets the chips wrap under it — allowed to SHRINK it
+ * was squeezed to nothing on a phone, which is the one width where "how long is this and how fast
+ * am I about to play it" is hardest to find anywhere else.
+ */
+const idleStatStyle: CSSProperties = {
+  flex: "0 0 auto",
+  whiteSpace: "nowrap",
   fontSize: "0.78rem",
   opacity: 0.85,
 };

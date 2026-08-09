@@ -464,6 +464,28 @@ export function snapToMeasures(
   return [lo, hi];
 }
 
+/**
+ * How many printed bars a piece spans. Bar 1 owns any anacrusis, so a pickup is not a bar of
+ * its own — which is how players count a piece, and how the bar-range slice treats it.
+ */
+export function barCount(tl: PlayTimeline): number {
+  const per = tl.beatsPerMeasure || 4;
+  return Math.max(1, Math.ceil((tl.totalBeats - tl.pickupBeats) / per));
+}
+
+/**
+ * The printed bar a beat falls in (1-based, clamped to the piece).
+ *
+ * The inverse of the bar-range slice: bar `k > 1` starts at `pickup + (k-1) * beatsPerMeasure`,
+ * and bar 1 is everything before that — the anacrusis plus the first full measure. This is what
+ * turns a TAP on the notation into the same bar number the section control used to be typed.
+ */
+export function barAtBeat(tl: PlayTimeline, beat: number): number {
+  const per = tl.beatsPerMeasure || 4;
+  const bar = Math.floor((beat - tl.pickupBeats) / per) + 1;
+  return Math.max(1, Math.min(barCount(tl), bar));
+}
+
 /** A practice drill → one note per beat (drills carry no rhythm of their own). */
 export function drillToTimeline(drill: Drill): PlayTimeline {
   const notes: TimelineNote[] = drill.notes.map((name, i) => ({
