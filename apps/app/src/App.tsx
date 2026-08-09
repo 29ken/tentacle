@@ -674,18 +674,12 @@ export function App() {
           {/* Pinned above this screen's own app bar while the studio is paused
               for browsing — the clock stopping used to be invisible here. */}
           <StudioBrowseBar onReturn={returnToStudio} />
-          {/* The play session gets a plain "← Back" instead of the section bar. Titling
-              it "Karaoke" with a bare arrow described the tab it belongs to, not the
-              screen you came from — and it is reached from a piece's own page ("Play
-              along live"), so the only thing worth saying at the top is the way back to
-              that page. Same text button as that page's own "← Library". */}
-          {pushed === "play" ? (
-            <header className="m3-top-app-bar">
-              <button className="text-btn" onClick={pop}>
-                ← Back
-              </button>
-            </header>
-          ) : (
+          {/* The play session has NO bar of its own. Titling it "Karaoke" with a bare
+              arrow described the tab it belongs to, not the screen you came from, and a
+              bar above the card made the way back look like app chrome rather than part
+              of the piece you are working on. Its "← Back" sits in the card instead (see
+              ScorePractice), like the "← Library" on the page it is opened from. */}
+          {pushed !== "play" && (
             <header className="m3-top-app-bar">
               <button className="back-btn" onClick={pop} aria-label="Back">
                 <ArrowLeftIcon />
@@ -696,7 +690,15 @@ export function App() {
               <span className="title">{meta.title}</span>
             </header>
           )}
-          <main className={meta.wide ? "wide" : ""}>
+          <main
+            className={meta.wide ? "wide" : ""}
+            // No app bar means nothing else is clearing the notch for this screen.
+            style={
+              pushed === "play"
+                ? { paddingTop: "calc(14px + env(safe-area-inset-top, 0px))" }
+                : undefined
+            }
+          >
             {showSoundNudge && NUDGE_PUSHES.includes(pushed) && (
               <SoundCheckBanner onOpen={() => push("soundcheck")} onDismiss={() => setShowSoundNudge(false)} />
             )}

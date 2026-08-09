@@ -42,7 +42,8 @@ interface OwnPiece {
  *    intonation feedback on-device (SmartMusic/MakeMusic style).
  *  • Score a recording: upload a finished take for the server engine (librosa,
  *    adapted from 29ken/main-tentacles) to grade.
- * The piece is one chosen from the Library tab (or handed off by a practice set).
+ * The piece is one chosen from the Library tab (or handed off by a practice set), and
+ * WHICH of the two is decided there too — this screen has no mode switcher of its own.
  */
 export function ScorePractice({
   onStarted,
@@ -75,6 +76,8 @@ export function ScorePractice({
     fullBpm: number;
   } | null>(null);
   const [drillBusy, setDrillBusy] = useState(false);
+  /** The screen the current drill was cut out of, so leaving it goes back there. */
+  const drillFrom = useRef<ScoreMode>("live");
   // Last completed drill run's score — ≥90 earns the "step the tempo up" offer.
   const [drillDone, setDrillDone] = useState<number | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -168,6 +171,10 @@ export function ScorePractice({
   const clearPending = usePendingPiece((s) => s.clear);
   useEffect(() => {
     if (!pendingXml) return;
+    // A piece handed straight here means "play this" — there is no page in front of it
+    // to have asked live-or-upload, and with the mode tabs gone (see the render) an
+    // inherited "upload" from some earlier hand-off would strand it in the wrong screen.
+    setMode("live");
     void pickOwn({ xml: pendingXml, title: pendingTitle ?? "Your piece" });
     clearPending();
   }, [pendingXml, pendingTitle, clearPending, pickOwn]);
@@ -204,6 +211,10 @@ export function ScorePractice({
           fullBpm: Math.round(base.bpm),
         });
         setDrillDone(null);
+        // A drill is always played live, whatever it was cut out of. Remember where it
+        // was cut FROM: with no mode tabs on this screen, "Back to full piece" is the
+        // only way back to an upload report that offered the drill.
+        drillFrom.current = mode;
         setMode("live");
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
@@ -211,7 +222,7 @@ export function ScorePractice({
         setDrillBusy(false);
       }
     },
-    [usingOwn, own, target, pieceTitle],
+    [usingOwn, own, target, pieceTitle, mode],
   );
 
   // The ladder: a clean (≥90) drill run earns a ~7% tempo bump, capped at the
@@ -311,30 +322,25 @@ export function ScorePractice({
 
   return (
     <div className="panel">
-      {/* The A4 the grader tunes to is the app-wide one (Settings → Tuning
-          reference) — it is not re-picked per take. */}
-      <div className="segmented" role="tablist" aria-label="Practice mode" style={{ marginTop: 12 }}>
-        <button
-          role="tab"
-          aria-selected={mode === "live"}
-          className={`segment ${mode === "live" ? "segment-active" : ""}`}
-          onClick={() => {
-            setDrill(null); // picking the tab by hand means the full piece
-            setMode("live");
-          }}
-        >
-          Play live
-        </button>
-        <button
-          role="tab"
-          aria-selected={mode === "upload"}
-          className={`segment ${mode === "upload" ? "segment-active" : ""}`}
-          onClick={() => setMode("upload")}
-        >
-          Upload a recording
-        </button>
-      </div>
+      {/* The way back, in the card rather than on a bar above it — the shell gives this
+          screen no app bar (see App.tsx). Nudged left by the button's own padding so the
+          arrow lines up with the card's content edge instead of floating in from it. */}
+      {onExit && (
+        <div className="row">
+          <button className="text-btn" style={{ marginLeft: -12 }} onClick={onExit}>
+            ← Back
+          </button>
+        </div>
+      )}
 
+      {/* No mode switcher here. Live vs graded upload is asked ONCE, on the piece's own
+          page ("Play along live" / "Score a recording"), so repeating it as a tab strip
+          on top of every state of this screen — including the report a finished take
+          lands on, which is a result, not a mode — only offered a way to throw the take
+          away. A piece handed over without an answer (a practice-set step, a resumed
+          own upload) is a play-along; see the pending-piece effect above.
+          The A4 the grader tunes to is likewise the app-wide one (Settings → Tuning
+          reference), not re-picked per take. */}
       {pieceBar}
       {ownError && <p className="status-bad mono">{ownError}</p>}
 
@@ -355,7 +361,13 @@ export function ScorePractice({
                   {Math.min(drill.fullBpm, Math.round(drill.timeline.bpm * 1.07))} bpm
                 </button>
               )}
-              <button className="text-btn" onClick={() => setDrill(null)}>
+              <button
+                className="text-btn"
+                onClick={() => {
+                  setDrill(null);
+                  setMode(drillFrom.current);
+                }}
+              >
                 Back to full piece
               </button>
             </div>
