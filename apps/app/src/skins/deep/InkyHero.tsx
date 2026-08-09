@@ -18,7 +18,8 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { HeroProps } from "../index.ts";
 import { impactMedium } from "../../ui/haptics.ts";
 import { freckleCount, glowCharge, inkyScale, inkyStage, isResting } from "./inkyStages.ts";
-import { EYES, colorway, useInkyLook } from "./useInkyLook.ts";
+import { BLANK_BASE, EYES, colorway, useInkyLook } from "./useInkyLook.ts";
+import { EYE_BOXES, faceLayers, isCustomised, type PartLayer } from "./parts.ts";
 import eggShell from "./img/egg.webp";
 
 /** How long the swim burst runs (the CSS path is timed to it). */
@@ -31,22 +32,72 @@ const TAP_SLOP = 10;
 /** Notes he lets off when poked — a practice app's bubbles. */
 const NOTES = ["♪", "♫", "♩", "♬", "♪"];
 
-/** The character, as photographed. Every colourway is its own render, so there
- *  is nothing to tint and nothing to mirror. */
+/** One part of a built face, placed on the same canvas as the base render. */
+function Part({ layer }: { layer: PartLayer }) {
+  return (
+    <img
+      className="inky-part"
+      src={layer.src}
+      alt=""
+      draggable={false}
+      style={{
+        left: `${layer.x * 100}%`,
+        top: `${layer.y * 100}%`,
+        width: `${layer.w * 100}%`,
+        // a hat hangs off its lower edge so it sits ON the dome whatever its height
+        transform: layer.anchor === "bottom" ? "translate(-50%, -100%)" : "translate(-50%, -50%)",
+      }}
+    />
+  );
+}
+
+/**
+ * The character. Untouched, that is his own photograph — a better picture than
+ * any rebuild of it, and it is what makes every colourway work. Once the
+ * player changes a feature he is assembled instead: blank base plus parts.
+ */
 export function InkyImage({
   src,
   className = "",
   style,
+  parts,
 }: {
   src: string;
   className?: string;
   style?: CSSProperties;
+  /** Face layers to draw over the base; `src` should be the blank render. */
+  parts?: PartLayer[];
 }) {
   return (
     <span className={["inky-img", className].join(" ")} style={style}>
       <img src={src} alt="" draggable={false} />
+      {parts?.map((l) => (
+        <Part key={l.key} layer={l} />
+      ))}
     </span>
   );
+}
+
+export interface InkyLook {
+  src: string;
+  parts?: PartLayer[];
+  /** Where his eyes are, so the blink lands on them. */
+  eyes: { x: number; y: number; w: number; h: number }[] | null;
+  lid: [string, string];
+}
+
+/** What to draw him with right now: his photograph, or his built face. */
+export function useInkyLooks(): InkyLook {
+  const way = colorway(useInkyLook((s) => s.colorway));
+  const face = useInkyLook((s) => s.face);
+  const black = EYES["blk-0"].lid;
+  if (!isCustomised(face)) {
+    const measured = EYES[way.eyeKey];
+    return { src: way.sprite, eyes: measured?.eyes ?? null, lid: measured?.lid ?? black };
+  }
+  // a built face puts the eyes where WE put them, so the blink needs no table;
+  // the blank base is the black vinyl, so it blinks with the black lid
+  return { src: BLANK_BASE, parts: faceLayers(face), eyes: EYE_BOXES, lid: black };
 }
 
 export function InkySprite({
@@ -64,7 +115,7 @@ export function InkySprite({
 }) {
   const stage = inkyStage(stats);
   const resting = isResting(stats);
-  const way = colorway(useInkyLook((s) => s.colorway));
+  const look = useInkyLooks();
   const [poke, setPoke] = useState(0);
   const [swimming, setSwimming] = useState(false);
   const [blink, setBlink] = useState(0);
@@ -121,8 +172,6 @@ export function InkySprite({
     ["--inky-swim-ms" as string]: `${SWIM_MS}ms`,
   };
 
-  const eyes = EYES[way.eyeKey];
-
   return (
     <div
       className={[
@@ -131,6 +180,8 @@ export function InkySprite({
         resting ? "is-resting" : "",
         interactive ? "is-interactive" : "",
         swimming ? "is-swimming" : "",
+        // a tall hat needs headroom, so he gives a little back
+        look.parts?.some((l) => l.key === "hat") ? "has-hat" : "",
         className,
       ].join(" ")}
       style={style}
@@ -167,11 +218,11 @@ export function InkySprite({
         // touching HIM is playing with him — it never opens the den
         onClick={(e) => e.stopPropagation()}
       >
-        <InkyImage className="inky-sprite" src={way.sprite} />
-        {/* he blinks — the lids sit on his own measured eyes */}
-        {eyes && blink > 0 && !swimming && (
+        <InkyImage className="inky-sprite" src={look.src} parts={look.parts} />
+        {/* he blinks — the lids sit on his own eyes, measured or placed */}
+        {look.eyes && blink > 0 && !swimming && (
           <span className="inky-face" key={`b${blink}`} aria-hidden="true">
-            {eyes.eyes.map((eye, i) => (
+            {look.eyes.map((eye, i) => (
               <span
                 key={i}
                 className="inky-lid"
@@ -180,7 +231,7 @@ export function InkySprite({
                   top: `${(eye.y - eye.h / 2) * 100}%`,
                   width: `${eye.w * 100}%`,
                   height: `${eye.h * 100}%`,
-                  background: `linear-gradient(180deg, ${eyes.lid[0]}, ${eyes.lid[1]})`,
+                  background: `linear-gradient(180deg, ${look.lid[0]}, ${look.lid[1]})`,
                 }}
               />
             ))}

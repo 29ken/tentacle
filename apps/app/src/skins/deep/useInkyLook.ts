@@ -2,16 +2,19 @@
  * How your Inky looks — the player's own touches, kept device-local like the
  * skin and theme (it's a display preference, not practice data).
  *
- * Colourways are REAL RENDERS now, one photograph per colour, so the vinyl
- * responds to the light instead of wearing a wash. The turnaround views exist
- * only in black, so a turning coloured Inky tints those frames with the same
- * hue — the face-on view you see 99% of the time is always the true render.
+ * Colourways are REAL RENDERS, one photograph per colour, so the vinyl
+ * responds to the light instead of wearing a wash.
  *
- * Nothing here is earned, priced, or limited — cosmetics stay free. Facial
- * parts, cosmetics and hats are the next axis (they need their own art).
+ * The FACE is separate: leave it alone and you get his own photograph; change
+ * any part of it and he is rebuilt from cut-outs on the blank base (see
+ * parts.ts, which explains why the two cannot be mixed).
+ *
+ * Nothing here is earned, priced, or limited — cosmetics stay free.
  */
 import { create } from "zustand";
 import { canStore } from "../../state/canStore.ts";
+import { DEFAULT_LOOK, resolveFace, type Face } from "./parts.ts";
+import blank from "./img/base-blank.webp";
 import black from "./img/blk-0.webp";
 import cw0 from "./img/cw-0.webp";
 import cw1 from "./img/cw-1.webp";
@@ -70,18 +73,27 @@ export const COLORWAYS: Colorway[] = [
   { id: "pebble", name: "Pebble", sprite: cw7, swatch: "#9aa2a8", eyeKey: "cw-7" },
 ];
 
+/** The faceless render every custom face is built on. */
+export const BLANK_BASE = blank;
+
 interface Persisted {
   colorway: string;
+  face: Face;
 }
 
 function load(): Persisted {
-  const fallback: Persisted = { colorway: "ink" };
+  const fallback: Persisted = { colorway: "ink", face: { ...DEFAULT_LOOK } };
   if (!canStore()) return fallback;
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return fallback;
     const p = JSON.parse(raw);
-    return { colorway: COLORWAYS.some((c) => c.id === p.colorway) ? p.colorway : "ink" };
+    return {
+      colorway: COLORWAYS.some((c) => c.id === p.colorway) ? p.colorway : "ink",
+      // a look saved before the parts existed simply has no face — and any
+      // part we no longer ship falls back rather than rendering nothing
+      face: resolveFace(p.face),
+    };
   } catch {
     return fallback;
   }
@@ -98,6 +110,9 @@ function save(p: Persisted): void {
 
 interface LookState extends Persisted {
   setColorway: (id: string) => void;
+  /** Change one facial part; `null` on a hat or extra takes it off. */
+  setPart: (part: keyof Face, id: string | null) => void;
+  resetFace: () => void;
 }
 
 export const useInkyLook = create<LookState>((set, get) => ({
@@ -106,6 +121,16 @@ export const useInkyLook = create<LookState>((set, get) => ({
     if (!COLORWAYS.some((c) => c.id === colorway)) return;
     save({ ...get(), colorway });
     set({ colorway });
+  },
+  setPart: (part, id) => {
+    const face = resolveFace({ ...get().face, [part]: id });
+    save({ ...get(), face });
+    set({ face });
+  },
+  resetFace: () => {
+    const face = { ...DEFAULT_LOOK };
+    save({ ...get(), face });
+    set({ face });
   },
 }));
 

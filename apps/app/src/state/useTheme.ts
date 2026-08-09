@@ -34,7 +34,7 @@ const DARK_BG = "#100c0a";
  *  --md-surface in skins/<id>.css — skins.test.ts holds the two in sync). */
 export const SKIN_BG: Record<Skin, { light: string; dark: string }> = {
   classic: { light: LIGHT_BG, dark: DARK_BG },
-  deep: { light: "#e3edec", dark: "#04080f" },
+  deep: { light: "#ffffff", dark: "#000000" },
   hall: { light: "#ece2d5", dark: "#0d0a09" },
   atelier: { light: "#f2e7d2", dark: "#140d07" },
   nocturne: { light: "#e9ecf4", dark: "#060911" },
