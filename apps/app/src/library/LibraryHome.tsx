@@ -25,6 +25,7 @@ import {
 } from "../state/useLibraryFolders.ts";
 import { useLibraryView, type LibraryView } from "../state/useLibraryView.ts";
 import { useReaderSession } from "../state/useReaderSession.ts";
+import { useLibrarySession } from "./useLibrarySession.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { BookIcon, SearchIcon } from "../ui/icons.tsx";
 import { track } from "../analytics/track.ts";
@@ -109,8 +110,9 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const [importAdded, setImportAdded] = useState<string | null>(null);
   // "Scan a page" from the "+ New Music" picker → the camera / crop capture flow.
   const [scanning, setScanning] = useState(false);
-  // A MusicXML document opened into the detail hub.
-  const [detail, setDetail] = useState<{ score: LibraryScore } | null>(null);
+  // A MusicXML document opened into the detail hub. Module-scoped (useLibrarySession)
+  // rather than component state: opening "Play along live" unmounts this whole tab, and
+  // the play screen's Back has to land back on the piece, not on the grid.
   // The open card menu ("folder:<id>" | "doc:<key>"), and the move-to-folder target.
   const [menu, setMenu] = useState<string | null>(null);
   const [moving, setMoving] = useState<LibraryDoc | null>(null);
@@ -129,6 +131,10 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const reading = useReaderSession((s) => s.open);
   const openReader = useReaderSession((s) => s.openReader);
   const closeReader = useReaderSession((s) => s.closeReader);
+  // …and so does the open MusicXML piece, for the same reason (see useLibrarySession).
+  const detail = useLibrarySession((s) => s.detail);
+  const openDetail = useLibrarySession((s) => s.openDetail);
+  const closeDetail = useLibrarySession((s) => s.closeDetail);
 
   // A deleted folder shouldn't strand us inside it.
   useEffect(() => {
@@ -301,7 +307,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
       openReader(doc.scan);
     } else if (doc.score) {
       track("piece_opened", { source: doc.score.source, from: "library" });
-      setDetail({ score: doc.score });
+      openDetail(doc.score);
     }
   };
 
@@ -411,9 +417,9 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
     return (
       <Suspense fallback={<p className="hint">Loading…</p>}>
         <LibraryDetail
-          score={detail.score}
+          score={detail}
           onBack={() => {
-            setDetail(null);
+            closeDetail();
             refresh();
           }}
           onPractice={onPractice}
