@@ -36,7 +36,7 @@ import { SUBSTITUTED, treasureImg } from "./treasureImg.ts";
 import { pendingCeremonies, useDeepState } from "./deepState.ts";
 import { inkyStage } from "./inkyStages.ts";
 import { Ceremony, EncounterVignette, HatchVignette, type CeremonyItem } from "./Ceremony.tsx";
-import { useInkyDefault } from "./InkyHero.tsx";
+import { InkyImage, useInkyLooks } from "./InkyHero.tsx";
 import { TreasureViewer3D } from "./three/CeremonyStage3D.tsx";
 import { Concretion, TreasureArt, TreasureDefs } from "./treasures.tsx";
 
@@ -59,7 +59,7 @@ export function Den({
   onClose: () => void;
 }) {
   const deep = useDeepState();
-  const inkySrc = useInkyDefault();
+  const look = useInkyLooks();
   const awards = useDeepAwards();
   const [vignette, setVignette] = useState<"hatch" | "encounter" | null>(null);
   const [queue, setQueue] = useState<CeremonyItem[] | null>(null); // active ceremony run
@@ -235,11 +235,10 @@ export function Den({
         ))}
 
         {/* Inky, idling beside whatever you are closest to opening */}
-        <img
+        <InkyImage
           className="den-inky"
-          src={inkySrc}
-          alt=""
-          aria-hidden="true"
+          src={look.src}
+          parts={look.parts}
           style={{ left: `${inkyAt.nx * 100}%`, top: `${inkyAt.ny * 100}%` }}
         />
 

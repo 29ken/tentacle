@@ -558,10 +558,16 @@ html[data-skin="deep"] .inky-swim {
   }
 }
 
+/* The render canvas is SQUARE and every face part is positioned as a % of this
+   box, so it has to stay square wherever he appears — give it only a width or
+   only a height and the other side follows. (The customize preview set just a
+   height, the box came out render-width wide, and every part stretched with
+   it: that is exactly how the parts came out oversized in the sheet but right
+   on the home screen.) */
 html[data-skin="deep"] .inky-img {
   position: relative;
   display: block;
-  height: 100%;
+  aspect-ratio: 1;
 }
 /* the base render fills the box; the face parts placed over it must NOT be
    caught by this rule, or every one of them stretches to the whole canvas */
@@ -1068,8 +1074,8 @@ html[data-skin="deep"] .den-chip {
   white-space: nowrap;
 }
 
-/* Inky idles on the shelf too */
-html[data-skin="deep"] img.den-inky {
+/* Inky idles on the shelf too — wearing whatever face the player built */
+html[data-skin="deep"] .den-inky {
   position: absolute;
   transform: translate(-50%, -100%);
   width: clamp(56px, 11vw, 104px);
