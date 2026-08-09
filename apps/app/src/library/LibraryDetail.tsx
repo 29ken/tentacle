@@ -66,6 +66,20 @@ interface LibraryDetailProps {
   savedRepertoireId?: number;
   /** @deprecated No repertoire changes originate here any more — never fired. */
   onRepertoireChange?: (change: RepertoireChange) => void;
+  /**
+   * Open THE SHEET, not a page about the sheet (Ken's rule — the same one that retired the
+   * live take's setup screen). Tapping a piece in your own library means "read this", so
+   * that door opens the full-screen reader on mount and closing the reader goes straight
+   * back to the grid: this page never shows. Everything it used to offer for a saved piece
+   * now lives on the reader (Play along, ⚙ → Download MusicXML) or on the stage bar behind
+   * it ("Score a recording", beside Play live).
+   *
+   * Off for the PREVIEW doors — search results and a profile's repertoire — where the piece
+   * may not be yours yet and the page is still the place that says what it is (difficulty,
+   * licence) and offers to save it. A scan (`kind: "external"`) ignores this: it has no
+   * notation to engrave, so its own IMSLP flow stands.
+   */
+  straightToReader?: boolean;
 }
 
 export function LibraryDetail({
@@ -73,10 +87,15 @@ export function LibraryDetail({
   onBack,
   onPractice,
   backLabel = "← Library",
+  straightToReader = false,
 }: LibraryDetailProps) {
   // Tempo state seeds the full-screen reader's Listen playback.
   const tempo = useTempo();
-  const [fullscreen, setFullscreen] = useState(false);
+  // No confirm on this path even for a big score: the player asked for the sheet by tapping
+  // the piece, and there is no page behind the reader for a "cancel" to land on.
+  const [fullscreen, setFullscreen] = useState(
+    () => straightToReader && score.kind !== "external",
+  );
   const [externalOpen, setExternalOpen] = useState(false);
   // Native "Save to Tentacle" capture — pulls an IMSLP scan straight into the app and
   // reads it here, no local round-trip. `readingImport` opens the reader.
@@ -384,6 +403,9 @@ export function LibraryDetail({
                 onClose={() => {
                   setReviewTurns(false);
                   setFullscreen(false);
+                  // Opened straight into the reader — there is no page behind it, so ✕ is
+                  // the way back to the library grid.
+                  if (straightToReader) onBack();
                 }}
               />
             </Suspense>
