@@ -119,6 +119,87 @@ export function measureRectForBeat(
 }
 
 /**
+ * One row of the section bracket — a run of selected bars that share a system line, in the same
+ * page-local coordinates as everything else here.
+ */
+export interface SectionRect extends MeasureRect {
+  /** This run holds the section's FIRST bar — the opening handle is drawn on its left edge. */
+  opensSection: boolean;
+  /** …its LAST bar — the closing handle is drawn on its right edge. */
+  closesSection: boolean;
+}
+
+/**
+ * The bars a written beat RANGE covers, as one rectangle per system line — the geometry behind the
+ * section bracket (the yellow trim handles, after Photos' video trimmer).
+ *
+ * WHY BEATS AND NOT BAR NUMBERS. The section a player picks is played as a beat WINDOW
+ * (`sliceTimeline` keeps the notes whose beat is in `[from, to)`), and the same window is used
+ * here — so the bracket cannot drift from what will actually sound. Going through bar NUMBERS
+ * instead would have meant reconciling two numberings that disagree exactly where it matters: an
+ * anacrusis is its own printed bar 0/1 depending on the edition, while the transport folds it into
+ * bar 1. Whatever the numbering, the notes inside the window are the notes that play.
+ *
+ * ONE RECT PER LINE, not per bar: a selection reads as a selection — like text selected across
+ * several lines — rather than as a row of little boxes. Bars are grouped by page and by vertical
+ * overlap (bars on one system line share a band), and each group is unioned. The first and last
+ * groups in reading order carry the handles; the rest are open-ended, so a section running over
+ * three systems shows "(" on the first and ")" on the last and plain rails between.
+ *
+ * Empty when nothing is selected, when the snapshot carries no beats (`captureBeats` off), or when
+ * the window catches no note — all of which mean "draw nothing", never "draw something wrong".
+ */
+export function sectionRectsForBeats(
+  notes: readonly NoteBox[],
+  measures: readonly MeasureBox[],
+  from: number,
+  to: number,
+): SectionRect[] {
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return [];
+  // The bars the played window touches — exactly `sliceTimeline`'s test, note for note.
+  const wanted = new Set<number>();
+  for (const n of notes) {
+    if (typeof n.beat !== "number" || !Number.isFinite(n.beat)) continue;
+    if (n.beat >= from - EPS && n.beat < to - EPS) wanted.add(n.measure);
+  }
+  if (wanted.size === 0) return [];
+
+  const spans: MeasureRect[] = [];
+  for (const measure of [...wanted].sort((a, b) => a - b)) {
+    const span = measureSpan(measures, measure);
+    if (span) spans.push(span);
+  }
+  if (spans.length === 0) return [];
+
+  // Group by system line: same page, and vertical bands that overlap. Bars on one line share a
+  // band exactly; a grand staff's two boxes have already been unioned by `measureSpan`.
+  const rows: MeasureRect[] = [];
+  for (const s of spans) {
+    const row = rows.find(
+      (r) => r.page === s.page && s.y < r.y + r.height - EPS && r.y < s.y + s.height - EPS,
+    );
+    if (!row) {
+      rows.push({ ...s });
+      continue;
+    }
+    const right = Math.max(row.x + row.width, s.x + s.width);
+    const bottom = Math.max(row.y + row.height, s.y + s.height);
+    row.x = Math.min(row.x, s.x);
+    row.y = Math.min(row.y, s.y);
+    row.width = right - row.x;
+    row.height = bottom - row.y;
+  }
+
+  // Reading order — down the page, then across pages — so the handles land on the true ends.
+  rows.sort((a, b) => a.page - b.page || a.y - b.y || a.x - b.x);
+  return rows.map((r, i) => ({
+    ...r,
+    opensSection: i === 0,
+    closesSection: i === rows.length - 1,
+  }));
+}
+
+/**
  * The written beat of the note nearest a page-LOCAL point on `page`, or null if that page carries no
  * beat-bearing note. The inverse of `cursorRectForBeat` for drag-to-seek: the overlay converts a
  * screen point to page-local coordinates and the correct `page`, this returns the beat to seek to.

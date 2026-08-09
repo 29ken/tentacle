@@ -76,7 +76,14 @@ import { buildSnapshot } from "./layout/snapshot.ts";
 import { MarkOverlay } from "./layout/MarkOverlay.tsx";
 import { StampPalette } from "./annot/StampPalette.tsx";
 import { mergePerPageSnapshot, type PageSliceBoxes } from "./layout/perPageSnapshot.ts";
-import { beatAtPagePoint, cursorRectForBeat, measureRectForBeat } from "./layout/perPageCursor.ts";
+import {
+  beatAtPagePoint,
+  cursorRectForBeat,
+  measureRectForBeat,
+  sectionRectsForBeats,
+  type SectionRect,
+} from "./layout/perPageCursor.ts";
+import { SectionBracket } from "./layout/SectionBracket.tsx";
 import type { RenderGeometry } from "./layout/markRender.ts";
 import type { LayoutSnapshot } from "./annot/anchors.ts";
 import { notePenContact, usePenPresence } from "./layout/penPresence.ts";
@@ -252,6 +259,12 @@ interface PerPageScoreViewProps {
    * readers take the same prop. A tap never seeks unless this is true.
    */
   seekOnTap?: boolean;
+  /**
+   * The stretch selected to play, as a written-beat window — drawn as the yellow trim bracket
+   * (`SectionBracket`). Matches `ScoreView.sectionBeats`: a piece read either way gets the same
+   * selection shown the same way.
+   */
+  sectionBeats?: { from: number; to: number } | null;
 }
 
 /** Whole-page turns above this stay snap-per-flick; a page taller than the screen scrolls freely
@@ -265,6 +278,8 @@ const CURSOR_W = 2.5;
  *  under the line — the immersive reader's second OSMD cursor (`CURSOR_OPTIONS`) in CSS, so the
  *  two readers highlight the same bar in the same colour. */
 const BAR_WASH_COLOR = "rgba(147, 197, 253, 0.5)";
+/** Stable empty, so "no section picked" never re-renders the bracket every pass. */
+const NO_SECTION: SectionRect[] = [];
 /** A one-finger touch that never travels this far is a TAP (the shell's chrome toggle), not a turn
  *  drag — matches `ScoreView.TURN_TAP_SLOP_PX` so the two readers agree on what a tap is. */
 const TURN_TAP_SLOP_PX = 10;
@@ -297,6 +312,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       cursorBeat,
       onSeekBeat,
       seekOnTap = false,
+      sectionBeats,
     },
     ref,
   ) {
@@ -535,6 +551,17 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       const o = pageOrigins[r.page] ?? { x: 0, y: 0 };
       return { left: o.x + r.x, top: o.y + r.yTop, height: Math.max(0, r.yBottom - r.yTop), page: r.page };
     }, [shownBeat, snapshot, pageOrigins]);
+
+    /** The picked section's boxes, in the same layer pixels — the yellow trim bracket. */
+    const sectionRects: readonly SectionRect[] = useMemo(() => {
+      if (!sectionBeats || !snapshot) return NO_SECTION;
+      return sectionRectsForBeats(
+        snapshot.notes,
+        snapshot.measures,
+        sectionBeats.from,
+        sectionBeats.to,
+      );
+    }, [sectionBeats?.from, sectionBeats?.to, snapshot]);
 
     /** The bar the line stands in, in the same layer pixels — the wash drawn under it. */
     const cursorBar = useMemo(() => {
@@ -1811,6 +1838,9 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
                   }}
                 />
               )}
+              {/* The picked section, bracketed on the music — same layer, same pixels, same
+                  component as the immersive reader draws (see SectionBracket). */}
+              <SectionBracket rects={sectionRects} pageOrigins={pageOrigins} />
               {/* The playback cursor — a sibling of the pages in the scaled layer (so it rides the
                   pinch transform and shares the pages' pixel space), positioned by `perPageCursor`
                   from the merged snapshot. Non-interactive: it only shows the play position; seeking

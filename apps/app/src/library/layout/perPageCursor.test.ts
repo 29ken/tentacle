@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { beatAtPagePoint, cursorRectForBeat, measureRectForBeat } from "./perPageCursor.ts";
+import {
+  beatAtPagePoint,
+  cursorRectForBeat,
+  measureRectForBeat,
+  sectionRectsForBeats,
+} from "./perPageCursor.ts";
 import type { MeasureBox, NoteBox } from "../annot/anchors.ts";
 
 const note = (measure: number, beat: number, x: number, extra: Partial<NoteBox> = {}): NoteBox => ({
@@ -138,5 +143,71 @@ describe("beatAtPagePoint", () => {
 
   it("returns null for a page with no beat-bearing notes", () => {
     expect(beatAtPagePoint(notes, measures, 5, 20, 105)).toBeNull();
+  });
+});
+
+describe("sectionRectsForBeats (the section bracket)", () => {
+  // Page 0 has two system lines: bars 1–2 on the top line (y 80), bars 3–4 on the second
+  // (y 300). Page 1 carries bar 5. Two quarter notes per bar.
+  const measures = [
+    mBox(1, 0, { x: 0, width: 200 }),
+    mBox(2, 0, { x: 200, width: 200 }),
+    mBox(3, 0, { x: 0, y: 300, width: 200 }),
+    mBox(4, 0, { x: 200, y: 300, width: 200 }),
+    mBox(5, 1, { x: 0, width: 200 }),
+  ];
+  const notes = [
+    note(1, 0, 20),
+    note(1, 1, 60),
+    note(2, 2, 220),
+    note(2, 3, 260),
+    note(3, 4, 20, { y: 320 }),
+    note(3, 5, 60, { y: 320 }),
+    note(4, 6, 220, { y: 320 }),
+    note(4, 7, 260, { y: 320 }),
+    note(5, 8, 20),
+  ];
+
+  it("brackets a single bar with both handles", () => {
+    const r = sectionRectsForBeats(notes, measures, 2, 4); // bar 2 only
+    expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({ page: 0, x: 200, y: 80, width: 200, height: 60 });
+    expect(r[0].opensSection && r[0].closesSection).toBe(true);
+  });
+
+  it("unions bars that share a system line into ONE rect", () => {
+    const r = sectionRectsForBeats(notes, measures, 0, 4); // bars 1–2, same line
+    expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({ x: 0, width: 400 });
+  });
+
+  it("splits across system lines, handles only on the true ends", () => {
+    const r = sectionRectsForBeats(notes, measures, 2, 8); // bar 2 → bar 4, two lines
+    expect(r).toHaveLength(2);
+    expect(r[0]).toMatchObject({ y: 80, x: 200, opensSection: true, closesSection: false });
+    expect(r[1]).toMatchObject({ y: 300, x: 0, opensSection: false, closesSection: true });
+  });
+
+  it("splits across pages, in reading order", () => {
+    const r = sectionRectsForBeats(notes, measures, 6, 10); // bar 4 (page 0) → bar 5 (page 1)
+    expect(r.map((x) => x.page)).toEqual([0, 1]);
+    expect(r[0].opensSection).toBe(true);
+    expect(r[1].closesSection).toBe(true);
+  });
+
+  it("covers exactly the notes the slice would play (half-open window)", () => {
+    // [0, 2) is bar 1's two notes only — the beat-2 note that starts bar 2 is excluded, exactly as
+    // sliceTimeline excludes it, so the bracket stops at the barline.
+    const r = sectionRectsForBeats(notes, measures, 0, 2);
+    expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({ x: 0, width: 200 });
+  });
+
+  it("draws nothing rather than something wrong", () => {
+    expect(sectionRectsForBeats(notes, measures, 4, 4)).toEqual([]); // empty window
+    expect(sectionRectsForBeats(notes, measures, 900, 999)).toEqual([]); // past the end
+    // No captured beats (`captureBeats` off) — nothing can be placed.
+    const beatless = notes.map(({ beat: _beat, ...n }) => n);
+    expect(sectionRectsForBeats(beatless, measures, 0, 4)).toEqual([]);
   });
 });
