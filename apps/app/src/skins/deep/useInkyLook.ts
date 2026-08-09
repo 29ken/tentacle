@@ -14,7 +14,6 @@
 import { create } from "zustand";
 import { canStore } from "../../state/canStore.ts";
 import { DEFAULT_LOOK, resolveFace, type Face } from "./parts.ts";
-import blank from "./img/base-blank.webp";
 import black from "./img/blk-0.webp";
 import cw0 from "./img/cw-0.webp";
 import cw1 from "./img/cw-1.webp";
@@ -72,9 +71,6 @@ export const COLORWAYS: Colorway[] = [
   { id: "rose", name: "Rose", sprite: cw6, swatch: "#e0759c", eyeKey: "cw-6" },
   { id: "pebble", name: "Pebble", sprite: cw7, swatch: "#9aa2a8", eyeKey: "cw-7" },
 ];
-
-/** The faceless render every custom face is built on. */
-export const BLANK_BASE = blank;
 
 interface Persisted {
   colorway: string;

@@ -5,28 +5,33 @@
  * eyes, a mouth, cheeks, a hat and an extra — instead of choosing a whole
  * pre-drawn expression.
  *
- * Every part is cut from Ken's own render sheets and placed on the SAME 512²
- * canvas the character renders use. The anchors were MEASURED off the original
- * render's painted face (the gold cheeks and the white eyes/mouth are the only
- * saturated and the only bright regions on a black vinyl toy, so they isolate
- * cleanly), then re-centred on the blank base's dome axis. That is why a face
- * built from parts lands exactly where his painted one always was.
+ * The body a built face sits on is Ken's OWN render with its painted face
+ * erased (a diffusion fill over the features — the vinyl is a smooth gradient,
+ * so it closes seamlessly). That matters three ways: every colourway keeps its
+ * real photographed lighting, the silhouette never changes when you customise,
+ * and the anchors below are measured on the very body the parts land on.
  *
- * Parts need the BLANK base — the coloured renders have their faces baked in,
- * and a thin mouth like the flat line would not cover the painted smile
- * underneath. So choosing any custom part switches the body to the blank
- * render, which exists in black only until Ken shoots the coloured blanks.
+ * Those anchors come from diffing each render against its faceless twin, which
+ * isolates exactly what was painted — eyes, mouth, cheeks — regardless of body
+ * colour. Hence a table per colourway: the renders are the same pose but not
+ * pixel-identical, and his eyes sit ~7% further apart on the coloured ones.
  *
  * Nothing here is earned, priced, timed or randomised — cosmetics stay free.
  */
 
 /**
- * Sprites are globbed rather than imported one by one: there are 48 of them.
+ * Sprites are globbed rather than imported one by one: there are 57 of them.
  * `?no-inline` matters — most parts are under Vite's 4KB inline limit, and
  * base64-ing them put 116KB of art into the JS bundle. As URLs they cost a few
  * bytes each and only the ones actually worn are ever fetched.
  */
 const SPRITES = import.meta.glob("./img/pt-*.webp", {
+  eager: true,
+  import: "default",
+  query: "?no-inline",
+}) as Record<string, string>;
+
+const BASES = import.meta.glob("./img/base-*.webp", {
   eager: true,
   import: "default",
   query: "?no-inline",
@@ -76,29 +81,23 @@ export const CHEEK_PARTS: PartOption[] = [
 
 /** Hats carry their own size: a crown is wide and shallow, a party hat tall. */
 const HATS: Record<string, { name: string; w: number; bottom: number }> = {
-  beanie: { name: "Beanie", w: 0.43, bottom: 0.25 },
-  tophat: { name: "Top hat", w: 0.4, bottom: 0.215 },
-  crown: { name: "Crown", w: 0.4, bottom: 0.19 },
-  headphones: { name: "Headphones", w: 0.52, bottom: 0.33 },
-  party: { name: "Party hat", w: 0.25, bottom: 0.235 },
-  captain: { name: "Captain", w: 0.44, bottom: 0.235 },
-  flower: { name: "Flower", w: 0.23, bottom: 0.23 },
-  straw: { name: "Sun hat", w: 0.52, bottom: 0.245 },
-};
-
-/** Extras sit on the face itself, each with its own spot. */
-const COSMETICS: Record<string, { name: string; x: number; y: number; w: number }> = {
-  moustache: { name: "Moustache", x: 0.5, y: 0.487, w: 0.26 },
-  lips: { name: "Lipstick", x: 0.5, y: 0.541, w: 0.165 },
-  glasses: { name: "Glasses", x: 0.5, y: 0.416, w: 0.43 },
-  eyepatch: { name: "Eyepatch", x: 0.628, y: 0.408, w: 0.215 },
+  beanie: { name: "Beanie", w: 0.4, bottom: 0.255 },
+  tophat: { name: "Top hat", w: 0.37, bottom: 0.225 },
+  crown: { name: "Crown", w: 0.37, bottom: 0.205 },
+  headphones: { name: "Headphones", w: 0.5, bottom: 0.335 },
+  party: { name: "Party hat", w: 0.23, bottom: 0.245 },
+  captain: { name: "Captain", w: 0.42, bottom: 0.245 },
+  flower: { name: "Flower", w: 0.21, bottom: 0.235 },
+  straw: { name: "Sun hat", w: 0.5, bottom: 0.255 },
 };
 
 export const HAT_PARTS: PartOption[] = Object.entries(HATS).map(([id, h]) => ({ id, name: h.name }));
-export const COSMETIC_PARTS: PartOption[] = Object.entries(COSMETICS).map(([id, c]) => ({
-  id,
-  name: c.name,
-}));
+export const COSMETIC_PARTS: PartOption[] = [
+  { id: "moustache", name: "Moustache" },
+  { id: "lips", name: "Lipstick" },
+  { id: "glasses", name: "Glasses" },
+  { id: "eyepatch", name: "Eyepatch" },
+];
 
 /** The face he was drawn with — picking exactly this is "not customised". */
 export const DEFAULT_FACE = { eyes: "round", mouth: "smile", cheeks: "gold" } as const;
@@ -113,17 +112,55 @@ export interface Face {
 
 export const DEFAULT_LOOK: Face = { ...DEFAULT_FACE, hat: null, cosmetic: null };
 
-/* Measured off the original render, re-centred on the blank base's dome. */
-const FACE_X = 0.5;
-const EYE = { dx: 0.1255, y: 0.4155, w: 0.135 };
-const CHEEK = { dx: 0.2125, y: 0.512, w: 0.072 };
-const MOUTH = { y: 0.539, w: 0.17 };
+/** Where one render's painted features sat, as fractions of its 512² canvas. */
+interface Anchors {
+  /** Horizontal axis of the face — not always dead centre in the art. */
+  mid: number;
+  eyeDx: number;
+  eyeY: number;
+  eyeW: number;
+  mouthX: number;
+  mouthY: number;
+  mouthW: number;
+}
 
-/** Where the eyes land, for the blink to sit on his own eyes. */
-export const EYE_BOXES: { x: number; y: number; w: number; h: number }[] = [
-  { x: FACE_X - EYE.dx, y: EYE.y, w: EYE.w, h: EYE.w * 1.09 },
-  { x: FACE_X + EYE.dx, y: EYE.y, w: EYE.w, h: EYE.w * 1.09 },
-];
+const ANCHORS: Record<string, Anchors> = {
+  ink: { mid: 0.4902, eyeDx: 0.125, eyeY: 0.4189, eyeW: 0.1367, mouthX: 0.4893, mouthY: 0.5391, mouthW: 0.1738 },
+  abyss: { mid: 0.5068, eyeDx: 0.1338, eyeY: 0.396, eyeW: 0.1484, mouthX: 0.5059, mouthY: 0.5186, mouthW: 0.1836 },
+  lume: { mid: 0.5034, eyeDx: 0.1333, eyeY: 0.4014, eyeW: 0.1475, mouthX: 0.5039, mouthY: 0.5244, mouthW: 0.1836 },
+  jelly: { mid: 0.5034, eyeDx: 0.1353, eyeY: 0.4019, eyeW: 0.1494, mouthX: 0.5029, mouthY: 0.5264, mouthW: 0.1855 },
+  coral: { mid: 0.5059, eyeDx: 0.1338, eyeY: 0.4019, eyeW: 0.1484, mouthX: 0.5059, mouthY: 0.5254, mouthW: 0.1836 },
+  sunset: { mid: 0.5068, eyeDx: 0.1357, eyeY: 0.4038, eyeW: 0.1504, mouthX: 0.5068, mouthY: 0.5273, mouthW: 0.1855 },
+  kelp: { mid: 0.5054, eyeDx: 0.1343, eyeY: 0.4048, eyeW: 0.1475, mouthX: 0.5049, mouthY: 0.5293, mouthW: 0.1855 },
+  rose: { mid: 0.5034, eyeDx: 0.1343, eyeY: 0.4043, eyeW: 0.1475, mouthX: 0.5039, mouthY: 0.5283, mouthW: 0.1836 },
+  pebble: { mid: 0.5068, eyeDx: 0.1338, eyeY: 0.4048, eyeW: 0.1465, mouthX: 0.5068, mouthY: 0.5293, mouthW: 0.1816 },
+};
+
+/* The cheeks sit outside the eyes; these ratios come from the black render,
+   where the gold dots isolate cleanly, and hold on every other colour. */
+const CHEEK_DX = 1.692;
+const CHEEK_DY = 0.093;
+const CHEEK_W = 0.533;
+/** A few marks need more room than a single dot — freckles are a cluster. */
+const CHEEK_SCALE: Record<string, number> = { freckles: 1.45, sparkle: 1.15, swirl: 1.15 };
+
+function anchors(colorway: string): Anchors {
+  return ANCHORS[colorway] ?? ANCHORS.ink;
+}
+
+/** His body with the painted face erased, ready to be given a new one. */
+export function facelessBase(colorway: string): string {
+  return BASES[`./img/base-${colorway}.webp`] ?? BASES["./img/base-ink.webp"];
+}
+
+/** Where the eyes land, so the blink can sit on them. */
+export function eyeBoxes(colorway: string): { x: number; y: number; w: number; h: number }[] {
+  const a = anchors(colorway);
+  return [
+    { x: a.mid - a.eyeDx, y: a.eyeY, w: a.eyeW, h: a.eyeW * 1.09 },
+    { x: a.mid + a.eyeDx, y: a.eyeY, w: a.eyeW, h: a.eyeW * 1.09 },
+  ];
+}
 
 export interface PartLayer {
   key: string;
@@ -154,8 +191,7 @@ export function resolveFace(raw: Partial<Face> | null | undefined): Face {
 
 /**
  * Has the player actually changed anything? While the answer is no we keep
- * showing his own photograph — which is a better picture than any rebuild of
- * it, and keeps every colourway working.
+ * showing his own photograph — the real picture beats any rebuild of it.
  */
 export function isCustomised(f: Face): boolean {
   return (
@@ -167,50 +203,50 @@ export function isCustomised(f: Face): boolean {
   );
 }
 
-/** The layers to draw over the blank base, back to front. */
-export function faceLayers(f: Face): PartLayer[] {
+/** Extras are sized off the face they land on, so they travel across colours. */
+function cosmeticLayer(id: string, a: Anchors): PartLayer {
+  const src = sprite(`pt-cos-${id}`);
+  switch (id) {
+    case "glasses":
+      return { key: "cosmetic", src, x: a.mid, y: a.eyeY, w: 2 * a.eyeDx + a.eyeW * 1.15, anchor: "center" };
+    case "eyepatch":
+      return { key: "cosmetic", src, x: a.mid + a.eyeDx, y: a.eyeY, w: a.eyeW * 1.45, anchor: "center" };
+    case "moustache":
+      return { key: "cosmetic", src, x: a.mouthX, y: a.mouthY - 0.042, w: a.mouthW * 1.4, anchor: "center" };
+    default: // lipstick sits where the mouth is
+      return { key: "cosmetic", src, x: a.mouthX, y: a.mouthY, w: a.mouthW * 0.95, anchor: "center" };
+  }
+}
+
+/** The layers to draw over the faceless base, back to front. */
+export function faceLayers(f: Face, colorway = "ink"): PartLayer[] {
+  const a = anchors(colorway);
+  const cheekW = a.eyeW * CHEEK_W * (CHEEK_SCALE[f.cheeks] ?? 1);
   const out: PartLayer[] = [
     {
       key: "cheek-l",
       src: sprite(`pt-cheek-${f.cheeks}-l`),
-      x: FACE_X - CHEEK.dx,
-      y: CHEEK.y,
-      w: CHEEK.w,
+      x: a.mid - a.eyeDx * CHEEK_DX,
+      y: a.eyeY + CHEEK_DY,
+      w: cheekW,
       anchor: "center",
     },
     {
       key: "cheek-r",
       src: sprite(`pt-cheek-${f.cheeks}-r`),
-      x: FACE_X + CHEEK.dx,
-      y: CHEEK.y,
-      w: CHEEK.w,
+      x: a.mid + a.eyeDx * CHEEK_DX,
+      y: a.eyeY + CHEEK_DY,
+      w: cheekW,
       anchor: "center",
     },
-    {
-      key: "eye-l",
-      src: sprite(`pt-eye-${f.eyes}-l`),
-      x: FACE_X - EYE.dx,
-      y: EYE.y,
-      w: EYE.w,
-      anchor: "center",
-    },
-    {
-      key: "eye-r",
-      src: sprite(`pt-eye-${f.eyes}-r`),
-      x: FACE_X + EYE.dx,
-      y: EYE.y,
-      w: EYE.w,
-      anchor: "center",
-    },
-    { key: "mouth", src: sprite(`pt-mouth-${f.mouth}`), x: FACE_X, y: MOUTH.y, w: MOUTH.w, anchor: "center" },
+    { key: "eye-l", src: sprite(`pt-eye-${f.eyes}-l`), x: a.mid - a.eyeDx, y: a.eyeY, w: a.eyeW, anchor: "center" },
+    { key: "eye-r", src: sprite(`pt-eye-${f.eyes}-r`), x: a.mid + a.eyeDx, y: a.eyeY, w: a.eyeW, anchor: "center" },
+    { key: "mouth", src: sprite(`pt-mouth-${f.mouth}`), x: a.mouthX, y: a.mouthY, w: a.mouthW, anchor: "center" },
   ];
-  if (f.cosmetic) {
-    const c = COSMETICS[f.cosmetic];
-    out.push({ key: "cosmetic", src: sprite(`pt-cos-${f.cosmetic}`), x: c.x, y: c.y, w: c.w, anchor: "center" });
-  }
+  if (f.cosmetic) out.push(cosmeticLayer(f.cosmetic, a));
   if (f.hat) {
     const h = HATS[f.hat];
-    out.push({ key: "hat", src: sprite(`pt-hat-${f.hat}`), x: FACE_X, y: h.bottom, w: h.w, anchor: "bottom" });
+    out.push({ key: "hat", src: sprite(`pt-hat-${f.hat}`), x: a.mid, y: h.bottom, w: h.w, anchor: "bottom" });
   }
   return out;
 }

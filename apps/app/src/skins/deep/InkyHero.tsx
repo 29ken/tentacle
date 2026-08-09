@@ -18,8 +18,8 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { HeroProps } from "../index.ts";
 import { impactMedium } from "../../ui/haptics.ts";
 import { freckleCount, glowCharge, inkyScale, inkyStage, isResting } from "./inkyStages.ts";
-import { BLANK_BASE, EYES, colorway, useInkyLook } from "./useInkyLook.ts";
-import { EYE_BOXES, faceLayers, isCustomised, type PartLayer } from "./parts.ts";
+import { EYES, colorway, useInkyLook } from "./useInkyLook.ts";
+import { eyeBoxes, faceLayers, facelessBase, isCustomised, type PartLayer } from "./parts.ts";
 import eggShell from "./img/egg.webp";
 
 /** How long the swim burst runs (the CSS path is timed to it). */
@@ -90,14 +90,14 @@ export interface InkyLook {
 export function useInkyLooks(): InkyLook {
   const way = colorway(useInkyLook((s) => s.colorway));
   const face = useInkyLook((s) => s.face);
-  const black = EYES["blk-0"].lid;
+  const measured = EYES[way.eyeKey];
+  const lid = measured?.lid ?? EYES["blk-0"].lid;
   if (!isCustomised(face)) {
-    const measured = EYES[way.eyeKey];
-    return { src: way.sprite, eyes: measured?.eyes ?? null, lid: measured?.lid ?? black };
+    return { src: way.sprite, eyes: measured?.eyes ?? null, lid };
   }
-  // a built face puts the eyes where WE put them, so the blink needs no table;
-  // the blank base is the black vinyl, so it blinks with the black lid
-  return { src: BLANK_BASE, parts: faceLayers(face), eyes: EYE_BOXES, lid: black };
+  // his own body with the face erased, so the colour survives being customised;
+  // a built face puts the eyes where WE put them, so the blink needs no table
+  return { src: facelessBase(way.id), parts: faceLayers(face, way.id), eyes: eyeBoxes(way.id), lid };
 }
 
 export function InkySprite({
