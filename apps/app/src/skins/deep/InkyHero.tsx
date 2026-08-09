@@ -253,8 +253,3 @@ export function InkySprite({
 export function InkyHero({ stats, onSea }: HeroProps & { onSea?: () => void }) {
   return <InkySprite stats={stats} className="inky-hero" interactive onSea={onSea} />;
 }
-
-/** The sprite the rest of the skin (den, ceremony) shows him with. */
-export function useInkyDefault(): string {
-  return colorway(useInkyLook((s) => s.colorway)).sprite;
-}
