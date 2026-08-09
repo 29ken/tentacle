@@ -193,6 +193,9 @@ export function PerformStage({
   const defaultSize = useSheetPrefs((s) => s.engravingSize);
   const landscapeSpread = useSheetPrefs((s) => s.landscapeSpread);
   const hideStatusBar = useReaderPrefs((s) => s.hideStatusBar);
+  // Read live (not frozen at mount like the size): the tint is a pure overlay, so it can follow the
+  // pref the instant it changes without re-laying-out a single bar.
+  const warmColors = useReaderPrefs((s) => s.warmColors);
   const [units] = useState(
     () => engravingUnits ?? unitsForSize((scoreId ? loadScoreSize(scoreId) : null) ?? defaultSize),
   );
@@ -427,12 +430,17 @@ export function PerformStage({
         </Suspense>
       </div>
 
-      {/* NO warm-paper layer here, deliberately — this surface is always WHITE.
-          The library reader's amber tint is a READING comfort (long sessions, dim rooms) and it
-          stays there, on its own pref. Playing is a different job: you are looking for noteheads
-          and accidentals at speed from playing distance, and Ken's call after seeing it on glass
-          is that the yellow cast hurts more than it soothes. So the stage does not read
-          `useReaderPrefs.warmColors` at all rather than fighting the reader over one pref. */}
+      {/* Warm paper, if that is how this player reads — `PdfReader`'s amber multiply layer, over
+          the pages and under the chrome, so the white ground warms while the black notation stays
+          black.
+
+          THIS REVERSES AN EARLIER CALL. The stage used to be white on purpose: the tint is a
+          READING comfort, and playing was argued to be a different job — noteheads and accidentals
+          read at speed from playing distance. Ken's ruling after living with it is the opposite and
+          simpler one: pressing Play from the reader should hand you THE SAME PAGE you were just
+          reading. The marks already came across; the paper coming across too is the same principle,
+          and a player who has chosen warm paper has chosen it for the music, not for one surface. */}
+      {warmColors && <div style={warmOverlayStyle} aria-hidden />}
 
       {/* The count-in, over the page. Big enough to read from playing position, and placed on the
           music rather than under it because it is the one thing you are looking at in those four
@@ -579,6 +587,21 @@ const scoreFillStyle: CSSProperties = {
 const loadingStyle: CSSProperties = {
   margin: "auto",
   color: "#fff",
+};
+
+/**
+ * The warm-paper tint: `FullscreenScore`/`PdfReader`'s layer verbatim, including its z-index, so
+ * the three surfaces warm identically. `multiply` is what keeps the notation black — it darkens
+ * the white ground toward cream and leaves ink alone — and 1001 puts it over the pages but under
+ * the chrome (1002) and the count-in (1003), which stay their own colours.
+ */
+const warmOverlayStyle: CSSProperties = {
+  position: "absolute",
+  inset: 0,
+  zIndex: 1001,
+  pointerEvents: "none",
+  background: "#ffe7bf",
+  mixBlendMode: "multiply",
 };
 
 const topBarStyle: CSSProperties = {
