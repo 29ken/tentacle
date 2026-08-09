@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  barAtBeat,
+  barCount,
   countInBeatsFor,
   drillToTimeline,
   effectiveTempoMap,
@@ -158,6 +160,50 @@ describe("sliceTimeline (measure drills)", () => {
 
   it("keeps the source title when none is given", () => {
     expect(sliceTimeline(tl, 0, 4).title).toBe("Piece");
+  });
+});
+
+describe("barCount / barAtBeat (the section picker's bar numbers)", () => {
+  /** `n` quarter notes from beat 0 — enough to give the timeline a length. */
+  const beats = (n: number): ExpectedNote[] =>
+    Array.from({ length: n }, (_, i) => ({
+      index: i,
+      pitch_name: "A4",
+      target_hz: 440,
+      beat_start: i,
+      duration_beats: 1,
+      is_rest: false,
+    }));
+
+  it("counts whole bars, and a part-bar tail still counts as one", () => {
+    expect(barCount(timelineFromNotes("P", 120, beats(8), 4, 0))).toBe(2);
+    expect(barCount(timelineFromNotes("P", 120, beats(9), 4, 0))).toBe(3);
+    // Never zero, however short the piece.
+    expect(barCount(timelineFromNotes("P", 120, beats(1), 4, 0))).toBe(1);
+  });
+
+  it("maps a beat to the bar the slice would cut there", () => {
+    const tl = timelineFromNotes("P", 120, beats(12), 4, 0);
+    expect(barAtBeat(tl, 0)).toBe(1);
+    expect(barAtBeat(tl, 3.9)).toBe(1);
+    expect(barAtBeat(tl, 4)).toBe(2); // the barline belongs to the new bar
+    expect(barAtBeat(tl, 8)).toBe(3);
+  });
+
+  it("puts an anacrusis in bar 1, and bar k>1 at pickup + (k-1)·meter", () => {
+    // 3/4 with a one-beat pickup: bar 1 = [0, 4), bar 2 = [4, 7), bar 3 = [7, 10).
+    const waltz = timelineFromNotes("W", 120, beats(10), 3, 1);
+    expect(barCount(waltz)).toBe(3);
+    expect(barAtBeat(waltz, 0)).toBe(1);
+    expect(barAtBeat(waltz, 3.5)).toBe(1);
+    expect(barAtBeat(waltz, 4)).toBe(2);
+    expect(barAtBeat(waltz, 7)).toBe(3);
+  });
+
+  it("clamps a tap that lands off the ends of the piece", () => {
+    const tl = timelineFromNotes("P", 120, beats(8), 4, 0);
+    expect(barAtBeat(tl, -5)).toBe(1);
+    expect(barAtBeat(tl, 999)).toBe(2);
   });
 });
 
