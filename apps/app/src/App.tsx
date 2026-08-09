@@ -673,15 +673,28 @@ export function App() {
           {/* Pinned above this screen's own app bar while the studio is paused
               for browsing — the clock stopping used to be invisible here. */}
           <StudioBrowseBar onReturn={returnToStudio} />
-          <header className="m3-top-app-bar">
-            <button className="back-btn" onClick={pop} aria-label="Back">
-              <ArrowLeftIcon />
-            </button>
-            <span className={`head-icon hue-${meta.hue}`} aria-hidden="true">
-              {meta.icon}
-            </span>
-            <span className="title">{meta.title}</span>
-          </header>
+          {/* The play session gets a plain "← Back" instead of the section bar. Titling
+              it "Karaoke" with a bare arrow described the tab it belongs to, not the
+              screen you came from — and it is reached from a piece's own page ("Play
+              along live"), so the only thing worth saying at the top is the way back to
+              that page. Same text button as that page's own "← Library". */}
+          {pushed === "play" ? (
+            <header className="m3-top-app-bar">
+              <button className="text-btn" onClick={pop}>
+                ← Back
+              </button>
+            </header>
+          ) : (
+            <header className="m3-top-app-bar">
+              <button className="back-btn" onClick={pop} aria-label="Back">
+                <ArrowLeftIcon />
+              </button>
+              <span className={`head-icon hue-${meta.hue}`} aria-hidden="true">
+                {meta.icon}
+              </span>
+              <span className="title">{meta.title}</span>
+            </header>
+          )}
           <main className={meta.wide ? "wide" : ""}>
             {showSoundNudge && NUDGE_PUSHES.includes(pushed) && (
               <SoundCheckBanner onOpen={() => push("soundcheck")} onDismiss={() => setShowSoundNudge(false)} />
