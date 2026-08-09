@@ -1,16 +1,37 @@
-import { Suspense, lazy, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  Suspense,
+  lazy,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import { unitsForSize } from "../library/layout/frozenLayout.ts";
 import { loadScoreSize } from "../library/layout/scoreSize.ts";
+import { isEmptyOverrides, loadOverrides } from "../library/layout/breakOverrides.ts";
+import { loadReaderMode } from "../library/layout/readerMode.ts";
+import { useAnnot } from "../library/annot/markDoc.ts";
+import type { Mark, StampSymbol } from "../library/annot/types.ts";
+import { PEN_COLOR } from "../library/annot/exportPdf.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { useReaderPrefs } from "../state/useReaderPrefs.ts";
 import { PlayIcon } from "../ui/icons.tsx";
 import { LiveMetronome, NoteStrip, centreActiveChip } from "./liveChrome.tsx";
 import { useChromeOverlap } from "./stageInsets.ts";
+import { stageReaderMode } from "./stageReader.ts";
 import type { UseLiveScore } from "./useLiveScore.ts";
+import type { AnnotationProps } from "../omr/ScoreView.tsx";
 
 // OSMD notation, lazy (shared chunk with the library/OMR viewers).
 const ScoreView = lazy(() => import("../omr/ScoreView.tsx").then((m) => ({ default: m.ScoreView })));
+// The library's OTHER reader — every user page engraved at its own note size. Mounted instead of
+// `ScoreView` for a piece that is READ that way; see `stageReader.ts`.
+const PerPageScoreView = lazy(() =>
+  import("../library/PerPageScoreView.tsx").then((m) => ({ default: m.PerPageScoreView })),
+);
 
 /**
  * The screen you actually record against: the LIBRARY READER, with the count-in and the
@@ -30,6 +51,15 @@ const ScoreView = lazy(() => import("../omr/ScoreView.tsx").then((m) => ({ defau
  * count-in numeral over the page, the metronome under it, the note strip, and a transport that
  * stops the take. What is deliberately NOT taken from the reader is the warm-paper tint — see the
  * white-paper note at the render site.
+ *
+ * THE SAME PAGE, NOT JUST THE SAME COMPONENT. A piece is not only its notes: it is the note size
+ * this player reads it at, the page turns they moved, whether their pages sit two-up — and the
+ * bowings, fingerings and circled accidentals they WROTE ON IT, which exist precisely to be read
+ * while playing. Every one of those is stored per piece and the readers apply them on open, so the
+ * stage applies them too: the marks document (read-only — see the annotation block), and the
+ * reader-mode choice that decides whether this piece is one frozen engraving or a page-per-size
+ * layout (`stageReader.ts`). That last one is not cosmetic: page-frame ink is a fraction of the
+ * PAGE BOX, so mounting the other layout would put the player's own markings in the wrong place.
  *
  * ALWAYS THE PAGE FIT — never `autoFit`. A generated drill that only half-fills a page wants
  * BIGGER NOTES, and the way to get them is a narrower page (`engravingUnits`), not a bigger
@@ -53,6 +83,17 @@ const ScoreView = lazy(() => import("../omr/ScoreView.tsx").then((m) => ({ defau
 
 /** Auto-hide for the chrome, matching the library readers — one habit across all three. */
 const CHROME_AUTOHIDE_MS = 3000;
+
+/** A stable empty list, so "the marks have not loaded" never re-renders the reader every pass. */
+const NO_MARKS: readonly Mark[] = [];
+/** The marks layer is read-only here — nothing on this surface can add or erase a mark. */
+const NOOP = (): void => {};
+/**
+ * `AnnotationProps` requires a tool's current settings even when no tool can be used. With
+ * `tool: "select"` nothing draws, so these are inert — they exist only to satisfy the shape the
+ * readers share with the library, where a palette drives them.
+ */
+const READONLY_STAMP: StampSymbol = "bowDown";
 
 export interface PerformStageProps {
   live: UseLiveScore;
@@ -119,6 +160,87 @@ export function PerformStage({
   const [units] = useState(
     () => engravingUnits ?? unitsForSize((scoreId ? loadScoreSize(scoreId) : null) ?? defaultSize),
   );
+
+  /**
+   * THE PLAYER'S OWN MARKS, on the page they play from.
+   *
+   * The bowings, fingerings and circled accidentals a player writes on a piece are the whole
+   * reason they wrote them — they are read WHILE PLAYING. A stage that dropped them handed the
+   * player a different sheet from the one they practised on at exactly the moment it mattered.
+   * So the stage opens the same marks document the readers do (one global store, keyed by the
+   * same `scoreId`) and hands it to whichever reader is mounted.
+   *
+   * READ-ONLY, deliberately: `tool: "select"` is the readers' reading mode — `MarkOverlay` hands
+   * every pointer straight through to the sheet below, so the tap that flips the chrome and the
+   * flick that turns a page behave exactly as they did before there was ink on the page. No
+   * palette either (the tool-change/undo callbacks that would summon one are absent), because a
+   * take is not the moment to start drawing; marking up stays in the library reader.
+   */
+  const annotScoreId = useAnnot((s) => s.scoreId);
+  const annotLoading = useAnnot((s) => s.loading);
+  const annotHistory = useAnnot((s) => s.history);
+  const annotReady = Boolean(scoreId) && annotScoreId === scoreId && !annotLoading;
+  const marks: readonly Mark[] = annotReady ? annotHistory.present.marks : NO_MARKS;
+  useEffect(() => {
+    if (!scoreId) return;
+    // Cheap and idempotent — `open` returns immediately when this doc is already the open one,
+    // which is the common case (the library reader that launched this run opened it already).
+    void useAnnot.getState().open(scoreId);
+  }, [scoreId]);
+
+  const annotation: AnnotationProps | undefined = useMemo(
+    () =>
+      scoreId
+        ? {
+            marks,
+            tool: "select",
+            stampSymbol: READONLY_STAMP,
+            inkColor: PEN_COLOR,
+            layer: "student",
+            onAdd: NOOP,
+            onErase: NOOP,
+          }
+        : undefined,
+    [scoreId, marks],
+  );
+
+  /**
+   * Which of the library's two readers this piece is read in — the stage mounts the SAME one, so
+   * the bars sit where the player last saw them and page-frame ink lands where it was drawn
+   * (`stageReader.ts` owns the rule).
+   *
+   * Resolved twice, exactly as `FullscreenScore` does it: once at mount from what is known
+   * synchronously, and once when the marks land — the legacy-ink case is only knowable then. The
+   * correction is skipped while a run is under way; re-laying-out the sheet under a player
+   * mid-take is the one thing this surface must never do.
+   *
+   * `readerFacts` is what the rule is fed: the same two stores the library readers read on open —
+   * the piece's recorded reader choice and its page-turn edits.
+   */
+  const readerFacts = useMemo(
+    () => ({
+      musicXmlUrl,
+      musicXml,
+      stored: scoreId ? loadReaderMode(scoreId) : null,
+      hasCustomTurns: musicXmlUrl ? !isEmptyOverrides(loadOverrides(musicXmlUrl)) : false,
+    }),
+    [musicXmlUrl, musicXml, scoreId],
+  );
+  const [perPage, setPerPage] = useState(
+    // `hasPixelInk` is not knowable yet — the effect below corrects that one case.
+    () => stageReaderMode({ ...readerFacts, hasPixelInk: false }) === "perPage",
+  );
+  const readerResolvedRef = useRef(false);
+  useEffect(() => {
+    if (readerResolvedRef.current || !annotReady || running) return;
+    readerResolvedRef.current = true;
+    setPerPage(
+      stageReaderMode({
+        ...readerFacts,
+        hasPixelInk: marks.some((m) => m.anchor.kind === "pixel"),
+      }) === "perPage",
+    );
+  }, [annotReady, running, marks, readerFacts]);
 
   const [pageInfo, setPageInfo] = useState({ count: 0, current: 0 });
   const [chrome, setChrome] = useState(true);
@@ -221,16 +343,33 @@ export function PerformStage({
             </div>
           }
         >
-          <ScoreView
-            musicXmlUrl={musicXml ? undefined : musicXmlUrl}
-            musicXml={musicXml}
-            engravingUnits={units}
-            cursorBeat={cursorBeat}
-            seekOnTap={false}
-            immersive
-            spreadInLandscape={landscapeSpread}
-            onPageInfo={setPageInfo}
-          />
+          {perPage && musicXmlUrl && !musicXml ? (
+            // The per-page reader — mounted INSTEAD of `ScoreView` for a piece that is READ that
+            // way (hand-edited page turns, each page at its own note size). Same annotation object,
+            // same cursor, same spread: whichever reader is up, the page is the one the player
+            // knows. `seekOnTap` stays off — during a take the line is the scorer's, not a handle.
+            <PerPageScoreView
+              musicXmlUrl={musicXmlUrl}
+              engravingUnits={units}
+              cursorBeat={cursorBeat}
+              seekOnTap={false}
+              spreadInLandscape={landscapeSpread}
+              onPageInfo={setPageInfo}
+              annotation={annotation}
+            />
+          ) : (
+            <ScoreView
+              musicXmlUrl={musicXml ? undefined : musicXmlUrl}
+              musicXml={musicXml}
+              engravingUnits={units}
+              cursorBeat={cursorBeat}
+              seekOnTap={false}
+              immersive
+              spreadInLandscape={landscapeSpread}
+              onPageInfo={setPageInfo}
+              annotation={annotation}
+            />
+          )}
         </Suspense>
       </div>
 
