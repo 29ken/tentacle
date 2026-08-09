@@ -423,6 +423,9 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
             refresh();
           }}
           onPractice={onPractice}
+          // Your own library: a tap on a piece opens the SHEET, full screen, with no page
+          // in front of it. See `straightToReader`.
+          straightToReader
         />
       </Suspense>
     );
