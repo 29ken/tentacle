@@ -15,7 +15,7 @@
  * tab bar would paint over anything mounted inside it (same lesson as
  * SkinCollection). Reduced motion: single crack + crossfade, no press ramp.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   impactMedium,
@@ -305,29 +305,57 @@ function useContainedEsc(cardUp: boolean, onDone: () => void) {
   }, []);
 }
 
+/**
+ * The way out of a vignette — the whole screen, always. The honorific card is
+ * the only control these scenes have, and a centred caption does not read as a
+ * button: a player who doesn't try tapping it is stuck in a screen with no
+ * visible exit (the den's Back sits *under* this overlay). So the surface is
+ * live from the first frame — a tap runs the scene to its end, a second tap
+ * (or a tap on the card) leaves.
+ */
+function VignetteSurface({ card, onSkip, onDone }: { card: boolean; onSkip: () => void; onDone: () => void }) {
+  const ref = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    ref.current?.focus();
+  }, []);
+  return (
+    <button
+      ref={ref}
+      className="cer-press"
+      aria-label={card ? "Continue" : "Skip"}
+      onClick={() => (card ? onDone() : onSkip())}
+    />
+  );
+}
+
 /** The hatch — plays once, at the end of a brand-new player's first session. */
 export function HatchVignette({ onDone }: { onDone: () => void }) {
   const look = useInkyLooks();
   const [stage, setStage] = useState<"wobble" | "crack" | "out">("wobble");
   const [card, setCard] = useState(false);
   useContainedEsc(card, onDone);
+  const timers = useRef<number[]>([]);
+  const stopTimers = () => {
+    timers.current.forEach((t) => window.clearTimeout(t));
+    timers.current = [];
+  };
+  const raise = useCallback(() => {
+    notifySuccess();
+    setCard(true);
+  }, []);
   useEffect(() => {
     const calm = reducedMotion();
-    const t1 = window.setTimeout(() => {
+    const at = (ms: number, fn: () => void) => timers.current.push(window.setTimeout(fn, ms));
+    at(800, tapLight);
+    at(1700, tapLight);
+    at(calm ? 400 : 2600, () => {
       impactMedium();
       setStage("crack");
-    }, calm ? 400 : 2600);
-    const t2 = window.setTimeout(() => {
-      setStage("out");
-    }, calm ? 800 : 3400);
-    const t3 = window.setTimeout(() => {
-      notifySuccess();
-      setCard(true);
-    }, calm ? 1400 : 4800);
-    const w1 = window.setTimeout(() => tapLight(), 800);
-    const w2 = window.setTimeout(() => tapLight(), 1700);
-    return () => [t1, t2, t3, w1, w2].forEach(window.clearTimeout);
-  }, []);
+    });
+    at(calm ? 800 : 3400, () => setStage("out"));
+    at(calm ? 1400 : 4800, raise);
+    return stopTimers;
+  }, [raise]);
   const date = new Date().toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
   return createPortal(
     <div className="cer" role="dialog" aria-modal="true" aria-label="The hatch">
@@ -341,11 +369,21 @@ export function HatchVignette({ onDone }: { onDone: () => void }) {
           <InkyImage className="cer-inky-img is-hatched" src={look.src} parts={look.parts} />
         )}
       </div>
+      <VignetteSurface
+        card={card}
+        onDone={onDone}
+        onSkip={() => {
+          stopTimers();
+          setStage("out");
+          raise();
+        }}
+      />
       {card && (
         <button className="cer-card" onClick={onDone}>
           <span className="cer-card-name">Hatched</span>
           <span className="cer-card-sub">Inklet · {date}</span>
-          <span className="cer-card-hint">practice grows him</span>
+          <span className="cer-card-sub">practice grows him</span>
+          <span className="cer-card-hint">tap to see the den</span>
         </button>
       )}
     </div>,
@@ -358,18 +396,28 @@ export function EncounterVignette({ hours, onDone }: { hours: number; onDone: ()
   const look = useInkyLooks();
   const [card, setCard] = useState(false);
   useContainedEsc(card, onDone);
-  useEffect(() => {
-    const t = window.setTimeout(() => {
-      notifySuccess();
-      setCard(true);
-    }, reducedMotion() ? 600 : 2800);
-    return () => window.clearTimeout(t);
+  const timer = useRef(0);
+  const raise = useCallback(() => {
+    notifySuccess();
+    setCard(true);
   }, []);
+  useEffect(() => {
+    timer.current = window.setTimeout(raise, reducedMotion() ? 600 : 2800);
+    return () => window.clearTimeout(timer.current);
+  }, [raise]);
   return createPortal(
     <div className="cer" role="dialog" aria-modal="true" aria-label="A first encounter">
       <div className="cer-vignette">
         <InkyImage className="cer-inky-img is-encounter" src={look.src} parts={look.parts} />
       </div>
+      <VignetteSurface
+        card={card}
+        onDone={onDone}
+        onSkip={() => {
+          window.clearTimeout(timer.current);
+          raise();
+        }}
+      />
       {card && (
         <button className="cer-card" onClick={onDone}>
           <span className="cer-card-name">He's been here a while</span>
