@@ -7340,6 +7340,14 @@ html:not(.dark) .app-shell.shell-account .panel {
   flex: 1 1 190px;
   min-width: 0;
 }
+/* On a phone the row has to wrap: give the clock the whole first line so focus
+   and the streak wrap together onto the second, still side by side — otherwise
+   focus stays up beside the clock and the streak drops alone. */
+@media (max-width: 559px) {
+  .studio-clock-wrap {
+    flex-basis: 100%;
+  }
+}
 .studio-clock-label {
   font-size: 0.62rem;
   font-weight: 700;
@@ -7377,13 +7385,16 @@ html:not(.dark) .app-shell.shell-account .panel {
 /* Session focus, as a ring — same conic-gradient language as the grade rings
    elsewhere, sized for the header row. Honest gating: with too little played
    to judge, the ring is empty and holds a dash, never a confident 0%. */
+/* Sized to the ring, never stretched: the spare width all goes to the clock, so
+   focus and the streak card sit as one pair at the end of the row rather than
+   drifting apart with a hole between them. */
 .studio-focus {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  flex: 1 1 150px;
+  flex: 0 0 auto;
   min-width: 0;
 }
 .studio-focus-ring {
