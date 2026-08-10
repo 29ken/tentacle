@@ -534,6 +534,18 @@ export function PdfReader({
   // Last known page. Only a fallback for before the layout has been measured —
   // everything that matters reads currentPage(), which is derived from live scroll.
   const pageRef = useRef(1);
+  /**
+   * True from the instant the layout rebuild empties the scroller until it has put the reader
+   * back on its page — the window in which the live scroll offset is a LIE.
+   *
+   * `replaceChildren()` collapses the container, so the browser clamps the offset to 0 and
+   * queues a scroll event; the scroll effect (which re-runs on the same axis/size change) also
+   * calls `apply()` once on mount. Either would derive "page 1" from that empty scroller and
+   * write it to `pageRef` — destroying the very value the rebuild reads back to restore the
+   * reader's place, which is why flipping the page-turn axis on page 40 landed on page 1.
+   * So while this is set, the page derivation is suspended: the rebuild owns the offset.
+   */
+  const rebuildingRef = useRef(false);
   // Geometry of the current layout, so the scroll handler can turn a scroll offset into
   // a page number without re-deriving the layout.
   const perScreenRef = useRef(1);
@@ -1178,6 +1190,9 @@ export function PdfReader({
     const doc = docRef.current;
     if (!host || !doc || numPages === 0) return;
     let cancelled = false;
+    // The scroller is about to be emptied and re-filled; until it holds the reader's page again,
+    // nothing may read a page number off it (see `rebuildingRef`).
+    rebuildingRef.current = true;
     // A size change rebuilds every wrapper, so anything still drawing is rendering into
     // a canvas that is about to be thrown away — and would collide with the re-render.
     tasksRef.current.forEach((t) => t.cancel());
@@ -1443,6 +1458,17 @@ export function PdfReader({
         const target = screenOfPage(keep, perScreen, cover) * step;
         host.scrollTo(horizontal ? { left: target, behavior: "auto" } : { top: target, behavior: "auto" });
       }
+      // The scroller is honest again — hand the page derivation back to it, and take the page off
+      // it once here rather than waiting for a scroll event. Ordinarily that is simply the page
+      // just restored; but a scroll DURING the build (measuring a 200-page scan is many awaits
+      // long, and its wrappers go in as they are measured) moved the reader somewhere `pageRef`
+      // does not know about, and the reconcile below would then draw the wrong window and leave
+      // the page actually on glass blank until the next touch.
+      rebuildingRef.current = false;
+      const landed = Math.min(doc.numPages, currentPage());
+      pageRef.current = landed;
+      setPage((prev) => (prev === landed ? prev : landed));
+      if (!scrollingRef.current) setOverlayPage(landed);
       // Draw what belongs on screen now; every scroll re-runs the same pass.
       reconcile();
       // Then fill in everything nobody has looked at yet, in the background.
@@ -1451,6 +1477,10 @@ export function PdfReader({
 
     return () => {
       cancelled = true;
+      // Whatever this rebuild was in the middle of, it is over. A superseding rebuild sets the
+      // flag again in its own setup (this cleanup runs first), so releasing it here only ever
+      // frees a rebuild that was abandoned — never one that is still going to restore.
+      rebuildingRef.current = false;
       /**
        * HAND BACK EVERY CANVAS THE READER IS HOLDING, on the way out.
        *
@@ -2782,6 +2812,11 @@ export function PdfReader({
       // event run setPage + reconcile (a render) underneath the gesture (Bug B). The gesture-end
       // reconcile refreshes the page once the pinch is over.
       if (gestureActiveRef.current) return;
+      // Mid-rebuild the scroller is empty (or half-built) and reads as page 1 — see
+      // `rebuildingRef`. This effect re-runs on the very changes that rebuild (axis, rotation,
+      // spread), so its mount-time `apply()` below lands squarely inside that window; taking the
+      // page from it would overwrite the place the rebuild is about to restore.
+      if (rebuildingRef.current) return;
       const n = Math.min(numPages, currentPage());
       pageRef.current = n;
       setPage((prev) => (prev === n ? prev : n));

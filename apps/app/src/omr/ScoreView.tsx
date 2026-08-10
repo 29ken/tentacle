@@ -1117,6 +1117,15 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   const onRenderedRef = useRef(onRendered);
   onRenderedRef.current = onRendered;
   const lastPageInfoRef = useRef<{ count: number; current: number; spread: boolean } | null>(null);
+  /**
+   * The turn axis the pages are currently ARRANGED along, and the page to put back once they have
+   * been re-arranged along a new one — see the flip effect. The latch is deliberately scoped to
+   * one flip (dropped on the next frame) so a later re-measure for some unrelated reason — a new
+   * score, a re-slice — can never drag the reader to a page it left behind.
+   */
+  const axisAppliedRef = useRef(horizontal);
+  const axisKeepPageRef = useRef<number | null>(null);
+  const axisKeepRafRef = useRef(0);
   /** Report {count, current, spread} when any changes. Cheap enough to be the scroll handler. */
   const reportPageInfo = useCallback(() => {
     const cb = onPageInfoRef.current;
@@ -1151,6 +1160,27 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     lastPageInfoRef.current = { count, current, spread };
     cb({ count, current, spread });
   }, []);
+
+  /**
+   * Park the reader on `index` along the CURRENT axis, instantly and without animation.
+   *
+   * The exact inverse of `reportPageInfo`'s nearest-origin search — same origins, same lead-in,
+   * same scale — so a park is a fixed point of the report: land on a page's stop and the very
+   * next report names that page again. That is what lets a restore be re-applied across several
+   * passes of the same flip without the target drifting.
+   */
+  const parkOnPage = useCallback(
+    (index: number) => {
+      const wrap = wrapRef.current;
+      const origins = frozenRef.current?.pageOrigins ?? [];
+      if (!wrap || origins.length === 0) return;
+      const o = origins[Math.max(0, Math.min(origins.length - 1, Math.round(index)))];
+      if (!o) return; // a page that never measured: staying put beats an invented offset
+      if (horizontalRef.current) wrap.scrollLeft = Math.max(0, o.x - horizLeadIn()) * viewRef.current;
+      else wrap.scrollTop = o.y * viewRef.current;
+    },
+    [horizLeadIn],
+  );
 
   /** The shell's imperative surface — see `ScoreViewHandle`. */
   useImperativeHandle(
@@ -1424,14 +1454,44 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
    */
   useLayoutEffect(() => {
     if (!loadedRef.current) return;
+    /**
+     * KEEP THE READER'S PAGE ACROSS THE FLIP.
+     *
+     * The two arrangements scroll on DIFFERENT axes, so no offset carries over: turning sideways
+     * leaves `scrollLeft` at the 0 it has sat at all along while the vertical offset is clamped
+     * away with the overflow it belonged to. The reader was therefore thrown to the front of the
+     * score for changing a display setting — the same teleport a rotation used to cause, and the
+     * fix is the same one: the PAGE INDEX is the single quantity both arrangements agree on, so
+     * latch it (from the last report, taken before this pass re-measures anything) and put the
+     * reader back on it once the new arrangement is measured.
+     */
+    if (axisAppliedRef.current !== horizontal) {
+      axisAppliedRef.current = horizontal;
+      axisKeepPageRef.current = lastPageInfoRef.current?.current ?? null;
+    }
     measurePages();
     refit();
+    // Re-applied on EVERY pass this flip triggers, not only the first: the sideways host widens on
+    // the next commit and `refit` publishes a new slot, and each of those re-runs this effect with
+    // MOVED origins — parking against the pass before would strand the reader between pages. Safe
+    // to repeat because the park is a fixed point of the report (see `parkOnPage`), and bounded
+    // because the latch is dropped on the next frame, by which time every such pass has run.
+    if (axisKeepPageRef.current != null) {
+      parkOnPage(axisKeepPageRef.current);
+      cancelAnimationFrame(axisKeepRafRef.current);
+      axisKeepRafRef.current = requestAnimationFrame(() => {
+        axisKeepPageRef.current = null;
+      });
+    }
     reportPageInfo();
     // `pageCount` is a dep because the host's sideways width is derived from it: the first measure
     // reports it, the wider host lands on the next commit, and this measures THAT.
     // `slotTick` re-runs this when `refit` publishes a new slot, so the seams are re-applied and
     // re-measured for it; the publish is change-guarded, so the pair cannot loop.
-  }, [horizontal, pageCount, slotTick, measurePages, refit, reportPageInfo]);
+  }, [horizontal, pageCount, slotTick, measurePages, refit, reportPageInfo, parkOnPage]);
+
+  // Never let the axis latch's release outlive the reader.
+  useEffect(() => () => cancelAnimationFrame(axisKeepRafRef.current), []);
 
   // The shell's toggle: adopt the preference and re-evaluate (in portrait nothing changes).
   useEffect(() => {

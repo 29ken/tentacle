@@ -815,6 +815,15 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     const onRenderedRef = useRef(onRendered);
     onRenderedRef.current = onRendered;
     const lastPageInfoRef = useRef<{ count: number; current: number; spread: boolean } | null>(null);
+    /**
+     * The turn axis the pages are currently ARRANGED along, and the page to put back once they have
+     * been re-arranged along a new one — see the geometry effect. The latch is scoped to one flip
+     * (dropped on the next frame) so a later re-layout for an unrelated reason — a re-slice, a
+     * rotation — can never drag the reader back to a page it has since left.
+     */
+    const axisAppliedRef = useRef(horizontal);
+    const axisKeepPageRef = useRef<number | null>(null);
+    const axisKeepRafRef = useRef(0);
 
     const applyView = useCallback((scale: number) => {
       const v = clampView(scale, fitRef.current);
@@ -917,6 +926,29 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       lastPageInfoRef.current = { count, current, spread };
       cb({ count, current, spread });
     }, []);
+
+    /**
+     * Park the reader on `page` along the CURRENT axis, instantly and without animation.
+     *
+     * The inverse of `reportPageInfo`'s nearest-stop search — same stops, same scale — so a park is
+     * a fixed point of the report: land on a page's stop and the very next report names that page
+     * again. That is what lets a restore be re-applied across several passes of one flip without
+     * the target drifting.
+     */
+    const parkOnPage = useCallback(
+      (page: number) => {
+        const wrap = wrapRef.current;
+        const origins = originsYRef.current;
+        if (!wrap || origins.length === 0) return;
+        // Clamp to a real PAGE, then map to its STOP — the row it sits on in a spread (both leaves
+        // share a top), the page itself in the single column. Exactly `scrollToPage`'s mapping.
+        const p = Math.max(0, Math.min(pageCountRef.current - 1, Math.round(page)));
+        const stop = spreadActiveRef.current ? rowOfPage(p) : p;
+        const i = Math.max(0, Math.min(origins.length - 1, stop));
+        writeScroll(wrap, origins[i] * viewRef.current);
+      },
+      [writeScroll],
+    );
 
     useImperativeHandle(
       ref,
@@ -1269,8 +1301,34 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     // arrangement, only their tops and the fit scale change.
     useLayoutEffect(() => {
       if (pages.length === 0) return;
+      /**
+       * KEEP THE READER'S PAGE ACROSS A TURN-AXIS FLIP.
+       *
+       * The two arrangements scroll on DIFFERENT axes, so no offset carries over: turning sideways
+       * leaves `scrollLeft` at the 0 it has sat at all along, while the vertical offset is clamped
+       * away with the overflow it belonged to. The reader was therefore thrown to the front of the
+       * score for changing a display setting. The PAGE INDEX is the one quantity both arrangements
+       * agree on, so latch it — from the last report, taken before this pass re-measures anything —
+       * and put the reader back on it once the new arrangement is laid out.
+       */
+      if (axisAppliedRef.current !== horizontal) {
+        axisAppliedRef.current = horizontal;
+        axisKeepPageRef.current = lastPageInfoRef.current?.current ?? null;
+      }
       relayoutOrigins();
       refit();
+      // Re-applied on EVERY pass the flip triggers, not only the first: `refit` publishes a new
+      // slot for the new axis, and that re-runs this effect with MOVED stops — parking against the
+      // pass before would strand the reader between pages. Safe to repeat because the park is a
+      // fixed point of the report (see `parkOnPage`), and bounded because the latch is dropped on
+      // the next frame, by which time every synchronous pass of this flip has run.
+      if (axisKeepPageRef.current != null) {
+        parkOnPage(axisKeepPageRef.current);
+        cancelAnimationFrame(axisKeepRafRef.current);
+        axisKeepRafRef.current = requestAnimationFrame(() => {
+          axisKeepPageRef.current = null;
+        });
+      }
       reportPageInfo();
       // `horizontal` is a dep for the same reason `spreadActive` is: flipping the turn axis is a
       // rearrangement, so the snap grid and the fit must be rebuilt for it. `pagePitch` is a dep
@@ -1278,7 +1336,10 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       // `relayoutOrigins` rebuilds the flick stops at the published pitch — without it the stops
       // stay at the mount-time pitch while the boxes move to the new one, and every snap lands
       // off a page (the bug the first slot attempt shipped).
-    }, [pages, spreadActive, horizontal, pagePitch, relayoutOrigins, refit, reportPageInfo]);
+    }, [pages, spreadActive, horizontal, pagePitch, relayoutOrigins, refit, reportPageInfo, parkOnPage]);
+
+    // Never let the axis latch's release outlive the reader.
+    useEffect(() => () => cancelAnimationFrame(axisKeepRafRef.current), []);
 
     // Thumbnails pass: only a NEW page set (a load or a re-slice) changes the SVGs, so only that
     // rebuilds the shell's filmstrip. A spread flip must NOT fire this — the SVGs are unchanged, and
