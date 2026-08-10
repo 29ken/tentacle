@@ -95,6 +95,7 @@ import { leftPageOfRow, PAGES_PER_ROW, rowOfPage } from "../library/layout/sprea
 import { pageAtBeat, pageStartBeats } from "../library/layout/cursorPaging.ts";
 import { pageHeightFromRect } from "../library/layout/readerGeometry.ts";
 import { createPageTurn, flipLayerStyle, type PageTurn } from "../library/reader/pageFlip.ts";
+import { FLIP_MS } from "../library/bookFlip.ts";
 import { decoratePageWithMarks } from "../library/reader/pageMarks.ts";
 import { useReaderPrefs } from "../state/useReaderPrefs.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
@@ -450,6 +451,16 @@ const ROTATE_SETTLE_MS = 280;
  * enough that a stale settle record (or a held-off cursor-follow) cannot linger noticeably.
  */
 const TURN_SETTLE_MS = 450;
+
+/**
+ * How long a `book` turn owns the scroll — its own animation, not the smooth-settle window.
+ *
+ * A leaf flies for `FLIP_MS`, which is LONGER than a smooth `scrollTo` takes to land. Holding the
+ * cursor-follow for only `TURN_SETTLE_MS` would let playback scroll the reader while the leaf is
+ * still in the air — and because the turn commits its scroll up front, the follow would be moving
+ * the hidden page out from under the leaf that is about to land on it.
+ */
+const BOOK_HOLD_MS = Math.max(TURN_SETTLE_MS, FLIP_MS);
 
 /**
  * Travel below which a one-finger touch is still a TAP — the shell's chrome toggle, not a turn
@@ -2578,7 +2589,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         // turning. The turn jumps the scroll itself, so nothing is scheduled here.
         if (flip.live()) {
           settleTarget = null;
-          followHoldUntilRef.current = performance.now() + TURN_SETTLE_MS;
+          followHoldUntilRef.current = performance.now() + BOOK_HOLD_MS;
           flip.release(slotOfScroll(target), target);
           return;
         }
@@ -2594,7 +2605,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         // asked for.
         if (anim === "book" && !turnHalf) {
           settleTarget = null;
-          followHoldUntilRef.current = performance.now() + TURN_SETTLE_MS;
+          followHoldUntilRef.current = performance.now() + BOOK_HOLD_MS;
           if (flip.jump(slotOfScroll(readScroll(wrap)), slotOfScroll(target), target)) return;
         }
         settleTarget = target;

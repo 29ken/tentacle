@@ -26,6 +26,7 @@ import type { CSSProperties } from "react";
 import {
   flipBackOffset,
   flipDurationMs,
+  flipEase,
   flipLift,
   flipPlan,
   flipShade,
@@ -534,7 +535,7 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
       r.host.scrollTo(r.axisHorizontal ? { left: target } : { top: target });
     }
     const ms = flipDurationMs(live.progress, commit);
-    const ease = commit ? "cubic-bezier(.22,.61,.36,1)" : "cubic-bezier(.4,0,.6,1)";
+    const ease = flipEase(live.progress, commit);
     live.leaf.style.transition = `transform ${ms}ms ${ease}`;
     live.front.shade.style.transition = `opacity ${ms}ms ${ease}`;
     live.back.shade.style.transition = `opacity ${ms}ms ${ease}`;
