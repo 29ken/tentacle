@@ -441,6 +441,18 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     /** Live pitch for the once-registered callbacks (`relayoutOrigins`, the touch listeners). */
     const pagePitchRef = useRef(pagePitch);
     pagePitchRef.current = pagePitch;
+    /**
+     * The scroller's LEADING padding along the turn axis, in canonical px — the amount the centering
+     * lead has to give back (see `pageOrigins`).
+     *
+     * The slot is measured from the scrollport, but the content it holds starts INSIDE the padding,
+     * so half the slot's leftover puts the page one padding past centre. Sideways this is 0 (the
+     * wrap zeroes its own left/right padding, so the fit box and the slot are one box); up-down it
+     * is `.score-wrap`'s 12px, which is why that axis needs the correction rather than the same
+     * zeroing — zeroing would grow `availH`, change the fit, and make the two modes disagree about
+     * how BIG the page is, which is the jump this is here to remove.
+     */
+    const [slotPad, setSlotPad] = useState(0);
 
     const wrapRef = useRef<HTMLDivElement>(null);
     /**
@@ -569,20 +581,30 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
      */
     const pageOrigins = useMemo(
       // The pitch is measured ALONG the current axis (see `pagePitch`), so it is the step between
-      // turn units for either arrangement. Sideways, each unit is then CENTERED in its slot — the
-      // PDF reader's presentation — by a half-of-the-leftover lead-in. The lead is added HERE, to
-      // the box origins the render and the marks geometry both consume, and deliberately NOT to the
+      // turn units for either arrangement. Each unit is then CENTERED in its slot — the PDF
+      // reader's presentation — by a half-of-the-leftover lead-in. The lead is added HERE, to the
+      // box origins the render and the marks geometry both consume, and deliberately NOT to the
       // flick stops (`pageTurnStops` computes its own, uncentered grid): a stop is a SLOT start, so
       // landing on it shows the unit centered.
+      //
+      // BOTH AXES, and they must agree to the pixel: flipping the turn mode is a display change, so
+      // the page cannot jump. Up-down used to skip the lead entirely and hang the page from the top
+      // of its slot with the whole leftover below it (top 12 / bottom 33 where sideways read 23/22)
+      // — the visible shift on every flip. `slotPad` is what keeps the two identical: the scroller's
+      // leading padding still insets the content up-down (sideways it is zeroed, see the wrap), so
+      // half the slot's leftover would sit the page one padding too far DOWN, exactly the error the
+      // sideways fix removed along the other axis.
       () => {
         const raw = pageBoxOrigins(pages.length, spreadActive, PAGE_W, GAP_PX, pagePitch, turnAxis);
-        if (turnAxis !== "horizontal") return raw;
-        const unitAlong = spreadActive ? PAGE_W * 2 + GAP_PX : PAGE_W;
-        const lead = Math.max(0, Math.floor((pagePitch - unitAlong) / 2));
-        return lead > 0 ? raw.map((o) => ({ x: o.x + lead, y: o.y })) : raw;
+        const horiz = turnAxis === "horizontal";
+        // A spread's row is two leaves WIDE but still one page TALL, so only the sideways unit grows.
+        const unitAlong = horiz ? (spreadActive ? PAGE_W * 2 + GAP_PX : PAGE_W) : PAGE_H;
+        const lead = Math.max(0, Math.floor((pagePitch - unitAlong) / 2) - slotPad);
+        if (lead <= 0) return raw;
+        return raw.map((o) => (horiz ? { x: o.x + lead, y: o.y } : { x: o.x, y: o.y + lead }));
       },
       // eslint-disable-next-line react-hooks/exhaustive-deps
-      [pages.length, spreadActive, PAGE_W, pagePitch, horizontal, turnAxis],
+      [pages.length, spreadActive, PAGE_W, PAGE_H, pagePitch, slotPad, horizontal, turnAxis],
     );
     /** The same origins for the once-built page turn, whose reader callback closes over the first
      *  render — a memo read there would be the mount-time arrangement forever. */
@@ -879,10 +901,10 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       const wrap = wrapRef.current;
       if (!wrap) return;
       const cs = window.getComputedStyle(wrap);
-      const availW =
-        wrap.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
-      const availH =
-        wrap.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0);
+      const padLeft = parseFloat(cs.paddingLeft) || 0;
+      const padTop = parseFloat(cs.paddingTop) || 0;
+      const availW = wrap.clientWidth - padLeft - (parseFloat(cs.paddingRight) || 0);
+      const availH = wrap.clientHeight - padTop - (parseFloat(cs.paddingBottom) || 0);
       // The reading fit, three ways — matching the immersive `ScoreView`:
       //  - SPREAD on (landscape + toggle + >1 page): contain one whole ROW (two page-widths wide),
       //    so the open book fills the glass and a flick turns a row;
@@ -917,6 +939,11 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           : (horizontalRef.current ? PAGE_W : PAGE_H) + GAP_PX;
       const nextPitch = Math.round(Math.max(floor, readFit > 0 ? port / readFit : 0));
       setPagePitch((prev) => (Math.abs(prev - nextPitch) > 0.5 ? nextPitch : prev));
+      // The leading padding the centering lead must give back, in the same canonical px the pitch is
+      // in — see `slotPad`. Measured rather than assumed, so it is simply 0 on the axis whose padding
+      // the wrap zeroes and there is no constant to keep in step with the stylesheet.
+      const nextPad = readFit > 0 ? Math.round((horizontalRef.current ? padLeft : padTop) / readFit) : 0;
+      setSlotPad((prev) => (prev !== nextPad ? nextPad : prev));
       applyView(readFit * userFactorRef.current);
     }, [applyView, baseUnits]);
 

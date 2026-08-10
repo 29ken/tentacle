@@ -749,7 +749,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   /**
    * The scrollport ACROSS the turn axis, in on-screen px — what the sheet must be centered in.
    *
-   * ALONG the axis the slot arithmetic centers each turn unit (see `horizLeadIn`); ACROSS it the
+   * ALONG the axis the slot arithmetic centers each turn unit (see `slotLeadIn`); ACROSS it the
    * sizer's `auto` margins do it — but those only work on the INLINE axis. Turning sideways makes
    * the cross axis the BLOCK one, where `auto` resolves to 0 and the page hangs from the top of the
    * port with the whole leftover below it. Measured in `refit` (the one place that reads the box)
@@ -975,20 +975,38 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
    *  BETWEEN turn units only: the two leaves INSIDE one open book touch (see `spreadWidePx`). */
   const PAGE_SEAM_PX = 16;
   /**
-   * How far into its slot a sideways turn unit is shifted so it sits CENTERED — the PDF reader's
-   * presentation — instead of flush against the slot's left edge. Half the slot's leftover, floored.
+   * The scroller's LEADING padding along the turn axis, canonical px — what `slotLeadIn` gives back.
+   * Sideways it is 0 (the wrap zeroes its own left/right padding); up-down it is `.score-wrap`'s
+   * 12px. Measured in `refit`, never assumed, so no constant has to track the stylesheet.
+   */
+  const slotPadRef = useRef(0);
+  /**
+   * How far into its slot a turn unit is shifted so it sits CENTERED — the PDF reader's
+   * presentation — instead of flush against the slot's leading edge. Half the slot's leftover,
+   * floored, less the padding the content already starts inside of.
    * ONE function feeds the margins (`applySpreadStyles`), the flick grid (`turnStops` subtracts it
    * back out — a stop is a SLOT start, so landing on one shows the unit centered) and every jump
    * (`scrollToPage`, the rotation restore), so the three can never disagree about where a slot is.
+   *
+   * BOTH AXES. Up-down used to return 0 and leave the page hanging from the top of its slot with the
+   * whole leftover below it, so flipping the turn mode visibly jumped the sheet up and down; the two
+   * arrangements have to place a page identically, because the flip is a display change and nothing
+   * about the music moved. The padding term is why up-down is corrected rather than zeroed like
+   * sideways: zeroing would grow `availH` and change the FIT, so the modes would disagree about how
+   * big a page is — trading one jump for another.
    */
-  const horizLeadIn = useCallback((): number => {
-    if (!horizontalRef.current) return 0;
+  const slotLeadIn = useCallback((): number => {
     const slot = slotAlongRef.current;
     if (!(slot > 0)) return 0;
     const pageW = frozenPageWidthPx(effectiveUnitsRef.current);
-    const unit = spreadRef.current ? spreadWidePx(pageW) : pageW;
+    // A spread's opening is two leaves WIDE but still one page TALL — only sideways does the unit grow.
+    const unit = horizontalRef.current
+      ? spreadRef.current
+        ? spreadWidePx(pageW)
+        : pageW
+      : pageW * FROZEN_PAGE_ASPECT;
     const seam = Math.max(PAGE_SEAM_PX, Math.round(slot - unit));
-    return Math.max(0, Math.floor(seam / 2));
+    return Math.max(0, Math.floor(seam / 2) - slotPadRef.current);
   }, []);
   const [spreadActive, setSpreadActive] = useState(false);
   const spreadRef = useRef(false);
@@ -1046,7 +1064,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         // LEFT leaf, the two leaves TOUCH (no gutter — the stacked arrangement has never had one,
         // and one opening should read the same either way), and the remainder follows the RIGHT
         // leaf.
-        const lead = horizLeadIn();
+        const lead = slotLeadIn();
         if (on) {
           w.style.marginLeft = i % 2 === 0 ? `${lead}px` : "0px";
           w.style.marginRight = i % 2 === 0 ? "0px" : `${Math.max(0, seamAfterSpread - lead)}px`;
@@ -1054,11 +1072,16 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           w.style.marginLeft = `${lead}px`;
           w.style.marginRight = `${Math.max(0, seamAfterPage - lead)}px`;
         }
+        w.style.marginTop = "";
         w.style.marginBottom = "";
       } else {
-        // Stacked (or 2-up rows): the seam goes BELOW. Both leaves of a row carry it, so the row
-        // pitch is one slot; leaves sit side by side bound by the host's two-page width.
-        w.style.marginBottom = `${seamAfterPage}px`;
+        // Stacked (or 2-up rows): the SAME split, turned through 90° — the lead above each page, the
+        // rest below, so a page sits centered in its slot exactly as it does sideways and flipping
+        // the turn mode moves nothing. Both leaves of a row carry both margins, so the row pitch is
+        // still one slot; leaves sit side by side bound by the host's two-page width.
+        const lead = slotLeadIn();
+        w.style.marginTop = `${lead}px`;
+        w.style.marginBottom = `${Math.max(0, seamAfterPage - lead)}px`;
         w.style.marginRight = "";
         w.style.marginLeft = "";
       }
@@ -1076,17 +1099,17 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   const turnStopsAt = useCallback((v: number): number[] => {
     const all = frozenRef.current?.pageOrigins ?? [];
     const horiz = horizontalRef.current;
-    const lead = horizLeadIn(); // the centering shift — a stop is the SLOT start, not the page
+    const lead = slotLeadIn(); // the centering shift — a stop is the SLOT start, not the page
     // A turn moves past a whole OPENING. Vertically the spread's two leaves share a `y`, so
     // `snapStops`' epsilon dedupe collapses them for us; laid out across the screen they have
     // different `x` and nothing merges — which would make one flick turn half a book. Keep only
     // the leaf that STARTS each opening, exactly as `pageTurnStops` does for the per-page reader.
     const starts = horiz && spreadRef.current ? all.filter((_, i) => i % PAGES_PER_ROW === 0) : all;
     return snapStops(
-      starts.map((o) => (horiz ? Math.max(0, o.x - lead) : o.y)),
+      starts.map((o) => Math.max(0, (horiz ? o.x : o.y) - lead)),
       v,
     );
-  }, [horizLeadIn]);
+  }, [slotLeadIn]);
 
   /**
    * HOW a turn animates — the device-local setting the scan reader has always honoured, and the
@@ -1161,10 +1184,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     const wrap = wrapRef.current;
     if (!wrap) return;
     const cs = window.getComputedStyle(wrap);
-    const availW =
-      wrap.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
-    const availH =
-      wrap.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0);
+    const padLeft = parseFloat(cs.paddingLeft) || 0;
+    const padTop = parseFloat(cs.paddingTop) || 0;
+    const availW = wrap.clientWidth - padLeft - (parseFloat(cs.paddingRight) || 0);
+    const availH = wrap.clientHeight - padTop - (parseFloat(cs.paddingBottom) || 0);
     const pageFit = fitPageScale(availW, effectiveUnits);
     if (pageFit == null) return;
     if (autoFitRef.current) {
@@ -1230,7 +1253,12 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     // sub-pixel drift cannot ping-pong with the re-measure it triggers.
     const port = horizontalRef.current ? wrap.clientWidth : wrap.clientHeight;
     const slot = readFit > 0 ? Math.round(port / readFit) : 0;
-    if (Math.abs(slot - slotAlongRef.current) > 0.5) {
+    // The leading padding the centering lead gives back (see `slotPadRef`), in the same canonical px
+    // the slot is in. Set BEFORE the tick below, so the re-measure it triggers reads the pair.
+    const pad = readFit > 0 ? Math.round((horizontalRef.current ? padLeft : padTop) / readFit) : 0;
+    const padMoved = pad !== slotPadRef.current;
+    slotPadRef.current = pad;
+    if (Math.abs(slot - slotAlongRef.current) > 0.5 || padMoved) {
       slotAlongRef.current = slot;
       setSlotTick((t) => t + 1);
     }
@@ -1289,7 +1317,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       const o = origins[i];
       if (!o) continue;
       const d = Math.abs(
-        (horizontalRef.current ? Math.max(0, o.x - horizLeadIn()) : o.y) * scale - readScroll(wrap),
+        Math.max(0, (horizontalRef.current ? o.x : o.y) - slotLeadIn()) * scale - readScroll(wrap),
       );
       if (d < best - 1e-6) {
         best = d;
@@ -1322,10 +1350,11 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       if (!wrap || origins.length === 0) return;
       const o = origins[Math.max(0, Math.min(origins.length - 1, Math.round(index)))];
       if (!o) return; // a page that never measured: staying put beats an invented offset
-      if (horizontalRef.current) wrap.scrollLeft = Math.max(0, o.x - horizLeadIn()) * viewRef.current;
-      else wrap.scrollTop = o.y * viewRef.current;
+      const to = Math.max(0, (horizontalRef.current ? o.x : o.y) - slotLeadIn()) * viewRef.current;
+      if (horizontalRef.current) wrap.scrollLeft = to;
+      else wrap.scrollTop = to;
     },
-    [horizLeadIn],
+    [slotLeadIn],
   );
 
   /** The shell's imperative surface — see `ScoreViewHandle`. */
@@ -1346,7 +1375,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         // has no equivalent guess, and a missing origin there simply stays put).
         const ph = pageSizePxRef.current.height * viewRef.current;
         const to = o
-          ? (horiz ? Math.max(0, o.x - horizLeadIn()) : o.y) * viewRef.current
+          ? Math.max(0, (horiz ? o.x : o.y) - slotLeadIn()) * viewRef.current
           : !horiz && ph > 0
             ? pageTopFor(i, ph, origins.length)
             : readScroll(wrap);
@@ -1823,7 +1852,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         nearestIndexBy(origins.map((o) => o.x * viewRef.current), wrap.scrollLeft);
       preRotatePageRef.current = null;
       const o = origins[Math.max(0, Math.min(origins.length - 1, idxH))];
-      if (o) wrap.scrollLeft = Math.max(0, o.x - horizLeadIn()) * viewRef.current;
+      if (o) wrap.scrollLeft = Math.max(0, o.x - slotLeadIn()) * viewRef.current;
       return;
     }
     const idx = preRotatePageRef.current ?? pageIndexAt(wrap.scrollTop, pageHeightPx);
@@ -1970,9 +1999,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     const o = origins[Math.max(0, Math.min(origins.length - 1, stop))];
     if (!o) return;
     followPageRef.current = cursorPage; // commit only now that a real turn follows
-    const to = (horiz ? Math.max(0, o.x - horizLeadIn()) : o.y) * viewRef.current;
+    const to = Math.max(0, (horiz ? o.x : o.y) - slotLeadIn()) * viewRef.current;
     wrap.scrollTo(horiz ? { left: to, behavior: "smooth" } : { top: to, behavior: "smooth" });
-  }, [cursorBeat, cursorPage, loading, penStrokeLive, fingerWrites, horizLeadIn, pageTurnFollow]);
+  }, [cursorBeat, cursorPage, loading, penStrokeLive, fingerWrites, slotLeadIn, pageTurnFollow]);
 
   const geometry: RenderGeometry | null = useMemo(() => {
     if (!frozen) return null;
@@ -3203,7 +3232,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           // page sat exactly one padding to the RIGHT of centre (and, at the end of the scroll, the
           // same distance left of it: along the axis the padding is pure scrollable slop). Stacked,
           // that inset is symmetric about the whole column and never showed. Zeroing it here rather
-          // than correcting `horizLeadIn` keeps ONE honest measure — the fit box and the slot become
+          // than correcting `slotLeadIn` keeps ONE honest measure — the fit box and the slot become
           // the same box — instead of two that have to agree.
           ...(horizontal ? { paddingLeft: 0, paddingRight: 0 } : null),
         }}
