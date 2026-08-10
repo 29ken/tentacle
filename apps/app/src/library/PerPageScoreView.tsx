@@ -90,6 +90,8 @@ import { notePenContact, usePenPresence } from "./layout/penPresence.ts";
 import { fingerDrawLock, isPenPointer } from "./layout/penRouting.ts";
 import { naturalPageBreaks } from "./layout/naturalBreaks.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
+import { useReaderPrefs } from "../state/useReaderPrefs.ts";
+import { createPageTurn, flipLayerStyle, type PageTurn } from "./reader/pageFlip.ts";
 import { readSheetFacts } from "./layout/scoreMeasures.ts";
 import { resolveBreaks, type BreakOverrides } from "./layout/pageBreaks.ts";
 import { loadOverrides, saveOverrides, type BreakContext } from "./layout/breakOverrides.ts";
@@ -300,6 +302,10 @@ const breakKeyOf = (o: BreakOverrides): string => `${o.added.join(",")}|${o.remo
  * one render per page at that page's unit-width, and stacks the captured SVGs into a scroll
  * container where every page is the same uniform A4 box.
  */
+/** The reader grey behind the pages (`.score-immersive .score-wrap` in styles.css, itself taken
+ *  from PdfReader). The page-turn layer paints it so it can stand in for the whole reader. */
+const SCORE_GROUND = "#525659";
+
 export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewProps>(
   function PerPageScoreView(
     {
@@ -328,6 +334,58 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
      */
     const turnAxis = useSheetPrefs((st) => st.direction);
     const horizontal = turnAxis === "horizontal";
+    /**
+     * HOW a turn animates — the same device-local setting the scan reader honours, so a player who
+     * asked for a book turn gets one on their engraved parts too rather than only on their scans.
+     * Read through a ref by the once-registered touch listeners, like every other live setting here.
+     */
+    const pageAnim = useReaderPrefs((st) => st.pageAnim);
+    const pageAnimRef = useRef(pageAnim);
+    pageAnimRef.current = pageAnim;
+    /** The stage a `book` turn is played on — see `reader/pageFlip.ts`. */
+    const flipLayerRef = useRef<HTMLDivElement>(null);
+    const turnRef = useRef<PageTurn | null>(null);
+    if (!turnRef.current) {
+      // A SLOT here is a turn stop: one page in the single column, a whole row in a spread. The
+      // cards are read out of the DOM rather than tracked, because they are React's to own and the
+      // turn only ever needs them for the instant it clones them.
+      turnRef.current = createPageTurn(() => {
+        const layer = flipLayerRef.current;
+        const wrap = wrapRef.current;
+        if (!layer || !wrap) return null;
+        const stops = originsYRef.current;
+        if (!stops.length) return null;
+        const cards = [...wrap.querySelectorAll<HTMLElement>(".score-page-card")];
+        const spread = spreadActiveRef.current;
+        return {
+          layer,
+          host: wrap,
+          axisHorizontal: horizontalRef.current,
+          // Clamped, so a turn asked for past either cover measures a zero-length arc and never
+          // arms — the covers are dead ends rather than a special case.
+          offsetOf: (slot) => stops[Math.min(Math.max(slot, 0), stops.length - 1)] ?? 0,
+          pagesIn: (slot) => {
+            if (slot < 0 || slot >= stops.length) return null;
+            const inSlot = spread
+              ? [cards[slot * 2], cards[slot * 2 + 1]]
+              : [cards[slot]];
+            const got = inSlot.filter(Boolean);
+            return got.length ? got : null;
+          },
+        };
+      });
+    }
+    const flip = turnRef.current;
+    /** Which turn stop a scroll offset belongs to — the stops are not evenly spaced (a lone final
+     *  page makes a shorter last row), so this is a nearest-stop search, not a division. */
+    const slotOfScroll = useCallback((offset: number): number => {
+      const stops = originsYRef.current;
+      let best = 0;
+      for (let i = 1; i < stops.length; i += 1) {
+        if (Math.abs(stops[i] - offset) < Math.abs(stops[best] - offset)) best = i;
+      }
+      return best;
+    }, []);
     /** The axis, for the once-registered touch listeners — they must read the latest value without
      *  re-subscribing, exactly as they do for the spread and the pen. */
     const horizontalRef = useRef(horizontal);
@@ -1282,6 +1340,9 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       let turning = false;
       let turnHalf = false;
       let turnStart = { y: 0, top: 0, moved: false };
+      /** Where a NO-PEEK swipe would have dragged the sheet to. `book` and `instant` leave the
+       *  container alone, so the settle has no scroller to read its distance back off — this is it. */
+      let turnVirtual = 0;
       let turnSamples: {
         prev: { pos: number; t: number } | null;
         last: { pos: number; t: number } | null;
@@ -1505,6 +1566,11 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           }
           turning = true;
           turnStart = { y: fingerPos(f[0]), top: readScroll(wrap), moved: false };
+          turnVirtual = turnStart.top;
+          // A turn still playing is over the moment a new one begins: its scroll was committed when
+          // the finger lifted, so dropping the layer leaves the reader where that turn reached and
+          // this swipe measures from there. That is what makes rapid flicks compose.
+          flip.clear();
           turnSamples = { prev: null, last: { pos: readScroll(wrap), t: performance.now() } };
           wrap.style.touchAction = "none";
           return;
@@ -1556,6 +1622,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           if (penStrokeActiveRef.current || seekDragRef.current) {
             turning = false;
             wrap.style.touchAction = "";
+            flip.cancel(); // whatever was in the air belongs to a gesture that is no longer a turn
             return;
           }
           if (f.length !== 1) return;
@@ -1563,7 +1630,20 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           const dy = fingerPos(f[0]) - turnStart.y; // travel ALONG the turn axis
           if (Math.abs(dy) > TURN_TAP_SLOP_PX) turnStart.moved = true;
           const next = turnStart.top - dy;
-          writeScroll(wrap, next);
+          // WHERE THE DRAG GOES depends on what a turn is supposed to look like. `slide` drags the
+          // sheet itself. `instant` must not move it a pixel — a peek that springs back is exactly
+          // the animation that setting switches off. `book` moves the LEAF instead, and the sheet
+          // underneath stays put until the turn is committed. Half-page turns keep the old
+          // behaviour whatever the setting says: half a page is not a leaf, and there is nothing
+          // there to flip.
+          const anim = pageAnimRef.current;
+          const noPeek = anim !== "slide" && !turnHalf;
+          if (noPeek) {
+            turnVirtual = next;
+            if (anim === "book") flip.drag(slotOfScroll(turnStart.top), turnStart.top, next);
+          } else {
+            writeScroll(wrap, next);
+          }
           turnSamples.prev = turnSamples.last;
           turnSamples.last = { pos: next, t: performance.now() };
           return;
@@ -1615,6 +1695,9 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
             penStrokeActiveRef.current ||
             seekDragRef.current
           ) {
+            // A wobble big enough to arm a turn but small enough to still be a tap: put the leaf
+            // back down rather than leaving it standing at a few degrees.
+            flip.cancel();
             return;
           }
           const velocity =
@@ -1623,28 +1706,47 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
               : 0;
           const settle = turnHalf ? settleHalfPageScroll : settleSnapScroll;
           const horiz = horizontalRef.current;
+          const anim = pageAnimRef.current;
+          const noPeek = anim !== "slide" && !turnHalf;
           const target = settle({
             stops: turnStops(),
             startScroll: turnStart.top,
-            pos: readScroll(wrap),
+            // A no-peek turn never moved the container, so the swipe is judged against the offset it
+            // WOULD have dragged to — the same number `slide` reads straight off the scroller.
+            pos: noPeek ? turnVirtual : readScroll(wrap),
             velocity,
             // How far the sheet can travel ALONG the axis — the settle clamps to it.
             maxScroll: horiz
               ? wrap.scrollWidth - wrap.clientWidth
               : wrap.scrollHeight - wrap.clientHeight,
           });
+          // A LEAF IS ALREADY IN THE AIR: the release only decides whether it lands over or falls
+          // back, and committing is honest only if the settle agrees with the leaf that is actually
+          // turning. The turn jumps the scroll itself, so nothing is scheduled here.
+          if (flip.live()) {
+            settleTarget = null;
+            flip.release(slotOfScroll(target), target);
+            return;
+          }
           if (target === readScroll(wrap)) {
             settleTarget = null;
             return;
+          }
+          // `book` with no leaf yet — a flick fast enough that no touchmove ever armed one. Build
+          // the turn now and play it out; a page turn should look the same however briskly it is
+          // asked for.
+          if (anim === "book" && !turnHalf) {
+            settleTarget = null;
+            if (flip.jump(slotOfScroll(readScroll(wrap)), slotOfScroll(target), target)) return;
           }
           settleTarget = target;
           window.clearTimeout(settleClear);
           settleClear = window.setTimeout(() => {
             settleTarget = null;
           }, TURN_SETTLE_MS);
-          wrap.scrollTo(
-            horiz ? { left: target, behavior: "smooth" } : { top: target, behavior: "smooth" },
-          );
+          // `instant` teleports; everything else glides.
+          const behavior: ScrollBehavior = anim === "instant" ? "auto" : "smooth";
+          wrap.scrollTo(horiz ? { left: target, behavior } : { top: target, behavior });
           return;
         }
         if (panning) {
@@ -1906,6 +2008,13 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
             </div>
           </div>
         </div>
+
+        {/* The `book` turn's stage: empty and display:none until a swipe builds a turn in it. Its
+            ground is the reader's own, because while a turn is in the air it stands in for the
+            whole reader (see `reader/pageFlip.ts`). */}
+        {pageAnim === "book" && (
+          <div ref={flipLayerRef} style={flipLayerStyle(SCORE_GROUND)} aria-hidden />
+        )}
 
         {/* Offscreen capture host — OSMD engraves each slice here; its SVG is copied out, never shown.
             width:0 + overflow:hidden clips it while the inner .osmd page keeps its explicit width. */}

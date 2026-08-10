@@ -298,6 +298,8 @@ export function FullscreenScore({
   const setWarmColors = useReaderPrefs((s) => s.setWarmColors);
   const setMiniPreview = useReaderPrefs((s) => s.setMiniPreview);
   const setHideStatusBar = useReaderPrefs((s) => s.setHideStatusBar);
+  const pageAnim = useReaderPrefs((s) => s.pageAnim);
+  const setPageAnim = useReaderPrefs((s) => s.setPageAnim);
 
   // Hide the native iOS status bar while reading, if the player asked for it — `PdfReader`'s
   // effect verbatim, including the cleanup that shows it again whether the toggle went off or the
@@ -1500,6 +1502,25 @@ export function FullscreenScore({
             hint="clock, date, battery"
             on={hideStatusBar}
             onChange={setHideStatusBar}
+          />
+
+          <div style={menuDividerStyle} />
+
+          {/* The same three turns the scan reader offers, off the same device-local setting — how a
+              player likes their pages to turn is a property of the player, not of whether the sheet
+              they opened happens to be a photograph or an engraving. */}
+          <MenuSegmented
+            label="Page-turn animation"
+            value={pageAnim}
+            stacked
+            options={
+              [
+                ["slide", "Slide"],
+                ["book", "Book"],
+                ["instant", "Instant"],
+              ] as const
+            }
+            onChange={setPageAnim}
           />
         </div>
       )}

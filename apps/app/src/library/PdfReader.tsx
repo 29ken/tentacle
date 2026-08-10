@@ -58,17 +58,7 @@ import {
   clampAxis,
 } from "./zoomPaging.ts";
 import { releaseVelocity, sampleIsFresh, settleTurnScroll } from "./fingerTurn.ts";
-import {
-  flipBackOffset,
-  flipDurationMs,
-  flipLift,
-  flipPlan,
-  flipShade,
-  flipTransform,
-  flipTravel,
-  type FlipDir,
-  type FlipPlan,
-} from "./bookFlip.ts";
+import { createPageTurn, flipLayerStyle, type PageTurn } from "./reader/pageFlip.ts";
 import { appliedKeyboardInset, KEYBOARD_DISMISS_MS } from "./keyboardInset.ts";
 import { StampPalette, TOUCH_TARGET_PX, type PaletteTool } from "./annot/StampPalette.tsx";
 import {
@@ -362,47 +352,6 @@ const newId = (): string =>
     ? crypto.randomUUID()
     : `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 
-/** A rectangle in a screenful's own coordinates — see `localBox`. */
-interface Box {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-}
-
-/** One side of the turning leaf: the page painted on it, and the dimmer over that page. */
-interface FlipFace {
-  el: HTMLDivElement;
-  shade: HTMLDivElement;
-}
-
-/**
- * The page turn currently on screen: everything a pointermove or a release needs to move it.
- *
- * Held in a ref and mutated in place, never in state — the leaf tracks a finger at 60fps and a
- * re-render of a 200-page reader per frame is not a thing that can happen.
- */
-interface LiveFlip {
-  plan: FlipPlan;
-  leaf: HTMLDivElement;
-  front: FlipFace;
-  back: FlipFace;
-  /** The shadow the raised sheet throws, strongest at the fold — see `flipLift`. */
-  shadow: HTMLDivElement;
-  /** What the leaf uncovers as it goes — invisible until it has actually started to lift. */
-  reveal: HTMLDivElement;
-  /** What the leaf comes down ON — dropped once it has landed, so shadows can't double up. */
-  covered: HTMLDivElement;
-  /** Whether `reveal` is currently showing. */
-  lifted: boolean;
-  /** Whether `covered` has been dropped. */
-  landed: boolean;
-  /** 0 = the page is where it was, 1 = the turn is complete. */
-  progress: number;
-  /** The screen index this leaf is carrying the reader to. */
-  toScreen: number;
-}
-
 export function PdfReader({
   importId,
   title,
@@ -649,14 +598,11 @@ export function PdfReader({
   /** Whether the page organizer (reorder / duplicate / delete / export selected) is open. */
   const [organizeOpen, setOrganizeOpen] = useState(false);
   /**
-   * The "book" page-flip SCENE: a layer of cloned pages, on top of the reader, in which the turn
-   * actually happens (see `buildFlip`). Driven imperatively — a turn is transient chrome that must
-   * never re-render the reader, and the leaf has to track a finger at 60fps.
+   * The "book" page-turn stage: the layer of cloned pages, on top of the reader, in which a turn
+   * actually happens. The turn itself is `reader/pageFlip.ts`'s — this reader only owns the node it
+   * is drawn into, because a turn is transient chrome that must never re-render the reader.
    */
   const flipLayerRef = useRef<HTMLDivElement | null>(null);
-  /** The turn currently on screen, if any: its plan, its leaf, and where it is going. */
-  const flipRef = useRef<LiveFlip | null>(null);
-  const flipTimerRef = useRef(0);
   /**
    * Inline rename of the open scan, tapped from the top-bar title.
    *
@@ -1275,7 +1221,7 @@ export function PdfReader({
     // pageGeom and hints the new on-view screen, so just forget the detached one here.
     promotedScreenRef.current = null;
     // Any turn in the air is of pages that no longer exist, at a size that no longer applies.
-    clearFlip();
+    flipRef.clear();
     setScrollLocked(false);
     // Unmount every overlay portal before its host node is thrown away: React must not be
     // left holding a container that is no longer in the document.
@@ -1767,418 +1713,33 @@ export function PdfReader({
    */
   // --- the "book" page turn -----------------------------------------------------
   //
-  // The turn happens in a LAYER OF CLONES on top of the reader, not in the reader itself. That one
-  // decision is what makes it a page flip rather than the white flash it used to be:
-  //
-  //  - The leaf can carry the music that is on the page, because a clone of a rendered page is an
-  //    `<img>` sharing an already-decoded blob URL (plus a blit for any page still on a canvas) —
-  //    cheap enough to build on the turn path, which a re-render never would be.
-  //  - The scroll container can stay exactly where it is for the whole gesture, so the leaf can
-  //    track the finger with nothing else moving, and a cancelled turn costs one transform.
-  //  - The destination is in the scene from the start, so committing is just "jump the real scroll
-  //    underneath, then drop the layer" — the reader lands on the page while the turn is still
-  //    playing, and its pixels are already being made by the time the leaf lands.
-
-  /** Clone a rendered page (or screenful) INCLUDING its pixels. */
-  const cloneWithPixels = (el: HTMLElement): HTMLElement => {
-    const copy = el.cloneNode(true) as HTMLElement;
-    // A cloned `<canvas>` is blank — the element clones, the backing store does not — so any page
-    // still showing a live render has to be blitted across. Pages that have settled onto their
-    // persistent raster `<img>` (most of them, see `attachRasterImg`) need nothing: the clone
-    // points at the same blob URL and paints from the same decoded buffer.
-    const from = el.querySelectorAll("canvas");
-    const to = copy.querySelectorAll("canvas");
-    for (let i = 0; i < to.length && i < from.length; i++) {
-      try {
-        to[i].getContext("2d")?.drawImage(from[i], 0, 0);
-      } catch {
-        /* zero-sized or unreadable: leave that face blank rather than fail the turn */
-      }
-    }
-    return copy;
-  };
-
-  /** A box in the coordinates of the screen it belongs to — which are the viewport's while that
-   *  screen is the one on view, and the ones the flip scene is laid out in. */
-  const localBox = (screen: HTMLElement, child: HTMLElement): Box => {
-    const s = screen.getBoundingClientRect();
-    const c = child.getBoundingClientRect();
-    return { left: c.left - s.left, top: c.top - s.top, width: c.width, height: c.height };
-  };
-
-  /** The paper on a screenful: the box its pages actually occupy, ignoring the reader grey around
-   *  them. A leaf is that box — a page turns on its own edge, not on the edge of the window. */
-  const paperBox = (screen: HTMLElement, w: number, h: number): Box => {
-    const kids = [...screen.children] as HTMLElement[];
-    if (!kids.length) return { left: 0, top: 0, width: w, height: h };
-    const s = screen.getBoundingClientRect();
-    let l = Infinity;
-    let t = Infinity;
-    let r = -Infinity;
-    let b = -Infinity;
-    for (const k of kids) {
-      const c = k.getBoundingClientRect();
-      l = Math.min(l, c.left - s.left);
-      t = Math.min(t, c.top - s.top);
-      r = Math.max(r, c.right - s.left);
-      b = Math.max(b, c.bottom - s.top);
-    }
-    return { left: l, top: t, width: r - l, height: b - t };
-  };
-
-  const place = (el: HTMLElement, box: Box): void => {
-    Object.assign(el.style, {
-      position: "absolute",
-      left: `${box.left}px`,
-      top: `${box.top}px`,
-      width: `${box.width}px`,
-      height: `${box.height}px`,
-      margin: "0",
-    } as CSSProperties);
-  };
-
-  /**
-   * One face of the leaf: a box that hides its own back, holding pages and their shading.
-   *
-   * Never clipped to the leaf. A cloned page brings its own hairline edge and drop shadow, which
-   * fall OUTSIDE the box `getBoundingClientRect` reports — clip to that and the page loses the very
-   * edge that makes it read as paper, which at rest is a visible difference from the reader the
-   * scene is standing in for. There is nothing to clip away anyway: a cloned screenful is a page on
-   * transparency, so the reader grey never becomes part of the sheet.
-   */
-  const makeFace = (
-    content: HTMLElement[],
-    flipped: boolean,
-    axis: "x" | "y",
-    paper: Box,
-  ): FlipFace => {
-    const face = document.createElement("div");
-    Object.assign(face.style, {
-      position: "absolute",
-      inset: "0",
-      backfaceVisibility: "hidden",
-      WebkitBackfaceVisibility: "hidden",
-      transform: flipped ? `rotate${axis === "y" ? "Y" : "X"}(180deg)` : "none",
-    } as CSSProperties);
-    face.append(...content);
-    // The dimmer covers the PAPER, not the face: a one-up leaf is hinged on the window's edge and
-    // is mostly empty margin, and shading all of that turns the page turn into a grey curtain
-    // sweeping the reader.
-    const shade = document.createElement("div");
-    place(shade, paper);
-    Object.assign(shade.style, {
-      background: "#000",
-      opacity: "0",
-      pointerEvents: "none",
-    } as CSSProperties);
-    face.appendChild(shade);
-    return { el: face, shade };
-  };
-
-  /**
-   * How far the leaf must have lifted before what is UNDER it exists.
-   *
-   * At rest the scene has to be pixel-identical to the reader it is covering, or building it would
-   * itself be a visible flicker — so the page waiting underneath is held at zero opacity until the
-   * turn has actually begun. A couple of degrees in, the leaf's own foreshortening has opened a
-   * sliver at its far edge, and it appears behind it.
-   */
-  const FLIP_LIFT_FRACTION = 0.02;
-
-  /** Put a turn at progress `p` — one transform and a few opacities, no layout. */
-  const drawFlip = (live: LiveFlip, p: number): void => {
-    live.progress = p;
-    live.leaf.style.transform = flipTransform(live.plan, p);
-    // One shading value for both faces: only the one turned toward you is drawn, and it follows
-    // the leaf's ANGLE — see `flipShade`.
-    const shade = String(flipShade(p));
-    live.front.shade.style.opacity = shade;
-    live.back.shade.style.opacity = shade;
-    live.shadow.style.opacity = String(flipLift(p));
-    const lifted = p > FLIP_LIFT_FRACTION;
-    if (lifted !== live.lifted) {
-      live.lifted = lifted;
-      live.reveal.style.opacity = lifted ? "1" : "0";
-    }
-    const landed = p > 1 - FLIP_LIFT_FRACTION;
-    if (landed !== live.landed) {
-      live.landed = landed;
-      live.covered.style.opacity = landed ? "0" : "1";
-    }
-  };
-
-  /**
-   * Build the turn from `fromScreen` to `toScreen` — the whole scene, parked at progress 0.
-   *
-   * Returns null when there is nothing to turn (either screen missing, no layout yet), and the
-   * caller falls back to a plain jump. Nothing is scrolled here; the scene is a photograph of both
-   * screens and the reader is free to move underneath it whenever the turn is committed.
-   */
-  const buildFlip = (fromScreen: number, toScreen: number): LiveFlip | null => {
-    const layer = flipLayerRef.current;
-    const host = hostRef.current;
-    if (!layer || !host || fromScreen === toScreen) return null;
-    const from = screensRef.current[fromScreen];
-    const to = screensRef.current[toScreen];
-    if (!from || !to) return null;
-    const w = host.clientWidth;
-    const h = host.clientHeight;
-    if (!(w > 0 && h > 0)) return null;
-
-    const dir: FlipDir = toScreen > fromScreen ? "forward" : "back";
-    const axisH = axisHorizontalRef.current;
-    // A real book leaf needs a spine with a page either side of it. Anything else — one page per
-    // screen, a lone cover, the odd last page, up-and-down paging — turns the whole screenful
-    // instead, hinged on its leading edge.
-    const spread = axisH && from.children.length === 2 && to.children.length === 2;
-    const plan = flipPlan(axisH, dir, spread ? "spread" : "screen");
-
-    // The layer is a SIBLING of the scroll container inside an overlay that carries the safe-area
-    // padding, so `inset: 0` would put it a status bar's height out. Line the two up here, once, and
-    // everything below can be written in the screen's own coordinates.
-    layer.style.display = "block";
-    const hostRect = host.getBoundingClientRect();
-    const parentRect = (layer.offsetParent as HTMLElement | null)?.getBoundingClientRect();
-    Object.assign(layer.style, {
-      left: `${hostRect.left - (parentRect?.left ?? 0)}px`,
-      top: `${hostRect.top - (parentRect?.top ?? 0)}px`,
-      width: `${w}px`,
-      height: `${h}px`,
-    } as CSSProperties);
-    layer.replaceChildren();
-
-    const under = document.createElement("div");
-    Object.assign(under.style, { position: "absolute", inset: "0" } as CSSProperties);
-    // The two halves of what lies under the leaf, each switched at one end of the arc so the scene
-    // matches the real reader exactly at both (see `FLIP_LIFT_FRACTION`): what the leaf UNCOVERS as
-    // it rises, and what it COMES DOWN ON at the end. Leaving the latter in place under the landed
-    // leaf doubles a page's drop shadow into a halo the real reader does not have.
-    const reveal = document.createElement("div");
-    Object.assign(reveal.style, { position: "absolute", inset: "0", opacity: "0" } as CSSProperties);
-    const covered = document.createElement("div");
-    Object.assign(covered.style, { position: "absolute", inset: "0" } as CSSProperties);
-    under.append(covered, reveal);
-    const leaf = document.createElement("div");
-    Object.assign(leaf.style, {
-      position: "absolute",
-      transformStyle: "preserve-3d",
-      WebkitTransformStyle: "preserve-3d",
-      transformOrigin: plan.origin,
-      willChange: "transform",
-    } as CSSProperties);
-
-    let front: FlipFace;
-    let back: FlipFace;
-    // Where the sheet itself is inside the leaf, so its shadow is cast by the PAPER rather than by
-    // whatever rectangle happens to be hinged (for a one-up turn those are very different things).
-    let shadowBox: Box;
-    if (spread) {
-      // 1|2 → 3|4. Page 2 lifts off the right half, turns over as page 3, and lands on the left —
-      // with page 4 sitting underneath it the whole way. Going back, the left leaf lifts instead.
-      const [fromL, fromR] = [from.children[0] as HTMLElement, from.children[1] as HTMLElement];
-      const [toL, toR] = [to.children[0] as HTMLElement, to.children[1] as HTMLElement];
-      const spine = w / 2;
-      const outgoing = dir === "forward" ? fromR : fromL;
-      const incoming = dir === "forward" ? toL : toR;
-      // What stays put beneath the leaf: the half you are NOT turning as it is now, and the half
-      // you ARE turning onto as it will be — which is exactly what the leaf uncovers.
-      const staysBox = localBox(from, dir === "forward" ? fromL : fromR);
-      const revealBox = localBox(to, dir === "forward" ? toR : toL);
-      const stays = cloneWithPixels(dir === "forward" ? fromL : fromR);
-      const revealed = cloneWithPixels(dir === "forward" ? toR : toL);
-      place(stays, staysBox);
-      place(revealed, revealBox);
-      covered.appendChild(stays);
-      reveal.appendChild(revealed);
-
-      const leafBox: Box =
-        dir === "forward"
-          ? { left: spine, top: 0, width: w - spine, height: h }
-          : { left: 0, top: 0, width: spine, height: h };
-      place(leaf, leafBox);
-      const outBox = localBox(from, outgoing);
-      const inBox = localBox(to, incoming);
-      const outEl = cloneWithPixels(outgoing);
-      const outLocal = { ...outBox, left: outBox.left - leafBox.left };
-      place(outEl, outLocal);
-      const inEl = cloneWithPixels(incoming);
-      const inLocal = {
-        ...inBox,
-        left: flipBackOffset(leafBox.left, leafBox.width, inBox.left, dir === "forward"),
+  // The turn itself lives in `reader/pageFlip.ts`, shared with the engraved-score reader. All this
+  // reader has to say is what a SLOT is: where it rests, and which page wrappers sit in it. Screens
+  // here are one scrollport long by construction (see the layout pass), so a slot IS a screen.
+  const pageTurn = useRef<PageTurn | null>(null);
+  if (!pageTurn.current) {
+    pageTurn.current = createPageTurn(() => {
+      const layer = flipLayerRef.current;
+      const host = hostRef.current;
+      if (!layer || !host) return null;
+      return {
+        layer,
+        host,
+        axisHorizontal: axisHorizontalRef.current,
+        offsetOf: (slot) => slot * (screenSizeRef.current || 0),
+        pagesIn: (slot) => {
+          const screen = screensRef.current[slot];
+          return screen ? ([...screen.children] as HTMLElement[]) : null;
+        },
       };
-      place(inEl, inLocal);
-      front = makeFace([outEl], false, plan.axis, outLocal);
-      back = makeFace([inEl], true, plan.axis, inLocal);
-      shadowBox = outLocal;
-    } else {
-      // The whole screenful turns, hinged on the SCREEN's leading edge rather than the page's, so
-      // that at a half-turn the sheet has travelled entirely off the reader instead of coming to
-      // rest across the margin beside it. Forward the outgoing screen is the leaf and the
-      // destination waits underneath; back the destination is the leaf, swinging in over the screen
-      // you are leaving. Either way progress 0 is exactly what the reader shows now and progress 1
-      // is exactly where it is going.
-      const leafScreen = plan.frontIsOutgoing ? from : to;
-      const underScreen = plan.frontIsOutgoing ? to : from;
-      const underneath = cloneWithPixels(underScreen);
-      place(underneath, { left: 0, top: 0, width: w, height: h });
-      // A FORWARD turn's underlay is the destination, hidden flat under the leaf until it rises. A
-      // BACK turn's is the page you are reading — visible from the first frame and covered when the
-      // leaf comes down on it.
-      (plan.frontIsOutgoing ? reveal : covered).appendChild(underneath);
-      place(leaf, { left: 0, top: 0, width: w, height: h });
-      const face = cloneWithPixels(leafScreen);
-      place(face, { left: 0, top: 0, width: w, height: h });
-      const paper = paperBox(leafScreen, w, h);
-      front = makeFace([face], false, plan.axis, paper);
-      // The reverse of the sheet: each page's own empty wrapper — same size, same paper, same edge,
-      // no ink — mirrored inside the face so it sits exactly behind the page it belongs to. (The
-      // face carries its own half-turn, which mirrors about the face's centre.)
-      const backPaper = [...leafScreen.children].map((child) => {
-        const blank = child.cloneNode(false) as HTMLElement;
-        blank.replaceChildren();
-        const box = localBox(leafScreen, child as HTMLElement);
-        place(
-          blank,
-          axisH
-            ? { ...box, left: w - box.left - box.width }
-            : { ...box, top: h - box.top - box.height },
-        );
-        return blank;
-      });
-      back = makeFace(
-        backPaper,
-        true,
-        plan.axis,
-        axisH
-          ? { ...paper, left: w - paper.left - paper.width }
-          : { ...paper, top: h - paper.top - paper.height },
-      );
-      shadowBox = paper;
-    }
-
-    // The shadow the raised sheet throws on the book, riding the leaf's own transform. A separate
-    // node because it is the one part of the leaf whose strength changes through the turn (see
-    // `flipLift`) and a box-shadow paints entirely OUTSIDE its box, so it never dims the pages.
-    const shadow = document.createElement("div");
-    place(shadow, shadowBox);
-    Object.assign(shadow.style, {
-      boxShadow: "0 6px 44px rgba(0,0,0,.5)",
-      opacity: "0",
-    } as CSSProperties);
-
-    leaf.append(shadow, front.el, back.el);
-    layer.append(under, leaf);
-    // `lifted`/`landed` are seeded as the state we are LEAVING: drawFlip only writes those two
-    // layers when the flag changes, so seeding them wrong-way-round is what makes the first draw
-    // put the scene into its at-rest state rather than trusting the styles above to already be it.
-    const live: LiveFlip = {
-      plan,
-      leaf,
-      front,
-      back,
-      shadow,
-      reveal,
-      covered,
-      lifted: true,
-      landed: true,
-      progress: 0,
-      toScreen,
-    };
-    drawFlip(live, 0);
-    return live;
-  };
-
-  /** Take the turn layer down and forget it. Safe at any point in a turn's life. */
-  const clearFlip = (): void => {
-    if (flipTimerRef.current) {
-      window.clearTimeout(flipTimerRef.current);
-      flipTimerRef.current = 0;
-    }
-    flipRef.current = null;
-    const layer = flipLayerRef.current;
-    if (layer) {
-      layer.replaceChildren();
-      layer.style.display = "none";
-    }
-  };
-
-  /**
-   * Finish (or undo) the turn the finger left mid-air.
-   *
-   * The scroll is committed HERE, not when the animation lands: the reader is hidden under the
-   * scene either way, and jumping now means the destination's pixels are already being made while
-   * the leaf is still travelling. It also makes the scene safe to tear down at any moment — a
-   * second flick that interrupts this one finds the reader already where the first turn took it.
-   */
-  const endFlip = (live: LiveFlip, commit: boolean, target: number | null): void => {
-    const host = hostRef.current;
-    if (commit && host && target !== null) {
-      host.scrollTo(axisHorizontalRef.current ? { left: target } : { top: target });
-    }
-    const ms = flipDurationMs(live.progress, commit);
-    const ease = commit ? "cubic-bezier(.22,.61,.36,1)" : "cubic-bezier(.4,0,.6,1)";
-    live.leaf.style.transition = `transform ${ms}ms ${ease}`;
-    live.front.shade.style.transition = `opacity ${ms}ms ${ease}`;
-    live.back.shade.style.transition = `opacity ${ms}ms ${ease}`;
-    live.shadow.style.transition = `opacity ${ms}ms ${ease}`;
-    // An abandoned turn puts the page back DOWN, so what it had uncovered has to fade out with it
-    // rather than vanish the instant the leaf starts moving — and the same the other way round for
-    // the half it is landing on.
-    live.reveal.style.transition = `opacity ${ms}ms ${ease}`;
-    live.covered.style.transition = `opacity ${ms}ms ${ease}`;
-    drawFlip(live, commit ? 1 : 0);
-    if (flipTimerRef.current) window.clearTimeout(flipTimerRef.current);
-    flipTimerRef.current = window.setTimeout(() => {
-      flipTimerRef.current = 0;
-      if (flipRef.current === live) clearFlip();
-    }, ms + 40);
-  };
-
-  /**
-   * How far a swipe must travel, as a fraction of a screen, before a turn is built for it.
-   *
-   * Only to keep a tap's wobble from assembling (and instantly discarding) a scene. Deliberately
-   * around the reader's tap slop, so anything the surface already calls a tap can never arm a turn,
-   * and small enough — under 4° of arc — that the leaf's first frame is not a visible jump.
-   */
-  const FLIP_ARM_FRACTION = 0.015;
-
-  /**
-   * Put the turn where the finger is. Builds the scene on the first committed movement, tears it
-   * down and rebuilds if the finger reverses back across where the swipe started.
-   */
-  const driveFlip = (startScroll: number, pos: number): void => {
+    });
+  }
+  const flipRef = pageTurn.current;
+  const readerFlipLayerStyle = useMemo(() => flipLayerStyle(READER_GREY), []);
+  /** The slot a scroll offset belongs to. */
+  const slotAt = (offset: number): number => {
     const step = screenSizeRef.current || 0;
-    const travel = flipTravel(startScroll, pos, step);
-    const p = Math.abs(travel);
-    const want: FlipDir = travel >= 0 ? "forward" : "back";
-    let live = flipRef.current;
-    if (live && live.plan.dir !== want) {
-      // The finger has come back past where it started and gone the other way. Only past the arm
-      // distance, though: a finger wavering ON the start would otherwise tear the scene down and
-      // rebuild it every frame, and both leaves look identical there anyway — flat, page unmoved.
-      if (p < FLIP_ARM_FRACTION) {
-        drawFlip(live, 0);
-        return;
-      }
-      clearFlip();
-      live = null;
-    }
-    if (!live) {
-      if (p < FLIP_ARM_FRACTION || !(step > 0)) return;
-      const fromScreen = Math.round(startScroll / step);
-      live = buildFlip(fromScreen, fromScreen + (want === "forward" ? 1 : -1));
-      if (!live) return; // nothing to turn to — the first or last page
-      flipRef.current = live;
-    }
-    // Direct manipulation: no transition, or every frame would chase the last one.
-    live.leaf.style.transition = "";
-    live.front.shade.style.transition = "";
-    live.back.shade.style.transition = "";
-    live.shadow.style.transition = "";
-    live.reveal.style.transition = "";
-    live.covered.style.transition = "";
-    drawFlip(live, p);
+    return step > 0 ? Math.round(offset / step) : 0;
   };
 
   const goToPage = (n: number): void => {
@@ -2193,16 +1754,7 @@ export function PdfReader({
     // A jump that lands where we already are (tapping the current page's thumbnail) is not a turn:
     // a leaf sweeping over a page that never changed reads as a glitch.
     if (pageAnim === "book" && Math.abs(target - at) > 1) {
-      clearFlip();
-      const live = buildFlip(Math.round(at / step), screen);
-      if (live) {
-        flipRef.current = live;
-        // One frame at rest first: the browser needs the leaf's starting transform to have been
-        // painted before the transition to the finished one can animate rather than snap.
-        void live.leaf.offsetWidth;
-        endFlip(live, true, target);
-        return;
-      }
+      if (flipRef.jump(slotAt(at), screen, target)) return;
     }
     host.scrollTo(
       axisHorizontalRef.current
@@ -3546,13 +3098,8 @@ export function PdfReader({
     if (performanceMode) setChrome(false);
   }, [performanceMode]);
 
-  // Drop the page-turn timer if the reader unmounts mid-turn.
-  useEffect(
-    () => () => {
-      if (flipTimerRef.current) window.clearTimeout(flipTimerRef.current);
-    },
-    [],
-  );
+  // Drop a turn still playing if the reader unmounts mid-flip (this also kills its timer).
+  useEffect(() => () => flipRef.clear(), [flipRef]);
 
   /**
    * Drop every thumbnail when the document or its layout changes.
@@ -4281,7 +3828,7 @@ export function PdfReader({
     navDragRef.current = null;
     // A half-turned leaf belongs to the gesture that is being written off; leaving it standing
     // would hide the reader behind a page frozen at 40°.
-    clearFlip();
+    flipRef.clear();
     const host = hostRef.current;
     if (host) {
       // `onSurfacePointerDown` set this to "none" imperatively and only the pointerup we never
@@ -4575,7 +4122,7 @@ export function PdfReader({
         // when the finger lifted (see `endFlip`), so dropping the layer here leaves the reader on
         // the page that turn reached and this swipe measures from there. That is what makes rapid
         // flicks compose in `book` exactly as they do in `slide`.
-        clearFlip();
+        flipRef.clear();
         const startScroll = axisH ? host.scrollLeft : host.scrollTop;
         navDragRef.current = { start: axisH ? e.clientX : e.clientY, startScroll, pos: startScroll };
         navSampleRef.current = { prev: null, last: { pos: startScroll, t: performance.now() } };
@@ -4612,7 +4159,7 @@ export function PdfReader({
           if (axisH) host.scrollLeft = next;
           else host.scrollTop = next;
         } else if (pageAnim === "book") {
-          driveFlip(nav.startScroll, next);
+          flipRef.drag(slotAt(nav.startScroll), nav.startScroll, next);
         }
         // Keep the last two samples so the release can tell a flick from a slow drag. Sampled from
         // the WANTED offset rather than reading `host.scrollTop` back, which would be a layout read
@@ -4683,7 +4230,7 @@ export function PdfReader({
       restoreSnap();
       // A wobble big enough to arm a turn but small enough to still be a tap: send the leaf back
       // down rather than leaving it standing at 3°.
-      if (flipRef.current) endFlip(flipRef.current, false, null);
+      flipRef.cancel();
       if (screen) {
         const now = Date.now();
         const last = lastTapRef.current;
@@ -4744,28 +4291,20 @@ export function PdfReader({
         // over or falls back. Committing is honest only if the settle agrees with the leaf that is
         // actually turning — a swipe that reversed mid-drag can settle onto a screen this leaf was
         // never carrying, and finishing it would leave the reader a page from where it looked.
-        // `endFlip` jumps the real scroll itself, so nothing is scheduled here.
-        const live = flipRef.current;
-        if (live) {
+        // The turn jumps the real scroll itself, so nothing is scheduled here.
+        if (flipRef.live()) {
           settleTargetRef.current = null;
           restoreSnap();
-          const commit = step > 0 && Math.round(target / step) === live.toScreen;
-          endFlip(live, commit, commit ? target : null);
+          flipRef.release(slotAt(target), target);
           return;
         }
         // `book` with no leaf yet — a flick fast enough that no pointermove ever armed one. Build
         // the turn now and play it out; a page turn should look the same however briskly it is
         // asked for.
         if (pageAnim === "book" && step > 0 && target !== at) {
-          const built = buildFlip(Math.round(at / step), Math.round(target / step));
-          if (built) {
-            flipRef.current = built;
-            settleTargetRef.current = null;
-            restoreSnap();
-            void built.leaf.offsetWidth; // paint the starting angle before transitioning off it
-            endFlip(built, true, target);
-            return;
-          }
+          settleTargetRef.current = null;
+          restoreSnap();
+          if (flipRef.jump(slotAt(at), slotAt(target), target)) return;
         }
         // Only worth recording when it will actually MOVE. A spring-back, a flick at the first or
         // last page, or a pre-layout `step` all settle to where the container already is, which
@@ -5181,7 +4720,7 @@ export function PdfReader({
           which point it holds cloned pages and the leaf that turns between them (see `buildFlip`).
           Rendered BEFORE the warm tint, and at the same depth, so a page that is mid-turn is tinted
           exactly like the ones lying still underneath it. */}
-      {pageAnim === "book" && <div ref={flipLayerRef} style={flipLayerStyle} aria-hidden />}
+      {pageAnim === "book" && <div ref={flipLayerRef} style={readerFlipLayerStyle} aria-hidden />}
 
       {/* Warm-paper tint over the pages, under the chrome (see warmOverlayStyle). */}
       {warmColors && <div style={warmOverlayStyle} aria-hidden />}
@@ -5954,11 +5493,15 @@ const hoverCursorStyle: CSSProperties = {
   willChange: "transform",
 };
 
+/** The reader's ground. Shared with the page-turn layer, which has to be opaque in exactly this
+ *  colour to stand in for the reader while a turn plays over it. */
+const READER_GREY = "#525659";
+
 const overlayStyle: CSSProperties = {
   position: "fixed",
   inset: 0,
   zIndex: 1000,
-  background: "#525659", // a reader grey, so page edges read against it
+  background: READER_GREY, // a reader grey, so page edges read against it
   overflow: "hidden",
   paddingTop: "calc(env(safe-area-inset-top, 0px) + 12px)",
   paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 12px)",
@@ -6347,24 +5890,3 @@ const warmOverlayStyle: CSSProperties = {
   mixBlendMode: "multiply",
 };
 
-/**
- * The stage the "book" page turn is played on: cloned pages, and the leaf turning between them.
- *
- * Opaque in the reader's own grey and lined up with the scroll container (see `buildFlip`), so the
- * real reader underneath is completely hidden while a turn is in the air — which is what lets the
- * scroll jump to the destination mid-animation without anything visibly moving.
- *
- * The perspective lives HERE rather than on the leaf: one shared vanishing point means the two
- * halves of a spread are seen from the same eye, which is what makes the leaf look like it is
- * rising off a book rather than spinning on its own.
- */
-const flipLayerStyle: CSSProperties = {
-  position: "absolute",
-  zIndex: 1001,
-  display: "none",
-  overflow: "hidden",
-  pointerEvents: "none",
-  background: "#525659",
-  perspective: "2200px",
-  WebkitPerspective: "2200px",
-};
