@@ -114,7 +114,13 @@ import {
   type HostState,
 } from "./layout/readerWindow.ts";
 import { openLayout, readPage, writePage } from "./pageStore.ts";
-import { firstPageOfScreen, screenOfPage, startsScreen } from "./layout/screenPairing.ts";
+import {
+  firstPageOfScreen,
+  pageSide,
+  screenOfPage,
+  startsScreen,
+} from "./layout/screenPairing.ts";
+import { pageEdgeShadow, pageSlotHeight, pageSlotWidth } from "./layout/pageFrame.ts";
 import { deadPointers, GESTURE_WATCHDOG_MS } from "./layout/gestureWatchdog.ts";
 import { livePathD } from "./layout/livePath.ts";
 import { nextBookmark, useBookmarks } from "./bookmarks.ts";
@@ -164,8 +170,6 @@ const routeTool = (t: Tool): AnnotTool => (t === "text" ? "stamp" : t);
  * which only ever produced a page too big or too small for the screen you were on.
  */
 const pagesPerScreen = (landscape: boolean): number => (landscape ? 2 : 1);
-/** Breathing room between the two pages of a spread, and around a single page. */
-const PAGE_GAP = 8;
 
 /**
  * Filmstrip geometry. The tile is sized from the PAGE's own aspect so a strip of orchestral
@@ -1248,10 +1252,10 @@ export function PdfReader({
     const perScreen = spreadMode === "single" ? 1 : pagesPerScreen(hostW > hostH);
     // Only a real spread can hold a lone cover: one page per screen already stands alone.
     const cover = coverAlone && perScreen > 1;
-    // Space one page may occupy once the gaps are removed. A page is fitted INSIDE this
-    // slot preserving its aspect, so nothing is ever cropped or stretched.
-    const slotW = (hostW - PAGE_GAP * (perScreen + 1)) / perScreen;
-    const slotH = hostH - PAGE_GAP * 2;
+    // Space one page may occupy once the margins are removed. A spread's leaves ABUT, so only
+    // the outer margins come off — see `pageFrame`.
+    const slotW = pageSlotWidth(hostW, perScreen);
+    const slotH = pageSlotHeight(hostH);
     const dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP);
     perScreenRef.current = perScreen;
     coverAloneRef.current = cover;
@@ -1351,7 +1355,10 @@ export function PdfReader({
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            gap: `${PAGE_GAP}px`,
+            // NO gap: the two leaves of a spread meet at the gutter the way an open book's do.
+            // A strip of reader grey between them read as two pages parked side by side rather
+            // than as one bound sheet, which is the whole illusion the spread is for.
+            gap: "0px",
             scrollSnapAlign: "start",
             // NO scrollSnapStop: "always" here. That forbids momentum from passing a
             // snap point, so a flick could never travel more than one page — it read as
@@ -1383,7 +1390,8 @@ export function PdfReader({
           // otherwise lost — the page's boundary stays visible at any scale (the shadow scales with
           // the page), so a zoomed page-turn has something to read as "one page ended, the next
           // begins", paired with the rubber-band gap the pan reveals at that edge.
-          boxShadow: "0 0 0 1px rgba(0,0,0,.28), 0 3px 12px rgba(0,0,0,.5)",
+          // Framed on three sides inside a spread: the gutter is a fold, not two page edges.
+          boxShadow: pageEdgeShadow(pageSide(n, perScreen, cover, doc.numPages)),
         } as CSSProperties);
         // The canvas host fills the wrapper and is the ONLY node the renderer replaces.
         const canvasHost = document.createElement("div");

@@ -1,0 +1,130 @@
+/**
+ * Annotation sync (`/library/marks/*`).
+ *
+ * Marks used to live only in the device's localStorage and file sandbox, so signing in on
+ * a second device opened every piece blank — the markings were never account data, they
+ * were device data that happened to belong to someone. These four calls are the account
+ * half; `library/annot/markSync.ts` owns when they run and `markMerge.ts` owns what a
+ * merge means.
+ *
+ * EVERY READ FAILS SOFT, and that is the design rather than laziness. Annotation is a
+ * local-first feature: the device holds the real document, and the network is a mirror.
+ * A player on a plane, on hotel wifi, or signed out must still be able to open a score and
+ * write on it, so an unreachable server degrades to "no remote half this time" rather than
+ * to an error the reader has to render. The push path is the exception — its 409 carries
+ * the document that beat us and the caller has to act on it.
+ */
+
+import { apiBaseUrl } from "./client.ts";
+import { getToken } from "../state/secureToken.ts";
+
+/** One score's stored markings, as the server holds them. `doc` is opaque JSON text —
+ *  the device owns the schema (see markDoc.ts's forward-compatibility rule). */
+export interface RemoteMarkDoc {
+  score_id: string;
+  doc: string;
+  rev: number;
+  updated_at: string;
+}
+
+/** A row of the index: what exists, and how current it is, without the documents. */
+export interface RemoteMarkIndexRow {
+  score_id: string;
+  rev: number;
+  updated_at: string;
+}
+
+/** Thrown when the server holds a newer document than the one we tried to write. Carries
+ *  it, so the caller can merge and retry instead of making a second round trip for it. */
+export class MarksConflict extends Error {
+  constructor(
+    readonly doc: string | null,
+    readonly rev: number,
+  ) {
+    super("marks changed on another device");
+    this.name = "MarksConflict";
+  }
+}
+
+/**
+ * This account's marks for one score. `null` covers every "no remote half" case —
+ * signed out, offline, server without a library DB, or simply never annotated — because
+ * the caller does the same thing in all of them: carry on with the local document.
+ */
+export async function fetchMarks(scoreId: string): Promise<RemoteMarkDoc | null> {
+  try {
+    const token = await getToken();
+    if (!token) return null;
+    const res = await fetch(
+      `${apiBaseUrl()}/library/marks/doc?score_id=${encodeURIComponent(scoreId)}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (!res.ok) return null;
+    const body = (await res.json()) as RemoteMarkDoc | null;
+    return body && typeof body.doc === "string" ? body : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Store this account's merged marks for one score.
+ *
+ * Returns false for the soft failures (signed out, offline, no library DB) and THROWS
+ * `MarksConflict` for the one failure with a remedy — the caller merges the returned
+ * document and pushes again. Distinguishing them matters: retrying a soft failure
+ * achieves nothing, while not retrying a conflict loses a device's work.
+ */
+export async function pushMarks(scoreId: string, doc: string, rev: number): Promise<boolean> {
+  const token = await getToken();
+  if (!token) return false;
+  let res: Response;
+  try {
+    res = await fetch(`${apiBaseUrl()}/library/marks/doc`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ score_id: scoreId, doc, rev }),
+    });
+  } catch {
+    return false; // offline — the device still holds the document; the next open retries
+  }
+  if (res.status === 409) {
+    const detail = await res
+      .json()
+      .then((b: { detail?: { doc?: string | null; rev?: number } }) => b.detail)
+      .catch(() => undefined);
+    throw new MarksConflict(detail?.doc ?? null, detail?.rev ?? 0);
+  }
+  return res.ok;
+}
+
+/** Every annotated score on this account. [] when signed out, offline, or unsupported. */
+export async function fetchMarkIndex(): Promise<RemoteMarkIndexRow[]> {
+  try {
+    const token = await getToken();
+    if (!token) return [];
+    const res = await fetch(`${apiBaseUrl()}/library/marks`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return [];
+    const rows = (await res.json()) as RemoteMarkIndexRow[];
+    return Array.isArray(rows) ? rows : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Drop this account's marks for one score. Best-effort. */
+export async function deleteMarks(scoreId: string): Promise<boolean> {
+  try {
+    const token = await getToken();
+    if (!token) return false;
+    const res = await fetch(
+      `${apiBaseUrl()}/library/marks/doc?score_id=${encodeURIComponent(scoreId)}`,
+      { method: "DELETE", headers: { Authorization: `Bearer ${token}` } },
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}

@@ -443,6 +443,16 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     pagePitchRef.current = pagePitch;
 
     const wrapRef = useRef<HTMLDivElement>(null);
+    /**
+     * The scrollport ACROSS the turn axis, in on-screen px — what the pages must be centered in.
+     *
+     * ALONG the axis the slot arithmetic centers each unit (see `pageOrigins`); ACROSS it the stack
+     * is centered by the sizer's `auto` margins, which only work on the INLINE axis. Turning
+     * sideways makes the cross axis the BLOCK one, where `auto` resolves to 0 and the page hangs
+     * from the top of the port with the whole leftover below it. Measured in `refit` (the one place
+     * that reads the box) and read back during render for the sizer's top margin.
+     */
+    const availCrossRef = useRef(0);
     /** The SIZER (scroll footprint), for the pinch's per-frame imperative writes — see the twin
      *  machinery in `ScoreView`: a pinch renders nothing until the fingers lift. */
     const sizerRef = useRef<HTMLDivElement>(null);
@@ -894,6 +904,9 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
             : fitPageContain(availW, availH, baseUnits)) ?? fitPageScale(availW, baseUnits);
       if (readFit == null) return;
       fitRef.current = readFit;
+      // What the CROSS axis has to give — the sizer's top margin centers the stack in it when the
+      // turn axis is sideways (see `availCrossRef`); the inline axis is `margin: 0 auto`'s job.
+      availCrossRef.current = horizontalRef.current ? availH : availW;
       // The slot: one SCROLLPORT along the turn axis, in canonical px — see `pagePitch`.
       const port = horizontalRef.current ? wrap.clientWidth : wrap.clientHeight;
       // The floor is the turn UNIT itself: a page (plus a seam), or sideways with the spread on,
@@ -1938,6 +1951,17 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
      *  the live ref value or it snaps the zoom back mid-gesture. See ScoreView's twin. */
     const paintView = pinchActiveRef.current ? viewRef.current : view;
 
+    /**
+     * Half the CROSS-axis leftover, so a sideways-turning reader sits its page in the middle of the
+     * glass instead of hanging it from the top. Zero when the axis is up-down (the cross axis is
+     * then the inline one, which `margin: 0 auto` already centers) and zero once the stack is
+     * TALLER than the port — a zoomed-in page must pan from its top edge, not from a margin.
+     * `availCrossRef` is written by `refit`, which also publishes the fit that re-renders this.
+     */
+    const crossLead = horizontal
+      ? Math.max(0, Math.round((availCrossRef.current - naturalH * paintView) / 2))
+      : 0;
+
     return (
       <div
         className="score-viewer score-immersive"
@@ -1966,14 +1990,31 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
             onSeekPointerMove(e);
             if (annotation && !penSeen && isPenPointer(e.pointerType)) notePenSeen();
           }}
-          style={{ flex: "1 1 auto", minHeight: 0, maxHeight: "none", marginTop: 0, borderRadius: 0 }}
+          style={{
+            flex: "1 1 auto",
+            minHeight: 0,
+            maxHeight: "none",
+            marginTop: 0,
+            borderRadius: 0,
+            // NO padding along the TURN AXIS. `.score-wrap`'s 12px inset the scrolled content from
+            // the port's leading edge, while the slot arithmetic centers each unit in a slot
+            // measured from the PORT — so sideways every page sat exactly one padding to the RIGHT
+            // of centre (and, at the far end of the scroll, the same distance left of it: the
+            // padding is pure scrollable slop along the axis). Vertically the same inset is
+            // symmetric top and bottom of the STACK, so it never showed. Zeroing it here rather
+            // than correcting the lead keeps one honest measure — `refit`'s fit box and the slot
+            // become the same box — instead of two that must agree.
+            ...(horizontal ? { paddingLeft: 0, paddingRight: 0 } : null),
+          }}
         >
           {loading && <NotationSkeleton />}
           {error && <p className="status-bad mono">Could not render score: {error}</p>}
 
           {/* Sizer carries the scaled stack's footprint so the container scrolls the right distance;
-              centered when narrower than the viewport (auto margins collapse once wider). */}
-          <div ref={sizerRef} style={{ position: "relative", width: naturalW * paintView, height: naturalH * paintView, margin: "0 auto" }}>
+              centered when narrower than the viewport (auto margins collapse once wider) — and, when
+              the turn axis is sideways, centered ACROSS it too (see `crossLead`: `auto` margins do
+              nothing on the block axis, so the page would hang from the top of the port). */}
+          <div ref={sizerRef} style={{ position: "relative", width: naturalW * paintView, height: naturalH * paintView, margin: `${crossLead}px auto 0` }}>
             {/* The scaled layer — one transform over every page, so pinch costs nothing per page. */}
             <div ref={layerRef} style={{ position: "absolute", left: 0, top: 0, width: naturalW, height: naturalH, transform: `scale(${paintView})`, transformOrigin: "0 0" }}>
               {pages.map((pg, i) => {
