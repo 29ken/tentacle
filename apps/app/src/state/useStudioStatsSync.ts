@@ -1,7 +1,13 @@
 /**
- * Mirror the Studio's per-day practised minutes up to the account, so the
- * weekly leaderboard and the "hours practised" profile stat can show them. The
- * device stays the source of truth; this only pushes. Mounted once, in App.
+ * Two-way sync of the Studio's per-day practised minutes with the account, so
+ * the weekly leaderboard and the "hours practised" profile stat can show them
+ * — and so practice time belongs to the PLAYER rather than to one phone.
+ * Mounted once, in App.
+ *
+ * The device stays the source of truth for what it practised; the account is a
+ * MAX-merged mirror. We pull it once per sign-in and fold it in (max per day,
+ * never a sum — the mirror already contains this device's own pushes), then
+ * push on every whole minute as before.
  *
  * Runs while signed in. The signature is minute-resolution, so although the
  * clock accrues every second this only PUTs when a whole minute ticks over (or
@@ -12,11 +18,19 @@
  */
 import { useEffect, useRef } from "react";
 import { community } from "../api/community.ts";
+import { registerRestoreChannel, useSyncStatus } from "./syncStatus.ts";
 import { useCommunityAuth } from "./useCommunityAuth.ts";
 import { useStudioSession } from "./useStudioSession.ts";
 
 /** Only the recent tail is worth syncing (the leaderboard window is a week). */
 const SYNC_DAYS = 60;
+/** Re-attempt the pull while the server is unreachable. */
+const RESTORE_RETRY_MS = 8000;
+/** This module's restore channel — practice time is what Inky's growth stage
+ *  and the hours ladder are read from, so a once-ever decision must wait for
+ *  it (see syncStatus). Registered at module load. */
+const CHANNEL = "studio-minutes";
+registerRestoreChannel(CHANNEL);
 
 /** The recent per-day totals as whole minutes (dropping empty days). */
 function recentMinutes(daily: Record<string, number>): Record<string, number> {
@@ -80,4 +94,55 @@ export function useStudioStatsSync(): void {
       cancelled = true;
     };
   }, [token, minuteTick, setUser]);
+
+  // Restore: pull the account's mirrored minutes once per sign-in, MAX-merged
+  // into the device's own buckets.
+  //
+  // This used to be push-only, which quietly made practice time a property of
+  // the DEVICE: a second phone signed into the same account started its
+  // lifetime-hours clock at zero, so everything downstream of that clock —
+  // Inky's growth stage, the hours milestone ladder and its ceremonies —
+  // reset and replayed. Retries while the server is unreachable rather than
+  // reporting a zero-hours device as fully restored.
+  const restoredFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!token) {
+      restoredFor.current = null;
+      useSyncStatus.getState().markRestored(CHANNEL, null);
+      return;
+    }
+    if (restoredFor.current === token) return;
+    let cancelled = false;
+    let retry: number | undefined;
+    const attempt = async (): Promise<void> => {
+      let res: { minutes: Record<string, number>; total_minutes: number };
+      try {
+        res = await community.practiceMinutes(token);
+      } catch (e) {
+        // A server that predates this endpoint answers 404 — there is nothing
+        // to wait for, and retrying forever would leave the device permanently
+        // "still restoring", blocking everything gated on that (The Deep's
+        // adoption). Only a transient failure is worth another attempt.
+        const status = (e as { status?: number }).status;
+        if (status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+          if (!cancelled) {
+            restoredFor.current = token;
+            useSyncStatus.getState().markRestored(CHANNEL, token);
+          }
+          return;
+        }
+        if (!cancelled) retry = window.setTimeout(() => void attempt(), RESTORE_RETRY_MS);
+        return;
+      }
+      if (cancelled || useCommunityAuth.getState().token !== token) return;
+      useStudioSession.getState().restoreFromAccount(res.minutes ?? {}, res.total_minutes ?? 0);
+      restoredFor.current = token;
+      useSyncStatus.getState().markRestored(CHANNEL, token);
+    };
+    void attempt();
+    return () => {
+      cancelled = true;
+      if (retry !== undefined) window.clearTimeout(retry);
+    };
+  }, [token]);
 }
