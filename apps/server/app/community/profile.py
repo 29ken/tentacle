@@ -127,6 +127,37 @@ def update_practice_minutes(
     return {"total_minutes": total}
 
 
+@router.get("/me/practice-minutes")
+def read_practice_minutes(
+    days: int = Query(default=MAX_SYNC_DAYS, ge=1, le=MAX_SYNC_DAYS),
+    user: sqlite3.Row = Depends(consented_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """The account's own practised minutes — the recent per-day tail plus the
+    lifetime total.
+
+    The mirror used to be write-only, which made practice time a property of a
+    *device* rather than of the account: a second phone signed into the same
+    account started from zero hours, so anything on the lifetime-hours clock
+    (Inky's growth stage, the hours milestone ladder) reset and replayed. This
+    is the read side, so a fresh device can restore what the account already
+    practised.
+
+    ``total_minutes`` covers all of history; ``minutes`` is bounded to the recent
+    tail — enough for the today/week views without shipping years of buckets.
+    Ordered by day so the newest rows survive the cap.
+    """
+    rows = conn.execute(
+        "SELECT day, minutes FROM practice_minutes WHERE user_id = ? AND minutes > 0 "
+        "ORDER BY day DESC LIMIT ?",
+        (user["id"], days),
+    ).fetchall()
+    total = conn.execute(
+        "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes WHERE user_id = ?", (user["id"],)
+    ).fetchone()[0]
+    return {"minutes": {r["day"]: r["minutes"] for r in rows}, "total_minutes": total}
+
+
 @router.get("/leaderboard")
 def leaderboard(
     scope: str = Query(default="global", pattern="^(global|friends)$"),

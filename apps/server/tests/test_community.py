@@ -1427,6 +1427,48 @@ def test_practice_minutes_requires_auth(client):
     assert client.put("/community/me/practice-minutes", json={"minutes": {}}).status_code == 401
 
 
+def test_practice_minutes_read_back_for_a_fresh_device(client):
+    """The mirror is readable, so a second device restores the account's hours
+    instead of starting its lifetime clock at zero."""
+    auth, _ = register(client, "anna")
+    today, yesterday = _today(), _days_ago(1)
+    client.put(
+        "/community/me/practice-minutes",
+        json={"minutes": {today: 30, yesterday: 15}},
+        headers=auth,
+    )
+    r = client.get("/community/me/practice-minutes", headers=auth)
+    assert r.status_code == 200, r.text
+    assert r.json()["minutes"] == {today: 30, yesterday: 15}
+    assert r.json()["total_minutes"] == 45
+
+
+def test_practice_minutes_read_caps_to_the_recent_tail(client):
+    """`days` bounds the per-day map, newest first — but the lifetime total still
+    counts every day, so restoring a capped tail can't shrink the hours clock."""
+    auth, _ = register(client, "anna")
+    client.put(
+        "/community/me/practice-minutes",
+        json={"minutes": {_days_ago(n): 10 for n in range(5)}},
+        headers=auth,
+    )
+    body = client.get("/community/me/practice-minutes?days=2", headers=auth).json()
+    assert sorted(body["minutes"]) == sorted([_today(), _days_ago(1)])  # the newest two
+    assert body["total_minutes"] == 50  # …of five days practised
+
+
+def test_practice_minutes_read_is_private(client):
+    """One account's per-day tail is never served to another (or to a stranger)."""
+    assert client.get("/community/me/practice-minutes").status_code == 401
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+    client.put("/community/me/practice-minutes", json={"minutes": {_today(): 42}}, headers=auth_a)
+    assert client.get("/community/me/practice-minutes", headers=auth_b).json() == {
+        "minutes": {},
+        "total_minutes": 0,
+    }
+
+
 def test_leaderboard_global_ranks_by_minutes(client):
     auth_a, _ = register(client, "anna")
     auth_b, _ = register(client, "ben")
