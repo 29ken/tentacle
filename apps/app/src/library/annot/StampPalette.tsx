@@ -44,6 +44,7 @@ import {
   AddColorIcon,
   ChevronIcon,
   EraserIcon,
+  EraserPreciseIcon,
   FountainIcon,
   HandIcon,
   HighlighterIcon,
@@ -58,6 +59,18 @@ import { useDockDrag } from "./useDockDrag.ts";
 
 /** Which nib the pen button draws with — chosen in the pen's dropdown. */
 export type PenStyle = "ball" | "fountain";
+
+/**
+ * What the eraser takes — chosen in the eraser's dropdown.
+ *
+ *   stroke  — the whole mark under the tip goes. One stroke is one intention (a 2 that
+ *             should be a 3), and this stays the default because that is the edit this
+ *             audience makes most and the one that is fastest when it is right.
+ *   precise — only the part the eraser passed over, cutting the stroke and keeping the
+ *             rest. The mode for a phrase-long slur with one bad end, where whole-stroke
+ *             erase costs the whole slur. See `annot/erasePrecise.ts`.
+ */
+export type EraserMode = "stroke" | "precise";
 
 /**
  * The tools the bar can offer — every `penRouting.AnnotTool`, `text` included.
@@ -211,6 +224,14 @@ export interface StampPaletteProps {
   onTapeColorChange?: (color: string) => void;
   tapeStraight?: boolean;
   onTapeStraightChange?: (straight: boolean) => void;
+  /**
+   * What the eraser takes — whole strokes, or only what it passes over. When
+   * `onEraserModeChange` is absent the eraser has no dropdown and stays the whole-stroke
+   * one, so a surface that cannot cut strokes (it would have to accept marks being
+   * REPLACED, not just removed) simply does not offer the choice.
+   */
+  eraserMode?: EraserMode;
+  onEraserModeChange?: (mode: EraserMode) => void;
 }
 
 /** Does this armed tool tint its bar icon with the ink colour (so the bar answers "what will this
@@ -243,6 +264,8 @@ export function StampPalette({
   onTapeColorChange,
   tapeStraight = false,
   onTapeStraightChange,
+  eraserMode = "stroke",
+  onEraserModeChange,
 }: StampPaletteProps) {
   /** Which tool's dropdown is open, if any. Held rather than derived so the pen dropdown can stay
    *  open while you switch between ball and fountain inside it. Reset whenever the armed tool moves
@@ -266,6 +289,7 @@ export function StampPalette({
     if (t === "pen" || t === "fountain") return "pen";
     if (t === "highlighter") return "highlighter";
     if (t === "tape") return "tape";
+    if (t === "eraser") return onEraserModeChange ? "eraser" : null;
     return null;
   };
 
@@ -467,6 +491,42 @@ export function StampPalette({
         </div>
       )}
 
+      {openDropdown === "eraser" && (
+        <div style={dim(panelStyle(side, bottomInset, topInset))} onClick={(e) => e.stopPropagation()} role="group" aria-label="Eraser">
+          <div style={groupLabelStyle}>Eraser</div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 4 }}>
+            {(
+              [
+                { mode: "stroke", label: "Whole stroke", icon: <EraserIcon size={22} /> },
+                { mode: "precise", label: "Precise", icon: <EraserPreciseIcon size={22} /> },
+              ] as const
+            ).map((o) => (
+              <button
+                key={o.mode}
+                type="button"
+                aria-label={o.label}
+                aria-pressed={eraserMode === o.mode}
+                style={{ ...optionStyle(eraserMode === o.mode), gap: 6 }}
+                onClick={() => {
+                  onEraserModeChange?.(o.mode);
+                  onToolChange("eraser");
+                }}
+              >
+                {o.icon}
+                {o.label}
+              </button>
+            ))}
+          </div>
+          {/* One line, because the difference is not obvious from two eraser icons and the
+              cost of picking the wrong one is a slur the user has to redraw. */}
+          <div style={{ ...groupLabelStyle, opacity: 0.75, maxWidth: 220 }}>
+            {eraserMode === "precise"
+              ? "Rubs out only where you drag, cutting the stroke."
+              : "Removes the whole stroke you touch."}
+          </div>
+        </div>
+      )}
+
       <div
         style={dim(barStyle(side, bottomInset, topInset, drag))}
         onClick={(e) => e.stopPropagation()}
@@ -478,7 +538,13 @@ export function StampPalette({
         {tapeOffered && toolButton("tape", "Tape", <TapeIcon />, tool === "tape", true)}
         {toolButton("stamp", "Stamp", <StampGlyph symbol={stampSymbol} size={22} />, tool === "stamp", true)}
         {allowText && toolButton("text", "Text", <TextIcon />, tool === "text", false)}
-        {toolButton("eraser", "Erase", <EraserIcon />, tool === "eraser", false)}
+        {toolButton(
+          "eraser",
+          eraserMode === "precise" ? "Erase precisely" : "Erase",
+          eraserMode === "precise" ? <EraserPreciseIcon /> : <EraserIcon />,
+          tool === "eraser",
+          !!onEraserModeChange,
+        )}
 
         {/* The single "Draw with finger" toggle — GoodNotes' finger switch, and it replaces BOTH the
             old ✋ read tool and the ✐ Pencil-mode button. The Pencil ALWAYS draws; this decides only

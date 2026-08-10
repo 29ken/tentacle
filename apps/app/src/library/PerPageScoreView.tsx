@@ -2105,6 +2105,8 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
                   onAdd={annotation.onAdd}
                   onTextAt={annotation.onTextAt}
                   onErase={annotation.onErase}
+                  eraserMode={annotation.eraserMode}
+                  onReplace={annotation.onReplace}
                   onSkipped={annotation.onSkippedChange}
                   penSeen={penMode}
                   onPenSeen={notePenWriting}
@@ -2169,6 +2171,8 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
             onTapeColorChange={annotation.onTapeColorChange}
             tapeStraight={annotation.tapeStraight}
             onTapeStraightChange={annotation.onTapeStraightChange}
+            eraserMode={annotation.eraserMode}
+            onEraserModeChange={annotation.onEraserModeChange}
             canUndo={annotation.canUndo ?? false}
             canRedo={annotation.canRedo ?? false}
             onUndo={annotation.onUndo ?? (() => {})}
