@@ -136,6 +136,74 @@ export function removeMarks(doc: MarkDoc, ids: readonly string[]): MarkDoc {
 }
 
 /**
+ * One mark swapped for what a precision erase left of it.
+ *
+ * `with` is empty when the eraser covered the whole stroke, one when it trimmed an end, and
+ * several when it cut a hole in the middle — see `erasePrecise.precisionErase`, which
+ * produces exactly this.
+ */
+export interface MarkSplice {
+  id: string;
+  with: readonly Mark[];
+  /**
+   * Skip the tombstone for `id`.
+   *
+   * Set ONLY for an id this device minted moments ago and has not yet pushed anywhere — the
+   * intermediate pieces a single eraser drag makes and immediately re-cuts. No other device
+   * can hand such an id back, so a tombstone for it records an erase nobody could undo,
+   * while the drag would otherwise leave one tombstone per pointermove: hundreds of dead
+   * entries in a document that syncs, for a gesture the user experiences as one erase.
+   *
+   * Wrong-way risk is the reason it is opt-in and named for the precondition rather than
+   * for the saving: a skipped tombstone on an id that HAS been shared is the resurrection
+   * bug `Tombstone` exists to prevent.
+   */
+  unshared?: boolean;
+}
+
+/**
+ * Replace marks IN PLACE, each with zero or more successors, in one revision.
+ *
+ * IN PLACE is the whole reason this exists rather than an erase followed by adds. Marks
+ * render in document order and tape specifically exists to cover what came before it, so
+ * appending the pieces of a cut stroke would lift them above the tape laid over them — a
+ * silent re-layering of the page as a side effect of erasing. Splicing keeps every piece
+ * exactly where its parent was.
+ *
+ * Ids that match nothing are ignored, and an edit list that changes nothing returns `doc`
+ * itself — the same-reference no-op convention `commit` and the store's `apply` key off.
+ * Every id that genuinely leaves the document is tombstoned (unless `unshared`), by the
+ * same rule and for the same reason as `removeMarks`.
+ */
+export function spliceMarks(doc: MarkDoc, edits: readonly MarkSplice[]): MarkDoc {
+  if (edits.length === 0) return doc;
+  const byId = new Map<string, MarkSplice>();
+  for (const e of edits) if (e && e.id) byId.set(e.id, e);
+  if (byId.size === 0) return doc;
+
+  const marks: Mark[] = [];
+  const gone: string[] = [];
+  // An id can only be tombstoned if it is not also arriving as a successor — a caller that
+  // reuses one (this build's does not; see `precisionErase`) must not have it suppressed.
+  const kept = new Set<string>();
+  for (const e of byId.values()) for (const m of e.with) if (m && m.id) kept.add(m.id);
+
+  for (const m of doc.marks) {
+    const e = byId.get(m.id);
+    if (!e) {
+      marks.push(m);
+      continue;
+    }
+    if (!kept.has(m.id) && !e.unshared) gone.push(m.id);
+    for (const piece of e.with) marks.push(piece);
+  }
+  // Same-reference no-op test as `replaceMarks`: an edit whose successors ARE the marks it
+  // replaces changed nothing, and must not cost a history entry or a write.
+  if (marks.length === doc.marks.length && marks.every((m, i) => m === doc.marks[i])) return doc;
+  return gone.length > 0 ? erased(doc, marks, gone) : next(doc, marks);
+}
+
+/**
  * Replace the whole mark list in one revision — what the size-unlock migration commits, so
  * a re-anchoring of fifty strokes is ONE history step and one undo restores the pixel
  * originals. An identical list (same length, same references — what a migration with nothing
@@ -219,6 +287,25 @@ export function commit(h: History, doc: MarkDoc): History {
   // Bound from the OLD end: the most recent HISTORY_LIMIT steps are the ones anyone
   // will actually reach for.
   return { past: past.slice(-HISTORY_LIMIT), present: doc, future: [] };
+}
+
+/**
+ * Move the present WITHOUT pushing a history step — the rest of one continuous gesture.
+ *
+ * WHY A DRAG CANNOT BE ONE STEP PER SAMPLE. An eraser drag mutates the document on every
+ * pointermove it touches ink on: dozens of revisions for one sweep of the hand. Committed
+ * individually they are dozens of undo steps, so undoing "that erase" means tapping undo
+ * thirty times — and, worse, thirty samples of one drag push the `HISTORY_LIMIT` bound and
+ * throw away every genuine step before it. The precision eraser makes this acute (it edits
+ * on nearly every sample rather than only when it meets a new stroke), but the fix is the
+ * same for both erasers, so both use it.
+ *
+ * Redo is cleared for the same reason `commit` clears it: this IS an edit, it just belongs
+ * to the step already on the stack.
+ */
+export function amend(h: History, doc: MarkDoc): History {
+  if (doc === h.present) return h;
+  return { past: h.past, present: doc, future: [] };
 }
 
 /**
@@ -568,9 +655,17 @@ interface AnnotState {
   loading: boolean;
   /** Load a score's marks, flushing any pending write for the previous one first. */
   open: (scoreId: string) => Promise<void>;
-  /** Apply a pure mutation, commit it to history, and schedule a save. No-op mutations
-   *  (unknown id) fall out here without touching history or storage. */
-  apply: (fn: (doc: MarkDoc) => MarkDoc) => void;
+  /**
+   * Apply a pure mutation, commit it to history, and schedule a save. No-op mutations
+   * (unknown id) fall out here without touching history or storage.
+   *
+   * `gesture` folds a run of mutations into ONE undo step (see `amend`): pass the same
+   * token for every sample of one continuous gesture and a fresh one — any unique string —
+   * when the next begins. Omit it and the mutation is its own step, which also ENDS any
+   * open gesture, so a caller that never passes one is unaffected and a caller whose
+   * pointerup went missing cannot latch the history open.
+   */
+  apply: (fn: (doc: MarkDoc) => MarkDoc, gesture?: string) => void;
   undo: () => void;
   redo: () => void;
   /** Write pending changes now. Call on unmount and on backgrounding. */
@@ -616,9 +711,20 @@ export const useAnnot = create<AnnotState>((set, get) => {
     sync.queue(doc);
   };
 
+  /**
+   * The gesture token whose step is currently on top of the undo stack, if any.
+   *
+   * A module-level `let`, not store state: nothing renders on it, and putting it in the
+   * store would re-render every subscriber of `useAnnot` on each sample of a drag — the
+   * exact cost the imperative live-stroke painting exists to avoid.
+   */
+  let openGesture: string | null = null;
+
   /** Adopt a new history, saving only if it actually moved (undo at the end of the
-   *  stack returns the same object, and must not schedule a pointless write). */
+   *  stack returns the same object, and must not schedule a pointless write). Ends any
+   *  open gesture: an undo mid-drag has rewound past the step a later sample would amend. */
   const track = (h: History): void => {
+    openGesture = null;
     if (h === get().history) return;
     set({ history: h });
     record(h.present);
@@ -632,6 +738,7 @@ export const useAnnot = create<AnnotState>((set, get) => {
 
     open: async (scoreId) => {
       if (get().scoreId === scoreId) return;
+      openGesture = null; // a new document shares no gesture with the one being left
       await saver.flush();
       await sync.flush(); // the score being left must reach the account before the next
       set({ scoreId, loading: true, history: emptyHistory(emptyDoc(scoreId)) });
@@ -646,11 +753,15 @@ export const useAnnot = create<AnnotState>((set, get) => {
       void sync.pull(scoreId);
     },
 
-    apply: (fn) => {
+    apply: (fn, gesture) => {
       const h = get().history;
       const doc = fn(h.present);
       if (doc === h.present) return;
-      const nextH = commit(h, doc);
+      // The FIRST sample of a gesture commits a step like any other edit; the rest amend
+      // it. So an interrupted gesture still leaves exactly one undoable step, and a
+      // gesture whose end was never signalled ends by itself at the next unrelated edit.
+      const nextH = gesture !== undefined && gesture === openGesture ? amend(h, doc) : commit(h, doc);
+      openGesture = gesture ?? null;
       set({ history: nextH });
       record(nextH.present);
     },
