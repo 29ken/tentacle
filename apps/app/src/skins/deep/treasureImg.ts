@@ -1,10 +1,11 @@
 /**
  * The hoard, as toys. Ken's photoreal batch read as a different world from the
- * vinyl Inky, so every honor is now a stylised toy miniature shot on black and
- * cut to alpha — the same material language as the character.
+ * vinyl Inky, so every honor is a stylised toy miniature shot on black and cut
+ * to alpha — the same material language as the character.
  *
- * Four rungs are still awaiting their own piece and borrow the closest
- * relative, marked SUBSTITUTED; the den tints those so no two read alike.
+ * Every rung now has its own piece: the last four stand-ins (the siphonophore
+ * strand, the Beacon, the engraved limpet and the shore-worn pebble) were shot
+ * and cut, so nothing borrows a relative any more.
  */
 import pearl0 from "./img/ty-pearl-0.webp";
 import pearl1 from "./img/ty-pearl-1.webp";
@@ -26,6 +27,10 @@ import relic1 from "./img/ty-relic-1.webp";
 import relic2 from "./img/ty-relic-2.webp";
 import relic3 from "./img/ty-relic-3.webp";
 import relic4 from "./img/ty-relic-4.webp";
+import strand from "./img/ty-strand.webp";
+import beacon from "./img/ty-beacon.webp";
+import engraved from "./img/ty-engraved.webp";
+import pebble from "./img/ty-pebble.webp";
 
 /** artId → toy miniature. */
 export const TREASURE_IMG: Record<string, string> = {
@@ -43,23 +48,20 @@ export const TREASURE_IMG: Record<string, string> = {
   s3: light0, // sea glass with an ember in it
   s7: light1, // the netted float
   s14: light2, // the vial of plankton
-  s30: light2, // SUBSTITUTE: the siphonophore strand
+  s30: strand,
   s60: light3, // the lantern
   s100: light4, // the lighthouse lens
-  s200: light3, // SUBSTITUTE: the Beacon
+  s200: beacon,
   // the playing honors
   "aw-cowrie": shell4,
-  "aw-engraved": shell4, // SUBSTITUTE: an engraved limpet
+  "aw-engraved": engraved,
   "aw-vertebra": relic0,
   "aw-skull": relic1,
   "aw-shard": relic2,
   "aw-amphora": relic3,
   "aw-bell": relic4,
-  "aw-pebble": light0, // SUBSTITUTE: a shore-worn pebble
+  "aw-pebble": pebble,
 };
-
-/** Rungs wearing a stand-in — the den tints them so they stay distinct. */
-export const SUBSTITUTED = new Set(["s30", "s200", "aw-engraved", "aw-pebble"]);
 
 export function treasureImg(artId: string): string | undefined {
   return TREASURE_IMG[artId];
