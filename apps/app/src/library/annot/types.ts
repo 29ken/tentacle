@@ -157,6 +157,28 @@ export interface TextMark extends MarkBase {
 
 export type Mark = StampMark | InkMark | TextMark | TapeMark;
 
+/**
+ * A mark that was erased, remembered by id.
+ *
+ * WHY A DELETE HAS TO LEAVE A TRACE: marks sync across devices by UNION (see
+ * `markMerge.ts`) — the union is what lets a device that drew offline keep its work
+ * instead of having it overwritten. But union has exactly one failure mode, and it is
+ * erase. If the iPad erases a stroke while the phone still holds it, the next merge
+ * hands the stroke straight back and the erase silently undoes itself. A tombstone is
+ * the record that says "this id is gone on purpose", so the union can tell an erased
+ * mark from one it has not seen yet.
+ *
+ * Pruned after `TOMBSTONE_TTL_MS`, because the alternative is a list that grows forever
+ * on a heavily-edited page. The cost of pruning is that a device offline for longer than
+ * that can resurrect a mark it never learned was erased — the standard bargain, and 90
+ * days is far outside how long a player's second device plausibly stays dark.
+ */
+export interface Tombstone {
+  id: string;
+  /** ms since epoch, when the erase happened. */
+  at: number;
+}
+
 /** Every mark on one piece. `rev` increments on each committed change — the hook a later
  *  sync layer needs, recorded now so it is not retrofitted onto stored documents. */
 export interface MarkDoc {
@@ -165,6 +187,10 @@ export interface MarkDoc {
   scoreId: string;
   marks: Mark[];
   rev: number;
+  /** Ids erased from this document. Absent on documents written before sync existed, and
+   *  on documents nothing has ever been erased from — both mean "no tombstones", so every
+   *  reader must treat `undefined` and `[]` identically. */
+  deleted?: Tombstone[];
 }
 
 export const emptyDoc = (scoreId: string): MarkDoc => ({ scoreId, marks: [], rev: 0 });
