@@ -67,8 +67,9 @@ export function pxPerUnitFromPage(pageWidthPx: number, pageUnits: number): numbe
  *
  * WHY THIS IS A NAMED, TESTED FUNCTION rather than a field read at the call site. It used to be
  * `firstPageSvg.offsetHeight ?? host.offsetHeight` — and `offsetHeight` belongs to `HTMLElement`,
- * not to `SVGElement`, so an `<svg>` is under no obligation to have it. Measured in Blink it is
- * `undefined`, which means the `??` fired on EVERY render and the "page height" was really the
+ * not to `SVGElement`, so an `<svg>` simply does not have one. Verified in both engines that
+ * matter here (`"offsetHeight" in svg` is false in Blink AND in WebKit, i.e. in the WKWebView the
+ * app actually ships in), so the `??` fired on EVERY render and the "page height" was really the
  * height of the whole ARRANGEMENT: stacked, that is every row of the score (a 5-page piece
  * measured 3.16x one page); laid out sideways it is a single row, i.e. almost exactly one page.
  * The number therefore CHANGED WITH THE TURN AXIS and with the page count — so a mark stored as
