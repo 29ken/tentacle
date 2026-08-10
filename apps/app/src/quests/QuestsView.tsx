@@ -226,7 +226,13 @@ export function QuestsView() {
 /**
  * The home-screen widget strip: a compact streak tile (mini mascot + dots), a
  * this-week practice-time tile (the studio clock's Monday-started total), and a
- * today tile (quest count + level ring). One tap opens the Quests section.
+ * today tile (quest count + level ring).
+ *
+ * Signed in the strip is a READOUT, not a control: all three tiles used to be one
+ * big button that sent you to the account tab, which read as three buttons that
+ * all did the same surprising thing. It no longer takes a tap and carries no
+ * button affordance. Signed out the slot is still a genuine call to action — one
+ * "Sign in" card that opens Welcome — so that one stays a button.
  */
 export function HomeWidgets({ onOpen, onSignIn }: { onOpen: () => void; onSignIn?: () => void }) {
   const token = useCommunityAuth((s) => s.token);
@@ -270,7 +276,7 @@ export function HomeWidgets({ onOpen, onSignIn }: { onOpen: () => void; onSignIn
   const questColor = `hsl(${Math.round(questRatio * 130)}, 62%, ${Math.round(52 - questRatio * 9)}%)`;
 
   return (
-    <button className="home-widgets" onClick={onOpen} aria-label="Streak, practice time, quests and badges">
+    <div className="home-widgets">
       <span className="widget widget-streak">
         <Mini runs={runs} frozen={new Set(frozenDays)} />
       </span>
@@ -292,7 +298,7 @@ export function HomeWidgets({ onOpen, onSignIn }: { onOpen: () => void; onSignIn
         <span className="widget-sub">quests</span>
         <LevelRing xp={xp} size={44} />
       </span>
-    </button>
+    </div>
   );
 }
 
