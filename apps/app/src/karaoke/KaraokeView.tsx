@@ -1,10 +1,17 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowLeftIcon, ChevronRightIcon, PeopleIcon, PersonIcon, ShareIcon } from "../ui/icons.tsx";
 import { Mascot, StreakFlame, streakTier } from "../quests/widgets.tsx";
 import { useStudioSession } from "../state/useStudioSession.ts";
+import { useTheme } from "../state/useTheme.ts";
 import type { PracticeStep } from "../state/usePracticeSet.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
-import { formatDuration, formatPractisedTime, todayMs, weekMs } from "../state/studioTime.ts";
+import {
+  formatDuration,
+  formatPractisedTime,
+  todayMs,
+  weekMs,
+  type StudioVisibility,
+} from "../state/studioTime.ts";
 import { streakDays } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { useGamification } from "../state/useGamification.ts";
@@ -41,6 +48,18 @@ interface KaraokeViewProps {
  * the Friends/Everyone rooms back — presence and the room UI are untouched.
  */
 const SOCIAL_STUDIOS_ENABLED = false;
+
+/** How long the door's exit animation runs before the room opens. Must match
+ *  `deep-descent-out` in skins/deep.css — the class below is what plays it. */
+const DESCENT_MS = 380;
+
+function reducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
 
 /** One motivational line a day, rotating with the local calendar (stable for
  *  the whole day, fresh the next) — the door greets you, not a config screen. */
@@ -91,6 +110,25 @@ export function KaraokeView({
   const streakOverride = useStreakOverride((s) => s.value);
   const streak =
     streakOverride != null ? streakOverride : streakDays(runs, new Date(), new Set(frozenDays));
+  const skin = useTheme((s) => s.skin);
+  const [descending, setDescending] = useState(false);
+  const descentTimer = useRef<number | null>(null);
+  useEffect(() => () => clearTimeout(descentTimer.current ?? undefined), []);
+
+  /** Open the studio — after the door has played its exit, where it has one.
+   *  Only The Deep does: its door is a column of water and leaving it is a
+   *  descent (deep.css), so the light lifts away before the room arrives.
+   *  Every other skin would only be waiting, which reads as lag, so they go
+   *  straight in. */
+  const startStudio = (visibility: StudioVisibility) => {
+    if (skin !== "deep" || reducedMotion()) {
+      enterStudio(visibility);
+      return;
+    }
+    if (descending) return; // the second tap of a double-tap
+    setDescending(true);
+    descentTimer.current = window.setTimeout(() => enterStudio(visibility), DESCENT_MS);
+  };
 
   // The door is edge-to-edge ink, all the way under the iOS status bar — flip
   // the status text light while it shows, and put it back on the way out (same
@@ -138,7 +176,7 @@ export function KaraokeView({
     <div className="studio-door">
       {/* One ink surface for the whole page — rings behind, back arrow on top,
           the motivation block centred, and the start CTA at the foot. */}
-      <div className="studio-door-hero">
+      <div className={descending ? "studio-door-hero is-descending" : "studio-door-hero"}>
         <span className="studio-door-rings" aria-hidden="true" />
 
         <div className="studio-door-top">
@@ -194,7 +232,11 @@ export function KaraokeView({
             <>
               <span className="studio-door-label">Choose your room</span>
               <div className="studio-door-rooms">
-                <button className="studio-room-tile" onClick={() => enterStudio("private")}>
+                <button
+                  className="studio-room-tile"
+                  disabled={descending}
+                  onClick={() => startStudio("private")}
+                >
                   <span className="studio-room-ico" aria-hidden="true">
                     <PersonIcon />
                   </span>
@@ -204,8 +246,8 @@ export function KaraokeView({
 
                 <button
                   className="studio-room-tile"
-                  disabled={!signedIn}
-                  onClick={() => enterStudio("friends")}
+                  disabled={!signedIn || descending}
+                  onClick={() => startStudio("friends")}
                 >
                   <span className="studio-room-ico" aria-hidden="true">
                     <PeopleIcon />
@@ -216,8 +258,8 @@ export function KaraokeView({
 
                 <button
                   className="studio-room-tile wide"
-                  disabled={!signedIn}
-                  onClick={() => enterStudio("public")}
+                  disabled={!signedIn || descending}
+                  onClick={() => startStudio("public")}
                 >
                   <span className="studio-room-ico" aria-hidden="true">
                     <ShareIcon />
@@ -240,7 +282,11 @@ export function KaraokeView({
           ) : (
             <>
               <span className="studio-door-start-hint">A private room — no one watching.</span>
-              <button className="studio-door-start-btn" onClick={() => enterStudio("private")}>
+              <button
+                className="studio-door-start-btn"
+                disabled={descending}
+                onClick={() => startStudio("private")}
+              >
                 Start Studio
                 <ChevronRightIcon />
               </button>
