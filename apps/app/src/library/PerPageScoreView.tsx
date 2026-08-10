@@ -92,6 +92,7 @@ import { naturalPageBreaks } from "./layout/naturalBreaks.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { useReaderPrefs } from "../state/useReaderPrefs.ts";
 import { createPageTurn, flipLayerStyle, type PageTurn } from "./reader/pageFlip.ts";
+import { decoratePageWithMarks } from "./reader/pageMarks.ts";
 import { readSheetFacts } from "./layout/scoreMeasures.ts";
 import { resolveBreaks, type BreakOverrides } from "./layout/pageBreaks.ts";
 import { loadOverrides, saveOverrides, type BreakContext } from "./layout/breakOverrides.ts";
@@ -372,6 +373,14 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
             const got = inSlot.filter(Boolean);
             return got.length ? got : null;
           },
+          // The marks live in ONE overlay beside the pages, not inside them — see `pageMarks.ts`.
+          decoratePage: (copy, original) =>
+            decoratePageWithMarks(
+              copy,
+              cards.indexOf(original),
+              pageOriginsRef.current,
+              layerRef.current,
+            ),
         };
       });
     }
@@ -565,6 +574,10 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       // eslint-disable-next-line react-hooks/exhaustive-deps
       [pages.length, spreadActive, PAGE_W, pagePitch, horizontal, turnAxis],
     );
+    /** The same origins for the once-built page turn, whose reader callback closes over the first
+     *  render — a memo read there would be the mount-time arrangement forever. */
+    const pageOriginsRef = useRef(pageOrigins);
+    pageOriginsRef.current = pageOrigins;
     /**
      * What `MarkOverlay` resolves + places against: the merged snapshot's per-page scales, the
      * arrangement's origins, and the UNIFORM page box (pixel anchors normalise against it, so page-

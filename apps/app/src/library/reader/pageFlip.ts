@@ -88,6 +88,22 @@ export interface FlipReader {
   /** The page elements in a slot, in reading order — one, or two for a spread. Null when there is
    *  no such slot (past either end of the document), which is what stops a turn at the covers. */
   pagesIn: (slot: number) => HTMLElement[] | null;
+  /**
+   * Put back anything drawn OVER a page that does not live INSIDE it.
+   *
+   * A page copy is a clone of the page element, so it carries whatever that element contains and
+   * nothing else. That is the whole story for the scan reader, which portals each page's marks into
+   * a host inside its own wrapper — but the score readers keep ONE marks overlay spanning every
+   * page, because a stroke may cross a page seam and a drawing surface cut up per page could not
+   * accept one. Their page clones therefore arrived carrying the engraving and NONE of the player's
+   * annotations, so every marking vanished the instant a turn armed and reappeared when it landed:
+   * the reader's own pages are underneath the layer, and the layer showed unmarked copies.
+   *
+   * Called once per cloned page with the clone and the page it came from. Whatever the reader
+   * appends is positioned in the CLONE's own coordinates — i.e. the original's unscaled ones, since
+   * `placeFitted` scales the clone as a whole (see it for why).
+   */
+  decoratePage?: (copy: HTMLElement, original: HTMLElement) => void;
 }
 
 /**
@@ -320,6 +336,13 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
     // slot rests somewhere else, so a live rect has to be shifted by the difference — that single
     // correction is what lets a scene mix pages from two slots without either reader having to own a
     // notion of "screen".
+    /** A page copy: its pixels, plus whatever the reader draws over it (see `decoratePage`). ONE
+     *  door for every clone in the scene, so no face can be built that quietly loses the marks. */
+    const clonePage = (src: HTMLElement): HTMLElement => {
+      const copy = cloneWithPixels(src);
+      r.decoratePage?.(copy, src);
+      return copy;
+    };
     const hostRect = r.host.getBoundingClientRect();
     const at = axisH ? r.host.scrollLeft : r.host.scrollTop;
     const boxIn = (slot: number, el: HTMLElement): Box => {
@@ -387,8 +410,8 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
 
       const staysSrc = fwd ? fromPages[0] : fromPages[1];
       const revealSrc = fwd ? toPages[1] : toPages[0];
-      const stays = cloneWithPixels(staysSrc);
-      const revealed = cloneWithPixels(revealSrc);
+      const stays = clonePage(staysSrc);
+      const revealed = clonePage(revealSrc);
       placeFitted(stays, staysSrc, staysBox);
       placeFitted(revealed, revealSrc, revealBox);
       covered.appendChild(stays);
@@ -400,11 +423,11 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
       place(leaf, leafBox);
 
       const outSrc = fwd ? fromPages[1] : fromPages[0];
-      const outEl = cloneWithPixels(outSrc);
+      const outEl = clonePage(outSrc);
       const outLocal = { ...outBox, left: outBox.left - leafBox.left };
       placeFitted(outEl, outSrc, outLocal);
       const inSrc = fwd ? toPages[0] : toPages[1];
-      const inEl = cloneWithPixels(inSrc);
+      const inEl = clonePage(inSrc);
       const inLocal = {
         ...inBox,
         left: flipBackOffset(leafBox.left, leafBox.width, inBox.left, fwd),
@@ -424,7 +447,7 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
       const underPages = plan.frontIsOutgoing ? toPages : fromPages;
 
       for (const pg of underPages) {
-        const copy = cloneWithPixels(pg);
+        const copy = clonePage(pg);
         placeFitted(copy, pg, boxIn(underSlot, pg));
         // A FORWARD turn's underlay is the destination, hidden flat under the leaf until it rises. A
         // BACK turn's is the page you are reading — visible from the first frame, and covered when
@@ -437,7 +460,7 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
       const paper = union(leafBoxes);
       front = makeFace(
         leafPages.map((pg, i) => {
-          const copy = cloneWithPixels(pg);
+          const copy = clonePage(pg);
           placeFitted(copy, pg, leafBoxes[i]);
           return copy;
         }),

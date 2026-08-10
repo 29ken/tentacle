@@ -757,6 +757,12 @@ export function MarkOverlay({
   return (
     <svg
       ref={svgRef}
+      // Named so a reader can FIND this layer without knowing how its own DOM is arranged. The
+      // score readers keep ONE overlay spanning every page (a stroke may cross a page seam, so the
+      // drawing surface cannot be cut up per page), which means a clone of a page carries the
+      // engraving and none of the player's marks — see `pageFlip.decoratePage`, which puts them
+      // back on the turning leaf.
+      className="mark-overlay"
       width={hostSize.width}
       height={hostSize.height}
       viewBox={`0 0 ${hostSize.width} ${hostSize.height}`}
