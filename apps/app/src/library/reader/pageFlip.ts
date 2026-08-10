@@ -141,6 +141,40 @@ const place = (el: HTMLElement, box: Box): void => {
   } as CSSProperties);
 };
 
+/**
+ * Put a CLONE where its original appears, keeping the original's own internal layout.
+ *
+ * A page is not always drawn at its layout size. The score reader lays its cards out at engraving
+ * size and puts the whole stack under one `scale()` (that is what makes a pinch cost one transform
+ * instead of one per page), so a card's on-screen box is its layout box times the reader's scale —
+ * and everything INSIDE it, down to the engraved SVG, is sized in the unscaled units. Stretching the
+ * clone to the on-screen box would therefore leave its contents at the wrong size inside it.
+ *
+ * So the clone keeps its natural box and is scaled by the ratio the original is scaled by, which we
+ * can simply measure: computed style ignores transforms, `getBoundingClientRect` does not. A reader
+ * that draws its pages 1:1 (the scan reader) gets a ratio of 1 and a plain placement.
+ *
+ * Measured off COMPUTED STYLE rather than `offsetWidth`, and scaled per axis rather than uniformly.
+ * `offsetWidth` is rounded to a whole pixel, so on a reader drawn at 0.6× the derived ratio is a
+ * hair wrong and the landed page sits a fraction of a pixel off its original — invisible to the eye,
+ * but it breaks the one property this whole file is built on (both ends of the arc identical to the
+ * reader) and therefore the only check that can prove it.
+ */
+const placeFitted = (copy: HTMLElement, original: HTMLElement, box: Box): void => {
+  const cs = getComputedStyle(original);
+  const natW = parseFloat(cs.width) || original.offsetWidth;
+  const natH = parseFloat(cs.height) || original.offsetHeight;
+  const sx = natW > 0 ? box.width / natW : 1;
+  const sy = natH > 0 ? box.height / natH : 1;
+  if (Math.abs(sx - 1) < 0.0001 && Math.abs(sy - 1) < 0.0001) {
+    place(copy, box);
+    return;
+  }
+  place(copy, { ...box, width: natW, height: natH });
+  copy.style.transform = `scale(${sx}, ${sy})`;
+  copy.style.transformOrigin = "0 0";
+};
+
 /** The smallest box containing all of these. */
 const union = (boxes: Box[]): Box => {
   const l = Math.min(...boxes.map((b) => b.left));
@@ -351,10 +385,12 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
       const [leftBox, rightBox] = fwd ? [staysBox, outBox] : [outBox, staysBox];
       const spine = (leftBox.left + leftBox.width + rightBox.left) / 2;
 
-      const stays = cloneWithPixels(fwd ? fromPages[0] : fromPages[1]);
-      const revealed = cloneWithPixels(fwd ? toPages[1] : toPages[0]);
-      place(stays, staysBox);
-      place(revealed, revealBox);
+      const staysSrc = fwd ? fromPages[0] : fromPages[1];
+      const revealSrc = fwd ? toPages[1] : toPages[0];
+      const stays = cloneWithPixels(staysSrc);
+      const revealed = cloneWithPixels(revealSrc);
+      placeFitted(stays, staysSrc, staysBox);
+      placeFitted(revealed, revealSrc, revealBox);
       covered.appendChild(stays);
       reveal.appendChild(revealed);
 
@@ -363,15 +399,17 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
         : { left: 0, top: 0, width: Math.max(1, spine), height: h };
       place(leaf, leafBox);
 
-      const outEl = cloneWithPixels(fwd ? fromPages[1] : fromPages[0]);
+      const outSrc = fwd ? fromPages[1] : fromPages[0];
+      const outEl = cloneWithPixels(outSrc);
       const outLocal = { ...outBox, left: outBox.left - leafBox.left };
-      place(outEl, outLocal);
-      const inEl = cloneWithPixels(fwd ? toPages[0] : toPages[1]);
+      placeFitted(outEl, outSrc, outLocal);
+      const inSrc = fwd ? toPages[0] : toPages[1];
+      const inEl = cloneWithPixels(inSrc);
       const inLocal = {
         ...inBox,
         left: flipBackOffset(leafBox.left, leafBox.width, inBox.left, fwd),
       };
-      place(inEl, inLocal);
+      placeFitted(inEl, inSrc, inLocal);
       front = makeFace([outEl], false, plan.axis, outLocal);
       back = makeFace([inEl], true, plan.axis, inLocal);
       shadowBox = outLocal;
@@ -387,7 +425,7 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
 
       for (const pg of underPages) {
         const copy = cloneWithPixels(pg);
-        place(copy, boxIn(underSlot, pg));
+        placeFitted(copy, pg, boxIn(underSlot, pg));
         // A FORWARD turn's underlay is the destination, hidden flat under the leaf until it rises. A
         // BACK turn's is the page you are reading — visible from the first frame, and covered when
         // the leaf comes down on it.
@@ -400,7 +438,7 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
       front = makeFace(
         leafPages.map((pg, i) => {
           const copy = cloneWithPixels(pg);
-          place(copy, leafBoxes[i]);
+          placeFitted(copy, pg, leafBoxes[i]);
           return copy;
         }),
         false,
@@ -418,7 +456,7 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
         leafPages.map((pg, i) => {
           const blank = pg.cloneNode(false) as HTMLElement;
           blank.replaceChildren();
-          place(blank, mirror(leafBoxes[i]));
+          placeFitted(blank, pg, mirror(leafBoxes[i]));
           return blank;
         }),
         true,
