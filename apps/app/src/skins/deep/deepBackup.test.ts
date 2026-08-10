@@ -14,7 +14,12 @@ import {
   type DeepBackup,
 } from "./deepBackup.ts";
 
-function backup(over: Partial<DeepBackup> = {}): DeepBackup {
+interface BackupOver {
+  ledger?: Partial<DeepBackup["ledger"]>;
+  awards?: Partial<DeepBackup["awards"]>;
+}
+
+function backup(over: BackupOver = {}): DeepBackup {
   const e = emptyDeepBackup();
   return { ledger: { ...e.ledger, ...over.ledger }, awards: { ...e.awards, ...over.awards } };
 }
