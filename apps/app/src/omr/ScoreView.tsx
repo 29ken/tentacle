@@ -725,6 +725,16 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
    *  when the fingers lift. */
   const sizerRef = useRef<HTMLDivElement>(null);
   const scaledLayerRef = useRef<HTMLDivElement>(null);
+  /**
+   * The scrollport ACROSS the turn axis, in on-screen px — what the sheet must be centered in.
+   *
+   * ALONG the axis the slot arithmetic centers each turn unit (see `horizLeadIn`); ACROSS it the
+   * sizer's `auto` margins do it — but those only work on the INLINE axis. Turning sideways makes
+   * the cross axis the BLOCK one, where `auto` resolves to 0 and the page hangs from the top of the
+   * port with the whole leftover below it. Measured in `refit` (the one place that reads the box)
+   * and read back during render for the sizer's top margin. Twin of `PerPageScoreView`'s.
+   */
+  const availCrossRef = useRef(0);
   // The engraved geometry, rebuilt once per real render (never per zoom — that is the point).
   const [frozen, setFrozen] = useState<FrozenSnapshot | null>(null);
   const frozenRef = useRef<FrozenSnapshot | null>(null);
@@ -1192,6 +1202,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       ) ?? pageFit;
     fitRef.current = readFit;
     setFit(readFit);
+    // What the CROSS axis has to give — the sizer's top margin centers the sheet in it when the
+    // turn axis is sideways (see `availCrossRef`); the inline axis is `margin: 0 auto`'s job.
+    availCrossRef.current = horizontalRef.current ? availH : availW;
     // The slot: one scrollport along the turn axis at this fit — see `slotAlongRef`. Guarded so a
     // sub-pixel drift cannot ping-pong with the re-measure it triggers.
     const port = horizontalRef.current ? wrap.clientWidth : wrap.clientHeight;
@@ -3065,6 +3078,17 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
    */
   const paintView = pinchActiveRef.current ? viewRef.current : view;
 
+  /**
+   * Half the CROSS-axis leftover, so a sideways-turning reader sits its page in the middle of the
+   * glass instead of hanging it from the top. Zero when the axis is up-down (the cross axis is then
+   * the inline one, already centered by `auto`) and zero once the sheet is TALLER than the port — a
+   * zoomed-in page must pan from its own top edge, not from a margin. `availCrossRef` is written by
+   * `refit`, which also publishes the fit that re-renders this.
+   */
+  const crossLead = horizontal
+    ? Math.max(0, Math.round((availCrossRef.current - natural.height * paintView) / 2))
+    : 0;
+
   return (
     // `position: relative` so the tool bar and the page-turn panel anchor to the VIEWER rather
     // than to the scroll container — a child of `.score-wrap` would scroll away with the sheet.
@@ -3153,6 +3177,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           ...(immersive
             ? { flex: "1 1 auto", minHeight: 0, maxHeight: "none", marginTop: 0, borderRadius: 0 }
             : {}),
+          // NO padding along the TURN AXIS. `.score-wrap`'s 12px inset the scrolled content from the
+          // port's leading edge while the slot is measured from the PORT itself — so sideways every
+          // page sat exactly one padding to the RIGHT of centre (and, at the end of the scroll, the
+          // same distance left of it: along the axis the padding is pure scrollable slop). Stacked,
+          // that inset is symmetric about the whole column and never showed. Zeroing it here rather
+          // than correcting `horizLeadIn` keeps ONE honest measure — the fit box and the slot become
+          // the same box — instead of two that have to agree.
+          ...(horizontal ? { paddingLeft: 0, paddingRight: 0 } : null),
         }}
         title={
           onSeekBeat && seekOnTap
@@ -3176,8 +3208,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
             width: natural.width * paintView,
             height: natural.height * paintView,
             // Pull the page's top margin (and, on a preview that drew more than one line,
-            // everything below the first) out of the clipped box.
-            margin: previewWindow ? `${-previewWindow.top}px auto 0` : "0 auto",
+            // everything below the first) out of the clipped box. Otherwise: centered on the inline
+            // axis by `auto`, and — turning sideways, where the cross axis is the block one and
+            // `auto` does nothing — by `crossLead` on the block axis too.
+            margin: previewWindow ? `${-previewWindow.top}px auto 0` : `${crossLead}px auto 0`,
           }}
         >
           {/* The frozen surface. Everything anchored to the engraving is a child of this
