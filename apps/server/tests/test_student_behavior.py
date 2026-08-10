@@ -49,6 +49,20 @@ def client(monkeypatch):
         yield c
 
 
+def _poll_rebuild(client, job_id, auth, tries=200):
+    """Wait out the async rebuild job. Twin of the helper in `test_student.py` — this module
+    keeps its own `client`/`register` too, so it stands alone rather than importing a sibling."""
+    import time
+
+    status = None
+    for _ in range(tries):
+        status = client.get(f"/student/rebuild/{job_id}", headers=auth).json()
+        if status["status"] in ("done", "error"):
+            return status
+        time.sleep(0.05)
+    raise AssertionError(f"rebuild job {job_id} did not finish: {status}")
+
+
 def register(client, username="misha"):
     r = client.post(
         "/community/register",
@@ -531,7 +545,16 @@ def test_hypotheses_flow_through_api_and_survive_rebuild(client):
     ids = {h["id"] for h in model["hypotheses"]}
     assert {"practice_cadence", "focus_window", "tool_affinity"} <= ids
 
-    client.post("/student/rebuild", headers=auth)
+    # Rebuild is a 202 + a background thread, so this MUST be waited on. Reading the model
+    # without waiting races the replay (the hypotheses are re-derived from cleared
+    # projections), and the delete below then races it in the database: the replay's inserts
+    # and the erase take the student tables in different orders, which Postgres resolves as
+    # `DeadlockDetected` — a CI flake that only shows up when the box is loaded enough for the
+    # thread to still be running three requests later.
+    r = client.post("/student/rebuild", headers=auth)
+    assert r.status_code == 202, r.text
+    assert _poll_rebuild(client, r.json()["job_id"], auth)["status"] == "done"
+
     rebuilt = client.get("/student/model", headers=auth).json()
     assert {h["id"] for h in rebuilt["hypotheses"]} == ids  # deterministic recompute
 
