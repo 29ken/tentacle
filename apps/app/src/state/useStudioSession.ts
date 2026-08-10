@@ -31,6 +31,7 @@ import {
   BREAK_LIMIT_MS,
   emptyTotals,
   pruneDaily,
+  restoreTotals,
   STUDIO_VERSION,
   todayMs,
   type StudioTotals,
@@ -267,6 +268,9 @@ interface StudioState {
   resume: () => void;
   /** Add practiced time to today's bucket + lifetime (throttled persist). */
   accrue: (ms: number) => void;
+  /** Fold the account's mirrored practice time in (see useStudioStatsSync).
+   *  MAX-merged, so it only ever adds and a repeat restore is a no-op. */
+  restoreFromAccount: (minutes: Record<string, number>, lifetimeMinutes: number) => void;
   /** Force-write totals to disk now (e.g. on app background). */
   flush: () => void;
 }
@@ -520,6 +524,13 @@ export const useStudioSession = create<StudioState>((set, get) => {
       const sessionMs = get().sessionMs + ms;
       setStudioListenerActiveMs(sessionMs); // keep the listener's fatigue clock in step
       set({ totals, sessionMs });
+    },
+
+    restoreFromAccount: (minutes, lifetimeMinutes) => {
+      const totals = restoreTotals(get().totals, minutes, lifetimeMinutes);
+      if (totals === get().totals) return;
+      persistTotals({ totals, breakTotals: get().breakTotals }, true);
+      set({ totals });
     },
 
     flush: () => persistTotals({ totals: get().totals, breakTotals: get().breakTotals }, true),

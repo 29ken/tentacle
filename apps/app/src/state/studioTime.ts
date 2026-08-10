@@ -66,6 +66,40 @@ export function weekMs(totals: StudioTotals, d: Date = new Date()): number {
   return weekDayKeys(d).reduce((sum, k) => sum + (totals.daily[k] ?? 0), 0);
 }
 
+/**
+ * Fold the account's mirrored practice time back into this device's totals.
+ *
+ * MAX per day, never a sum: the mirror is itself MAX-merged server-side, so the
+ * days it returns already include this device's own pushes — adding them would
+ * count the same afternoon twice. Max also makes a repeated restore a no-op,
+ * and means a stale mirror can never shrink what the device knows.
+ *
+ * `lifetimeMs` is its own accumulator (the day buckets are capped at
+ * MAX_DAILY_DAYS, so they can't be summed to get it), and the account's total
+ * covers all of history rather than just the returned tail — so it takes the
+ * larger of the two.
+ */
+export function restoreTotals(
+  cur: StudioTotals,
+  minutes: Record<string, number>,
+  lifetimeMinutes: number,
+): StudioTotals {
+  const daily = { ...cur.daily };
+  let changed = false;
+  for (const [day, mins] of Object.entries(minutes)) {
+    const ms = Math.max(0, mins) * 60_000;
+    if (ms > (daily[day] ?? 0)) {
+      daily[day] = ms;
+      changed = true;
+    }
+  }
+  const lifetimeMs = Math.max(cur.lifetimeMs, Math.max(0, lifetimeMinutes) * 60_000);
+  // Identity when the mirror had nothing new — the caller skips a needless
+  // write, and a retried restore stays a genuine no-op.
+  if (!changed && lifetimeMs === cur.lifetimeMs) return cur;
+  return pruneDaily({ daily, lifetimeMs });
+}
+
 /** Drop the oldest day buckets beyond MAX_DAILY_DAYS (lifetimeMs is untouched). */
 export function pruneDaily(totals: StudioTotals, keep: number = MAX_DAILY_DAYS): StudioTotals {
   const keys = Object.keys(totals.daily);

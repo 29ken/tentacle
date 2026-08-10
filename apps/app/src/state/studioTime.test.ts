@@ -12,7 +12,9 @@ import {
   formatPractisedTime,
   formatSpan,
   LOBBY_LABEL,
+  MAX_DAILY_DAYS,
   pruneDaily,
+  restoreTotals,
   type StudioSegment,
   tallyStudioActivity,
   todayMs,
@@ -261,5 +263,58 @@ describe("studioTime — activity tally", () => {
     expect(tallyStudioActivity(buildStudioTimeline([], 600_000))).toEqual([
       { kind: "lobby", label: LOBBY_LABEL, iconKey: LOBBY_LABEL, totalMs: 600_000 },
     ]);
+  });
+});
+
+describe("studioTime — restoring the account's mirrored minutes", () => {
+  const MIN = 60_000;
+
+  it("gives a fresh device the account's hours instead of starting at zero", () => {
+    // The bug this exists for: practice time was push-only, so a second phone
+    // began life with a zero lifetime clock — and everything read off that
+    // clock (Inky's growth stage, the hours ladder) started over.
+    const t = restoreTotals(emptyTotals(), { "2026-08-01": 30, "2026-08-02": 45 }, 6000);
+    expect(t.daily["2026-08-01"]).toBe(30 * MIN);
+    expect(t.lifetimeMs).toBe(6000 * MIN);
+  });
+
+  it("takes the MAX per day, never a sum — the mirror already holds our pushes", () => {
+    // Adding would count the same afternoon twice: the server MAX-merges what
+    // this very device sent it.
+    const cur = { daily: { "2026-08-01": 40 * MIN }, lifetimeMs: 40 * MIN };
+    expect(restoreTotals(cur, { "2026-08-01": 40 }, 40).daily["2026-08-01"]).toBe(40 * MIN);
+  });
+
+  it("never shrinks what the device knows (a stale mirror can't erase today)", () => {
+    const cur = { daily: { "2026-08-01": 50 * MIN }, lifetimeMs: 90 * MIN };
+    const t = restoreTotals(cur, { "2026-08-01": 10 }, 12);
+    expect(t.daily["2026-08-01"]).toBe(50 * MIN);
+    expect(t.lifetimeMs).toBe(90 * MIN);
+  });
+
+  it("is identity when the mirror has nothing new — no write, no re-render", () => {
+    const once = restoreTotals(emptyTotals(), { "2026-08-01": 30 }, 30);
+    expect(restoreTotals(once, { "2026-08-01": 30 }, 30)).toBe(once);
+  });
+
+  it("keeps the lifetime total even when the returned tail is capped", () => {
+    // `days` bounds the per-day map but `total_minutes` covers all of history,
+    // so restoring a capped tail must not cap the hours clock.
+    expect(restoreTotals(emptyTotals(), { "2026-08-02": 20 }, 100_000).lifetimeMs).toBe(100_000 * MIN);
+  });
+
+  it("still prunes to the day-bucket cap", () => {
+    const minutes: Record<string, number> = {};
+    for (let i = 0; i < MAX_DAILY_DAYS + 50; i++) {
+      minutes[`day-${String(i).padStart(5, "0")}`] = 10;
+    }
+    const kept = Object.keys(restoreTotals(emptyTotals(), minutes, 10).daily);
+    expect(kept).toHaveLength(MAX_DAILY_DAYS);
+  });
+
+  it("ignores a negative minute count rather than trusting it", () => {
+    const t = restoreTotals(emptyTotals(), { "2026-08-01": -5 }, -1);
+    expect(t.daily["2026-08-01"] ?? 0).toBe(0);
+    expect(t.lifetimeMs).toBe(0);
   });
 });
