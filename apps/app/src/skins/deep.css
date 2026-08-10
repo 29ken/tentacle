@@ -568,6 +568,21 @@ html[data-skin="deep"] .inky-img {
   position: relative;
   display: block;
   aspect-ratio: 1;
+  /* THE FAINT SQUARE AROUND HIM — do not delete this line.
+     Every canvas he is drawn on wears a glow (`drop-shadow`), and every one of
+     them also drifts or swims by `transform`. That animation makes iOS give the
+     ANIMATED element a compositing layer the size of its own box — and then it
+     clips the glow to that box. His render only leaves ~5% of the canvas clear
+     around him, so a 40px glow on a 280px box runs straight off the edge and
+     comes back cut: a faint teal rectangle, exactly the sprite's box, brightest
+     along the bottom where the shadow's offset pushes it hardest. Poking him
+     used to be the only cure — the dart animation grows the layer's bounds, so
+     the clip stops biting until the layer is rebuilt.
+     Giving the FILTERED element a layer of its own is the fix: WebKit then
+     sizes that layer to include the glow's outsets, so there is nothing to clip
+     against. Measured on an iPad simulator — the box edge goes from a 8.6-level
+     step to nothing, before and after a background/foreground trip. */
+  will-change: filter;
 }
 /* the base render fills the box; the face parts placed over it must NOT be
    caught by this rule, or every one of them stretches to the whole canvas */
