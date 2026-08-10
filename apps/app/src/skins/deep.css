@@ -1677,3 +1677,221 @@ html[data-skin="deep"] .ink-face-opt img {
     transform: translate(4%, -6%) scale(0.98, 1.02);
   }
 }
+
+/* ============================================================================
+   THE STUDIO DOOR — the descent (karaoke/KaraokeView.tsx `.studio-door`)
+   ----------------------------------------------------------------------------
+   The Deep's three plates already say surface (ceremony), stage (home) and
+   ledge (den) — somewhere to stand, every one of them. The studio is the only
+   place you go to *stay under* for an hour, so its door is the water in
+   between: open mid-column, no floor, the surface light already far above and
+   narrowing, motes rising past you because you are sinking.
+
+   Everything here paints the CLASSIC door markup — no DOM of its own. The
+   hero's existing `.studio-door-rings` span (absolute, inset 0, aria-hidden)
+   stops being classic's sound rings and becomes the water; its ::before is the
+   mote field and its ::after the scrim the CTA sits on.
+
+   This also rights an inversion. Every child of the hero paints from
+   --md-on-primary (text, chips, back button, the Start pill's fill) and
+   --md-primary (that pill's ink) — and in the abyss --md-primary is pale mint
+   (#d7f3ee), so the door came out a near-white slab in a pure-black skin, the
+   one blinding screen in The Deep. Overriding those two tokens on the hero
+   repaints the whole door in one place, in both appearances.
+   ========================================================================== */
+
+/* ---- the water's own values ---- */
+html[data-skin="deep"] {
+  /* Day is the sunlit column — you can still see the blue you came down
+     through. Both variants stay dark enough to carry the cream text the door
+     already assumed. */
+  --sk-door-ink: #0e3d4e;
+  --sk-door-deep: #061e28;
+  --sk-door-text: #f2fbf9;
+  --sk-door-lit: 52%; /* how much of the surface reaches this depth */
+}
+html[data-skin="deep"].dark {
+  /* Night is the abyss: the light is a rumour and the foot of the screen is
+     effectively black, so the Start pill is the only lit thing near you. */
+  --sk-door-ink: #06202e;
+  --sk-door-deep: #01070c;
+  --sk-door-text: #eaf6f4;
+  --sk-door-lit: 34%;
+}
+
+/* the ink behind everything — including any overscroll gap, which classic
+   paints with --md-primary and would flash pale mint at the top of a pull */
+html[data-skin="deep"] .tab-main:has(.studio-door) {
+  background: var(--sk-door-deep);
+}
+html[data-skin="deep"] .studio-door-hero {
+  /* the two tokens the whole door is drawn from (see the header) */
+  --md-primary: var(--sk-door-deep);
+  --md-on-primary: var(--sk-door-text);
+  /* Deepening down the screen: you are looking into it, not at it. When Ken's
+     render lands this gains `url(./deep/img/descent.jpg) center / cover` in
+     front of the gradient, and nothing else in this section changes. */
+  background:
+    linear-gradient(
+      180deg,
+      var(--sk-door-ink) 0%,
+      color-mix(in srgb, var(--sk-door-ink) 62%, var(--sk-door-deep)) 38%,
+      var(--sk-door-deep) 82%
+    )
+    var(--sk-door-deep);
+  color: var(--sk-door-text);
+}
+
+/* ---- the light, far above ----
+   Wide across the whole top and gone by a third of the way down, so it reads
+   as a surface you have already left rather than a lamp in the room. Composed
+   across the full width and out of the centre on purpose: this screen crops
+   hard in landscape, and the motto sits dead centre. */
+html[data-skin="deep"] .studio-door-rings {
+  background:
+    /* the bright core of it, dead overhead and narrow — this is what makes it
+       a surface you are under rather than a vignette */
+    radial-gradient(
+      46% 26% at 50% -6%,
+      color-mix(in srgb, var(--sk-ray) var(--sk-door-lit), transparent) 0%,
+      color-mix(in srgb, var(--sk-ray) calc(var(--sk-door-lit) * 0.4), transparent) 42%,
+      transparent 78%
+    ),
+    /* and its spill, all the way across, gone by a third of the way down */
+      radial-gradient(
+        150% 34% at 50% -14%,
+        color-mix(in srgb, var(--sk-ray) calc(var(--sk-door-lit) * 0.5), transparent) 0%,
+        color-mix(in srgb, var(--sk-ray) calc(var(--sk-door-lit) * 0.24), transparent) 30%,
+        color-mix(in srgb, var(--sk-ray) calc(var(--sk-door-lit) * 0.08), transparent) 52%,
+        transparent 76%
+      ),
+    radial-gradient(
+      64% 44% at 50% -4%,
+      color-mix(in srgb, var(--sk-hero-glow) 11%, transparent),
+      transparent 76%
+    );
+  transition:
+    transform 380ms var(--emph),
+    opacity 380ms var(--emph);
+}
+
+/* ---- the motes, rising ----
+   ONE tile, 420×620, carrying ten scattered dots — not three small lattices.
+   That first attempt read as a dotted grid on the phone, because any tile
+   narrower than the screen repeats across it and the eye finds the columns
+   instantly. At 420px the tile is wider than the viewport, so nothing repeats
+   sideways at all, and at 620px tall it repeats about once below the fold.
+   The field travels exactly one tile height, which is what makes the loop
+   seamless, and it hangs one tile below the box so the bottom is never bare. */
+html[data-skin="deep"] .studio-door-rings::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 -620px;
+  background-image:
+    radial-gradient(circle at 11% 7%, color-mix(in srgb, var(--sk-mote) 62%, transparent) 0 1.2px, transparent 2px),
+    radial-gradient(circle at 63% 14%, color-mix(in srgb, var(--sk-mote) 38%, transparent) 0 0.8px, transparent 1.5px),
+    radial-gradient(circle at 29% 23%, color-mix(in srgb, var(--sk-mote) 50%, transparent) 0 1px, transparent 1.7px),
+    radial-gradient(circle at 86% 31%, color-mix(in srgb, var(--sk-mote) 34%, transparent) 0 0.7px, transparent 1.4px),
+    radial-gradient(circle at 47% 39%, color-mix(in srgb, var(--sk-mote) 58%, transparent) 0 1.1px, transparent 1.9px),
+    radial-gradient(circle at 7% 52%, color-mix(in srgb, var(--sk-mote) 42%, transparent) 0 0.9px, transparent 1.6px),
+    radial-gradient(circle at 72% 61%, color-mix(in srgb, var(--sk-mote) 55%, transparent) 0 1.3px, transparent 2.1px),
+    radial-gradient(circle at 36% 74%, color-mix(in srgb, var(--sk-mote) 36%, transparent) 0 0.8px, transparent 1.5px),
+    radial-gradient(circle at 91% 86%, color-mix(in srgb, var(--sk-mote) 48%, transparent) 0 1px, transparent 1.7px),
+    radial-gradient(circle at 19% 93%, color-mix(in srgb, var(--sk-mote) 30%, transparent) 0 0.7px, transparent 1.3px);
+  background-size: 420px 620px;
+  animation: deep-descent-motes 46s linear infinite;
+}
+
+/* ---- the foot ----
+   The CTA lands on solid ink whatever the water is doing above it. Eased the
+   same way .sk-banner's fades are — evenly spaced stops band visibly on a
+   near-black gradient this tall. */
+html[data-skin="deep"] .studio-door-rings::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 46%;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--sk-door-deep) 0%, transparent) 0%,
+    color-mix(in srgb, var(--sk-door-deep) 6%, transparent) 20%,
+    color-mix(in srgb, var(--sk-door-deep) 19%, transparent) 40%,
+    color-mix(in srgb, var(--sk-door-deep) 40%, transparent) 60%,
+    color-mix(in srgb, var(--sk-door-deep) 68%, transparent) 80%,
+    color-mix(in srgb, var(--sk-door-deep) 88%, transparent) 100%
+  );
+}
+
+/* the pill is the only lit thing down here — give it the water's own glow
+   rather than classic's drop shadow, which has nothing to fall on */
+html[data-skin="deep"] .studio-door-start-btn {
+  box-shadow: 0 0 34px -6px color-mix(in srgb, var(--sk-hero-glow) 55%, transparent);
+}
+
+/* ---- entering: the light recedes above you --------------------------------
+   Not a page transition — a descent. The surface layer lifts out of frame and
+   dims while the content it lit fades with it, and the room underneath fades
+   up to meet it (`.studio`, below). KaraokeView sets `is-descending` and opens
+   the session a beat later; DESCENT_MS there must match 380ms here. */
+html[data-skin="deep"] .studio-door-hero.is-descending .studio-door-rings {
+  transform: translateY(-9%);
+  opacity: 0.2;
+}
+html[data-skin="deep"] .studio-door-hero.is-descending .studio-door-top,
+html[data-skin="deep"] .studio-door-hero.is-descending .studio-door-main,
+html[data-skin="deep"] .studio-door-hero.is-descending .studio-door-start {
+  animation: deep-descent-out 380ms var(--emph) both;
+}
+/* the Start pill is what you pressed — it holds a beat longer than the rest,
+   so the press has somewhere to land before the dark takes it */
+html[data-skin="deep"] .studio-door-hero.is-descending .studio-door-start {
+  animation-delay: 60ms;
+}
+
+/* ---- arriving: you settle into the room ---- */
+html[data-skin="deep"] .studio {
+  animation: deep-descent-in 460ms var(--emph) both;
+}
+
+@keyframes deep-descent-motes {
+  from { transform: translateY(0); }
+  to { transform: translateY(-620px); }
+}
+@keyframes deep-descent-out {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(10px); }
+}
+@keyframes deep-descent-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* the water still deepens and the room still arrives — nothing drifts, and
+     KaraokeView skips its delay entirely, so these only cover the frame in
+     between */
+  html[data-skin="deep"] .studio-door-rings::before {
+    animation: none;
+  }
+  html[data-skin="deep"] .studio-door-hero.is-descending .studio-door-rings {
+    transform: none;
+  }
+  html[data-skin="deep"] .studio-door-hero.is-descending .studio-door-top,
+  html[data-skin="deep"] .studio-door-hero.is-descending .studio-door-main,
+  html[data-skin="deep"] .studio-door-hero.is-descending .studio-door-start {
+    animation-name: deep-descent-out-calm;
+  }
+  html[data-skin="deep"] .studio {
+    animation-name: deep-descent-in-calm;
+  }
+}
+@keyframes deep-descent-out-calm {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes deep-descent-in-calm {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
