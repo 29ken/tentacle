@@ -33,6 +33,8 @@
 import { Capacitor } from "@capacitor/core";
 import { Directory, Encoding, Filesystem } from "@capacitor/filesystem";
 import { create } from "zustand";
+import { addTombstones, parseTombstones } from "./markMerge.ts";
+import { createMarkSync } from "./markSync.ts";
 import { emptyDoc, type Mark, type MarkDoc } from "./types.ts";
 
 // --- constants: the open decisions, named -----------------------------------
@@ -64,6 +66,21 @@ export const HISTORY_LIMIT = 50;
 export const SAVE_DEBOUNCE_MS = 400;
 
 /**
+ * How long UPLOADS to the account are coalesced, in ms.
+ *
+ * An order of magnitude above the local write, because the two guard against different
+ * risks. Losing a stroke to a process kill is unacceptable, so the disk write is eager.
+ * Losing the last three seconds of uploads is not: the device still holds the document
+ * and pushes it on the next flush or open. At 400ms a single scribbled fingering would be
+ * a dozen requests; 3s folds a burst of stamps, and a whole ink stroke, into one.
+ *
+ * Lives here beside `SAVE_DEBOUNCE_MS` — the two are only meaningful in comparison — and
+ * is passed INTO `createMarkSync` rather than read from it, which is what keeps the
+ * import cycle between these two modules free of a top-level read. See `MarkSyncDeps`.
+ */
+export const PUSH_DEBOUNCE_MS = 3000;
+
+/**
  * Fields `updateMark` refuses to patch.
  *
  * `id` is the unit of erase and the key every other lookup uses, so letting a patch
@@ -88,10 +105,22 @@ export function addMark(doc: MarkDoc, m: Mark): MarkDoc {
   return next(doc, [...doc.marks, m]);
 }
 
+/**
+ * Next revision with `marks` replaced AND the erased ids tombstoned.
+ *
+ * Every erase goes through here so none can forget to leave a trace: without a tombstone
+ * the union in `markMerge.ts` treats the gap as "the other device has a mark I lack" and
+ * hands the erased mark back, days later, on the other device. That failure is invisible
+ * at the moment it is caused, so the record has to be automatic rather than remembered.
+ */
+function erased(doc: MarkDoc, marks: Mark[], ids: readonly string[]): MarkDoc {
+  return { ...next(doc, marks), deleted: addTombstones(doc, ids, Date.now()) };
+}
+
 /** Remove one mark by id. Unknown id returns `doc` unchanged (same reference). */
 export function removeMark(doc: MarkDoc, id: string): MarkDoc {
   const marks = doc.marks.filter((m) => m.id !== id);
-  return marks.length === doc.marks.length ? doc : next(doc, marks);
+  return marks.length === doc.marks.length ? doc : erased(doc, marks, [id]);
 }
 
 /** Remove several marks in one revision — what an eraser drag produces. Ids that match
@@ -99,7 +128,11 @@ export function removeMark(doc: MarkDoc, id: string): MarkDoc {
 export function removeMarks(doc: MarkDoc, ids: readonly string[]): MarkDoc {
   const kill = new Set(ids);
   const marks = doc.marks.filter((m) => !kill.has(m.id));
-  return marks.length === doc.marks.length ? doc : next(doc, marks);
+  if (marks.length === doc.marks.length) return doc;
+  // Tombstone only what was actually here: ids that matched nothing are not erases, and
+  // recording them would suppress a mark of that id arriving later from another device.
+  const gone = doc.marks.filter((m) => kill.has(m.id)).map((m) => m.id);
+  return erased(doc, marks, gone);
 }
 
 /**
@@ -312,9 +345,17 @@ export function parseDocWithLoss(
   });
   const rev = typeof obj.rev === "number" && Number.isFinite(obj.rev) && obj.rev >= 0 ? obj.rev : 0;
   // Spread `obj` first so unknown TOP-LEVEL fields from a future version survive too,
-  // then pin the three fields this build owns. `scoreId` comes from the key, not the
+  // then pin the fields this build owns. `scoreId` comes from the key, not the
   // payload: the key is where the file was found, so it is the truth.
-  return { doc: { ...obj, scoreId, marks, rev }, repairedIds, droppedEntries };
+  const doc: MarkDoc = { ...obj, scoreId, marks, rev } as MarkDoc;
+  // Tombstones are normalized rather than passed through: they SUPPRESS marks during a
+  // merge, so a malformed entry here silently hides someone's work. An absent or unusable
+  // list means "nothing erased", and the field is dropped entirely rather than left as an
+  // empty array, so a document with no erases serializes exactly as it did before.
+  const deleted = parseTombstones(obj.deleted);
+  if (deleted) doc.deleted = deleted;
+  else delete doc.deleted;
+  return { doc, repairedIds, droppedEntries };
 }
 
 // --- storage ----------------------------------------------------------------
@@ -556,12 +597,31 @@ export const useAnnot = create<AnnotState>((set, get) => {
     if (!ok) set({ saveFailed: true });
   });
 
+  /**
+   * The account lane. Local storage and the account are written from the same places but
+   * on different clocks — see markSync.ts. `saveFailed` is deliberately NOT raised by an
+   * upload failure: the warning it drives means "your markings are not saved", and they
+   * are, on this device; a server that cannot be reached is not data loss.
+   */
+  const sync = createMarkSync({
+    merge: (fn) => get().apply(fn),
+    current: () => get().history.present,
+    openScoreId: () => get().scoreId,
+    delayMs: PUSH_DEBOUNCE_MS,
+  });
+
+  /** Persist a document to both tiers — disk now-ish, account later. */
+  const record = (doc: MarkDoc): void => {
+    saver.queue(doc);
+    sync.queue(doc);
+  };
+
   /** Adopt a new history, saving only if it actually moved (undo at the end of the
    *  stack returns the same object, and must not schedule a pointless write). */
   const track = (h: History): void => {
     if (h === get().history) return;
     set({ history: h });
-    saver.queue(h.present);
+    record(h.present);
   };
 
   return {
@@ -573,11 +633,17 @@ export const useAnnot = create<AnnotState>((set, get) => {
     open: async (scoreId) => {
       if (get().scoreId === scoreId) return;
       await saver.flush();
+      await sync.flush(); // the score being left must reach the account before the next
       set({ scoreId, loading: true, history: emptyHistory(emptyDoc(scoreId)) });
       const doc = await loadDoc(scoreId);
       // A second `open` may have won while this read was in flight; don't clobber it.
       if (get().scoreId !== scoreId) return;
       set({ history: emptyHistory(doc), loading: false });
+      // Deliberately NOT awaited: the reader opens on the device's copy immediately and
+      // the account's half folds in when it arrives. Blocking the open on a network round
+      // trip would make every score wait on the slowest connection, and offline it would
+      // wait for the timeout — for a feature whose whole promise is local-first.
+      void sync.pull(scoreId);
     },
 
     apply: (fn) => {
@@ -586,12 +652,15 @@ export const useAnnot = create<AnnotState>((set, get) => {
       if (doc === h.present) return;
       const nextH = commit(h, doc);
       set({ history: nextH });
-      saver.queue(nextH.present);
+      record(nextH.present);
     },
 
     undo: () => track(undo(get().history)),
     redo: () => track(redo(get().history)),
-    flush: () => saver.flush(),
+    flush: async () => {
+      await saver.flush();
+      await sync.flush();
+    },
   };
 });
 

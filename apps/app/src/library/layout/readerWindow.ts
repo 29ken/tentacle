@@ -76,7 +76,7 @@ export const pagesToRender = (
  * and the worst case we ship to (largest viewport × DPR 2):
  *
  *   host box                1024 × 1298 CSS px (viewport minus the reader's safe-area padding)
- *   one page slot           1008 × 1282 CSS px (minus PAGE_GAP)
+ *   one page slot           1008 × 1282 CSS px (minus PAGE_MARGIN)
  *   fitted page, aspect 1.29        994 × 1282 CSS px   (HEIGHT-limited, not width-limited)
  *   canvas @ DPR_CAP = 2           1988 × 2564 = 5.1M px
  *   backing store (RGBA, 4 B/px)   5.1M × 4      ≈ 20.4 MB

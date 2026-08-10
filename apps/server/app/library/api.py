@@ -28,7 +28,7 @@ from ..scoring.score_pipeline import (
 )
 from .. import db_pg, scorefile
 from ..community.api import current_user  # imports are owner-scoped; community owns auth
-from . import catalog, difficulty, userdb
+from . import catalog, difficulty, marksdb, userdb
 from .mxl import read_musicxml
 from .providers import REGISTRY, get_provider
 from .providers.user import _row as user_provider_row  # one row-shaper, not two
@@ -415,6 +415,178 @@ def delete_import(ext_id: str, user=Depends(current_user)) -> dict:
     if not rows:
         raise HTTPException(404, "score not found")
     return {"deleted": True}
+
+
+# --- annotation sync -------------------------------------------------------------
+# Marks follow the ACCOUNT, not the device. See marksdb.py for why these are their
+# own rows rather than another slice of /community/me/state.
+#
+# NOTE ON ROUTE SHAPE: `score_id` is a QUERY parameter, not a path segment, and these
+# routes are registered ABOVE the `/{source}/{ext_id}` catch-all below. Both are
+# deliberate. A scoreId is an opaque client string — "pdmx:abc", a 64-char content
+# hash, or a provider id that may itself contain "/" — so putting it in the path
+# would collide with the catch-all and break on ids containing a slash.
+
+
+class MarkDocIn(BaseModel):
+    score_id: str
+    doc: str
+    rev: int = 0
+
+
+class MarkDocOut(BaseModel):
+    score_id: str
+    doc: str
+    rev: int
+    updated_at: str
+
+
+class MarkIndexRow(BaseModel):
+    score_id: str
+    rev: int
+    updated_at: str
+
+
+MAX_SCORE_ID = 200
+
+
+def _clean_score_id(score_id: str) -> str:
+    sid = (score_id or "").strip()
+    if not sid or len(sid) > MAX_SCORE_ID:
+        raise HTTPException(400, "bad score id")
+    return sid
+
+
+@router.get("/marks", response_model=list[MarkIndexRow])
+def list_marks(user=Depends(current_user)) -> list[MarkIndexRow]:
+    """Every annotated score this account holds, as (score_id, rev, updated_at).
+
+    The cheap half of sync: a device can see what exists and what changed without
+    dragging every document's full text down. Deliberately excludes `doc`.
+    """
+    if not marksdb.configured():
+        return []
+    conn = marksdb.connect()
+    try:
+        rows = conn.execute(
+            "SELECT score_id, rev, updated_at FROM user_marks WHERE user_id = ? "
+            "ORDER BY updated_at DESC",
+            (int(user["id"]),),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [
+        MarkIndexRow(score_id=r["score_id"], rev=int(r["rev"]), updated_at=r["updated_at"])
+        for r in rows
+    ]
+
+
+@router.get("/marks/doc", response_model=MarkDocOut | None)
+def get_marks(score_id: str = Query(...), user=Depends(current_user)) -> MarkDocOut | None:
+    """This account's marks for one score, or null when it has never been annotated.
+
+    Null rather than 404: "no marks yet" is the overwhelmingly common answer and it
+    is not an error — the reader opens on a clean page. Making the client catch an
+    exception for the normal case invites it to swallow real failures too.
+    """
+    sid = _clean_score_id(score_id)
+    if not marksdb.configured():
+        return None
+    conn = marksdb.connect()
+    try:
+        row = conn.execute(
+            "SELECT score_id, doc, rev, updated_at FROM user_marks "
+            "WHERE user_id = ? AND score_id = ?",
+            (int(user["id"]), sid),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    return MarkDocOut(
+        score_id=row["score_id"], doc=row["doc"], rev=int(row["rev"]), updated_at=row["updated_at"]
+    )
+
+
+@router.put("/marks/doc", response_model=MarkDocOut)
+def put_marks(body: MarkDocIn, user=Depends(current_user)) -> MarkDocOut:
+    """Store this account's merged marks for one score.
+
+    Guarded by `rev`, which is monotonic per document on the device. A write whose
+    rev is BELOW what is stored is rejected with 409 and the stored document is
+    returned in the detail, so the caller can merge it in and retry rather than
+    silently losing whichever device was slower. Equal revs are allowed through:
+    the client merges local+remote before pushing, so a same-rev write is that
+    merge being written back, not a stale overwrite.
+    """
+    sid = _clean_score_id(body.score_id)
+    if not marksdb.configured():
+        raise HTTPException(503, "annotation sync isn't available on this server")
+    size = len(body.doc.encode("utf-8"))
+    if marksdb.MAX_MARK_BYTES and size > marksdb.MAX_MARK_BYTES:
+        raise HTTPException(413, "that score's markings are too large to store")
+
+    conn = marksdb.connect()
+    try:
+        if marksdb.MAX_MARK_TOTAL_BYTES:
+            other = marksdb.usage(conn, int(user["id"]), exclude_score_id=sid)
+            if other + size > marksdb.MAX_MARK_TOTAL_BYTES:
+                raise HTTPException(413, "your markings are using too much space")
+        # Upsert guarded on rev, in one atomic statement: insert when absent, else
+        # overwrite only when the stored rev is not ahead of ours. A rejected write
+        # applies nothing, so RETURNING is empty and we fall through to the 409.
+        # `updated_at` repeats the column DEFAULT's expression because ON CONFLICT
+        # DO UPDATE does not re-apply defaults — without it, an updated row would
+        # keep the timestamp of its original insert and the index read would report
+        # every re-save as unchanged.
+        row = conn.execute(
+            "INSERT INTO user_marks (user_id, score_id, doc, rev, bytes) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(user_id, score_id) DO UPDATE SET "
+            "doc = excluded.doc, rev = excluded.rev, bytes = excluded.bytes, "
+            "updated_at = to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') "
+            "WHERE user_marks.rev <= excluded.rev "
+            "RETURNING score_id, doc, rev, updated_at",
+            (int(user["id"]), sid, body.doc, int(body.rev), size),
+        ).fetchone()
+        conn.commit()  # close() rolls back anything uncommitted (db_pg)
+        if row is None:
+            stored = conn.execute(
+                "SELECT score_id, doc, rev, updated_at FROM user_marks "
+                "WHERE user_id = ? AND score_id = ?",
+                (int(user["id"]), sid),
+            ).fetchone()
+            raise HTTPException(
+                409,
+                {
+                    "message": "those markings changed on another device; merge and retry",
+                    "doc": stored["doc"] if stored else None,
+                    "rev": int(stored["rev"]) if stored else 0,
+                },
+            )
+    finally:
+        conn.close()
+    return MarkDocOut(
+        score_id=row["score_id"], doc=row["doc"], rev=int(row["rev"]), updated_at=row["updated_at"]
+    )
+
+
+@router.delete("/marks/doc")
+def delete_marks(score_id: str = Query(...), user=Depends(current_user)) -> dict:
+    """Drop this account's marks for one score. Scoped by user_id in the WHERE."""
+    sid = _clean_score_id(score_id)
+    if not marksdb.configured():
+        raise HTTPException(503, "annotation sync isn't available on this server")
+    conn = marksdb.connect()
+    try:
+        rows = conn.execute(
+            "DELETE FROM user_marks WHERE user_id = ? AND score_id = ? RETURNING id",
+            (int(user["id"]), sid),
+        ).fetchall()
+        conn.commit()
+    finally:
+        conn.close()
+    return {"deleted": bool(rows)}
 
 
 @router.get("/{source}/{ext_id}", response_model=LibraryScore)
