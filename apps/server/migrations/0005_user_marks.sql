@@ -6,8 +6,12 @@
 -- the practice_state blob (per-score, hot, and far too large for that 6MB cap).
 --
 -- Mirrors marksdb.init_db() — keep the two in step (see migrations/README.md).
+--
+-- Schema-qualified: 0001_initial (a pg_dump) resets search_path to '' for the runner's
+-- session, so an unqualified name would not resolve here. (marksdb.init_db needs no
+-- qualification — it runs on the app's own connection, with a normal search_path.)
 
-CREATE TABLE IF NOT EXISTS user_marks (
+CREATE TABLE IF NOT EXISTS public.user_marks (
     id          SERIAL PRIMARY KEY,
     -- Community user id (the owner). No FK: separate database.
     user_id     INTEGER NOT NULL,
@@ -28,8 +32,8 @@ CREATE TABLE IF NOT EXISTS user_marks (
 
 -- One document per (owner, score). Also the upsert's conflict target.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_user_marks_owner_score
-    ON user_marks(user_id, score_id);
+    ON public.user_marks (user_id, score_id);
 
 -- The sync index read ("what changed since I last looked") is owner + time.
 CREATE INDEX IF NOT EXISTS idx_user_marks_owner_updated
-    ON user_marks(user_id, updated_at);
+    ON public.user_marks (user_id, updated_at);
