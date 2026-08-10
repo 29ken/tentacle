@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { markScoreId, originsFromRects, pxPerUnitFromPage } from "./readerGeometry.ts";
+import {
+  markScoreId,
+  originsFromRects,
+  pageHeightFromRect,
+  pxPerUnitFromPage,
+} from "./readerGeometry.ts";
 
 const rect = (left: number, top: number, width = 400, height = 600) => ({ left, top, width, height });
 
@@ -86,5 +91,37 @@ describe("markScoreId", () => {
 
   it("separates two pieces that share an id across sources", () => {
     expect(markScoreId({ source: "imslp", id: "1" })).not.toBe(markScoreId({ source: "pdmx", id: "1" }));
+  });
+});
+
+describe("pageHeightFromRect", () => {
+  /** The frozen A4 page at the default size: 1440 canonical px wide, ~2036 tall. */
+  const CANONICAL_H = 2036.4;
+
+  it("un-scales the measured rect back into the frozen rendering's pixels", () => {
+    // The pages ride a CSS transform, so a 2036px page measures 763px on the glass at 0.375.
+    expect(pageHeightFromRect(rect(0, 0, 540, 763.65), 0.375, CANONICAL_H)).toBeCloseTo(2036.4, 1);
+  });
+
+  it("is the same height however the pages are ARRANGED — the whole point", () => {
+    // One page's rect is one page's rect: stacked five deep or laid out in a sideways row, the
+    // page is the same size, so the divisor a mark's y fraction is stored with cannot move.
+    const stacked = pageHeightFromRect(rect(0, 0, 540, 763.65), 0.375, CANONICAL_H);
+    const sideways = pageHeightFromRect(rect(1263, 43, 540, 763.65), 0.375, CANONICAL_H);
+    expect(sideways).toBe(stacked);
+  });
+
+  it("falls back to ONE canonical page, never to a host that grows with the page count", () => {
+    // The regression: `host.offsetHeight` was 6445 for a 5-page stack — 3.16x a page — so a mark
+    // stored at 20% down its page was drawn at 63% of it, and re-drawn somewhere else again the
+    // moment the reader was turned sideways.
+    expect(pageHeightFromRect(null, 0.375, CANONICAL_H)).toBe(CANONICAL_H);
+    expect(pageHeightFromRect(undefined, 0.375, CANONICAL_H)).toBe(CANONICAL_H);
+    expect(pageHeightFromRect(rect(0, 0, 540, 0), 0.375, CANONICAL_H)).toBe(CANONICAL_H);
+  });
+
+  it("treats a missing or degenerate view scale as 1:1 rather than dividing by zero", () => {
+    expect(pageHeightFromRect(rect(0, 0, 540, 2036.4), 0, CANONICAL_H)).toBeCloseTo(2036.4, 1);
+    expect(pageHeightFromRect(rect(0, 0, 540, 2036.4), -1, CANONICAL_H)).toBeCloseTo(2036.4, 1);
   });
 });
