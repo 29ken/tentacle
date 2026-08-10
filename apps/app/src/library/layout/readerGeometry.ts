@@ -62,6 +62,39 @@ export function pxPerUnitFromPage(pageWidthPx: number, pageUnits: number): numbe
 }
 
 /**
+ * ONE PAGE's height in content px, measured off that page's own rect — the denominator every
+ * `pixel` (page-frame) anchor is stored and resolved against.
+ *
+ * WHY THIS IS A NAMED, TESTED FUNCTION rather than a field read at the call site. It used to be
+ * `firstPageSvg.offsetHeight ?? host.offsetHeight` — and `offsetHeight` belongs to `HTMLElement`,
+ * not to `SVGElement`, so an `<svg>` is under no obligation to have it. Measured in Blink it is
+ * `undefined`, which means the `??` fired on EVERY render and the "page height" was really the
+ * height of the whole ARRANGEMENT: stacked, that is every row of the score (a 5-page piece
+ * measured 3.16x one page); laid out sideways it is a single row, i.e. almost exactly one page.
+ * The number therefore CHANGED WITH THE TURN AXIS and with the page count — so a mark stored as
+ * "20% down its page" was written with one divisor and read back with another, and every
+ * annotation jumped the moment the reader was turned the other way (measured: 20% became 63%,
+ * and 80% became 253%, i.e. off the page and clipped away entirely).
+ *
+ * The invariant, stated once so it cannot rot again: this is the height of A PAGE. It must never
+ * be derived from the host, the scroller, or anything else whose size depends on how many pages
+ * there are or how they are arranged.
+ *
+ * `viewScale` converts the client rect (screen px — the pages ride a CSS transform) back into
+ * the frozen rendering's own pixels. A degenerate rect falls back to the caller's canonical page
+ * height, which is still A PAGE.
+ */
+export function pageHeightFromRect(
+  pageRect: RectLike | null | undefined,
+  viewScale: number,
+  canonicalPageHeightPx: number,
+): number {
+  const scale = viewScale > 0 ? viewScale : 1;
+  const measured = pageRect && pageRect.height > 0 ? pageRect.height / scale : 0;
+  return measured > 0 ? measured : canonicalPageHeightPx;
+}
+
+/**
  * Storage key for one piece's marks.
  *
  * Deliberately the same shape as `api/client.ts`'s `timelineKey` base — `builtin:<id>` for a

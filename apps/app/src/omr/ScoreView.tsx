@@ -93,6 +93,7 @@ import { SectionBracket } from "../library/layout/SectionBracket.tsx";
 import { naturalPageBreaks } from "../library/layout/naturalBreaks.ts";
 import { leftPageOfRow, PAGES_PER_ROW, rowOfPage } from "../library/layout/spreadRows.ts";
 import { pageAtBeat, pageStartBeats } from "../library/layout/cursorPaging.ts";
+import { pageHeightFromRect } from "../library/layout/readerGeometry.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { pageIndexAt, pageTopFor } from "../library/layout/pageAlign.ts";
 import { readSheetFacts } from "../library/layout/scoreMeasures.ts";
@@ -473,6 +474,19 @@ const TURN_TAP_SLOP_PX = 10;
 const FILL_BAND_LOW = 0.85;
 const DERIVE_EPSILON = 1.5;
 const MAX_DERIVE_ITERS = 3;
+
+/**
+ * How wide one OPEN BOOK is, in canonical px — two leaves, and NO gutter between them.
+ *
+ * Ken's rule, and it is what the stacked arrangement always did: there the host is exactly two
+ * pages wide, so a row's leaves sit flush and the opening reads as one sheet of paper folded
+ * once. Turning sideways used to slip `PAGE_SEAM_PX` between them, so the SAME score showed a
+ * gap one way round and none the other. A page card carries its own hairline edge and drop
+ * shadow (see `.score-immersive [id^="osmdCanvasPage"]`), so the join is still legible without
+ * spending 16px on it — and this is exactly the width `fitSpreadContain` fits, which the old
+ * seam quietly overflowed.
+ */
+const spreadWidePx = (pageWidthPx: number): number => pageWidthPx * PAGES_PER_ROW;
 
 /**
  * Cache fetched MusicXML by URL so re-opening a score (or remounting after a
@@ -919,7 +933,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
    */
   const slotAlongRef = useRef(0);
   const [slotTick, setSlotTick] = useState(0);
-  /** The minimum visible seam between two turn units, canonical px — the floor under the slot. */
+  /** The minimum visible seam between two turn units, canonical px — the floor under the slot.
+   *  BETWEEN turn units only: the two leaves INSIDE one open book touch (see `spreadWidePx`). */
   const PAGE_SEAM_PX = 16;
   /**
    * How far into its slot a sideways turn unit is shifted so it sits CENTERED — the PDF reader's
@@ -933,7 +948,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     const slot = slotAlongRef.current;
     if (!(slot > 0)) return 0;
     const pageW = frozenPageWidthPx(effectiveUnitsRef.current);
-    const unit = spreadRef.current ? pageW * 2 + PAGE_SEAM_PX : pageW;
+    const unit = spreadRef.current ? spreadWidePx(pageW) : pageW;
     const seam = Math.max(PAGE_SEAM_PX, Math.round(slot - unit));
     return Math.max(0, Math.floor(seam / 2));
   }, []);
@@ -974,7 +989,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     // can never peek into this one's screen. Floored at a visible seam: a page taller than the
     // port (the landscape width-fill) still reads as separate sheets.
     const seamAfterPage = Math.max(PAGE_SEAM_PX, Math.round(slot - (horiz ? pageW : pageH)));
-    const seamAfterSpread = Math.max(PAGE_SEAM_PX, Math.round(slot - (pageW * 2 + PAGE_SEAM_PX)));
+    const seamAfterSpread = Math.max(PAGE_SEAM_PX, Math.round(slot - spreadWidePx(pageW)));
     host.style.whiteSpace = horiz ? "nowrap" : "";
     const wraps = host.querySelectorAll<HTMLElement>('[id^="osmdCanvasPage"]');
     wraps.forEach((w, i) => {
@@ -989,13 +1004,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       w.style.whiteSpace = horiz ? "normal" : "";
       if (horiz) {
         // Sideways: the slot's leftover is SPLIT around each unit so it sits centered (the lead-in
-        // before it, the rest after). In a spread the unit is the open book: the lead precedes the
-        // LEFT leaf, a small gutter binds the pair, and the remainder follows the RIGHT leaf.
+        // before it, the rest after). In a spread the unit is the open BOOK: the lead precedes the
+        // LEFT leaf, the two leaves TOUCH (no gutter — the stacked arrangement has never had one,
+        // and one opening should read the same either way), and the remainder follows the RIGHT
+        // leaf.
         const lead = horizLeadIn();
         if (on) {
           w.style.marginLeft = i % 2 === 0 ? `${lead}px` : "0px";
-          w.style.marginRight =
-            i % 2 === 0 ? `${PAGE_SEAM_PX}px` : `${Math.max(0, seamAfterSpread - lead)}px`;
+          w.style.marginRight = i % 2 === 0 ? "0px" : `${Math.max(0, seamAfterSpread - lead)}px`;
         } else {
           w.style.marginLeft = `${lead}px`;
           w.style.marginRight = `${Math.max(0, seamAfterPage - lead)}px`;
@@ -1324,10 +1340,20 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       const r = el.getBoundingClientRect();
       return { x: (r.left - hostRect.left) / scale, y: (r.top - hostRect.top) / scale };
     });
-    const first = svgs[0];
+    /**
+     * ONE PAGE's box — what every `pixel` (page-frame) anchor is a fraction of, so it is measured
+     * off the first page's own RECT, exactly like the origins above. The height rule and the
+     * `offsetHeight` trap it replaces are stated in `pageHeightFromRect`; the short version is
+     * that this must be the height of A PAGE and never of the arrangement holding them.
+     */
+    const pageWidthPx = frozenPageWidthPx(effectiveUnits);
     const pageBox = {
-      width: frozenPageWidthPx(effectiveUnits),
-      height: first?.offsetHeight ?? host.offsetHeight,
+      width: pageWidthPx,
+      height: pageHeightFromRect(
+        svgs[0]?.getBoundingClientRect(),
+        scale,
+        pageWidthPx * FROZEN_PAGE_ASPECT,
+      ),
     };
     const built = buildSnapshot({
       graphic:
