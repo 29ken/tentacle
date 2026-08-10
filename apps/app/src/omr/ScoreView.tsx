@@ -94,6 +94,8 @@ import { naturalPageBreaks } from "../library/layout/naturalBreaks.ts";
 import { leftPageOfRow, PAGES_PER_ROW, rowOfPage } from "../library/layout/spreadRows.ts";
 import { pageAtBeat, pageStartBeats } from "../library/layout/cursorPaging.ts";
 import { pageHeightFromRect } from "../library/layout/readerGeometry.ts";
+import { createPageTurn, flipLayerStyle, type PageTurn } from "../library/reader/pageFlip.ts";
+import { useReaderPrefs } from "../state/useReaderPrefs.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { pageIndexAt, pageTopFor } from "../library/layout/pageAlign.ts";
 import { readSheetFacts } from "../library/layout/scoreMeasures.ts";
@@ -487,6 +489,10 @@ const MAX_DERIVE_ITERS = 3;
  * seam quietly overflowed.
  */
 const spreadWidePx = (pageWidthPx: number): number => pageWidthPx * PAGES_PER_ROW;
+
+/** The reader grey behind the pages (`.score-immersive .score-wrap` in styles.css, itself taken
+ *  from PdfReader). The page-turn layer paints it so it can stand in for the whole reader. */
+const SCORE_GROUND = "#525659";
 
 /**
  * Cache fetched MusicXML by URL so re-opening a score (or remounting after a
@@ -1028,6 +1034,89 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   }, [effectiveUnits, immersive]);
 
   /**
+   * The measured PAGE-TOP snap stops at view scale `v` — one per TURN UNIT (a page, or a whole
+   * opening in a spread), in the scroll container's own offsets.
+   *
+   * Lives out here rather than inside the gesture effect because two things now need the same
+   * answer: the settle physics, and the `book` turn (a slot's resting offset is exactly a stop).
+   * One definition means the leaf can never land somewhere the settle would not have gone.
+   */
+  const turnStopsAt = useCallback((v: number): number[] => {
+    const all = frozenRef.current?.pageOrigins ?? [];
+    const horiz = horizontalRef.current;
+    const lead = horizLeadIn(); // the centering shift — a stop is the SLOT start, not the page
+    // A turn moves past a whole OPENING. Vertically the spread's two leaves share a `y`, so
+    // `snapStops`' epsilon dedupe collapses them for us; laid out across the screen they have
+    // different `x` and nothing merges — which would make one flick turn half a book. Keep only
+    // the leaf that STARTS each opening, exactly as `pageTurnStops` does for the per-page reader.
+    const starts = horiz && spreadRef.current ? all.filter((_, i) => i % PAGES_PER_ROW === 0) : all;
+    return snapStops(
+      starts.map((o) => (horiz ? Math.max(0, o.x - lead) : o.y)),
+      v,
+    );
+  }, [horizLeadIn]);
+
+  /**
+   * HOW a turn animates — the device-local setting the scan reader has always honoured, and the
+   * per-page reader since the engraved pages learned to flip. This reader is the third and last
+   * surface on it, so the choice finally means the same thing whatever a player opened: a scan, a
+   * PDF, or an engraving.
+   *
+   * Read through a ref by the once-registered touch listeners, like every other live setting here.
+   */
+  const pageAnim = useReaderPrefs((st) => st.pageAnim);
+  const pageAnimRef = useRef(pageAnim);
+  pageAnimRef.current = pageAnim;
+  /** The stage a `book` turn is played on — see `reader/pageFlip.ts`. */
+  const flipLayerRef = useRef<HTMLDivElement>(null);
+  const turnRef = useRef<PageTurn | null>(null);
+  if (!turnRef.current) {
+    // A SLOT here is a turn stop: one page in the single file, a whole opening in a spread. The
+    // page elements are OSMD's own wrappers, read out of the DOM rather than tracked — the turn
+    // only needs them for the instant it clones them, and OSMD owns them between renders.
+    turnRef.current = createPageTurn(() => {
+      const layer = flipLayerRef.current;
+      const wrap = wrapRef.current;
+      const host = hostRef.current;
+      if (!layer || !wrap || !host) return null;
+      const stops = turnStopsAt(viewRef.current);
+      if (!stops.length) return null;
+      const cards = [...host.querySelectorAll<HTMLElement>('[id^="osmdCanvasPage"]')];
+      const spread = spreadRef.current;
+      return {
+        layer,
+        host: wrap,
+        axisHorizontal: horizontalRef.current,
+        // Clamped, so a turn asked for past either cover measures a zero-length arc and never
+        // arms — the covers are dead ends rather than a special case.
+        offsetOf: (slot) => stops[Math.min(Math.max(slot, 0), stops.length - 1)] ?? 0,
+        pagesIn: (slot) => {
+          if (slot < 0 || slot >= stops.length) return null;
+          const inSlot = spread
+            ? [cards[slot * PAGES_PER_ROW], cards[slot * PAGES_PER_ROW + 1]]
+            : [cards[slot]];
+          const got = inSlot.filter(Boolean);
+          return got.length ? got : null;
+        },
+      };
+    });
+  }
+  const flip = turnRef.current;
+  /** Which turn stop a scroll offset belongs to — the stops are not evenly spaced (a lone final
+   *  page makes a shorter last opening), so this is a nearest-stop search, not a division. */
+  const slotOfScroll = useCallback(
+    (offset: number): number => {
+      const stops = turnStopsAt(viewRef.current);
+      let best = 0;
+      for (let i = 1; i < stops.length; i += 1) {
+        if (Math.abs(stops[i] - offset) < Math.abs(stops[best] - offset)) best = i;
+      }
+      return best;
+    },
+    [turnStopsAt],
+  );
+
+  /**
    * Recompute the page-fit scale for the current container, and re-derive the view from it.
    *
    * This is what a resize now costs: two `clientWidth` reads and a division. The old code ran
@@ -1324,6 +1413,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     const osmd = osmdRef.current;
     const host = hostRef.current;
     if (!osmd || !host) return;
+    // Any turn in the air is of pages that no longer exist, at a size that no longer applies —
+    // PdfReader's rule at the same point in its rebuild. This runs on a render, a spread flip and
+    // an axis flip, never mid-gesture.
+    flip.clear();
     // A fresh render rebuilds OSMD's page divs unstyled, so the arrangement is re-asserted
     // before every measure — idempotent and cheap.
     applySpreadStyles(spreadRef.current);
@@ -1389,7 +1482,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     } else {
       setNatural({ width: host.offsetWidth, height: host.offsetHeight });
     }
-  }, [applySpreadStyles, effectiveUnits]);
+  }, [applySpreadStyles, effectiveUnits, flip]);
 
   const afterRender = useCallback(() => {
     const osmd = osmdRef.current;
@@ -1965,22 +2058,18 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     /** The measured PAGE-TOP snap stops at the CURRENT view scale — one per page (row) —
      *  recomputed per gesture, so a rotation or pagination reflow mid-session can never leave
      *  the turn on stale offsets. Both turn regimes settle over these same stops; only the
-     *  settle rule differs (whole-page snap vs half-page free-scroll-with-flick). */
-    const turnStopsAt = (v: number): number[] => {
-      const all = frozenRef.current?.pageOrigins ?? [];
-      const horiz = horizontalRef.current;
-      const lead = horizLeadIn(); // the centering shift — a stop is the SLOT start, not the page
-      // A turn moves past a whole OPENING. Vertically the spread's two leaves share a `y`, so
-      // `snapStops`' epsilon dedupe collapses them for us; laid out across the screen they have
-      // different `x` and nothing merges — which would make one flick turn half a book. Keep only
-      // the leaf that STARTS each opening, exactly as `pageTurnStops` does for the per-page reader.
-      const starts = horiz && spreadRef.current ? all.filter((_, i) => i % PAGES_PER_ROW === 0) : all;
-      return snapStops(
-        starts.map((o) => (horiz ? Math.max(0, o.x - lead) : o.y)),
-        v,
-      );
-    };
+     *  settle rule differs (whole-page snap vs half-page free-scroll-with-flick). The grid itself
+     *  is `turnStopsAt` (hoisted, because the `book` turn addresses the same slots). */
     const turnStops = (): number[] => turnStopsAt(viewRef.current);
+    /**
+     * Where a `book`/`instant` drag WOULD have taken the scroller.
+     *
+     * Those two turns must not move the sheet under the finger — `book` moves the leaf instead and
+     * `instant` shows no peek at all — so the container stays put and the swipe is judged against
+     * this notional offset. `slide` never reads it: it drags the scroller itself, and its release
+     * measures the real thing.
+     */
+    let turnVirtual = 0;
     /**
      * Clamp a ZOOMED scroll position to the turn unit it is on — `pdfZoom.clampTranslation`'s
      * analog for this reader. In the PDF reader a zoomed pan can never leave the current page
@@ -2156,6 +2245,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         panning = false; // a second finger promotes a pan into a pinch
         turning = false; // …and a turn drag too — a pinch must never end in a page settle
         followHoldUntilRef.current = 0; // the promoted turn's cursor hold must not outlive it
+        flip.cancel(); // and the leaf comes back down — a pinch turns no page
         startDist = d;
         startView = viewRef.current;
         latestDist = d;
@@ -2232,6 +2322,11 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         }
         turning = true;
         turnStart = { y: fingerPos(f[0]), top: readScroll(wrap), moved: false };
+        turnVirtual = turnStart.top;
+        // A turn still playing is over the moment a new one begins: its scroll was committed when
+        // the finger lifted, so dropping the layer leaves the reader where that turn reached and
+        // this swipe measures from there. That is what makes rapid flicks compose.
+        flip.clear();
         turnSamples = { prev: null, last: { pos: readScroll(wrap), t: performance.now() } };
         // Playback's cursor-follow scrolls per beat; while the finger owns the sheet it must
         // not — held until the release (and its settle) has finished. See the cursor effect.
@@ -2292,6 +2387,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           turning = false;
           wrap.style.touchAction = "";
           followHoldUntilRef.current = 0;
+          flip.cancel(); // whatever was in the air belongs to a gesture that is no longer a turn
           return;
         }
         if (f.length !== 1) return; // a finger was added/removed — start/end handles the change
@@ -2301,7 +2397,20 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         const dy = fingerPos(f[0]) - turnStart.y; // travel ALONG the turn axis
         if (Math.abs(dy) > TURN_TAP_SLOP_PX) turnStart.moved = true;
         const next = turnStart.top - dy;
-        writeScroll(wrap, next);
+        // WHERE THE DRAG GOES depends on what a turn is supposed to look like — the per-page
+        // reader's rule, now this one's too. `slide` drags the sheet itself. `instant` must not
+        // move it a pixel: a peek that springs back is exactly the animation that setting switches
+        // off. `book` moves the LEAF and leaves the sheet underneath alone until the turn commits.
+        // Half-page turns keep the old behaviour whatever the setting says: half a page is not a
+        // leaf, and there is nothing there to flip.
+        const anim = pageAnimRef.current;
+        const noPeek = anim !== "slide" && !turnHalf;
+        if (noPeek) {
+          turnVirtual = next;
+          if (anim === "book") flip.drag(slotOfScroll(turnStart.top), turnStart.top, next);
+        } else {
+          writeScroll(wrap, next);
+        }
         // Keep the last two samples so the release can tell a flick from a slow drag — sampled
         // from the WANTED offset, not read back from the scroller (a layout read per move).
         turnSamples.prev = turnSamples.last;
@@ -2352,6 +2461,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         const cancelled = e.type === "touchcancel";
         if ((!turnStart.moved && !cancelled) || penStrokeActiveRef.current || seekDragRef.current) {
           followHoldUntilRef.current = 0;
+          // A wobble big enough to arm a turn but small enough to still be a tap: put the leaf
+          // back down rather than leaving it standing at a few degrees.
+          flip.cancel();
           return;
         }
         // A CANCEL (the system took the touch — a notification, Control Centre) still settles,
@@ -2366,16 +2478,29 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         // Whole-page: always snaps to a page (flick one on, or nearest for a slow scrub).
         const settle = turnHalf ? settleHalfPageScroll : settleSnapScroll;
         const horiz = horizontalRef.current;
+        const anim = pageAnimRef.current;
+        const noPeek = anim !== "slide" && !turnHalf;
         const target = settle({
           stops: turnStops(),
           startScroll: turnStart.top,
-          pos: readScroll(wrap),
+          // A no-peek turn never moved the container, so the swipe is judged against the offset it
+          // WOULD have dragged to — the same number `slide` reads straight off the scroller.
+          pos: noPeek ? turnVirtual : readScroll(wrap),
           velocity,
           // How far the sheet can travel ALONG the axis — what the settle clamps to.
           maxScroll: horiz
             ? wrap.scrollWidth - wrap.clientWidth
             : wrap.scrollHeight - wrap.clientHeight,
         });
+        // A LEAF IS ALREADY IN THE AIR: the release only decides whether it lands over or falls
+        // back, and committing is honest only if the settle agrees with the leaf that is actually
+        // turning. The turn jumps the scroll itself, so nothing is scheduled here.
+        if (flip.live()) {
+          settleTarget = null;
+          followHoldUntilRef.current = performance.now() + TURN_SETTLE_MS;
+          flip.release(slotOfScroll(target), target);
+          return;
+        }
         if (target === readScroll(wrap)) {
           // Already resting on the target (a spring-back that never left): nothing animates, so
           // release the cursor-follow hold now rather than after a phantom settle window.
@@ -2383,15 +2508,23 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           followHoldUntilRef.current = 0;
           return;
         }
+        // `book` with no leaf yet — a flick fast enough that no touchmove ever armed one. Build
+        // the turn now and play it out; a page turn should look the same however briskly it is
+        // asked for.
+        if (anim === "book" && !turnHalf) {
+          settleTarget = null;
+          followHoldUntilRef.current = performance.now() + TURN_SETTLE_MS;
+          if (flip.jump(slotOfScroll(readScroll(wrap)), slotOfScroll(target), target)) return;
+        }
         settleTarget = target;
         window.clearTimeout(settleClear);
         settleClear = window.setTimeout(() => {
           settleTarget = null;
         }, TURN_SETTLE_MS);
         followHoldUntilRef.current = performance.now() + TURN_SETTLE_MS;
-        wrap.scrollTo(
-          horiz ? { left: target, behavior: "smooth" } : { top: target, behavior: "smooth" },
-        );
+        // `instant` teleports; everything else glides.
+        const behavior: ScrollBehavior = anim === "instant" ? "auto" : "smooth";
+        wrap.scrollTo(horiz ? { left: target, behavior } : { top: target, behavior });
         return;
       }
       if (panning) {
@@ -3079,6 +3212,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           </button>
         )}
       </div>
+
+      {/* The `book` turn's stage: empty and display:none until a swipe builds a turn in it. Its
+          ground is the reader's own, because while a turn is in the air it stands in for the
+          whole reader (see `reader/pageFlip.ts`). Immersive only — the inline surfaces (preview,
+          live stage) have no page turns to animate. */}
+      {immersive && pageAnim === "book" && (
+        <div ref={flipLayerRef} style={flipLayerStyle(SCORE_GROUND)} aria-hidden />
+      )}
 
       {/* The immersive render cover: parse + first layout behind a real progress bar (the
           fullscreen wait on a big score), lifting the moment the first screen is readable —
