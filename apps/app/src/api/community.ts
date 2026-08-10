@@ -964,6 +964,19 @@ export const community = {
     });
   },
 
+  /** The account's own practised minutes — the recent per-day tail plus the
+   *  lifetime total, so a fresh device can restore practice time instead of
+   *  starting the hours clock at zero. */
+  practiceMinutes(token: string): Promise<{
+    minutes: Record<string, number>;
+    total_minutes: number;
+  }> {
+    return request<{ minutes: Record<string, number>; total_minutes: number }>(
+      "/community/me/practice-minutes",
+      token,
+    );
+  },
+
   /** The practice-time leaderboard. `scope` "friends" ranks you + who you follow;
    *  `window` "week" sums the last 7 days. Public read for the global board. */
   leaderboard(
