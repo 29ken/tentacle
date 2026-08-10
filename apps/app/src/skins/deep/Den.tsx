@@ -26,7 +26,9 @@ import {
   type HeroStats,
   type Milestone,
 } from "../milestones.ts";
+import { useCommunityAuth } from "../../state/useCommunityAuth.ts";
 import { useHistory } from "../../state/useHistory.ts";
+import { useLocalStateComplete } from "../../state/syncStatus.ts";
 import { useStudioSession } from "../../state/useStudioSession.ts";
 import { dayKey } from "../../state/studioTime.ts";
 import { awardItems, pendingAwards, useDeepAwards, type AwardItem } from "./awards.ts";
@@ -72,6 +74,10 @@ export function Den({
   const fullCeremonyId = useRef<string | null>(null);
 
   // Adoption + the honors scan are idempotent; the vignettes play once, here.
+  // Both refuse to run until the account's data has finished landing, so this
+  // re-runs when it does rather than deciding once against a half-restored
+  // device — which is what made a second phone hatch Inky all over again.
+  const restored = useLocalStateComplete(useCommunityAuth((s) => s.token));
   useEffect(() => {
     deep.ensureAdopted(stats);
     useDeepAwards
@@ -80,8 +86,8 @@ export function Den({
     const s = useDeepState.getState();
     if (!s.encounterSeen && s.adopted != null) setVignette("encounter");
     else if (!s.hatchSeen && inkyStage(stats) !== "egg") setVignette("hatch");
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on open
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- on open, and again once restored
+  }, [restored]);
 
   // Esc closes; focus lands on Back (same dialog manners as SkinCollection).
   // Two separate mount-once effects: onClose is an inline arrow whose identity

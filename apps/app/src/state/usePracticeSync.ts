@@ -1,7 +1,8 @@
 /**
  * Two-way sync of the device's practice data with the signed-in account, so
- * everything (history, stored sheets, XP/streaks/badges/quests) survives a
- * reinstall or follows the player to a new device.
+ * everything (history, stored sheets, XP/streaks/badges/quests, and The Deep's
+ * ceremony ledger + honors) survives a reinstall or follows the player to a new
+ * device.
  *
  * The device stays the source of truth and owns all the logic; the server just
  * holds an opaque snapshot per account (see /community/me/state). On sign-in we
@@ -16,6 +17,14 @@
  */
 import { useEffect, useRef } from "react";
 import { community } from "../api/community.ts";
+import { useDeepAwards } from "../skins/deep/awards.ts";
+import {
+  mergeDeepBackups,
+  normalizeDeepBackup,
+  type DeepBackup,
+} from "../skins/deep/deepBackup.ts";
+import { useDeepState } from "../skins/deep/deepState.ts";
+import { registerRestoreChannel, useSyncStatus } from "./syncStatus.ts";
 import { useCommunityAuth } from "./useCommunityAuth.ts";
 import {
   mergeRuns,
@@ -32,7 +41,12 @@ import {
   type Persisted,
 } from "./useGamification.ts";
 
-const SNAPSHOT_VERSION = 1;
+const SNAPSHOT_VERSION = 2;
+/** This module's restore channel — anything gated on "the account has landed"
+ *  waits for it (see syncStatus). Registered at module load, so a reader that
+ *  asks before the first pull even starts still waits. */
+const CHANNEL = "practice";
+registerRestoreChannel(CHANNEL);
 const PUSH_DEBOUNCE_MS = 2500; // coalesce a burst of changes into one upload
 const RESTORE_RETRY_MS = 8000; // re-attempt the pull when the server is unreachable
 
@@ -41,12 +55,39 @@ export interface PracticeSnapshot {
   runs: PracticeRun[];
   sheets: SheetMap;
   gamify: Persisted;
+  /** The Deep's ceremony ledger + honors. Progress, not decoration: it lives
+   *  here so a once-ever beat (the hatch, the first encounter) is once-ever for
+   *  the PLAYER instead of once per device they sign into. */
+  deep: DeepBackup;
 }
 
 /** The current on-device state, as a snapshot. */
 function localSnapshot(): PracticeSnapshot {
   const h = useHistory.getState();
-  return { runs: h.runs, sheets: h.sheets, gamify: gamifySnapshot(useGamification.getState()) };
+  const d = useDeepState.getState();
+  const a = useDeepAwards.getState();
+  return {
+    runs: h.runs,
+    sheets: h.sheets,
+    gamify: gamifySnapshot(useGamification.getState()),
+    deep: {
+      ledger: {
+        adopted: d.adopted,
+        collected: d.collected,
+        hatchSeen: d.hatchSeen,
+        encounterSeen: d.encounterSeen,
+      },
+      awards: {
+        initialized: a.initialized,
+        first90: a.first90,
+        pieces: a.pieces,
+        scales: a.scales,
+        weekCount: a.weekCount,
+        lastWeek: a.lastWeek,
+        collected: a.collected,
+      },
+    },
+  };
 }
 
 /** Coerce the server's opaque blob into a snapshot, or null if there's nothing
@@ -61,6 +102,10 @@ export function normalizeSnapshot(data: unknown): PracticeSnapshot | null {
         ? (d.sheets as SheetMap)
         : {},
     gamify: normalizePersisted(d.gamify as Partial<Persisted> | null | undefined),
+    // Absent from a v1 blob (written before The Deep synced). An empty backup
+    // merges to exactly what the device already has, so an older account's
+    // first pull under v2 disturbs nothing — it just starts carrying it.
+    deep: normalizeDeepBackup(d.deep),
   };
 }
 
@@ -72,7 +117,12 @@ export function mergeSnapshots(a: PracticeSnapshot, b: PracticeSnapshot): Practi
   const runs = mergeRuns(a.runs, b.runs);
   const gamify = mergePersisted(a.gamify, b.gamify);
   const lastSync = runs.reduce((m, r) => (r.date > m ? r.date : m), gamify.lastSync);
-  return { runs, sheets: mergeSheets(a.sheets, b.sheets), gamify: { ...gamify, lastSync } };
+  return {
+    runs,
+    sheets: mergeSheets(a.sheets, b.sheets),
+    gamify: { ...gamify, lastSync },
+    deep: mergeDeepBackups(a.deep, b.deep),
+  };
 }
 
 /** A cheap content signature, so we only upload on a real change (sheet bodies
@@ -85,11 +135,12 @@ export function snapshotSignature(s: PracticeSnapshot): string {
     r: s.runs.map((x) => (x.note ? `${x.id}\u0000${x.note}` : x.id)),
     s: Object.fromEntries(Object.entries(s.sheets).map(([k, v]) => [k, v.xml.length])),
     g: s.gamify,
+    d: s.deep,
   });
 }
 
 function toBlob(s: PracticeSnapshot): Record<string, unknown> {
-  return { v: SNAPSHOT_VERSION, runs: s.runs, sheets: s.sheets, gamify: s.gamify };
+  return { v: SNAPSHOT_VERSION, runs: s.runs, sheets: s.sheets, gamify: s.gamify, deep: s.deep };
 }
 
 /** Write a merged snapshot into both stores (gamify first, so the engine sees
@@ -97,6 +148,8 @@ function toBlob(s: PracticeSnapshot): Record<string, unknown> {
 function applySnapshot(s: PracticeSnapshot): void {
   useGamification.getState().hydrate(s.gamify);
   useHistory.getState().hydrate(s.runs, s.sheets);
+  useDeepState.getState().hydrate(s.deep.ledger);
+  useDeepAwards.getState().hydrate(s.deep.awards);
 }
 
 /** Push a snapshot with optimistic concurrency. On a 409 — another device wrote
@@ -141,6 +194,7 @@ export function usePracticeSync(): void {
     if (!token) {
       restoredFor.current = null;
       lastSig.current = null;
+      useSyncStatus.getState().markRestored(CHANNEL, null);
       return;
     }
     if (restoredFor.current === token) return;
@@ -162,6 +216,9 @@ export function usePracticeSync(): void {
       versionRef.current = res.version;
       lastSig.current = snapshotSignature(merged);
       restoredFor.current = token; // pushes may flow now
+      // …and anything waiting on the account's whole story can act (see
+      // syncStatus): The Deep's adoption reads the stats exactly once.
+      useSyncStatus.getState().markRestored(CHANNEL, token);
       try {
         await pushSnapshot(token, merged, versionRef, lastSig);
       } catch {
@@ -195,10 +252,16 @@ export function usePracticeSync(): void {
     };
     const unsubHistory = useHistory.subscribe(schedule);
     const unsubGamify = useGamification.subscribe(schedule);
+    // A retrieval played or an honor observed is progress the other device must
+    // not replay, so the ledger and the hoard push like everything else.
+    const unsubDeep = useDeepState.subscribe(schedule);
+    const unsubAwards = useDeepAwards.subscribe(schedule);
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
       unsubHistory();
       unsubGamify();
+      unsubDeep();
+      unsubAwards();
     };
   }, [token]);
 }

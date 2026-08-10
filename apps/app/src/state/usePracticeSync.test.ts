@@ -5,6 +5,7 @@
  * in-memory), so only the pure helpers are exercised, not the React hook.
  */
 import { describe, expect, it } from "vitest";
+import { emptyDeepBackup, type DeepBackup } from "../skins/deep/deepBackup.ts";
 import { runId, type PracticeRun } from "./history.ts";
 import { normalizePersisted, type Persisted } from "./useGamification.ts";
 import {
@@ -35,7 +36,7 @@ function gamify(over: Partial<Persisted> = {}): Persisted {
 }
 
 function snap(over: Partial<PracticeSnapshot> = {}): PracticeSnapshot {
-  return { runs: [], sheets: {}, gamify: gamify(), ...over };
+  return { runs: [], sheets: {}, gamify: gamify(), deep: emptyDeepBackup(), ...over };
 }
 
 describe("normalizeSnapshot", () => {
@@ -120,5 +121,34 @@ describe("mergeSnapshots", () => {
     const account = snap({ runs: [run({ note: "watch the bow hold" })] });
     expect(mergeSnapshots(device, account).runs[0].note).toBe("watch the bow hold");
     expect(mergeSnapshots(account, device).runs[0].note).toBe("watch the bow hold");
+  });
+});
+
+describe("The Deep rides the account backup", () => {
+  const ledger = (over: Partial<DeepBackup["ledger"]>): DeepBackup => ({
+    ...emptyDeepBackup(),
+    ledger: { ...emptyDeepBackup().ledger, ...over },
+  });
+
+  it("fills an empty ledger for an account backed up before v2", () => {
+    // A v1 blob has no `deep` key at all; it must read as empty rather than
+    // undefined, or applying it would blow up on a real device.
+    const s = normalizeSnapshot({ runs: [run()], gamify: { xp: 500 } });
+    expect(s?.deep).toEqual(emptyDeepBackup());
+  });
+
+  it("carries the hatch across devices — the whole point", () => {
+    // The device is fresh (nothing seen); the account remembers the hatch.
+    const fresh = snap();
+    const account = snap({ deep: ledger({ adopted: "2026-01-01", hatchSeen: true, collected: ["h1"] }) });
+    const merged = mergeSnapshots(fresh, account);
+    expect(merged.deep.ledger.hatchSeen).toBe(true);
+    expect(merged.deep.ledger.collected).toEqual(["h1"]);
+  });
+
+  it("pushes when a retrieval plays, so the other device won't replay it", () => {
+    const before = snapshotSignature(snap());
+    const after = snapshotSignature(snap({ deep: ledger({ collected: ["h5"] }) }));
+    expect(after).not.toBe(before);
   });
 });

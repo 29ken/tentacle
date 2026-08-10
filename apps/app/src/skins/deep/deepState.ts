@@ -7,11 +7,15 @@
  * pre-placed, and gets the quiet first-encounter vignette instead of sixteen
  * queued ceremonies. Only rungs crossed AFTER adoption earn a retrieval.
  *
- * Guarded localStorage, same pattern as the other stores (degrades in-memory).
+ * Guarded localStorage, same pattern as the other stores (degrades in-memory)
+ * — and mirrored to the account (see deepBackup / usePracticeSync), because a
+ * ledger that only ever existed on one device made "once ever" mean "once per
+ * phone": the second one re-adopted and hatched Inky all over again.
  */
 import { create } from "zustand";
 import { accountScope, scopedKey } from "../../state/accountScope.ts";
 import { canStore } from "../../state/canStore.ts";
+import { localStateIsComplete } from "../../state/syncStatus.ts";
 import { useCommunityAuth } from "../../state/useCommunityAuth.ts";
 import {
   HOUR_MILESTONES,
@@ -26,7 +30,7 @@ import {
 // SCOPED_BASES so sign-out purges it: the ledger must not leak across accounts.
 const KEY = "tentacle.deep.v1";
 
-interface Persisted {
+export interface DeepLedger {
   /** ISO date The Deep first ran for this player. */
   adopted: string | null;
   /** Milestone ids whose ceremony has played (or was backfilled at adoption). */
@@ -35,9 +39,14 @@ interface Persisted {
   hatchSeen: boolean;
   encounterSeen: boolean;
 }
+type Persisted = DeepLedger;
+
+export function emptyLedger(): DeepLedger {
+  return { adopted: null, collected: [], hatchSeen: false, encounterSeen: false };
+}
 
 function parse(raw: string | null): Persisted {
-  const empty: Persisted = { adopted: null, collected: [], hatchSeen: false, encounterSeen: false };
+  const empty = emptyLedger();
   if (!raw) return empty;
   try {
     const p = JSON.parse(raw);
@@ -76,21 +85,23 @@ interface DeepState extends Persisted {
   markCollected: (id: string) => void;
   markHatchSeen: () => void;
   markEncounterSeen: () => void;
+  /** Replace the ledger with the account's merged one (usePracticeSync). */
+  hydrate: (ledger: DeepLedger) => void;
 }
 
 export const useDeepState = create<DeepState>((set, get) => ({
   ...load(),
   ensureAdopted: (stats) => {
     if (get().adopted != null) return;
-    // Signed in with EMPTY stats = the account restore may still be in flight
-    // (usePracticeSync is async) — stamping adoption now would misclassify a
-    // returning player as brand-new and queue their whole history as one giant
-    // ceremony run. Wait until real data lands (or they actually practice).
-    // Signed out, local storage IS the truth, so zero really means new.
+    // Adoption is a once-ever, irreversible reading of "how far along is this
+    // player" — so it must not run against a half-restored device. Signed in,
+    // wait for the account's backup to land (usePracticeSync is async, and
+    // practice time arrives separately from runs); guessing from whichever
+    // stats happen to be loaded misclassifies a veteran as a newcomer and
+    // re-queues their whole history as ceremonies. Signed out, local storage IS
+    // the truth, so there is nothing to wait for.
     const auth = useCommunityAuth.getState();
-    const signedIn = auth.token != null && auth.user != null;
-    const hasData = stats.lifetimeMin > 0 || stats.runCount > 0 || stats.bestStreak > 0;
-    if (signedIn && !hasData) return;
+    if (!localStateIsComplete(auth.token)) return;
     const collected = MILESTONES.filter((m) => isEarned(m, stats)).map((m) => m.id);
     // Veterans (real history) skip the hatch and owe the first encounter; a
     // newcomer — even one who squeezed in a first take before adoption ran —
@@ -124,6 +135,10 @@ export const useDeepState = create<DeepState>((set, get) => ({
       save(next);
       return { encounterSeen: true };
     }),
+  hydrate: (ledger) => {
+    save(ledger);
+    set(ledger);
+  },
 }));
 
 accountScope.register({

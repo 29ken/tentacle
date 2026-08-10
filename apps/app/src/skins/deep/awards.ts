@@ -14,7 +14,8 @@
  * DURABILITY is the point of this store: the runs list is a capped display
  * cache, so observations are recorded here the moment they're seen and never
  * removed — an award can outlive the run that earned it. Everything is
- * account-scoped (SCOPED_BASES) like the ceremony ledger.
+ * account-scoped (SCOPED_BASES) and backed up to the account (deepBackup) like
+ * the ceremony ledger — an honor should outlive the device too.
  *
  * Anti-cheese (client-side v1): takes must grade at least MIN_GRADED notes
  * (no three-note wonders), recital-ready needs two ≥90 takes on different
@@ -27,7 +28,9 @@ import { create } from "zustand";
 import { accountScope, scopedKey } from "../../state/accountScope.ts";
 import { canStore } from "../../state/canStore.ts";
 import { dayOf, type PracticeRun } from "../../state/history.ts";
+import { localStateIsComplete } from "../../state/syncStatus.ts";
 import type { StudioTotals } from "../../state/studioTime.ts";
+import { useCommunityAuth } from "../../state/useCommunityAuth.ts";
 
 const KEY = "tentacle.deep.awards.v1";
 
@@ -43,7 +46,7 @@ export const FALL_RUNGS = [4, 8, 12, 16] as const;
 /** Recital-ready piece counts per amphora rung. */
 export const REP_RUNGS = [5, 10, 25] as const;
 
-interface PieceProgress {
+export interface PieceProgress {
   title: string;
   /** ISO days that saw a ≥90 take (capped at 2 — that's recital-ready). */
   days: string[];
@@ -65,7 +68,7 @@ export interface AwardsState {
   collected: string[];
 }
 
-function empty(): AwardsState {
+export function emptyAwards(): AwardsState {
   return {
     initialized: null,
     first90: null,
@@ -78,7 +81,7 @@ function empty(): AwardsState {
 }
 
 function parse(raw: string | null): AwardsState {
-  if (!raw) return empty();
+  if (!raw) return emptyAwards();
   try {
     const p = JSON.parse(raw);
     return {
@@ -93,16 +96,16 @@ function parse(raw: string | null): AwardsState {
         : [],
     };
   } catch {
-    return empty();
+    return emptyAwards();
   }
 }
 
 function load(): AwardsState {
-  if (!canStore()) return empty();
+  if (!canStore()) return emptyAwards();
   try {
     return parse(localStorage.getItem(scopedKey(KEY)));
   } catch {
-    return empty();
+    return emptyAwards();
   }
 }
 
@@ -342,12 +345,20 @@ interface AwardsStore extends AwardsState {
    *  adopted, not celebrated — same rule as the milestone ledger). */
   sync: (runs: PracticeRun[], totals: StudioTotals, today: string) => void;
   markCollected: (id: string) => void;
+  /** Replace the hoard with the account's merged one (usePracticeSync). */
+  hydrate: (s: AwardsState) => void;
 }
 
 export const useDeepAwards = create<AwardsStore>((set, get) => ({
   ...load(),
   sync: (runs, totals, today) => {
     const cur = get();
+    // The first scan is a once-ever decision about what counts as history, so
+    // it must see the WHOLE history: stamping it against a half-restored device
+    // (signed in, account backup still in flight) marks almost nothing as
+    // backfilled, and every real award then arrives as fresh news. An already-
+    // initialized store keeps observing normally — offline included.
+    if (cur.initialized == null && !localStateIsComplete(useCommunityAuth.getState().token)) return;
     let next = syncAwards(cur, runs, totals, today);
     if (cur.initialized == null) {
       // First sight of this account's history: everything found is backfilled
@@ -373,6 +384,10 @@ export const useDeepAwards = create<AwardsStore>((set, get) => ({
       save(next);
       return { collected: next.collected };
     }),
+  hydrate: (s) => {
+    save(s);
+    set(s);
+  },
 }));
 
 accountScope.register({
