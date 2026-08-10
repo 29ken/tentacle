@@ -1089,13 +1089,23 @@ html[data-skin="deep"] .den-chip {
   white-space: nowrap;
 }
 
-/* Inky idles on the shelf too — wearing whatever face the player built */
+/* Inky roams the shelf — wearing whatever face the player built. He swims to
+   his next spot rather than cutting to it; the length of the glide comes from
+   how far it is (see denWander), and the bob rides on top of it. */
 html[data-skin="deep"] .den-inky {
   position: absolute;
-  transform: translate(-50%, -100%);
+  /* Centred on his spot with `translate`, NOT `transform` — the bob below
+     animates `transform`, and an animation REPLACES the property outright, so a
+     centring transform here is simply dropped for as long as it runs (which is
+     always). He was being drawn a whole body down and right of the spot the
+     layout picked for him. */
+  translate: -50% -50%;
   width: clamp(56px, 11vw, 104px);
   pointer-events: none;
   animation: inky-drift 8s ease-in-out infinite alternate;
+  transition:
+    left var(--den-swim-ms, 2s) cubic-bezier(0.45, 0, 0.25, 1),
+    top var(--den-swim-ms, 2s) cubic-bezier(0.45, 0, 0.25, 1);
 }
 
 /* what he brought back, glowing at the den mouth */
@@ -1195,6 +1205,11 @@ html[data-skin="deep"] .tr-ember {
   html[data-skin="deep"] .den-lift *,
   html[data-skin="deep"] .tr-ember {
     animation: none !important;
+  }
+  /* the wander is off entirely under still water (Den.tsx), so this is only
+     belt and braces for the spot he happens to be standing on */
+  html[data-skin="deep"] .den-inky {
+    transition: none !important;
   }
 }
 

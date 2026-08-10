@@ -3,8 +3,9 @@
  * Heavy accreted treasures (hours) REST on the basalt shelf in a tier arc;
  * light-line pieces (streak) FLOAT above on kelp tethers. Locked rungs sit in
  * place as crusted concretions whose glow seams lengthen with progress —
- * anticipation rendered in the crust. Inky idles beside whichever shell you're
- * closest to opening; that is the only nudge this system gives.
+ * anticipation rendered in the crust. Inky roams the shelf, drawn back again
+ * and again to whichever shell you're closest to opening; that is the only
+ * nudge this system gives (see denWander).
  *
  * Also the ceremony gate: the one-time vignettes (hatch / first encounter)
  * play here, and pending retrievals surface as a glowing shell at the den
@@ -33,11 +34,18 @@ import { useStudioSession } from "../../state/useStudioSession.ts";
 import { dayKey } from "../../state/studioTime.ts";
 import { awardItems, pendingAwards, useDeepAwards, type AwardItem } from "./awards.ts";
 import { placeDen, type DenItem, type PlacedItem } from "./denLayout.ts";
+import { nextDenSpot, restMs, swimMs, type Spot } from "./denWander.ts";
 import { Den3D } from "./three/Den3D.tsx";
 import { treasureImg } from "./treasureImg.ts";
 import { pendingCeremonies, useDeepState } from "./deepState.ts";
 import { inkyStage } from "./inkyStages.ts";
-import { Ceremony, EncounterVignette, HatchVignette, type CeremonyItem } from "./Ceremony.tsx";
+import {
+  Ceremony,
+  EncounterVignette,
+  HatchVignette,
+  reducedMotion,
+  type CeremonyItem,
+} from "./Ceremony.tsx";
 import { InkyImage, useInkyLooks } from "./InkyHero.tsx";
 import { TreasureViewer3D } from "./three/CeremonyStage3D.tsx";
 import { Concretion, TreasureArt, TreasureDefs } from "./treasures.tsx";
@@ -157,12 +165,47 @@ export function Den({
     ]);
   }, [stats, deep.collected, awards]);
 
-  const inkyAt = useMemo(() => {
+  // Where he keeps coming back to: just off the shoulder of the nearest locked
+  // shell, kept clear of the screen edges. Null once there is nothing left to
+  // point at, and he simply has the run of the shelf.
+  const home = useMemo<Spot | null>(() => {
     const slot = nearest ? placed.find((p) => p.id === nearest.id) : null;
-    if (!slot) return { nx: 0.5, ny: 0.62 };
-    // just off his shoulder, kept clear of the screen edges
+    if (!slot) return null;
     return { nx: Math.min(0.88, Math.max(0.12, slot.nx + 0.08)), ny: slot.ny - 0.02 };
   }, [nearest, placed]);
+
+  // …and he does not stay there. A glide to a random clear spot, a rest, then
+  // another one — the shelf is his room, not a peg. `ms` rides the CSS
+  // transition so a long crossing takes longer than a short hop.
+  const [swim, setSwim] = useState<Spot & { ms: number }>(() => ({
+    ...(home ?? { nx: 0.5, ny: 0.62 }),
+    ms: 0,
+  }));
+  // Read fresh inside the timer chain, so a stats tick never restarts the swim.
+  const spotRef = useRef<Spot>(swim);
+  const homeRef = useRef(home);
+  homeRef.current = home;
+  const placedRef = useRef(placed);
+  placedRef.current = placed;
+  useEffect(() => {
+    if (reducedMotion()) return; // still water: he stays where he is
+    let live = true;
+    let t = 0;
+    const hop = () => {
+      if (!live) return;
+      const from = spotRef.current;
+      const to = nextDenSpot(from, placedRef.current, homeRef.current);
+      const ms = swimMs(from, to);
+      spotRef.current = to;
+      setSwim({ ...to, ms });
+      t = window.setTimeout(hop, ms + restMs());
+    };
+    t = window.setTimeout(hop, 900); // let the den settle before he sets off
+    return () => {
+      live = false;
+      window.clearTimeout(t);
+    };
+  }, []);
 
   const startRetrievals = () => {
     tapLight();
@@ -240,12 +283,17 @@ export function Den({
           </button>
         ))}
 
-        {/* Inky, idling beside whatever you are closest to opening */}
+        {/* Inky, roaming the shelf — often past whatever you are closest to
+            opening, never parked on it */}
         <InkyImage
           className="den-inky"
           src={look.src}
           parts={look.parts}
-          style={{ left: `${inkyAt.nx * 100}%`, top: `${inkyAt.ny * 100}%` }}
+          style={{
+            left: `${swim.nx * 100}%`,
+            top: `${swim.ny * 100}%`,
+            ["--den-swim-ms" as string]: `${swim.ms}ms`,
+          }}
         />
 
         {/* what Inky brought back, waiting at the den mouth */}

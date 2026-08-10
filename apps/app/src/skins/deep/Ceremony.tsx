@@ -47,7 +47,7 @@ const PRY_MS = 2400;
 /** Crack thresholds — each fires one selectionChanged and one crack stage. */
 const CRACKS = [0.33, 0.66, 0.9];
 
-function reducedMotion(): boolean {
+export function reducedMotion(): boolean {
   return (
     typeof window !== "undefined" &&
     typeof window.matchMedia === "function" &&
