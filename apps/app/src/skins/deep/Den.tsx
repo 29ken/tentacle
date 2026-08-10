@@ -32,7 +32,7 @@ import { dayKey } from "../../state/studioTime.ts";
 import { awardItems, pendingAwards, useDeepAwards, type AwardItem } from "./awards.ts";
 import { placeDen, type DenItem, type PlacedItem } from "./denLayout.ts";
 import { Den3D } from "./three/Den3D.tsx";
-import { SUBSTITUTED, treasureImg } from "./treasureImg.ts";
+import { treasureImg } from "./treasureImg.ts";
 import { pendingCeremonies, useDeepState } from "./deepState.ts";
 import { inkyStage } from "./inkyStages.ts";
 import { Ceremony, EncounterVignette, HatchVignette, type CeremonyItem } from "./Ceremony.tsx";
@@ -218,7 +218,7 @@ export function Den({
           >
             {it.kind === "earned" && treasureImg(it.artId) ? (
               <img
-                className={["den-photo", SUBSTITUTED.has(it.artId) ? "is-stand-in" : ""].join(" ")}
+                className="den-photo"
                 src={treasureImg(it.artId)}
                 alt=""
                 aria-hidden="true"
