@@ -11,13 +11,18 @@
 import { describe, expect, it } from "vitest";
 import type { Anchor, InkMark, MarkPt } from "./types.ts";
 import {
+  ERASE_SWEEP_MAX_STEPS,
   INK_SIMPLIFY_TOLERANCE,
   SMOOTH_SEGMENTS,
   boundsOf,
+  erasePolyline,
   hitTest,
+  pointAtPos,
   simplify,
   smooth,
+  sweepDiscs,
   toPath,
+  valueAtPos,
 } from "./inkGeom.ts";
 
 const REGION: Anchor = { kind: "region", measure: 4, staff: 1, dx: 0, dy: 0 };
@@ -390,5 +395,183 @@ describe("boundsOf", () => {
     for (let i = 0; i < 200000; i++) long.push({ x: i, y: -i });
     expect(() => boundsOf(long)).not.toThrow();
     expect(boundsOf(long).w).toBe(199999);
+  });
+});
+
+// --- precision erase ----------------------------------------------------------
+
+/**
+ * These tests pin the two ways a precision eraser fails INVISIBLY.
+ *
+ * The first is cutting in the wrong place: an implementation that drops whole VERTICES
+ * inside the disc (instead of solving for where the stroke crosses the disc's edge) erases
+ * convincingly on a dense scribble and opens a gap the size of a whole segment on a long
+ * straight line — exactly the strokes precision erase exists for. So the gap's edges are
+ * asserted numerically rather than the pieces merely counted.
+ *
+ * The second is the sampled drag: acting only at the pointer's samples leaves untouched
+ * islands of ink between them at any real drag speed, and that reads as "the eraser
+ * skipped" long after anyone would connect it to this code. `sweepDiscs` is therefore
+ * tested for coverage, and for the bound that stops a pointer teleport costing unbounded
+ * work.
+ */
+const runPoints = (pts: MarkPt[], runs: ReturnType<typeof erasePolyline>): MarkPt[][] =>
+  (runs ?? []).map((r) => r.map((pos) => pointAtPos(pts, pos)));
+
+describe("erasePolyline", () => {
+  const line: MarkPt[] = [
+    { x: 0, y: 0 },
+    { x: 10, y: 0 },
+  ];
+
+  it("returns null — not a rebuilt copy — when no disc reaches the stroke", () => {
+    // The caller keys off this to leave the mark's reference (and its id) alone, so a drag
+    // that erases nothing costs no document revisions.
+    expect(erasePolyline(line, [{ x: 5, y: 9 }], 1)).toBeNull();
+  });
+
+  it("cuts the MIDDLE of a long straight segment at the disc's edge, not at a vertex", () => {
+    const runs = erasePolyline(line, [{ x: 5, y: 0 }], 1);
+    expect(runPoints(line, runs)).toEqual([
+      [
+        { x: 0, y: 0 },
+        { x: 4, y: 0 },
+      ],
+      [
+        { x: 6, y: 0 },
+        { x: 10, y: 0 },
+      ],
+    ]);
+  });
+
+  it("opens a gap the width of the eraser, whatever the stored sampling", () => {
+    // The same line sampled densely: the survivors must land in the same place, because the
+    // cut is geometry rather than "which stored points happened to fall inside".
+    const dense: MarkPt[] = Array.from({ length: 21 }, (_, i) => ({ x: i * 0.5, y: 0 }));
+    const pts = runPoints(dense, erasePolyline(dense, [{ x: 5, y: 0 }], 1));
+    expect(pts).toHaveLength(2);
+    expect(pts[0][pts[0].length - 1].x).toBeCloseTo(4, 10);
+    expect(pts[1][0].x).toBeCloseTo(6, 10);
+  });
+
+  it("trims an END without splitting", () => {
+    const runs = runPoints(line, erasePolyline(line, [{ x: 10, y: 0 }], 2));
+    expect(runs).toHaveLength(1);
+    expect(runs[0][0]).toEqual({ x: 0, y: 0 });
+    expect(runs[0][runs[0].length - 1].x).toBeCloseTo(8, 10);
+  });
+
+  it("returns [] when the discs cover the whole stroke", () => {
+    expect(erasePolyline(line, [{ x: 5, y: 0 }], 50)).toEqual([]);
+  });
+
+  it("erases a one-point stroke whole, or not at all", () => {
+    const dot = [{ x: 1, y: 1 }];
+    expect(erasePolyline(dot, [{ x: 1, y: 1 }], 0.5)).toEqual([]);
+    expect(erasePolyline(dot, [{ x: 4, y: 1 }], 0.5)).toBeNull();
+  });
+
+  it("treats a run of overlapping discs as ONE erased stretch, not one cut per disc", () => {
+    // The shape of a drag. A per-disc implementation shreds this into a piece per sample.
+    const discs = [2, 2.5, 3, 3.5, 4].map((x) => ({ x, y: 0 }));
+    const runs = runPoints(line, erasePolyline(line, discs, 1));
+    expect(runs).toHaveLength(2);
+    expect(runs[0][runs[0].length - 1].x).toBeCloseTo(1, 10);
+    expect(runs[1][0].x).toBeCloseTo(5, 10);
+  });
+
+  it("leaves an island between two SEPARATED discs — the gap `sweepDiscs` exists to fill", () => {
+    const runs = runPoints(
+      line,
+      erasePolyline(line, [
+        { x: 2, y: 0 },
+        { x: 8, y: 0 },
+      ], 1),
+    );
+    expect(runs).toHaveLength(3);
+  });
+
+  it("keeps a corner: a stroke cut on one leg keeps the rest whole", () => {
+    const corner: MarkPt[] = [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 10, y: 10 },
+    ];
+    const runs = runPoints(corner, erasePolyline(corner, [{ x: 5, y: 0 }], 1));
+    expect(runs).toHaveLength(2);
+    expect(runs[1]).toEqual([
+      { x: 6, y: 0 },
+      { x: 10, y: 0 },
+      { x: 10, y: 10 },
+    ]);
+  });
+
+  it("keeps indices in step with the points array, so a repeated sample cannot shift a channel", () => {
+    // `sanitise` is deliberately NOT applied here: dropping this duplicate would put every
+    // later index one out of step with a fountain stroke's `pressures`.
+    const withDup: MarkPt[] = [
+      { x: 0, y: 0 },
+      { x: 3, y: 0 },
+      { x: 3, y: 0 },
+      { x: 10, y: 0 },
+    ];
+    const runs = erasePolyline(withDup, [{ x: 8, y: 0 }], 1) ?? [];
+    expect(runs).toHaveLength(2);
+    const cut = runs[0][runs[0].length - 1];
+    expect(cut.index).toBe(2); // the segment from the DUPLICATE onward, not from index 1
+    expect(pointAtPos(withDup, cut).x).toBeCloseTo(7, 10);
+    expect(pointAtPos(withDup, runs[1][0]).x).toBeCloseTo(9, 10);
+  });
+
+  it("leaves a non-finite sample alone rather than poisoning the stroke with NaN", () => {
+    const broken: MarkPt[] = [
+      { x: 0, y: 0 },
+      { x: NaN, y: 0 },
+      { x: 10, y: 0 },
+    ];
+    expect(() => erasePolyline(broken, [{ x: 5, y: 0 }], 1)).not.toThrow();
+  });
+
+  it("reads an aligned channel at a cut by interpolating it", () => {
+    const runs = erasePolyline(line, [{ x: 5, y: 0 }], 1) ?? [];
+    const cut = runs[0][runs[0].length - 1];
+    expect(valueAtPos([0, 1], cut)).toBeCloseTo(0.4, 10);
+  });
+});
+
+describe("sweepDiscs", () => {
+  it("is a single disc at the first sample of a drag", () => {
+    expect(sweepDiscs(null, { x: 3, y: 4 }, 1)).toEqual([{ x: 3, y: 4 }]);
+  });
+
+  it("covers the gap between samples with discs no more than half a radius apart", () => {
+    const discs = sweepDiscs({ x: 0, y: 0 }, { x: 40, y: 0 }, 4);
+    expect(discs[discs.length - 1]).toEqual({ x: 40, y: 0 });
+    let prev = { x: 0, y: 0 };
+    for (const d of discs) {
+      expect(Math.hypot(d.x - prev.x, d.y - prev.y)).toBeLessThanOrEqual(4 * 0.5 + 1e-9);
+      prev = d;
+    }
+  });
+
+  it("fills what two bare samples would have left behind", () => {
+    const line2: MarkPt[] = [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+    ];
+    const discs = [{ x: 2, y: 0 }, ...sweepDiscs({ x: 2, y: 0 }, { x: 8, y: 0 }, 1)];
+    expect(runPoints(line2, erasePolyline(line2, discs, 1))).toHaveLength(2);
+  });
+
+  it("measures the step in the ASPECT-CORRECTED metric, so both axes of a page fraction agree", () => {
+    // x is a fraction of the page WIDTH and y of its HEIGHT; without the correction the
+    // horizontal spacing is the one that comes out too coarse.
+    const corrected = sweepDiscs({ x: 0, y: 0 }, { x: 1, y: 0 }, 0.1, 2);
+    const plain = sweepDiscs({ x: 0, y: 0 }, { x: 1, y: 0 }, 0.1, 1);
+    expect(corrected.length).toBeGreaterThan(plain.length);
+  });
+
+  it("bounds a pointer teleport instead of stepping all the way across it", () => {
+    expect(sweepDiscs({ x: 0, y: 0 }, { x: 1e6, y: 0 }, 1)).toHaveLength(ERASE_SWEEP_MAX_STEPS);
   });
 });
