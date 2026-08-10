@@ -2,12 +2,13 @@
  * Inky — Ken's own toy renders, made to live and made yours.
  *
  *   idle   a slow swim, and he blinks so he never sits there staring
- *   poke   tap him and he swims a lap on the spot, trailing musical notes
+ *   poke   tap him and he answers with one of five swims — a lap, two circles,
+ *          a somersault, a jet, a shimmy — drawn at random, trailing notes
  *
  * He faces you, always. There is no turnaround: cross-fading two stills of a
  * FACE draws two faces at once, and no amount of extra frames fixes that — a
- * real turn needs real geometry, which is a later job. So the vocabulary here
- * is deliberately one gesture, done well.
+ * real turn needs real geometry, which is a later job. So every gesture here is
+ * something a body can do while facing you.
  *
  * Tapping HIM is playing with him; tapping the water around him opens the den.
  *
@@ -20,10 +21,8 @@ import { impactMedium } from "../../ui/haptics.ts";
 import { freckleCount, glowCharge, inkyScale, inkyStage, isResting } from "./inkyStages.ts";
 import { EYES, colorway, useInkyLook } from "./useInkyLook.ts";
 import { eyeBoxes, faceLayers, facelessBase, isCustomised, type PartLayer } from "./parts.ts";
+import { POKE_MOVES, nextPokeMove } from "./pokeMoves.ts";
 import eggShell from "./img/egg.webp";
-
-/** How long the swim burst runs (the CSS path is timed to it). */
-const SWIM_MS = 1900;
 
 /** Past this much travel the gesture was a scroll or a drag across him, not a
  *  poke — matches the slop the readers use to tell a tap from a swipe. */
@@ -118,6 +117,8 @@ export function InkySprite({
   const look = useInkyLooks();
   const [poke, setPoke] = useState(0);
   const [swimming, setSwimming] = useState(false);
+  // which of the five he is doing right now; -1 until he has been poked once
+  const [move, setMove] = useState(-1);
   const [blink, setBlink] = useState(0);
   const timers = useRef<number[]>([]);
   const down = useRef<{ x: number; y: number } | null>(null);
@@ -159,17 +160,22 @@ export function InkySprite({
     timers.current.forEach(window.clearTimeout);
     timers.current = [];
     if (stage === "egg") return;
+    // a different gesture each time — and never the one he just did
+    const next = nextPokeMove(move);
+    setMove(next);
     // restart cleanly if he is poked again mid-swim
     setSwimming(true);
-    timers.current.push(window.setTimeout(() => setSwimming(false), SWIM_MS));
+    timers.current.push(window.setTimeout(() => setSwimming(false), POKE_MOVES[next].ms));
   };
 
+  const doing = POKE_MOVES[move] ?? POKE_MOVES[0];
   const style: CSSProperties = {
     ["--inky-scale" as string]: inkyScale(stats),
     ["--inky-glow" as string]: glowCharge(stats),
     // the streak, as bioluminescence rather than painted-on freckles
     ["--inky-lume" as string]: freckleCount(stats) / 14,
-    ["--inky-swim-ms" as string]: `${SWIM_MS}ms`,
+    // each gesture has its own length; the class only holds while it runs
+    ["--inky-swim-ms" as string]: `${doing.ms}ms`,
   };
 
   return (
@@ -180,6 +186,7 @@ export function InkySprite({
         resting ? "is-resting" : "",
         interactive ? "is-interactive" : "",
         swimming ? "is-swimming" : "",
+        swimming ? `poke-${doing.id}` : "",
         // a tall hat needs headroom, so he gives a little back
         look.parts?.some((l) => l.key === "hat") ? "has-hat" : "",
         className,

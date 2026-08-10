@@ -1262,9 +1262,28 @@ html[data-skin="deep"] .cer-treasure {
 }
 
 
-/* ---- the swim burst a poke sets off ------------------------------------- */
-html[data-skin="deep"] .inky.is-swimming .inky-swim {
+/* ---- the swim burst a poke sets off -------------------------------------
+   Five gestures, one drawn at random per poke (see pokeMoves.ts, which also
+   owns each one's length — these keyframes are timed to it through
+   --inky-swim-ms). Each keeps its own easing, because a lap, a spin and a jet
+   do not accelerate alike; and every keyframe lists translate/rotate/scale in
+   that order, so the browser interpolates function-by-function instead of
+   falling back to matrix maths mid-somersault. */
+html[data-skin="deep"] .inky.is-swimming.poke-dart .inky-swim {
   animation: inky-dart var(--inky-swim-ms, 2s) cubic-bezier(0.3, 0.1, 0.2, 1) 1;
+}
+html[data-skin="deep"] .inky.is-swimming.poke-circle .inky-swim {
+  /* a circle wants constant speed — eased segments make the lap pulse */
+  animation: inky-circle var(--inky-swim-ms, 2s) linear 1;
+}
+html[data-skin="deep"] .inky.is-swimming.poke-tumble .inky-swim {
+  animation: inky-tumble var(--inky-swim-ms, 2s) cubic-bezier(0.4, 0.08, 0.3, 1) 1;
+}
+html[data-skin="deep"] .inky.is-swimming.poke-jet .inky-swim {
+  animation: inky-jet var(--inky-swim-ms, 2s) cubic-bezier(0.22, 0.7, 0.3, 1) 1;
+}
+html[data-skin="deep"] .inky.is-swimming.poke-wiggle .inky-swim {
+  animation: inky-wiggle var(--inky-swim-ms, 2s) ease-in-out 1;
 }
 /* he darts off, banks around, and comes back to you */
 @keyframes inky-dart {
@@ -1285,6 +1304,166 @@ html[data-skin="deep"] .inky.is-swimming .inky-swim {
   }
   87% {
     transform: translate(-4%, 4%) rotate(2deg) scale(1.05, 0.95);
+  }
+  100% {
+    transform: translate(0, 0) rotate(0deg) scale(1, 1);
+  }
+}
+
+/* Circles: two laps of the spot he was sitting on, the second tighter and
+   quicker. The path is an ellipse whose BOTTOM is where he started, sampled
+   every 45° — eight points read as a circle, four read as a diamond. He banks
+   into the turn (±10°, never further: he faces you) and the squash follows the
+   heading, wide when he's travelling across, tall when he's climbing. */
+@keyframes inky-circle {
+  0% {
+    transform: translate(0, 0) rotate(0deg) scale(1, 1);
+  }
+  5% {
+    transform: translate(0, 4%) rotate(-4deg) scale(1.1, 0.9);
+  }
+  11.5% {
+    transform: translate(14%, -4%) rotate(7deg) scale(1, 1);
+  }
+  17% {
+    transform: translate(20%, -13%) rotate(10deg) scale(0.95, 1.05);
+  }
+  22.5% {
+    transform: translate(14%, -22%) rotate(7deg) scale(1, 1);
+  }
+  28% {
+    transform: translate(0, -26%) rotate(0deg) scale(1.05, 0.95);
+  }
+  33.5% {
+    transform: translate(-14%, -22%) rotate(-7deg) scale(1, 1);
+  }
+  39% {
+    transform: translate(-20%, -13%) rotate(-10deg) scale(0.95, 1.05);
+  }
+  44.5% {
+    transform: translate(-14%, -4%) rotate(-7deg) scale(1, 1);
+  }
+  50% {
+    transform: translate(0, 0) rotate(0deg) scale(1.05, 0.95);
+  }
+  55% {
+    transform: translate(10%, -3%) rotate(5deg) scale(1, 1);
+  }
+  60% {
+    transform: translate(14%, -9%) rotate(7deg) scale(0.96, 1.04);
+  }
+  65% {
+    transform: translate(10%, -15%) rotate(5deg) scale(1, 1);
+  }
+  70% {
+    transform: translate(0, -18%) rotate(0deg) scale(1.04, 0.96);
+  }
+  75% {
+    transform: translate(-10%, -15%) rotate(-5deg) scale(1, 1);
+  }
+  80% {
+    transform: translate(-14%, -9%) rotate(-7deg) scale(0.96, 1.04);
+  }
+  85% {
+    transform: translate(-10%, -3%) rotate(-5deg) scale(1, 1);
+  }
+  90% {
+    transform: translate(0, 0) rotate(0deg) scale(1.04, 0.96);
+  }
+  95% {
+    transform: translate(0, -3%) rotate(2deg) scale(0.98, 1.02);
+  }
+  100% {
+    transform: translate(0, 0) rotate(0deg) scale(1, 1);
+  }
+}
+
+/* A somersault: he coils, rolls forward through a full turn while drifting up
+   and back, and lands with a squash. Ends on 360° — the same picture as 0°, so
+   nothing snaps when the class comes off. */
+@keyframes inky-tumble {
+  0% {
+    transform: translate(0, 0) rotate(0deg) scale(1, 1);
+  }
+  12% {
+    transform: translate(0, 6%) rotate(-12deg) scale(1.14, 0.86);
+  }
+  28% {
+    transform: translate(-5%, -16%) rotate(80deg) scale(0.95, 1.05);
+  }
+  46% {
+    transform: translate(-9%, -26%) rotate(180deg) scale(1, 1);
+  }
+  64% {
+    transform: translate(-5%, -18%) rotate(280deg) scale(0.97, 1.03);
+  }
+  82% {
+    transform: translate(0, -2%) rotate(348deg) scale(1.06, 0.94);
+  }
+  92% {
+    transform: translate(0, 3%) rotate(362deg) scale(1.09, 0.91);
+  }
+  100% {
+    transform: translate(0, 0) rotate(360deg) scale(1, 1);
+  }
+}
+
+/* A squid's jet: he fills up (wide and flat), shoots straight up (thin and
+   tall), hangs, then sinks back down swaying. He stops short of the wordmark
+   above him — the hero has no clip, so travel here is a promise, not a guess. */
+@keyframes inky-jet {
+  0% {
+    transform: translate(0, 0) rotate(0deg) scale(1, 1);
+  }
+  14% {
+    transform: translate(0, 6%) rotate(0deg) scale(1.2, 0.8);
+  }
+  26% {
+    transform: translate(0, -28%) rotate(0deg) scale(0.82, 1.22);
+  }
+  40% {
+    transform: translate(2%, -36%) rotate(5deg) scale(0.94, 1.06);
+  }
+  56% {
+    transform: translate(-2%, -26%) rotate(-4deg) scale(1.02, 0.98);
+  }
+  74% {
+    transform: translate(2%, -11%) rotate(4deg) scale(0.98, 1.02);
+  }
+  90% {
+    transform: translate(0, 2%) rotate(-2deg) scale(1.07, 0.93);
+  }
+  100% {
+    transform: translate(0, 0) rotate(0deg) scale(1, 1);
+  }
+}
+
+/* A shimmy: pure delight, no travel — he wags side to side and settles. This is
+   the short one, so poking him repeatedly stays answerable. */
+@keyframes inky-wiggle {
+  0% {
+    transform: translate(0, 0) rotate(0deg) scale(1, 1);
+  }
+  10% {
+    transform: translate(0, 4%) rotate(0deg) scale(1.12, 0.88);
+  }
+  24% {
+    transform: translate(-8%, -9%) rotate(-10deg) scale(0.95, 1.05);
+  }
+  38% {
+    transform: translate(8%, -4%) rotate(10deg) scale(1.02, 0.98);
+  }
+  52% {
+    transform: translate(-7%, -8%) rotate(-8deg) scale(0.96, 1.04);
+  }
+  66% {
+    transform: translate(6%, -3%) rotate(7deg) scale(1.01, 0.99);
+  }
+  80% {
+    transform: translate(-3%, -5%) rotate(-4deg) scale(0.99, 1.01);
+  }
+  92% {
+    transform: translate(2%, -1%) rotate(2deg) scale(1.02, 0.98);
   }
   100% {
     transform: translate(0, 0) rotate(0deg) scale(1, 1);
@@ -1464,7 +1643,9 @@ html[data-skin="deep"] .ink-face-opt img {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  /* the lap stays — it IS the answer to a poke — but travels far less */
+  /* the answer stays — it IS the answer to a poke — but whichever of the five
+     was drawn, it collapses to one small nod (`!important` outranks the
+     per-move rules however specific they are) */
   html[data-skin="deep"] .inky.is-swimming .inky-swim {
     animation: inky-dart-calm 900ms ease-in-out 1 !important;
   }
