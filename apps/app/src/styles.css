@@ -3762,7 +3762,9 @@ html.dark .score-wrap {
 /* ----------------------------------------------------------------------------
    17. GAMIFICATION — quests, streak, badges (the cute layer)
    -------------------------------------------------------------------------- */
-/* Home widget strip — streak · this week · today, one tap opens Quests */
+/* Home widget strip — streak · this week · today. Signed in it's a readout, not a
+   control (no cursor, no hover lift, no press scale); only the signed-out "sign
+   in" card below is a real button, and it keeps those affordances. */
 .home-widgets {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -3776,7 +3778,6 @@ html.dark .score-wrap {
   color: inherit;
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 
 .home-in .home-widgets {
@@ -3787,6 +3788,7 @@ html.dark .score-wrap {
 /* Signed-out: one full-width "sign in" card stands in for the streak/quest pair. */
 .home-widgets-cta {
   grid-template-columns: 1fr;
+  cursor: pointer;
 }
 
 .widget-cta-icon {
@@ -3822,15 +3824,21 @@ html.dark .score-wrap {
     border-color 200ms;
 }
 
+/* Signed in the tiles are a readout, so they take the flat panel surface the
+   Today box uses instead of a button's sheen — same shape, no press invitation. */
+.home-widgets:not(.home-widgets-cta) .widget {
+  background: var(--md-surface-container-low);
+}
+
 @media (hover: hover) {
-  .home-widgets:hover .widget {
+  .home-widgets-cta:hover .widget {
     transform: translateY(-3px);
     box-shadow: var(--elev-1);
     border-color: var(--md-on-surface);
   }
 }
 
-.home-widgets:active .widget {
+.home-widgets-cta:active .widget {
   transform: scale(0.97);
 }
 
