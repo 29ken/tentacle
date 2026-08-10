@@ -1188,19 +1188,35 @@ html[data-skin="deep"] .tr-ember {
    Real objects shot on black: they sit in the den's water with their own
    shadow, and the six rungs still borrowing a relative are tinted so no two
    read as the same thing. */
+/* Inset rather than sized: a percentage HEIGHT never resolves here (the slot's
+   height comes from its own aspect-ratio, which is not a definite height), so
+   an in-flow image fell back to its intrinsic aspect and grew the slot with it
+   — the strand is 1:4.6 and made a 59px slot 250px tall. Out of flow, the art
+   can only ever be letterboxed inside the square it was given. */
 html[data-skin="deep"] .den-photo {
+  position: absolute;
+  left: 4%;
+  top: 4%;
+  /* an absolutely positioned <img> ignores `inset` for SIZE — a replaced
+     element with auto width falls back to its intrinsic size — but these
+     percentages resolve, because out of flow they measure against the slot */
   width: 92%;
-  height: 92%;
+  /* taller than the slot on purpose: the rows sit far apart, and a piece like
+     the strand (1:4.6) letterboxed into a square would be a 12px sliver beside
+     a 40px lantern. Square-ish pieces are width-limited, so this only gives
+     the tall ones back some presence. */
+  height: 145%;
+  top: -22%;
   object-fit: contain;
   filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.7));
-}
-html[data-skin="deep"] .den-photo.is-stand-in {
-  filter: drop-shadow(0 0 10px var(--sk-hero-glow)) drop-shadow(0 4px 8px rgba(0, 0, 0, 0.7))
-    saturate(1.15);
 }
 html[data-skin="deep"] .den-lift-photo {
   width: min(62%, 260px);
   height: auto;
+  /* the strand and the Beacon are far taller than they are wide; without a
+     ceiling a width-driven size would run them off the screen */
+  max-height: 52vh;
+  object-fit: contain;
   filter: drop-shadow(0 0 40px rgba(63, 224, 200, 0.35)) drop-shadow(0 14px 22px rgba(0, 0, 0, 0.7));
   animation: inky-drift 7s ease-in-out infinite alternate;
 }
