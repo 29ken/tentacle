@@ -162,11 +162,23 @@ export const FLIP_SHADE_MAX = 0.34;
  */
 export const flipShade = (p: number): number => FLIP_SHADE_MAX * flipLift(p) ** 2;
 
-/** A full turn's duration, in ms. Long enough to read as paper, short enough to page quickly. */
-export const FLIP_MS = 420;
+/**
+ * A full turn's duration, in ms. Long enough to read as paper, short enough to page quickly.
+ *
+ * The first number here was 420ms, and at that length a tapped turn read as the `instant` setting
+ * with a blur on the way past: a page has to be watched crossing the spine for the eye to accept it
+ * as a sheet rather than a swap. Paper this size takes the better part of a second to fall.
+ */
+export const FLIP_MS = 700;
 
-/** The shortest a finished turn may take, in ms, however little of it is left to play. */
-export const FLIP_MIN_MS = 140;
+/**
+ * The shortest a finished turn may take, in ms, however little of it is left to play.
+ *
+ * Deliberately NOT scaled with `FLIP_MS`: this floor exists so a barely-armed nudge still travels
+ * visibly, and a turn released at 95% has only a sliver of arc left — spending a `FLIP_MS`-sized
+ * fraction of a second on it would read as the page sticking to the spine.
+ */
+export const FLIP_MIN_MS = 180;
 
 /**
  * How long to spend finishing (or undoing) a turn the finger left at progress `p`.
@@ -179,6 +191,27 @@ export const flipDurationMs = (p: number, commit: boolean): number => {
   const t = clamp(p, 0, 1);
   const remaining = commit ? 1 - t : t;
   return Math.max(FLIP_MIN_MS, Math.round(FLIP_MS * remaining));
+};
+
+/**
+ * The curve a turn travels its remaining arc on.
+ *
+ * THREE CURVES, because "how long" is not the whole of "how fast" — an ease-out spends most of its
+ * distance in its first quarter, so lengthening a turn on one only lengthens the settle at the end
+ * and the flip itself still flicks past. Which curve is right depends on whether the page is already
+ * moving:
+ *
+ *  - FROM REST (a tap, a key, a button — `progress` is 0 and there is no finger): the leaf has to be
+ *    seen accelerating off the spine and decelerating onto the far page, or it reads as a swap with a
+ *    smear on it. Eased at BOTH ends, gently in and softly out.
+ *  - MID-ARC, committing (a finger let go part-way through its flick): the page already has the
+ *    finger's momentum, and easing IN here would have it hesitate the instant the thumb leaves.
+ *    Straight out from where it was, decelerating home.
+ *  - MID-ARC, abandoned: symmetric, so the page falls back the way it came.
+ */
+export const flipEase = (p: number, commit: boolean): string => {
+  if (!commit) return "cubic-bezier(.4,0,.6,1)";
+  return p <= 0 ? "cubic-bezier(.42,.03,.29,1)" : "cubic-bezier(.22,.61,.36,1)";
 };
 
 /**

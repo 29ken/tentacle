@@ -6,6 +6,7 @@ import {
   flipAngle,
   flipBackOffset,
   flipDurationMs,
+  flipEase,
   flipLift,
   flipPlan,
   flipShade,
@@ -143,6 +144,34 @@ describe("flipDurationMs", () => {
   it("measures a CANCELLED turn by how far it has to come back", () => {
     expect(flipDurationMs(0.9, false)).toBe(Math.round(FLIP_MS * 0.9));
     expect(flipDurationMs(0.05, false)).toBe(FLIP_MIN_MS);
+  });
+
+  it("is long enough that a whole turn cannot be mistaken for `instant`", () => {
+    // The complaint this number answers: a turn short enough reads as the page being swapped, not
+    // turned. Half a second is the floor for "watched crossing the spine".
+    expect(FLIP_MS).toBeGreaterThanOrEqual(500);
+  });
+});
+
+describe("flipEase", () => {
+  it("eases a turn started from REST at both ends — it has no momentum to continue", () => {
+    // A tap/key/button turn begins at progress 0. An ease-OUT there spends most of the arc in its
+    // first moments, which is what made a longer duration only lengthen the settle.
+    const rest = flipEase(0, true);
+    expect(rest).not.toBe(flipEase(0.4, true));
+    // First control point pulled well off zero = a visible acceleration off the spine.
+    expect(rest).toMatch(/^cubic-bezier\(\.4/);
+  });
+
+  it("carries a finger's momentum straight out when a mid-arc turn commits", () => {
+    // Easing IN here would have the leaf hesitate the instant the thumb left it.
+    expect(flipEase(0.4, true)).toBe("cubic-bezier(.22,.61,.36,1)");
+    expect(flipEase(1, true)).toBe("cubic-bezier(.22,.61,.36,1)");
+  });
+
+  it("brings an abandoned turn back symmetrically, wherever it was let go", () => {
+    expect(flipEase(0, false)).toBe("cubic-bezier(.4,0,.6,1)");
+    expect(flipEase(0.8, false)).toBe("cubic-bezier(.4,0,.6,1)");
   });
 });
 
