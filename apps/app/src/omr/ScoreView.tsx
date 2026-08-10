@@ -1215,6 +1215,26 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   const axisAppliedRef = useRef(horizontal);
   const axisKeepPageRef = useRef<number | null>(null);
   const axisKeepRafRef = useRef(0);
+  /**
+   * LATCH THE PAGE IN RENDER, not in the flip effect — because by the time that effect runs, the
+   * page it wants to keep has already been overwritten with 0.
+   *
+   * `refit` closes over `horizontal`, so flipping the axis gives it a new identity, and that makes
+   * the SPREAD effect (which lists it as a dependency) re-run in the same commit — before the axis
+   * effect, because it is declared first. Its `reportPageInfo()` measures the reader against an
+   * arrangement that has just been re-laid along the other axis, where the offset it reads is the
+   * 0 that axis has sat at all along. That report writes `lastPageInfoRef`, so the axis effect then
+   * latched page 0 and dutifully parked the reader on the first page — the exact teleport the latch
+   * exists to prevent. Measured: on page 3 of 5, `latch=0` and `parked -> 0`, both flips.
+   *
+   * Render runs before every layout effect of its commit, so the value read here is the last report
+   * from the arrangement being LEFT, which is the one worth keeping. Idempotent (the guard clears
+   * itself), so React's double-invoked render in StrictMode cannot double-latch.
+   */
+  if (axisAppliedRef.current !== horizontal) {
+    axisAppliedRef.current = horizontal;
+    axisKeepPageRef.current = lastPageInfoRef.current?.current ?? null;
+  }
   /** Report {count, current, spread} when any changes. Cheap enough to be the scroll handler. */
   const reportPageInfo = useCallback(() => {
     const cb = onPageInfoRef.current;
@@ -1555,13 +1575,11 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
      * away with the overflow it belonged to. The reader was therefore thrown to the front of the
      * score for changing a display setting — the same teleport a rotation used to cause, and the
      * fix is the same one: the PAGE INDEX is the single quantity both arrangements agree on, so
-     * latch it (from the last report, taken before this pass re-measures anything) and put the
-     * reader back on it once the new arrangement is measured.
+     * latch it and put the reader back on it once the new arrangement is measured.
+     *
+     * The latch is taken during RENDER (see `axisKeepPageRef`), not here. By the time this effect
+     * runs, the page it wants is already gone.
      */
-    if (axisAppliedRef.current !== horizontal) {
-      axisAppliedRef.current = horizontal;
-      axisKeepPageRef.current = lastPageInfoRef.current?.current ?? null;
-    }
     measurePages();
     refit();
     // Re-applied on EVERY pass this flip triggers, not only the first: the sideways host widens on
