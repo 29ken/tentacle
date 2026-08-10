@@ -17,6 +17,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { HeroProps } from "../index.ts";
 import { impactMedium } from "../../ui/haptics.ts";
+import { useForegroundEpoch } from "../../ui/useForeground.ts";
 import { freckleCount, glowCharge, inkyScale, inkyStage, isResting } from "./inkyStages.ts";
 import { EYES, colorway, useInkyLook } from "./useInkyLook.ts";
 import { eyeBoxes, faceLayers, facelessBase, isCustomised, type PartLayer } from "./parts.ts";
@@ -68,8 +69,16 @@ export function InkyImage({
   /** Face layers to draw over the base; `src` should be the blank render. */
   parts?: PartLayer[];
 }) {
+  // He is drawn through a drop-shadow, which puts him on a layer of his own, and
+  // he swims by transform, which the compositor animates without ever repainting
+  // that layer. Come back from the app switcher and iOS hands the layer back as
+  // it last rasterized it — his whole square canvas in the shadow, a faint box
+  // around him that nothing repaints away. Poking him was the only cure, because
+  // a poke remounts him; this does the same on the way in. A new key is a new
+  // element, and a new element is a new layer.
+  const epoch = useForegroundEpoch();
   return (
-    <span className={["inky-img", className].join(" ")} style={style}>
+    <span key={epoch} className={["inky-img", className].join(" ")} style={style}>
       <img src={src} alt="" draggable={false} />
       {parts?.map((l) => (
         <Part key={l.key} layer={l} />
@@ -116,6 +125,7 @@ export function InkySprite({
   const stage = inkyStage(stats);
   const resting = isResting(stats);
   const look = useInkyLooks();
+  const foreground = useForegroundEpoch();
   const [poke, setPoke] = useState(0);
   const [swimming, setSwimming] = useState(false);
   const [blink, setBlink] = useState(0);
@@ -193,7 +203,11 @@ export function InkySprite({
         onSea?.();
       }}
     >
-      {stage === "egg" && <img className="inky-egg" src={eggShell} alt="" aria-hidden="true" />}
+      {/* the egg drifts by transform behind its own glow, so it strands the same
+          stale square he does — it heals the same way */}
+      {stage === "egg" && (
+        <img className="inky-egg" key={foreground} src={eggShell} alt="" aria-hidden="true" />
+      )}
       <span
         className="inky-swim"
         // remounting restarts the swim, so a second poke replays it from the top
