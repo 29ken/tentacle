@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   firstPageOfScreen,
+  pageSide,
   screenCount,
   screenOfPage,
   startsScreen,
@@ -119,5 +120,42 @@ describe("screenCount", () => {
   it("is 0 for an empty document", () => {
     expect(screenCount(0, 2, COVER)).toBe(0);
     expect(screenCount(-3, 2, PAIRED)).toBe(0);
+  });
+});
+
+describe("pageSide", () => {
+  const sides = (pages: number, perScreen: number, cover: boolean) =>
+    Array.from({ length: pages }, (_, i) => pageSide(i + 1, perScreen, cover, pages));
+
+  it("names the two leaves of each spread", () => {
+    // [1,2] [3,4] [5] → the odd last page has nothing beside it and keeps a full frame.
+    expect(sides(5, 2, PAIRED)).toEqual(["left", "right", "left", "right", "alone"]);
+  });
+
+  it("leaves a lone cover standing alone", () => {
+    // [1] [2,3] [4,5]
+    expect(sides(5, 2, COVER)).toEqual(["alone", "left", "right", "left", "right"]);
+  });
+
+  it("has no sides at all in portrait", () => {
+    expect(sides(4, 1, PAIRED)).toEqual(["alone", "alone", "alone", "alone"]);
+    expect(sides(4, 1, COVER)).toEqual(["alone", "alone", "alone", "alone"]);
+  });
+
+  it("stands a single-page document alone", () => {
+    expect(sides(1, 2, PAIRED)).toEqual(["alone"]);
+  });
+
+  it("agrees with the pairing every other reader call site uses", () => {
+    for (const cover of [PAIRED, COVER]) {
+      for (let n = 1; n <= 9; n++) {
+        // A right leaf is exactly a page that does NOT open its screen…
+        expect(pageSide(n, 2, cover, 9) === "right").toBe(!startsScreen(n, 2, cover));
+        // …and a left leaf is one that opens a screen the next page shares.
+        if (pageSide(n, 2, cover, 9) === "left") {
+          expect(screenOfPage(n + 1, 2, cover)).toBe(screenOfPage(n, 2, cover));
+        }
+      }
+    }
   });
 });

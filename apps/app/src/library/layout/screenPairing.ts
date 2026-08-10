@@ -60,6 +60,34 @@ export function startsScreen(page: number, perScreen: number, coverAlone: boolea
   return n === 1 || (n - 1 + coverOffset(p, coverAlone)) % p === 0;
 }
 
+/**
+ * Which side of the GUTTER page `n` falls on — the same pairing arithmetic, asked the question the
+ * page's own frame needs answering: a spread's two leaves meet edge to edge like an open book, so
+ * each of them is drawn with three sides rather than four (see `pageEdgeShadow`).
+ *
+ * "alone" is not an error case, it is the common one: every page in portrait, the lone cover, and
+ * the odd last page of a spread all stand by themselves on their screen and keep a full frame.
+ * That last one is why `pageCount` is a parameter — a page can only be a LEFT leaf if there is
+ * actually a page beside it.
+ *
+ * A screen holds one page or two, never more, so "opens the screen" and "left leaf" are the same
+ * question here; a wider `perScreen` would need a third answer for the pages in the middle.
+ */
+export function pageSide(
+  page: number,
+  perScreen: number,
+  coverAlone: boolean,
+  pageCount: number,
+): "left" | "right" | "alone" {
+  const p = per(perScreen);
+  const n = Math.max(1, Math.floor(page));
+  if (p < 2) return "alone";
+  if (!startsScreen(n, p, coverAlone)) return "right";
+  // Opens a screen: a left leaf only if the next page shares it, which is what makes the odd last
+  // page (and the lone cover, whose screen ends at page 1) stand alone.
+  return n < Math.floor(pageCount) && !startsScreen(n + 1, p, coverAlone) ? "left" : "alone";
+}
+
 /** How many screens a `pageCount`-page document occupies — the phantom cover slot counts. */
 export function screenCount(pageCount: number, perScreen: number, coverAlone: boolean): number {
   const p = per(perScreen);
