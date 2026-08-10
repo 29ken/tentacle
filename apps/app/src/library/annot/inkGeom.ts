@@ -77,8 +77,8 @@ const PATH_DECIMALS = 3;
  */
 const CR_TANGENT = 1 / 6;
 
-const isFinitePt = (p: MarkPt | undefined): p is MarkPt =>
-  p !== undefined && Number.isFinite(p.x) && Number.isFinite(p.y);
+const isFinitePt = (p: MarkPt | null | undefined): p is MarkPt =>
+  p !== undefined && p !== null && Number.isFinite(p.x) && Number.isFinite(p.y);
 
 /**
  * Drop non-finite points and collapse consecutive exact duplicates.
@@ -351,6 +351,255 @@ export function hitTest(mark: InkMark, p: MarkPt, radius: number): boolean {
   return false;
 }
 
+// --- precision erase ---------------------------------------------------------
+
+/**
+ * A position ON a polyline: vertex `index`, plus `t` in [0,1] toward `index + 1`.
+ *
+ * WHY POSITIONS AND NOT POINTS. `erasePolyline` has to cut a stroke somewhere BETWEEN two
+ * stored samples, and a fountain stroke carries a second channel — `pressures` — that is
+ * aligned with `points` one-to-one. Handing back bare coordinates would leave the caller
+ * unable to say what the pressure is at a cut, so it would have to re-derive the cut's
+ * parameter by inverse-lerping the coordinates it was given: arithmetic that is exact in
+ * theory and drifts in practice. A position says where the cut is once, and every channel
+ * is read at it with the same two indices and the same `t`.
+ *
+ * `t === 0` means exactly the vertex, which is what an untouched vertex always carries, so
+ * a run that crosses no cut is a plain list of `{index, t: 0}`.
+ */
+export interface PolyPos {
+  index: number;
+  t: number;
+}
+
+/** The point a `PolyPos` names. `index` past the end clamps to the last vertex rather than
+ *  returning NaN — a run is built from the same array it is read against, so this is a
+ *  guard against a caller's bug, not an expected path. */
+export function pointAtPos(points: readonly MarkPt[], pos: PolyPos): MarkPt {
+  const a = points[pos.index] ?? points[points.length - 1] ?? { x: 0, y: 0 };
+  const b = points[pos.index + 1];
+  if (!b || pos.t <= 0) return { x: a.x, y: a.y };
+  return { x: a.x + (b.x - a.x) * pos.t, y: a.y + (b.y - a.y) * pos.t };
+}
+
+/** The same read for a channel aligned with the points — `InkMark.pressures`. A channel
+ *  shorter than the polyline (a malformed document) falls back to the last value it has. */
+export function valueAtPos(values: readonly number[], pos: PolyPos): number {
+  const a = values[pos.index] ?? values[values.length - 1] ?? 0;
+  const b = values[pos.index + 1];
+  if (b === undefined || pos.t <= 0) return a;
+  return a + (b - a) * pos.t;
+}
+
+/**
+ * The sub-intervals of segment `a→b` that lie strictly inside a disc of `radius` around any
+ * of `discs`, merged and sorted. Empty when the segment escapes every disc.
+ *
+ * Strictly inside, never "on the boundary": a tangent touch removes a zero-length piece of
+ * ink, and admitting it would split a stroke into two pieces at a point the user cannot see
+ * was cut. `disc > 0` (not `>= 0`) is that rule.
+ *
+ * A ZERO-LENGTH SEGMENT is not a rounding curiosity here — a pointer stream repeats its
+ * coordinate whenever the hand rests, and unlike the rest of this module the erase path
+ * cannot `sanitise` those away first, because dropping points would shift every index out
+ * of step with the `pressures` channel the caller reads at them.
+ */
+function insideIntervals(
+  a: MarkPt,
+  b: MarkPt,
+  discs: readonly MarkPt[],
+  radius: number,
+): [number, number][] {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const A = dx * dx + dy * dy;
+  const rSq = radius * radius;
+  const raw: [number, number][] = [];
+  for (const c of discs) {
+    const fx = a.x - c.x;
+    const fy = a.y - c.y;
+    if (A === 0) {
+      // A point, not a segment: it is either wholly in or wholly out. (Also the NaN-safe
+      // branch for a duplicated non-finite sample — the comparison is false either way.)
+      if (fx * fx + fy * fy < rSq) raw.push([0, 1]);
+      continue;
+    }
+    // |a + t(b-a) - c|² = r², solved for t. Non-finite input makes `det` NaN, and `NaN > 0`
+    // is false, so a corrupt sample survives the eraser instead of poisoning the stroke.
+    const B = 2 * (fx * dx + fy * dy);
+    const C = fx * fx + fy * fy - rSq;
+    const det = B * B - 4 * A * C;
+    if (!(det > 0)) continue;
+    const root = Math.sqrt(det);
+    const t0 = (-B - root) / (2 * A);
+    const t1 = (-B + root) / (2 * A);
+    if (t1 <= 0 || t0 >= 1) continue; // the crossing is off this segment's ends
+    raw.push([Math.max(0, t0), Math.min(1, t1)]);
+  }
+  if (raw.length <= 1) return raw;
+  // Merge, so the walk below sees one interval per continuous erased run rather than one
+  // per disc — a drag's discs overlap heavily by construction (see `sweepDiscs`).
+  raw.sort((p, q) => p[0] - q[0]);
+  const out: [number, number][] = [raw[0]];
+  for (let i = 1; i < raw.length; i++) {
+    const last = out[out.length - 1];
+    const cur = raw[i];
+    if (cur[0] <= last[1]) last[1] = Math.max(last[1], cur[1]);
+    else out.push(cur);
+  }
+  return out;
+}
+
+/** Is this vertex strictly inside one of the discs? The companion rule to `insideIntervals`,
+ *  and it must agree with it: a vertex ON the boundary is NOT erased, so a run may open there. */
+function insideAny(p: MarkPt, discs: readonly MarkPt[], radius: number): boolean {
+  const rSq = radius * radius;
+  for (const c of discs) {
+    const dx = p.x - c.x;
+    const dy = p.y - c.y;
+    if (dx * dx + dy * dy < rSq) return true;
+  }
+  return false;
+}
+
+/** Collapse consecutive positions that name the same spot — see `erasePolyline`'s filter. */
+function dropRepeats(run: readonly PolyPos[]): PolyPos[] {
+  const out: PolyPos[] = [];
+  for (const p of run) {
+    const last = out[out.length - 1];
+    if (last && last.index === p.index && last.t === p.t) continue;
+    out.push(p);
+  }
+  return out;
+}
+
+/**
+ * Cut a polyline where a sequence of discs covers it, and hand back what survives.
+ *
+ * This is PRECISION erase, the counterpart to `hitTest`'s object erase. Object erase asks
+ * "is the eraser on this stroke?" and deletes the whole thing; this asks "which parts of
+ * this stroke did the eraser actually pass over?" and keeps the rest. One stroke can come
+ * back as several runs — erasing the middle of a slur leaves two — which is why the return
+ * type is a list of lists.
+ *
+ * THE CUT IS AT THE DISC, NOT AT THE DISC PLUS THE STROKE'S HALF-WIDTH, which is the one
+ * place this deliberately disagrees with `hitTest`. `hitTest` widens by `width/2` because
+ * it answers "is the user pointing at ink?", and ink is as wide as it is drawn. Here the
+ * question is where to CUT, and cutting the centreline `width/2` beyond the eraser would
+ * open a gap wider than the eraser the user watched pass over it — worse on a highlighter,
+ * where half the width is a substantial band. Cutting at the disc leaves the round caps of
+ * the two survivors poking `width/2` into the gap, which is exactly what the ink of a real
+ * stroke does either side of a rubbed-out patch.
+ *
+ * `discs` is a SEQUENCE, not one point, because a pointermove at drag speed jumps tens of
+ * pixels: erasing only at the sampled positions leaves untouched islands of ink between
+ * them, the "the eraser skipped" complaint. The caller fills in the gap (`sweepDiscs`) and
+ * every disc of the move is applied in ONE pass, so a stroke crossed by a fast flick is cut
+ * once at each end rather than shredded into a piece per sample.
+ *
+ * `null` means NOT TOUCHED — the caller must keep the mark exactly as it is, references and
+ * all, rather than rebuilding an identical one (which would mint new ids and a new document
+ * revision on every pointermove of a drag that erased nothing). An empty array means the
+ * whole polyline was covered.
+ *
+ * Points are NOT sanitised first, unlike everywhere else in this module: `pressures` is
+ * aligned with `points` by index, so dropping a duplicate sample here would silently
+ * shift a fountain stroke's pressure channel by one for the rest of the stroke.
+ */
+export function erasePolyline(
+  points: readonly MarkPt[],
+  discs: readonly MarkPt[],
+  radius: number,
+): PolyPos[][] | null {
+  const r = Number.isFinite(radius) && radius > 0 ? radius : 0;
+  const n = points.length;
+  if (n === 0 || r === 0 || discs.length === 0) return null;
+
+  const first = points[0] as MarkPt;
+  if (n === 1) return insideAny(first, discs, r) ? [] : null;
+
+  const runs: PolyPos[][] = [];
+  let run: PolyPos[] | null = null;
+  let touched = false;
+
+  for (let i = 0; i < n - 1; i++) {
+    const a = points[i] as MarkPt;
+    const b = points[i + 1] as MarkPt;
+    // A run that is not open starts here unless this vertex is itself erased. (The previous
+    // segment leaves a run open by pushing its own end vertex, so this only fires at the
+    // stroke's start and just after an erased stretch that ended exactly on a vertex.)
+    if (run === null && !insideAny(a, discs, r)) run = [{ index: i, t: 0 }];
+    for (const [s, e] of insideIntervals(a, b, discs, r)) {
+      if (e <= s) continue; // a tangent: nothing removed, so nothing to split
+      touched = true;
+      if (run !== null) {
+        run.push({ index: i, t: s });
+        runs.push(run);
+        run = null;
+      }
+      // Reopen where the ink comes back out. At `e === 1` the disc runs past this segment's
+      // end, so the decision belongs to the next segment (or to nothing, at the last one).
+      if (e < 1) run = [{ index: i, t: e }];
+    }
+    if (run !== null) run.push({ index: i + 1, t: 0 });
+  }
+  if (run !== null) runs.push(run);
+
+  if (!touched) return null;
+  // A run of one position (or of coincident ones) is a zero-length piece of stroke sitting
+  // ON the erased boundary — the user rubbed it out, and keeping it would leave an
+  // invisible dot in the document that still costs an id and a sync entry. Coincident
+  // positions are reachable when a disc's edge lands exactly on a stored vertex, so they
+  // are collapsed before the length test rather than trusted not to happen.
+  return runs.map(dropRepeats).filter((rn) => rn.length >= 2);
+}
+
+/**
+ * Fill in the gap between two samples of an erase drag with overlapping discs.
+ *
+ * A pointermove arrives every ~8ms, which at drag speed is tens of pixels of travel, and a
+ * precision eraser that only acts at the sampled points leaves a dotted line of surviving
+ * ink between them. Stepping along the move at HALF the radius means consecutive discs
+ * overlap by half their diameter, so the swept region is continuous with room to spare.
+ *
+ * `aspect` is the x-scale that makes the space isotropic — a `pixel` anchor measures x in
+ * page WIDTHS and y in page HEIGHTS, so a step computed without it is a different physical
+ * distance on each axis (and on a portrait page the horizontal gaps are the ones that show).
+ * The returned points are in the caller's own (unscaled) space regardless.
+ *
+ * Bounded by `ERASE_SWEEP_MAX_STEPS`: a pointer can jump the width of the screen — a
+ * capture handover, a scroll, a pen re-entering after leaving the glass — and that jump is
+ * not a stroke of the eraser the user made. Past the bound the sweep is spread coarsely
+ * over the jump rather than allowed to cost unbounded work.
+ */
+export const ERASE_SWEEP_STEP_FRACTION = 0.5;
+export const ERASE_SWEEP_MAX_STEPS = 64;
+
+export function sweepDiscs(
+  from: MarkPt | null | undefined,
+  to: MarkPt,
+  radius: number,
+  aspect = 1,
+): MarkPt[] {
+  if (!isFinitePt(to)) return [];
+  if (!isFinitePt(from) || !(radius > 0)) return [{ x: to.x, y: to.y }];
+  const k = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
+  const dx = (to.x - from.x) * k;
+  const dy = to.y - from.y;
+  const dist = Math.hypot(dx, dy);
+  const step = radius * ERASE_SWEEP_STEP_FRACTION;
+  if (!(dist > step)) return [{ x: to.x, y: to.y }];
+  const steps = Math.min(Math.ceil(dist / step), ERASE_SWEEP_MAX_STEPS);
+  const out: MarkPt[] = [];
+  // From the step AFTER `from` through `to` inclusive: `from` was already swept by the
+  // previous move (or by the pointerdown), so re-covering it is pure duplicate work.
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    out.push({ x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t });
+  }
+  return out;
+}
+
 /**
  * Axis-aligned bounding box of a point list.
  *
@@ -364,7 +613,7 @@ export function hitTest(mark: InkMark, p: MarkPt, radius: number): boolean {
  * intersects every query, so a corrupt stroke would answer "yes" to every broad-phase
  * test and quietly become un-skippable.
  */
-export function boundsOf(points: MarkPt[]): { x: number; y: number; w: number; h: number } {
+export function boundsOf(points: readonly MarkPt[]): { x: number; y: number; w: number; h: number } {
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;

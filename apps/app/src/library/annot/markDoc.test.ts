@@ -13,6 +13,7 @@ import {
   HISTORY_LIMIT,
   SAVE_DEBOUNCE_MS,
   addMark,
+  amend,
   canRedo,
   canUndo,
   commit,
@@ -31,6 +32,7 @@ import {
   removeMarks,
   saveDoc,
   serializeDoc,
+  spliceMarks,
   undo,
   updateMark,
   type MarkStorage,
@@ -134,6 +136,69 @@ describe("mutation", () => {
     const b = removeMarks(a, ["m1", "m3", "never-existed"]);
     expect(b.marks.map((m) => m.id)).toEqual(["m2"]);
     expect(b.rev).toBe(a.rev + 1); // one revision, not three
+  });
+});
+
+// --- splice: what a precision erase commits ----------------------------------
+
+/**
+ * `spliceMarks` is where a precision erase meets the document, and it has exactly two jobs
+ * beyond "swap these marks": keep PAINT ORDER (tape covers what was drawn before it, so a
+ * cut stroke appended at the end would jump above the tape over it) and leave a TOMBSTONE,
+ * without which the union in `markMerge.ts` hands the erased original back from the other
+ * device days later. Both failures are silent, so both are pinned here.
+ */
+describe("spliceMarks", () => {
+  const three = (): MarkDoc => [stamp("m1"), stamp("m2"), stamp("m3")].reduce(addMark, emptyDoc("s1"));
+
+  it("replaces a mark IN PLACE, so the pieces keep the original's paint order", () => {
+    const a = three();
+    const b = spliceMarks(a, [{ id: "m2", with: [stamp("p1"), stamp("p2")] }]);
+    expect(b.marks.map((m) => m.id)).toEqual(["m1", "p1", "p2", "m3"]);
+    expect(b.rev).toBe(a.rev + 1);
+    expect(a.marks.map((m) => m.id)).toEqual(["m1", "m2", "m3"]); // input untouched
+  });
+
+  it("removes a mark when nothing is left of it", () => {
+    const b = spliceMarks(three(), [{ id: "m2", with: [] }]);
+    expect(b.marks.map((m) => m.id)).toEqual(["m1", "m3"]);
+  });
+
+  it("applies several cuts in ONE revision — a drag can trim two overlapping strokes", () => {
+    const a = three();
+    const b = spliceMarks(a, [
+      { id: "m1", with: [stamp("p1")] },
+      { id: "m3", with: [] },
+    ]);
+    expect(b.marks.map((m) => m.id)).toEqual(["p1", "m2"]);
+    expect(b.rev).toBe(a.rev + 1);
+  });
+
+  it("tombstones the id it replaced, or the other device hands the uncut stroke back", () => {
+    const b = spliceMarks(three(), [{ id: "m2", with: [stamp("p1"), stamp("p2")] }]);
+    expect(b.deleted?.map((t) => t.id)).toEqual(["m2"]);
+  });
+
+  it("skips the tombstone for an id that never left this device", () => {
+    // The intermediate pieces one drag makes and immediately re-cuts. Tombstoning them
+    // would leave a dead sync entry per pointermove for an id nobody else has ever seen.
+    const a = spliceMarks(three(), [{ id: "m2", with: [stamp("p1")] }]);
+    const b = spliceMarks(a, [{ id: "p1", with: [stamp("p2")], unshared: true }]);
+    expect(b.marks.map((m) => m.id)).toEqual(["m1", "p2", "m3"]);
+    expect(b.deleted?.map((t) => t.id)).toEqual(["m2"]); // m2's stands; p1's is not added
+  });
+
+  it("ignores an id that is no longer in the document", () => {
+    // Reachable in normal use: the placement a pointermove tests against can be one render
+    // behind the document it is editing.
+    const a = three();
+    expect(spliceMarks(a, [{ id: "gone", with: [stamp("p1")] }])).toBe(a);
+    expect(spliceMarks(a, [])).toBe(a);
+  });
+
+  it("returns the SAME doc when the successors are the marks they replace", () => {
+    const a = three();
+    expect(spliceMarks(a, [{ id: "m2", with: [a.marks[1]] }])).toBe(a);
   });
 });
 
@@ -241,6 +306,33 @@ describe("undo / redo", () => {
     expect(canRedo(h)).toBe(false);
     expect(h.future).toEqual([]);
     expect(ids(h.present)).toEqual(["m1", "m3"]); // m2 is unreachable, as intended
+  });
+
+  it("amend folds the rest of one gesture into the step already on the stack", () => {
+    // An eraser drag edits the document on nearly every pointermove. Committed one per
+    // sample they are dozens of undo steps for one sweep of the hand, AND they push the
+    // real history off the end of HISTORY_LIMIT.
+    let h = emptyHistory(emptyDoc("s1"));
+    h = commit(h, addMark(h.present, stamp("m1"))); // something to undo back to
+    h = commit(h, addMark(h.present, stamp("e1"))); // the gesture's first sample
+    const depth = h.past.length;
+    for (const id of ["e2", "e3", "e4"]) h = amend(h, addMark(h.present, stamp(id)));
+
+    expect(ids(h.present)).toEqual(["m1", "e1", "e2", "e3", "e4"]);
+    expect(h.past.length).toBe(depth); // the drag added no further steps
+    h = undo(h);
+    expect(ids(h.present)).toEqual(["m1"]); // ONE undo takes the whole gesture back
+  });
+
+  it("amend clears redo like any other edit, and no-ops on an unchanged doc", () => {
+    let h = emptyHistory(emptyDoc("s1"));
+    h = commit(h, addMark(h.present, stamp("m1")));
+    h = commit(h, addMark(h.present, stamp("m2")));
+    h = undo(h);
+    expect(canRedo(h)).toBe(true);
+    h = amend(h, addMark(h.present, stamp("m3")));
+    expect(canRedo(h)).toBe(false);
+    expect(amend(h, h.present)).toBe(h);
   });
 
   it("a no-op mutation does not enter history", () => {

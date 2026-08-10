@@ -374,6 +374,36 @@ export function drawMarks(
 }
 
 /**
+ * The eraser's reach in HOST pixels — the fingertip, divided by the zoom and capped.
+ *
+ * Split out of `toMarkUnits` because a DRAG needs it before it has a mark to convert
+ * against: a precision erase fills the gap between two pointer samples with overlapping
+ * discs (`inkGeom.sweepDiscs`), and the spacing of those discs has to be a fraction of the
+ * reach or the sweep leaves untouched islands of ink. Deriving it a second time at the call
+ * site is exactly how the two would drift apart at the zoom where the cap bites.
+ */
+export function eraseReachHostPx(
+  g: RenderGeometry,
+  page: number,
+  viewScale: number,
+  /** The precision eraser's smaller bite — `erasePrecise.PRECISE_ERASE_SCALE`. 1 for the
+   *  stroke eraser, which is the fingertip this constant was sized as. */
+  reachScale = 1,
+): number {
+  // Fingertip -> host pixels. The cap is applied in host pixels because that is the space
+  // the staff-space ceiling is expressed in.
+  const v = Number.isFinite(viewScale) && viewScale > 0 ? viewScale : 1;
+  const s = Number.isFinite(reachScale) && reachScale > 0 ? reachScale : 1;
+  const wantedHostPx = (ERASE_RADIUS_CLIENT_PX * s) / v;
+  // The staff-space cap is this mark's PAGE's staff space (scalar on the normal reader), so the
+  // ceiling is the same fraction of the music on a big-note and a small-note page alike. It
+  // scales with the reach too: a precision eraser zoomed far out must stay the smaller of the
+  // two, or it would silently become the wider one at exactly the zoom where reach matters.
+  const maxHostPx = ERASE_MAX_STAFF_SPACES * s * staffSpacePxAt(g, page);
+  return maxHostPx > 0 ? Math.min(wantedHostPx, maxHostPx) : wantedHostPx;
+}
+
+/**
  * Host pixels -> the coordinate space one mark's own points live in.
  *
  * The inverse of the multiply above, and the function the eraser needs: `inkGeom.hitTest`
@@ -391,23 +421,53 @@ export function toMarkUnits(
    * a reach that grows with it — which is how it silently deleted marks a screen-third away.
    */
   viewScale: number,
+  /** See `eraseReachHostPx` — the precision eraser asks for a smaller bite. */
+  reachScale = 1,
 ): { point: MarkPt; radius: number } | null {
   const p = place(anchorPoint, g);
   if (!p || !(p.scaleX > 0) || !(p.scaleY > 0)) return null;
-  // Fingertip -> host pixels -> the mark's own units. The cap is applied in host pixels
-  // because that is the space the staff-space ceiling is expressed in.
-  const v = Number.isFinite(viewScale) && viewScale > 0 ? viewScale : 1;
-  const wantedHostPx = ERASE_RADIUS_CLIENT_PX / v;
-  // The staff-space cap is this mark's PAGE's staff space (scalar on the normal reader), so the
-  // ceiling is the same fraction of the music on a big-note and a small-note page alike.
-  const maxHostPx = ERASE_MAX_STAFF_SPACES * staffSpacePxAt(g, anchorPoint.page);
-  const hostPx = maxHostPx > 0 ? Math.min(wantedHostPx, maxHostPx) : wantedHostPx;
+  const hostPx = eraseReachHostPx(g, anchorPoint.page, viewScale, reachScale);
   return {
     point: { x: (hostPoint.x - p.x) / p.scaleX, y: (hostPoint.y - p.y) / p.scaleY },
     // The radius is a single number but the two axes can scale differently (a pixel anchor on a
     // non-square page). Use the SMALLER scale so the reach in the tighter axis is at least the
     // intended one — erring toward a slightly larger eraser, which is the safe direction here.
     radius: hostPx / Math.min(p.scaleX, p.scaleY),
+  };
+}
+
+/**
+ * The same conversion for the PRECISION eraser, which needs one thing more and one thing
+ * different from `toMarkUnits`.
+ *
+ * MORE: `aspect`, the x-scale that makes the mark's space isotropic. On this surface most
+ * marks are measured in staff spaces, which are square, and the aspect is 1 — but ink on a
+ * FROZEN engraving is stored against a `pixel` anchor (see `splitStrokeToPixelInk`), whose
+ * x is a fraction of the page WIDTH and y a fraction of its HEIGHT. Cutting a stroke in
+ * that space without correcting it opens a gap ~41% wider than tall on an A4 page.
+ *
+ * DIFFERENT: the radius is expressed against the y-scale, not the smaller of the two.
+ * `toMarkUnits` deliberately rounds the reach UP on an anisotropic anchor because an
+ * object eraser that reaches slightly too far merely deletes what you were pointing at.
+ * Here the radius IS the width of the gap the user watches open, so it has to be the true
+ * one — and against the y-scale specifically, because that is the axis `aspect` leaves
+ * alone (making one isotropic unit one page HEIGHT, the unit every other scalar on a pixel
+ * anchor already uses — see `exportPdf`'s note on sizing against height).
+ */
+export function toMarkUnitsIso(
+  hostPoint: { x: number; y: number },
+  anchorPoint: ScreenPoint,
+  g: RenderGeometry,
+  viewScale: number,
+  reachScale = 1,
+): { point: MarkPt; radius: number; aspect: number } | null {
+  const p = place(anchorPoint, g);
+  if (!p || !(p.scaleX > 0) || !(p.scaleY > 0)) return null;
+  const hostPx = eraseReachHostPx(g, anchorPoint.page, viewScale, reachScale);
+  return {
+    point: { x: (hostPoint.x - p.x) / p.scaleX, y: (hostPoint.y - p.y) / p.scaleY },
+    radius: hostPx / p.scaleY,
+    aspect: p.scaleX / p.scaleY,
   };
 }
 

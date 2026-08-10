@@ -1,0 +1,245 @@
+/**
+ * What a precision erase must get right ABOUT THE MARK, as opposed to about the geometry
+ * (which `inkGeom.test.ts` pins).
+ *
+ * Three of these are regression tests for failures that would be invisible until much
+ * later, and they are the reason this file exists rather than a couple of smoke tests:
+ *
+ *  - THE PIECES MUST NOT KEEP THE ORIGINAL ID. A device still holding the uncut stroke
+ *    would meet a piece as "another version of the same mark" in `markMerge.pickMark` and
+ *    could pick the uncut one back — an erase that silently undoes itself days later, on
+ *    the other device, with nothing to connect it to this code.
+ *  - THE PIECES MUST KEEP `at`. It is the draw time the merge SORTS by, so stamping them
+ *    with "now" re-layers the page: a stroke erased through would rise above the tape laid
+ *    over it the next time two devices merged.
+ *  - `pressures` MUST STAY ALIGNED with `points`. A fountain stroke whose channels are one
+ *    element out of step still renders, just wrongly — a swell where there was a taper.
+ */
+import { describe, expect, it } from "vitest";
+import { PRECISE_ERASE_SCALE, isCuttable, precisionErase } from "./erasePrecise.ts";
+import { sweepDiscs } from "./inkGeom.ts";
+import { addMark, spliceMarks } from "./markDoc.ts";
+import { emptyDoc } from "./types.ts";
+import type { Anchor, InkMark, Mark, MarkDoc, MarkPt, StampMark, TapeMark } from "./types.ts";
+
+const PIXEL: Anchor = { kind: "pixel", page: 2, x: 0.1, y: 0.5 };
+
+/** A pen stroke running along x from the anchor, in the anchor's own units. */
+const ink = (points: MarkPt[], extra: Partial<InkMark> = {}): InkMark => ({
+  id: "orig",
+  kind: "ink",
+  tool: "pen",
+  anchor: PIXEL,
+  layer: "student",
+  at: 1234,
+  points,
+  color: "#c00",
+  width: 0.004,
+  ...extra,
+});
+
+const straightRun = (n = 11, step = 0.1): MarkPt[] =>
+  Array.from({ length: n }, (_, i) => ({ x: i * step, y: 0 }));
+
+let seq = 0;
+const mintId = (): string => `new-${seq++}`;
+/** Ids minted during a drag — see `MarkSplice.unshared`. */
+const born = new Set<string>();
+
+/** The absolute x of a piece's first and last point, in the mark's own units. */
+const span = (m: Mark): [number, number] => {
+  const pts = (m as InkMark).points;
+  return [pts[0].x, pts[pts.length - 1].x];
+};
+
+describe("what can be cut at all", () => {
+  it("cuts ink and tape; leaves glyph marks to the whole-object eraser", () => {
+    expect(isCuttable(ink(straightRun()))).toBe(true);
+    const stamp: StampMark = {
+      id: "s",
+      kind: "stamp",
+      symbol: "bowDown",
+      anchor: PIXEL,
+      layer: "student",
+      at: 1,
+    };
+    expect(isCuttable(stamp)).toBe(false);
+    // …and asking anyway is a no-op rather than a crash or half a "3".
+    expect(precisionErase(stamp, [{ x: 0, y: 0 }], 1, 1, mintId)).toBeNull();
+  });
+});
+
+describe("precisionErase", () => {
+  it("returns null when the eraser misses, so the mark keeps its identity", () => {
+    const m = ink(straightRun());
+    expect(precisionErase(m, [{ x: 0.5, y: 5 }], 0.05, 1, mintId)).toBeNull();
+  });
+
+  it("splits a stroke the eraser crossed in the middle", () => {
+    const m = ink(straightRun()); // x from 0 to 1
+    const pieces = precisionErase(m, [{ x: 0.5, y: 0 }], 0.1, 1, mintId);
+    expect(pieces).toHaveLength(2);
+    const [a, b] = pieces as Mark[];
+    expect(span(a)[0]).toBeCloseTo(0, 10);
+    expect(span(a)[1]).toBeCloseTo(0.4, 10);
+    expect(span(b)[0]).toBeCloseTo(0.6, 10);
+    expect(span(b)[1]).toBeCloseTo(1, 10);
+  });
+
+  it("returns [] when the eraser covered the whole stroke", () => {
+    expect(precisionErase(ink(straightRun()), [{ x: 0.5, y: 0 }], 5, 1, mintId)).toEqual([]);
+  });
+
+  it("gives every piece a FRESH id — never the original's", () => {
+    const m = ink(straightRun());
+    const pieces = precisionErase(m, [{ x: 0.5, y: 0 }], 0.1, 1, mintId) as Mark[];
+    const ids = pieces.map((p) => p.id);
+    expect(ids).not.toContain("orig");
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("keeps the anchor, the draw time, the layer and every drawn attribute", () => {
+    const m = ink(straightRun(), { tool: "highlighter", color: "#ff0", width: 0.03 });
+    const pieces = precisionErase(m, [{ x: 0.5, y: 0 }], 0.1, 1, mintId) as InkMark[];
+    for (const p of pieces) {
+      expect(p.anchor).toBe(PIXEL); // NOT re-based onto the piece's own first sample
+      expect(p.at).toBe(1234); // paint order after a merge depends on this
+      expect(p.layer).toBe("student");
+      expect(p.kind).toBe("ink");
+      expect(p.tool).toBe("highlighter");
+      expect(p.color).toBe("#ff0");
+      expect(p.width).toBe(0.03);
+    }
+  });
+
+  it("leaves the original mark object untouched", () => {
+    const points = straightRun();
+    const m = ink(points);
+    precisionErase(m, [{ x: 0.5, y: 0 }], 0.1, 1, mintId);
+    expect(m.points).toBe(points);
+    expect(m.points).toHaveLength(11);
+    expect(m.id).toBe("orig");
+  });
+
+  it("splits a fountain stroke's pressures in lockstep with its points", () => {
+    const points = straightRun();
+    const pressures = points.map((_, i) => i / 10);
+    const m = ink(points, { tool: "fountain", pressures });
+    const pieces = precisionErase(m, [{ x: 0.5, y: 0 }], 0.1, 1, mintId) as InkMark[];
+    expect(pieces).toHaveLength(2);
+    for (const p of pieces) expect(p.pressures).toHaveLength(p.points.length);
+    // The pressure AT the cut is interpolated, not the neighbouring sample's.
+    const first = pieces[0];
+    expect(first.pressures?.[first.pressures.length - 1]).toBeCloseTo(0.4, 10);
+  });
+
+  it("does not invent a pressures channel for a stroke that has none", () => {
+    const pieces = precisionErase(ink(straightRun()), [{ x: 0.5, y: 0 }], 0.1, 1, mintId) as InkMark[];
+    for (const p of pieces) expect(p.pressures).toBeUndefined();
+  });
+
+  it("cuts tape the same way, keeping its own fields", () => {
+    const tape: TapeMark = {
+      id: "t",
+      kind: "tape",
+      anchor: PIXEL,
+      layer: "student",
+      at: 99,
+      points: straightRun(),
+      color: "#fff",
+      width: 0.028,
+      straight: true,
+    };
+    const pieces = precisionErase(tape, [{ x: 0.5, y: 0 }], 0.1, 1, mintId) as TapeMark[];
+    expect(pieces).toHaveLength(2);
+    for (const p of pieces) {
+      expect(p.kind).toBe("tape");
+      expect(p.straight).toBe(true);
+      expect(p.color).toBe("#fff");
+    }
+  });
+
+  it("corrects for the page's ASPECT, so the gap is as wide as it is tall", () => {
+    // On a `pixel` anchor x is a fraction of the page WIDTH and y of its HEIGHT. A portrait
+    // page (w/h = 0.5) therefore needs twice the x-span to cover the same physical distance:
+    // an implementation that skips this opens a gap ~41% wider than tall on A4.
+    const m = ink(straightRun(21, 0.1)); // x from 0 to 2, so there is room either side
+    const square = precisionErase(m, [{ x: 1, y: 0 }], 0.1, 1, mintId) as Mark[];
+    const portrait = precisionErase(m, [{ x: 1, y: 0 }], 0.1, 0.5, mintId) as Mark[];
+    const gap = (pieces: Mark[]): number => span(pieces[1])[0] - span(pieces[0])[1];
+    expect(gap(square)).toBeCloseTo(0.2, 10);
+    expect(gap(portrait)).toBeCloseTo(0.4, 10);
+  });
+
+  it("is smaller than the stroke eraser — the whole point of the tool", () => {
+    expect(PRECISE_ERASE_SCALE).toBeGreaterThan(0);
+    expect(PRECISE_ERASE_SCALE).toBeLessThan(1);
+  });
+
+  it("survives a malformed stroke instead of throwing on the pointer path", () => {
+    expect(precisionErase(ink([]), [{ x: 0, y: 0 }], 0.1, 1, mintId)).toBeNull();
+    const broken = { ...ink(straightRun()), points: undefined } as unknown as Mark;
+    expect(precisionErase(broken, [{ x: 0, y: 0 }], 0.1, 1, mintId)).toBeNull();
+    expect(precisionErase(ink(straightRun()), [], 0.1, 1, mintId)).toBeNull();
+    expect(precisionErase(ink(straightRun()), [{ x: 0, y: 0 }], 0, 1, mintId)).toBeNull();
+  });
+});
+
+/**
+ * One whole drag, through the pure half of the stack the surfaces drive.
+ *
+ * The pieces above each hold up alone and still compose into the wrong thing, in two ways
+ * that only a multi-sample run shows: a drag re-cuts marks IT created a moment ago (so the
+ * second sample must edit the piece, not the vanished original), and each of those
+ * intermediate ids would otherwise leave a tombstone — hundreds of dead sync entries for a
+ * gesture the user experiences as one erase. Both are asserted on the finished document.
+ */
+describe("a drag across a stroke", () => {
+  it("takes out the swept span, keeps both ends, and tombstones only the original", () => {
+    const radius = 0.1;
+    // One long stroke (x from 0 to 2) and a stamp well clear of it.
+    const stroke = ink(straightRun(21, 0.1));
+    // A stamp is placed BY its anchor, so this one sits well clear of the drag.
+    const stamp: StampMark = {
+      id: "st",
+      kind: "stamp",
+      symbol: "finger3",
+      anchor: { kind: "pixel", page: 2, x: 0.9, y: 0.9 },
+      layer: "student",
+      at: 5,
+    };
+    let doc: MarkDoc = [stroke as Mark, stamp].reduce(addMark, emptyDoc("s1"));
+
+    // The drag: press at x=0.5, then one big pointermove to x=1.5. The jump is ten times
+    // the eraser's radius, so without the sweep it would leave a band of untouched ink.
+    let from: MarkPt | null = null;
+    for (const x of [0.5, 1.5]) {
+      const to = { x, y: 0 };
+      const discs = sweepDiscs(from, to, radius);
+      from = to;
+      const edits = [];
+      for (const m of doc.marks) {
+        if (!isCuttable(m)) continue;
+        const pieces = precisionErase(m, discs, radius, 1, mintId);
+        if (!pieces) continue;
+        for (const p of pieces) born.add(p.id);
+        edits.push({ id: m.id, with: pieces, unshared: born.has(m.id) });
+      }
+      doc = spliceMarks(doc, edits);
+    }
+
+    const survivors = doc.marks.filter((m) => m.kind === "ink");
+    expect(survivors).toHaveLength(2);
+    expect(span(survivors[0])[0]).toBeCloseTo(0, 10);
+    expect(span(survivors[0])[1]).toBeCloseTo(0.4, 10);
+    expect(span(survivors[1])[0]).toBeCloseTo(1.6, 10);
+    expect(span(survivors[1])[1]).toBeCloseTo(2, 10);
+
+    // The stamp is untouched, and the pieces sit where their parent did in paint order.
+    expect(doc.marks.map((m) => m.kind)).toEqual(["ink", "ink", "stamp"]);
+
+    // ONE tombstone: the original id, which another device may hold. The piece cut again by
+    // the second sample was minted during this drag and has never been anywhere.
+    expect(doc.deleted?.map((t) => t.id)).toEqual(["orig"]);
+  });
+});

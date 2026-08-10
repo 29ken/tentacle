@@ -45,8 +45,8 @@ import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { useReaderPrefs } from "../state/useReaderPrefs.ts";
 import { WRITER_DEFAULT_TOOL, type AnnotTool } from "./layout/penRouting.ts";
 import { syncPenModeForOpen } from "./layout/penPresence.ts";
-import { TOUCH_TARGET_PX, type PenStyle } from "./annot/StampPalette.tsx";
-import { addMark, canRedo, canUndo, removeMarks, replaceMarks, useAnnot } from "./annot/markDoc.ts";
+import { TOUCH_TARGET_PX, type EraserMode, type PenStyle } from "./annot/StampPalette.tsx";
+import { addMark, canRedo, canUndo, removeMarks, replaceMarks, spliceMarks, useAnnot } from "./annot/markDoc.ts";
 import { migratePixelMarks, type MigrateResult } from "./annot/markMigrate.ts";
 import { PEN_COLOR, TAPE_COLOR, TEXT_SIZE_FRACTION } from "./annot/exportPdf.ts";
 import { appliedKeyboardInset, KEYBOARD_DISMISS_MS } from "./keyboardInset.ts";
@@ -405,6 +405,8 @@ export function FullscreenScore({
   const [tapeColor, setTapeColor] = useState<string>(TAPE_COLOR);
   const [tapeStraight, setTapeStraight] = useState(false);
   const [inkWidthScale, setInkWidthScale] = useState(1);
+  /** What the eraser takes — the whole stroke, or only what it is dragged over. */
+  const [eraserMode, setEraserMode] = useState<EraserMode>("stroke");
   /**
    * A text note being typed: WHERE it goes (the anchor the tap produced) and the words so far. Two
    * pieces of state rather than a mark in the document, because a note with no words is not a mark —
@@ -908,7 +910,15 @@ export function FullscreenScore({
       setTextDraft("");
       setPendingText(anchor);
     },
-    onErase: (ids) => applyMarks((d) => removeMarks(d, ids)),
+    // `gesture` is the erase DRAG this edit belongs to: passing it through folds a whole
+    // sweep of the hand into one undo step instead of one per pointer sample (see
+    // `markDoc.apply`). The precision eraser makes that essential — it edits on nearly every
+    // sample — but it is the right history for both erasers.
+    onErase: (ids, gesture) => applyMarks((d) => removeMarks(d, ids), gesture),
+    // A precision erase REPLACES a stroke with what is left of it, in place, so the pieces
+    // keep their paint order (tape must still cover what it covered).
+    onReplace: (edits, gesture) => applyMarks((d) => spliceMarks(d, edits), gesture),
+    eraserMode,
     onSkippedChange: setSkipped,
     // The top bar is pinned visible for all of marking mode — a top-docked palette must clear it.
     paletteTopInset: TOP_BAR_H,
@@ -936,6 +946,7 @@ export function FullscreenScore({
           onStampChange: setStampSymbol,
           onInkColorChange: setInkColor,
           onPenStyleChange: setPenStyle,
+          onEraserModeChange: setEraserMode,
           onTapeColorChange: setTapeColor,
           onTapeStraightChange: setTapeStraight,
           onInkWidthScaleChange: setInkWidthScale,

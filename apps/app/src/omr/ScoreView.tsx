@@ -128,7 +128,8 @@ import {
   saveOverrides,
   type BreakContext,
 } from "../library/layout/breakOverrides.ts";
-import { StampPalette, type PenStyle } from "../library/annot/StampPalette.tsx";
+import { StampPalette, type EraserMode, type PenStyle } from "../library/annot/StampPalette.tsx";
+import type { MarkSplice } from "../library/annot/markDoc.ts";
 import type { RenderGeometry } from "../library/layout/markRender.ts";
 import type { LayoutSnapshot } from "../library/annot/anchors.ts";
 import type { Anchor, Mark, StampSymbol } from "../library/annot/types.ts";
@@ -155,7 +156,16 @@ export interface AnnotationProps {
    * reader passes nothing down, so such a tap does nothing.
    */
   onTextAt?: (anchor: Anchor) => void;
-  onErase: (ids: string[]) => void;
+  onErase: (ids: string[], gesture?: string) => void;
+  /**
+   * The eraser's two modes and the edit the precise one makes — see `MarkOverlay.eraserMode`
+   * and `annot/erasePrecise.ts`. A shell that omits `onReplace` keeps the whole-stroke
+   * eraser whatever `eraserMode` says, because cutting a stroke REPLACES a mark with the
+   * pieces of it and a shell that cannot apply that must not appear to offer it.
+   */
+  eraserMode?: EraserMode;
+  onReplace?: (edits: MarkSplice[], gesture?: string) => void;
+  onEraserModeChange?: (mode: EraserMode) => void;
   /** Marks the current layout cannot place. Surfaced so they are never silently missing. */
   onSkippedChange?: (count: number) => void;
   /**
@@ -3306,6 +3316,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
                 onAdd={annotation.onAdd}
             onTextAt={annotation.onTextAt}
                 onErase={annotation.onErase}
+                eraserMode={annotation.eraserMode}
+                onReplace={annotation.onReplace}
                 onSkipped={annotation.onSkippedChange}
                 penSeen={penMode}
                 onPenSeen={notePenWriting}
@@ -3379,6 +3391,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           onTapeColorChange={annotation.onTapeColorChange}
           tapeStraight={annotation.tapeStraight}
           onTapeStraightChange={annotation.onTapeStraightChange}
+          eraserMode={annotation.eraserMode}
+          onEraserModeChange={annotation.onEraserModeChange}
           canUndo={annotation.canUndo ?? false}
           canRedo={annotation.canRedo ?? false}
           onUndo={annotation.onUndo ?? (() => {})}

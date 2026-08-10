@@ -31,16 +31,21 @@ import {
 import type { LayoutSnapshot } from "../annot/anchors.ts";
 import { anchorToPoint, placeAnchored, pointToAnchor, staffSpacePxAt } from "../annot/anchors.ts";
 import type { Anchor, Mark, MarkPt, StampSymbol } from "../annot/types.ts";
-import { INK_SIMPLIFY_TOLERANCE, simplify, toPath } from "../annot/inkGeom.ts";
+import { INK_SIMPLIFY_TOLERANCE, simplify, sweepDiscs, toPath } from "../annot/inkGeom.ts";
+import { PRECISE_ERASE_SCALE, isCuttable, precisionErase } from "../annot/erasePrecise.ts";
+import type { MarkSplice } from "../annot/markDoc.ts";
+import type { EraserMode } from "../annot/StampPalette.tsx";
 import {
   INK_WIDTH_STAFF_SPACES,
   PIXEL_INK_SIMPLIFY_TOLERANCE,
   TAPE_WIDTH_STAFF_SPACES,
   drawMarks,
+  eraseReachHostPx,
   hitMarkEngraved,
   pageAtPoint,
   splitStrokeToPixelInk,
   toMarkUnits,
+  toMarkUnitsIso,
   type RenderGeometry,
 } from "./markRender.ts";
 import { fountainOutline, simplifyStroke } from "../annot/fountain.ts";
@@ -83,7 +88,31 @@ interface MarkOverlayProps {
    * offers no text tool, and such a tap does nothing.
    */
   onTextAt?: (anchor: Anchor) => void;
-  onErase: (ids: string[]) => void;
+  /**
+   * Marks the eraser removed whole.
+   *
+   * `gesture` identifies the DRAG they came from: every edit of one sweep of the hand
+   * carries the same token, so the surface can fold them into one undo step
+   * (`markDoc.apply`'s second argument). Optional to implement — a surface that ignores it
+   * simply gets the old step-per-sample history.
+   */
+  onErase: (ids: string[], gesture?: string) => void;
+  /**
+   * What the eraser takes: whole marks (`stroke`, the default and the only behaviour before
+   * this) or only the part it passes over (`precise`, which CUTS a stroke into what is left
+   * of it). Precise needs `onReplace`; without it the overlay stays on whole-stroke erase
+   * however this is set, because a surface that cannot accept replacements would otherwise
+   * silently erase whole strokes while the bar showed the precision tool.
+   */
+  eraserMode?: EraserMode;
+  /**
+   * Marks REPLACED rather than removed — one stroke swapped for the pieces of it a
+   * precision erase left. Separate from `onErase` because the two are genuinely different
+   * document edits: a removal is an id, a replacement has to preserve PAINT ORDER (tape
+   * covers what was drawn before it, so pieces appended at the end of the document would
+   * silently jump above the tape over them — see `markDoc.spliceMarks`).
+   */
+  onReplace?: (edits: MarkSplice[], gesture?: string) => void;
   /** How many marks could not be placed against the current layout. Never silent. */
   onSkipped?: (count: number) => void;
   /**
@@ -195,6 +224,8 @@ export function MarkOverlay({
   onAdd,
   onTextAt,
   onErase,
+  eraserMode = "stroke",
+  onReplace,
   onSkipped,
   penSeen,
   onPenSeen,
@@ -209,6 +240,19 @@ export function MarkOverlay({
   const svgRef = useRef<SVGSVGElement>(null);
   const strokeRef = useRef<LiveStroke | null>(null);
   const erasedRef = useRef<Set<string>>(new Set());
+  /** The previous sample of the live erase drag, so the gap to this one can be swept. Null
+   *  at the drag's first contact, where there is no gap yet. */
+  const eraseFromRef = useRef<MarkPt | null>(null);
+  /** Ids this drag has minted — the intermediate pieces a precision erase makes and then
+   *  re-cuts. They have never been shared, so their tombstones are worth nothing. */
+  const bornRef = useRef<Set<string>>(new Set());
+  /** What this drag has already made of each mark it cut, keyed by the ORIGINAL's id: the
+   *  drag's own view of the document, ahead of the `marks` prop by however long a render
+   *  takes. Cleared per drag. */
+  const cutRef = useRef<Map<string, Mark[]>>(new Map());
+  /** A token identifying the live erase drag, handed to the surface with every edit so the
+   *  whole drag folds into ONE undo step (`markDoc.apply`'s `gesture`). Re-minted per drag. */
+  const eraseGestureRef = useRef<string>("");
   /**
    * The single `<path>` that shows the stroke UNDER THE PEN, updated by writing its `d` attribute
    * directly — never through React state. The old code held the preview in `useState` and called
@@ -302,7 +346,8 @@ export function MarkOverlay({
     [geometry],
   );
 
-  const eraseAt = useCallback(
+  /** Whole-mark erase: everything the tip is on goes. The original behaviour, unchanged. */
+  const eraseWholeAt = useCallback(
     (host: MarkPt) => {
       const hits: string[] = [];
       for (const { item, point } of placement.placed) {
@@ -315,9 +360,89 @@ export function MarkOverlay({
       }
       if (hits.length === 0) return;
       for (const id of hits) erasedRef.current.add(id);
-      onErase(hits);
+      onErase(hits, eraseGestureRef.current);
     },
     [placement, geometry, viewScale, onErase],
+  );
+
+  /**
+   * Precision erase: cut the strokes the eraser passed over between `from` and `host`.
+   *
+   * Marks that cannot be cut — a stamp, a text note — fall back to whole-mark erase in the
+   * same pass, because half a fingering is not a mark and the alternative (an eraser that
+   * refuses to touch a stamp in this mode) reads as broken.
+   *
+   * Both kinds of edit are gathered and sent as ONE replacement so a sample that trims two
+   * overlapping strokes is one document revision and one undo step.
+   */
+  const erasePreciseAt = useCallback(
+    (host: MarkPt, from: MarkPt | null) => {
+      if (!onReplace) return;
+      // The reach's cap is per PAGE (a page rendered at its own note size). Use the page
+      // under the tip — near a seam a mark on the neighbouring page differs by the ratio of
+      // two adjacent pages' note sizes, far inside the eraser's own width.
+      const page = pageAtPoint(host, geometry) ?? 0;
+      const reachHost = eraseReachHostPx(geometry, page, viewScale, PRECISE_ERASE_SCALE);
+      // Host pixels are isotropic (the layer is uniformly scaled), so the sweep needs no
+      // aspect; each mark's own anisotropy is handled where its points live, below.
+      const discs = sweepDiscs(from, host, reachHost);
+      if (discs.length === 0) return;
+      const edits: MarkSplice[] = [];
+      for (const { item, point } of placement.placed) {
+        const here = toMarkUnitsIso(host, point, geometry, viewScale, PRECISE_ERASE_SCALE);
+        if (!here) continue;
+        if (!isCuttable(item)) {
+          if (erasedRef.current.has(item.id)) continue;
+          if (!hitMarkEngraved(item, here.point, here.radius)) continue;
+          erasedRef.current.add(item.id);
+          edits.push({ id: item.id, with: [] });
+          continue;
+        }
+        const local = discs
+          .map((d) => toMarkUnitsIso(d, point, geometry, viewScale, PRECISE_ERASE_SCALE)?.point)
+          .filter((p): p is MarkPt => p !== undefined);
+        // Cut what is CURRENTLY in the document for this mark, which after an earlier
+        // sample of this same drag is its pieces — not the uncut original `placement` may
+        // still be showing. `marks` arrives as a prop, so it is one render behind the
+        // document a fast drag is editing, and cutting the stale original would emit an
+        // edit for an id that is no longer there: the sample would be silently dropped.
+        // Pieces inherit their parent's anchor, so they resolve to the same point.
+        const current = cutRef.current.get(item.id) ?? [item];
+        const next: Mark[] = [];
+        let changed = false;
+        for (const m of current) {
+          const pieces = precisionErase(m, local, here.radius, here.aspect, newId);
+          if (!pieces) {
+            next.push(m);
+            continue;
+          }
+          changed = true;
+          for (const p of pieces) bornRef.current.add(p.id);
+          // A piece minted earlier in THIS drag has never left the device, so re-cutting it
+          // needs no tombstone — see `MarkSplice.unshared`, which exists because a drag
+          // would otherwise leave one dead sync entry per pointermove.
+          edits.push({ id: m.id, with: pieces, unshared: bornRef.current.has(m.id) });
+          next.push(...pieces);
+        }
+        if (changed) cutRef.current.set(item.id, next);
+      }
+      if (edits.length > 0) onReplace(edits, eraseGestureRef.current);
+    },
+    [placement, geometry, viewScale, onReplace],
+  );
+
+  /** One sample of an erase drag, in whichever mode is armed. `from` is the previous sample
+   *  so the gap between the two is swept rather than skipped (see `sweepDiscs`). */
+  const eraseAt = useCallback(
+    (host: MarkPt) => {
+      const from = eraseFromRef.current;
+      eraseFromRef.current = host;
+      // `onReplace` absent = this surface cannot accept a cut stroke, so the tool stays the
+      // whole-stroke eraser whatever the bar says. Silently doing the wrong erase is worse.
+      if (eraserMode === "precise" && onReplace) erasePreciseAt(host, from);
+      else eraseWholeAt(host);
+    },
+    [eraserMode, onReplace, erasePreciseAt, eraseWholeAt],
   );
 
   /** Pointer force 0..1 for a fountain stroke — `PdfReader`'s own fallback: a finger/mouse
@@ -429,6 +554,10 @@ export function MarkOverlay({
     }
     if (action === "erase") {
       erasedRef.current = new Set();
+      bornRef.current = new Set();
+      cutRef.current = new Map();
+      eraseFromRef.current = null;
+      eraseGestureRef.current = newId();
       strokeRef.current = {
         pointerId: e.pointerId,
         points: [],

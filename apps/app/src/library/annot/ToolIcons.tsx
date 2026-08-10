@@ -78,6 +78,24 @@ export const EraserIcon = ({ size }: { size?: number }) => (
   </Icon>
 );
 
+/**
+ * Precision eraser — the same block, over a line with a BITE taken out of it.
+ *
+ * The pair has to be readable at 22px and side by side in a dropdown, so the difference is
+ * carried by the LINE rather than by the block: the stroke eraser rests on a whole line (it
+ * takes the whole stroke), this one on a line with a gap where it has been (it takes only
+ * what it touched). Same block, so the two still read as the same tool in two modes.
+ */
+export const EraserPreciseIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M8.5 18.5 4.7 14.7a1.6 1.6 0 0 1 0-2.3l7-7a1.6 1.6 0 0 1 2.3 0l4.6 4.6a1.6 1.6 0 0 1 0 2.3l-6.4 6.2z" />
+    <path d="M9 9.5 14.5 15" />
+    {/* the bitten line: a stub, a gap under the eraser's tip, then the rest */}
+    <path d="M8.5 18.5h1.2" />
+    <path d="M14 18.5H20" />
+  </Icon>
+);
+
 /** Text — a serif "A" reads as "type", clearer than a bare T at button size. */
 export const TextIcon = ({ size }: { size?: number }) => (
   <Icon size={size}>

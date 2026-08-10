@@ -7,8 +7,18 @@ import { PageOrganizer, type PageOp } from "./reader/PageOrganizer.tsx";
 import { CropEditor } from "./reader/CropEditor.tsx";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { useReaderPrefs } from "../state/useReaderPrefs.ts";
-import { addMark, canRedo, canUndo, marksOnPage, removeMarks, useAnnot } from "./annot/markDoc.ts";
-import { simplify, toPath } from "./annot/inkGeom.ts";
+import {
+  addMark,
+  canRedo,
+  canUndo,
+  marksOnPage,
+  removeMarks,
+  spliceMarks,
+  useAnnot,
+  type MarkSplice,
+} from "./annot/markDoc.ts";
+import { simplify, sweepDiscs, toPath } from "./annot/inkGeom.ts";
+import { PRECISE_ERASE_SCALE, isCuttable, precisionErase } from "./annot/erasePrecise.ts";
 import {
   ERASE_RADIUS_FRACTION,
   exportAnnotatedPdf,
@@ -42,7 +52,7 @@ import {
 } from "./annot/exportPdf.ts";
 import { type InkMark, type Mark, type MarkPt, type StampSymbol, type TapeMark, type TextMark } from "./annot/types.ts";
 import { fountainOutline, simplifyStroke } from "./annot/fountain.ts";
-import type { PenStyle } from "./annot/StampPalette.tsx";
+import type { EraserMode, PenStyle } from "./annot/StampPalette.tsx";
 import { onPencilDoubleTap } from "./pencil.ts";
 import {
   doubleTapZoom,
@@ -790,6 +800,17 @@ export function PdfReader({
   const [penStyle, setPenStyle] = useState<PenStyle>("ball");
   const [tapeColor, setTapeColor] = useState<string>(TAPE_COLOR);
   const [tapeStraight, setTapeStraight] = useState(false);
+  /** What the eraser takes — a whole stroke, or only what it is dragged over. */
+  const [eraserMode, setEraserMode] = useState<EraserMode>("stroke");
+  /** The live erase drag: the previous sample (so the gap to the next is swept rather than
+   *  skipped), the ids this drag minted (whose tombstones are worthless — see
+   *  `MarkSplice.unshared`), and the token that folds the whole drag into one undo step. */
+  const eraseFromRef = useRef<MarkPt | null>(null);
+  const eraseBornRef = useRef<Set<string>>(new Set());
+  const eraseGestureRef = useRef<string>("");
+  /** What this drag has already made of each mark it cut, keyed by the ORIGINAL's id — the
+   *  drag's own view of the document, ahead of the render-captured `markDoc`. */
+  const eraseCutRef = useRef<Map<string, Mark[]>>(new Map());
   /**
    * What to restore when a double-tap-summoned eraser is lifted.
    *
@@ -3311,12 +3332,74 @@ export function PdfReader({
 
   /** Erase every mark under the point. Object-level: a whole stroke or stamp goes, not a
    *  hole in the middle of one — see `inkGeom.hitTest` for why that is the right unit. */
-  const eraseAt = (pageIndex: number, p: MarkPt, box: PageBox): void => {
+  const eraseWholeAt = (pageIndex: number, p: MarkPt, box: PageBox): void => {
     const aspect = pageAspect(box);
     const hits = marksOnPage(markDoc, pageIndex)
       .filter((m) => hitMarkPixel(m, p, ERASE_RADIUS_FRACTION, aspect))
       .map((m) => m.id);
-    if (hits.length > 0) applyMarks((d) => removeMarks(d, hits));
+    if (hits.length > 0) applyMarks((d) => removeMarks(d, hits), eraseGestureRef.current);
+  };
+
+  /**
+   * Precision erase: cut out only the part of each stroke the eraser was dragged over.
+   *
+   * `from` is the previous sample of the drag; the gap between the two is filled with
+   * overlapping discs (`sweepDiscs`) because a pointermove at drag speed jumps far enough to
+   * leave islands of untouched ink between samples. Marks that cannot be cut — a stamp, a
+   * text note — fall back to whole-mark erase in the same pass: half a fingering is not a
+   * mark, and an eraser that refused to touch them in this mode would read as broken.
+   */
+  const erasePreciseAt = (pageIndex: number, p: MarkPt, from: MarkPt | null, box: PageBox): void => {
+    const aspect = pageAspect(box);
+    const radius = ERASE_RADIUS_FRACTION * PRECISE_ERASE_SCALE;
+    // Page fractions are anisotropic (x is a fraction of the WIDTH, y of the HEIGHT), so the
+    // sweep is spaced in the aspect-corrected metric — the same correction `hitMarkPixel`
+    // makes, and without it the discs are spread ~29% too far apart horizontally on a
+    // portrait page and the erase comes out dotted.
+    const discs = sweepDiscs(from, p, radius, aspect);
+    if (discs.length === 0) return;
+    const edits: MarkSplice[] = [];
+    for (const mark of marksOnPage(markDoc, pageIndex)) {
+      const a = mark.anchor;
+      if (a.kind !== "pixel") continue;
+      if (!isCuttable(mark)) {
+        // The glyph kinds: whole-object erase, exactly as the stroke eraser does it.
+        if (hitMarkPixel(mark, p, radius, aspect)) edits.push({ id: mark.id, with: [] });
+        continue;
+      }
+      // `points` are stored relative to the anchor, so the discs must be too. Pieces
+      // inherit the anchor, so one conversion serves the original and everything cut
+      // from it.
+      const local = discs.map((d) => ({ x: d.x - a.x, y: d.y - a.y }));
+      // Cut what is CURRENTLY in the document for this mark — after an earlier sample of
+      // this same drag, its pieces rather than the uncut original `markDoc` may still be
+      // showing (it is captured per render, so a fast drag outruns it). Editing the stale
+      // id would emit an edit `spliceMarks` finds nothing for: the sample would vanish.
+      const current = eraseCutRef.current.get(mark.id) ?? [mark];
+      const next: Mark[] = [];
+      let changed = false;
+      for (const m of current) {
+        const pieces = precisionErase(m, local, radius, aspect, newId);
+        if (!pieces) {
+          next.push(m);
+          continue;
+        }
+        changed = true;
+        for (const piece of pieces) eraseBornRef.current.add(piece.id);
+        edits.push({ id: m.id, with: pieces, unshared: eraseBornRef.current.has(m.id) });
+        next.push(...pieces);
+      }
+      if (changed) eraseCutRef.current.set(mark.id, next);
+    }
+    if (edits.length > 0) applyMarks((d) => spliceMarks(d, edits), eraseGestureRef.current);
+  };
+
+  /** One sample of an erase drag, in whichever mode the bar has armed. */
+  const eraseAt = (pageIndex: number, p: MarkPt, box: PageBox): void => {
+    const from = eraseFromRef.current;
+    eraseFromRef.current = p;
+    if (eraserMode === "precise") erasePreciseAt(pageIndex, p, from, box);
+    else eraseWholeAt(pageIndex, p, box);
   };
 
   const onPageDown = (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>, box: PageBox): void => {
@@ -3417,6 +3500,12 @@ export function PdfReader({
       return;
     }
     if (tool === "eraser") {
+      // A fresh drag: no previous sample to sweep from, no ids minted yet, and a new token
+      // so this sweep is its own single undo step (see `markDoc.apply`'s `gesture`).
+      eraseFromRef.current = null;
+      eraseBornRef.current = new Set();
+      eraseCutRef.current = new Map();
+      eraseGestureRef.current = newId();
       eraseAt(pageIndex, p, box);
       return;
     }
@@ -3457,7 +3546,9 @@ export function PdfReader({
         : tool === "tape"
           ? TAPE_WIDTH_FRACTION
           : tool === "eraser"
-            ? ERASE_RADIUS_FRACTION * 2
+            ? // The ring IS the bite in precision mode — what it covers is what gets cut —
+              // so it has to follow the mode rather than always showing the fingertip.
+              ERASE_RADIUS_FRACTION * 2 * (eraserMode === "precise" ? PRECISE_ERASE_SCALE : 1)
             : tool === "fountain"
               ? FOUNTAIN_WIDTH_FRACTION
               : PEN_WIDTH_FRACTION;
@@ -5217,6 +5308,8 @@ export function PdfReader({
           onTapeColorChange={setTapeColor}
           tapeStraight={tapeStraight}
           onTapeStraightChange={setTapeStraight}
+          eraserMode={eraserMode}
+          onEraserModeChange={setEraserMode}
           // Tied to the tools toggle ALONE, not the banners: the top bar and filmstrip auto-hide
           // to clear the music, but the drawing controls must stay while a tool is armed.
           hidden={!toolsOpen}
