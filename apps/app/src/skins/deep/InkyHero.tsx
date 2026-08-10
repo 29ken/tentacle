@@ -210,8 +210,13 @@ export function InkySprite({
       )}
       <span
         className="inky-swim"
-        // remounting restarts the swim, so a second poke replays it from the top
-        key={swimming ? `s${poke}` : "idle"}
+        // Remounting restarts the swim, so a second poke replays it from the top.
+        // The foreground count is in here for a different reason: THIS is the
+        // element the poke rebuilds, and the poke is the one cure for the stale
+        // square we ever saw work. It is the promoted layer — `will-change` plus
+        // a transform animation — so if the bad raster is in its own backing
+        // store, rebuilding the sprite inside it would never have reached it.
+        key={`${foreground}:${swimming ? `s${poke}` : "idle"}`}
         onPointerDown={(e) => {
           down.current = { x: e.clientX, y: e.clientY };
         }}
