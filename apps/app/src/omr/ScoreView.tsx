@@ -95,6 +95,7 @@ import { leftPageOfRow, PAGES_PER_ROW, rowOfPage } from "../library/layout/sprea
 import { pageAtBeat, pageStartBeats } from "../library/layout/cursorPaging.ts";
 import { pageHeightFromRect } from "../library/layout/readerGeometry.ts";
 import { createPageTurn, flipLayerStyle, type PageTurn } from "../library/reader/pageFlip.ts";
+import { decoratePageWithMarks } from "../library/reader/pageMarks.ts";
 import { useReaderPrefs } from "../state/useReaderPrefs.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { pageIndexAt, pageTopFor } from "../library/layout/pageAlign.ts";
@@ -1098,6 +1099,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           const got = inSlot.filter(Boolean);
           return got.length ? got : null;
         },
+        decoratePage: (copy, original) =>
+          decoratePageWithMarks(copy, cards.indexOf(original), frozenRef.current?.pageOrigins ?? [], scaledLayerRef.current),
       };
     });
   }
