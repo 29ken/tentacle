@@ -143,11 +143,43 @@ const PUSH_META: Record<Push, PushMeta> = {
 /** Timing tracks the CSS page-turn animation (see styles.css "Motion"). */
 const TURN_MS = 220;
 
-/** Boot sequence: a blank hold, then the mark inks itself in (with the chime),
- *  then the veil lifts off. Durations track the CSS in styles.css "Boot". */
-const BOOT_BLANK_MS = 800; // quiet, empty screen before anything happens
-const BOOT_DRAW_MS = 3400; // logo draw + dot bloom + wordmark fade (all settle)
-const BOOT_REVEAL_MS = 1800; // veil fade (matches .boot-hide's 1.8s transition)
+/**
+ * Boot sequence: a blank hold, then the mark inks itself in (with the chime),
+ * then the veil lifts off. These MUST track the matching custom properties in
+ * styles.css ".boot" / ".boot-quick" — the phases advance on these timers while
+ * the animations run on those, so a change to one without the other shows a
+ * half-drawn logo or a dead pause.
+ *
+ * `full` is the ~6s ceremony. It earns its length exactly once — the first time
+ * this install is ever opened — and is pure cost on every launch after, which
+ * for a class opening the app several times a session is most of them. `quick`
+ * is the same choreography in ~1.3s, and is also what an intro REPLAY uses,
+ * since anyone replaying it has by definition seen it before.
+ */
+const BOOT_TIMING = {
+  full: { blank: 800, draw: 3400, reveal: 1800 },
+  quick: { blank: 100, draw: 800, reveal: 380 },
+} as const;
+
+/** Set once the full intro has played, so it never plays twice on one install.
+ *  Device-local on purpose: a fresh install should get the ceremony again. */
+const BOOT_SEEN_KEY = "tentacle.boot.seen";
+
+function isFirstEverLaunch(): boolean {
+  try {
+    return typeof localStorage !== "undefined" && !localStorage.getItem(BOOT_SEEN_KEY);
+  } catch {
+    return false; // can't tell → take the short one, not a 6s hold every launch
+  }
+}
+
+function markBootSeen(): void {
+  try {
+    localStorage?.setItem(BOOT_SEEN_KEY, "1");
+  } catch {
+    /* private mode — the quick intro every time is the right fallback */
+  }
+}
 
 /** Re-play the intro (animation + chime) when the app returns after this long
  *  in the background — a fresh "open the app" feel, not on every quick switch. */
@@ -263,11 +295,16 @@ export function App() {
   );
   // This run of the intro is a replay (the app came back), not the first launch.
   const replaying = useRef(false);
+  // The full ceremony only on a genuine first-ever launch; the short one after,
+  // and always for a replay. Read once — flipping mid-sequence would land the
+  // phase timers on one set and the CSS on the other.
+  const [fullIntro, setFullIntro] = useState(isFirstEverLaunch);
   useEffect(() => {
     if (bootPhase === "done") return;
+    const timing = fullIntro && !replaying.current ? BOOT_TIMING.full : BOOT_TIMING.quick;
     const next = bootPhase === "blank" ? "draw" : bootPhase === "draw" ? "reveal" : "done";
     const ms =
-      bootPhase === "blank" ? BOOT_BLANK_MS : bootPhase === "draw" ? BOOT_DRAW_MS : BOOT_REVEAL_MS;
+      bootPhase === "blank" ? timing.blank : bootPhase === "draw" ? timing.draw : timing.reveal;
     let live = true;
     const advance = () => {
       if (live) setBootPhase(next);
@@ -286,7 +323,16 @@ export function App() {
       live = false;
       window.clearTimeout(t);
     };
-  }, [bootPhase]);
+  }, [bootPhase, fullIntro]);
+
+  // Once the first-ever intro has finished, retire it: every later launch on this
+  // install takes the short one. Written at "done" rather than on mount so an app
+  // killed mid-animation still gets its one full showing.
+  useEffect(() => {
+    if (bootPhase !== "done" || !fullIntro) return;
+    markBootSeen();
+    setFullIntro(false);
+  }, [bootPhase, fullIntro]);
 
   // The signature chime sounds the moment the mark starts inking in — on first
   // launch and on every intro replay. The two are one event: if the audio session
@@ -626,7 +672,14 @@ export function App() {
   // the "draw" phase means their CSS animations fire fresh when they appear.
   const veil =
     bootPhase !== "done" ? (
-      <div className={["boot", bootPhase === "reveal" ? "boot-hide" : ""].join(" ")} aria-hidden="true">
+      <div
+        className={[
+          "boot",
+          fullIntro && !replaying.current ? "" : "boot-quick",
+          bootPhase === "reveal" ? "boot-hide" : "",
+        ].join(" ")}
+        aria-hidden="true"
+      >
         {bootPhase !== "blank" && (
           <>
             <Logo size={120} className="boot-logo" />

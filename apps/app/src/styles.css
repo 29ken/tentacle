@@ -628,8 +628,33 @@ button.notif-hit:active {
   gap: 20px;
   background: var(--md-surface);
   color: var(--md-on-surface);
-  /* The veil's lift (kept in step with BOOT_REVEAL_MS in App.tsx). */
-  transition: opacity 1.8s cubic-bezier(0.6, 0.14, 0, 1);
+
+  /* Boot timing lives HERE, in one set of custom properties, because the phase
+     timers in App.tsx (BOOT_TIMING) have to advance in step with these
+     animations — they used to be two hardcoded copies that could drift.
+     The full ceremony runs ~6s, which is right the first time you ever open the
+     app and far too long every launch after: a class opening it several times a
+     session pays it every time. `.boot-quick` is the returning-launch set. */
+  --boot-draw-dur: 2.4s;
+  --boot-draw-delay: 300ms;
+  --boot-eye-dur: 650ms;
+  --boot-eye-delay: 2150ms;
+  --boot-word-dur: 550ms;
+  --boot-word-delay: 2600ms;
+  --boot-veil: 1.8s;
+
+  transition: opacity var(--boot-veil) cubic-bezier(0.6, 0.14, 0, 1);
+}
+
+/* Same choreography, ~1.3s instead of ~6s. Every launch but the first. */
+.boot-quick {
+  --boot-draw-dur: 560ms;
+  --boot-draw-delay: 40ms;
+  --boot-eye-dur: 180ms;
+  --boot-eye-delay: 460ms;
+  --boot-word-dur: 180ms;
+  --boot-word-delay: 560ms;
+  --boot-veil: 380ms;
 }
 
 .boot-hide {
@@ -642,7 +667,8 @@ button.notif-hit:active {
   stroke-dashoffset: 230;
   /* Even, steady ink-in — no long slow tail, so the curl keeps visibly moving
      right up until it lands and there's no dead pause before the dot. */
-  animation: logo-draw 2.4s cubic-bezier(0.4, 0, 0.3, 1) 300ms forwards;
+  animation: logo-draw var(--boot-draw-dur) cubic-bezier(0.4, 0, 0.3, 1)
+    var(--boot-draw-delay) forwards;
 }
 
 .boot-logo .logo-eye {
@@ -651,7 +677,8 @@ button.notif-hit:active {
   transform-origin: center;
   /* The dot is pulled out of the spiral: it grows through the final stretch of
      the draw and finishes just as the curl lands — one continuous motion. */
-  animation: eye-bloom 650ms cubic-bezier(0.2, 0, 0, 1) 2150ms forwards;
+  animation: eye-bloom var(--boot-eye-dur) cubic-bezier(0.2, 0, 0, 1)
+    var(--boot-eye-delay) forwards;
 }
 
 .boot-word {
@@ -661,7 +688,7 @@ button.notif-hit:active {
   text-transform: uppercase;
   opacity: 0;
   /* Arrives as the mark completes — no gap after the dot. */
-  animation: fade-up 550ms var(--emph-decel) 2600ms forwards;
+  animation: fade-up var(--boot-word-dur) var(--emph-decel) var(--boot-word-delay) forwards;
 }
 
 @keyframes logo-draw {
