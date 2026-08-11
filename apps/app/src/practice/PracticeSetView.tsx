@@ -16,6 +16,9 @@ import {
   TuningForkIcon,
 } from "../ui/icons.tsx";
 import { RepertoirePicker } from "./RepertoirePicker.tsx";
+import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { homeworkSubtitle, type Homework } from "./homework.ts";
+import { useHomeworkStore } from "./useHomework.ts";
 
 const STEP_ICON: Record<StepKind, ReactNode> = {
   tuning: <TuningForkIcon />,
@@ -48,12 +51,29 @@ function stepSub(step: PracticeStep): string {
  * merely opening then leaving a step doesn't count. Edit mode lets you
  * finger-drag to reorder, rename, add/remove, and choose your own piece.
  */
-export function PracticeSetView({ onStartStep }: { onStartStep: (step: PracticeStep) => void }) {
+export function PracticeSetView({
+  onStartStep,
+  onStartHomework,
+}: {
+  onStartStep: (step: PracticeStep) => void;
+  /** Open the piece the player's teacher set. Absent = no homework routing. */
+  onStartHomework?: (hw: Homework) => void;
+}) {
   const steps = usePracticeSet((s) => s.steps);
   const [editing, setEditing] = useState(false);
   // The id of the piece step the repertoire/upload sheet is filling, or null.
   const [pickFor, setPickFor] = useState<string | null>(null);
   const refresh = useDailyProgress((s) => s.refresh);
+
+  // The teacher's piece, which fills the `piece` step for a student who has no
+  // music of their own — the step used to sit disabled reading "Choose your
+  // music in Edit", which a beginner can't act on.
+  const token = useCommunityAuth((s) => s.token);
+  const homework = useHomeworkStore((s) => s.homework);
+  const refreshHomework = useHomeworkStore((s) => s.refresh);
+  useEffect(() => {
+    void refreshHomework(token);
+  }, [token, refreshHomework]);
 
   // Drop any checks left from a previous day when the screen opens.
   useEffect(() => refresh(), [refresh]);
@@ -77,7 +97,12 @@ export function PracticeSetView({ onStartStep }: { onStartStep: (step: PracticeS
       {editing ? (
         <EditList steps={steps} onOpenPicker={setPickFor} />
       ) : (
-        <StartList steps={steps} onStartStep={onStartStep} />
+        <StartList
+          steps={steps}
+          onStartStep={onStartStep}
+          homework={onStartHomework ? homework : null}
+          onStartHomework={onStartHomework}
+        />
       )}
 
       {editing && <EditControls />}
@@ -110,21 +135,30 @@ function ProgressNote({ steps }: { steps: PracticeStep[] }) {
 function StartList({
   steps,
   onStartStep,
+  homework,
+  onStartHomework,
 }: {
   steps: PracticeStep[];
   onStartStep: (step: PracticeStep) => void;
+  homework: Homework | null;
+  onStartHomework?: (hw: Homework) => void;
 }) {
   const done = useDailyProgress((s) => s.done);
   return (
     <ol className="practice-list">
       {steps.map((step, i) => {
-        const needsPiece = step.kind === "piece" && !step.pieceXml;
+        // An empty `piece` step falls back to the teacher's piece. The player's
+        // OWN attached music always wins — homework only fills the gap.
+        const usesHomework = step.kind === "piece" && !step.pieceXml && homework != null;
+        const needsPiece = step.kind === "piece" && !step.pieceXml && !usesHomework;
         const isDone = done.includes(step.id);
         return (
           <li key={step.id} className={isDone ? "done" : ""}>
             <button
               className="practice-row"
-              onClick={() => onStartStep(step)}
+              onClick={() =>
+                usesHomework && homework ? onStartHomework?.(homework) : onStartStep(step)
+              }
               disabled={needsPiece}
             >
               <span className="practice-row-no mono">{i + 1}</span>
@@ -132,8 +166,14 @@ function StartList({
                 {STEP_ICON[step.kind]}
               </span>
               <span className="practice-row-text">
-                <span className="practice-row-title">{stepTitle(step)}</span>
-                <span className="practice-row-sub">{stepSub(step)}</span>
+                <span className="practice-row-title">
+                  {usesHomework && homework ? homework.piece.title : stepTitle(step)}
+                </span>
+                <span className="practice-row-sub">
+                  {usesHomework && homework
+                    ? homeworkSubtitle(homework, new Date())
+                    : stepSub(step)}
+                </span>
               </span>
               {!needsPiece && (
                 <span className="practice-row-go" aria-hidden="true">
