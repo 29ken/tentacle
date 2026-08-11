@@ -9,6 +9,7 @@ import { Metronome } from "./metronome/Metronome.tsx";
 import { ScalePractice } from "./scales/ScalePractice.tsx";
 import { BowCheck } from "./practice/BowCheck.tsx";
 import { PracticeSetView } from "./practice/PracticeSetView.tsx";
+import type { Homework } from "./practice/homework.ts";
 import { ScorePractice } from "./components/ScorePractice.tsx";
 import { LibraryHome } from "./library/LibraryHome.tsx";
 import { useActiveScore, type ScoreMode } from "./library/useActiveScore.ts";
@@ -527,6 +528,27 @@ export function App() {
     push("play");
   };
 
+  // The practice set's `piece` step, when the player has attached no music of
+  // their own, offers whatever their teacher set. An AssignmentPiece already
+  // carries everything a LibraryScore needs to be played and graded, so it opens
+  // through the same path as picking the piece out of the Library by hand — which
+  // is what makes the run count as practice on that assignment.
+  const playHomework = (hw: Homework) => {
+    playScore(
+      {
+        uid: `${hw.piece.source}:${hw.piece.ext_id}`,
+        source: hw.piece.source,
+        ext_id: hw.piece.ext_id,
+        title: hw.piece.title,
+        composer: hw.piece.composer,
+        instrument: hw.piece.instrument,
+        musicxml_url: hw.piece.musicxml_url,
+        kind: (hw.piece.kind as LibraryScore["kind"]) ?? "musicxml",
+      },
+      "live",
+    );
+  };
+
   // Resume an own-upload from history: hand its client-stored MusicXML to the
   // play session as a pending piece (ScorePractice loads it on mount), the same
   // baton a practice-set "piece" step uses.
@@ -708,6 +730,7 @@ export function App() {
         pop();
       },
       onStartStep: startStep,
+      onStartHomework: playHomework,
       onLaunchRef: (ref, title) => void launchRef(ref, title),
       onActivityStarted: markRunningStepDone,
       onSignedOut: signOutToWelcome,
@@ -915,6 +938,9 @@ function pushedNode(
     onReplayTour: () => void;
     onSoundCheckDone: () => void;
     onStartStep: (step: PracticeStep) => void;
+    // Open the piece the player's teacher set (the practice set's empty
+    // `piece` step falls back to it).
+    onStartHomework: (hw: Homework) => void;
     // Open what a recommendation recommends (its server-minted `ref`).
     onLaunchRef: (ref: string, title?: string) => void;
     // Fired by an activity when it genuinely starts; checks off the practice
@@ -940,7 +966,7 @@ function pushedNode(
     case "bowcheck":
       return <BowCheck onStarted={() => cb.onActivityStarted("warmup")} />;
     case "practiceset":
-      return <PracticeSetView onStartStep={cb.onStartStep} />;
+      return <PracticeSetView onStartStep={cb.onStartStep} onStartHomework={cb.onStartHomework} />;
     case "play":
       // Playing live opens straight onto the full-screen sheet, whose ✕ is the only way out of
       // it — so it needs this screen's back, not just the header's.
