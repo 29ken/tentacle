@@ -17,6 +17,7 @@ import { useHistory } from "../state/useHistory.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useStreakOverride } from "../state/useStreakOverride.ts";
 import { StudioView } from "../studio/StudioView.tsx";
+import { DoorInky } from "../skins/deep/DoorInky.tsx";
 
 interface KaraokeViewProps {
   /** Leave the full-screen studio flow (back arrow → previous tab). */
@@ -111,6 +112,9 @@ export function KaraokeView({
   const streak =
     streakOverride != null ? streakOverride : streakDays(runs, new Date(), new Set(frozenDays));
   const skin = useTheme((s) => s.skin);
+  // only a dependency of the status-bar effect below — a theme change has to
+  // re-decide whether the door under it is bright
+  const mode = useTheme((s) => s.mode);
   const [descending, setDescending] = useState(false);
   const descentTimer = useRef<number | null>(null);
   useEffect(() => () => clearTimeout(descentTimer.current ?? undefined), []);
@@ -130,16 +134,25 @@ export function KaraokeView({
     descentTimer.current = window.setTimeout(() => enterStudio(visibility), DESCENT_MS);
   };
 
-  // The door is edge-to-edge ink, all the way under the iOS status bar — flip
-  // the status text light while it shows, and put it back on the way out (same
-  // mount/unmount pattern as the PDF reader's hideStatusBar). No-op on web.
+  // The door runs edge to edge, all the way under the iOS status bar, so the
+  // status text has to suit the door rather than the app — set it while this
+  // shows and put it back on the way out (same mount/unmount pattern as the PDF
+  // reader's hideStatusBar). No-op on web.
+  //
+  // Every door is dark except one: The Deep by day is bright water (deep.css),
+  // and light-on-light would erase the clock. `html.dark` is what the theme
+  // actually applied, so it answers "system" too.
   useEffect(() => {
     if (inStudio) return; // the room (StudioView) keeps the normal status bar
+    const brightDoor =
+      skin === "deep" &&
+      typeof document !== "undefined" &&
+      !document.documentElement.classList.contains("dark");
     let alive = true;
     (async () => {
       try {
         const { StatusBar, Style } = await import("@capacitor/status-bar");
-        if (alive) await StatusBar.setStyle({ style: Style.Dark });
+        if (alive) await StatusBar.setStyle({ style: brightDoor ? Style.Light : Style.Dark });
       } catch {
         /* StatusBar plugin not available (e.g. web) — ignore. */
       }
@@ -155,7 +168,7 @@ export function KaraokeView({
         }
       })();
     };
-  }, [inStudio]);
+  }, [inStudio, skin, mode]);
 
   if (inStudio) {
     return (
@@ -188,12 +201,19 @@ export function KaraokeView({
         <div className="studio-door-main">
           <span className="studio-door-kicker">Studio</span>
           <span className="studio-door-mascot">
-            <Mascot
-              happy={today > 0 || runs.length > 0}
-              size={140}
-              interactive
-              fireEyes={streakTier(streak) >= 3}
-            />
+            {/* In The Deep he is the player's own photographed Inky — colourway,
+                face and growth stage and all — so the character does not change
+                between tabs. Every other skin keeps the classic mascot. */}
+            {skin === "deep" ? (
+              <DoorInky />
+            ) : (
+              <Mascot
+                happy={today > 0 || runs.length > 0}
+                size={140}
+                interactive
+                fireEyes={streakTier(streak) >= 3}
+              />
+            )}
           </span>
           <span className="studio-door-title">{dailyMotto()}</span>
           <span className="studio-door-sub">
