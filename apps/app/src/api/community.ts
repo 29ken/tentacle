@@ -665,7 +665,86 @@ function guardCleartextAuth(): void {
   }
 }
 
+/** The one path that ANSWERS the age gate — never intercepted, or a 403 on the
+ *  answer itself would ask again forever. */
+const AGE_GATE_PATH = "/community/me/age-gate";
+
+/**
+ * Shows the birth-year prompt and resolves once the account has answered:
+ * true when it came back `granted` (the caller's request is worth retrying),
+ * false when the player dismissed it or answered under-13 (`pending`, which
+ * would only 403 again — see AgeGatePrompt).
+ */
+export type AgeGateHandler = () => Promise<boolean>;
+
+let ageGateHandler: AgeGateHandler | null = null;
+/** One prompt for N concurrent 403s: the pollers and syncs all fail at once, and
+ *  stacking a modal per failure would be unusable. Every waiter shares this. */
+let ageGateInFlight: Promise<boolean> | null = null;
+
+/** Registered by the app root (AgeGatePrompt) — null unregisters. */
+export function setAgeGateHandler(fn: AgeGateHandler | null): void {
+  ageGateHandler = fn;
+}
+
+function runAgeGate(): Promise<boolean> {
+  if (!ageGateHandler) return Promise.resolve(false);
+  if (ageGateInFlight == null) {
+    ageGateInFlight = ageGateHandler().finally(() => {
+      ageGateInFlight = null;
+    });
+  }
+  return ageGateInFlight;
+}
+
+/**
+ * Whether this failure is the *legacy-account* age gate — the one case the app
+ * can fix in place by asking.
+ *
+ * Deliberately 403-only. The server sends `age_unknown` on BOTH a 400 (a provider
+ * SIGN-UP that skipped the gate) and a 403 (a write from an already-signed-in
+ * account that never answered it). The 400 belongs to the sign-in flow, which
+ * already holds the verified provider token and re-exchanges it with the answers
+ * (Welcome.tsx `submitAgeGate`) — intercepting it here would race that.
+ */
+export function isLegacyAgeGate(err: unknown, token: string | null, path: string): boolean {
+  return (
+    token != null && // a 403 with no session isn't an account we can gate
+    path !== AGE_GATE_PATH &&
+    err instanceof ApiError &&
+    err.status === 403 &&
+    err.consentRequired === "age_unknown"
+  );
+}
+
+/**
+ * One request, with the legacy age gate resolved in place.
+ *
+ * An account created before the gate became mandatory (every pre-gate Google /
+ * Apple sign-in) sits on `consent_status='none'`, which the server fails closed:
+ * every social write, studio, lesson upload and student-model ingest 403s. Those
+ * accounts hold a valid session and so never re-run sign-in — nothing would ever
+ * ask them. Here we ask, then replay the request that provoked it.
+ *
+ * Retried exactly once: only a `granted` answer resolves true, so a dismissal or
+ * an under-13 `pending` falls through to the original error and the caller's
+ * existing `catch` behaves as it always did.
+ */
 async function request<T>(
+  path: string,
+  token: string | null,
+  init?: { method?: string; body?: unknown },
+): Promise<T> {
+  try {
+    return await requestOnce<T>(path, token, init);
+  } catch (err) {
+    if (!isLegacyAgeGate(err, token, path)) throw err;
+    if (!(await runAgeGate())) throw err;
+    return requestOnce<T>(path, token, init);
+  }
+}
+
+async function requestOnce<T>(
   path: string,
   token: string | null,
   init?: { method?: string; body?: unknown },
@@ -813,7 +892,8 @@ export const community = {
     acceptedTerms: boolean,
   ): Promise<{ consent_status: string; changed: boolean }> {
     return request<{ consent_status: string; changed: boolean }>(
-      "/community/me/age-gate",
+      // The constant the interceptor exempts — same string, so they can't drift.
+      AGE_GATE_PATH,
       token,
       { method: "POST", body: { birth_year: birthYear, accepted_terms: acceptedTerms } },
     );
