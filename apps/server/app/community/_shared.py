@@ -1015,8 +1015,54 @@ def consented_user(user: sqlite3.Row = Depends(current_user)) -> sqlite3.Row:
     attributable to the user. Depending on it is what makes the check impossible
     to forget — the previous inline ``_require_consent(user)`` calls guarded only
     3 of ~35 write endpoints, and every new endpoint was unguarded by default.
+
+    This is the STRICT gate: social surfaces (the feed, follows, studios, the
+    public profile) need a parent's consent and nothing else will do. Classwork
+    is different — see ``classroom_user``.
     """
     _require_consent(user)
+    return user
+
+
+def _has_school_consent(user: sqlite3.Row) -> bool:
+    """Whether a teacher has admitted this account to a class."""
+    try:
+        return user["school_consent_at"] is not None
+    except (KeyError, IndexError):
+        return False  # column predates the migration → no consent on record
+
+
+def _require_school_or_parent_consent(user: sqlite3.Row) -> None:
+    """Gate SCHOOLWORK: passes on a parent's consent, or on a school's.
+
+    COPPA 312.5(c) lets a school consent on a parent's behalf where the data is
+    collected for school use only. A teacher approving a join request is that
+    act, and it's the only workable route for a class of under-13s — the
+    alternative is chasing a parent for every child through the verifiable
+    parental consent flow, which is owner-supplied and unbuilt.
+
+    Deliberately NARROWER than a parent's consent: it admits an account to
+    classwork and the student model, and to nothing else. Everything social
+    still goes through ``consented_user``, so a school can't hand a child a
+    public profile and a follower graph on the strength of a class code.
+    """
+    try:
+        status = user["consent_status"]
+    except (KeyError, IndexError):
+        status = None
+    if status == "granted" or (status == "pending" and _has_school_consent(user)):
+        return
+    _require_consent(user)  # raises with the right X-Consent-Required signal
+
+
+def classroom_user(user: sqlite3.Row = Depends(current_user)) -> sqlite3.Row:
+    """``current_user``, for schoolwork: a parent's consent OR a school's.
+
+    Use on the endpoints a STUDENT needs to do the work their teacher set —
+    turning in, marking done, commenting on their own assignment — and on the
+    student-model ingest that grades it. Anything social keeps ``consented_user``.
+    """
+    _require_school_or_parent_consent(user)
     return user
 
 

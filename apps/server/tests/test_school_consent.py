@@ -1,0 +1,198 @@
+"""School consent: how an under-13 does the work their teacher set.
+
+COPPA 312.5(c) lets a school consent on a parent's behalf for school use. A
+teacher approving a join request is that act. Without it a class of 6th-graders
+is unusable — they answer the age screen honestly, land on consent_status
+'pending', and are refused at `join_classroom`, so nothing downstream ever
+starts.
+
+What these tests really guard is the SCOPE. School consent must open classwork
+and the student model and nothing else; if it ever starts unlocking the feed,
+follows or studios, a class code becomes a way to hand a child a public profile.
+"""
+from __future__ import annotations
+
+import datetime as _dt
+
+import pytest
+
+from test_community import GOOD_PW, client, register  # noqa: F401 - fixtures
+
+CHILD_YEAR = _dt.date.today().year - 10  # comfortably under 13
+ADULT_YEAR = _dt.date.today().year - 30
+
+
+def _class(client, auth, name="Orchestra 6"):
+    r = client.post("/community/classrooms", json={"name": name}, headers=auth)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _join(client, auth, code):
+    return client.post("/community/classrooms/join", json={"code": code}, headers=auth)
+
+
+def _approve(client, auth_t, cid, username):
+    return client.post(f"/community/classrooms/{cid}/members/{username}/approve", headers=auth_t)
+
+
+def _assignment(client, auth_t, cid, title="Week 3"):
+    r = client.post(
+        f"/community/classrooms/{cid}/assignments", json={"title": title}, headers=auth_t
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _consent_row(username):
+    from app.community import db as cdb
+
+    conn = cdb.connect()
+    row = conn.execute(
+        "SELECT consent_status, school_consent_at FROM users WHERE username = ?", (username,)
+    ).fetchone()
+    conn.close()
+    return row
+
+
+def _setup(client):
+    """A teacher with a class, and an under-13 who has an account but no class."""
+    teacher = register(client, "director", birth_year=ADULT_YEAR, role="teacher")[0]
+    cls = _class(client, teacher)
+    child = register(client, "kid", birth_year=CHILD_YEAR)[0]
+    return teacher, cls, child
+
+
+# --- The rule itself ---------------------------------------------------------
+# Unit-level, because the same dependency guards the student-model ingest in
+# app/student/api.py, which runs against a different store than the HTTP fixture
+# below reaches. Testing the rule covers every endpoint that depends on it.
+
+@pytest.mark.parametrize(
+    "status,school_at,allowed",
+    [
+        ("granted", None, True),           # 13+, parent's consent — always fine
+        ("granted", "2026-08-12T00:00:00Z", True),
+        ("pending", "2026-08-12T00:00:00Z", True),   # under-13, school vouched
+        ("pending", None, False),          # under-13, nobody has vouched yet
+        ("none", None, False),             # age never established → fail closed
+        ("none", "2026-08-12T00:00:00Z", False),  # a school can't skip the age screen
+    ],
+)
+def test_school_or_parent_consent_rule(status, school_at, allowed):
+    from fastapi import HTTPException
+
+    from app.community._shared import _require_school_or_parent_consent
+
+    user = {"consent_status": status, "school_consent_at": school_at}
+    if allowed:
+        _require_school_or_parent_consent(user)  # must not raise
+    else:
+        with pytest.raises(HTTPException) as ei:
+            _require_school_or_parent_consent(user)
+        assert ei.value.status_code == 403
+
+
+def test_social_consent_is_unmoved_by_a_school(client):
+    """The scope guard, at the rule level: school consent must never satisfy the
+    STRICT gate the feed/follows/studios use."""
+    from fastapi import HTTPException
+
+    from app.community._shared import _require_consent
+
+    with pytest.raises(HTTPException) as ei:
+        _require_consent({"consent_status": "pending", "school_consent_at": "2026-08-12T00:00:00Z"})
+    assert ei.value.status_code == 403
+    assert ei.value.headers.get("X-Consent-Required") == "parental_consent_required"
+
+
+# --- End to end --------------------------------------------------------------
+
+def test_under_13_can_ask_to_join(client):
+    """The door itself. This 403'd before school consent existed, which is what
+    made the whole 6th-grade cohort unreachable."""
+    teacher, cls, child = _setup(client)
+    r = _join(client, child, cls["code"])
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "pending"
+    # Asking is not consent — nothing is stamped until a teacher acts.
+    assert _consent_row("kid")["school_consent_at"] is None
+
+
+def test_classwork_is_refused_until_the_teacher_approves(client):
+    teacher, cls, child = _setup(client)
+    _join(client, child, cls["code"])
+    a = _assignment(client, teacher, cls["id"])
+    r = client.post(
+        f"/community/classrooms/{cls['id']}/assignments/{a['id']}/done", headers=child
+    )
+    assert r.status_code == 403
+    assert r.headers.get("X-Consent-Required") == "parental_consent_required"
+
+
+def test_approval_stamps_consent_and_opens_classwork(client):
+    teacher, cls, child = _setup(client)
+    _join(client, child, cls["code"])
+    assert _approve(client, teacher, cls["id"], "kid").status_code == 200
+
+    row = _consent_row("kid")
+    assert row["school_consent_at"] is not None
+    # Still 'pending' on the parental axis — the school consented, not a parent.
+    assert row["consent_status"] == "pending"
+
+    a = _assignment(client, teacher, cls["id"])
+    assert (
+        client.post(
+            f"/community/classrooms/{cls['id']}/assignments/{a['id']}/done", headers=child
+        ).status_code
+        == 200
+    )
+
+
+def test_school_consent_does_NOT_open_the_feed(client):
+    teacher, cls, child = _setup(client)
+    _join(client, child, cls["code"])
+    _approve(client, teacher, cls["id"], "kid")
+
+    r = client.post("/community/posts", json={"caption": "hello"}, headers=child)
+    assert r.status_code == 403
+    assert r.headers.get("X-Consent-Required") == "parental_consent_required"
+
+
+def test_a_13_plus_student_is_unaffected(client):
+    """Nobody who could already use the app loses anything. Asserted on the
+    CONSENT signal rather than the status code, since posting also runs into the
+    feed flag and caption rules that have nothing to do with age."""
+    teacher = register(client, "director2", birth_year=ADULT_YEAR, role="teacher")[0]
+    cls = _class(client, teacher, name="Orchestra 9")
+    teen = register(client, "teen", birth_year=ADULT_YEAR)[0]
+
+    assert _join(client, teen, cls["code"]).status_code == 200
+    _approve(client, teacher, cls["id"], "teen")
+    r = client.post("/community/posts", json={"caption": "hi"}, headers=teen)
+    assert r.headers.get("X-Consent-Required") is None
+
+
+def test_re_approving_does_not_restamp_consent(client):
+    """The stamp records WHEN a school first vouched. Re-approving an active
+    member is a no-op elsewhere and must be one here too."""
+    teacher, cls, child = _setup(client)
+    _join(client, child, cls["code"])
+    _approve(client, teacher, cls["id"], "kid")
+    first = _consent_row("kid")["school_consent_at"]
+    assert first is not None
+
+    _approve(client, teacher, cls["id"], "kid")
+    assert _consent_row("kid")["school_consent_at"] == first
+
+
+def test_leaving_the_class_does_not_retract_consent(client):
+    """A school did once vouch; that fact doesn't un-happen. Otherwise a child
+    who left one class would be stranded mid-year on joining the next."""
+    teacher, cls, child = _setup(client)
+    _join(client, child, cls["code"])
+    _approve(client, teacher, cls["id"], "kid")
+    assert (
+        client.post(f"/community/classrooms/{cls['id']}/leave", headers=child).status_code == 200
+    )
+    assert _consent_row("kid")["school_consent_at"] is not None

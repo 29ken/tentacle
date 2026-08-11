@@ -68,6 +68,15 @@ def init_db(conn: db_pg.Conn) -> None:
             tos_accepted_at TEXT,
             tos_version     TEXT,
             consent_status  TEXT NOT NULL DEFAULT 'none',
+            -- When a TEACHER admitted this account to a class. COPPA 312.5(c) lets a
+            -- school consent on a parent's behalf for school use, and a teacher
+            -- approving a join request IS that affirmative act — which is the only
+            -- workable route for a class of under-13s, who would otherwise each need
+            -- a parent through the (owner-supplied, unbuilt) VPC flow.
+            -- Scope is deliberately narrow: it unlocks CLASSWORK and the student
+            -- model, never the feed, follows, studios or public profile. See
+            -- _require_school_or_parent_consent in _shared.py.
+            school_consent_at TEXT,
             -- Account-wide role chosen at sign-up: 'teacher' accounts can create
             -- classes; 'student' accounts can only join one by code (and then wait
             -- for the teacher to approve them). Legacy rows default to 'student';
@@ -94,6 +103,8 @@ def init_db(conn: db_pg.Conn) -> None:
         -- for existing class owners runs at the end of this script, once the
         -- classrooms table is guaranteed to exist.
         ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'student';
+        -- Databases created before school consent existed get the column in place.
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS school_consent_at TEXT;
         CREATE TABLE IF NOT EXISTS sessions (
             token_hash TEXT PRIMARY KEY,
             user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

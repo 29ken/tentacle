@@ -95,13 +95,21 @@ def create_classroom(
 @router.post("/classrooms/join")
 def join_classroom(
     body: ClassroomJoin,
-    user: sqlite3.Row = Depends(consented_user),
+    user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Request to join a class by its code. A new request is created as 'pending' —
     the student is NOT in the class until the teacher approves it — so this returns
     the class SUMMARY (with your status), not the full roster/assignments. Already
-    requested or already a member? Returns your current standing (idempotent)."""
+    requested or already a member? Returns your current standing (idempotent).
+
+    ``current_user``, NOT ``consented_user``, on purpose. This is the door a class
+    of under-13s comes through, and requiring a parent's consent to reach it made
+    the school-consent route impossible: a child can't be admitted by their
+    teacher if they can't ask to be admitted. Asking creates a membership row and
+    tells the teacher — nothing is published and nothing is graded — and the
+    teacher's approval is the act that grants school consent (see approve_member).
+    """
     code = body.code.strip().upper()
     if not code:
         raise HTTPException(status_code=400, detail="enter a class code")
@@ -238,6 +246,18 @@ def approve_member(
         "UPDATE classroom_members SET status = 'active' "
         "WHERE classroom_id = ? AND user_id = ?",
         (class_id, member["user_id"]),
+    )
+    # THE SCHOOL-CONSENT ACT. A teacher admitting a student to their class is the
+    # school consenting on the parent's behalf for school use (COPPA 312.5(c)),
+    # which is what lets an under-13 do the classwork the teacher set. Stamped
+    # once and never cleared: leaving the class doesn't retract the fact that a
+    # school did once vouch, and re-admitting shouldn't renumber it.
+    # It unlocks classwork and the student model ONLY — never the feed, follows,
+    # studios or a public profile (see _require_school_or_parent_consent).
+    conn.execute(
+        "UPDATE users SET school_consent_at = ? "
+        "WHERE id = ? AND school_consent_at IS NULL",
+        (cdb.utcnow_iso(), member["user_id"]),
     )
     classroom = _classroom_or_404(conn, class_id)
     # Only a request that was actually waiting is news — re-approving an active
@@ -653,7 +673,7 @@ def delete_class_post(
 def mark_assignment_done(
     class_id: int,
     assignment_id: int,
-    user: sqlite3.Row = Depends(consented_user),
+    user: sqlite3.Row = Depends(classroom_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Tick an assignment done (any member). Re-ticking is a no-op.
@@ -813,7 +833,7 @@ def submit_assignment_run(
     class_id: int,
     assignment_id: int,
     body: AssignmentRunIn,
-    user: sqlite3.Row = Depends(consented_user),
+    user: sqlite3.Row = Depends(classroom_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Log a graded play-through of one of the assignment's attached pieces — the
@@ -868,7 +888,7 @@ def submit_assignment_take(
     duration_s: float | None = Form(None),
     piece_source: str | None = Form(None),
     piece_ext_id: str | None = Form(None),
-    user: sqlite3.Row = Depends(consented_user),
+    user: sqlite3.Row = Depends(classroom_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """TURN IN a take: the recording and the grade it earned, stored together.
