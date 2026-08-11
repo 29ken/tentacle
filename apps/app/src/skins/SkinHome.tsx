@@ -4,15 +4,14 @@
  * present — reorganized in the Opal mold: one lit hero object, then quiet
  * instrumentation.
  *
- *   wordmark + greeting · streak chip · bell · gear
+ *   wordmark + greeting · tuner · metronome · bell · gear  (classic's corner)
  *   THE HERO (tap → the collection)  +  rank honorific (ceremonial serif)
- *   STREAK · THIS WEEK · ALL TIME     (small-caps stat row → account)
- *   level hairline (signed in)  /  sign-in invite (signed out)
+ *   STREAK · THIS WEEK · TODAY'S QUESTS  (small-caps stat row → account)
+ *   next-milestone card               (anticipation, rendered)
+ *   sign-in invite                    (signed out only)
  *   [ Start practicing ]              (the one loud pill)
  *   Today — plan bar + practice-set checklist (ring, up-next, Open)
- *   next-milestone card               (anticipation, rendered)
- *   tool cards (Daily set · Scales · Tuner · Metronome)
- *   Pick up where you left off        (featured + recent pieces, grade chips)
+ *   Resume a piece                    (classic's featured card + album rail)
  *   Community peek                    (avatars + latest, → Community)
  *
  * All structure is shared across the four identities; skins/skins.css shapes
@@ -29,8 +28,7 @@ import { dayOf, groupByPiece, type PieceGroup, type SheetMap } from "../state/hi
 import { useHistory } from "../state/useHistory.ts";
 import { useTheme, type Skin } from "../state/useTheme.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
-import { useGamification } from "../state/useGamification.ts";
-import { dailyQuests, levelFromXp, questProgress } from "../state/quests.ts";
+import { dailyQuests, questProgress } from "../state/quests.ts";
 import { stepTitle, usePracticeSet } from "../state/usePracticeSet.ts";
 import { useDailyProgress } from "../state/useDailyProgress.ts";
 import { useNotifications } from "../notifications/useNotifications.ts";
@@ -44,12 +42,10 @@ import {
   MetronomeIcon,
   PersonIcon,
   PlayIcon,
-  TargetIcon,
   TuningForkIcon,
 } from "../ui/icons.tsx";
-import { skinMeta, type SkinId } from "./index.ts";
+import { skinMeta } from "./index.ts";
 import {
-  fmtHours,
   fmtMin,
   heroRankName,
   heroTier,
@@ -116,13 +112,6 @@ function storedSheetXml(group: PieceGroup, sheets: SheetMap): string | null {
   return null;
 }
 
-const STREAK_GLYPH: Record<SkinId, string> = {
-  deep: "◉",
-  hall: "♩",
-  atelier: "✦",
-  nocturne: "☾",
-};
-
 /** Time-of-day greeting — same voice as the classic home. */
 function greeting(): string {
   const hour = new Date().getHours();
@@ -138,7 +127,6 @@ export function SkinHome(props: SkinHomeProps) {
   const sheets = useHistory((s) => s.sheets);
   const unread = useNotifications((s) => s.unread);
   const signedIn = useCommunityAuth((s) => s.token != null && s.user != null);
-  const xp = useGamification((s) => s.xp);
   const [collectionOpen, setCollectionOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
 
@@ -207,12 +195,26 @@ export function SkinHome(props: SkinHomeProps) {
           <span className="sk-hello">{greeting()}</span>
           <span className="sk-wordmark">Tentacle</span>
         </div>
+        {/* The classic home's corner, in this world's voice: the two tools you
+            reach for mid-practice sit here rather than as cards further down. */}
         <div className="sk-top-actions">
-          <button className="sk-chip" onClick={openCollection} aria-label={`${stats.streak}-day streak — open your collection`}>
-            <span className="sk-chip-glyph" aria-hidden="true">
-              {STREAK_GLYPH[skin]}
-            </span>
-            {stats.streak}
+          <button
+            className="sk-iconbtn"
+            data-tour="tuner"
+            aria-label="Tuner"
+            title="Tuner"
+            onClick={props.onOpenTuner}
+          >
+            <TuningForkIcon />
+          </button>
+          <button
+            className="sk-iconbtn"
+            data-tour="metronome"
+            aria-label="Metronome"
+            title="Metronome"
+            onClick={props.onOpenMetronome}
+          >
+            <MetronomeIcon />
           </button>
           <button
             className="sk-iconbtn"
@@ -290,24 +292,38 @@ export function SkinHome(props: SkinHomeProps) {
           <span className="sk-label">This week</span>
           <strong className="sk-stat-num">{fmtMin(stats.weekMin)}</strong>
         </span>
+        {/* Today's quests — the classic home's third widget, same fraction. */}
         <span className="sk-stat">
-          <span className="sk-label">All time</span>
-          <strong className="sk-stat-num">{fmtHours(stats.lifetimeMin)}</strong>
+          <span className="sk-label">Today's quests</span>
+          <strong className="sk-stat-num">
+            {questsDone}/{quests.length}
+          </strong>
         </span>
       </button>
 
-      {/* Level + quests hairline (the classic HomeWidgets, quieted) — or the
-          sign-in invite when the account isn't connected. */}
-      {signedIn ? (
-        <button className="sk-level" onClick={props.onOpenAccount}>
-          <span className="sk-label">
-            Level {stats.level} · {questsDone}/{quests.length} quests today
-          </span>
-          <span className="sk-track" aria-hidden="true">
-            <span style={{ width: `${Math.round(levelFrac(xp) * 100)}%` }} />
-          </span>
+      {/* What's being worked towards, right above the pill that starts it. */}
+      {next && (
+        <button className="sk-card sk-next" onClick={openCollection}>
+          <div className="sk-next-text">
+            <span className="sk-label">Next — {next.names[skin]}</span>
+            <span className="sk-next-frac">
+              {Math.floor(milestoneValue(next, stats))}/{next.threshold}
+              {next.axis === "hours" ? "h" : " days"}
+            </span>
+          </div>
+          <div className="sk-track" aria-hidden="true">
+            <span
+              style={{
+                width: `${Math.round((milestoneValue(next, stats) / next.threshold) * 100)}%`,
+              }}
+            />
+          </div>
         </button>
-      ) : (
+      )}
+
+      {/* Sign-in invite when the account isn't connected (streak/XP/quests
+          live there), else nothing — the stat row is the account's door. */}
+      {!signedIn && (
         <button className="sk-signin" onClick={props.onSignIn}>
           <span className="sk-signin-icon" aria-hidden="true">
             <PersonIcon filled />
@@ -337,59 +353,12 @@ export function SkinHome(props: SkinHomeProps) {
         signedIn={signedIn}
       />
 
-      {next && (
-        <button className="sk-card sk-next" onClick={openCollection}>
-          <div className="sk-next-text">
-            <span className="sk-label">Next — {next.names[skin]}</span>
-            <span className="sk-next-frac">
-              {Math.floor(milestoneValue(next, stats))}/{next.threshold}
-              {next.axis === "hours" ? "h" : " days"}
-            </span>
-          </div>
-          <div className="sk-track" aria-hidden="true">
-            <span
-              style={{
-                width: `${Math.round((milestoneValue(next, stats) / next.threshold) * 100)}%`,
-              }}
-            />
-          </div>
-        </button>
-      )}
-
-      <section className="sk-tools" aria-label="Practice tools">
-        <button className="sk-tool sk-tool-set" onClick={props.onOpenPracticeSet}>
-          <span className="sk-tool-art" aria-hidden="true">
-            <TargetIcon />
-          </span>
-          <span className="sk-tool-name">Daily set</span>
-        </button>
-        <button className="sk-tool sk-tool-scales" onClick={props.onOpenScales}>
-          <span className="sk-tool-art" aria-hidden="true">
-            <TargetIcon />
-          </span>
-          <span className="sk-tool-name">Scales</span>
-        </button>
-        <button className="sk-tool sk-tool-tuner" data-tour="tuner" onClick={props.onOpenTuner}>
-          <span className="sk-tool-art" aria-hidden="true">
-            <TuningForkIcon />
-          </span>
-          <span className="sk-tool-name">Tuner</span>
-        </button>
-        <button
-          className="sk-tool sk-tool-metronome"
-          data-tour="metronome"
-          onClick={props.onOpenMetronome}
-        >
-          <span className="sk-tool-art" aria-hidden="true">
-            <MetronomeIcon />
-          </span>
-          <span className="sk-tool-name">Metronome</span>
-        </button>
-      </section>
-
+      {/* Resume — the classic home's shape exactly (a wide "pick up where you
+          left off" card over an album-art rail), wearing this skin's colors
+          and type rather than the classic's. */}
       <section className="sk-recent" aria-label="Recent pieces">
         <div className="sk-section-head">
-          <span className="sk-label">Pick up where you left off</span>
+          <span className="sk-label">Resume a piece</span>
           {recent.length > 0 && (
             <button className="sk-more" onClick={props.onOpenKaraoke}>
               Find more
@@ -403,32 +372,40 @@ export function SkinHome(props: SkinHomeProps) {
           </button>
         ) : (
           <>
-            <button className="sk-featured" onClick={() => resume(recent[0])}>
-              <span className="sk-featured-art" aria-hidden="true">
+            <button className="sk-continue" onClick={() => resume(recent[0])}>
+              <span className="sk-continue-art" aria-hidden="true">
                 {recent[0].title.trim()[0]?.toUpperCase() ?? "♪"}
               </span>
-              <span className="sk-featured-body">
-                <span className="sk-featured-title">{recent[0].title}</span>
-                <span className="sk-featured-sub">
+              <span className="sk-continue-body">
+                <span className="sk-continue-kicker">Pick up where you left off</span>
+                <span className="sk-continue-title">{recent[0].title}</span>
+                <span className="sk-continue-sub">
                   {recent[0].runs.length} run{recent[0].runs.length === 1 ? "" : "s"} · best{" "}
                   {Math.round(recent[0].best)}
                 </span>
               </span>
-              <span className="sk-featured-go" aria-hidden="true">
+              <span className="sk-continue-go" aria-hidden="true">
                 <PlayIcon />
               </span>
             </button>
-            {recent.slice(1).map((g) => (
-              <button key={g.key} className="sk-row" onClick={() => resume(g)}>
-                <span className="sk-row-title">{g.title}</span>
-                <span className="sk-row-side">
-                  <span className={`sk-grade sk-grade-${scoreBand(g.best)}`}>
-                    {Math.round(g.best)}
-                  </span>
-                  <ChevronRightIcon />
-                </span>
-              </button>
-            ))}
+            {recent.length > 1 && (
+              <div className="sk-rail">
+                {recent.slice(1).map((g) => (
+                  <button key={g.key} className="sk-resume-card" onClick={() => resume(g)}>
+                    <span className="sk-resume-art" aria-hidden="true">
+                      {g.title.trim()[0]?.toUpperCase() ?? "♪"}
+                      <span className={`sk-grade sk-grade-${scoreBand(g.best)}`}>
+                        {Math.round(g.best)}
+                      </span>
+                    </span>
+                    <span className="sk-resume-title">{g.title}</span>
+                    <span className="sk-resume-sub">
+                      {g.runs.length} run{g.runs.length === 1 ? "" : "s"}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </>
         )}
       </section>
@@ -448,13 +425,6 @@ export function SkinHome(props: SkinHomeProps) {
         ))}
     </div>
   );
-}
-
-/** XP progress into the current level, 0..1 (same NaN guard as BottomNav). */
-function levelFrac(xp: number): number {
-  const { into, toNext } = levelFromXp(xp);
-  const ratio = into / toNext;
-  return Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0;
 }
 
 /**
