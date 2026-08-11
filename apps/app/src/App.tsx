@@ -26,6 +26,7 @@ import {
   TuneIcon,
 } from "./ui/icons.tsx";
 import { CommunityView } from "./community/CommunityView.tsx";
+import { AgeGatePrompt } from "./community/AgeGatePrompt.tsx";
 import { HomeView } from "./home/HomeView.tsx";
 import { SkinHome } from "./skins/SkinHome.tsx";
 import { useTheme } from "./state/useTheme.ts";
@@ -835,6 +836,10 @@ export function App() {
         {!hideNav && <BottomNav active={tab} onSelect={selectTab} />}
       </div>
       <LockPrompt />
+      {/* Asks the one question a pre-gate account was never asked. At the root
+          because the block it answers can come from any screen — the API client
+          raises it, and replays the blocked request once it's answered. */}
+      <AgeGatePrompt />
       {/* Full-screen while the practice clock is paused — at the root, so it
           covers the studio lobby and any tool the session opened into. */}
       <BreakScreen />
