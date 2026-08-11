@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   AT_FIT_TOLERANCE,
   FREE_SCROLL_STEP_FACTOR,
+  nearestStop,
   settleHalfPageScroll,
   settleSnapScroll,
   snapStops,
@@ -94,6 +95,62 @@ describe("turnSnapActive", () => {
   it("stands down on degenerate measurements rather than guessing", () => {
     expect(turnSnapActive({ ...base, fit: 0 })).toBe(false);
     expect(turnSnapActive({ ...base, viewportPx: 0 })).toBe(false);
+  });
+});
+
+describe("nearestStop", () => {
+  it("names the slot a scroll offset is sitting on", () => {
+    STOPS.forEach((s, i) => expect(nearestStop(STOPS, s)).toBe(i));
+  });
+
+  it("rounds an offset between two stops to the closer one", () => {
+    const mid = (STOPS[1] + STOPS[2]) / 2;
+    expect(nearestStop(STOPS, mid - 1)).toBe(1);
+    expect(nearestStop(STOPS, mid + 1)).toBe(2);
+  });
+
+  it("breaks a dead-centre tie toward the EARLIER stop", () => {
+    // An exact grid, because a measured one scaled by the view has no exact midpoint to test with.
+    // The page counter reports "current" with the same strict comparison, and a settle that
+    // disagreed with the counter would turn a page the reader was told it was already on.
+    expect(nearestStop([0, 100, 200], 50)).toBe(0);
+    expect(nearestStop([0, 100, 200], 150)).toBe(1);
+  });
+
+  it("survives an empty grid — no stops measured yet", () => {
+    expect(nearestStop([], 400)).toBe(0);
+  });
+
+  /**
+   * THE `book` TURN'S COMMIT CHECK, which is what this function is really for.
+   *
+   * A leaf armed on slot `i` is carrying the reader to slot `i + 1`, and `pageFlip.release` only
+   * finishes the turn if the settle's chosen offset names that same slot. So the settle and the
+   * slot lookup have to be two views of ONE grid; the moment they are not, every turn falls back.
+   */
+  it("agrees with the settle: a flick from any slot names the next one", () => {
+    for (let i = 0; i < STOPS.length - 1; i++) {
+      const target = settleSnapScroll({
+        stops: STOPS,
+        startScroll: STOPS[i],
+        pos: STOPS[i] + 80,
+        velocity: FLICK_VELOCITY_PX_PER_MS,
+        maxScroll: MAX,
+      });
+      expect(nearestStop(STOPS, target)).toBe(i + 1);
+    }
+  });
+
+  /**
+   * The regression: the per-page reader passed the CANONICAL page tops here while the offset it
+   * asked about came off the scroll container. At the reading fit a page is ~2830 canonical px and
+   * ~990 scroll px, so page 1's real offset landed nearer canonical page 0 than canonical page 1 —
+   * the release named the slot the reader was already on, disagreed with the leaf in the air, and
+   * the turn fell back every time. The page could be dragged back and forth but never finished.
+   */
+  it("needs SCROLL px — the unscaled origins name the wrong slot", () => {
+    expect(nearestStop(STOPS, STOPS[1])).toBe(1);
+    expect(nearestStop(ORIGINS, STOPS[1])).toBe(0);
   });
 });
 
