@@ -85,12 +85,19 @@ const prefersReducedMotion = (): boolean =>
   typeof window.matchMedia === "function" &&
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/** The self-aware "console" lines that type themselves out, on a loop. */
+/**
+ * The lines that type themselves out, on a loop.
+ *
+ * They used to narrate the screen's own existence ("pretending paperwork is
+ * delightful…"), which is a joke that needs an adult reader who already knows
+ * what a sign-up form is. The youngest players here are around eleven, so these
+ * say something plain and true about what the app is for instead.
+ */
 const TERMINAL_LINES = [
-  "summoning the obligatory account screen…",
-  "yes — this is the meta part…",
-  "pretending paperwork is delightful…",
-  "warming up the cents-accurate ear…",
+  "tuning up…",
+  "listening for your first note…",
+  "counting you in…",
+  "getting the ear ready…",
 ];
 
 /** A drifting backdrop of musical glyphs — count, glyph, and per-item offsets
@@ -576,28 +583,28 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
 
         {phase === "hello" && (
           <div className="welcome-body">
+            {/* Plain words, short sentences, and the playing comes first. The old
+                copy opened on "grades every note in cents" (jargon before anyone
+                has played a note) and spent the rest apologising for asking you to
+                sign up — which reads as a joke to an adult and as nothing at all
+                to an eleven-year-old. */}
             <p className="welcome-lede reveal" style={{ ["--i" as string]: 8 }}>
-              Tentacle listens while you play and grades every note in cents — which ran sharp,
-              which flat, which bar keeps costing you. None of that needs an account. This
-              screen, alas, is about the other part.
+              Play your instrument and Tentacle listens. It shows you which notes were in
+              tune, which were sharp or flat, and which bars need the most work.
             </p>
             <p className="hint reveal" style={{ ["--i" as string]: 9 }}>
-              Here's the deal, out loud: a name, a password, the usual ceremony — about twenty
-              seconds. Then your streaks, shared runs and history follow you everywhere instead
-              of dying on one device. Grading works perfectly fine without any of it.
+              An account takes about twenty seconds, and it keeps your practice, your streak
+              and everything you've played — so it's all still here on your next phone. You
+              can play without one.
             </p>
             <div className="welcome-actions reveal" style={{ ["--i" as string]: 10 }}>
               <button className="primary welcome-cta" onClick={() => setPhase("account")}>
-                <span>Fine — let's get this over with</span>
+                <span>Create an account</span>
               </button>
               <button className="text-btn welcome-skip" onClick={finish}>
-                Skip the ceremony →
+                Maybe later →
               </button>
             </div>
-            <p className="welcome-fine reveal" style={{ ["--i" as string]: 11 }}>
-              By tapping above you agree to, eventually, practice your scales. The terms write
-              themselves.
-            </p>
           </div>
         )}
 
@@ -605,10 +612,10 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
           <div className="welcome-body">
             <div className="welcome-formhead reveal" style={{ ["--i" as string]: 8 }}>
               <span className="welcome-formhead-text">
-                {mode === "login" ? "Welcome back." : "The paperwork. As promised."}
+                {mode === "login" ? "Welcome back." : "Create your account"}
               </span>
               <span className="welcome-stamp">
-                {mode === "join" ? `Step ${step + 1} of ${LAST_JOIN_STEP + 1}` : "Form 1 of 1"}
+                {mode === "join" ? `Step ${step + 1} of ${LAST_JOIN_STEP + 1}` : "Sign in"}
               </span>
             </div>
 
@@ -675,7 +682,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
               {/* Step 0 (join) / login: identity. */}
               {((mode === "join" && step === 0) || (mode === "login" && !FIREBASE)) && (
                 <label>
-                  Username <span className="hint-inline">(the name you'll mildly regret)</span>
+                  Username <span className="hint-inline">(what other players will see)</span>
                   <input
                     type="text"
                     name="username"
@@ -918,7 +925,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
           <div className="welcome-body">
             <div className="welcome-formhead reveal" style={{ ["--i" as string]: 8 }}>
               <span className="welcome-formhead-text">One thing before we start.</span>
-              <span className="welcome-stamp">Form 1 of 1</span>
+              <span className="welcome-stamp">Age check</span>
             </div>
             <p className="hint reveal" style={{ ["--i" as string]: 9 }}>
               We ask everyone their birth year — it decides what we're allowed to keep
