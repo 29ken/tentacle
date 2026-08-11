@@ -114,6 +114,7 @@ import {
 } from "./layout/frozenLayout.ts";
 import {
   AT_FIT_TOLERANCE,
+  nearestStop,
   settleHalfPageScroll,
   settleSnapScroll,
   snapStops,
@@ -343,6 +344,26 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     const pageAnim = useReaderPrefs((st) => st.pageAnim);
     const pageAnimRef = useRef(pageAnim);
     pageAnimRef.current = pageAnim;
+    /**
+     * The turn stops in SCROLL px — measured page (row) tops scaled by the live view.
+     *
+     * `originsYRef` holds CANONICAL px: the frozen layer is laid out at engraving size and the whole
+     * stack put under one `scale(view)`, so every consumer of an origin multiplies by `viewRef`
+     * before it can be compared with a scroll offset (see `parkOnPage`, `reportPageInfo`). The
+     * settle always did, through `snapStops`; the `book` turn's own slot arithmetic did NOT, and
+     * that is one measure disagreeing with another — which is exactly the bug this hoist exists to
+     * make impossible. A page is ~2040 canonical px against a ~1000px scrollport, so the turn was
+     * asking a finger to drag TWICE the screen to complete an arc, and then judging the release
+     * against stops at twice their real spacing: the leaf tracked the thumb to about half its travel
+     * and every release fell back. The turn could be dragged back and forth but never finished.
+     *
+     * Hoisted so `slotOfScroll`, the flip's `offsetOf` and the gesture's settle all read the SAME
+     * list, the way `ScoreView` already does.
+     */
+    const turnStopsAt = useCallback(
+      (v: number): number[] => snapStops(originsYRef.current, v),
+      [],
+    );
     /** The stage a `book` turn is played on — see `reader/pageFlip.ts`. */
     const flipLayerRef = useRef<HTMLDivElement>(null);
     const turnRef = useRef<PageTurn | null>(null);
@@ -354,7 +375,9 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         const layer = flipLayerRef.current;
         const wrap = wrapRef.current;
         if (!layer || !wrap) return null;
-        const stops = originsYRef.current;
+        // In SCROLL px: the scene shifts live rects by `at - offsetOf(slot)`, and `at` is read off
+        // the scroll container — see `turnStopsAt`.
+        const stops = turnStopsAt(viewRef.current);
         if (!stops.length) return null;
         const cards = [...wrap.querySelectorAll<HTMLElement>(".score-page-card")];
         const spread = spreadActiveRef.current;
@@ -387,14 +410,11 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     const flip = turnRef.current;
     /** Which turn stop a scroll offset belongs to — the stops are not evenly spaced (a lone final
      *  page makes a shorter last row), so this is a nearest-stop search, not a division. */
-    const slotOfScroll = useCallback((offset: number): number => {
-      const stops = originsYRef.current;
-      let best = 0;
-      for (let i = 1; i < stops.length; i += 1) {
-        if (Math.abs(stops[i] - offset) < Math.abs(stops[best] - offset)) best = i;
-      }
-      return best;
-    }, []);
+    const slotOfScroll = useCallback(
+      // `offset` is a SCROLL position, so the stops have to be too — see `turnStopsAt`.
+      (offset: number): number => nearestStop(turnStopsAt(viewRef.current), offset),
+      [turnStopsAt],
+    );
     /** The axis, for the once-registered touch listeners — they must read the latest value without
      *  re-subscribing, exactly as they do for the spread and the pen. */
     const horizontalRef = useRef(horizontal);
@@ -1495,7 +1515,6 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       };
       /** Measured page-top snap stops at the CURRENT scale — recomputed per gesture so a resize
        *  reflow can never leave the turn on stale offsets. */
-      const turnStopsAt = (v: number): number[] => snapStops(originsYRef.current, v);
       const turnStops = (): number[] => turnStopsAt(viewRef.current);
       /** Clamp a ZOOMED scroll position to the turn unit it is on — see the twin in `ScoreView`
        *  (`pdfZoom.clampTranslation`'s analog): a zoomed pan may roam its unit's slot but never

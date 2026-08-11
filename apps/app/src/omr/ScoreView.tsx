@@ -112,6 +112,7 @@ import { MarkOverlay } from "../library/layout/MarkOverlay.tsx";
 import { releaseVelocity, sampleIsFresh } from "../library/fingerTurn.ts";
 import {
   AT_FIT_TOLERANCE,
+  nearestStop,
   settleHalfPageScroll,
   settleSnapScroll,
   snapStops,
@@ -1162,14 +1163,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   /** Which turn stop a scroll offset belongs to — the stops are not evenly spaced (a lone final
    *  page makes a shorter last opening), so this is a nearest-stop search, not a division. */
   const slotOfScroll = useCallback(
-    (offset: number): number => {
-      const stops = turnStopsAt(viewRef.current);
-      let best = 0;
-      for (let i = 1; i < stops.length; i += 1) {
-        if (Math.abs(stops[i] - offset) < Math.abs(stops[best] - offset)) best = i;
-      }
-      return best;
-    },
+    (offset: number): number => nearestStop(turnStopsAt(viewRef.current), offset),
     [turnStopsAt],
   );
 

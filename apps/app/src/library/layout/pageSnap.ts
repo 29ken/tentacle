@@ -135,9 +135,22 @@ export interface SnapRelease {
   maxScroll: number;
 }
 
-/** Index of the stop nearest to `pos`. Ties go to the EARLIER stop, matching the page-info
- *  report's strict `<` (the page counter and the settle must never disagree about "current"). */
-const nearestStop = (stops: readonly number[], pos: number): number => {
+/**
+ * Index of the stop nearest to `pos` — which turn slot a scroll offset is on.
+ *
+ * Ties go to the EARLIER stop, matching the page-info report's strict `<` (the page counter and the
+ * settle must never disagree about "current").
+ *
+ * TAKES THE STOPS, NOT THE ORIGINS, and that is the point of exporting it. Both engraved readers
+ * lay their pages out at canonical engraving size under one `scale(view)`, so a measured page top is
+ * `view` times away from the scroll offset it corresponds to. Each reader had its own copy of this
+ * loop reading the origins ref directly, and the per-page reader's copy compared canonical px
+ * against a scroll position: a ~2040px page pitch judged against a ~1000px scrollport, so the `book`
+ * turn's release never agreed with the leaf in the air and every turn fell back — draggable back and
+ * forth, impossible to finish. One exported function whose argument is already in scroll px is what
+ * stops that being expressible.
+ */
+export const nearestStop = (stops: readonly number[], pos: number): number => {
   let best = 0;
   for (let i = 1; i < stops.length; i++) {
     if (Math.abs(stops[i] - pos) < Math.abs(stops[best] - pos)) best = i;
