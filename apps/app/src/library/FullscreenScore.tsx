@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import {
   ScoreView,
@@ -10,6 +10,7 @@ import { PerPageScoreView, type PerPageScoreHandle } from "./PerPageScoreView.ts
 import { ListenButton, type ListenHandle } from "../live/ListenButton.tsx";
 import { fetchListenTimeline } from "../live/listenParts.ts";
 import { partLabels } from "./partLabels.ts";
+import { makeScrubBeat } from "./scrubCursor.ts";
 import {
   makePerfClock,
   performanceBeats,
@@ -377,9 +378,10 @@ export function FullscreenScore({
   const [scrubbing, setScrubbing] = useState(false);
   /**
    * The score cursor's beat, handed to `ScoreView` as `cursorBeat`. Driven by playback (`onBeat`,
-   * ~30×/s — a position in the music, not a note index) while sounding, and by dragging the line
-   * on the score (`onSeekBeat`) while stopped. Never set to null — the line stays put as a
-   * place-marker when playback stops, which is also the handle you grab to seek.
+   * ~30×/s — a position in the music, not a note index) while sounding, by dragging the line on
+   * the score (`onSeekBeat`) while stopped, and by a finger on the transport's scrubber
+   * (`dragScrub`, which reads that clock back onto the page). Never set to null — the line stays
+   * put as a place-marker when playback stops, which is also the handle you grab to seek.
    */
   const [beat, setBeat] = useState<number>(0);
 
@@ -986,6 +988,14 @@ export function FullscreenScore({
 
   const durationS = timeline ? performanceSeconds(timeline, listen.tempoMap) : 0;
   const currentS = Math.min(scrub ?? playSec, durationS || Infinity);
+  /**
+   * The scrubber's seconds read on the SCORE — see `scrubCursor.makeScrubBeat`. Rebuilt only when
+   * the piece or its tempo changes, never per drag frame.
+   */
+  const scrubBeatAt = useMemo(
+    () => (timeline ? makeScrubBeat(timeline, listen.tempoMap) : null),
+    [timeline, listen.tempoMap],
+  );
 
   const togglePlay = () => {
     if (playing) {
@@ -996,6 +1006,18 @@ export function FullscreenScore({
     // performance-clock seconds, so resuming inside a repeat resumes in the pass you were hearing.
     const atEnd = durationS > 0 && playSec >= durationS - 0.05;
     listenRef.current?.playFromSeconds(atEnd ? 0 : playSec);
+  };
+
+  /**
+   * A finger moving on the scrubber. The transport reads the CLOCK and the score reads along with
+   * it: the cursor line and its bar wash walk to the beat a drop here would start on (and the page
+   * follow turns to it), so a player picks their bar by LOOKING at the music instead of releasing
+   * blind and listening for where they landed. Playback keeps sounding untouched under the drag —
+   * `scrubbingRef` gates its `onBeat` out, so the preview owns the line until the release seeks.
+   */
+  const dragScrub = (sec: number) => {
+    setScrub(sec);
+    if (scrubBeatAt) setBeat(scrubBeatAt(sec));
   };
 
   const commitScrub = () => {
@@ -1581,7 +1603,7 @@ export function FullscreenScore({
                 setScrubbing(true); // pins the auto-hide from the GRAB, not the first move
                 e.stopPropagation();
               }}
-              onChange={(e) => setScrub(Number(e.currentTarget.value))}
+              onChange={(e) => dragScrub(Number(e.currentTarget.value))}
               onPointerUp={commitScrub}
               onPointerCancel={commitScrub}
               onKeyUp={commitScrub}
