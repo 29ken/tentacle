@@ -18,7 +18,12 @@ from typing import Iterator
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from ..community.api import consented_user, current_user
+# `classroom_user`, not `consented_user`, on the writes below: the student model
+# is a child's own practice record, used to teach them. A school that admitted
+# them to a class has consented to exactly that (COPPA 312.5(c)), so an under-13
+# in a class gets their playing graded and tracked. Nothing here is published —
+# the social surfaces keep the stricter `consented_user`.
+from ..community.api import classroom_user, consented_user, current_user  # noqa: F401
 from .. import db_pg
 from . import diagnostic, jobs, store
 from .behavior import (
@@ -275,7 +280,7 @@ def get_progress(
 @router.post("/sessions", status_code=201)
 def post_session(
     body: SessionIn,
-    user=Depends(consented_user),
+    user=Depends(classroom_user),
     svc: StudentModelService = Depends(get_service),
 ):
     result = svc.ingest_session(
@@ -299,7 +304,7 @@ def post_session(
 @router.put("/learning-profile")
 def put_learning_profile(
     body: LearningProfileIn,
-    user=Depends(consented_user),
+    user=Depends(classroom_user),
     svc: StudentModelService = Depends(get_service),
 ):
     profile = LearningProfile(**body.model_dump())
@@ -310,7 +315,7 @@ def put_learning_profile(
 @router.post("/goals", status_code=201)
 def post_goal(
     body: GoalIn,
-    user=Depends(consented_user),
+    user=Depends(classroom_user),
     svc: StudentModelService = Depends(get_service),
 ):
     goal = Goal(id="", title=body.title, kind=body.kind, description=body.description,
@@ -334,7 +339,7 @@ _EVENT_STATUSES = ("active", "done", "abandoned")
 @router.post("/events", status_code=201)
 def post_event(
     body: EventIn,
-    user=Depends(consented_user),
+    user=Depends(classroom_user),
     svc: StudentModelService = Depends(get_service),
 ):
     """Declare a dated fact: a weekly lesson, an audition, a week away.
@@ -398,7 +403,7 @@ def patch_goal(
 @router.post("/notes", status_code=201)
 def post_note(
     body: NoteIn,
-    user=Depends(consented_user),
+    user=Depends(classroom_user),
     svc: StudentModelService = Depends(get_service),
 ):
     """A note on the caller's own model (self-notes today; teachers post via a
