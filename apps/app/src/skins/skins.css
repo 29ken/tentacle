@@ -210,6 +210,17 @@ html[data-skin] .segmented {
 .sk-iconbtn:active {
   transform: scale(0.94);
 }
+/* Four tools in the corner (tuner · metronome · bell · gear) plus the
+   wordmark just overrun a 320px screen at full size — tighten there. */
+@media (max-width: 360px) {
+  .sk-top-actions {
+    gap: 6px;
+  }
+  .sk-iconbtn {
+    width: 36px;
+    height: 36px;
+  }
+}
 
 .sk-dot {
   position: absolute;
@@ -219,25 +230,6 @@ html[data-skin] .segmented {
   height: 8px;
   border-radius: 50%;
   background: var(--md-error);
-}
-
-.sk-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 40px;
-  padding: 0 14px;
-  border: none;
-  border-radius: var(--shape-full);
-  background: color-mix(in srgb, var(--md-surface-container-high) 70%, transparent);
-  color: var(--md-on-surface);
-  font-family: var(--font-body);
-  font-size: 15px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.sk-chip-glyph {
-  color: var(--accent);
 }
 
 /* The banner groups the wordmark row with the hero so an identity can paint
@@ -333,6 +325,9 @@ html[data-skin] .segmented {
 .sk-stats {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
+  /* Bottom-aligned: a two-line label ("Today's quests") must not push its
+     numeral below the other two — the figures share one baseline. */
+  align-items: end;
   gap: 8px;
   padding: 4px 0 0;
 }
@@ -341,7 +336,14 @@ html[data-skin] .segmented {
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: flex-end;
   gap: 4px;
+}
+/* The stat labels are a caption, not a headline: tighter here than the
+   section labels so three of them fit a 320px screen. */
+.sk-stat .sk-label {
+  letter-spacing: 0.08em;
+  text-align: center;
 }
 
 /* Ambient numerals: big, light, slightly translucent — etched, not shouted. */
@@ -415,46 +417,6 @@ html[data-skin] .segmented {
   background: linear-gradient(90deg, var(--sk-iris-a), var(--sk-iris-b), var(--sk-iris-c));
 }
 
-.sk-tools {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 10px;
-}
-
-.sk-tool {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 14px 4px 12px;
-  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 50%, transparent);
-  border-radius: var(--shape-l);
-  background: color-mix(in srgb, var(--md-surface-container) 80%, transparent);
-  color: var(--md-on-surface);
-  cursor: pointer;
-}
-.sk-tool:active {
-  transform: scale(0.96);
-}
-.sk-tool-art {
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
-}
-.sk-tool-art svg {
-  width: 20px;
-  height: 20px;
-}
-.sk-tool-name {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--md-on-surface-variant);
-}
-
 .sk-recent {
   display: flex;
   flex-direction: column;
@@ -464,40 +426,10 @@ html[data-skin] .segmented {
   padding-left: 2px;
 }
 
-.sk-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 14px 16px;
-  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 50%, transparent);
-  border-radius: var(--shape-l);
-  background: color-mix(in srgb, var(--md-surface-container) 80%, transparent);
-  color: var(--md-on-surface);
-  font-family: var(--font-body);
-  font-size: 15px;
-  cursor: pointer;
-  text-align: left;
-}
-.sk-row:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
 .sk-row-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.sk-row-side {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--md-on-surface-variant);
-  font-variant-numeric: tabular-nums;
-}
-.sk-row-side svg {
-  width: 16px;
-  height: 16px;
 }
 
 .sk-tail {
@@ -538,18 +470,6 @@ html[data-skin] .segmented {
   border: none;
   background: none;
   cursor: pointer;
-}
-
-/* Level + quests hairline. */
-.sk-level {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 0 2px;
-  border: none;
-  background: none;
-  cursor: pointer;
-  text-align: left;
 }
 
 /* Sign-in invite (classic HomeWidgets CTA, in this world's voice). */
@@ -724,63 +644,144 @@ button.sk-plan-seg {
   font-weight: 700;
 }
 
-/* Featured resume — the one big "continue" card. */
-.sk-featured {
+/* Resume — the classic home's own layout (.hb-continue + the album rail),
+   rebuilt on skin tokens: same geometry, this world's color and type. */
+.sk-continue {
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 14px 16px;
-  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  width: 100%;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
   border-radius: var(--shape-xl);
   background: color-mix(in srgb, var(--md-surface-container) 90%, transparent);
   color: var(--md-on-surface);
   cursor: pointer;
   text-align: left;
   box-shadow: 0 10px 30px -18px var(--glow-hero);
+  transition: transform 240ms var(--spring), border-color 200ms;
 }
-.sk-featured-art {
+.sk-continue:active {
+  transform: scale(0.98);
+}
+.sk-continue-art {
+  flex: none;
   display: grid;
   place-items: center;
-  width: 46px;
-  height: 46px;
-  border-radius: 14px;
+  width: 64px;
+  height: 64px;
+  border-radius: var(--shape-m);
   background: color-mix(in srgb, var(--accent) 18%, transparent);
   color: var(--accent);
   font-family: var(--font-display);
-  font-size: 22px;
-  flex: none;
+  font-size: 28px;
 }
-.sk-featured-body {
+.sk-continue-body {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  flex: 1;
-  min-width: 0;
 }
-.sk-featured-title {
-  font-size: 15.5px;
+.sk-continue-kicker {
+  font-size: 10.5px;
   font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.sk-continue-title {
+  font-family: var(--font-display);
+  font-size: 19px;
+  line-height: 1.2;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.sk-featured-sub {
+.sk-continue-sub {
   font-size: 12.5px;
   color: var(--md-on-surface-variant);
 }
-.sk-featured-go {
+.sk-continue-go {
+  flex: none;
   display: grid;
   place-items: center;
-  width: 38px;
-  height: 38px;
+  width: 46px;
+  height: 46px;
   border-radius: 50%;
-  background: var(--md-on-surface);
-  color: var(--md-surface);
-  flex: none;
+  background: var(--md-primary);
+  color: var(--md-on-primary);
 }
-.sk-featured-go svg {
-  width: 18px;
-  height: 18px;
+.sk-continue-go svg {
+  width: 22px;
+  height: 22px;
+}
+
+/* The rest of the pieces as an album-art rail (classic's .feed-rail). The
+   padding/negative-margin pair leaves room for the cards' glow inside the
+   scroll clip; body has overflow-x: clip so the bleed adds no scrollbar. */
+.sk-rail {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  padding: 12px 18px 20px;
+  margin: -12px -18px -16px;
+  scroll-padding-inline: 18px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.sk-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.sk-resume-card {
+  flex: 0 0 auto;
+  width: 148px;
+  scroll-snap-align: start;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 50%, transparent);
+  border-radius: var(--shape-l);
+  background: color-mix(in srgb, var(--md-surface-container) 80%, transparent);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 240ms var(--spring);
+}
+.sk-resume-card:active {
+  transform: scale(0.97);
+}
+.sk-resume-art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 100px;
+  border-radius: var(--shape-m);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-family: var(--font-display);
+  font-size: 40px;
+  line-height: 1;
+}
+.sk-resume-art .sk-grade {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+.sk-resume-title {
+  font-size: 14px;
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.sk-resume-sub {
+  font-size: 12px;
+  color: var(--md-on-surface-variant);
 }
 
 .sk-recent-empty {
