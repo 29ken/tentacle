@@ -30,12 +30,25 @@ export function inkyStage(stats: HeroStats): InkyStage {
   return stage;
 }
 
-/** Body scale per stage (the vinyl figure "editions"). */
+/**
+ * Body scale per stage (the vinyl figure "editions").
+ *
+ * The spread is the whole point: a hatchling should read as a speck against
+ * the water and a grown Inky should own the stage. An earlier set ran 0.42 →
+ * 1.0, which is only 2.4x end to end and left the first hour looking much like
+ * the hundredth. The ceiling is set by the art, not taste — the render sits on
+ * a canvas with ~16% padding, so the figure is 84% of its box and it fills the
+ * hero area at about scale 1.19. The real ceiling is lower still and is not
+ * the hero at all: the honorific pill sits directly beneath it, and his arms
+ * reach it at ~1.11. So the top is pinned where it is and the range was won
+ * at the SMALL end, which costs nothing — 0.22 → 1.08 is 4.9x end to end.
+ * Making him bigger than this needs a taller hero, not a bigger number.
+ */
 const STAGE_SCALE: Record<InkyStage, number> = {
   egg: 0.4,
-  inklet: 0.42,
-  settler: 0.6,
-  juvenile: 0.78,
+  inklet: 0.22,
+  settler: 0.42,
+  juvenile: 0.68,
   grown: 1,
   deep: 1,
 };
