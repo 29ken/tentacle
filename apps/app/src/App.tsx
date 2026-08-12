@@ -63,7 +63,7 @@ import { Logo } from "./ui/Logo.tsx";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { useSwipeBack } from "./ui/useSwipeBack.ts";
 import { prefetchScoreViewers } from "./ui/osmdView.ts";
-import { playStartupSound, cancelStartupSound, waitForStartupSound } from "./boot/startupSound.ts";
+import { playStartupSound, cancelStartupSound } from "./boot/startupSound.ts";
 import { SettingsView } from "./settings/SettingsView.tsx";
 import { NotificationsView } from "./notifications/NotificationsView.tsx";
 import { isOnboarded, SoundCheck, SoundCheckBanner } from "./onboarding/SoundCheck.tsx";
@@ -155,44 +155,24 @@ const TURN_MS = 220;
  * the animations run on those, so a change to one without the other shows a
  * half-drawn logo or a dead pause.
  *
- * `full` is the ~6s ceremony. It earns its length exactly once — the first time
- * this install is ever opened — and is pure cost on every launch after, which
- * for a class opening the app several times a session is most of them. `quick`
- * is the same choreography in ~1.3s, and is also what an intro REPLAY uses,
- * since anyone replaying it has by definition seen it before.
+ * `full` is the ~6s ceremony with the chime, and it belongs to a LAUNCH: the app
+ * starting up, whether that's the first time ever or after the user swiped it out
+ * of the switcher. `quick` is the same choreography in ~1.3s and silent, and it
+ * belongs to a REPLAY — the app was never closed, it just sat in the background a
+ * while, so this is a "welcome back" rather than an opening.
+ *
+ * The two cases separate themselves: a swipe-out kills the process, so reopening
+ * mounts this component afresh (launch), while a return from the background does
+ * not (replay, armed from the foreground listener below).
  */
 const BOOT_TIMING = {
   full: { blank: 800, draw: 3400, reveal: 1800 },
   quick: { blank: 100, draw: 800, reveal: 380 },
 } as const;
 
-/** Set once the full intro has played, so it never plays twice on one install.
- *  Device-local on purpose: a fresh install should get the ceremony again. */
-const BOOT_SEEN_KEY = "tentacle.boot.seen";
-
-function isFirstEverLaunch(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && !localStorage.getItem(BOOT_SEEN_KEY);
-  } catch {
-    return false; // can't tell → take the short one, not a 6s hold every launch
-  }
-}
-
-function markBootSeen(): void {
-  try {
-    localStorage?.setItem(BOOT_SEEN_KEY, "1");
-  } catch {
-    /* private mode — the quick intro every time is the right fallback */
-  }
-}
-
-/** Re-play the intro (animation + chime) when the app returns after this long
- *  in the background — a fresh "open the app" feel, not on every quick switch. */
+/** Re-play the intro (animation only — see above) when the app returns after this
+ *  long in the background, so coming back feels like arriving, not resuming. */
 const REPLAY_AFTER_MS = 180_000; // 3 minutes
-
-/** How long the blank veil may be held past BOOT_BLANK_MS while waiting for iOS to hand
- *  the audio session back after a sleep, so the chime still starts with the ink-in. */
-const BOOT_AUDIO_WAIT_MS = 1500;
 
 /**
  * App shell — Material 3 Expressive. A persistent bottom tab bar (Home ·
@@ -298,61 +278,41 @@ export function App() {
   const [bootPhase, setBootPhase] = useState<"blank" | "draw" | "reveal" | "done">(
     reduceMotion ? "done" : "blank",
   );
-  // This run of the intro is a replay (the app came back), not the first launch.
-  const replaying = useRef(false);
-  // The full ceremony only on a genuine first-ever launch; the short one after,
-  // and always for a replay. Read once — flipping mid-sequence would land the
-  // phase timers on one set and the CSS on the other.
-  const [fullIntro, setFullIntro] = useState(isFirstEverLaunch);
+  // This run of the intro is a replay (the app came back from the background),
+  // not a launch. State rather than a ref because both the phase timers and the
+  // veil's class read it — and it is only ever set while the intro is idle, so it
+  // can't flip mid-sequence and land the timers on one set and the CSS on another.
+  const [replaying, setReplaying] = useState(false);
   useEffect(() => {
     if (bootPhase === "done") return;
-    const timing = fullIntro && !replaying.current ? BOOT_TIMING.full : BOOT_TIMING.quick;
+    const timing = replaying ? BOOT_TIMING.quick : BOOT_TIMING.full;
     const next = bootPhase === "blank" ? "draw" : bootPhase === "draw" ? "reveal" : "done";
     const ms =
       bootPhase === "blank" ? timing.blank : bootPhase === "draw" ? timing.draw : timing.reveal;
-    let live = true;
-    const advance = () => {
-      if (live) setBootPhase(next);
-    };
-    const t = window.setTimeout(() => {
-      // Waking from sleep, iOS may not have given the audio session back yet. Hold the
-      // blank veil a moment longer — it's a still, empty screen, so the wait doesn't
-      // show — rather than ink the mark in and leave the chime to trail behind it.
-      if (bootPhase === "blank" && replaying.current) {
-        void waitForStartupSound(BOOT_AUDIO_WAIT_MS).then(advance);
-      } else {
-        advance();
-      }
-    }, ms);
-    return () => {
-      live = false;
-      window.clearTimeout(t);
-    };
-  }, [bootPhase, fullIntro]);
+    const t = window.setTimeout(() => setBootPhase(next), ms);
+    return () => window.clearTimeout(t);
+  }, [bootPhase, replaying]);
 
-  // Once the first-ever intro has finished, retire it: every later launch on this
-  // install takes the short one. Written at "done" rather than on mount so an app
-  // killed mid-animation still gets its one full showing.
+  // The signature chime sounds the moment the mark starts inking in — the two are
+  // one event, so a resume that only hands the audio back after the mark has
+  // finished drawing is dropped rather than sounded over a bare screen. A replay
+  // is silent: the animation is a quick "welcome back", not an opening, and a
+  // chime out of a pocketed phone is startling rather than warm.
   useEffect(() => {
-    if (bootPhase !== "done" || !fullIntro) return;
-    markBootSeen();
-    setFullIntro(false);
-  }, [bootPhase, fullIntro]);
-
-  // The signature chime sounds the moment the mark starts inking in — on first
-  // launch and on every intro replay. The two are one event: if the audio session
-  // only comes back after the mark has finished drawing, the chime is dropped
-  // rather than sounded over a screen with no animation left on it.
-  useEffect(() => {
-    if (bootPhase !== "draw") return;
-    replaying.current = false;
+    if (bootPhase !== "draw" || replaying) return;
     playStartupSound();
     return () => cancelStartupSound();
-  }, [bootPhase]);
+  }, [bootPhase, replaying]);
 
-  // Replay the whole intro (animation + chime) when the app comes back to the
-  // foreground after a good while away, so returning feels like opening it anew.
+  // Replay the intro when the app comes back to the foreground after a good while
+  // away, so returning feels like arriving — briefly, and without the chime.
   const hiddenAt = useRef<number | null>(null);
+  // The listener is registered once, so it reads the phase through a ref rather
+  // than closing over a value that goes stale after the first render.
+  const phase = useRef(bootPhase);
+  useEffect(() => {
+    phase.current = bootPhase;
+  }, [bootPhase]);
   useEffect(() => {
     if (reduceMotion) return;
     const left = () => {
@@ -363,9 +323,11 @@ export function App() {
       if (at == null) return;
       hiddenAt.current = null;
       if (Date.now() - at < REPLAY_AFTER_MS) return;
-      replaying.current = true;
-      // Only when not already mid-boot, to avoid restarting a running intro.
-      setBootPhase((p) => (p === "done" ? "blank" : p));
+      // Only when not already mid-boot: restarting a running intro would jump it,
+      // and re-marking it as a replay would swap its timings under the animation.
+      if (phase.current !== "done") return;
+      setReplaying(true);
+      setBootPhase("blank");
     };
     // On iOS the webview turns "visible" as the app enters the foreground — which can be
     // while the unlock UI is still covering it, and before didBecomeActive, where the
@@ -722,7 +684,7 @@ export function App() {
       <div
         className={[
           "boot",
-          fullIntro && !replaying.current ? "" : "boot-quick",
+          replaying ? "boot-quick" : "",
           bootPhase === "reveal" ? "boot-hide" : "",
         ].join(" ")}
         aria-hidden="true"
