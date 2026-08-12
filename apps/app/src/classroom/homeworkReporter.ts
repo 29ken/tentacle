@@ -122,7 +122,13 @@ export function armHomework(
   emit();
   if (!subscribed) {
     subscribed = true;
-    useHistory.subscribe(() => reportNewRuns());
+    useHistory.subscribe(() => {
+      reportNewRuns();
+      // After, not before: a run that has only just matched is offered by
+      // reportNewRuns, and this then keeps that offer in step with later edits
+      // to its score.
+      refreshPendingScore();
+    });
   }
 }
 
@@ -146,6 +152,34 @@ export async function turnInTake(recordingUrl: string): Promise<number> {
   turnedIn.add(take.runId);
   emit();
   return take.score;
+}
+
+/**
+ * Follow the pending take's score when the deep report supersedes it.
+ *
+ * A live take is recorded with the on-device score and offered for turn-in
+ * straight away; pressing "Get full report" then re-grades the SAME take on the
+ * server and rewrites the run's `overall` (history.withDeepScore). The take on
+ * offer has to follow, or the student would be shown the refined score and turn
+ * in the quick one.
+ *
+ * Only the un-submitted offer moves — a take already turned in was filed with
+ * the number the student saw at the time, and rewriting that behind the
+ * teacher's back would be worse than a slightly stale grade.
+ *
+ * The PRACTICE ATTEMPT already POSTed for this run is deliberately left alone:
+ * the endpoint appends an attempt (it answers with `attempts`), so re-sending
+ * would tell the teacher the piece was played one more time than it was. The
+ * attempt is the "played 3x" tally; the turn-in is the graded artefact.
+ */
+function refreshPendingScore(): void {
+  if (!pending || turnedIn.has(pending.runId)) return;
+  const run = useHistory.getState().runs.find((r) => r.id === pending!.runId);
+  if (!run || typeof run.overall !== "number") return;
+  const score = Math.min(100, Math.max(0, run.overall));
+  if (score === pending.score) return;
+  pending = { ...pending, score };
+  emit();
 }
 
 function reportNewRuns(): void {

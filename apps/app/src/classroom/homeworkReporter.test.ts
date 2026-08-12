@@ -127,6 +127,44 @@ describe("homework turn-in", () => {
     expect(lastTakeSubmitted()).toBe(false);
   });
 
+  it("follows the deep report when it supersedes the take's score", async () => {
+    armHomework(1, ASSIGNMENT, PIECE);
+    useHistory.setState({ runs: [liveRun({ overall: 87 })] });
+    expect(pendingTurnIn()).toMatchObject({ score: 87 });
+
+    // "Get full report" re-grades the same take on the server and rewrites the
+    // run's score — the take on offer has to move with it, or the student is
+    // shown 79 and turns in 87.
+    const id = useHistory.getState().runs[0].id;
+    useHistory.getState().refine(id, { overall: 79 });
+    expect(pendingTurnIn()).toMatchObject({ score: 79 });
+
+    await turnInTake("blob:take");
+    const [, , , body] = submitAssignmentTake.mock.calls[0] as unknown as [
+      string,
+      number,
+      number,
+      { score: number },
+    ];
+    expect(body.score).toBe(79);
+    // The practice attempt already filed for this run is NOT re-sent: that
+    // endpoint appends an attempt, so a resend would inflate "played Nx".
+    expect(submitAssignmentRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("won't rewrite the score of a take that has already gone in", async () => {
+    armHomework(1, ASSIGNMENT, PIECE);
+    useHistory.setState({ runs: [liveRun({ overall: 87 })] });
+    await turnInTake("blob:take");
+
+    const id = useHistory.getState().runs[0].id;
+    useHistory.getState().refine(id, { overall: 79 });
+    // Filed at the number the student saw; nothing new is on offer.
+    expect(pendingTurnIn()).toBeNull();
+    expect(lastTakeSubmitted()).toBe(true);
+    expect(submitAssignmentTake).toHaveBeenCalledTimes(1);
+  });
+
   it("ignores runs of another piece, and won't submit with nothing armed", async () => {
     armHomework(1, ASSIGNMENT, PIECE);
     useHistory.setState({ runs: [liveRun({ key: "pdmx:something-else" })] });
