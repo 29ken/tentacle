@@ -3,12 +3,14 @@
  * with the code and see the classwork the teacher posts.
  *
  * This file is the LIST surface inside the Community tab — a grid of class
- * cards (mirroring Google Classroom's home) plus the create/join panel. One
- * class opens full-screen as `ClassroomScreen` (ClassScreen.tsx), which is
- * organised like a Google Classroom class: Stream / Classwork / People /
- * Grades tabs.
+ * cards (mirroring Google Classroom's home). Your classes lead; the ways INTO a
+ * new one live behind a floating + in the bottom-right corner, which opens the
+ * join/create sheet. One class opens full-screen as `ClassroomScreen`
+ * (ClassScreen.tsx), which is organised like a Google Classroom class:
+ * Stream / Classwork / People / Grades tabs.
  */
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { community, type ClassroomSummary } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useCachedResource } from "../state/resourceCache.ts";
@@ -33,60 +35,101 @@ export function ClassroomsTab({
   );
   const list = classes.data ?? [];
 
-  return (
-    <PullToRefresh onRefresh={classes.refresh}>
-      <JoinOrCreate token={token} onChanged={classes.refresh} onOpen={onOpen} />
+  // A student account can't create classes — only teachers. (An account cached by
+  // an older client has no role; the server enforces the gate regardless, so we
+  // let it see Create rather than hide a control it may be entitled to.)
+  const role = useCommunityAuth((s) => s.user?.role);
+  const canCreate = role !== "student";
 
-      {classes.error && (
-        <div className="panel">
-          <p className="hint" style={{ margin: 0 }}>
-            Classes aren't available yet — check the server address in Settings.
-          </p>
-        </div>
-      )}
-      {!classes.error && list.length === 0 && (
-        <div className="panel">
-          <p className="hint" style={{ margin: 0 }}>
-            You're not in any class yet. Create one to teach, or join with a code from your teacher.
-          </p>
-        </div>
-      )}
-      <div className="class-cards">
-        {list.map((c) =>
-          c.status === "pending" ? (
-            <PendingClassCard key={c.id} token={token} cls={c} onChanged={classes.refresh} />
-          ) : (
-            <button key={c.id} className="class-card" onClick={() => onOpen(c.id)}>
-              <span className="class-card-banner">
-                <span className="class-card-name">{c.name}</span>
-                <span className="class-card-owner">
-                  {c.role === "teacher" ? "You teach this class" : c.owner.display_name}
-                </span>
-              </span>
-              <span className="class-card-avatar" aria-hidden="true">
-                <ClassAvatar name={c.name} size={64} />
-              </span>
-              <span className="class-card-body">
-                {c.role === "teacher" && (c.pending_count ?? 0) > 0 && (
-                  <span
-                    className="chip"
-                    style={{ background: "var(--accent-community)", color: "#fff", borderColor: "transparent" }}
-                  >
-                    {c.pending_count} {c.pending_count === 1 ? "request" : "requests"}
-                  </span>
-                )}
-              </span>
-              <span className="class-card-footer">
-                <span className="hint" style={{ margin: 0 }}>
-                  {c.member_count} {c.member_count === 1 ? "member" : "members"} ·{" "}
-                  {c.assignment_count} {c.assignment_count === 1 ? "assignment" : "assignments"}
-                </span>
-              </span>
-            </button>
-          ),
+  const [adding, setAdding] = useState(false);
+
+  return (
+    <>
+      <PullToRefresh onRefresh={classes.refresh}>
+        {classes.error && (
+          <div className="panel">
+            <p className="hint" style={{ margin: 0 }}>
+              Classes aren't available yet — check the server address in Settings.
+            </p>
+          </div>
         )}
-      </div>
-    </PullToRefresh>
+        {!classes.error && list.length === 0 && (
+          <div className="panel">
+            <p className="hint" style={{ margin: 0 }}>
+              You're not in any class yet. Tap + to{" "}
+              {canCreate
+                ? "create one to teach, or join with a code from your teacher."
+                : "join with the code from your teacher."}
+            </p>
+          </div>
+        )}
+        <div className="class-cards">
+          {list.map((c) =>
+            c.status === "pending" ? (
+              <PendingClassCard key={c.id} token={token} cls={c} onChanged={classes.refresh} />
+            ) : (
+              <button key={c.id} className="class-card" onClick={() => onOpen(c.id)}>
+                <span className="class-card-banner">
+                  <span className="class-card-name">{c.name}</span>
+                  <span className="class-card-owner">
+                    {c.role === "teacher" ? "You teach this class" : c.owner.display_name}
+                  </span>
+                </span>
+                <span className="class-card-avatar" aria-hidden="true">
+                  <ClassAvatar name={c.name} size={64} />
+                </span>
+                <span className="class-card-body">
+                  {c.role === "teacher" && (c.pending_count ?? 0) > 0 && (
+                    <span
+                      className="chip"
+                      style={{ background: "var(--accent-community)", color: "#fff", borderColor: "transparent" }}
+                    >
+                      {c.pending_count} {c.pending_count === 1 ? "request" : "requests"}
+                    </span>
+                  )}
+                </span>
+                <span className="class-card-footer">
+                  <span className="hint" style={{ margin: 0 }}>
+                    {c.member_count} {c.member_count === 1 ? "member" : "members"} ·{" "}
+                    {c.assignment_count} {c.assignment_count === 1 ? "assignment" : "assignments"}
+                  </span>
+                </span>
+              </button>
+            ),
+          )}
+        </div>
+      </PullToRefresh>
+
+      {/* Outside PullToRefresh on purpose — see `.class-fab` in styles.css. */}
+      <button
+        className="class-fab"
+        onClick={() => setAdding(true)}
+        aria-label={canCreate ? "Join or create a class" : "Join a class"}
+      >
+        <svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true">
+          <path
+            d="M12 5v14M5 12h14"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            fill="none"
+          />
+        </svg>
+      </button>
+
+      {adding && (
+        <JoinOrCreate
+          token={token}
+          canCreate={canCreate}
+          onClose={() => setAdding(false)}
+          onChanged={classes.refresh}
+          onOpen={(id) => {
+            setAdding(false);
+            onOpen(id);
+          }}
+        />
+      )}
+    </>
   );
 }
 
@@ -134,25 +177,24 @@ function PendingClassCard({
   );
 }
 
-/** The ways into a class. Teachers can type a code to join OR name a new class to
- *  create; students can only join by code (and then wait for the teacher's OK).
- *  A fresh join is a REQUEST, so it doesn't open the class — it shows a "waiting
- *  for approval" note and the class then lives in the list as a pending card. */
+/** The ways into a class, as the bottom sheet the + opens. Teachers can type a
+ *  code to join OR name a new class to create; students can only join by code
+ *  (and then wait for the teacher's OK). A fresh join is a REQUEST, so it doesn't
+ *  open the class — it shows a "waiting for approval" note in the sheet and the
+ *  class then lives in the list behind it as a pending card. */
 function JoinOrCreate({
   token,
+  canCreate,
+  onClose,
   onChanged,
   onOpen,
 }: {
   token: string;
+  canCreate: boolean;
+  onClose: () => void;
   onChanged: () => void;
   onOpen: (id: number) => void;
 }) {
-  // A student account can't create classes — only teachers. (An account cached by
-  // an older client has no role; the server enforces the gate regardless, so we
-  // let it see Create rather than hide a control it may be entitled to.)
-  const role = useCommunityAuth((s) => s.user?.role);
-  const canCreate = role !== "student";
-
   const [mode, setMode] = useState<"join" | "create">("join");
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
@@ -192,86 +234,101 @@ function JoinOrCreate({
 
   const canSubmit = effectiveMode === "join" ? code.trim().length > 0 : name.trim().length > 0;
 
-  return (
-    <div className="panel">
-      {canCreate ? (
-        <div className="segmented" role="tablist">
-          {(
-            [
-              ["join", "Join a class"],
-              ["create", "Create a class"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              role="tab"
-              aria-selected={mode === id}
-              className={["segment", mode === id ? "segment-active" : ""].join(" ")}
-              onClick={() => {
-                setMode(id);
-                setError(null);
+  // Portalled to <body>: the tab's <main> is `position: relative; z-index: 1`, a
+  // stacking context that would cap the scrim's z-index below the tab bar's — the
+  // sheet's submit button rendered UNDER the nav and couldn't be tapped.
+  return createPortal(
+    <div
+      className="picker-scrim"
+      role="dialog"
+      aria-modal="true"
+      aria-label={canCreate ? "Join or create a class" : "Join a class"}
+      onClick={onClose}
+    >
+      <div className="picker-sheet" onClick={(e) => e.stopPropagation()}>
+        <div className="row">
+          <strong>{canCreate ? "Add a class" : "Join a class"}</strong>
+          <button className="text-btn" onClick={onClose}>
+            Close
+          </button>
+        </div>
+
+        {canCreate && (
+          <div className="segmented" role="tablist" style={{ marginTop: 8 }}>
+            {(
+              [
+                ["join", "Join a class"],
+                ["create", "Create a class"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                role="tab"
+                aria-selected={mode === id}
+                className={["segment", mode === id ? "segment-active" : ""].join(" ")}
+                onClick={() => {
+                  setMode(id);
+                  setError(null);
+                  setRequested(null);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {effectiveMode === "join" ? (
+          <>
+            <input
+              type="text"
+              value={code}
+              onChange={(e) => {
+                setCode(e.target.value.toUpperCase());
                 setRequested(null);
               }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      ) : (
-        <div className="row">
-          <strong>Join a class</strong>
-        </div>
-      )}
-
-      {effectiveMode === "join" ? (
-        <>
-          <input
-            type="text"
-            value={code}
-            onChange={(e) => {
-              setCode(e.target.value.toUpperCase());
-              setRequested(null);
-            }}
-            placeholder="Class code (e.g. 7KQ4MP)"
-            autoCapitalize="characters"
-            autoCorrect="off"
-            spellCheck={false}
-            maxLength={12}
-            className="mono"
-            style={{ marginTop: 10, letterSpacing: "0.12em" }}
-          />
-          {requested ? (
+              placeholder="Class code (e.g. 7KQ4MP)"
+              autoCapitalize="characters"
+              autoCorrect="off"
+              spellCheck={false}
+              maxLength={12}
+              className="mono"
+              style={{ marginTop: 10, letterSpacing: "0.12em" }}
+            />
+            {requested ? (
+              <p className="hint" style={{ marginTop: 6 }}>
+                ✓ Request sent — you'll join once {requested} approves you.
+              </p>
+            ) : (
+              <p className="hint" style={{ marginTop: 6 }}>
+                Ask your teacher for the class code, then enter it here to ask to join.
+              </p>
+            )}
+          </>
+        ) : (
+          <>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Class name (e.g. Tuesday Violin Studio)"
+              maxLength={60}
+              style={{ marginTop: 10 }}
+            />
             <p className="hint" style={{ marginTop: 6 }}>
-              ✓ Request sent — you'll join once {requested} approves you.
+              You'll get a code to share so your students can ask to join.
             </p>
-          ) : (
-            <p className="hint" style={{ marginTop: 6 }}>
-              Ask your teacher for the class code, then enter it here to ask to join.
-            </p>
-          )}
-        </>
-      ) : (
-        <>
-          <input
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Class name (e.g. Tuesday Violin Studio)"
-            maxLength={60}
-            style={{ marginTop: 10 }}
-          />
-          <p className="hint" style={{ marginTop: 6 }}>
-            You'll get a code to share so your students can ask to join.
-          </p>
-        </>
-      )}
+          </>
+        )}
 
-      {error && <p className="form-error">{error}</p>}
-      <div className="row" style={{ justifyContent: "flex-end" }}>
-        <button className="primary" disabled={busy || !canSubmit} onClick={submit}>
-          {busy ? "…" : effectiveMode === "join" ? "Ask to join" : "Create"}
-        </button>
+        {error && <p className="form-error">{error}</p>}
+        <div className="row" style={{ justifyContent: "flex-end" }}>
+          <button className="primary" disabled={busy || !canSubmit} onClick={submit}>
+            {busy ? "…" : effectiveMode === "join" ? "Ask to join" : "Create"}
+          </button>
+        </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
