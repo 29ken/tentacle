@@ -17,6 +17,7 @@
 import { useEffect, useRef, useState } from "react";
 import { community } from "../api/community.ts";
 import { usePerformanceRecorder } from "../library/usePerformanceRecorder.ts";
+import { useMetronome } from "../metronome/useMetronome.ts";
 
 type Stage = "idle" | "recording" | "review" | "sending" | "sent";
 
@@ -33,6 +34,19 @@ export function RecordTurnIn({
   onTurnedIn: () => void;
 }) {
   const recorder = usePerformanceRecorder();
+  // An optional click to play against. It sounds through the speakers and so
+  // lands IN the take — deliberately: for a recording a teacher listens to,
+  // hearing whether the student was actually with the beat is the useful part,
+  // and there's no score to align it against instead.
+  const [clickOn, setClickOn] = useState(false);
+  const [bpm, setBpm] = useState(80);
+  const metronome = useMetronome({
+    bpm,
+    beatsPerBar: 4,
+    subdivision: 1,
+    sound: "click",
+    accents: [],
+  });
   const [stage, setStage] = useState<Stage>("idle");
   const [take, setTake] = useState<{ blob: Blob; durationS: number } | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -48,6 +62,12 @@ export function RecordTurnIn({
     [],
   );
 
+  // Leaving the screen mid-take must not leave a click running under the rest
+  // of the app. Its own effect so it fires on unmount whatever stage the
+  // recorder was in.
+  const stopClick = metronome.stop;
+  useEffect(() => () => stopClick(), [stopClick]);
+
   const swapPreview = (blob: Blob | null) => {
     if (urlRef.current) URL.revokeObjectURL(urlRef.current);
     urlRef.current = blob ? URL.createObjectURL(blob) : null;
@@ -59,10 +79,12 @@ export function RecordTurnIn({
     swapPreview(null);
     setTake(null);
     await recorder.start();
+    if (clickOn) await metronome.start();
     setStage("recording");
   };
 
   const finish = async () => {
+    metronome.stop();
     const recorded = await recorder.stop();
     if (!recorded) {
       setError("Nothing was recorded — check the microphone and try again.");
@@ -104,9 +126,37 @@ export function RecordTurnIn({
   return (
     <div style={{ marginTop: 6 }}>
       {stage === "idle" && (
-        <button className="primary" onClick={() => void begin()}>
-          ● Record your take
-        </button>
+        <div className="row" style={{ gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <button className="primary" onClick={() => void begin()}>
+            ● Record your take
+          </button>
+          <label className="row" style={{ gap: 6, alignItems: "center", margin: 0 }}>
+            <input
+              type="checkbox"
+              checked={clickOn}
+              onChange={(e) => setClickOn(e.target.checked)}
+            />
+            <span className="hint" style={{ margin: 0 }}>
+              Play with a click
+            </span>
+          </label>
+          {clickOn && (
+            <label className="row" style={{ gap: 6, alignItems: "center", margin: 0 }}>
+              <input
+                type="number"
+                value={bpm}
+                min={40}
+                max={208}
+                onChange={(e) => setBpm(Math.max(40, Math.min(208, Number(e.target.value) || 80)))}
+                style={{ width: 72 }}
+                aria-label="Tempo in beats per minute"
+              />
+              <span className="hint" style={{ margin: 0 }}>
+                bpm
+              </span>
+            </label>
+          )}
+        </div>
       )}
 
       {stage === "recording" && (
