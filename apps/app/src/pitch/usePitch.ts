@@ -3,7 +3,7 @@ import { PitchEngine } from "./detector.ts";
 import { MedianSmoother, OneEuroFilter } from "./smoothing.ts";
 import { describePitch, hzFromMidi, midiFromHz, type NoteReading } from "./notes.ts";
 import { getMicStream } from "../audio/mic.ts";
-import { markPlaying } from "../audio/playingSignal.ts";
+import { markPlayingPitched } from "../audio/playingSignal.ts";
 import { feedStudioPitch } from "../state/studioListener.ts";
 import { useA4 } from "../state/useA4.ts";
 import { useInstrument } from "../state/useInstrument.ts";
@@ -296,9 +296,11 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
         });
         if (estimate && estimate.clarity >= CLARITY_MIN) {
           silenceRef.current = 0;
-          // A clean tone = the player is practising right now. Feed the Studio
-          // break-mode clock (no-op unless a studio session is open).
-          markPlaying();
+          // A clean tone = the player is practising right now — unless it is the
+          // app's own tone bouncing off the room back into the mic, which is the
+          // cleanest "note" this engine ever sees. Feed the Studio break-mode
+          // clock through the self-sound gate (no-op unless a session is open).
+          markPlayingPitched(estimate.hz);
           // Median first (rejects octave jumps / scratches), then One-Euro in
           // semitone space (smooths the steady-state jitter without lagging note
           // changes). Reference A4 in the log transform is arbitrary — it cancels.

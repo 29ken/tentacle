@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { setAppTone } from "../audio/playingSignal.ts";
 import { gatedDestination, subscribeSilent } from "../audio/silentGate.ts";
 import { usePitch } from "../pitch/usePitch.ts";
 import { nextDisplayReading } from "./steady.ts";
@@ -86,7 +87,10 @@ function useTone(a4: number) {
   const ctxRef = useRef<AudioContext | null>(null);
   const oscRef = useRef<OscillatorNode | null>(null);
   const gainRef = useRef<GainNode | null>(null);
-  const [playing, setPlaying] = useState(false);
+  // The tone's own frequency, not just "on" — the Studio needs to know *which*
+  // pitch is leaking into the mic so it can tell the drone from the player.
+  const [toneHz, setToneHz] = useState<number | null>(null);
+  const playing = toneHz != null;
 
   const stop = () => {
     const ctx = ctxRef.current;
@@ -101,7 +105,7 @@ function useTone(a4: number) {
     }
     oscRef.current = null;
     gainRef.current = null;
-    setPlaying(false);
+    setToneHz(null);
   };
 
   const play = async (hz: number) => {
@@ -129,7 +133,7 @@ function useTone(a4: number) {
     osc.start(now);
     oscRef.current = osc;
     gainRef.current = gain;
-    setPlaying(true);
+    setToneHz(hz);
   };
 
   useEffect(
@@ -139,13 +143,23 @@ function useTone(a4: number) {
     [],
   );
 
-  // While a tone plays, its sound leaks into the mic. Tell the Studio passive
-  // listener to ignore those frames (a dead-in-tune drone would otherwise score
-  // as flawless intonation). No-op unless a studio session is listening.
+  // While a tone plays, its sound leaks into the mic. Two things have to be told
+  // to discount it, and they discount different amounts:
+  //   • the passive listener ignores every frame — a dead-in-tune drone would
+  //     otherwise score as flawless intonation;
+  //   • the practice clock ignores only frames AT the drone's pitch, which is
+  //     why it gets the frequency rather than a boolean: a drone left running in
+  //     an empty room must stop billing practice, while a string being tuned
+  //     against it (not yet on that pitch) must keep counting.
+  // Both are no-ops unless a studio session is open.
   useEffect(() => {
     setStudioReferenceTone(playing);
-    return () => setStudioReferenceTone(false);
-  }, [playing]);
+    setAppTone(toneHz);
+    return () => {
+      setStudioReferenceTone(false);
+      setAppTone(null);
+    };
+  }, [playing, toneHz]);
 
   // Keep `a4` referenced so the hook re-reads it (the caller recomputes hz).
   void a4;
