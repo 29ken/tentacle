@@ -118,6 +118,7 @@ import {
   settleHalfPageScroll,
   settleSnapScroll,
   snapStops,
+  turnGestureActive,
   turnHalfPageActive,
   turnSnapActive,
 } from "./layout/pageSnap.ts";
@@ -896,6 +897,11 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       setView(v);
     }, []);
 
+    /** `syncTouchAction`, published out of the gesture effect so the imperative fit/grid paths (and
+     *  every render) can re-ask it — see its own comment for why the answer has to be standing
+     *  before a touch arrives rather than written once one has. */
+    const syncTouchActionRef = useRef<(() => void) | null>(null);
+
     /**
      * Rebuild the flick snap grid for the CURRENT arrangement — row tops in the spread, page tops in
      * the single column. Reads the refs (not the render values) so it can run from the imperative
@@ -913,6 +919,8 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         pagePitchRef.current, // the LIVE slot — this callback is registered once
         horizontalRef.current ? "horizontal" : "vertical",
       );
+      // A grid that just appeared (or vanished) is the finger changing hands — see `syncTouchAction`.
+      syncTouchActionRef.current?.();
       // eslint-disable-next-line react-hooks/exhaustive-deps -- reads live values through refs
     }, []);
 
@@ -965,6 +973,9 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       const nextPad = readFit > 0 ? Math.round((horizontalRef.current ? padLeft : padTop) / readFit) : 0;
       setSlotPad((prev) => (prev !== nextPad ? nextPad : prev));
       applyView(readFit * userFactorRef.current);
+      // The fit moved, so the turn gate may have — and a fit that lands on the same view number
+      // renders nothing to re-ask it (see `syncTouchAction`).
+      syncTouchActionRef.current?.();
     }, [applyView, baseUnits]);
 
     /** Report {count, current} when either changes — the shell's counter + filmstrip highlight. */
@@ -1551,6 +1562,51 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
        *  always the immersive one; there is no inline/live-stage mount to exempt.) */
       const zoomedPanActive = (v: number): boolean => v > fitRef.current * (1 + AT_FIT_TOLERANCE);
 
+      /**
+       * Does the HAND own a one-finger touch here, whatever it turns out to be — a turn, a zoomed
+       * pan, a pen-mode navigation swipe? The same three claims `onTouchStart` makes, asked of the
+       * reader's state instead of a touch, so the answer is known BEFORE a finger lands.
+       */
+      const handOwnsFinger = (): boolean => {
+        if (navByFingerRef.current) return true;
+        if (zoomedPanActive(viewRef.current)) return true;
+        return turnGestureActive({
+          view: viewRef.current,
+          fit: fitRef.current,
+          stops: turnStops(),
+          viewportPx: horizontalRef.current ? wrap.clientWidth : wrap.clientHeight,
+        });
+      };
+      /**
+       * Hand the scroller to the browser, or take it away — BETWEEN gestures, not during one.
+       *
+       * WebKit resolves `touch-action` when a touch STARTS (`.score-wrap.marking` in styles.css says
+       * so, and `PdfReader` freezes its scroller declaratively for exactly this reason). The `none`
+       * these handlers write in `onTouchStart` is therefore already too late for the gesture it is
+       * written in: the browser decided at touch-down — when the previous gesture's `""` was still
+       * standing — that this wrap scrolls, and it will do so the moment the main thread is late
+       * answering the first `touchmove` (the only thing holding it off is `preventDefault`).
+       *
+       * SPAMMING `book` TURNS IS EXACTLY THAT RACE. A book turn clones whole engraved pages on the
+       * main thread to build its leaf, and tears the scene down on the next touch — so when turns
+       * come back to back, one flick's first move lands a frame late, WebKit's scrolling thread has
+       * already taken the touch, and the sheet FREE-SCROLLS under a leaf that is turning on top of
+       * it. The release then commits its page, and the native momentum carries the reader off it
+       * again. `slide` hides the same bug (a stolen drag looks like the drag it replaced, and the
+       * settle repairs the position at release); `book` and `instant`, which must not move the sheet
+       * at all, show it plainly.
+       *
+       * So the wrap is `touch-action: none` from the moment the hand owns the finger — before any
+       * touch — and only genuinely un-claimed states (pinched out below the fit, no measured grid
+       * yet) hand the scroll back. Written as `""` rather than `"auto"` so `.score-wrap.marking`
+       * still applies when a writer is armed.
+       */
+      const syncTouchAction = (): void => {
+        wrap.style.touchAction = handOwnsFinger() ? "none" : "";
+      };
+      syncTouchActionRef.current = syncTouchAction;
+      syncTouchAction();
+
       // One pinch frame, all IMPERATIVE — see `ScoreView`'s twin for the full rationale. React
       // rendered per pinch frame re-placed every page box and mark at the display rate (the lag
       // and "shaking"); the slices never change during a zoom, so nothing needs React until the
@@ -1754,7 +1810,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           // way, so the sheet never scrolls while the cursor is being dragged.
           if (penStrokeActiveRef.current || seekDragRef.current) {
             turning = false;
-            wrap.style.touchAction = "";
+            syncTouchAction();
             flip.cancel(); // whatever was in the air belongs to a gesture that is no longer a turn
             return;
           }
@@ -1815,7 +1871,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         if (turning) {
           if (f.length >= 1) return; // a finger (or a stylus lifting) remains — keep the turn
           turning = false;
-          wrap.style.touchAction = "";
+          syncTouchAction();
           const samples = turnSamples;
           turnSamples = { prev: null, last: null };
           const cancelledTouch = e.type === "touchcancel";
@@ -1885,7 +1941,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         if (panning) {
           if (f.length === 1) return; // still one finger down — keep panning
           panning = false;
-          wrap.style.touchAction = "";
+          syncTouchAction();
           return;
         }
         if (!pinchActiveRef.current) return;
@@ -1910,7 +1966,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           raf = 0;
         }
         pinchActiveRef.current = false;
-        wrap.style.touchAction = "";
+        syncTouchAction(); // the new scale may have handed the finger back, or taken it
         if (fitRef.current > 0) userFactorRef.current = viewRef.current / fitRef.current;
         // The ONE render the gesture pays for — reconciles boxes/marks/cursor at the settled
         // scale; the imperative frames already put sizer/layer/scroll exactly here.
@@ -1962,9 +2018,18 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         if (raf) cancelAnimationFrame(raf);
         window.clearTimeout(settleClear);
         pinchActiveRef.current = false;
+        syncTouchActionRef.current = null;
         wrap.style.touchAction = "";
       };
     }, []);
+
+    // Re-ask who owns the finger after every render — the fit, the zoom, the page grid and the
+    // pen/finger split all change here, and `touch-action` has to be right BEFORE the next touch
+    // rather than fixed up inside it (see `syncTouchAction`). Cheap: a few numbers and the stop
+    // list, and this reader renders on gesture ends, not on gesture frames.
+    useEffect(() => {
+      syncTouchActionRef.current?.();
+    });
 
     // The scaled stack's canonical footprint. In the spread the surface is TWO pages wide (a row)
     // and as many rows tall as the pages fill; the single column is one page wide, one row per page.

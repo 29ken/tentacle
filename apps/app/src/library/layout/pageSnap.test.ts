@@ -6,6 +6,7 @@ import {
   settleHalfPageScroll,
   settleSnapScroll,
   snapStops,
+  turnGestureActive,
   turnHalfPageActive,
   turnSnapActive,
 } from "./pageSnap.ts";
@@ -246,6 +247,41 @@ describe("turnHalfPageActive", () => {
   it("stands down zoomed off the reading fit (free pan) and with <2 stops", () => {
     expect(turnHalfPageActive({ ...base, view: 1.2 })).toBe(false);
     expect(turnHalfPageActive({ ...base, stops: [0] })).toBe(false);
+  });
+});
+
+/**
+ * The union the readers freeze their scroller by. It must stay EXACTLY the two regimes' union:
+ * too narrow and a state that turns pages by hand keeps the browser's scroll alive underneath it
+ * (a spammed `book` turn then free-scrolls the sheet — the bug this exists to make unstateable);
+ * too wide and a state that reads by free scroll is frozen solid.
+ */
+describe("turnGestureActive", () => {
+  const whole = { view: 1, fit: 1, stops: [0, 900], viewportPx: 1000 }; // page fits: snap regime
+  const tall = { view: 1, fit: 1, stops: [0, 1500], viewportPx: 1000 }; // page taller: half-page
+
+  it("is true in EITHER turn regime", () => {
+    expect(turnGestureActive(whole)).toBe(true);
+    expect(turnGestureActive(tall)).toBe(true);
+  });
+
+  it("is false exactly where both regimes stand down — zoomed off fit, or no grid", () => {
+    expect(turnGestureActive({ ...whole, view: 1.2 })).toBe(false); // zoomed in: free pan
+    expect(turnGestureActive({ ...whole, view: 0.8 })).toBe(false); // pinched out: free scroll
+    expect(turnGestureActive({ ...whole, stops: [0] })).toBe(false);
+    expect(turnGestureActive({ ...whole, stops: [] })).toBe(false);
+    expect(turnGestureActive({ ...whole, fit: 0 })).toBe(false);
+    expect(turnGestureActive({ ...whole, viewportPx: 0 })).toBe(false);
+  });
+
+  it("is the union of the two regimes across the page-height sweep", () => {
+    // Walk the page pitch through the free-scroll threshold: one regime or the other owns every
+    // step, and the union never has a hole a native scroll could get through.
+    for (let pitch = 200; pitch <= 2000; pitch += 50) {
+      const args = { view: 1, fit: 1, stops: [0, pitch], viewportPx: 1000 };
+      expect(turnGestureActive(args)).toBe(turnSnapActive(args) || turnHalfPageActive(args));
+      expect(turnSnapActive(args) && turnHalfPageActive(args)).toBe(false);
+    }
   });
 });
 

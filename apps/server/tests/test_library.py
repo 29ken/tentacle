@@ -86,12 +86,50 @@ def test_search_matching_is_forgiving(tmp_path):
         # precise AND: both words must match -> just the sonata
         rows, total = catalog.search(conn, "moonlight sonata", 1, 20)
         assert total == 1 and rows[0]["uid"] == "pdmx:1"
-        # OR fallback: no row has BOTH words, so it loosens to either
+        # Loosening: no row has BOTH words, so it falls back to the rarer one —
+        # never to "either", which would drag in everything the common word hits.
         rows, _ = catalog.search(conn, "moonlight reel", 1, 20)
-        assert {"pdmx:1", "pdmx:2"} <= {r["uid"] for r in rows}
+        assert {r["uid"] for r in rows} <= {"pdmx:1", "pdmx:2"} and rows
         # accent folding: ascii query matches the accented composer
         rows, _ = catalog.search(conn, "dvorak", 1, 20)
         assert any(r["uid"] == "pdmx:3" for r in rows)
+    finally:
+        conn.close()
+
+
+def test_search_keeps_the_distinctive_word_required(tmp_path):
+    """A composer we don't have must return nothing, not every "violin concerto".
+
+    Searching "sibelius violin concerto" used to loosen an unmatched AND into an OR
+    over every word, so it answered with ~1200 concertos by everyone except Sibelius.
+    """
+    conn = catalog.connect(tmp_path / "d.db")
+    catalog.insert_many(
+        conn,
+        [
+            {"uid": f"pdmx:{i}", "source": "pdmx", "ext_id": str(i), "title": title,
+             "composer": composer, "genre": "classical", "n_notes": 100,
+             "tempo_bpm": None, "rel_path": f"{i}.mxl", "license": None}
+            for i, (title, composer) in enumerate([
+                ("Violin Concerto Op. 35", "Tchaikovsky"),
+                ("Violin Concerto Op. 64", "Mendelssohn"),
+                ("Violin Concerto in A minor BWV 1041", "J.S. Bach"),
+                ("Moonlight Sonata", "Beethoven"),
+            ])
+        ],
+    )
+    try:
+        # The one word that carries the query matches nothing -> nothing matches.
+        assert catalog.search(conn, "sibelius violin concerto", 1, 20) == ([], 0)
+        # A composer we DO have still narrows to their concerto, not all of them.
+        rows, total = catalog.search(conn, "tchaikovsky violin concerto", 1, 20)
+        assert total == 1 and rows[0]["uid"] == "pdmx:0"
+        # And a plain two-word AND is untouched.
+        assert catalog.search(conn, "violin concerto", 1, 20)[1] == 3
+        # A bare opus number the catalog never indexed is a detail, not the subject:
+        # it gets dropped so the rest of the query can still land.
+        rows, total = catalog.search(conn, "moonlight sonata op 27", 1, 20)
+        assert total == 1 and rows[0]["uid"] == "pdmx:3"
     finally:
         conn.close()
 
@@ -335,6 +373,35 @@ def test_imslp_search_maps_to_external_links(monkeypatch):
         prov.musicxml("imslp:1")
     # Empty query doesn't browse all of IMSLP.
     assert prov.search("", 1, 20) == ([], 0)
+    # Every row needs its own id — this API sends no pageid, which once made them
+    # all "imslp:None" (one React key, one destination, for the whole page).
+    assert len({r["uid"] for r in rows}) == len(rows)
+    assert "None" not in rows[0]["uid"]
+
+
+def test_imslp_folds_redirects_onto_the_page_they_land_on(monkeypatch):
+    """IMSLP indexes its redirect stubs, so one work arrives under several names.
+
+    All three of these open the same page; the results list should say so once.
+    """
+    from app.library.providers import imslp as imslp_mod
+
+    canonical = "Violin Concerto, Op.47 (Sibelius, Jean)"
+    monkeypatch.setattr(
+        imslp_mod, "fetch_json",
+        lambda *a, **k: {"query": {"searchinfo": {"totalhits": 3}, "search": [
+            {"title": canonical, "snippet": "|Performer Categories=Oistrakh, David"},
+            {"title": "Violin Concerto in d, Op 47 (Sibelius, Jean)",
+             # the matched words come back wrapped in <span>s — strip before parsing
+             "snippet": f"#REDIRECT [[<span class='searchmatch'>Violin</span> {canonical[7:]}]]"},
+            {"title": "Violin Concerto in d, Op.47 (Sibelius, Jean)",
+             "snippet": f"#REDIRECT [[{canonical}]]"},
+        ]}},
+    )
+    rows, total = imslp_mod.ImslpProvider().search("sibelius violin concerto", 1, 20)
+    assert len(rows) == 1 and total == 1
+    assert rows[0]["title"] == "Violin Concerto, Op.47"
+    assert rows[0]["composer"] == "Sibelius, Jean"
 
 
 def test_imslp_search_endpoint_is_external(monkeypatch):
