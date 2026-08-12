@@ -149,6 +149,37 @@ def test_approval_stamps_consent_and_opens_classwork(client):
     )
 
 
+def test_a_school_consented_child_can_record_practice_minutes(client):
+    """Regression. This was missed when classwork moved to the school gate,
+    because practice-minutes lives in profile.py rather than classroom.py — so
+    the teacher's roster showed 0 minutes for EVERY under-13 in the class,
+    silently, while working for everyone 13+. It is the one number a teacher is
+    entitled to see, so the student has to be able to record it."""
+    teacher, cls, child = _setup(client)
+    _join(client, child, cls["code"])
+    _approve(client, teacher, cls["id"], "kid")
+
+    today = _dt.date.today().isoformat()
+    assert client.put(
+        "/community/me/practice-minutes", json={"minutes": {today: 20}}, headers=child
+    ).status_code == 200
+    # And read their own back, or a new device loses their practice history.
+    got = client.get("/community/me/practice-minutes", headers=child)
+    assert got.status_code == 200
+    assert got.json()["total_minutes"] == 20
+
+
+def test_an_unapproved_child_still_cannot_record_minutes(client):
+    """The gate moved, it didn't open: no teacher has vouched for them yet."""
+    teacher, cls, child = _setup(client)
+    _join(client, child, cls["code"])   # asked, not approved
+    assert client.put(
+        "/community/me/practice-minutes",
+        json={"minutes": {_dt.date.today().isoformat(): 20}},
+        headers=child,
+    ).status_code == 403
+
+
 def test_school_consent_does_NOT_open_the_feed(client):
     teacher, cls, child = _setup(client)
     _join(client, child, cls["code"])
