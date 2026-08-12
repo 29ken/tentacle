@@ -66,3 +66,39 @@ describe("useHistory.annotate", () => {
     expect(useHistory.getState().runs).toEqual([cached]);
   });
 });
+
+describe("useHistory.refine", () => {
+  beforeEach(() => {
+    useHistory.setState({ runs: [], sheets: {} });
+  });
+
+  it("supersedes the recorded score with the deep report's, on that run only", () => {
+    const a = run({ overall: 84 });
+    const b = run({ overall: 90 });
+    useHistory.setState({ runs: [a, b] });
+    useHistory.getState().refine(a.id, { overall: 76, pitch: 78, rhythm: 71 });
+    const [first, second] = useHistory.getState().runs;
+    expect(first.overall).toBe(76);
+    expect(first.quickOverall).toBe(84);
+    expect(second.overall).toBe(90);
+    expect(second.quickOverall).toBeUndefined();
+  });
+
+  it("keeps everything else about the run — detail, note, grades", () => {
+    const detail = { notes: [] } as unknown as PracticeRun["detail"];
+    const r = run({ detail, note: "shifts felt better" });
+    useHistory.setState({ runs: [r] });
+    useHistory.getState().refine(r.id, { overall: 76 });
+    const stored = useHistory.getState().runs[0];
+    expect(stored.detail).toBe(detail);
+    expect(stored.note).toBe("shifts felt better");
+    expect(stored.grades).toEqual(r.grades);
+  });
+
+  it("is a no-op on the cache for an unknown id (the archive write is the update)", () => {
+    const cached = run({ overall: 84 });
+    useHistory.setState({ runs: [cached] });
+    useHistory.getState().refine("no-such-run", { overall: 10 });
+    expect(useHistory.getState().runs).toEqual([cached]);
+  });
+});

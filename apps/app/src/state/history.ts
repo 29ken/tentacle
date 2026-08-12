@@ -42,7 +42,16 @@ export interface PracticeRun {
   kind: RunKind;
   bpm?: number;
   a4?: number;
+  /** The run's score of record — always the best estimate available, which for a
+   *  live take means the on-device number until the server's deep report
+   *  supersedes it (see withDeepScore). */
   overall: number;
+  /** The on-device score this live run was FIRST recorded with, kept only once
+   *  the deep report has superseded it. Absent on a run that was never refined —
+   *  which is every upload and every live take whose full report was not
+   *  fetched. Its presence is what lets history say the number MOVED instead of
+   *  silently rewriting what the player was shown. */
+  quickOverall?: number;
   pitch?: number | null;
   rhythm?: number | null;
   /** Version + content-hash of the effective grader config that produced this
@@ -82,21 +91,62 @@ export function withNote(run: PracticeRun, note: string | undefined): PracticeRu
   return note ? { ...rest, note } : rest;
 }
 
+/** The scores a server deep report carries, as they supersede a live run's. */
+export interface DeepScore {
+  overall: number;
+  pitch?: number | null;
+  rhythm?: number | null;
+}
+
+/**
+ * Supersede a live run's on-device score with the server deep report's.
+ *
+ * Both engines grade the SAME take, but the deep one grades the recording
+ * offline with the whole take in hand, so its number is the better estimate and
+ * becomes the run's `overall` — the one history shows, the one the class server
+ * is told about, the one the player is told is theirs. Anything less would show
+ * one number and file another.
+ *
+ * The first score survives as `quickOverall`, and re-refining never overwrites
+ * it (idempotent), so "87, refined to 79" stays tellable however many times a
+ * report is re-fetched.
+ */
+export function withDeepScore(run: PracticeRun, deep: DeepScore): PracticeRun {
+  const out: PracticeRun = {
+    ...run,
+    quickOverall: run.quickOverall ?? run.overall,
+    overall: Math.min(100, Math.max(0, Math.round(deep.overall))),
+  };
+  // Only assign the components the report actually carries: writing `undefined`
+  // over a value would differ from what round-trips through JSON.
+  if (deep.pitch != null) out.pitch = deep.pitch;
+  if (deep.rhythm != null) out.rhythm = deep.rhythm;
+  return out;
+}
+
 /**
  * Combine two copies of the same run: `base` is the copy of record, but
- * anything only `other` still carries is grafted back onto it. Two fields need
- * this, and both are lost-forever bugs if they don't get it:
+ * anything only `other` still carries is grafted back onto it. Three fields need
+ * this, and all are lost-forever bugs if they don't get it:
  *  - `detail` — the display cache strips it past MAX_DETAILED, so a trimmed
  *    copy must never overwrite one that kept it.
  *  - `note` — the one field a run gains *after* it was recorded, so a device
  *    (or an account backup) that predates the note must not erase it. The price
  *    of that rule is that deleting a note on one device can be undone by a merge
  *    with a device still holding it; resurrecting writing beats destroying it.
+ *  - the deep-report refinement (`quickOverall` + the scores it superseded) —
+ *    gained after recording exactly like a note, so a copy that predates the
+ *    full report must not drag the score back to the quick one.
  */
 export function mergeRunCopies(base: PracticeRun, other: PracticeRun): PracticeRun {
   let out = base;
   if (!out.detail && other.detail) out = { ...out, detail: other.detail };
   if (!out.note && other.note) out = { ...out, note: other.note };
+  if (out.quickOverall == null && other.quickOverall != null) {
+    // `out` still holds the quick score as `overall`, which is precisely what
+    // withDeepScore banks — so this replays the refinement onto the base copy.
+    out = withDeepScore(out, { overall: other.overall, pitch: other.pitch, rhythm: other.rhythm });
+  }
   return out;
 }
 
