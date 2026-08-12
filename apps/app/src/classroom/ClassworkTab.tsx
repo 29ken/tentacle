@@ -27,6 +27,7 @@ import {
 import { armHomework } from "./homeworkReporter.ts";
 import { FeedbackThread } from "./Feedback.tsx";
 import { RecordTurnIn } from "./RecordTurnIn.tsx";
+import { PartTurnIn } from "./PartTurnIn.tsx";
 import type { LibraryScore } from "../api/client.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { timeAgo } from "../community/timeago.ts";
@@ -349,6 +350,11 @@ function AssignmentComposer({
   const [topicId, setTopicId] = useState<number | null>(editing?.topic_id ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The teacher's own PDF part — the repertoire the Library can't serve. Chosen
+  // here but uploaded AFTER the assignment exists, since it hangs off its id.
+  const [part, setPart] = useState<File | null>(null);
+  const [dropPart, setDropPart] = useState(false);
+  const attached = editing?.attachment ?? null;
 
   /** Tapping a search result adds it, or takes it back off if it's already on. */
   const togglePiece = (score: LibraryScore) =>
@@ -384,6 +390,21 @@ function AssignmentComposer({
             topic_id: topicId,
             needs_recording: pieces.length === 0 && wantRecording,
           });
+      // The part hangs off the assignment's id, so it can only go up once the
+      // assignment exists. On a new one that's the newest in the class the
+      // server just sent back (assignments come newest-first).
+      const targetId = editing?.id ?? updated.assignments[0]?.id;
+      let after = updated;
+      if (targetId != null && (part || dropPart)) {
+        if (part) {
+          await community.uploadAssignmentPart(token, classId, targetId, part, part.name);
+        } else {
+          await community.removeAssignmentPart(token, classId, targetId);
+        }
+        // Re-read so the card shows the part (and its recording-only state)
+        // without waiting for the next visit.
+        after = await community.getClassroom(token, classId);
+      }
       if (!editing) {
         setTitle("");
         setBody("");
@@ -391,8 +412,10 @@ function AssignmentComposer({
         setDue("");
         setTopicId(null);
         setWantRecording(false);
+        setPart(null);
+        setDropPart(false);
       }
-      onDone(updated);
+      onDone(after);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -480,7 +503,38 @@ function AssignmentComposer({
         </label>
       )}
 
+      {/* The teacher's own part. Offered only with no Library piece attached —
+          with one there's already something to play, and two sets of sheet music
+          on one assignment is a question nobody wants to answer. */}
       {pieces.length === 0 && (
+        <label className="composer-field">
+          <span className="composer-label">Sheet music (optional PDF)</span>
+          {attached && !dropPart && !part ? (
+            <span className="row" style={{ gap: 8, alignItems: "center" }}>
+              <span style={{ flex: 1, minWidth: 0 }}>{attached.filename}</span>
+              <button type="button" className="text-btn" onClick={() => setDropPart(true)}>
+                Remove
+              </button>
+            </span>
+          ) : (
+            <input
+              type="file"
+              accept="application/pdf,.pdf"
+              onChange={(e) => {
+                setPart(e.target.files?.[0] ?? null);
+                setDropPart(false);
+              }}
+            />
+          )}
+          <span className="hint" style={{ margin: "2px 0 0" }}>
+            Your own scan or part, for music the Library doesn&apos;t have. Students
+            read it in the app and turn in a recording — nothing can grade a PDF, so
+            you listen and set the mark.
+          </span>
+        </label>
+      )}
+
+      {pieces.length === 0 && !part && !attached && (
         <label className="composer-field">
           <span className="row" style={{ gap: 8, alignItems: "center" }}>
             <input
@@ -763,9 +817,23 @@ function AssignmentCard({
             </span>
           )}
 
+          {/* The teacher's own PDF part: read it, play it, turn in the take.
+              Takes precedence over the piece-less recorder below, since there IS
+              sheet music here — the scorer just can't read it. */}
+          {!isTeacher && assignment.attachment && pieces.length === 0 && (
+            <PartTurnIn
+              token={token}
+              classId={classId}
+              assignmentId={assignment.id}
+              filename={assignment.attachment.filename}
+              submitted={!!assignment.submitted}
+              onTurnedIn={() => onDoneToggled(true)}
+            />
+          )}
+
           {/* Nothing to open and nothing to grade: record it here, and the
               teacher listens and sets the mark. */}
-          {!isTeacher && assignment.needs_recording && pieces.length === 0 && (
+          {!isTeacher && assignment.needs_recording && !assignment.attachment && pieces.length === 0 && (
             <>
               {assignment.submitted ? (
                 <span className="hint" style={{ display: "block", marginTop: 2 }}>
