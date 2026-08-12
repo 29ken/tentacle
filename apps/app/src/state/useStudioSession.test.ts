@@ -20,6 +20,7 @@ beforeEach(() => {
     breakSince: null,
     activeTool: "",
     sessionMs: 0,
+    sessionIdleMs: 0,
     sessionTools: [],
     sessionEvents: [],
     sessionBreakMs: 0,
@@ -35,6 +36,20 @@ describe("useStudioSession — per-session tracking", () => {
     expect(useStudioSession.getState().sessionMs).toBe(90_000);
     useStudioSession.getState().enter();
     expect(useStudioSession.getState().sessionMs).toBe(0);
+  });
+
+  it("tallies unbilled quiet without ever banking it as practice", () => {
+    useStudioSession.getState().enter();
+    const before = useStudioSession.getState().totals.lifetimeMs;
+    useStudioSession.getState().accrue(1_000, 0); // sounding
+    useStudioSession.getState().accrue(0, 1_000); // quiet past the grace
+    useStudioSession.getState().accrue(400, 600); // the tick the grace ran out in
+    expect(useStudioSession.getState().sessionMs).toBe(1_400);
+    expect(useStudioSession.getState().sessionIdleMs).toBe(1_600);
+    // Only the billed half reached the day buckets — idle is a tally, not time.
+    expect(useStudioSession.getState().totals.lifetimeMs - before).toBe(1_400);
+    useStudioSession.getState().enter();
+    expect(useStudioSession.getState().sessionIdleMs).toBe(0);
   });
 
   it("collects tools used during the session, once each, in first-use order", () => {

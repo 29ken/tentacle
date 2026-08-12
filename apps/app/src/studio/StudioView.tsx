@@ -244,6 +244,7 @@ export function StudioView(props: StudioViewProps) {
   const onBreak = useStudioSession((s) => s.onBreak);
   const totals = useStudioSession((s) => s.totals);
   const sessionMs = useStudioSession((s) => s.sessionMs);
+  const sessionIdleMs = useStudioSession((s) => s.sessionIdleMs);
   const sessionBreakMs = useStudioSession((s) => s.sessionBreakMs);
   const sessionEvents = useStudioSession((s) => s.sessionEvents);
   const breakSince = useStudioSession((s) => s.breakSince);
@@ -332,7 +333,12 @@ export function StudioView(props: StudioViewProps) {
   // score could rise; while paused, the break screen covers the lobby anyway.
   const breakNowMs =
     sessionBreakMs + (onBreak && breakSince != null ? Math.max(0, Date.now() - breakSince) : 0);
-  const focus = sessionFocus({ activeMs: sessionMs, breakMs: breakNowMs, events: sessionEvents });
+  const focus = sessionFocus({
+    activeMs: sessionMs,
+    breakMs: breakNowMs,
+    idleMs: sessionIdleMs,
+    events: sessionEvents,
+  });
   const completedSteps = steps.filter((s) => doneToday.includes(s.id)).length;
 
   return (

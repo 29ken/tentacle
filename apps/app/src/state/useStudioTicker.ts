@@ -8,7 +8,12 @@
  *     fed by usePitch from any grading tool);
  *   • if that idle time exceeds BREAK_AFTER_MS → enters break mode (clock pauses,
  *     and the full-screen BreakScreen takes over until Resume / playing again);
- *   • otherwise accrues the real elapsed time into today's practice bucket.
+ *   • otherwise bills the part of the elapsed time that BILL_GRACE_MS covers
+ *     into today's practice bucket, and books the rest as idle.
+ *
+ * Those last two thresholds are deliberately different sizes: a minute of quiet
+ * is the right moment to *ask* whether the player is still there, and a wildly
+ * wrong amount of quiet to *bill* as practice (see studioTime's billing grace).
  *
  * A break the player *chose* (studio store `breakManual`) is not the detector's
  * to end — the tick just holds the clock until resume().
@@ -17,6 +22,7 @@
  */
 import { useEffect } from "react";
 import { markPlaying, msSincePlaying } from "../audio/playingSignal.ts";
+import { billableMs } from "./studioTime.ts";
 import { useStudioSession } from "./useStudioSession.ts";
 
 const TICK_MS = 1000;
@@ -49,12 +55,19 @@ export function useStudioTicker(): void {
       // A break the player chose holds until they tap Resume — no accrual, and
       // playing again does not end it behind the break screen.
       if (store.breakManual) return;
-      if (msSincePlaying(now) > BREAK_AFTER_MS) {
+      const idle = msSincePlaying(now);
+      if (idle > BREAK_AFTER_MS) {
         store.setBreak(true);
         return;
       }
       store.setBreak(false);
-      store.accrue(Math.min(dt, MAX_TICK_MS));
+      // Quiet the grace window doesn't reach is still session time — it just
+      // isn't practice. Book it as idle so the focus score can tell "played for
+      // an hour" from "stood in the studio for an hour", which it could not do
+      // if the minutes simply vanished from every total.
+      const elapsed = Math.min(dt, MAX_TICK_MS);
+      const billed = billableMs(idle, elapsed);
+      store.accrue(billed, elapsed - billed);
     };
 
     const id = window.setInterval(tick, TICK_MS);

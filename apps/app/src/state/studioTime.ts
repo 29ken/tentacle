@@ -110,6 +110,40 @@ export function pruneDaily(totals: StudioTotals, keep: number = MAX_DAILY_DAYS):
   return { daily, lifetimeMs: totals.lifetimeMs };
 }
 
+/* --- Billing grace -------------------------------------------------------
+   Two different questions get asked about the same silence, and they want very
+   different answers:
+
+     • "has the player walked away?" — a minute of quiet (BREAK_AFTER_MS, in
+       useStudioTicker), after which the break screen takes over; and
+     • "does this silence still count as practice?" — the rest between phrases,
+       a page turn, re-setting the bow. Seconds, not a minute.
+
+   One number used to answer both, so the clock billed a full minute of quiet
+   after *every* stop — and a stop happens constantly. Twenty of them in an hour
+   is ten minutes nobody played. Splitting the two leaves the break screen
+   exactly as forgiving as it was while the clock counts only what was played. */
+
+/** Silence still billed as practice, measured from the last sound heard. */
+export const BILL_GRACE_MS = 10_000;
+
+/**
+ * How much of one tick to bill: the part of it the grace window covers.
+ *
+ * `idleMs` is the silence measured at the END of the tick, so the tick spans
+ * [idleMs - dtMs, idleMs] of silence and we bill its overlap with [0, graceMs].
+ * Working in overlaps (rather than "was it quiet when we looked?") is what makes
+ * the total independent of where the tick boundaries happen to fall: every
+ * played stretch bills its own length plus exactly one grace tail.
+ *
+ * A never-played session reads Infinity idle and bills nothing.
+ */
+export function billableMs(idleMs: number, dtMs: number, graceMs: number = BILL_GRACE_MS): number {
+  const dt = Math.max(0, dtMs);
+  const idleAtStart = Math.max(0, idleMs - dt);
+  return Math.min(dt, Math.max(0, graceMs - idleAtStart));
+}
+
 /* --- Breaks --------------------------------------------------------------
    A break is a fixed five minutes, not an open-ended pause. Once it runs out
    the studio closes the session itself (see BreakScreen) instead of leaving a

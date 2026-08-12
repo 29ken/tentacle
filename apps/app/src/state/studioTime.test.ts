@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { StudioTimelineEvent } from "../api/student.ts";
 import {
   addMs,
+  BILL_GRACE_MS,
+  billableMs,
   BREAK_LIMIT_MS,
   BREAK_URGENT_MS,
   breakRemainingMs,
@@ -48,6 +50,54 @@ describe("studioTime — break countdown", () => {
 
   it("is a full break when nothing is running", () => {
     expect(breakRemainingMs(null, since)).toBe(BREAK_LIMIT_MS);
+  });
+});
+
+describe("studioTime — billing grace", () => {
+  const TICK = 1_000;
+
+  it("bills a tick in full while the player is sounding", () => {
+    expect(billableMs(0, TICK)).toBe(TICK);
+  });
+
+  it("bills quiet inside the grace window", () => {
+    expect(billableMs(BILL_GRACE_MS - TICK, TICK)).toBe(TICK);
+  });
+
+  it("splits the tick the grace runs out in", () => {
+    // Quiet reaches 500ms past the grace by the end of this tick, so only the
+    // 500ms before that boundary is practice.
+    expect(billableMs(BILL_GRACE_MS + 500, TICK)).toBe(500);
+  });
+
+  it("bills nothing once the grace is spent", () => {
+    expect(billableMs(BILL_GRACE_MS + TICK, TICK)).toBe(0);
+    expect(billableMs(45_000, TICK)).toBe(0);
+  });
+
+  it("bills nothing for a session that never made a sound", () => {
+    expect(billableMs(Infinity, TICK)).toBe(0);
+  });
+
+  it("gives one stop exactly one grace tail, however the ticks fall", () => {
+    // 30s of playing, then a 40s stop — the gap the old 60s window billed whole.
+    const bill = (dt: number) => {
+      let total = 0;
+      let idle = 0;
+      for (let t = 0; t < 70_000; t += dt) {
+        idle = t < 30_000 ? 0 : idle + dt; // silent from 30s on
+        total += billableMs(idle, dt);
+      }
+      return total;
+    };
+    // Played 30s + one 10s tail = 40s, regardless of tick size.
+    expect(bill(1_000)).toBe(30_000 + BILL_GRACE_MS);
+    expect(bill(250)).toBe(30_000 + BILL_GRACE_MS);
+    expect(bill(2_000)).toBe(30_000 + BILL_GRACE_MS);
+  });
+
+  it("never bills more than the tick that just elapsed", () => {
+    expect(billableMs(0, 2_000, 60_000)).toBe(2_000);
   });
 });
 
