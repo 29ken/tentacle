@@ -1371,6 +1371,18 @@ def _assignments_payload(
         "WHERE a.classroom_id = ? ORDER BY a.id DESC",
         (class_id,),
     ).fetchall()
+    # Which assignments carry the teacher's own PDF part, and what it's called.
+    # The bytes are NEVER loaded here — only name and size, so listing a class
+    # doesn't drag every scan in the term through memory.
+    parts = {
+        r["assignment_id"]: {"filename": r["filename"], "size_bytes": r["size_bytes"]}
+        for r in conn.execute(
+            "SELECT t.assignment_id, t.filename, t.size_bytes "
+            "FROM assignment_attachments t JOIN assignments a ON a.id = t.assignment_id "
+            "WHERE a.classroom_id = ?",
+            (class_id,),
+        )
+    }
     # Aggregate reads instead of one per assignment: how many ticked each, which
     # ones *you* ticked, how many students have a graded run on each, and *your*
     # run stats (a graded run of the attached piece = a verified turn-in).
@@ -1530,11 +1542,21 @@ def _assignments_payload(
             # an assignment with a piece (graded automatically) AND for a
             # piece-less one the teacher asked for a recording of. The client
             # shows the checkbox only when this is false.
-            "requires_recording": bool(attached.get(r["id"]) or r["needs_recording"]),
+            # A PDF part counts too: there is sheet music to play, the scorer
+            # just can't read it, so the take IS the turn-in and the teacher's
+            # ear is the grade. Without this a PDF assignment would be tickable
+            # and a student could mark their own homework done.
+            "requires_recording": bool(
+                attached.get(r["id"]) or r["needs_recording"] or r["id"] in parts
+            ),
             # No piece to grade against: the take is evidence, and the teacher's
             # hand mark is the only grade it will ever have.
             "needs_recording": bool(r["needs_recording"]),
             "ungraded": bool(r["needs_recording"] and not attached.get(r["id"])),
+            # The teacher's own PDF part, when they attached one — fetch the
+            # bytes from …/assignments/{id}/attachment. A PDF can't be graded,
+            # so an assignment carrying one is turned in as a recording.
+            "attachment": parts.get(r["id"]),
             "submitted": r["id"] in my_submissions,
             "submitted_count": submitted_counts.get(r["id"], 0),
             "submitted_best": (
