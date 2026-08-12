@@ -33,6 +33,7 @@ import type { ScoreMode } from "../library/useActiveScore.ts";
 import { timeAgo } from "../community/timeago.ts";
 import { PiecePicker } from "./PiecePicker.tsx";
 import { ClassAvatar, NoteIcon, localToday } from "./shared.tsx";
+import { formatMinutes } from "./studentStats.ts";
 
 /** Rebuild the LibraryScore an attached assignment piece references, so tapping it
  *  opens the same notation view as the Library tab (mirrors repertoireToScore). */
@@ -1148,9 +1149,14 @@ function ProgressPanel({
                       )}`
                     : s.verified
                       ? `Practising — played ${s.attempts}×, best ${Math.round(s.best_score ?? 0)}`
-                      : s.done
-                        ? "Marked done"
-                        : "Not started"}
+                      : s.practice_seconds
+                        ? // A PDF part: nothing graded it, so time played IS the
+                          // progress. Without this the row reads "Not started"
+                          // for a student who has been working at it all week.
+                          `Practising — ${formatMinutes(Math.round(s.practice_seconds / 60))}`
+                        : s.done
+                          ? "Marked done"
+                          : "Not started"}
                 </span>
               </span>
               {s.late && <span className="chip chip-missing">Late</span>}
