@@ -632,9 +632,9 @@ button.notif-hit:active {
   /* Boot timing lives HERE, in one set of custom properties, because the phase
      timers in App.tsx (BOOT_TIMING) have to advance in step with these
      animations — they used to be two hardcoded copies that could drift.
-     The full ceremony runs ~6s, which is right the first time you ever open the
-     app and far too long every launch after: a class opening it several times a
-     session pays it every time. `.boot-quick` is the returning-launch set. */
+     This is the full ~6s ceremony, and it plays whenever the app is LAUNCHED:
+     opening it fresh is worth an opening. `.boot-quick` is for the app merely
+     coming back from the background, which is a "welcome back", not an arrival. */
   --boot-draw-dur: 2.4s;
   --boot-draw-delay: 300ms;
   --boot-eye-dur: 650ms;
@@ -646,7 +646,8 @@ button.notif-hit:active {
   transition: opacity var(--boot-veil) cubic-bezier(0.6, 0.14, 0, 1);
 }
 
-/* Same choreography, ~1.3s instead of ~6s. Every launch but the first. */
+/* Same choreography, ~1.3s instead of ~6s (and silent): the app returning to the
+   foreground after a long spell in the background, without ever having closed. */
 .boot-quick {
   --boot-draw-dur: 560ms;
   --boot-draw-delay: 40ms;

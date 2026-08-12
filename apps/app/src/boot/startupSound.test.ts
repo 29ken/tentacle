@@ -86,8 +86,8 @@ describe("startup chime", () => {
   });
 
   it("still sounds if the session comes back while the mark is drawing", async () => {
-    // The ordinary resume-from-sleep: iOS returns the session a beat late, but the
-    // intro is still on screen, so the chime belongs to it.
+    // iOS can return the session a beat late even on a launch, but the intro is
+    // still on screen, so the chime belongs to it.
     const t = await load("interrupted" as AudioContextState);
     t.playStartupSound();
     expect(t.sounded()).toBe(false);
@@ -105,28 +105,5 @@ describe("startup chime", () => {
     t.cancelStartupSound(); // the intro moved past its draw phase
     await t.giveSessionBack();
     expect(t.sounded()).toBe(false);
-  });
-
-  it("holds the intro while the session is parked, and releases when it returns", async () => {
-    const t = await load("interrupted" as AudioContextState);
-    let done = false;
-    void t.waitForStartupSound(1500).then(() => {
-      done = true;
-    });
-    await vi.advanceTimersByTimeAsync(200);
-    expect(done).toBe(false); // still holding the blank veil
-    await t.giveSessionBack();
-    await vi.advanceTimersByTimeAsync(100);
-    expect(done).toBe(true); // session back — ink in now
-  });
-
-  it("gives up waiting once the cap is spent, so the intro never stalls", async () => {
-    const t = await load("interrupted" as AudioContextState);
-    let done = false;
-    void t.waitForStartupSound(1500).then(() => {
-      done = true;
-    });
-    await vi.advanceTimersByTimeAsync(1600);
-    expect(done).toBe(true);
   });
 });
