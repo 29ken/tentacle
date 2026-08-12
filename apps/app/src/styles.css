@@ -7452,30 +7452,26 @@ html:not(.dark) .app-shell.shell-account .panel {
   border-radius: var(--shape-xl);
   background: var(--md-surface-container-low);
 }
-/* Wraps rather than squeezing: at a phone's ~358px the clock takes the first
-   row and the week + streak drop to a second, while an iPad's 680px column
-   keeps all three across. */
+/* Squeezes rather than wrapping: clock, focus and streak share one row at every
+   width, so the three read against a single baseline instead of the clock
+   claiming a line to itself and dropping the other two below it. Holding the
+   row costs size, not layout — each stat below shrinks on a `clamp()` that
+   tops out by 560px, so nothing changes from a large phone upwards. */
 .studio-head-top {
   display: flex;
   align-items: stretch;
-  flex-wrap: wrap;
-  gap: 14px 16px;
+  flex-wrap: nowrap;
+  gap: 14px clamp(10px, 2.9vw, 16px);
 }
+/* Basis 0, not a width: it takes exactly the room the other two leave, which is
+   what keeps the row from ever needing to break. */
 .studio-clock-wrap {
   display: flex;
   flex-direction: column;
   justify-content: center;
   gap: 4px;
-  flex: 1 1 190px;
+  flex: 1 1 0;
   min-width: 0;
-}
-/* On a phone the row has to wrap: give the clock the whole first line so focus
-   and the streak wrap together onto the second, still side by side — otherwise
-   focus stays up beside the clock and the streak drops alone. */
-@media (max-width: 559px) {
-  .studio-clock-wrap {
-    flex-basis: 100%;
-  }
 }
 .studio-clock-label {
   font-size: 0.62rem;
@@ -7493,14 +7489,14 @@ html:not(.dark) .app-shell.shell-account .panel {
   transition: opacity 300ms ease;
 }
 .studio-clock b {
-  font-size: 2.8rem;
+  font-size: clamp(1.6rem, 8vw, 2.8rem);
   font-weight: 800;
   line-height: 1;
   letter-spacing: -0.03em;
 }
 .studio-clock small {
-  margin-right: 6px;
-  font-size: 1.1rem;
+  margin-right: clamp(3px, 1.07vw, 6px);
+  font-size: clamp(0.85rem, 3.15vw, 1.1rem);
   font-weight: 700;
   color: var(--md-on-surface-variant);
 }
@@ -7530,8 +7526,8 @@ html:not(.dark) .app-shell.shell-account .panel {
   position: relative;
   display: grid;
   place-items: center;
-  width: 86px;
-  height: 86px;
+  width: clamp(60px, 15.4vw, 86px);
+  height: clamp(60px, 15.4vw, 86px);
   border-radius: 50%;
   background: conic-gradient(
     from -90deg,
@@ -7553,15 +7549,17 @@ html:not(.dark) .app-shell.shell-account .panel {
   align-items: baseline;
   gap: 1px;
 }
+/* Shrinks faster than the ring does: a three-digit 100% has to clear the band,
+   and the band's 7px doesn't scale with the circle. */
 .studio-focus-value {
-  font-size: 1.6rem;
+  font-size: clamp(0.85rem, 4.4vw, 1.6rem);
   font-weight: 800;
   line-height: 1;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
 .studio-focus-unit {
-  font-size: 0.8rem;
+  font-size: clamp(0.62rem, 2.2vw, 0.8rem);
   font-weight: 700;
   color: var(--md-on-surface-variant);
 }
@@ -7581,14 +7579,14 @@ html:not(.dark) .app-shell.shell-account .panel {
   align-items: center;
   justify-content: center;
   gap: 1px;
-  flex: 0 0 100px;
-  padding: 10px;
+  flex: 0 0 clamp(68px, 17.9vw, 100px);
+  padding: 10px clamp(6px, 1.8vw, 10px);
   border-radius: var(--shape-l);
   background: var(--mint-container);
   color: var(--on-mint-container);
 }
 .studio-streak b {
-  font-size: 1.9rem;
+  font-size: clamp(1.3rem, 5.4vw, 1.9rem);
   font-weight: 800;
   line-height: 1.05;
   font-variant-numeric: tabular-nums;
