@@ -87,6 +87,26 @@ function turnEngaged(view: number, fit: number, stops: readonly number[], viewpo
 }
 
 /**
+ * Does a swipe belong to the HAND here at all — either turn regime, whichever it turns out to be?
+ *
+ * `turnSnapActive` and `turnHalfPageActive` split the engaged set in two, so their union is the
+ * whole of it. The readers need that union as a question they can ask WITHOUT a touch in hand: the
+ * scroller's `touch-action` has to be `none` before a finger lands, because WebKit resolves it at
+ * touch-down and a handler that writes it during `touchstart` is already a gesture too late (see
+ * `syncTouchAction` in either engraved reader — that race is what let a spammed `book` turn
+ * free-scroll the sheet). Stated here, once, so "who owns the finger" and "which settle runs" can
+ * never drift apart.
+ */
+export function turnGestureActive(args: {
+  view: number;
+  fit: number;
+  stops: readonly number[];
+  viewportPx: number;
+}): boolean {
+  return turnEngaged(args.view, args.fit, args.stops, args.viewportPx);
+}
+
+/**
  * The WHOLE-PAGE turn regime: one page (or spread row) fits the screen, so a flick snaps to the
  * next page top and a slow drag settles to the nearest — `settleSnapScroll`. This is portrait
  * contain and the landscape spread, where the page (row) is at most the viewport tall.

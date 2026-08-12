@@ -116,6 +116,7 @@ import {
   settleHalfPageScroll,
   settleSnapScroll,
   snapStops,
+  turnGestureActive,
   turnHalfPageActive,
   turnSnapActive,
 } from "../library/layout/pageSnap.ts";
@@ -922,6 +923,11 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     setView(v);
   }, []);
 
+  /** `syncTouchAction`, published out of the gesture effect so the imperative fit path (and every
+   *  render) can re-ask it — see its own comment for why the answer has to be standing before a
+   *  touch arrives rather than written once one has. */
+  const syncTouchActionRef = useRef<(() => void) | null>(null);
+
   // TEMP DEBUG — remove after device verification of the flick gate + filmstrip jump.
   // Writes the live gesture-gate inputs where the shell's overlay (FullscreenScore) can
   // show them on the glass; the two failures reproduce only on hardware.
@@ -1257,6 +1263,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       setSlotTick((t) => t + 1);
     }
     applyView(readFit * userFactorRef.current);
+    // The fit moved, so the turn gate may have — and a fit that lands on the same view number
+    // renders nothing to re-ask it (see `syncTouchAction`).
+    syncTouchActionRef.current?.();
   }, [applyView, immersive, previewOnly, effectiveUnits, horizontal]);
 
   // ---- page info for a wrapping shell (counter + filmstrip) -------------------
@@ -2251,6 +2260,51 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
      *  reader (the inline sheets and the live stage keep their native free scroll)? */
     const zoomedPanActive = (v: number): boolean =>
       immersive && !autoFitRef.current && v > fitRef.current * (1 + AT_FIT_TOLERANCE);
+    /**
+     * Does the HAND own a one-finger touch here, whatever it turns out to be — a turn, a zoomed
+     * pan, a pen-mode navigation swipe? The same three claims `onTouchStart` makes, asked of the
+     * reader's state instead of a touch, so the answer is known BEFORE a finger lands.
+     */
+    const handOwnsFinger = (): boolean => {
+      if (navByFingerRef.current) return true;
+      if (zoomedPanActive(viewRef.current)) return true;
+      if (!immersive || autoFitRef.current) return false; // the inline sheets and the live stage
+      return turnGestureActive({
+        view: viewRef.current,
+        fit: fitRef.current,
+        stops: turnStops(),
+        viewportPx: horizontalRef.current ? wrap.clientWidth : wrap.clientHeight,
+      });
+    };
+    /**
+     * Hand the scroller to the browser, or take it away — BETWEEN gestures, not during one.
+     *
+     * WebKit resolves `touch-action` when a touch STARTS (`.score-wrap.marking` in styles.css says
+     * so, and `PdfReader` freezes its scroller declaratively for exactly this reason). The `none`
+     * these handlers write in `onTouchStart` is therefore already too late for the gesture it is
+     * written in: the browser decided at touch-down — when the previous gesture's `""` was still
+     * standing — that this wrap scrolls, and it will do so the moment the main thread is late
+     * answering the first `touchmove` (the only thing holding it off is `preventDefault`).
+     *
+     * SPAMMING `book` TURNS IS EXACTLY THAT RACE. A book turn clones whole engraved pages on the
+     * main thread to build its leaf, and tears the scene down on the next touch — so when turns
+     * come back to back, one flick's first move lands a frame late, WebKit's scrolling thread has
+     * already taken the touch, and the sheet FREE-SCROLLS under a leaf that is turning on top of
+     * it. The release then commits its page, and the native momentum carries the reader off it
+     * again. `slide` hides the same bug (a stolen drag looks like the drag it replaced, and the
+     * settle repairs the position at release); `book` and `instant`, which must not move the sheet
+     * at all, show it plainly.
+     *
+     * So the wrap is `touch-action: none` from the moment the hand owns the finger — before any
+     * touch — and only genuinely un-claimed states (pinched out below the fit, the inline surfaces,
+     * the live stage, no measured grid yet) hand the scroll back. Written as `""` rather than
+     * `"auto"` so `.score-wrap.marking` still applies when a writer is armed.
+     */
+    const syncTouchAction = (): void => {
+      wrap.style.touchAction = handOwnsFinger() ? "none" : "";
+    };
+    syncTouchActionRef.current = syncTouchAction;
+    syncTouchAction();
     /** Which turn regime this drag is in — set at touchstart, read at release. False = whole-page
      *  snap (`settleSnapScroll`); true = half-page free-scroll, flick-to-next-page. */
     let turnHalf = false;
@@ -2523,7 +2577,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         // touchstart ordering check — the pointer path owns that gesture).
         if (penStrokeActiveRef.current || seekDragRef.current) {
           turning = false;
-          wrap.style.touchAction = "";
+          syncTouchAction();
           followHoldUntilRef.current = 0;
           flip.cancel(); // whatever was in the air belongs to a gesture that is no longer a turn
           return;
@@ -2590,7 +2644,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       if (turning) {
         if (f.length >= 1) return; // a stylus lifted mid-turn — the finger still owns the drag
         turning = false;
-        wrap.style.touchAction = "";
+        syncTouchAction();
         const samples = turnSamples;
         turnSamples = { prev: null, last: null };
         // A TAP (never moved past slop) is the shell's chrome toggle — the click that follows
@@ -2668,7 +2722,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       if (panning) {
         if (f.length === 1) return; // still one finger down — keep panning
         panning = false;
-        wrap.style.touchAction = "";
+        syncTouchAction();
         return;
       }
       if (!pinchActiveRef.current) return;
@@ -2695,7 +2749,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         raf = 0;
       }
       pinchActiveRef.current = false;
-      wrap.style.touchAction = "";
+      syncTouchAction(); // the new scale may have handed the finger back, or taken it
       // Remember the gesture as a page-fit multiple, so a later rotation preserves it.
       if (fitRef.current > 0) userFactorRef.current = viewRef.current / fitRef.current;
       // Commit the settled scale — the ONE render the whole gesture pays for. The imperative
@@ -2758,6 +2812,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       window.clearTimeout(settleClear);
       pinchActiveRef.current = false;
       followHoldUntilRef.current = 0; // a torn-down gesture must not keep muting cursor-follow
+      syncTouchActionRef.current = null;
       wrap.style.touchAction = "";
     };
     // `immersive` is the one prop the turn gesture READS; the active size feeds only the debug
@@ -2765,6 +2820,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     // listeners. `immersive` is constant for any real mount, so this deps list never churns.
     // (`previewOnly` likewise — it only gates the whole effect off for the locked preview.)
   }, [immersive, previewOnly]);
+
+  // Re-ask who owns the finger after every render — the fit, the zoom, the page grid and the
+  // pen/finger split all change here, and `touch-action` has to be right BEFORE the next touch
+  // rather than fixed up inside it (see `syncTouchAction`). Cheap: a few numbers and the stop
+  // list, and this reader renders on gesture ends, not on gesture frames.
+  useEffect(() => {
+    syncTouchActionRef.current?.();
+  });
 
   useEffect(() => {
     let cancelled = false;
