@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { comboState, isCleanRun, ON_FIRE_AT } from "./combo.ts";
+import { isGain, type Improvement } from "../scoring/improvement.ts";
 import { type RhythmSummary } from "./liveMetrics.ts";
 import { LiveMetronome, NoteStrip, centreActiveChip } from "./liveChrome.tsx";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
@@ -43,6 +44,15 @@ interface LivePlayViewProps {
    */
   scrollToScoreOnDone?: boolean;
   /**
+   * How this take compares with their last go at the same piece.
+   *
+   * Computed by the caller (which is what knows the history key) and passed in,
+   * so this view stays a dumb renderer. The score itself is 80% intonation, so
+   * for a beginner the absolute number barely moves for months — this line is
+   * the part of the result that reflects what they actually did today.
+   */
+  improvement?: Improvement | null;
+  /**
    * The server deep report's score, once it has graded this same take.
    *
    * Both engines score the take out of 100, but only one of them can be THE
@@ -78,6 +88,7 @@ export function LivePlayView({
   scrollToScoreOnDone = false,
   supersededBy = null,
   refinable = false,
+  improvement = null,
 }: LivePlayViewProps) {
   const stripRef = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -176,7 +187,7 @@ export function LivePlayView({
             supersededBy == null
               ? `Score ${live.overall} out of 100`
               : `Quick score ${live.overall}, refined to ${supersededBy} out of 100 by the full report above`
-          }. ${greens} of ${graded.length} notes in tune${live.rhythm ? `, ${rhythmLabel(live.rhythm)}` : ""}${live.partial ? ", stopped early" : ""}.`}
+          }.${improvement ? ` ${improvement.label}.` : ""} ${greens} of ${graded.length} notes in tune${live.rhythm ? `, ${rhythmLabel(live.rhythm)}` : ""}${live.partial ? ", stopped early" : ""}.`}
         >
           {/* Once the full report has graded this take there is exactly ONE score
               on the screen, and it is that one: the quick number stops being a
@@ -187,6 +198,25 @@ export function LivePlayView({
               would read as the app quietly taking a score away. */}
           {supersededBy == null && (
             <span className="big-score" aria-hidden="true">{live.overall}</span>
+          )}
+          {/* The line a beginner can actually act on. The score is 80%
+              intonation, which is their weakest axis — so the absolute number
+              sits in the 30s for months while they genuinely improve. Against
+              their own last go it says something true at every level. */}
+          {improvement && (
+            <span
+              className="hint"
+              style={{
+                display: "block",
+                fontWeight: 700,
+                margin: "2px 0 0",
+                color: isGain(improvement.kind)
+                  ? "var(--md-sys-color-primary, #7ad0a8)"
+                  : undefined,
+              }}
+            >
+              {improvement.label}
+            </span>
           )}
           <span className="hint" aria-hidden="true">
             {supersededBy == null ? (
