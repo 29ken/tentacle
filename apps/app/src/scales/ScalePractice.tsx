@@ -170,6 +170,12 @@ export interface ScalePreset {
   pedalMidi?: number;
   /** `pulse` only — how many beats the drill runs for. */
   beats?: number;
+  /** `foundation` only — how many scale degrees from the tonic are in play, and
+   *  (optionally) the degree order that turns them into a tune. Preset-only by
+   *  design: the floor is handed to a beginner ready to play, so neither reaches
+   *  FAMILY_OPTIONS or the set-up dropdowns. */
+  span?: number;
+  pattern?: number[];
   tag?: string;
   /** Which attempt at this probe this is (1-based). Recorded on the take that's
    *  kept, so "needed three goes at the pulse drill" survives as signal. */
@@ -383,10 +389,13 @@ export function ScalePractice({
       root, type, startOctave, octaves, direction, interval, shiftPattern,
       pedalMidi: pedal,
       beats: preset?.beats,
+      span: preset?.span,
+      pattern: preset?.pattern,
       maxMidi: instrument.high, // keep generated double stops / broken 3rds physically playable
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [root, type, startOctave, octaves, direction, interval, shiftPattern, pedal, instrument.high],
+    [root, type, startOctave, octaves, direction, interval, shiftPattern, pedal, instrument.high,
+     preset?.span, preset?.pattern],
   );
   const label = useMemo(() => exerciseLabel(family, params), [family, params]);
 

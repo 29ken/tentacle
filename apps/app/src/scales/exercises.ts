@@ -37,7 +37,12 @@ export type ExerciseFamily =
   | "brokenThirds"
   | "shifting"
   | "stringCrossing"
-  | "pulse";
+  | "pulse"
+  // Below a one-octave scale: a few notes on ONE string, for someone in their
+  // first weeks. Deliberately absent from ScalePractice's FAMILY_OPTIONS — the
+  // floor is handed to a beginner as a ready-made exercise, never configured by
+  // them, so it adds no control to a screen that already has ~39.
+  | "foundation";
 
 /** Which diatonic interval a double-stop scale runs in. */
 export type DoubleStopInterval = "thirds" | "sixths" | "octaves";
@@ -199,6 +204,39 @@ export function buildPulse(
   return out;
 }
 
+/**
+ * The floor: `span` notes of the scale from the tonic, on one string, played in
+ * `pattern` order (degree indices into that span).
+ *
+ * A one-octave scale needs the whole first position and a string crossing. Weeks
+ * one to eight have neither, so these stay inside one string and a handful of
+ * fingers: span 1 is the open string alone (bow only, no left hand), span 2 adds
+ * the first finger, span 4 reaches the third. A `pattern` turns the same notes
+ * into a tune rather than a run up and down, which is what makes rung four feel
+ * like music instead of an exercise.
+ *
+ * Out-of-range indices are dropped rather than clamped: a pattern that reaches
+ * past its span is a bug in the ladder, and silently folding it back onto the
+ * top note would hide that behind a plausible-sounding drill.
+ */
+export function buildFoundation(
+  root: Root,
+  type: ScaleType,
+  startOctave: number,
+  span: number,
+  pattern?: number[],
+): ExerciseSlot[] {
+  // One octave is eight degrees with the upper tonic; a span never needs more.
+  const degrees = buildScale(root, type, startOctave, 1, "up").slice(0, Math.max(1, span));
+  if (degrees.length === 0) return [];
+  const order = pattern ?? [
+    ...degrees.map((_, i) => i),
+    // Come back down, without repeating the top note.
+    ...degrees.map((_, i) => degrees.length - 2 - i).filter((i) => i >= 0),
+  ];
+  return order.filter((i) => i >= 0 && i < degrees.length).map((i) => single(degrees[i]));
+}
+
 /** Everything a generator needs; family-specific fields are read only by the
  *  families that use them. */
 export interface ExerciseParams {
@@ -212,6 +250,8 @@ export interface ExerciseParams {
   shiftPattern?: ShiftPattern; // shifting
   pedalMidi?: number; // stringCrossing
   beats?: number; // pulse — how many beats the drill runs for
+  span?: number; // foundation — how many scale degrees from the tonic are in play
+  pattern?: number[]; // foundation — degree indices, so a rung can be a tune
   /** Instrument's top playable MIDI (instrument.high). When set, generators that
    *  extend past the requested range (double stops, broken thirds) truncate at the
    *  last playable note so no drill is unreachable. */
@@ -240,6 +280,8 @@ export function buildExercise(family: ExerciseFamily, p: ExerciseParams): Exerci
     }
     case "pulse":
       return buildPulse(p.root, p.type, p.startOctave, p.beats ?? 16, p.maxMidi);
+    case "foundation":
+      return buildFoundation(p.root, p.type, p.startOctave, p.span ?? 4, p.pattern);
   }
 }
 
@@ -279,5 +321,13 @@ export function exerciseLabel(family: ExerciseFamily, p: ExerciseParams): string
       return `${base} string crossing`;
     case "pulse":
       return `${p.root.name} open-string pulse`;
+    case "foundation": {
+      // Plain words, not "D Major": the reader is in their first weeks and may
+      // be eleven. Says which string and how much of the hand is in play.
+      const span = p.span ?? 4;
+      if (span <= 1) return `Open ${p.root.name} string`;
+      const fingers = Math.min(span - 1, 4);
+      return `${p.root.name} string · ${fingers} finger${fingers === 1 ? "" : "s"}`;
+    }
   }
 }

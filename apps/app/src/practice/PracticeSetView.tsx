@@ -19,6 +19,8 @@ import { RepertoirePicker } from "./RepertoirePicker.tsx";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { homeworkSubtitle, type Homework } from "./homework.ts";
 import { useHomeworkStore } from "./useHomework.ts";
+import { rungPosition, type Rung } from "./foundation.ts";
+import { useFoundation } from "./useFoundation.ts";
 
 const STEP_ICON: Record<StepKind, ReactNode> = {
   tuning: <TuningForkIcon />,
@@ -75,6 +77,14 @@ export function PracticeSetView({
     void refreshHomework(token);
   }, [token, refreshHomework]);
 
+  // A first-week player gets the foundation rung IN the scales row rather than a
+  // second row or a mode switch — same list, same one tap, different content.
+  // Null for everyone else, so nothing about this screen changes for them.
+  const ladderActive = useFoundation((s) => s.active);
+  const cleared = useFoundation((s) => s.cleared);
+  const rung = useFoundation((s) => (ladderActive ? s.current() : null));
+  void cleared; // re-run the selector as rungs are cleared
+
   // Drop any checks left from a previous day when the screen opens.
   useEffect(() => refresh(), [refresh]);
 
@@ -102,6 +112,7 @@ export function PracticeSetView({
           onStartStep={onStartStep}
           homework={onStartHomework ? homework : null}
           onStartHomework={onStartHomework}
+          rung={rung}
         />
       )}
 
@@ -137,11 +148,14 @@ function StartList({
   onStartStep,
   homework,
   onStartHomework,
+  rung,
 }: {
   steps: PracticeStep[];
   onStartStep: (step: PracticeStep) => void;
   homework: Homework | null;
   onStartHomework?: (hw: Homework) => void;
+  /** The foundation rung to show in place of "Scales & arpeggios", or null. */
+  rung: Rung | null;
 }) {
   const done = useDailyProgress((s) => s.done);
   return (
@@ -150,6 +164,9 @@ function StartList({
         // An empty `piece` step falls back to the teacher's piece. The player's
         // OWN attached music always wins — homework only fills the gap.
         const usesHomework = step.kind === "piece" && !step.pieceXml && homework != null;
+        // The scales row carries the foundation rung while the player is on the
+        // ladder. Tapping it opens the same screen; only the exercise differs.
+        const usesRung = step.kind === "scales" && rung != null;
         const needsPiece = step.kind === "piece" && !step.pieceXml && !usesHomework;
         const isDone = done.includes(step.id);
         return (
@@ -167,12 +184,18 @@ function StartList({
               </span>
               <span className="practice-row-text">
                 <span className="practice-row-title">
-                  {usesHomework && homework ? homework.piece.title : stepTitle(step)}
+                  {usesHomework && homework
+                    ? homework.piece.title
+                    : usesRung && rung
+                      ? rung.title
+                      : stepTitle(step)}
                 </span>
                 <span className="practice-row-sub">
                   {usesHomework && homework
                     ? homeworkSubtitle(homework, new Date())
-                    : stepSub(step)}
+                    : usesRung && rung
+                      ? `${rung.blurb} · step ${rungPosition(rung).index} of ${rungPosition(rung).total}`
+                      : stepSub(step)}
                 </span>
               </span>
               {!needsPiece && (

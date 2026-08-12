@@ -6,7 +6,10 @@ import { Tuner } from "./tuner/Tuner.tsx";
 import { StudentProfileView } from "./student/StudentProfileView.tsx";
 import { LessonsView } from "./lessons/LessonsView.tsx";
 import { Metronome } from "./metronome/Metronome.tsx";
-import { ScalePractice } from "./scales/ScalePractice.tsx";
+import { ScalePractice, type ScalePreset } from "./scales/ScalePractice.tsx";
+import { foundationPreset } from "./practice/foundation.ts";
+import { useFoundation } from "./practice/useFoundation.ts";
+import { instrumentSpec, useInstrument } from "./state/useInstrument.ts";
 import { BowCheck } from "./practice/BowCheck.tsx";
 import { PracticeSetView } from "./practice/PracticeSetView.tsx";
 import type { Homework } from "./practice/homework.ts";
@@ -623,8 +626,29 @@ export function App() {
   //     score…) — nothing launched it, so check off the first not-yet-done step
   //     of the matching KIND. That way doing the activity by ANY route ticks
   //     today's set, not only the trip through the practice-set screen.
+  // The rung a first-week player is on, as a ready-made exercise for the scales
+  // screen. Null for everyone else, so that screen is untouched for them.
+  const ladderActive = useFoundation((s) => s.active);
+  const ladderCleared = useFoundation((s) => s.cleared);
+  const instrumentId = useInstrument((s) => s.id);
+  const foundationScalePreset: ScalePreset | null = (() => {
+    if (!ladderActive) return null;
+    const rung = useFoundation.getState().current();
+    void ladderCleared; // recompute as rungs are cleared
+    return rung ? foundationPreset(rung, instrumentSpec(instrumentId).strings) : null;
+  })();
+
   const markRunningStepDone = (kind?: StepKind) => {
     const progress = useDailyProgress.getState();
+    // Playing a foundation rung advances the ladder. On STARTING it, not on
+    // scoring well: these are players in their first weeks, and gating the next
+    // rung behind a grade they can't yet hit is how you strand the exact people
+    // the ladder exists for. It's the same rule the practice set already uses to
+    // tick a step off.
+    if (kind === "scales") {
+      const rung = useFoundation.getState().current();
+      if (rung) useFoundation.getState().clearRung(rung.id);
+    }
     if (runningStepId.current) return progress.markDone(runningStepId.current);
     if (!kind) return;
     const match = usePracticeSet.getState().steps.find((s) => s.kind === kind && !progress.done.includes(s.id));
@@ -731,6 +755,7 @@ export function App() {
       },
       onStartStep: startStep,
       onStartHomework: playHomework,
+      scalePreset: foundationScalePreset,
       onLaunchRef: (ref, title) => void launchRef(ref, title),
       onActivityStarted: markRunningStepDone,
       onSignedOut: signOutToWelcome,
@@ -941,6 +966,9 @@ function pushedNode(
     // Open the piece the player's teacher set (the practice set's empty
     // `piece` step falls back to it).
     onStartHomework: (hw: Homework) => void;
+    // A ready-made exercise for the scales screen (the foundation rung a
+    // beginner is on), or null to let them choose as usual.
+    scalePreset: ScalePreset | null;
     // Open what a recommendation recommends (its server-minted `ref`).
     onLaunchRef: (ref: string, title?: string) => void;
     // Fired by an activity when it genuinely starts; checks off the practice
@@ -962,7 +990,14 @@ function pushedNode(
     case "notifications":
       return <NotificationsView onOpen={cb.onOpenNotificationTarget} />;
     case "scales":
-      return <ScalePractice onStarted={() => cb.onActivityStarted("scales")} />;
+      // A foundation rung arrives fully specified, so the set-up disclosure stays
+      // shut and a beginner plays without touching a single control.
+      return (
+        <ScalePractice
+          onStarted={() => cb.onActivityStarted("scales")}
+          preset={cb.scalePreset ?? undefined}
+        />
+      );
     case "bowcheck":
       return <BowCheck onStarted={() => cb.onActivityStarted("warmup")} />;
     case "practiceset":
