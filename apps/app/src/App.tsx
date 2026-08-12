@@ -115,12 +115,13 @@ const BROWSE_PUSHES: Push[] = ["practiceset"];
  * lessons — two concurrent mic sessions fight on iOS) or is not a screen anyone
  * practises on (settings, skills, growth, notifications).
  *
- * The metronome is deliberately NOT here despite being mic-free: the monitor runs
- * with echo cancellation off, so it would hear the app's own click and bill an
- * empty room as practice — the same self-hearing trap the passive listener has to
- * gate the tuner drone against (studioListener setStudioReferenceTone).
+ * The metronome IS here, which it could not be while the monitor ran with echo
+ * cancellation off: it would have heard the app's own click and billed an empty
+ * room as practice. Cancellation subtracts the app's output from what the mic
+ * receives, so what's left is the player — and playing to a click is practice
+ * that used to go uncounted, since this screen held no mic at all.
  */
-const MIC_FREE_PUSHES: Push[] = BROWSE_PUSHES;
+const MIC_FREE_PUSHES: Push[] = [...BROWSE_PUSHES, "metronome"];
 
 interface PushMeta {
   title: string;

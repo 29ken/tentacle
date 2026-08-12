@@ -36,7 +36,10 @@ const SUSTAIN_POSTS = 8;
  * usePitch or a recorder, since two concurrent mic sessions fight on iOS.
  *
  * A pure loudness gate can't tell a violin from a loud TV; the threshold + sustain
- * window reject typical room noise, and the 60s grace window absorbs brief dips.
+ * window reject typical room noise, and the billing grace absorbs brief dips.
+ *
+ * It CAN, however, be told to stop hearing the app itself — see the echo
+ * cancellation note on getMicStream below.
  */
 export function useStudioPlayingMonitor(enabled: boolean): void {
   const active = useStudioSession((s) => s.session !== null);
@@ -79,8 +82,16 @@ export function useStudioPlayingMonitor(enabled: boolean): void {
       starting = true;
       const myEpoch = epoch;
       try {
+        // Echo cancellation ON here, and only here. Every other mic path in the
+        // app turns it off, because it colours the tone and these paths GRADE
+        // that tone. This one only asks "is that loud?", so it has nothing to
+        // protect and everything to gain: the app knows exactly what it is
+        // sending to the speaker, so it can subtract that from what comes back.
+        // Without it the monitor hears the app's own metronome and bills an
+        // empty room as practice — which is why the metronome screen had to be
+        // kept off this monitor entirely, and why it can now come back.
         const s = await getMicStream({
-          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+          audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false },
         });
         if (myEpoch !== epoch) return void s.getTracks().forEach((t) => t.stop());
 
