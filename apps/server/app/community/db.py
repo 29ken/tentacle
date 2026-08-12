@@ -402,6 +402,27 @@ def init_db(conn: db_pg.Conn) -> None:
             size_bytes INTEGER NOT NULL,
             created_at TEXT NOT NULL
         );
+        -- The teacher's own PDF part for an assignment — the case the Library
+        -- can't serve. Most school repertoire is a scan or a publisher PDF the
+        -- director hands out, not a catalogue score, and a PDF on the teacher's
+        -- iPad is unreachable by 40 students. So it's uploaded once, here, and
+        -- every member of that class can fetch it.
+        --
+        -- Bytes in Postgres, exactly like assignment_recordings above: same
+        -- pattern, same authenticated-download posture, no new storage to run.
+        -- One per assignment (ON CONFLICT replaces) — "the part", not a folder.
+        --
+        -- NOTE: nothing here can be graded. A PDF has no notes the scorer can
+        -- read, so an assignment carrying one is turned in as a RECORDING and
+        -- marked by the teacher's ear. See RecordTurnIn on the client.
+        CREATE TABLE IF NOT EXISTS assignment_attachments (
+            assignment_id INTEGER PRIMARY KEY REFERENCES assignments(id) ON DELETE CASCADE,
+            pdf           BYTEA NOT NULL,
+            filename      TEXT NOT NULL,
+            size_bytes    INTEGER NOT NULL,
+            uploaded_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            created_at    TEXT NOT NULL
+        );
         -- A Classwork topic: the heading the teacher groups assignments under
         -- ("Scales", "Week 3", …), mirroring Google Classroom's Classwork page.
         -- `position` is the teacher's ordering, oldest heading first by default.

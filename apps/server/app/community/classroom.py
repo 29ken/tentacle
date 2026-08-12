@@ -696,6 +696,16 @@ def mark_assignment_done(
             status_code=400,
             detail="record it and turn the take in — this one can't be ticked off",
         )
+    # A PDF part is sheet music the scorer can't read, not an absence of one —
+    # so it's turned in the same way, by playing it. Same rule, enforced here
+    # rather than left to the UI.
+    if conn.execute(
+        "SELECT 1 FROM assignment_attachments WHERE assignment_id = ?", (assignment_id,)
+    ).fetchone():
+        raise HTTPException(
+            status_code=400,
+            detail="play the part and turn in the take — this one can't be ticked off",
+        )
     conn.execute(
         "INSERT INTO assignment_done (assignment_id, user_id, done_at) VALUES (?, ?, ?) "
         "ON CONFLICT(assignment_id, user_id) DO NOTHING",
@@ -904,7 +914,16 @@ def submit_assignment_take(
     _require_member(conn, class_id, user)
     assignment = _assignment_in_class_or_404(conn, class_id, assignment_id)
     attached = _attached_pieces(conn, assignment)
-    if not attached and not assignment["needs_recording"]:
+    # A PDF part is something to play, so it accepts a take like the other two.
+    # Its take arrives UNGRADED (no score to send, since nothing could read the
+    # sheet) and the teacher's mark becomes the grade.
+    has_part = (
+        conn.execute(
+            "SELECT 1 FROM assignment_attachments WHERE assignment_id = ?", (assignment_id,)
+        ).fetchone()
+        is not None
+    )
+    if not attached and not assignment["needs_recording"] and not has_part:
         raise HTTPException(status_code=400, detail="this assignment has no piece to play")
     if attached and score is None:
         # A take OF a set piece is graded by the engine, so its score travels with
@@ -1573,6 +1592,9 @@ def class_grades(
             "  FILTER (WHERE ar.submitted_at IS NOT NULL) AS submitted_best, "
             "MAX(ar.score) FILTER (WHERE ar.submitted_at IS NOT NULL) AS engine_best, "
             "COUNT(*) FILTER (WHERE ar.override_score IS NOT NULL) AS overrides, "
+            # Whether they turned anything in, counted separately from what it
+            # SCORED — an ungraded take is still a take (see the cell below).
+            "COUNT(*) FILTER (WHERE ar.submitted_at IS NOT NULL) AS submissions, "
             "MIN(ar.submitted_at) AS first_submitted_at "
             "FROM assignment_runs ar JOIN assignments a ON a.id = ar.assignment_id "
             "WHERE a.classroom_id = ? GROUP BY ar.assignment_id, ar.user_id",
@@ -1597,7 +1619,14 @@ def class_grades(
                     # Practice context — best ungraded-run score and tries.
                     "best_score": run["best"] if run is not None else None,
                     "attempts": run["attempts"] if run is not None else 0,
-                    "submitted": run is not None and run["submitted_best"] is not None,
+                    # Did they hand something in — NOT "did it score". This read
+                    # the best turned-in score, so any UNGRADED take showed as
+                    # not submitted: a piece-less recording the teacher asked
+                    # for, and now a PDF part, both arrive without a score
+                    # because nothing could read the sheet. The teacher saw an
+                    # empty cell for work that was sitting there waiting to be
+                    # marked.
+                    "submitted": run is not None and (run["submissions"] or 0) > 0,
                     "late": run is not None
                     and _is_late(a["due_at"], run["first_submitted_at"]),
                     "done": (a["id"], s["user_id"]) in done_pairs,
@@ -1628,6 +1657,105 @@ def class_grades(
             }
         )
     return {"assignments": assignment_cols, "students": student_rows}
+
+
+"""The teacher's own PDF part — the repertoire case the Library can't serve.
+
+Most school music is a scan or a publisher PDF the director hands out, not a
+catalogue score. The Library holds PDFs only as device-local documents, which 40
+students can't reach, so the teacher uploads it once here and the class fetches
+it from the assignment.
+
+Nothing about it is gradeable: a PDF has no notes the scorer can read. An
+assignment carrying one is practised, recorded and turned in as a take, and the
+teacher marks it by ear.
+"""
+
+# A part is a handful of pages. Well under the 12 MB a take may run to, and
+# generous enough for a scanned double-sided part at reasonable DPI.
+MAX_ATTACHMENT_BYTES = 8_000_000
+
+
+@router.post("/classrooms/{class_id}/assignments/{assignment_id}/attachment")
+def upload_assignment_attachment(
+    class_id: int,
+    assignment_id: int,
+    pdf: UploadFile = File(...),
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Attach (or replace) the assignment's PDF part. Teacher only."""
+    _require_teacher(conn, class_id, user)
+    assignment = _assignment_in_class_or_404(conn, class_id, assignment_id)
+
+    # Trust the bytes, not the declared type: a content-type header is whatever
+    # the client felt like sending. Every PDF starts "%PDF-".
+    data = pdf.file.read(MAX_ATTACHMENT_BYTES + 1)
+    if len(data) > MAX_ATTACHMENT_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"that file is too big (max {MAX_ATTACHMENT_BYTES // 1_000_000} MB)",
+        )
+    if not data:
+        raise HTTPException(status_code=400, detail="the file is empty")
+    if not data.startswith(b"%PDF-"):
+        raise HTTPException(status_code=400, detail="that isn't a PDF")
+
+    name = (pdf.filename or "part.pdf").strip()[:120] or "part.pdf"
+    conn.execute(
+        "INSERT INTO assignment_attachments "
+        "(assignment_id, pdf, filename, size_bytes, uploaded_by, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (assignment_id) DO UPDATE SET "
+        "pdf = excluded.pdf, filename = excluded.filename, "
+        "size_bytes = excluded.size_bytes, uploaded_by = excluded.uploaded_by, "
+        "created_at = excluded.created_at",
+        (assignment_id, data, name, len(data), user["id"], cdb.utcnow_iso()),
+    )
+    return {"filename": name, "size_bytes": len(data)}
+
+
+@router.get("/classrooms/{class_id}/assignments/{assignment_id}/attachment")
+def get_assignment_attachment(
+    class_id: int,
+    assignment_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+):
+    """Download the part. Any member of the class — that's the point of it.
+
+    Deliberately NOT `classroom_user`: reading the sheet you were told to
+    practise is not data collection, and a child waiting on their teacher's
+    approval should still be able to see what the class is playing.
+    """
+    _require_member(conn, class_id, user)
+    _assignment_in_class_or_404(conn, class_id, assignment_id)
+    row = conn.execute(
+        "SELECT pdf, filename FROM assignment_attachments WHERE assignment_id = ?",
+        (assignment_id,),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="no part attached")
+    return Response(
+        content=bytes(row["pdf"]),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{row["filename"]}"'},
+    )
+
+
+@router.delete("/classrooms/{class_id}/assignments/{assignment_id}/attachment")
+def delete_assignment_attachment(
+    class_id: int,
+    assignment_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Remove the part (teacher only) — e.g. the wrong scan went up."""
+    _require_teacher(conn, class_id, user)
+    _assignment_in_class_or_404(conn, class_id, assignment_id)
+    conn.execute(
+        "DELETE FROM assignment_attachments WHERE assignment_id = ?", (assignment_id,)
+    )
+    return {"ok": True}
 
 
 # How many days of per-day minutes come back with each student. A fortnight is
