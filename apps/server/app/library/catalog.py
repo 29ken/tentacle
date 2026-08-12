@@ -212,6 +212,24 @@ def _filters(
     return clauses, params
 
 
+# Ordering query words by rarity only has to separate "carries the query" from
+# "carries nothing" — an exact count(*) over a 227k-row FTS table is a full scan,
+# so stop counting at the cap. Terms that reach it are interchangeably common.
+_DF_CAP = 200
+
+
+def _doc_freq(
+    conn: sqlite3.Connection, term: str, clauses: list[str], params: list
+) -> int:
+    """How many rows the prefix ``term`` matches, counted no further than ``_DF_CAP``."""
+    extra = "".join(f" AND {c}" for c in clauses)
+    row = conn.execute(
+        f"SELECT count(*) FROM (SELECT 1 FROM scores WHERE scores MATCH ?{extra} LIMIT ?)",
+        (f"{term}*", *params, _DF_CAP),
+    ).fetchone()
+    return int(row[0])
+
+
 def _run_match(
     conn: sqlite3.Connection,
     match: str,
@@ -249,8 +267,9 @@ def search(
     Matching strategy, designed to "just find it":
       * each word is a **prefix** term (``moon`` matches "Moonlight");
       * words are first ANDed (all must match) for precision;
-      * if that finds nothing, retry with **OR** (any word) so a too-specific
-        multi-word query still returns near-matches.
+      * if that finds nothing, retry ANDed minus the **commonest** word, then the
+        two commonest, and so on — so a too-specific query still finds near-matches
+        while the rarest, most distinctive word stays required throughout.
     The FTS5 tokenizer also folds accents, so "dvorak" matches "Dvořák".
     ``source`` optionally restricts to one provider. ``sort`` is one of SORTS
     ("relevance" | "composer" | "title"). The category filters ``instrument``
@@ -274,13 +293,35 @@ def search(
         return [dict(r) for r in cur.fetchall()], int(total)
 
     order_by = _order_by(sort, True)
+    terms = list(dict.fromkeys(terms))  # a repeated word adds nothing to an AND
     rows, total = _run_match(
         conn, " ".join(f"{t}*" for t in terms), clauses, fparams, per_page, offset, order_by
     )
-    if total == 0 and len(terms) > 1:  # loosen: any word instead of all
-        rows, total = _run_match(
-            conn, " OR ".join(f"{t}*" for t in terms), clauses, fparams, per_page, offset, order_by
-        )
+    if total == 0 and len(terms) > 1:
+        # Loosen — but never by dropping the word that IS the query. This used to
+        # OR every term, so "sibelius violin concerto" (the catalog has no
+        # Sibelius) matched anything with "violin" OR "concerto": ~1200 rows, not
+        # one of them Sibelius. Instead drop the COMMONEST word first and keep the
+        # rest ANDed, so the rarest, most distinctive word stays required all the
+        # way down. When nothing matches it, no results is the honest answer — and
+        # the live providers (IMSLP) still get their say alongside us.
+        dfs = {t: _doc_freq(conn, t, clauses, fparams) for t in terms}
+        # One exception: a bare number the catalog has never seen ("op 27" against
+        # a row titled plain "Moonlight Sonata") is a detail of the query, not its
+        # subject, and requiring it would sink an otherwise perfect match. Absent
+        # WORDS are the opposite — "sibelius" is the entire point of that query.
+        kept = [t for t in terms if dfs[t] or not t.isdigit()]
+        by_df = sorted(kept, key=lambda t: -dfs[t])
+        # Dropping nothing is the AND we just ran — retry it only if the line above
+        # actually removed a term, which makes it a query we haven't tried yet.
+        for drop in range(0 if len(kept) < len(terms) else 1, len(by_df)):
+            rows, total = _run_match(
+                conn,
+                " ".join(f"{t}*" for t in by_df[drop:]),
+                clauses, fparams, per_page, offset, order_by,
+            )
+            if total:
+                break
     return rows, total
 
 
