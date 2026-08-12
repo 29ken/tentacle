@@ -7,6 +7,7 @@ import AudioToolbox
 import AutomaticAssessmentConfiguration
 import AVFoundation
 import Capacitor
+import PDFKit
 import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
@@ -659,8 +660,20 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
     /// browse/disclaimer pages. Set from the navigation RESPONSE (the only place the
     /// content type is known) and applied when the load finishes.
     private var scoreOnScreen = false
+    /// Set when a navigation is handed to WKDownload, so the -999 "cancelled" that follows
+    /// is read as "the download took it" rather than as a failure worth reporting.
+    private var expectingDownload = false
     private var downloadURL: URL?
     private var downloadName = "score.pdf"
+    /// Percentage under the top bar. A 65-page IMSLP scan is tens of MB off a slow host, so
+    /// the difference between "working" and "hung" is a number that moves — without one, the
+    /// only honest reading of a long wait is that the app is broken.
+    private weak var progressView: UIProgressView?
+    private var pageProgressObs: NSKeyValueObservation?
+    private var downloadProgressObs: NSKeyValueObservation?
+    /// The preview shown after a download (PDFKit, over the webview) — kept so Save can be
+    /// presented from the TOP of the stack rather than from a controller that's covered.
+    private weak var previewVC: UIViewController?
 
     /// Present IMSLP's page. Resolves once with { status }: "saved" (carries base64 +
     /// filename), "files" (handed to the share sheet), or "cancelled" (closed).
@@ -711,15 +724,20 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
             self.saveBtn = save
             self.scoreOnScreen = false
             let hint = UILabel()
-            hint.text = "Find a score to save"
+            hint.text = "Open a score — it downloads here"
             hint.font = .systemFont(ofSize: 12)
             hint.textColor = .secondaryLabel
             hint.textAlignment = .center
             self.hintLabel = hint
 
-            for v in [bar, web, close, save, hint] { v.translatesAutoresizingMaskIntoConstraints = false }
+            let progress = UIProgressView(progressViewStyle: .bar)
+            progress.isHidden = true
+            self.progressView = progress
+
+            for v in [bar, web, close, save, hint, progress] { v.translatesAutoresizingMaskIntoConstraints = false }
             vc.view.addSubview(web)
             vc.view.addSubview(bar)
+            vc.view.addSubview(progress)
             bar.addSubview(close)
             bar.addSubview(save)
             bar.addSubview(hint)
@@ -740,7 +758,19 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
                 web.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor),
                 web.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor),
                 web.bottomAnchor.constraint(equalTo: vc.view.bottomAnchor),
+                progress.topAnchor.constraint(equalTo: bar.bottomAnchor),
+                progress.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor),
+                progress.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor),
+                progress.heightAnchor.constraint(equalToConstant: 2),
             ])
+
+            // Page loads report their own progress; downloads report theirs separately (see
+            // `download(_:decideDestinationUsing:)`). Both drive the same bar.
+            self.pageProgressObs = web.observe(\.estimatedProgress, options: [.new]) { [weak self] w, _ in
+                guard let self, self.downloadProgressObs == nil else { return } // a download owns the bar
+                self.showProgress(w.estimatedProgress, w.isLoading, "Loading")
+            }
+
             web.load(URLRequest(url: url))
             self.webVC = vc
             // Present from the TOP-MOST controller: if bridge.viewController already has
@@ -755,11 +785,42 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
         }
     }
 
+    // MARK: - Progress + presentation helpers
+
+    /// Drive the thin bar under the top bar, and put the same number in words above it.
+    /// `active` false parks the bar out of sight — one left at 100% reads as "still going".
+    /// A fraction of 0 with no total (an indeterminate download) shows the word alone.
+    private func showProgress(_ fraction: Double, _ active: Bool, _ verb: String) {
+        guard let bar = progressView else { return }
+        bar.isHidden = !active
+        bar.setProgress(Float(fraction), animated: active)
+        guard active else { return }
+        hintLabel?.text = fraction > 0 ? "\(verb)… \(Int(fraction * 100))%" : "\(verb)…"
+    }
+
+    /// The bar's resting text: where you are, or what to do. Restores after anything that
+    /// leaves a transient status behind.
+    private func restHint() {
+        progressView?.isHidden = true
+        hintLabel?.text = captureWeb?.url?.host ?? "Open a score — it downloads here"
+    }
+
+    /// Anything modal must be presented from the TOP of the stack: presenting from a
+    /// controller that already has something over it is a silent no-op — the same trap
+    /// `present()` documents, and the reason a Save sheet could never appear over the preview.
+    private func topVC() -> UIViewController? {
+        guard var top: UIViewController = webVC else { return nil }
+        while let above = top.presentedViewController { top = above }
+        return top
+    }
+
     @objc private func closeTapped() {
         finish(["status": "cancelled"])
     }
 
-    /// Download whatever score is on screen right now → WKDownloadDelegate → save choice.
+    /// Download whatever score is on screen right now → WKDownloadDelegate → preview + save.
+    /// Only reachable for something the webview rendered inline; PDFs take the download path
+    /// straight off their response (see `decidePolicyFor navigationResponse`).
     @objc private func saveTapped() {
         guard let web = captureWeb, let url = web.url else { return }
         hintLabel?.text = "Downloading…"
@@ -773,24 +834,39 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
     public func webView(_ webView: WKWebView,
                         decidePolicyFor navigationResponse: WKNavigationResponse,
                         decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-        // Download what the webview can't render inline (PDFs, .mxl/.zip); everything
-        // else (IMSLP's own disclaimer/timer pages) renders so the user can drive it.
-        // Let PDFs (and pages) DISPLAY so you can see the score; only auto-download what
-        // the webview can't render (e.g. a .mxl / zip). The ⬇ Save button downloads on demand.
+        // A score DOWNLOADS; only IMSLP's own browse/disclaimer/timer pages render, so the
+        // user can drive them.
         //
-        // This response is also the only place the CONTENT TYPE is known, so it decides
-        // whether the Save button belongs on screen: a score is a PDF (shown inline) or
-        // anything the webview can't render (a .mxl/zip, which downloads anyway). An
-        // ordinary IMSLP HTML page is neither, and must not offer "Save".
+        // PDFs used to be allowed to display inline, on the reasonable-sounding grounds that
+        // seeing the score before saving it is the point. WKWebView's PDF viewer, though, has
+        // to hold the WHOLE document before it draws page one — and a 65-page IMSLP scan is
+        // tens of MB of JPEG2000. So the preview sat on "Loading…" for the entire fetch with
+        // no progress, and often never arrived at all: the web content process gets memory-
+        // killed part-way and the label simply never changes again. Worse, Save was hidden
+        // until `didFinish`, so a preview that never finished took saving down with it — the
+        // file was unreachable by any route.
+        //
+        // Downloading instead fixes all of it at once: WKDownload reports real byte progress,
+        // the bytes land in a file rather than a render process that can be jetsammed, and
+        // the preview afterwards is PDFKit reading that file — which pages lazily, so 65
+        // pages open as fast as one. The download IS the save, so nothing is gated on a view.
+        //
+        // Main frame only: a PDF inside a subframe is part of a page, not a download.
+        let mime = navigationResponse.response.mimeType ?? ""
+        let isScore = mime == "application/pdf" || !navigationResponse.canShowMIMEType
         if navigationResponse.isForMainFrame {
-            let mime = navigationResponse.response.mimeType ?? ""
-            scoreOnScreen = mime == "application/pdf" || !navigationResponse.canShowMIMEType
+            scoreOnScreen = isScore
+            if isScore {
+                expectingDownload = true
+                decisionHandler(.download)
+                return
+            }
         }
         decisionHandler(navigationResponse.canShowMIMEType ? .allow : .download)
     }
 
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        hintLabel?.text = "Loading…"
+        showProgress(0, true, "Loading")
         // Assume "not a score" until this navigation's response says otherwise, so the
         // button can't linger from the previous page.
         scoreOnScreen = false
@@ -798,16 +874,39 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        progressView?.isHidden = true
         saveBtn?.isHidden = !scoreOnScreen
         hintLabel?.text = scoreOnScreen
             ? "Tap Save to keep this score"
-            : (webView.url?.host ?? "Find a score to save")
+            : (webView.url?.host ?? "Open a score — it downloads here")
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        // Cancelled (-999) is normal when we convert a navigation into a download.
-        if (error as NSError).code != NSURLErrorCancelled {
-            hintLabel?.text = "Couldn't load: \(error.localizedDescription)"
+        // Cancelled (-999) is normal when we convert a navigation into a download — the
+        // download's own status then owns the bar, so leave it alone. But when nothing took
+        // the navigation over, this used to fall through having changed NOTHING, stranding
+        // the word "Loading…" on screen with no load behind it. That silent leftover is what
+        // a stuck-forever import looks like from the outside; clear it.
+        if (error as NSError).code == NSURLErrorCancelled {
+            if !expectingDownload { restHint() }
+            return
+        }
+        progressView?.isHidden = true
+        hintLabel?.text = "Couldn't load: \(error.localizedDescription)"
+    }
+
+    /// The web content process died — almost always memory, and almost always a big scan.
+    /// Nothing else notices: the view goes blank and every other callback stays silent, so
+    /// without this the bar keeps whatever it last said forever. Reload the page we were on
+    /// (blank with no explanation is the worst of both) and say what happened.
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        NSLog("[ImslpCapture] web content process terminated — reloading")
+        progressView?.isHidden = true
+        hintLabel?.text = "That page was too big to show — reloading"
+        if webView.url != nil {
+            webView.reload()
+        } else if let call = pendingCall, let urlStr = call.getString("url"), let url = URL(string: urlStr) {
+            webView.load(URLRequest(url: url)) // nothing to reload — go back to where we started
         }
     }
 
@@ -815,12 +914,25 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
                         navigationResponse: WKNavigationResponse,
                         didBecome download: WKDownload) {
         download.delegate = self
+        watch(download)
     }
 
     public func webView(_ webView: WKWebView,
                         navigationAction: WKNavigationAction,
                         didBecome download: WKDownload) {
         download.delegate = self
+        watch(download)
+    }
+
+    /// Report a download's real byte progress. This is the number that was missing: the file
+    /// is fetched exactly once, and while it arrives the bar counts instead of sitting still.
+    private func watch(_ download: WKDownload) {
+        expectingDownload = false
+        downloadProgressObs = download.progress.observe(\.fractionCompleted, options: [.new]) {
+            [weak self] p, _ in
+            DispatchQueue.main.async { self?.showProgress(p.fractionCompleted, true, "Downloading") }
+        }
+        DispatchQueue.main.async { self.showProgress(0, true, "Downloading") }
     }
 
     // MARK: - WKUIDelegate — follow new-window links in place
@@ -855,23 +967,145 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
     }
 
     public func downloadDidFinish(_ download: WKDownload) {
-        DispatchQueue.main.async { self.offerSaveChoice() }
+        DispatchQueue.main.async {
+            self.downloadProgressObs = nil
+            self.restHint()
+            // A PDF gets looked at before it's kept — that's what the player asked the app
+            // for. Anything else (a .mxl/zip) has nothing to show, so it goes straight to
+            // the save choice.
+            if self.downloadName.lowercased().hasSuffix(".pdf"), self.downloadURL != nil {
+                self.presentPreview()
+            } else {
+                self.offerSaveChoice()
+            }
+        }
     }
 
     public func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         DispatchQueue.main.async {
+            self.downloadProgressObs = nil
+            self.restHint()
             // Keep the webview open so the player can retry; don't resolve yet.
             let alert = UIAlertController(title: "Download failed",
                                           message: error.localizedDescription, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "OK", style: .default))
-            self.webVC?.present(alert, animated: true)
+            self.topVC()?.present(alert, animated: true)
         }
+    }
+
+    // MARK: - Preview the downloaded file (PDFKit, not the webview)
+
+    /// Show the scan that just landed, read from the FILE — one download serves both the
+    /// look and the save.
+    ///
+    /// PDFKit is what makes 65 pages viable: `PDFDocument` maps the file and renders pages
+    /// as they're scrolled to, so opening is O(1) in page count. WKWebView's viewer, which
+    /// this replaces, needed the whole document resident before drawing anything.
+    private func presentPreview() {
+        guard let host = webVC, let fileURL = downloadURL else { return }
+
+        let vc = UIViewController()
+        vc.modalPresentationStyle = .fullScreen
+        vc.view.backgroundColor = .systemBackground
+
+        let bar = UIView()
+        bar.backgroundColor = .secondarySystemBackground
+        let back = UIButton(type: .system)
+        back.setTitle("✕", for: .normal)
+        back.titleLabel?.font = .systemFont(ofSize: 18, weight: .semibold)
+        back.addTarget(self, action: #selector(previewCloseTapped), for: .touchUpInside)
+        let save = UIButton(type: .system)
+        save.setTitle("⬇ Save", for: .normal)
+        save.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
+        save.addTarget(self, action: #selector(previewSaveTapped), for: .touchUpInside)
+        let name = UILabel()
+        name.text = downloadName
+        name.font = .systemFont(ofSize: 12)
+        name.textColor = .secondaryLabel
+        name.textAlignment = .center
+        name.lineBreakMode = .byTruncatingMiddle
+
+        let body = UIView()
+        if let doc = PDFDocument(url: fileURL) {
+            let pdf = PDFView()
+            pdf.document = doc
+            pdf.autoScales = true
+            pdf.displayMode = .singlePageContinuous
+            pdf.displayDirection = .vertical
+            pdf.backgroundColor = .systemGray5
+            pdf.translatesAutoresizingMaskIntoConstraints = false
+            body.addSubview(pdf)
+            NSLayoutConstraint.activate([
+                pdf.topAnchor.constraint(equalTo: body.topAnchor),
+                pdf.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+                pdf.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+                pdf.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+            ])
+        } else {
+            // Unreadable here doesn't mean unusable — the app's own reader may still open it,
+            // and refusing to save on our own preview's say-so would strand a good file.
+            let msg = UILabel()
+            msg.text = "Can't show this one — you can still save it."
+            msg.font = .systemFont(ofSize: 15)
+            msg.textColor = .secondaryLabel
+            msg.textAlignment = .center
+            msg.numberOfLines = 0
+            msg.translatesAutoresizingMaskIntoConstraints = false
+            body.addSubview(msg)
+            NSLayoutConstraint.activate([
+                msg.centerXAnchor.constraint(equalTo: body.centerXAnchor),
+                msg.centerYAnchor.constraint(equalTo: body.centerYAnchor),
+                msg.leadingAnchor.constraint(greaterThanOrEqualTo: body.leadingAnchor, constant: 24),
+                msg.trailingAnchor.constraint(lessThanOrEqualTo: body.trailingAnchor, constant: -24),
+            ])
+        }
+
+        for v in [bar, body, back, save, name] { v.translatesAutoresizingMaskIntoConstraints = false }
+        vc.view.addSubview(body)
+        vc.view.addSubview(bar)
+        bar.addSubview(back)
+        bar.addSubview(save)
+        bar.addSubview(name)
+        NSLayoutConstraint.activate([
+            bar.topAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.topAnchor),
+            bar.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor),
+            bar.heightAnchor.constraint(equalToConstant: 44),
+            back.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 16),
+            back.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            save.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -16),
+            save.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            name.centerXAnchor.constraint(equalTo: bar.centerXAnchor),
+            name.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            name.leadingAnchor.constraint(greaterThanOrEqualTo: back.trailingAnchor, constant: 8),
+            name.trailingAnchor.constraint(lessThanOrEqualTo: save.leadingAnchor, constant: -8),
+            body.topAnchor.constraint(equalTo: bar.bottomAnchor),
+            body.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor),
+            body.bottomAnchor.constraint(equalTo: vc.view.bottomAnchor),
+        ])
+
+        previewVC = vc
+        host.present(vc, animated: true)
+    }
+
+    /// Back to browsing. The downloaded file stays on disk until the capture ends or the next
+    /// download replaces it, so closing the preview costs nothing but the view.
+    @objc private func previewCloseTapped() {
+        previewVC?.dismiss(animated: true)
+        previewVC = nil
+    }
+
+    @objc private func previewSaveTapped() {
+        offerSaveChoice()
     }
 
     // MARK: - Save choice (Ken's two options: into the app, or to Files)
 
     private func offerSaveChoice() {
-        guard let vc = webVC, let fileURL = downloadURL else { return }
+        // From the TOP of the stack, which is the preview when one is open — a sheet aimed at
+        // a covered controller never appears.
+        guard let vc = topVC(), let fileURL = downloadURL else { return }
         let sheet = UIAlertController(title: downloadName, message: nil, preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: "Save to Tentacle", style: .default) { _ in
             guard let data = try? Data(contentsOf: fileURL) else {
@@ -905,6 +1139,13 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
         DispatchQueue.main.async {
             guard let call = self.pendingCall else { return }
             self.pendingCall = nil
+            // Stop observing before the views go: a KVO token outliving its object is the
+            // one way this teardown can crash.
+            self.pageProgressObs = nil
+            self.downloadProgressObs = nil
+            self.expectingDownload = false
+            self.previewVC = nil
+            // Dismissing the webview takes the preview (presented over it) with it.
             self.webVC?.dismiss(animated: true)
             self.webVC = nil
             if let url = self.downloadURL {
