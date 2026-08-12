@@ -9166,6 +9166,37 @@ html.dark {
   opacity: 0.85;
 }
 
+/* The + that opens "join / create a class". Your classes are what you came to the
+   tab for, so the ways IN dock as one floating button in the thumb's corner
+   instead of a panel pushing the list down the page. It clears the tab bar the way
+   the library's action bar does, and sits BEHIND it (z-index under 50) — it never
+   overlaps, being right of the raised Karaoke circle and above the bar.
+   It must also live outside the pull-to-refresh wrapper in the DOM: that wrapper
+   transforms while you pull, and a transformed ancestor would become this fixed
+   button's containing block and drag it down the screen with the page. */
+.class-fab {
+  position: fixed;
+  right: max(16px, env(safe-area-inset-right, 0px));
+  bottom: calc(16px + var(--nav-h) + env(safe-area-inset-bottom, 0px));
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: none;
+  border-radius: 50%; /* true circle — --shape-full is 2px (sharp), not a pill */
+  background: var(--accent-community);
+  color: #fff;
+  box-shadow: var(--elev-2);
+  cursor: pointer;
+  transition: transform 140ms var(--spring, ease);
+}
+.class-fab:active {
+  transform: scale(0.92);
+}
+
 /* --- Class screen: hero banner + Stream/Classwork/People/Grades tabs ------- */
 /* Google Classroom's hero: a tall colour band with the class name large in the
    top-left corner, its themed artwork bled off the right edge, and the one
