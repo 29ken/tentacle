@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { Capacitor } from "@capacitor/core";
 import { App } from "./App.tsx";
 import { QuestToaster } from "./quests/widgets.tsx";
+import { StreakRestorePrompt } from "./quests/StreakRestorePrompt.tsx";
 import { DiagnosticBanner } from "./onboarding/Diagnostic.tsx";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { apiBaseUrl } from "./api/client.ts";
@@ -61,6 +62,10 @@ createRoot(rootEl).render(
       {/* Celebration toasts (quest done / badge earned / streak extended) —
           outside App so page-turn transitions never unmount one mid-show. */}
       <QuestToaster />
+      {/* The freeze-spending moment: a broken streak offered back. Mounted here
+          so it holds over any tab, and layered under the boot veil so a launch
+          never opens on top of it. */}
+      <StreakRestorePrompt />
       {/* Cold-start skill-check notification — mounted here (not inside App) so it
           drops down on every launch, over any tab or pushed view, until it's done. */}
       <DiagnosticBanner />

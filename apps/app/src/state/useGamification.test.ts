@@ -5,7 +5,7 @@
  * environment exercises exactly that path.
  */
 import { beforeEach, describe, expect, it } from "vitest";
-import { runId, type PracticeRun } from "./history.ts";
+import { restoreOffer, runId, type PracticeRun } from "./history.ts";
 import { emptyTotals } from "./achievements.ts";
 import { QUEST_POOL } from "./quests.ts";
 import { useGamification } from "./useGamification.ts";
@@ -39,6 +39,7 @@ beforeEach(() => {
     freezes: 0,
     freezeMonth: "",
     frozenDays: [],
+    declinedRestore: "",
     celebrations: [],
   });
 });
@@ -116,28 +117,71 @@ describe("useGamification.sync", () => {
     expect(useGamification.getState().celebrations).toHaveLength(n - 1);
   });
 
-  it("grants a monthly freeze and auto-spends it to save a streak across a gap", () => {
-    // A 2-day streak (9th + 10th), the 11th missed, syncing on the 12th.
+  it("grants the monthly freeze but never spends it on its own", () => {
+    // A 2-day streak (9th + 10th), the 11th missed, syncing on the 12th — the
+    // exact shape a freeze can save. sync() must still leave the bank alone:
+    // spending is the player's call, via StreakRestorePrompt.
     const days = [9, 10].map((d) => run({ date: new Date(2026, 5, d, 19).toISOString() }));
     useGamification.getState().sync(days, NOW);
     const s = useGamification.getState();
-    expect(s.frozenDays).toContain("2026-06-11"); // the gap day was frozen
-    expect(s.freezes).toBe(0); // the month's one freeze was spent
+    expect(s.freezes).toBe(1); // granted…
+    expect(s.frozenDays).toHaveLength(0); // …and untouched
     expect(s.freezeMonth).toBe("2026-06");
-    expect(s.celebrations.some((c) => c.title === "Streak saved!")).toBe(true);
-
-    // Re-syncing is idempotent — the day isn't frozen twice.
-    useGamification.getState().sync(days, NOW);
-    expect(useGamification.getState().frozenDays.filter((d) => d === "2026-06-11")).toHaveLength(1);
+    expect(s.celebrations.some((c) => c.title === "Streak saved!")).toBe(false);
   });
 
-  it("does not spend a freeze when practice is unbroken", () => {
-    const days = [11, 12].map((d) => run({ date: new Date(2026, 5, d, 9).toISOString() }));
-    useGamification.getState().sync(days, NOW);
+  it("grants at most one freeze a month, capped at three", () => {
+    useGamification.getState().sync([run()], NOW);
+    expect(useGamification.getState().freezes).toBe(1);
+    useGamification.getState().sync([run()], NOW); // same month, no second grant
+    expect(useGamification.getState().freezes).toBe(1);
+
+    for (const m of [6, 7, 8, 9]) {
+      useGamification.getState().sync([run()], new Date(2026, m, 3, 12));
+    }
+    expect(useGamification.getState().freezes).toBe(3); // MAX_FREEZES
+  });
+
+  it("restoreStreak spends one freeze per day and banks the streak", () => {
+    // 2-day streak (9th + 10th), the 11th missed — a 1-freeze restore.
+    const runs = [9, 10].map((d) => run({ date: new Date(2026, 5, d, 19).toISOString() }));
+    useGamification.setState({ freezes: 2 });
+    const offer = restoreOffer(runs, new Set(), 2, NOW)!;
+    expect(offer.days).toEqual(["2026-06-11"]);
+
+    useGamification.getState().restoreStreak(offer);
     const s = useGamification.getState();
-    expect(s.frozenDays).toHaveLength(0);
-    expect(s.freezes).toBe(1); // granted but unspent
+    expect(s.freezes).toBe(1); // one day, one freeze
+    expect(s.frozenDays).toContain("2026-06-11");
+    expect(s.bestStreak).toBe(2);
+    expect(s.celebrations.some((c) => c.title === "Streak restored!")).toBe(true);
   });
+
+  it("restoreStreak refuses an offer the bank can't cover", () => {
+    useGamification.setState({ freezes: 1 });
+    useGamification.getState().restoreStreak({
+      days: ["2026-06-11", "2026-06-10"],
+      streak: 4,
+      anchor: "2026-06-09",
+    });
+    const s = useGamification.getState();
+    expect(s.freezes).toBe(1); // untouched
+    expect(s.frozenDays).toHaveLength(0);
+  });
+
+  it("declineRestore silences the offer for the streak that ended, as the gap widens", () => {
+    const runs = [9, 10].map((d) => run({ date: new Date(2026, 5, d, 19).toISOString() }));
+    const offer = restoreOffer(runs, new Set(), 3, NOW)!;
+    useGamification.getState().declineRestore(offer.anchor);
+    expect(useGamification.getState().declinedRestore).toBe("2026-06-10");
+
+    // A day later the gap is wider, but it's the same broken streak — the same
+    // anchor — so the refusal still covers it and we don't re-ask.
+    const later = restoreOffer(runs, new Set(), 3, new Date(2026, 5, 13, 12))!;
+    expect(later.days).toHaveLength(2);
+    expect(later.anchor).toBe(useGamification.getState().declinedRestore);
+  });
+
 
   it("cheers a level-up when XP crosses a level boundary", () => {
     useGamification.setState({ xp: 95, lastSync: "2026-06-01T00:00:00.000Z" });

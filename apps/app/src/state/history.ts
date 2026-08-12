@@ -436,6 +436,23 @@ export function monthOf(iso: string): string {
 }
 
 /**
+ * The most recent day (YYYY-MM-DD) that has a run, or "" when there are none.
+ *
+ * This is the stable identity of a broken streak: the gap after it widens with
+ * every day that passes, but the day the streak ended does not. A declined
+ * restore offer is remembered by this day, so "no thanks" sticks instead of
+ * being re-asked tomorrow with a one-day-longer gap.
+ */
+export function lastPracticedDay(runs: PracticeRun[]): string {
+  let out = "";
+  for (const r of runs) {
+    const d = dayOf(r.date);
+    if (d > out) out = d;
+  }
+  return out;
+}
+
+/**
  * Consecutive practice days ending today (or yesterday — practicing daily at
  * 9pm shouldn't read as a broken streak at 8am). 0 when the streak is broken.
  *
@@ -494,11 +511,15 @@ export function missedDays(
 }
 
 /**
- * Which missed days to auto-freeze to preserve an existing streak, given the
- * freezes on hand. Returns [] when there's nothing worth saving: practiced
- * recently (no gap), no real streak behind the gap (< 2 days), or the gap is
- * wider than the freezes available — a partial bridge can't save the streak,
- * so spending freezes on it would just waste them.
+ * Which missed days a restore would cover, given the freezes on hand. Returns
+ * [] when there's nothing worth saving: practiced recently (no gap), no real
+ * streak behind the gap (< 2 days), or the gap is wider than the freezes
+ * available — a partial bridge can't save the streak, so spending freezes on
+ * it would just waste them.
+ *
+ * One freeze buys one missed day, so the bank has to cover the whole gap: a
+ * single freeze answers a one-day slip, and only a full bank (3) reaches a
+ * three-day absence.
  */
 export function planFreezes(
   runs: PracticeRun[],
@@ -512,6 +533,34 @@ export function planFreezes(
   const bridged = new Set([...frozen, ...gap]);
   if (streakDays(runs, now, bridged) < 2) return []; // a 1-day "streak" isn't worth a freeze
   return gap;
+}
+
+/** A streak the player can buy back, and what it would cost. */
+export interface RestoreOffer {
+  /** Missed days the freezes would cover, yesterday-first. One freeze each. */
+  days: string[];
+  /** The streak that survives if the offer is taken. */
+  streak: number;
+  /** Day the broken streak ended — the offer's stable identity (see
+   *  lastPracticedDay), so a decline can be remembered. */
+  anchor: string;
+}
+
+/**
+ * The restore the player would be offered right now, or null when there's
+ * nothing to offer. Pure, so the prompt and the tests agree on the rules and
+ * planFreezes stays the single place that decides what a freeze can save.
+ */
+export function restoreOffer(
+  runs: PracticeRun[],
+  frozen: ReadonlySet<string>,
+  freezesAvailable: number,
+  now: Date = new Date(),
+): RestoreOffer | null {
+  const days = planFreezes(runs, frozen, freezesAvailable, now);
+  if (days.length === 0) return null;
+  const bridged = new Set([...frozen, ...days]);
+  return { days, streak: streakDays(runs, now, bridged), anchor: lastPracticedDay(runs) };
 }
 
 /** Tiny unique-enough id without pulling a dependency. */
