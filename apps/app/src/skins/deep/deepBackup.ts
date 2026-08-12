@@ -13,7 +13,10 @@
  * device coming back online can't undo anything.
  *
  * Inky's LOOK is deliberately not here — it's a display preference, device-local
- * like the skin and theme (see useInkyLook).
+ * like the skin and theme (see useInkyLook). What he WEARS is different: an
+ * accessory was bought with practice, so it travels with the player like any
+ * other earned thing (see glimmers — only the spending is stored, the balance
+ * derives itself).
  */
 import { emptyAwards, type AwardsState, type PieceProgress } from "./awards.ts";
 import { emptyLedger, type DeepLedger } from "./deepState.ts";
@@ -21,10 +24,12 @@ import { emptyLedger, type DeepLedger } from "./deepState.ts";
 export interface DeepBackup {
   ledger: DeepLedger;
   awards: AwardsState;
+  /** Accessory ids bought with glimmers. */
+  unlocked: string[];
 }
 
 export function emptyDeepBackup(): DeepBackup {
-  return { ledger: emptyLedger(), awards: emptyAwards() };
+  return { ledger: emptyLedger(), awards: emptyAwards(), unlocked: [] };
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
@@ -84,6 +89,7 @@ export function normalizeDeepBackup(data: unknown): DeepBackup {
       lastWeek: str(a.lastWeek),
       collected: strList(a.collected),
     },
+    unlocked: strList(d.unlocked),
   };
 }
 
@@ -137,5 +143,7 @@ export function mergeDeepBackups(a: DeepBackup, b: DeepBackup): DeepBackup {
             : b.awards.lastWeek,
       collected: union(a.awards.collected, b.awards.collected),
     },
+    // Bought on either device, owned on both — nothing is ever repossessed.
+    unlocked: union(a.unlocked, b.unlocked),
   };
 }

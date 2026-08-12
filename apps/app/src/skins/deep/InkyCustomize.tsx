@@ -1,18 +1,25 @@
 /**
- * "Your Inky" — the customization sheet. Colour, and a face built from parts:
- * eyes, mouth, cheeks, a hat and an extra, mixed and matched.
+ * "Your Inky" — the customization sheet, and the only place glimmers are spent.
  *
- * Deliberately not a shop: nothing here is priced, timed, or randomised.
- * Everything is unlocked from the first visit.
+ * His FACE is free: eyes, mouth, cheeks and colour cost nothing and always
+ * have, so a new player can look like themselves on the first visit. The hats
+ * and extras are the earned axis — bought with glimmers, which come from
+ * practice and practice alone (the den's treasures are prestige, not money).
  *
- * Colour and a built face combine freely: the parts sit on his own render with
- * the painted face erased, and there is one of those per colourway.
+ * Never a shop in the bad sense: nothing is priced in money, timed, or
+ * randomised, and an accessory bought is owned forever.
+ *
+ * Anything already being worn keeps working whatever the wallet says — the
+ * gate is on CHOOSING, not on rendering, so nobody's Inky is undressed by an
+ * update.
  */
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeftIcon } from "../../ui/icons.tsx";
-import { selectionChanged, tapLight } from "../../ui/haptics.ts";
+import { notifySuccess, selectionChanged, tapLight } from "../../ui/haptics.ts";
+import { useStudioSession } from "../../state/useStudioSession.ts";
 import { InkyImage, useInkyLooks } from "./InkyHero.tsx";
+import { balanceOf, priceOf, useGlimmers } from "./glimmers.ts";
 import { COLORWAYS, useInkyLook } from "./useInkyLook.ts";
 import {
   CHEEK_PARTS,
@@ -28,22 +35,29 @@ import {
 
 type Kind = "eye" | "mouth" | "cheek" | "hat" | "cos";
 
-/** One row of parts. `optional` adds a "None" tile — a hat can be taken off. */
+/** One row of parts. `optional` adds a "None" tile — a hat can be taken off.
+ *  `priced` makes the row earned: locked tiles show what they cost. */
 function PartRow({
   label,
   kind,
   slot,
   options,
   optional = false,
+  priced = false,
+  balance = 0,
 }: {
   label: string;
   kind: Kind;
   slot: keyof Face;
   options: PartOption[];
   optional?: boolean;
+  priced?: boolean;
+  balance?: number;
 }) {
   const chosen = useInkyLook((s) => s.face[slot]);
   const setPart = useInkyLook((s) => s.setPart);
+  const unlocked = useGlimmers((s) => s.unlocked);
+  const buy = useGlimmers((s) => s.buy);
   return (
     <section className="ink-cust-section" aria-label={label}>
       <span className="sk-label">{label}</span>
@@ -62,21 +76,44 @@ function PartRow({
             <span className="ink-part-name">None</span>
           </button>
         )}
-        {options.map((o) => (
-          <button
-            key={o.id}
-            role="radio"
-            aria-checked={chosen === o.id}
-            className={["ink-part", chosen === o.id ? "is-on" : ""].join(" ")}
-            onClick={() => {
-              selectionChanged();
-              setPart(slot, o.id);
-            }}
-          >
-            <img className="ink-part-art" src={partThumb(kind, o.id)} alt="" draggable={false} />
-            <span className="ink-part-name">{o.name}</span>
-          </button>
-        ))}
+        {options.map((o) => {
+          // worn already counts as yours, whatever the ledger says
+          const owned = !priced || unlocked.includes(o.id) || chosen === o.id;
+          const price = priceOf(o.id);
+          const afford = balance >= price;
+          return (
+            <button
+              key={o.id}
+              role="radio"
+              aria-checked={chosen === o.id}
+              aria-label={owned ? o.name : `${o.name} — ${price} glimmers`}
+              className={[
+                "ink-part",
+                chosen === o.id ? "is-on" : "",
+                owned ? "" : afford ? "is-locked" : "is-locked is-dear",
+              ].join(" ")}
+              onClick={() => {
+                if (owned) {
+                  selectionChanged();
+                  setPart(slot, o.id);
+                  return;
+                }
+                if (!buy(o.id, balance)) return; // not enough yet
+                notifySuccess();
+                setPart(slot, o.id); // wear it the moment it's yours
+              }}
+            >
+              <img className="ink-part-art" src={partThumb(kind, o.id)} alt="" draggable={false} />
+              <span className="ink-part-name">{o.name}</span>
+              {!owned && (
+                <span className="ink-part-price">
+                  <i aria-hidden="true">✦</i>
+                  {price}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
     </section>
   );
@@ -89,6 +126,13 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
   const resetFace = useInkyLook((s) => s.resetFace);
   const look = useInkyLooks();
   const built = isCustomised(face);
+
+  // The balance is derived, never banked: what practice has earned, less what
+  // you have spent. Nothing to reconcile, and it is retroactive for free.
+  const totals = useStudioSession((s) => s.totals);
+  const unlocked = useGlimmers((s) => s.unlocked);
+  const balance = balanceOf(totals, unlocked);
+
   const backRef = useRef<HTMLButtonElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -124,6 +168,10 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
           <span className="sk-label">The Deep</span>
           <h1 className="sk-collection-title">Your Inky</h1>
         </div>
+        <span className="ink-purse" aria-label={`${balance} glimmers`}>
+          <i aria-hidden="true">✦</i>
+          {balance}
+        </span>
       </header>
 
       {/* him, wearing whatever is currently chosen */}
@@ -145,8 +193,16 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
       <PartRow label="Eyes" kind="eye" slot="eyes" options={EYE_PARTS} />
       <PartRow label="Mouth" kind="mouth" slot="mouth" options={MOUTH_PARTS} />
       <PartRow label="Cheeks" kind="cheek" slot="cheeks" options={CHEEK_PARTS} />
-      <PartRow label="Hat" kind="hat" slot="hat" options={HAT_PARTS} optional />
-      <PartRow label="Extras" kind="cos" slot="cosmetic" options={COSMETIC_PARTS} optional />
+      <PartRow label="Hat" kind="hat" slot="hat" options={HAT_PARTS} optional priced balance={balance} />
+      <PartRow
+        label="Extras"
+        kind="cos"
+        slot="cosmetic"
+        options={COSMETIC_PARTS}
+        optional
+        priced
+        balance={balance}
+      />
 
       <section className="ink-cust-section" aria-label="Colour">
         <span className="sk-label">Colour</span>
@@ -170,6 +226,11 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
           ))}
         </div>
       </section>
+
+      <p className="den-hint">
+        Glimmers come from practising &mdash; fifteen minutes earns the day, and the longer you play
+        the more you earn.
+      </p>
     </div>,
     document.body,
   );

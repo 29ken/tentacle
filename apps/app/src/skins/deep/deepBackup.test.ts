@@ -17,11 +17,16 @@ import {
 interface BackupOver {
   ledger?: Partial<DeepBackup["ledger"]>;
   awards?: Partial<DeepBackup["awards"]>;
+  unlocked?: string[];
 }
 
 function backup(over: BackupOver = {}): DeepBackup {
   const e = emptyDeepBackup();
-  return { ledger: { ...e.ledger, ...over.ledger }, awards: { ...e.awards, ...over.awards } };
+  return {
+    ledger: { ...e.ledger, ...over.ledger },
+    awards: { ...e.awards, ...over.awards },
+    unlocked: over.unlocked ?? e.unlocked,
+  };
 }
 
 describe("normalizeDeepBackup", () => {

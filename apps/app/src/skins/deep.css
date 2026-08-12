@@ -1555,6 +1555,47 @@ html[data-skin="deep"] .ink-part-none {
   border-radius: 50%;
   border: 1px dashed color-mix(in srgb, currentColor 38%, transparent);
 }
+/* ---- glimmers: the purse, and what a locked accessory costs -------------- */
+html[data-skin="deep"] .ink-purse {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border: 1px solid color-mix(in srgb, var(--sk-hero-glow) 35%, transparent);
+  border-radius: var(--shape-full);
+  background: color-mix(in srgb, #04101c 60%, transparent);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  white-space: nowrap;
+}
+html[data-skin="deep"] .ink-purse i {
+  font-style: normal;
+  color: var(--sk-hero-glow);
+}
+/* a locked tile still shows its art — you can see what you are saving for */
+html[data-skin="deep"] .ink-part.is-locked .ink-part-art {
+  opacity: 0.42;
+  filter: grayscale(0.7);
+}
+/* …and dims further once it is out of reach, so affordable reads at a glance */
+html[data-skin="deep"] .ink-part.is-dear {
+  opacity: 0.65;
+}
+html[data-skin="deep"] .ink-part-price {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--sk-hero-glow);
+}
+html[data-skin="deep"] .ink-part.is-dear .ink-part-price {
+  color: var(--md-on-surface-variant);
+}
+html[data-skin="deep"] .ink-part-price i {
+  font-style: normal;
+}
 html[data-skin="deep"] .ink-part-name {
   font-size: 11px;
   line-height: 1.1;

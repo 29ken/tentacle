@@ -18,6 +18,7 @@
 import { useEffect, useRef } from "react";
 import { community } from "../api/community.ts";
 import { useDeepAwards } from "../skins/deep/awards.ts";
+import { useGlimmers } from "../skins/deep/glimmers.ts";
 import {
   mergeDeepBackups,
   normalizeDeepBackup,
@@ -66,6 +67,7 @@ function localSnapshot(): PracticeSnapshot {
   const h = useHistory.getState();
   const d = useDeepState.getState();
   const a = useDeepAwards.getState();
+  const g = useGlimmers.getState();
   return {
     runs: h.runs,
     sheets: h.sheets,
@@ -86,6 +88,7 @@ function localSnapshot(): PracticeSnapshot {
         lastWeek: a.lastWeek,
         collected: a.collected,
       },
+      unlocked: g.unlocked,
     },
   };
 }
@@ -150,6 +153,7 @@ function applySnapshot(s: PracticeSnapshot): void {
   useHistory.getState().hydrate(s.runs, s.sheets);
   useDeepState.getState().hydrate(s.deep.ledger);
   useDeepAwards.getState().hydrate(s.deep.awards);
+  useGlimmers.getState().hydrate(s.deep.unlocked);
 }
 
 /** Push a snapshot with optimistic concurrency. On a 409 — another device wrote
@@ -256,12 +260,14 @@ export function usePracticeSync(): void {
     // not replay, so the ledger and the hoard push like everything else.
     const unsubDeep = useDeepState.subscribe(schedule);
     const unsubAwards = useDeepAwards.subscribe(schedule);
+    const unsubWallet = useGlimmers.subscribe(schedule);
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
       unsubHistory();
       unsubGamify();
       unsubDeep();
       unsubAwards();
+      unsubWallet();
     };
   }, [token]);
 }
