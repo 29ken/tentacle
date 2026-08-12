@@ -15,8 +15,11 @@ import { ChevronRightIcon, PersonIcon } from "../ui/icons.tsx";
  * a route into the community sign-in. Composes the existing QuestsView +
  * HistoryView so the motivation loop and the trends live in one tab.
  *
- * Tapping the header (when signed in) opens your public Community profile — the
- * name/username/followers view others see, with your badges and repertoire.
+ * Tapping the header (when signed in) opens your public profile — the
+ * name/username/followers view others see, with your badges and repertoire. It
+ * is drawn by Community (a profile is a Community screen) but opens HERE, as a
+ * pushed screen over this tab, beside "Your growth" and "Your playing": it is
+ * your own profile, so it belongs where you tapped, not a tab away.
  *
  * Level, XP, quests and history belong to the account: they show only while
  * signed in. Signed out, the tab is a clean sign-in prompt — no stale numbers

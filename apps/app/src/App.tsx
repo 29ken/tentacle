@@ -26,6 +26,7 @@ import {
   GearIcon,
   MetronomeIcon,
   MicIcon,
+  PersonIcon,
   TargetIcon,
   TuneIcon,
 } from "./ui/icons.tsx";
@@ -94,6 +95,7 @@ type Push =
   | "practiceset"
   | "skills"
   | "growth"
+  | "profile"
   | "lessons";
 
 /** Pushed views where a bad mic setup would corrupt grading — they get the nudge. */
@@ -113,7 +115,7 @@ const BROWSE_PUSHES: Push[] = ["practiceset"];
  * you might be playing with nothing else listening. Everything absent from this
  * list either runs its own mic (tuner, scales, play, bowcheck, soundcheck,
  * lessons — two concurrent mic sessions fight on iOS) or is not a screen anyone
- * practises on (settings, skills, growth, notifications).
+ * practises on (settings, skills, growth, profile, notifications).
  *
  * The metronome IS here, which it could not be while the monitor ran with echo
  * cancellation off: it would have heard the app's own click and billed an empty
@@ -143,6 +145,7 @@ const PUSH_META: Record<Push, PushMeta> = {
   soundcheck: { title: "Sound Check", icon: <TuneIcon />, hue: "violet" },
   skills: { title: "Your playing", icon: <TargetIcon />, hue: "violet" },
   growth: { title: "Your growth", icon: <TargetIcon />, hue: "green" },
+  profile: { title: "Your profile", icon: <PersonIcon />, hue: "blue" },
   lessons: { title: "Lessons", icon: <MicIcon />, hue: "violet" },
 };
 
@@ -254,8 +257,8 @@ export function App() {
     }
     setShowSheetPrompt(false);
   };
-  // Opening tab for Community — "profile" when arriving from the Account header.
-  const [communityTab, setCommunityTab] = useState<"feed" | "people" | "profile">("feed");
+  // Opening tab for Community — "people" when a tapped notification is about a player.
+  const [communityTab, setCommunityTab] = useState<"feed" | "people">("feed");
   // What Community should drill straight into, when it was opened by tapping a
   // notification. Cleared by Community once it has consumed it, so backing out
   // of the profile/class doesn't re-open it.
@@ -362,7 +365,7 @@ export function App() {
     if (t !== tab) track("feature_opened", { feature: t });
     setPushed(null);
     setPushAnim("");
-    // Community always lands on Feed unless opened via openOwnProfile.
+    // Community always lands on Feed unless a notification aimed it elsewhere.
     if (t === "community") setCommunityTab("feed");
     // Any ordinary tab switch leaves the studio's sheet-music detour behind.
     setLibraryFromStudio(false);
@@ -403,16 +406,6 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Account header → your public Community profile (the followers/badges view).
-  const openOwnProfile = () => {
-    if (busy.current) return;
-    setPushed(null);
-    setPushAnim("");
-    setCommunityTab("profile");
-    setTab("community");
-    window.scrollTo(0, 0);
-  };
-
   const push = (p: Push) => {
     if (busy.current || pushed === p) return;
     if (p === "tuner" || p === "metronome") track("feature_opened", { feature: p });
@@ -420,6 +413,13 @@ export function App() {
     setPushAnim(reduceMotion ? "" : "enter");
     window.scrollTo(0, 0);
   };
+
+  // Account header → your public profile (the followers/badges view). It is the
+  // Community *profile*, but it is yours, so it opens as a pushed screen over the
+  // Account tab — like "Your playing" and "Your growth" beside it. It used to
+  // switch tabs, which left your own profile sitting inside Community, one tab
+  // away from where it was tapped, with the Community nav item lit.
+  const openOwnProfile = () => push("profile");
 
   // A file shared into the app ("Copy to Tentacle" on iOS, SEND on Android) is routed by
   // kind. Media lands in usePendingShare → open the Lessons tool, which consumes + clears
@@ -722,6 +722,8 @@ export function App() {
       onLaunchRef: (ref, title) => void launchRef(ref, title),
       onActivityStarted: markRunningStepDone,
       onSignedOut: signOutToWelcome,
+      onSignIn: openWelcome,
+      onPlayScore: playScore,
       onOpenNotificationTarget: openNotificationTarget,
       onPop: pop,
     });
@@ -939,6 +941,11 @@ function pushedNode(
     // step of the given kind, so any route to the activity ticks today's set.
     onActivityStarted: (kind?: StepKind) => void;
     onSignedOut: () => void;
+    /** Open the Welcome (join / sign-in) screen. */
+    onSignIn: () => void;
+    /** Open a library score in the play view — a repertoire piece tapped through
+     *  from a profile into its sheet music. */
+    onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
     /** Open what a tapped notification points at (a profile, a class, the feed). */
     onOpenNotificationTarget: (target: NotificationTarget) => void;
     /** Pop this pushed view — for a screen whose own full-screen surface owns the way out. */
@@ -983,6 +990,14 @@ function pushedNode(
       return <StudentProfileView onLaunchRef={cb.onLaunchRef} />;
     case "growth":
       return <GrowthTimelineView />;
+    case "profile":
+      // Your own public profile, opened from the Account header. It is rendered by
+      // Community — that is where a profile lives, along with its drill-ins
+      // (followers, another player's profile, a repertoire piece) — but on the
+      // "profile" tab, which shows no tab bar, so this screen is only the profile.
+      return (
+        <CommunityView initialTab="profile" onSignIn={cb.onSignIn} onPlayScore={cb.onPlayScore} />
+      );
     case "lessons":
       return <LessonsView />;
   }
