@@ -394,6 +394,10 @@ export interface AssignmentProgressRow {
   late?: boolean;
   /** Whether a teacher hand-marked any of their takes. */
   overridden?: boolean;
+  /** Seconds they've actually PLAYED on this assignment — mic-verified, so a
+   *  part left open on a stand doesn't count. For a PDF part it's the only sign
+   *  of work before the take arrives. Absent from an older server. */
+  practice_seconds?: number;
   /** Lines in the private feedback thread with this student. */
   comment_count?: number;
   comment_last_at?: string | null;
@@ -1531,6 +1535,22 @@ export const community = {
     }
     if (!res.ok) throw new ApiError(`API ${res.status}`, res);
     return res.blob();
+  },
+
+  /** Add seconds of practice to this assignment. ADDS rather than sets — the
+   *  client sends the stretch it just counted, so a dropped request costs one
+   *  go rather than the running total. */
+  addAssignmentPractice(
+    token: string,
+    id: number,
+    assignmentId: number,
+    seconds: number,
+  ): Promise<{ seconds: number }> {
+    return request<{ seconds: number }>(
+      `/community/classrooms/${id}/assignments/${assignmentId}/practice`,
+      token,
+      { method: "POST", body: { seconds } },
+    );
   },
 
   /** Remove the part (teacher only) — e.g. the wrong scan went up. */

@@ -1325,6 +1325,15 @@ def assignment_progress(
             (user["id"], assignment_id),
         )
     }
+    # How long each student has actually practised THIS assignment. For a PDF
+    # part it's the only evidence of work before the take arrives.
+    practice = {
+        r["user_id"]: int(r["seconds"] or 0)
+        for r in conn.execute(
+            "SELECT user_id, seconds FROM assignment_practice WHERE assignment_id = ?",
+            (assignment_id,),
+        )
+    }
     rows = []
     for s in students:
         uid = s["user_id"]
@@ -1356,6 +1365,10 @@ def assignment_progress(
                     assignment["due_at"], mine[-1]["submitted_at"] if mine else None
                 ),
                 "overridden": any(x["override_score"] is not None for x in mine),
+                # Time they've actually spent on this one — mic-verified, so a
+                # part left open on a stand doesn't count. The only sign of work
+                # on a PDF part until the take arrives.
+                "practice_seconds": practice.get(uid, 0),
                 # The private thread with this student on this assignment.
                 "comment_count": (
                     comment_counts[uid]["n"] if uid in comment_counts else 0
@@ -1657,6 +1670,52 @@ def class_grades(
             }
         )
     return {"assignments": assignment_cols, "students": student_rows}
+
+
+class AssignmentPracticeIn(BaseModel):
+    """Seconds of practice to add to this assignment. A single go, not a total —
+    the client sends what it just counted and the server accumulates, so a
+    dropped request loses one stretch rather than resetting the lot."""
+
+    # An hour is already a long single stretch on one part; anything larger is a
+    # client bug or someone poking the endpoint, and is refused rather than
+    # quietly banked.
+    seconds: int = Field(ge=0, le=3600)
+
+
+@router.post("/classrooms/{class_id}/assignments/{assignment_id}/practice")
+def add_assignment_practice(
+    class_id: int,
+    assignment_id: int,
+    body: AssignmentPracticeIn,
+    user: sqlite3.Row = Depends(classroom_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Record time spent practising THIS assignment.
+
+    A PDF part can't be graded, so without this the only evidence a student
+    worked on it is the take they eventually turn in — which is nothing at all
+    until the end. The client only counts time the mic actually heard playing,
+    so a part left open on a music stand doesn't accumulate.
+
+    `classroom_user`: this is schoolwork, and it's exactly the number the
+    teacher is entitled to see (see [[teacher-dashboard]] scope) — so a
+    school-consented under-13 has to be able to record it.
+    """
+    _require_member(conn, class_id, user)
+    _assignment_in_class_or_404(conn, class_id, assignment_id)
+    conn.execute(
+        "INSERT INTO assignment_practice (assignment_id, user_id, seconds, updated_at) "
+        "VALUES (?, ?, ?, ?) ON CONFLICT (assignment_id, user_id) DO UPDATE SET "
+        "seconds = assignment_practice.seconds + excluded.seconds, "
+        "updated_at = excluded.updated_at",
+        (assignment_id, user["id"], body.seconds, cdb.utcnow_iso()),
+    )
+    total = conn.execute(
+        "SELECT seconds FROM assignment_practice WHERE assignment_id = ? AND user_id = ?",
+        (assignment_id, user["id"]),
+    ).fetchone()
+    return {"seconds": int(total["seconds"]) if total else 0}
 
 
 """The teacher's own PDF part — the repertoire case the Library can't serve.

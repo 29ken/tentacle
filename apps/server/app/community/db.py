@@ -423,6 +423,23 @@ def init_db(conn: db_pg.Conn) -> None:
             uploaded_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
             created_at    TEXT NOT NULL
         );
+        -- Time spent practising ONE assignment, as opposed to the per-day total
+        -- in practice_minutes. A PDF part can't be graded, so without this the
+        -- only evidence a student worked on it is the take they eventually turn
+        -- in — nothing at all until the end.
+        --
+        -- Seconds, not minutes: a student practises a part in short goes, and
+        -- rounding each one to a minute either loses most of them or inflates
+        -- them. Accumulated by the client, which only counts time the mic
+        -- actually HEARD playing (studio's loudness gate) — a part left open on
+        -- a stand is not practice.
+        CREATE TABLE IF NOT EXISTS assignment_practice (
+            assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+            user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            seconds       INTEGER NOT NULL DEFAULT 0,
+            updated_at    TEXT NOT NULL,
+            PRIMARY KEY (assignment_id, user_id)
+        );
         -- A Classwork topic: the heading the teacher groups assignments under
         -- ("Scales", "Week 3", …), mirroring Google Classroom's Classwork page.
         -- `position` is the teacher's ordering, oldest heading first by default.

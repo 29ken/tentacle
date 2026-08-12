@@ -18,6 +18,7 @@ import { useEffect, useState } from "react";
 import { community } from "../api/community.ts";
 import { PdfReader } from "../library/PdfReader.tsx";
 import { RecordTurnIn } from "./RecordTurnIn.tsx";
+import { useHeardPractice } from "./useHeardPractice.ts";
 
 /** Where a class part's local import id is remembered, so re-opening it doesn't
  *  download and re-import the same bytes every time. Keyed by assignment. */
@@ -58,6 +59,11 @@ export function PartTurnIn({
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Count what they actually PLAY while the part is on screen, against this
+  // assignment. Only while the reader is open: the recorder owns the mic when
+  // it runs, and two concurrent mic sessions fight on iOS.
+  useHeardPractice({ token, classId, assignmentId, active: open });
 
   // Recover a part imported on an earlier visit, so opening it is instant and
   // any annotations the student made are still on it.
