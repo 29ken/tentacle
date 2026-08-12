@@ -101,7 +101,12 @@ def update_stats(
 @router.put("/me/practice-minutes")
 def update_practice_minutes(
     update: PracticeMinutesUpdate,
-    user: sqlite3.Row = Depends(consented_user),
+    # `classroom_user`, not `consented_user`. How long a student practised is the
+    # one number their teacher is entitled to see (classroom.py class_students),
+    # so a school-consented under-13 has to be able to record it. On the strict
+    # gate the teacher's roster showed 0 minutes for every child in the class —
+    # silently, while working for everyone 13+.
+    user: sqlite3.Row = Depends(classroom_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Upsert the device's recent per-day practised minutes (keep the MAX per day).
@@ -130,7 +135,10 @@ def update_practice_minutes(
 @router.get("/me/practice-minutes")
 def read_practice_minutes(
     days: int = Query(default=MAX_SYNC_DAYS, ge=1, le=MAX_SYNC_DAYS),
-    user: sqlite3.Row = Depends(consented_user),
+    # Reading back their OWN minutes pairs with writing them: on the strict gate
+    # a school-consented child could neither record their practice nor recover it
+    # on a new device.
+    user: sqlite3.Row = Depends(classroom_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """The account's own practised minutes — the recent per-day tail plus the
