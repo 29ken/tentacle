@@ -131,7 +131,18 @@ export function KaraokeView({
     }
     if (descending) return; // the second tap of a double-tap
     setDescending(true);
-    descentTimer.current = window.setTimeout(() => enterStudio(visibility), DESCENT_MS);
+    descentTimer.current = window.setTimeout(() => {
+      // The descent is one trip down, so the flag comes off at the bottom. This
+      // tab is not unmounted by the studio — it forks into the room — so a flag
+      // left on is still on when the session ends, and the door you walk back
+      // out to is the last frame of its own fade: `both` holds the light,
+      // Inky, the motto and Start at opacity 0, and the double-tap guard above
+      // eats the tap that would start another session. Nothing but water.
+      // Order matters: the room opens first, so the reset never renders the
+      // door back at full brightness for a frame on the way in.
+      enterStudio(visibility);
+      setDescending(false);
+    }, DESCENT_MS);
   };
 
   // The door runs edge to edge, all the way under the iOS status bar, so the
