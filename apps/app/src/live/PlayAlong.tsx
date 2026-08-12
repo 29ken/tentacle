@@ -1,6 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiBaseUrl, type AnalyzeTarget, type PerformanceReport, type ScorePart } from "../api/client.ts";
 import { recordAnalyzedTake } from "../api/student.ts";
+import { improvement } from "../scoring/improvement.ts";
 import { TempoSlider } from "../components/TempoSlider.tsx";
 import { RecordingPlayer } from "../components/RecordingPlayer.tsx";
 import HomeworkTurnIn from "../classroom/HomeworkTurnIn.tsx";
@@ -292,6 +293,8 @@ export function PlayAlong({
   // a full-piece score in the trends. A "Stop & analyze" take is an in-the-moment
   // check of the part just played, not a finished run, so it is never logged.
   const recordRun = useHistory((s) => s.record);
+  // Past takes, for the "better than your last go" line on the result.
+  const runs = useHistory((s) => s.runs);
   const refineRun = useHistory((s) => s.refine);
   const saveSheet = useHistory((s) => s.saveSheet);
   const recordedRef = useRef<string | null>(null);
@@ -300,6 +303,9 @@ export function PlayAlong({
    *  take (those are not logged at all) — so a full report on a stopped-early
    *  take can't rewrite the previous take's row. */
   const refineTargetRef = useRef<string | null>(null);
+  // The history key + id this take was logged under, so the report can compare
+  // it with the previous go at the same piece. Set when the run is recorded.
+  const [loggedRun, setLoggedRun] = useState<{ key: string; id: string } | null>(null);
   useEffect(() => {
     if (live.phase !== "done" || live.overall == null || live.partial) return;
     const date = new Date().toISOString();
@@ -336,6 +342,7 @@ export function PlayAlong({
           ? musicXmlUrl.slice(base.length)
           : musicXmlUrl
         : undefined;
+    setLoggedRun({ key: variant ? `${baseKey}:${variant}` : baseKey, id });
     recordRun({
       id,
       key: variant ? `${baseKey}:${variant}` : baseKey,
@@ -645,6 +652,13 @@ export function PlayAlong({
     <LivePlayView
       live={live}
       title={title}
+      // "6 better than your last go" — the part of the result a beginner can
+      // act on, since the absolute score is 80% intonation and barely moves.
+      improvement={
+        loggedRun && live.overall != null
+          ? improvement(live.overall, runs, loggedRun.key, loggedRun.id)
+          : null
+      }
       wrapperClass={wrapperClass}
       // The take is played on the full-screen sheet, so bring the result back into view when
       // that closes.
