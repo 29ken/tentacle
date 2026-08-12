@@ -40,6 +40,7 @@ html[data-skin="deep"] {
   --sk-hero-core: #e9f2f0;
   --sk-hero-lo: #9dc3bf;
   --sk-hero-glow: #0e7f74;
+  --sk-glow-rgb: 14, 127, 116;
   --sk-iris-a: #0e7f74;
   --sk-iris-b: #6a5bd8;
   --sk-iris-c: #d16a9b;
@@ -85,6 +86,7 @@ html[data-skin="deep"].dark {
   --sk-hero-core: #bfe8e2;
   --sk-hero-lo: #5fa39c;
   --sk-hero-glow: #3fe0c8;
+  --sk-glow-rgb: 63, 224, 200;
   --sk-iris-a: #3fe0c8;
   --sk-iris-b: #8b7cf0;
   --sk-iris-c: #ff9ac4;
@@ -429,19 +431,70 @@ html[data-skin="deep"] .lift3d-host {
 html[data-skin="deep"] .sk-home {
   padding-top: 0;
 }
+/* ---- the water answers the two ladders ------------------------------------
+   Hours take you DEEPER: a veil over the plate that thickens and cools as the
+   hours rungs fall, so First Dive is bright shallows and The Trench is nearly
+   lightless. Streak brings your own LIGHT back: a bloom behind Inky that grows
+   with the streak rungs, so a long streak is visibly lit even at the bottom.
+
+   Both ride on the banner's own background layers rather than a new element —
+   the plate already carries a top scrim and a bottom dissolve as ::before and
+   ::after, and the dissolve is load-bearing (it is what has no visible seam).
+   The veil is deliberately kept OFF the page for the same reason.
+
+   By day the shallows only mute and cool; darkening a light theme toward black
+   would just be dark mode, and the banner's text sits on this. */
+html[data-skin="deep"] {
+  /* By DAY the veil is a pale cool haze, not a shadow. The banner's text is
+     dark in this theme and already sits at only ~2.3:1 over the top scrim, so
+     a darkening veil would take legibility down with it; hazing pushes the
+     plate lighter and the text reads better the deeper you go. */
+  --sk-depth-a: 0.3;
+  --sk-depth-tint: 198, 222, 228;
+  --sk-lume-a: 0.24;
+}
+html[data-skin="deep"].dark {
+  --sk-depth-a: 1;
+  --sk-depth-tint: 1, 5, 12; /* the abyss */
+  --sk-lume-a: 0.55;
+}
 html[data-skin="deep"] .sk-banner {
   position: relative;
   margin-inline: -18px; /* exactly the page padding — reaches both edges */
   padding: calc(14px + env(safe-area-inset-top, 0px)) 18px 18px;
   gap: 10px;
-  background-image: url(./deep/img/home-light.jpg);
+  background-image:
+    radial-gradient(
+      circle at 50% 54%,
+      rgba(var(--sk-glow-rgb), calc(var(--sk-lume-a) * var(--sk-lume, 0))) 0%,
+      rgba(var(--sk-glow-rgb), 0) 62%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(var(--sk-depth-tint), calc(var(--sk-depth-a) * var(--sk-depth, 0))) 0%,
+      rgba(var(--sk-depth-tint), calc(var(--sk-depth-a) * var(--sk-depth, 0) * 0.62)) 42%,
+      rgba(var(--sk-depth-tint), calc(var(--sk-depth-a) * var(--sk-depth, 0) * 0.22)) 100%
+    ),
+    url(./deep/img/home-light.jpg);
   background-size: cover;
   background-position: center 38%;
   background-repeat: no-repeat;
   isolation: isolate;
 }
 html[data-skin="deep"].dark .sk-banner {
-  background-image: url(./deep/img/home-dark.jpg);
+  background-image:
+    radial-gradient(
+      circle at 50% 54%,
+      rgba(var(--sk-glow-rgb), calc(var(--sk-lume-a) * var(--sk-lume, 0))) 0%,
+      rgba(var(--sk-glow-rgb), 0) 62%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(var(--sk-depth-tint), calc(var(--sk-depth-a) * var(--sk-depth, 0))) 0%,
+      rgba(var(--sk-depth-tint), calc(var(--sk-depth-a) * var(--sk-depth, 0) * 0.62)) 42%,
+      rgba(var(--sk-depth-tint), calc(var(--sk-depth-a) * var(--sk-depth, 0) * 0.22)) 100%
+    ),
+    url(./deep/img/home-dark.jpg);
 }
 /* the fade into the page, and a top scrim so the wordmark row stays legible */
 html[data-skin="deep"] .sk-banner::before,

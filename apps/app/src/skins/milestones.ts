@@ -174,6 +174,28 @@ export function heroTier(stats: HeroStats): number {
   return HOUR_MILESTONES.filter((m) => isEarned(m, stats)).length;
 }
 
+/** Light tier — how many streak rungs are earned (0..7). The hours ladder says
+ *  how deep the world is; this one says how much light you carry into it. */
+export function lightTier(stats: HeroStats): number {
+  return STREAK_MILESTONES.filter((m) => isEarned(m, stats)).length;
+}
+
+/**
+ * The two ladders as 0..1 dials the scene can read.
+ *
+ * Hours darken and cool the water (you are descending); streak lights it back
+ * up (you brought your own glow). Two different behaviours — how much you
+ * play, and how steadily — so they get two different axes instead of both
+ * being a number going up.
+ */
+export function depthLevel(stats: HeroStats): number {
+  return heroTier(stats) / HOUR_MILESTONES.length;
+}
+
+export function lightLevel(stats: HeroStats): number {
+  return lightTier(stats) / STREAK_MILESTONES.length;
+}
+
 /** The name of the highest earned hours rung in this identity's world —
  *  the honorific under the hero ("Twilight Zone", "Recital Hall"…). */
 export function heroRankName(skin: SkinId, stats: HeroStats): string {

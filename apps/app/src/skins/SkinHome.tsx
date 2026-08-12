@@ -49,7 +49,9 @@ import {
 import { skinMeta } from "./index.ts";
 import {
   fmtMin,
+  depthLevel,
   heroRankName,
+  lightLevel,
   heroTier,
   milestoneValue,
   nextMilestone,
@@ -192,7 +194,18 @@ export function SkinHome(props: SkinHomeProps) {
   };
 
   return (
-    <div className="sk-home">
+    <div
+      className="sk-home"
+      // The two ladders, as dials the scene reads: hours take you deeper (the
+      // water darkens and cools), streak lights it back up. Your record is the
+      // weather on the home screen, not a shelf you have to go and visit.
+      style={
+        {
+          "--sk-depth": depthLevel(stats),
+          "--sk-lume": lightLevel(stats),
+        } as CSSProperties
+      }
+    >
       {/* Per-skin atmosphere (gradients / rays / dust — pure CSS layers). */}
       <div className="sk-atmo" aria-hidden="true" />
 
