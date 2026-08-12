@@ -40,7 +40,7 @@ import { nextDenSpot, restMs, swimMs, type Spot } from "./denWander.ts";
 import { Den3D } from "./three/Den3D.tsx";
 import { treasureImg } from "./treasureImg.ts";
 import { pendingCeremonies, useDeepState } from "./deepState.ts";
-import { inkyStage } from "./inkyStages.ts";
+import { inkyScale, inkyStage } from "./inkyStages.ts";
 import {
   Ceremony,
   EncounterVignette,
@@ -248,6 +248,10 @@ export function Den({
         {
           "--sk-depth": depthLevel(stats),
           "--sk-lume": lightLevel(stats),
+          // …and his edition, so he is the same Inky here as on the home
+          // screen. This cameo used to be a flat clamp, which meant a
+          // hatchling and a 300-hour Inky were the same size on the ledge.
+          "--inky-scale": inkyScale(stats),
         } as CSSProperties
       }
     >

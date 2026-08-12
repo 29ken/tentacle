@@ -1206,7 +1206,11 @@ html[data-skin="deep"] .den-inky {
      always). He was being drawn a whole body down and right of the spot the
      layout picked for him. */
   translate: -50% -50%;
-  width: clamp(56px, 11vw, 104px);
+  /* His edition, same as the home screen — this was a flat clamp, so growth
+     never showed down here at all: a hatchling and a 300-hour Inky were the
+     same size on the ledge. Floored so a hatchling stays findable against a
+     shelf of treasures rather than becoming a speck. */
+  width: max(26px, calc(clamp(64px, 13vw, 118px) * var(--inky-scale, 1)));
   pointer-events: none;
   animation: inky-drift 8s ease-in-out infinite alternate;
   transition:
