@@ -1,0 +1,167 @@
+/**
+ * Glimmers — what practice buys.
+ *
+ * Ken's call: glimmers come from PRACTICE ONLY. Fifteen minutes in a day earns
+ * the day's reward, and every further stretch at the instrument earns more, so
+ * the thing being paid for is time actually spent playing. Spend them on
+ * accessories; faces, mouths, cheeks and colours stay free, so a new player
+ * always has a face. Nothing is priced in money, timed, or randomised.
+ *
+ * DEN TREASURES DELIBERATELY PAY NOTHING (Ken, 2026-08-12). Their worth is
+ * prestige — something to show other players, and something that changes how
+ * the app itself looks — not currency. Paying for them would have made the
+ * hoard a wallet and flattened two different kinds of reward into one.
+ *
+ * THE BALANCE IS DERIVED, NOT BANKED. What you have earned is a pure function
+ * of the studio's own daily minutes, and only what you SPEND is stored. That
+ * buys three things for free: it is retroactive by construction (an existing
+ * player opens the shop already holding what their record is worth), it
+ * survives a reinstall with the account backup, and it cannot double-pay,
+ * because there is no "have I credited this yet?" bookkeeping to get wrong.
+ *
+ * It settles the farming question by construction too: these are the studio
+ * clock's minutes, which are already idle-gated (see billableMs), so a session
+ * left running while nobody plays is worth nothing without a special case.
+ */
+import { create } from "zustand";
+import { canStore } from "../../state/canStore.ts";
+import { accountScope, scopedKey } from "../../state/accountScope.ts";
+import type { StudioTotals } from "../../state/studioTime.ts";
+
+const KEY = "tentacle.deep.glimmers.v1";
+
+/** Minutes in a day that earn the day's reward. */
+export const DAILY_AT_MIN = 15;
+/** What reaching it is worth. */
+export const DAILY = 20;
+/** Past that, every further stretch of this many minutes… */
+export const STEP_MIN = 10;
+/** …pays this. Practice keeps paying: more time at the instrument is the
+ *  behaviour we actually want, and idle time was never billed to begin with. */
+export const PER_STEP = 5;
+
+const DAILY_AT_MS = DAILY_AT_MIN * 60_000;
+const STEP_MS = STEP_MIN * 60_000;
+
+/** What each accessory costs. Roughly by presence: a crown should feel like a
+ *  thing you saved for, a moustache like a thing you picked up. */
+export const PRICES: Record<string, number> = {
+  // hats
+  beanie: 40,
+  party: 40,
+  flower: 40,
+  straw: 50,
+  tophat: 60,
+  captain: 60,
+  headphones: 70,
+  crown: 90,
+  // extras
+  moustache: 30,
+  lips: 30,
+  glasses: 50,
+  eyepatch: 50,
+};
+
+export function priceOf(id: string): number {
+  return PRICES[id] ?? 0;
+}
+
+/** What one day at the instrument is worth: the day's reward once you reach
+ *  fifteen minutes, then more for every further stretch you play. */
+export function earnedOnDay(ms: number): number {
+  if (!(ms >= DAILY_AT_MS)) return 0; // a day you barely opened is not a day
+  return DAILY + Math.floor((ms - DAILY_AT_MS) / STEP_MS) * PER_STEP;
+}
+
+/** Everything practice has earned, over every day the studio still remembers. */
+export function earnedGlimmers(totals: StudioTotals): number {
+  let out = 0;
+  for (const ms of Object.values(totals.daily ?? {})) out += earnedOnDay(ms);
+  return out;
+}
+
+/** What the unlocked set cost — the only half of the ledger we store. */
+export function spentGlimmers(unlocked: string[]): number {
+  return unlocked.reduce((n, id) => n + priceOf(id), 0);
+}
+
+export function balanceOf(totals: StudioTotals, unlocked: string[]): number {
+  return earnedGlimmers(totals) - spentGlimmers(unlocked);
+}
+
+interface Wallet {
+  unlocked: string[];
+}
+
+function parse(raw: string | null): Wallet {
+  if (!raw) return { unlocked: [] };
+  try {
+    const p = JSON.parse(raw);
+    const list = Array.isArray(p?.unlocked) ? p.unlocked : [];
+    // only ids we still sell — a dropped accessory must not keep charging rent
+    return { unlocked: list.filter((x: unknown) => typeof x === "string" && x in PRICES) };
+  } catch {
+    return { unlocked: [] };
+  }
+}
+
+function load(): Wallet {
+  if (!canStore()) return { unlocked: [] };
+  try {
+    return parse(localStorage.getItem(scopedKey(KEY)));
+  } catch {
+    return { unlocked: [] };
+  }
+}
+
+function save(w: Wallet): void {
+  if (!canStore()) return;
+  try {
+    localStorage.setItem(scopedKey(KEY), JSON.stringify(w));
+  } catch {
+    /* in-memory only */
+  }
+}
+
+interface WalletStore extends Wallet {
+  /** Buy it if `available` covers it. Returns whether it went through. */
+  buy: (id: string, available: number) => boolean;
+  owns: (id: string) => boolean;
+  /** Adopt the account's set (from the backup) — only ever adds. */
+  hydrate: (unlocked: string[]) => void;
+}
+
+export const useGlimmers = create<WalletStore>((set, get) => ({
+  ...load(),
+  owns: (id) => get().unlocked.includes(id),
+  hydrate: (incoming) => {
+    // union, like every other Deep merge: bought on any device is owned here
+    const next = { unlocked: [...new Set([...get().unlocked, ...incoming])].filter((id) => id in PRICES) };
+    if (next.unlocked.length === get().unlocked.length) return;
+    save(next);
+    set(next);
+  },
+  buy: (id, available) => {
+    const cur = get();
+    if (cur.unlocked.includes(id)) return true; // already yours
+    if (!(id in PRICES)) return false;
+    if (available < priceOf(id)) return false;
+    const next = { unlocked: [...cur.unlocked, id] };
+    save(next);
+    set(next);
+    return true;
+  },
+}));
+
+accountScope.register({
+  reload: () => useGlimmers.setState(load()),
+  absorbAnon: (readAnon) => {
+    // What you unlocked before signing in belongs to you — unless this account
+    // has already bought something of its own.
+    if (useGlimmers.getState().unlocked.length > 0) return;
+    const anon = parse(readAnon(KEY));
+    if (anon.unlocked.length === 0) return;
+    save(anon);
+    useGlimmers.setState(anon);
+  },
+});

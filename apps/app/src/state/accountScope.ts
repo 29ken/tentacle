@@ -66,6 +66,7 @@ export const SCOPED_BASES = [
   // …and its honors store (clean-take awards observed durably, since the runs
   // list is a capped cache). Same reasoning.
   "tentacle.deep.awards.v1",
+  "tentacle.deep.glimmers.v1",
 ] as const;
 
 /** The slice of the Storage API we use (injectable for tests). */
