@@ -3,6 +3,7 @@ import type { LibraryScore } from "../api/client.ts";
 import { community, type RepertoireItem } from "../api/community.ts";
 import { listImports } from "../api/imports.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useDocTitles } from "../state/useDocTitles.ts";
 import { useDownloads } from "../state/useDownloads.ts";
 import { useImports } from "../state/useImports.ts";
 import { loadCachedServerDocs, saveCachedServerDocs } from "./libraryCache.ts";
@@ -40,6 +41,9 @@ export interface UseLibraryDocs {
 export function useLibraryDocs(): UseLibraryDocs {
   const scans = useImports((s) => s.list);
   const downloads = useDownloads((s) => s.list);
+  // The names the player gave pieces themselves — laid over the merged list, so a rename
+  // shows the moment it's typed without any of the four sources being rewritten.
+  const titles = useDocTitles((s) => s.titles);
   const token = useCommunityAuth((s) => s.token);
   const user = useCommunityAuth((s) => s.user);
   const username = user?.username ?? null;
@@ -107,6 +111,6 @@ export function useLibraryDocs(): UseLibraryDocs {
     };
   }, [token, username, nonce]);
 
-  const docs = mergeLibraryDocs({ scans, imports, repertoire, downloads });
+  const docs = mergeLibraryDocs({ scans, imports, repertoire, downloads, titles });
   return { docs, loading, refresh };
 }

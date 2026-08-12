@@ -7,16 +7,15 @@ import { captureFile } from "./importCapture.ts";
 import { ROOT_TARGET } from "./dragToFolder.ts";
 import { liveParentId } from "./folderNest.ts";
 import { useFolderDrag, type DragItem } from "./useFolderDrag.ts";
-import { deleteSelection, duplicateSelection, exportSelection, removeDoc } from "./bulkActions.ts";
-import { allSelected, planSelection, toggleSelected } from "./selection.ts";
 import {
-  applyOrder,
-  folderIdOf,
-  folderItemId,
-  moveWithin,
-  nudgeWithin,
-  orderScope,
-} from "./libraryOrder.ts";
+  deleteSelection,
+  duplicateSelection,
+  exportSelection,
+  removeDoc,
+  renameDoc,
+} from "./bulkActions.ts";
+import { allSelected, planSelection, toggleSelected } from "./selection.ts";
+import { applyOrder, folderIdOf, folderItemId, moveWithin, orderScope } from "./libraryOrder.ts";
 import {
   FOLDER_COLORS,
   useLibraryFolders,
@@ -67,9 +66,9 @@ type GridItem =
  *
  * Folders and documents share ONE hand-sortable sequence rather than sitting in separate
  * bands, so a folder can live between two scores — press and hold any tile to drag it
- * where you want it (or use its ⋯ menu). Dropping onto the middle of a folder files the
- * dragged tile into it instead — a document is shelved there, a folder nests inside it
- * (see folderNest.ts); the order is persisted per view (see libraryOrder.ts).
+ * where you want it. Dropping onto the middle of a folder files the dragged tile into it
+ * instead — a document is shelved there, a folder nests inside it (see folderNest.ts);
+ * the order is persisted per view (see libraryOrder.ts).
  *
  * The same items draw two ways — the board of covers, or a compact one-per-row list (see
  * useLibraryView; the toggle sits beside "New folder"). It is one sequence and one set of
@@ -237,9 +236,6 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
     (n: HTMLElement | null) => drag.setTarget(ROOT_TARGET, n),
     [drag.setTarget],
   );
-  // The ⋯ menus' keyboard-reachable equivalent of a drag: shuffle a tile one place.
-  const onNudge = (itemId: string, delta: -1 | 1) =>
-    reorder(scope, nudgeWithin(orderedIds, itemIds, itemId, delta));
 
   // Drilling into (or out of) a folder shows a different set of tiles, so the ticks from
   // the view you left would be invisible but still counted — drop them.
@@ -314,6 +310,13 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const onNewFolder = () => {
     const name = window.prompt("Name your folder");
     if (name && name.trim()) createFolder(name);
+  };
+
+  // A piece is the player's to label, the way a folder is — same prompt, same feel. What
+  // renaming actually writes depends on where the piece lives (see bulkActions.renameDoc).
+  const onRenameDoc = (doc: LibraryDoc) => {
+    const name = window.prompt("Rename", doc.title);
+    if (name != null) renameDoc(doc, name);
   };
 
   // "Import a file" on the "+ New Music" picker. One capture, routed by content (same as
@@ -525,12 +528,6 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
                   : drag.insertAt === items.length && i === items.length - 1
                     ? "after"
                     : null,
-              first: i === 0,
-              last: i === items.length - 1,
-              onNudge: (delta) => {
-                setMenu(null);
-                onNudge(item.id, delta);
-              },
               selecting,
               selected: selected.includes(item.id),
               onToggle: () => toggleItem(item.id),
@@ -558,6 +555,10 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
                 onLift={drag.startPress}
                 onOpen={() => openDoc(item.doc)}
                 onMenu={() => setMenu(menu === item.id ? null : item.id)}
+                onRename={() => {
+                  setMenu(null);
+                  onRenameDoc(item.doc);
+                }}
                 onMove={() => {
                   setMenu(null);
                   setMoving(item.doc);
@@ -637,9 +638,6 @@ interface TileChrome {
   dragging: boolean;
   /** Draw the "it lands here" caret on this side, if the drop point is next to us. */
   insert: "before" | "after" | null;
-  first: boolean;
-  last: boolean;
-  onNudge: (delta: -1 | 1) => void;
   /** Select mode is on: this tile is a checkbox, not a shortcut into the document. */
   selecting: boolean;
   selected: boolean;
@@ -746,25 +744,6 @@ function TileName({
     >
       {label}
     </button>
-  );
-}
-
-/** Menu rows that shuffle a tile one place — the reachable equivalent of dragging it,
- *  for VoiceOver and for when a long-press drag is fiddly. */
-function ReorderItems({ chrome }: { chrome: TileChrome }) {
-  return (
-    <>
-      {!chrome.first && (
-        <button role="menuitem" onClick={() => chrome.onNudge(-1)}>
-          Move earlier
-        </button>
-      )}
-      {!chrome.last && (
-        <button role="menuitem" onClick={() => chrome.onNudge(1)}>
-          Move later
-        </button>
-      )}
-    </>
   );
 }
 
@@ -885,7 +864,6 @@ function FolderTile({
           >
             Rename
           </button>
-          <ReorderItems chrome={chrome} />
           <button
             role="menuitem"
             onClick={() => {
@@ -933,6 +911,7 @@ function DocTile({
   onLift,
   onOpen,
   onMenu,
+  onRename,
   onMove,
   onRemove,
 }: {
@@ -942,6 +921,7 @@ function DocTile({
   onLift: (e: ReactPointerEvent, item: DragItem) => void;
   onOpen: () => void;
   onMenu: () => void;
+  onRename: () => void;
   onMove: () => void;
   onRemove: () => void;
 }) {
@@ -993,10 +973,12 @@ function DocTile({
           <button role="menuitem" onClick={onOpen}>
             Open
           </button>
+          <button role="menuitem" onClick={onRename}>
+            Rename
+          </button>
           <button role="menuitem" onClick={onMove}>
             Move to folder…
           </button>
-          <ReorderItems chrome={chrome} />
           <button role="menuitem" className="lib-menu-danger" onClick={onRemove}>
             {doc.origin === "scan" || doc.origin === "import" ? "Delete" : "Remove"}
           </button>

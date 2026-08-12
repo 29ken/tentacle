@@ -68,12 +68,18 @@ export function downloadedToScore(d: DownloadedPiece): LibraryScore {
  * Pure merge — deduped, newest first. Priority for a shared identity: repertoire
  * (removable, dated) > import > download; a lower-priority source that arrives after
  * only marks the existing doc as offline. Scans are always their own identity.
+ *
+ * `titles` are the names the player gave pieces themselves (see state/useDocTitles): a
+ * docKey -> name map laid over the merged list. The override travels with the embedded
+ * LibraryScore too, so a renamed piece reads the same name in the detail hub and
+ * everywhere the doc is opened — the source rows are never touched.
  */
 export function mergeLibraryDocs(input: {
   scans: SavedImport[];
   imports: LibraryScore[];
   repertoire: RepertoireItem[];
   downloads: DownloadedPiece[];
+  titles?: Record<string, string>;
 }): LibraryDoc[] {
   const byKey = new Map<string, LibraryDoc>();
 
@@ -133,5 +139,19 @@ export function mergeLibraryDocs(input: {
     scan: s,
   }));
 
-  return [...scans, ...byKey.values()].sort((a, b) => b.addedAt - a.addedAt);
+  return [...scans, ...byKey.values()]
+    .map((doc) => named(doc, input.titles?.[doc.key]))
+    .sort((a, b) => b.addedAt - a.addedAt);
+}
+
+/** A document under the name the player gave it, or unchanged when they gave it none.
+ *  The embedded score/scan is copied, never mutated — those objects belong to the stores
+ *  (and to the cached server response) the merge was handed. */
+function named(doc: LibraryDoc, custom: string | undefined): LibraryDoc {
+  const title = custom?.trim();
+  if (!title || title === doc.title) return doc;
+  const out: LibraryDoc = { ...doc, title };
+  if (doc.score) out.score = { ...doc.score, title };
+  if (doc.scan) out.scan = { ...doc.scan, title };
+  return out;
 }

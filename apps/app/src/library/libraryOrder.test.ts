@@ -7,7 +7,6 @@ import {
   isFolderItem,
   moveTo,
   moveWithin,
-  nudgeWithin,
   orderScope,
 } from "./libraryOrder.ts";
 
@@ -130,27 +129,6 @@ describe("moveWithin", () => {
 
   it("ignores a tile that isn't on screen", () => {
     expect(moveWithin(all, ["a", "d"], "b", 0)).toBe(all);
-  });
-});
-
-describe("nudgeWithin", () => {
-  const ids = ["a", "b", "c"];
-
-  it("swaps with the neighbour on that side", () => {
-    expect(nudgeWithin(ids, ids, "b", -1)).toEqual(["b", "a", "c"]);
-    expect(nudgeWithin(ids, ids, "b", 1)).toEqual(["a", "c", "b"]);
-  });
-
-  it("stays put at either end, and ignores an unknown id", () => {
-    expect(nudgeWithin(ids, ids, "a", -1)).toBe(ids);
-    expect(nudgeWithin(ids, ids, "c", 1)).toBe(ids);
-    expect(nudgeWithin(ids, ids, "zz", 1)).toBe(ids);
-  });
-
-  it("steps past what the filter hides — one place on screen, not one place in the list", () => {
-    const all = ["a", "b", "c", "d"];
-    expect(nudgeWithin(all, ["a", "d"], "a", 1)).toEqual(["b", "c", "d", "a"]);
-    expect(nudgeWithin(all, ["a", "d"], "d", -1)).toEqual(["d", "a", "b", "c"]);
   });
 });
 

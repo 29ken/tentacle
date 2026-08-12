@@ -95,22 +95,6 @@ export function moveWithin(all: string[], visible: string[], id: string, index: 
   return [...rest.slice(0, to), id, ...rest.slice(to)];
 }
 
-/** Shuffle `id` one place earlier (-1) or later (+1) among the tiles on screen — the
- *  menu's keyboard-reachable equivalent of dragging, for when a long-press is awkward. */
-export function nudgeWithin(
-  all: string[],
-  visible: string[],
-  id: string,
-  delta: -1 | 1,
-): string[] {
-  const from = visible.indexOf(id);
-  if (from < 0) return all;
-  if (from + delta < 0 || from + delta >= visible.length) return all;
-  // Insertion indices are measured with the tile still in place, so one place later is
-  // "before the tile after next".
-  return moveWithin(all, visible, id, delta < 0 ? from - 1 : from + 2);
-}
-
 /** Drop an item from every stored order (its folder or its file is gone). */
 export function forgetFromOrders(
   orders: Record<string, string[]>,
