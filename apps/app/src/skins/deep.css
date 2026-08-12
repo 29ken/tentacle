@@ -428,8 +428,11 @@ html[data-skin="deep"] .lift3d-host {
    a phone held sideways or an iPad in portrait each get a full-width sea.
    The height follows the viewport (never more than half of a landscape
    screen) and the bottom fades into the page so the seam disappears. */
-html[data-skin="deep"] .sk-home {
-  padding-top: 0;
+/* The page's top padding moves onto the banner here (the water has to reach the
+   status bar), so the page itself has none — and the fold's arithmetic reads
+   the same token, so it spends what the padding gives back. */
+html[data-skin="deep"] {
+  --sk-pad-top: 0px;
 }
 /* ---- the water answers the two ladders ------------------------------------
    Hours take you DEEPER: a veil over the plate that thickens and cools as the
@@ -558,16 +561,13 @@ html[data-skin="deep"] .sk-banner::after {
     rgba(var(--sk-page-rgb), 1) 100%
   );
 }
-/* the hero fills the banner's width; its height tracks the viewport */
+/* The hero fills the banner's width; its HEIGHT is the fold's give (skins.css
+   .sk-fold) — the water column stretches on a tall screen and hands its
+   millimetres back on a short one, so "Start practicing" lands on the first
+   screen either way. Only the range is set there; the value is the leftover. */
 html[data-skin="deep"] .sk-hero {
   width: 100%;
-  height: clamp(210px, 40vh, 400px);
   padding: 0;
-}
-@media (orientation: landscape) {
-  html[data-skin="deep"] .sk-hero {
-    height: clamp(170px, 46vh, 360px);
-  }
 }
 
 /* ---- Inky, as photographed --------------------------------------------- */
@@ -577,6 +577,37 @@ html[data-skin="deep"] .inky {
   place-items: center;
   width: 100%;
   height: 100%;
+}
+/* On the home stage he is painted into a box the fold sizes, so he is placed
+   OUT of flow — an absolutely-placed child takes the box's height as given
+   instead of feeding its own back into it (skins.css .sk-fold).
+
+   The explicit row is load-bearing, not tidiness: his size is a PERCENTAGE of
+   this box (--inky-scale × 88%, the hours ladder), and a percentage needs a
+   definite height to resolve against. An auto row stretched inside a box that
+   flexbox sized is not definite — the percentages silently fall back to the
+   sprite's intrinsic size and he stops growing with the hours. Naming the row
+   100% makes the height definite again. */
+html[data-skin="deep"] .sk-hero > .inky {
+  position: absolute;
+  inset: 0;
+  grid-template-rows: 100%;
+}
+
+/* Side-by-side (a phone on its side, skins.css): the water keeps its bleed off
+   the left edge but stops at the column it now shares with the instruments. */
+@media (orientation: landscape) and (max-height: 560px) {
+  html[data-skin="deep"] .sk-banner {
+    margin-right: 0;
+  }
+}
+
+/* On a short screen the water's own inset comes in with everything else. */
+@media (max-height: 700px) {
+  html[data-skin="deep"] .sk-banner {
+    gap: 8px;
+    padding-bottom: 12px;
+  }
 }
 /* the swimmer: the wrapper carries the stroke, the sprite the reaction */
 html[data-skin="deep"] .inky-swim {
