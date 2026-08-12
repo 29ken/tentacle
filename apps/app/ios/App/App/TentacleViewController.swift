@@ -962,8 +962,16 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
         // WKDownload refuses an existing path, so a UUID makes it certainly free.
         let dest = FileManager.default.temporaryDirectory
             .appendingPathComponent("imslp-\(UUID().uuidString)-\(name)")
+        let stale = downloadURL
         downloadURL = dest
         completionHandler(dest)
+        // A new score supersedes the last one. Now that every PDF downloads, browsing a few
+        // in one sitting would otherwise pile up tens of MB apiece in tmp — and leave a
+        // preview on screen showing a file nothing points at any more.
+        DispatchQueue.main.async {
+            if self.previewVC != nil { self.previewCloseTapped() }
+            if let stale = stale { try? FileManager.default.removeItem(at: stale) }
+        }
     }
 
     public func downloadDidFinish(_ download: WKDownload) {
