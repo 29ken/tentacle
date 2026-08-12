@@ -417,21 +417,6 @@ html[data-skin] .segmented {
   background: linear-gradient(90deg, var(--sk-iris-a), var(--sk-iris-b), var(--sk-iris-c));
 }
 
-.sk-recent {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.sk-recent-head {
-  padding-left: 2px;
-}
-
-.sk-row-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .sk-tail {
   height: calc(var(--nav-h) + 26px + env(safe-area-inset-bottom, 0px));
 }
@@ -542,16 +527,177 @@ html[data-skin] .segmented {
   height: 14px;
 }
 
-/* Today card — plan bar + checklist. */
-.sk-today-side {
-  display: inline-flex;
-  align-items: baseline;
+/* Today — the classic home's own shape: a progress ring in the head, then ONE
+   box holding the suggested-focus plan over the numbered practice set.
+   Geometry copied from styles.css; the colors and type stay this skin's. */
+.sk-today-sec {
+  display: flex;
+  flex-direction: column;
   gap: 10px;
 }
-.sk-today-count {
+.sk-today-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+.sk-ring {
+  --p: 0;
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: conic-gradient(
+    var(--accent) calc(var(--p) * 1%),
+    color-mix(in srgb, var(--md-outline-variant) 60%, transparent) 0
+  );
+}
+.sk-ring::before {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: var(--md-surface);
+}
+.sk-ring-label {
+  position: relative;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--md-on-surface);
+}
+
+.sk-today-box {
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
+  border-radius: var(--shape-xl);
+  background: color-mix(in srgb, var(--md-surface-container) 88%, transparent);
+  overflow: hidden;
+}
+/* Upper half: the suggested-focus plan, its label sharing the box's padding. */
+.sk-today-plan {
+  padding: 13px 16px 14px;
+}
+.sk-today-plan-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.sk-today-plan-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+.sk-today-plan-min {
   font-size: 12px;
   color: var(--md-on-surface-variant);
   font-variant-numeric: tabular-nums;
+}
+/* Lower half: the routine. The reminder is the divider's caption. */
+.sk-practice-reminder {
+  margin: 0;
+  padding: 12px 16px 2px;
+  font-size: 13px;
+  color: var(--md-on-surface-variant);
+}
+.sk-practice-reminder.all-done {
+  color: var(--grade-green);
+  font-weight: 600;
+}
+.sk-today-plan + .sk-practice-reminder {
+  border-top: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
+}
+.sk-practice-box {
+  display: block;
+  width: 100%;
+  padding: 2px 0 6px;
+  border: none;
+  background: none;
+  color: var(--md-on-surface);
+  cursor: pointer;
+  text-align: left;
+}
+.sk-practice-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.sk-practice-list li + li {
+  border-top: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
+}
+.sk-practice-row {
+  display: grid;
+  grid-template-columns: 20px 40px 1fr 22px;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 16px;
+}
+.sk-practice-row-no {
+  text-align: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--md-on-surface-variant);
+}
+.sk-practice-row-icon {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--shape-s);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+.sk-practice-row-icon svg {
+  width: 20px;
+  height: 20px;
+}
+.sk-practice-row-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.sk-practice-row-title {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.sk-practice-row-sub {
+  font-size: 12px;
+  color: var(--md-on-surface-variant);
+}
+.sk-practice-row-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--grade-green);
+}
+.sk-practice-row-check svg {
+  width: 18px;
+  height: 18px;
+}
+.sk-practice-list li.done .sk-practice-row-title {
+  text-decoration: line-through;
+  color: var(--md-on-surface-variant);
+}
+.sk-practice-list li.done .sk-practice-row-icon {
+  opacity: 0.55;
+}
+.sk-upnext {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: var(--shape-full);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  vertical-align: 2px;
 }
 
 .sk-plan {
@@ -589,207 +735,226 @@ button.sk-plan-seg {
   font-variant-numeric: tabular-nums;
 }
 
-.sk-steps {
+/* The foot of the page in the classic home's "Spotlight" shape: one big
+   Continue card, then a 2-up grid (your pieces · community). Geometry copied
+   from styles.css §20; the colors and type stay this skin's. */
+.sk-spot-sec {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--md-on-surface);
-  cursor: pointer;
-  text-align: left;
-}
-.sk-step {
-  display: flex;
-  align-items: center;
   gap: 10px;
-  font-size: 14.5px;
 }
-.sk-step-check {
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  border: 1.5px solid color-mix(in srgb, var(--md-outline) 70%, transparent);
-  color: var(--on-accent);
-  flex: none;
-}
-.sk-step.is-done .sk-step-check {
-  background: var(--accent);
-  border-color: var(--accent);
-}
-.sk-step-check svg {
-  width: 12px;
-  height: 12px;
-}
-.sk-step.is-done .sk-step-title {
-  color: var(--md-on-surface-variant);
-  text-decoration: line-through;
-  text-decoration-color: color-mix(in srgb, var(--md-on-surface-variant) 55%, transparent);
-}
-.sk-step-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.sk-step-next {
-  flex: none;
-  padding: 2px 8px;
-  border-radius: var(--shape-full);
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--accent);
-  font-size: 11px;
-  font-weight: 700;
-}
-
-/* Resume — the classic home's own layout (.hb-continue + the album rail),
-   rebuilt on skin tokens: same geometry, this world's color and type. */
-.sk-continue {
+.sk-spot {
   display: flex;
   align-items: center;
   gap: 14px;
   width: 100%;
-  padding: 14px;
-  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
+  padding: 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
   border-radius: var(--shape-xl);
   background: color-mix(in srgb, var(--md-surface-container) 90%, transparent);
   color: var(--md-on-surface);
-  cursor: pointer;
   text-align: left;
+  cursor: pointer;
   box-shadow: 0 10px 30px -18px var(--glow-hero);
-  transition: transform 240ms var(--spring), border-color 200ms;
+  transition: transform 260ms var(--spring);
 }
-.sk-continue:active {
+.sk-spot:active {
   transform: scale(0.98);
 }
-.sk-continue-art {
+.sk-spot-art {
+  position: relative;
   flex: none;
   display: grid;
   place-items: center;
-  width: 64px;
-  height: 64px;
+  width: 74px;
+  height: 74px;
   border-radius: var(--shape-m);
   background: color-mix(in srgb, var(--accent) 18%, transparent);
   color: var(--accent);
   font-family: var(--font-display);
-  font-size: 28px;
+  font-size: 32px;
+  overflow: hidden;
 }
-.sk-continue-body {
+/* a little equalizer dancing at the foot of the album square */
+.sk-spot-eq {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 24px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 3px;
+  padding-bottom: 6px;
+}
+.sk-spot-eq i {
+  width: 4px;
+  border-radius: 2px;
+  background: currentColor;
+  opacity: 0.85;
+  transform-origin: bottom;
+  animation: sk-eq 900ms ease-in-out infinite;
+}
+.sk-spot-eq i:nth-child(1) {
+  height: 9px;
+  animation-delay: 0ms;
+}
+.sk-spot-eq i:nth-child(2) {
+  height: 17px;
+  animation-delay: 150ms;
+}
+.sk-spot-eq i:nth-child(3) {
+  height: 12px;
+  animation-delay: 300ms;
+}
+.sk-spot-eq i:nth-child(4) {
+  height: 19px;
+  animation-delay: 450ms;
+}
+@keyframes sk-eq {
+  0%,
+  100% {
+    transform: scaleY(0.4);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sk-spot-eq i {
+    animation: none;
+  }
+}
+.sk-spot-body {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
-.sk-continue-kicker {
+.sk-spot-kicker {
   font-size: 10.5px;
   font-weight: 600;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--accent);
 }
-.sk-continue-title {
+.sk-spot-title {
   font-family: var(--font-display);
-  font-size: 19px;
+  font-size: 20px;
   line-height: 1.2;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.sk-continue-sub {
+.sk-spot-meta {
   font-size: 12.5px;
   color: var(--md-on-surface-variant);
 }
-.sk-continue-go {
+.sk-spot-play {
   flex: none;
   display: grid;
   place-items: center;
-  width: 46px;
-  height: 46px;
+  width: 50px;
+  height: 50px;
   border-radius: 50%;
   background: var(--md-primary);
   color: var(--md-on-primary);
 }
-.sk-continue-go svg {
-  width: 22px;
-  height: 22px;
+.sk-spot-play svg {
+  width: 24px;
+  height: 24px;
 }
 
-/* The rest of the pieces as an album-art rail (classic's .feed-rail). The
-   padding/negative-margin pair leaves room for the cards' glow inside the
-   scroll clip; body has overflow-x: clip so the bleed adds no scrollbar. */
-.sk-rail {
-  display: flex;
+/* the 2-up grid below the spotlight — minmax(0,…) lets the tracks shrink so
+   the nowrap titles ellipsis instead of forcing horizontal overflow */
+.sk-lower-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 12px;
-  overflow-x: auto;
-  scroll-snap-type: x proximity;
-  padding: 12px 18px 20px;
-  margin: -12px -18px -16px;
-  scroll-padding-inline: 18px;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
 }
-.sk-rail::-webkit-scrollbar {
-  display: none;
+.sk-lower-grid .span-2 {
+  grid-column: 1 / -1;
 }
-
-.sk-resume-card {
-  flex: 0 0 auto;
-  width: 148px;
-  scroll-snap-align: start;
+.sk-mini-pieces,
+.sk-community-tile {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px;
+  padding: 14px;
   border: 1px solid color-mix(in srgb, var(--md-outline-variant) 50%, transparent);
   border-radius: var(--shape-l);
   background: color-mix(in srgb, var(--md-surface-container) 80%, transparent);
   color: var(--md-on-surface);
   text-align: left;
+}
+.sk-community-tile {
   cursor: pointer;
   transition: transform 240ms var(--spring);
 }
-.sk-resume-card:active {
+.sk-community-tile:active {
   transform: scale(0.97);
 }
-.sk-resume-art {
-  position: relative;
-  display: grid;
-  place-items: center;
-  height: 100px;
-  border-radius: var(--shape-m);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
-  font-family: var(--font-display);
-  font-size: 40px;
-  line-height: 1;
+.sk-tile-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
 }
-.sk-resume-art .sk-grade {
-  position: absolute;
-  top: 6px;
-  right: 6px;
+
+/* mini pieces list inside the tile */
+.sk-mini-piece {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px;
+  border: none;
+  background: none;
+  border-radius: var(--shape-s);
+  cursor: pointer;
+  color: var(--md-on-surface);
+  text-align: left;
 }
-.sk-resume-title {
-  font-size: 14px;
-  line-height: 1.25;
+.sk-mini-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.2;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.sk-resume-sub {
-  font-size: 12px;
-  color: var(--md-on-surface-variant);
-}
 
-.sk-recent-empty {
-  align-items: flex-start;
-}
-.sk-recent-empty-sub {
+/* community tile: overlapping avatar stack + a peek line */
+.sk-community-peek {
   font-size: 12.5px;
   color: var(--md-on-surface-variant);
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.sk-community-peek strong {
+  color: var(--md-on-surface);
+  font-weight: 600;
+}
+.sk-tile-go {
+  margin-top: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.sk-tile-go svg {
+  width: 15px;
+  height: 15px;
 }
 
 /* Grade chip on resume rows — the grade tokens stay semantic across skins. */
@@ -822,33 +987,23 @@ button.sk-plan-seg {
 .sk-avatar {
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
-  border: 2px solid var(--md-surface);
+  border: 2px solid var(--md-surface-container-high);
   background: color-mix(in srgb, var(--accent) 20%, var(--md-surface-container-high));
   color: var(--md-on-surface);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 700;
   overflow: hidden;
 }
 .sk-avatar + .sk-avatar {
-  margin-left: -8px;
+  margin-left: -10px;
 }
 .sk-avatar img {
   width: 100%;
   height: 100%;
   object-fit: cover;
-}
-.sk-community-line {
-  font-size: 13.5px;
-  color: var(--md-on-surface-variant);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.sk-community-line strong {
-  color: var(--md-on-surface);
 }
 
 /* ---- 6. The collection --------------------------------------------------- */

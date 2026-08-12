@@ -18,7 +18,7 @@
  * it and each skins/<id>.css colors it. Data comes from the same stores the
  * classic home reads — nothing new is persisted.
  */
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { type LibraryScore } from "../api/client.ts";
 import { community, type Post } from "../api/community.ts";
 import { fetchPracticePlan, type StudentPlanOut } from "../api/student.ts";
@@ -29,7 +29,7 @@ import { useHistory } from "../state/useHistory.ts";
 import { useTheme, type Skin } from "../state/useTheme.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { dailyQuests, questProgress } from "../state/quests.ts";
-import { stepTitle, usePracticeSet } from "../state/usePracticeSet.ts";
+import { stepTitle, usePracticeSet, type StepKind } from "../state/usePracticeSet.ts";
 import { useDailyProgress } from "../state/useDailyProgress.ts";
 import { useNotifications } from "../notifications/useNotifications.ts";
 import { scoreBand } from "../community/share.ts";
@@ -42,6 +42,8 @@ import {
   MetronomeIcon,
   PersonIcon,
   PlayIcon,
+  TargetIcon,
+  TuneIcon,
   TuningForkIcon,
 } from "../ui/icons.tsx";
 import { skinMeta } from "./index.ts";
@@ -111,6 +113,14 @@ function storedSheetXml(group: PieceGroup, sheets: SheetMap): string | null {
   }
   return null;
 }
+
+/** Practice-set step glyphs — the classic home's own mapping. */
+const STEP_ICON: Record<StepKind, ReactNode> = {
+  tuning: <TuningForkIcon />,
+  warmup: <TuneIcon />,
+  scales: <TargetIcon />,
+  piece: <PlayIcon />,
+};
 
 /** Time-of-day greeting — same voice as the classic home. */
 function greeting(): string {
@@ -353,64 +363,12 @@ export function SkinHome(props: SkinHomeProps) {
         signedIn={signedIn}
       />
 
-      {/* Resume — the classic home's shape exactly (a wide "pick up where you
-          left off" card over an album-art rail), wearing this skin's colors
-          and type rather than the classic's. */}
-      <section className="sk-recent" aria-label="Recent pieces">
-        <div className="sk-section-head">
-          <span className="sk-label">Resume a piece</span>
-          {recent.length > 0 && (
-            <button className="sk-more" onClick={props.onOpenKaraoke}>
-              Find more
-            </button>
-          )}
-        </div>
-        {recent.length === 0 ? (
-          <button className="sk-card sk-recent-empty" onClick={props.onOpenKaraoke}>
-            <span className="sk-row-title">Nothing to resume yet</span>
-            <span className="sk-recent-empty-sub">Start by playing something.</span>
-          </button>
-        ) : (
-          <>
-            <button className="sk-continue" onClick={() => resume(recent[0])}>
-              <span className="sk-continue-art" aria-hidden="true">
-                {recent[0].title.trim()[0]?.toUpperCase() ?? "♪"}
-              </span>
-              <span className="sk-continue-body">
-                <span className="sk-continue-kicker">Pick up where you left off</span>
-                <span className="sk-continue-title">{recent[0].title}</span>
-                <span className="sk-continue-sub">
-                  {recent[0].runs.length} run{recent[0].runs.length === 1 ? "" : "s"} · best{" "}
-                  {Math.round(recent[0].best)}
-                </span>
-              </span>
-              <span className="sk-continue-go" aria-hidden="true">
-                <PlayIcon />
-              </span>
-            </button>
-            {recent.length > 1 && (
-              <div className="sk-rail">
-                {recent.slice(1).map((g) => (
-                  <button key={g.key} className="sk-resume-card" onClick={() => resume(g)}>
-                    <span className="sk-resume-art" aria-hidden="true">
-                      {g.title.trim()[0]?.toUpperCase() ?? "♪"}
-                      <span className={`sk-grade sk-grade-${scoreBand(g.best)}`}>
-                        {Math.round(g.best)}
-                      </span>
-                    </span>
-                    <span className="sk-resume-title">{g.title}</span>
-                    <span className="sk-resume-sub">
-                      {g.runs.length} run{g.runs.length === 1 ? "" : "s"}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </>
-        )}
-      </section>
-
-      <CommunityPeek onOpenCommunity={props.onOpenCommunity} />
+      <SkinSpotlight
+        groups={recent}
+        onResume={resume}
+        onOpenKaraoke={props.onOpenKaraoke}
+        onOpenCommunity={props.onOpenCommunity}
+      />
 
       {/* room for the floating session pill + nav */}
       <div className="sk-tail" aria-hidden="true" />
@@ -457,17 +415,26 @@ function TodayCard({
   }, []);
 
   const completed = steps.filter((s) => done.includes(s.id)).length;
+  const allDone = steps.length > 0 && completed >= steps.length;
+  const pct = steps.length ? Math.round((completed / steps.length) * 100) : 0;
   const currentIdx = steps.findIndex((s) => !done.includes(s.id));
   const hasPlan = Boolean(signedIn && plan && plan.segments.length > 0);
+  const reminder = allDone
+    ? "All done for today — nice work!"
+    : completed === 0
+      ? "Take a few minutes to finish today's practice set"
+      : `${completed} of ${steps.length} done — finish today's set`;
 
   return (
-    <section className="sk-card sk-today">
+    <section className="sk-today-sec">
       <div className="sk-section-head">
         <span className="sk-label">Today</span>
         <span className="sk-today-side">
           {steps.length > 0 && (
-            <span className="sk-today-count">
-              {completed}/{steps.length}
+            <span className="sk-ring" style={{ "--p": pct } as CSSProperties} aria-hidden="true">
+              <span className="sk-ring-label">
+                {completed}/{steps.length}
+              </span>
             </span>
           )}
           <button className="sk-more" onClick={onOpen}>
@@ -476,108 +443,212 @@ function TodayCard({
         </span>
       </div>
 
-      {hasPlan && plan && (
-        <div className="sk-plan" aria-label={`Suggested focus, ${plan.total_minutes} minutes`}>
-          {plan.segments.map((seg, i) => {
-            const startable = Boolean(onLaunchRef && canLaunchRef(seg.ref));
-            const style: CSSProperties = {
-              flex: `${seg.minutes} 1 0`,
-              borderStyle: seg.experiment ? "dashed" : "solid",
-            };
-            const label = (
-              <>
-                <span className="sk-plan-title">{seg.title}</span>
-                <span className="sk-plan-min">{seg.minutes}m</span>
-              </>
-            );
-            return startable ? (
-              <button
-                key={i}
-                className="sk-plan-seg"
-                style={style}
-                title={seg.why}
-                onClick={() => onLaunchRef?.(seg.ref!, seg.title)}
-              >
-                {label}
-              </button>
-            ) : (
-              <div key={i} className="sk-plan-seg" style={style} title={seg.why}>
-                {label}
-              </div>
-            );
-          })}
-        </div>
-      )}
+      {/* One box holds both halves — the suggested focus and the routine it
+          frames — divided by a hairline, exactly as the classic home does. */}
+      <div className="sk-today-box">
+        {hasPlan && plan && (
+          <div className="sk-today-plan">
+            <div className="sk-today-plan-head">
+              <span className="sk-today-plan-label">Suggested focus</span>
+              <span className="sk-today-plan-min">{plan.total_minutes} min</span>
+            </div>
+            <div className="sk-plan" aria-label={`Suggested focus, ${plan.total_minutes} minutes`}>
+              {plan.segments.map((seg, i) => {
+                const startable = Boolean(onLaunchRef && canLaunchRef(seg.ref));
+                const style: CSSProperties = {
+                  flex: `${seg.minutes} 1 0`,
+                  borderStyle: seg.experiment ? "dashed" : "solid",
+                };
+                const label = (
+                  <>
+                    <span className="sk-plan-title">{seg.title}</span>
+                    <span className="sk-plan-min">{seg.minutes}m</span>
+                  </>
+                );
+                return startable ? (
+                  <button
+                    key={i}
+                    className="sk-plan-seg"
+                    style={style}
+                    title={seg.why}
+                    onClick={() => onLaunchRef?.(seg.ref!, seg.title)}
+                  >
+                    {label}
+                  </button>
+                ) : (
+                  <div key={i} className="sk-plan-seg" style={style} title={seg.why}>
+                    {label}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
-      {steps.length > 0 && (
-        <button className="sk-steps" onClick={onOpen} aria-label="Open daily practice set">
-          {steps.map((step, i) => {
-            const isDone = done.includes(step.id);
-            const isCurrent = !isDone && i === currentIdx;
-            return (
-              <span
-                key={step.id}
-                className={["sk-step", isDone ? "is-done" : "", isCurrent ? "is-current" : ""].join(" ")}
-              >
-                <span className="sk-step-check" aria-hidden="true">
-                  {isDone && <CheckIcon />}
-                </span>
-                <span className="sk-step-title">{stepTitle(step)}</span>
-                {isCurrent && <span className="sk-step-next">Up next</span>}
-              </span>
-            );
-          })}
+        <p className={`sk-practice-reminder${allDone ? " all-done" : ""}`}>{reminder}</p>
+        <button className="sk-practice-box" onClick={onOpen} aria-label="Open daily practice set">
+          <ol className="sk-practice-list">
+            {steps.map((step, i) => {
+              const isDone = done.includes(step.id);
+              const isCurrent = !isDone && i === currentIdx;
+              return (
+                <li key={step.id} className={isDone ? "done" : isCurrent ? "current" : ""}>
+                  <span className="sk-practice-row">
+                    <span className="sk-practice-row-no">{i + 1}</span>
+                    <span className="sk-practice-row-icon" aria-hidden="true">
+                      {STEP_ICON[step.kind]}
+                    </span>
+                    <span className="sk-practice-row-text">
+                      <span className="sk-practice-row-title">
+                        {stepTitle(step)}
+                        {isCurrent && <span className="sk-upnext">Up next</span>}
+                      </span>
+                      {step.kind === "piece" &&
+                        step.pieceTitle &&
+                        stepTitle(step) !== step.pieceTitle && (
+                          <span className="sk-practice-row-sub">{step.pieceTitle}</span>
+                        )}
+                    </span>
+                    <span
+                      className="sk-practice-row-check"
+                      aria-label={isDone ? "Completed today" : undefined}
+                    >
+                      {isDone && <CheckIcon />}
+                    </span>
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
         </button>
-      )}
-      {steps.length > 0 && (
-        <div className="sk-track" aria-hidden="true">
-          <span style={{ width: `${steps.length ? Math.round((completed / steps.length) * 100) : 0}%` }} />
-        </div>
-      )}
+      </div>
     </section>
   );
 }
 
-/** Community peek — avatars + the latest post, opening the Community tab. */
-function CommunityPeek({ onOpenCommunity }: { onOpenCommunity: () => void }) {
+/**
+ * The foot of the home screen in the classic home's "Spotlight" layout
+ * (Settings → Home layout = Spotlight): one big Continue card for the most
+ * recent piece, then a 2-up grid holding your other pieces and a community
+ * tile. Same shape as the classic; this skin's colors and type.
+ */
+function SkinSpotlight({
+  groups,
+  onResume,
+  onOpenKaraoke,
+  onOpenCommunity,
+}: {
+  groups: PieceGroup[];
+  onResume: (group: PieceGroup) => void;
+  onOpenKaraoke: () => void;
+  onOpenCommunity: () => void;
+}) {
   const [posts, setPosts] = useState<Post[] | null>(null);
   useEffect(() => {
     let live = true;
     community
       .recentPosts(null)
-      .then((r) => live && setPosts(r.posts.slice(0, 4)))
+      .then((r) => live && setPosts(r.posts.slice(0, 5)))
       .catch(() => live && setPosts([]));
     return () => {
       live = false;
     };
   }, []);
 
-  if (posts == null || posts.length === 0) return null;
-  const first = posts[0];
-  const snippet =
-    first.caption || (first.piece_title ? `practiced ${first.piece_title}` : "shared a run");
+  const top = groups[0];
+  const rest = groups.slice(1, 4);
+  const hasPosts = posts != null && posts.length > 0;
+  const initial = (t: string) => t.trim()[0]?.toUpperCase() ?? "♪";
+  const snippet = (p: Post) =>
+    p.caption || (p.piece_title ? `practiced ${p.piece_title}` : "shared a run");
+
   return (
-    <button className="sk-card sk-community" onClick={onOpenCommunity}>
+    <section className="sk-spot-sec" aria-label="Recent pieces">
       <div className="sk-section-head">
-        <span className="sk-label">Community</span>
-        <span className="sk-more">
-          See all <ChevronRightIcon />
-        </span>
+        <span className="sk-label">Keep playing</span>
+        <button className="sk-more" onClick={onOpenKaraoke}>
+          Find more
+        </button>
       </div>
-      <span className="sk-avatars" aria-hidden="true">
-        {posts.map((p) => (
-          <span key={p.id} className="sk-avatar">
-            {p.author.avatar ? (
-              <img src={p.author.avatar} alt="" />
-            ) : (
-              (p.author.display_name.trim()[0] ?? "?").toUpperCase()
-            )}
+
+      {top ? (
+        <button className="sk-spot" onClick={() => onResume(top)}>
+          <span className="sk-spot-art" aria-hidden="true">
+            {initial(top.title)}
+            <span className="sk-spot-eq" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+              <i />
+            </span>
           </span>
-        ))}
-      </span>
-      <span className="sk-community-line">
-        <strong>{first.author.display_name}</strong> {snippet}
-      </span>
-    </button>
+          <span className="sk-spot-body">
+            <span className="sk-spot-kicker">Continue</span>
+            <span className="sk-spot-title">{top.title}</span>
+            <span className="sk-spot-meta">
+              {top.runs.length} run{top.runs.length === 1 ? "" : "s"} · best {Math.round(top.best)}
+            </span>
+          </span>
+          <span className="sk-spot-play" aria-hidden="true">
+            <PlayIcon />
+          </span>
+        </button>
+      ) : (
+        <button className="sk-spot sk-spot-empty" onClick={onOpenKaraoke}>
+          <span className="sk-spot-body">
+            <span className="sk-spot-kicker">Get started</span>
+            <span className="sk-spot-title">Play your first piece</span>
+            <span className="sk-spot-meta">Your recent pieces will land here.</span>
+          </span>
+          <span className="sk-spot-play" aria-hidden="true">
+            <PlayIcon />
+          </span>
+        </button>
+      )}
+
+      {(rest.length > 0 || hasPosts) && (
+        <div className="sk-lower-grid">
+          {rest.length > 0 && (
+            <div className={`sk-mini-pieces${hasPosts ? "" : " span-2"}`}>
+              <span className="sk-tile-label">Your pieces</span>
+              {rest.map((g) => (
+                <button key={g.key} className="sk-mini-piece" onClick={() => onResume(g)}>
+                  <span className="sk-mini-title">{g.title}</span>
+                  <span className={`sk-grade sk-grade-${scoreBand(g.best)}`}>
+                    {Math.round(g.best)}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {hasPosts && (
+            <button
+              className={`sk-community-tile${rest.length > 0 ? "" : " span-2"}`}
+              onClick={onOpenCommunity}
+            >
+              <span className="sk-tile-label">Community</span>
+              <span className="sk-avatars" aria-hidden="true">
+                {posts.slice(0, 4).map((p) => (
+                  <span key={p.id} className="sk-avatar">
+                    {p.author.avatar ? (
+                      <img src={p.author.avatar} alt="" />
+                    ) : (
+                      (p.author.display_name.trim()[0] ?? "?").toUpperCase()
+                    )}
+                  </span>
+                ))}
+              </span>
+              <span className="sk-community-peek">
+                <strong>{posts[0].author.display_name}</strong> {snippet(posts[0])}
+              </span>
+              <span className="sk-tile-go">
+                See all <ChevronRightIcon />
+              </span>
+            </button>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
