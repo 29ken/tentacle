@@ -38,6 +38,7 @@ import {
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import type { DiagnosticProbe } from "../api/student.ts";
 import { ScalePractice, type ScalePreset } from "../scales/ScalePractice.tsx";
+import { useFoundation } from "../practice/useFoundation.ts";
 import { BowCheck, type BowPreset } from "../practice/BowCheck.tsx";
 
 const veil: CSSProperties = {
@@ -317,7 +318,12 @@ export function DiagnosticBanner() {
     return <DiagnosticRunner probes={probes} onClose={() => setPhase("idle")} />;
   }
 
-  const show = phase === "idle" && !!info && shouldShowDiagnostic({ info, dismissed, localDone });
+  // Silent while they're on the foundation ladder: they've already told us they
+  // are brand new, and the check's first probe is the very scale they can't
+  // play yet. It returns of its own accord once the ladder is finished.
+  const onLadder = useFoundation((s) => s.active);
+  const show =
+    phase === "idle" && !onLadder && !!info && shouldShowDiagnostic({ info, dismissed, localDone });
 
   // Progress, for the intro: which probes are already recorded and how many are left.
   const done = completedProbeIds({ info, localDone });
@@ -427,6 +433,24 @@ export function DiagnosticBanner() {
                 {resuming ? "Resume skill check" : "Begin skill check"}
               </button>
             </div>
+            {/* The one way onto the foundation ladder, put exactly where the wall
+                is. Probe one asks for a one-octave scale in tune at ♩=60; someone
+                in their first weeks fails all six, three times each, and ends up
+                with a skill map seeded from that. This is the honest answer for
+                them, and it's a text button rather than a screen of options —
+                a beginner should meet fewer choices, not more. */}
+            {!resuming && (
+              <button
+                className="text-btn"
+                style={{ width: "100%", marginTop: 10 }}
+                onClick={() => {
+                  useFoundation.getState().begin();
+                  setPhase("idle");
+                }}
+              >
+                I&apos;ve never played before →
+              </button>
+            )}
           </div>
         </div>
       )}
