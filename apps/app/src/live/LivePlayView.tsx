@@ -42,6 +42,19 @@ interface LivePlayViewProps {
    * `PerformStage` exists to retire: a real page of music instead of a ribbon of notation.)
    */
   scrollToScoreOnDone?: boolean;
+  /**
+   * The server deep report's score, once it has graded this same take.
+   *
+   * Both engines score the take out of 100, but only one of them can be THE
+   * score — so when the deep number arrives it takes the headline (it is
+   * rendered with the rest of the report, above) and the on-device number
+   * demotes itself to a "quick score N, refined to M" line. Null/absent while
+   * the live number is still the score of record.
+   */
+  supersededBy?: number | null;
+  /** A deep report can be fetched for this take, so the live number is a QUICK
+   *  score that may still move — labelled as such up front. */
+  refinable?: boolean;
 }
 
 /**
@@ -63,6 +76,8 @@ export function LivePlayView({
   hint,
   wrapperClass = "panel",
   scrollToScoreOnDone = false,
+  supersededBy = null,
+  refinable = false,
 }: LivePlayViewProps) {
   const stripRef = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -157,11 +172,35 @@ export function LivePlayView({
           className="score-summary"
           role="status"
           aria-live="polite"
-          aria-label={`Score ${live.overall} out of 100. ${greens} of ${graded.length} notes in tune${live.rhythm ? `, ${rhythmLabel(live.rhythm)}` : ""}${live.partial ? ", stopped early" : ""}.`}
+          aria-label={`${
+            supersededBy == null
+              ? `Score ${live.overall} out of 100`
+              : `Quick score ${live.overall}, refined to ${supersededBy} out of 100 by the full report above`
+          }. ${greens} of ${graded.length} notes in tune${live.rhythm ? `, ${rhythmLabel(live.rhythm)}` : ""}${live.partial ? ", stopped early" : ""}.`}
         >
-          <span className="big-score" aria-hidden="true">{live.overall}</span>
+          {/* Once the full report has graded this take there is exactly ONE score
+              on the screen, and it is that one: the quick number stops being a
+              headline and shrinks into the line below, next to the rest of the
+              take's detail (greens, streak, tone) which the deep report doesn't
+              carry. Two big numbers of equal weight would leave the player to
+              arbitrate between two engines — and deleting the first outright
+              would read as the app quietly taking a score away. */}
+          {supersededBy == null && (
+            <span className="big-score" aria-hidden="true">{live.overall}</span>
+          )}
           <span className="hint" aria-hidden="true">
-            / 100 &nbsp;·&nbsp; {greens}/{graded.length} green
+            {supersededBy == null ? (
+              // A take that can still be sent for a full report is showing a
+              // PROVISIONAL number — say so now, so the better one lands as a
+              // refinement rather than as a contradiction.
+              <>/ 100{refinable && <> &nbsp;·&nbsp; quick score</>}</>
+            ) : (
+              <>
+                quick score {live.overall} &nbsp;·&nbsp; refined to {supersededBy} by the full
+                report above
+              </>
+            )}
+            &nbsp;·&nbsp; {greens}/{graded.length} green
             {live.rhythm && <> &nbsp;·&nbsp; {rhythmLabel(live.rhythm)}</>}
             {live.partial && <> &nbsp;·&nbsp; stopped early</>}
             {combo.best >= ON_FIRE_AT && !cleanRun && (

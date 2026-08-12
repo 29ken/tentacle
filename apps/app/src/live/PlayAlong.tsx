@@ -292,8 +292,14 @@ export function PlayAlong({
   // a full-piece score in the trends. A "Stop & analyze" take is an in-the-moment
   // check of the part just played, not a finished run, so it is never logged.
   const recordRun = useHistory((s) => s.record);
+  const refineRun = useHistory((s) => s.refine);
   const saveSheet = useHistory((s) => s.saveSheet);
   const recordedRef = useRef<string | null>(null);
+  /** The history run THIS take was logged as, so the deep report can supersede
+   *  its score. Cleared when the next run starts, and never set for a partial
+   *  take (those are not logged at all) — so a full report on a stopped-early
+   *  take can't rewrite the previous take's row. */
+  const refineTargetRef = useRef<string | null>(null);
   useEffect(() => {
     if (live.phase !== "done" || live.overall == null || live.partial) return;
     const date = new Date().toISOString();
@@ -309,6 +315,7 @@ export function PlayAlong({
     const id = runId(date, `live:${targetKey}:${variant ?? "full"}`, live.overall);
     if (recordedRef.current === id) return;
     recordedRef.current = id;
+    refineTargetRef.current = id;
     const baseKey = target
       ? typeof target === "string"
         ? `builtin:${target}`
@@ -354,11 +361,13 @@ export function PlayAlong({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live.phase, live.overall]);
 
-  // A fresh run invalidates the previous take's deep report.
+  // A fresh run invalidates the previous take's deep report — and its claim on
+  // the history row that report would have refined.
   useEffect(() => {
     if (live.phase === "countin") {
       setFullReport(null);
       setReportError(null);
+      refineTargetRef.current = null;
     }
   }, [live.phase]);
 
@@ -492,6 +501,19 @@ export function PlayAlong({
             gradedNotes,
           );
       setFullReport(r);
+      // The deep report graded the SAME take — offline, from the recording, with
+      // the whole take in hand — so its score supersedes the on-device one
+      // everywhere the take is read back: practice history, the uncapped run
+      // archive behind it, and the class homework take on offer (which follows
+      // the history store — see classroom/homeworkReporter). Showing the refined
+      // number while filing the quick one would be worse than showing both.
+      if (refineTargetRef.current) {
+        refineRun(refineTargetRef.current, {
+          overall: r.overall_score,
+          pitch: r.pitch_score,
+          rhythm: r.rhythm_score,
+        });
+      }
       // Fold the graded take into the server-side student model. Best-effort —
       // signed-out / offline are silent no-ops. Capture cheap context with the
       // take now; it cannot be reconstructed later.
@@ -534,6 +556,7 @@ export function PlayAlong({
     title,
     analyzeScoreFile,
     expressive,
+    refineRun,
   ]);
 
   // A new piece resets the part choice so last piece's pick can't leak in before
@@ -626,6 +649,17 @@ export function PlayAlong({
       // The take is played on the full-screen sheet, so bring the result back into view when
       // that closes.
       scrollToScoreOnDone={Boolean(musicXmlUrl || musicXml)}
+      // One score on the screen, not two: once the deep report has graded this take its
+      // number is THE number, and the live one shrinks to "quick score N, refined to M".
+      supersededBy={fullReport ? fullReport.overall_score : null}
+      // Same condition as the "Get full report" button below — while that button is on
+      // offer, the live number is explicitly provisional.
+      refinable={Boolean(
+        live.phase === "done" &&
+          live.recordingUrl &&
+          (target || analyzeScoreFile) &&
+          serverGradesPlayedPart,
+      )}
       controls={
         <>
           {/* The sheet on the SETUP screen is now a preview — one line of music, at reading
@@ -927,8 +961,20 @@ export function PlayAlong({
                 <span className="hint">
                   / 100 &nbsp;·&nbsp; pitch {fullReport.pitch_score} &nbsp;·&nbsp; rhythm{" "}
                   {fullReport.rhythm_score ?? "n/a"}
+                  {/* Where the number moved, and from what. A score that changed
+                      under the player without a word reads as a bug; a score
+                      that says it was refined reads as the app doing its job. */}
+                  {live.overall != null && live.overall !== fullReport.overall_score && (
+                    <> &nbsp;·&nbsp; refined from your quick score of {live.overall}</>
+                  )}
                 </span>
               </div>
+              {live.overall != null && live.overall !== fullReport.overall_score && (
+                <p className="hint" style={{ margin: "4px 0 0" }}>
+                  The server re-graded your whole recording, so this is the score that counts —
+                  it's the one saved to your history.
+                </p>
+              )}
               <ReportSummary report={fullReport} />
               {fullReport.analysis && <PracticePlan analysis={fullReport.analysis} />}
               {/* Player sits between the plan and the sheet, and drives the sheet's
