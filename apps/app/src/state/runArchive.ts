@@ -23,7 +23,7 @@
  * sign in.
  */
 import { accountScope } from "./accountScope.ts";
-import { mergeRunCopies, type PracticeRun } from "./history.ts";
+import { mergeRunCopies, withDeepScore, type DeepScore, type PracticeRun } from "./history.ts";
 
 const DB_NAME = "tentacle-history";
 const STORE = "runs";
@@ -226,6 +226,46 @@ export async function annotateArchivedRun(id: string, note: string | undefined):
         const { note: _drop, ...rest } = stored;
         try {
           store.put(note ? { ...rest, note } : rest);
+        } catch {
+          /* a failed write must not abort the transaction */
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+  db.close();
+}
+
+/**
+ * Supersede one archived run's score with the server deep report's.
+ *
+ * Read-modify-write for the same reason as the note: this rewrites a field the
+ * grader already wrote, and archiveRuns' preferRicher would keep handing the
+ * quick score back. The archive is the copy that outlives the display cap, so
+ * it must learn the better number too — otherwise paging an old run back in
+ * would resurrect the score the full report replaced.
+ *
+ * A run with no archived row is left alone rather than resurrected, exactly as
+ * annotateArchivedRun leaves it.
+ */
+export async function refineArchivedRun(id: string, deep: DeepScore): Promise<void> {
+  const db = await openDb();
+  if (!db) return;
+  const owner = ownerKey();
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE, "readwrite");
+      const store = tx.objectStore(STORE);
+      const get = store.get([owner, id]);
+      get.onsuccess = () => {
+        const stored = get.result as ArchivedRun | undefined;
+        if (!stored) return;
+        try {
+          store.put({ ...withDeepScore(stored, deep), _owner: stored._owner });
         } catch {
           /* a failed write must not abort the transaction */
         }

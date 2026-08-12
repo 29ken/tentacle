@@ -16,7 +16,13 @@ import { track } from "../analytics/track.ts";
 import { create } from "zustand";
 import { accountScope, scopedKey } from "./accountScope.ts";
 import { canStore } from "./canStore.ts";
-import { annotateArchivedRun, archiveRuns, clearArchive, deleteArchivedRun } from "./runArchive.ts";
+import {
+  annotateArchivedRun,
+  archiveRuns,
+  clearArchive,
+  deleteArchivedRun,
+  refineArchivedRun,
+} from "./runArchive.ts";
 import {
   addRun,
   MAX_RUNS,
@@ -24,7 +30,9 @@ import {
   mergeSheets,
   pruneSheets,
   putSheet,
+  withDeepScore,
   withNote,
+  type DeepScore,
   type PracticeRun,
   type SheetMap,
 } from "./history.ts";
@@ -104,6 +112,11 @@ interface HistoryState {
    *  screen can also annotate a run paged in from the archive that the capped
    *  cache no longer holds. */
   annotate: (run: PracticeRun, note: string | undefined) => void;
+  /** Replace a recorded live run's on-device score with the server deep
+   *  report's, once that report has graded the same take (history.withDeepScore).
+   *  Keyed by id alone: the caller has just recorded this run, so it is the
+   *  newest thing in the cache. */
+  refine: (id: string, deep: DeepScore) => void;
   remove: (id: string) => void;
   /** Replace runs + sheets wholesale (used by account sync after a merge). */
   hydrate: (runs: PracticeRun[], sheets: SheetMap) => void;
@@ -141,6 +154,18 @@ export const useHistory = create<HistoryState>((set) => ({
       const i = s.runs.findIndex((r) => r.id === run.id);
       if (i < 0) return s; // archive-only run — the write above is the whole update
       const runs = s.runs.map((r, at) => (at === i ? withNote(r, note) : r));
+      save(runs);
+      return { runs };
+    }),
+  refine: (id, deep) =>
+    set((s) => {
+      // Archive first and unconditionally, like annotate: the refinement has to
+      // reach the copy that outlives the display cap even when this run has
+      // already been trimmed out of the cache.
+      void refineArchivedRun(id, deep);
+      const i = s.runs.findIndex((r) => r.id === id);
+      if (i < 0) return s;
+      const runs = s.runs.map((r, at) => (at === i ? withDeepScore(r, deep) : r));
       save(runs);
       return { runs };
     }),

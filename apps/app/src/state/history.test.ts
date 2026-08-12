@@ -26,6 +26,7 @@ import {
   streakDays,
   tempoLadder,
   troubleSpot,
+  withDeepScore,
   type PracticeRun,
   type SheetMap,
 } from "./history.ts";
@@ -238,6 +239,49 @@ describe("session notes", () => {
     const merged = mergeRunCopies(withText, withDetail);
     expect(merged.note).toBe("watch the bow");
     expect(merged.detail?.notes).toHaveLength(1);
+  });
+});
+
+describe("deep-report refinement", () => {
+  it("takes the deep score and banks the quick one it replaced", () => {
+    const refined = withDeepScore(run({ overall: 87 }), {
+      overall: 79,
+      pitch: 81,
+      rhythm: 74,
+    });
+    expect(refined.overall).toBe(79);
+    expect(refined.quickOverall).toBe(87);
+    expect(refined.pitch).toBe(81);
+    expect(refined.rhythm).toBe(74);
+  });
+
+  it("keeps the FIRST quick score when a report is fetched twice", () => {
+    const once = withDeepScore(run({ overall: 87 }), { overall: 79 });
+    const twice = withDeepScore(once, { overall: 81 });
+    expect(twice.overall).toBe(81);
+    expect(twice.quickOverall).toBe(87); // not 79
+  });
+
+  it("clamps and rounds, and leaves components the report didn't carry", () => {
+    const base = run({ overall: 60, pitch: 55, rhythm: 61 });
+    expect(withDeepScore(base, { overall: 104.6 }).overall).toBe(100);
+    expect(withDeepScore(base, { overall: -3 }).overall).toBe(0);
+    const partial = withDeepScore(base, { overall: 70.4, rhythm: null });
+    expect(partial.overall).toBe(70);
+    expect(partial.pitch).toBe(55); // untouched — the report had none
+    expect(partial.rhythm).toBe(61);
+  });
+
+  it("a device that never fetched the report can't drag the score back", () => {
+    const quick = run({ overall: 87 });
+    const refined = withDeepScore(quick, { overall: 79 });
+    // Whichever copy is the merge base, the refined number wins.
+    for (const merged of [mergeRunCopies(quick, refined), mergeRunCopies(refined, quick)]) {
+      expect(merged.overall).toBe(79);
+      expect(merged.quickOverall).toBe(87);
+    }
+    expect(mergeRuns([quick], [refined])[0].overall).toBe(79);
+    expect(mergeRuns([refined], [quick])[0].overall).toBe(79);
   });
 });
 
