@@ -90,6 +90,8 @@ export interface LiveScoreState {
   index: number;
   notes: LiveNoteState[];
   overall: number | null;
+  /** The score's three parts, kept apart. Null until the take is graded. */
+  parts: ScoreParts | null;
   tone: LiveTone | null;
   /** Take-level rhythm readout (notes measurably off the beat), null when clean —
    *  so a right-note-wrong-time take reads "in tune, but late", not "out of tune". */
@@ -175,17 +177,40 @@ export function computeTone(notes: LiveNoteState[], steadiness: number[]): LiveT
  * (grade !== null) and ignore the rest of the piece, so stopping early doesn't
  * tank the score with not-yet-played notes counted as missed.
  */
-export function liveOverall(
+/**
+ * The take's three parts, kept separate.
+ *
+ * `liveOverall` fuses these into one number that is 80% pitch — which is why a
+ * beginner's score barely moves: their weakest axis carries the mark, and a take
+ * with clean rhythm and shaky intonation is indistinguishable from one that was
+ * shaky throughout. Reporting them apart is what lets a player see WHICH of the
+ * three moved, without touching the fused number that XP, badges, personal
+ * bests and the gradebook are all built on.
+ */
+export interface ScoreParts {
+  /** Mean cents-credit over the notes actually heard, 0-100. */
+  pitch: number;
+  /** Heard ÷ playable, 0-1 — a missed note costs you here, not in `pitch`. */
+  completeness: number;
+  /** Mean timing credit 0-100, or null when no onset was measurable. */
+  rhythm: number | null;
+  /** The fused score of record. Unchanged: 0.8·(pitch·completeness) + 0.2·rhythm. */
+  overall: number;
+}
+
+export function liveParts(
   notes: readonly LiveNoteState[],
   tl: PlayTimeline,
   a4: number,
   expressive: boolean,
   onlyGraded = false,
-): number {
+): ScoreParts {
   const playable = notes
     .map((n, i) => ({ n, i }))
     .filter(({ n }) => !n.isRest && (!onlyGraded || n.grade !== null));
-  if (playable.length === 0) return 0;
+  if (playable.length === 0) {
+    return { pitch: 0, completeness: 0, rhythm: null, overall: 0 };
+  }
 
   // Mirrors the server's build_report step for step (scoring.py), including WHERE it
   // rounds — pitch_score and rhythm are each rounded to 1dp BEFORE being combined.
@@ -210,7 +235,19 @@ export function liveOverall(
   const rhythm = timings.length
     ? round1(timings.reduce((s, t) => s + timingCredit(t), 0) / timings.length)
     : null;
-  return overallScore(pitchPart, rhythm);
+  return { pitch: pitchScore, completeness, rhythm, overall: overallScore(pitchPart, rhythm) };
+}
+
+/** The fused score of record. Kept as its own export so every existing caller —
+ *  and the server-parity tests — go on seeing exactly the same number. */
+export function liveOverall(
+  notes: readonly LiveNoteState[],
+  tl: PlayTimeline,
+  a4: number,
+  expressive: boolean,
+  onlyGraded = false,
+): number {
+  return liveParts(notes, tl, a4, expressive, onlyGraded).overall;
 }
 
 /** The output route's latency in ms (Bluetooth can be 150-250 ms) — the piece
@@ -293,6 +330,7 @@ export function useLiveScore(): UseLiveScore {
     index: -1,
     notes: [],
     overall: null,
+    parts: null,
     tone: null,
     rhythm: null,
     a4: 442,
@@ -579,9 +617,12 @@ export function useLiveScore(): UseLiveScore {
           return { ...n, timingMs: timings[i] };
         });
       }
-      const overall = tl
-        ? liveOverall(notesRef.current, tl, a4Ref.current, expressiveRef.current, partial)
-        : 0;
+      // The parts as well as the fused number: the report shows WHICH of the
+      // three moved, which one score at 80% pitch can never say.
+      const parts = tl
+        ? liveParts(notesRef.current, tl, a4Ref.current, expressiveRef.current, partial)
+        : null;
+      const overall = parts ? parts.overall : 0;
       const tone = computeTone(notesRef.current, steadyRef.current);
       // Withhold the rhythm verdict when too few played notes were tracked to
       // trust it — a pianissimo take whose attacks fall under the onset floor
@@ -602,7 +643,7 @@ export function useLiveScore(): UseLiveScore {
       accRef.current?.dispose();
       accRef.current = null;
       sync({
-        phase: "done", overall, tone, rhythm, notes: [...notesRef.current], partial,
+        phase: "done", overall, parts, tone, rhythm, notes: [...notesRef.current], partial,
         recordingLeadMs: recordingLeadMsRef.current,
       });
     },
@@ -758,6 +799,7 @@ export function useLiveScore(): UseLiveScore {
         index: -1,
         notes: [...notesRef.current],
         overall: null,
+        parts: null,
         tone: null,
         rhythm: null,
         a4: pitch.a4,
