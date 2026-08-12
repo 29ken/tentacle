@@ -9,7 +9,10 @@ import {
   fmtHours,
   fmtMin,
   heroRankName,
+  depthLevel,
   heroTier,
+  lightLevel,
+  lightTier,
   isEarned,
   milestoneFrac,
   nextMilestone,
@@ -48,6 +51,43 @@ describe("milestones", () => {
     expect(isEarned(HOUR_MILESTONES[2], s)).toBe(true); // 10h rung
     expect(isEarned(HOUR_MILESTONES[3], s)).toBe(false); // 25h rung
     expect(isEarned(STREAK_MILESTONES[2], s)).toBe(true); // 14d rung, streak now 0
+  });
+
+  it("lightTier counts earned streak rungs — the other ladder", () => {
+    expect(lightTier(stats({}))).toBe(0);
+    expect(lightTier(stats({ bestStreak: 3 }))).toBe(1);
+    expect(lightTier(stats({ bestStreak: 200 }))).toBe(7);
+  });
+
+  it("gives the scene two independent 0..1 dials", () => {
+    // hours take you deeper, streak lights it back up — and one never moves
+    // the other, which is the whole point of having two ladders
+    expect(depthLevel(stats({}))).toBe(0);
+    expect(lightLevel(stats({}))).toBe(0);
+    expect(depthLevel(stats({ lifetimeMin: 1000 * 60 }))).toBe(1);
+    expect(lightLevel(stats({ bestStreak: 200 }))).toBe(1);
+    expect(lightLevel(stats({ lifetimeMin: 1000 * 60 }))).toBe(0);
+    expect(depthLevel(stats({ bestStreak: 200 }))).toBe(0);
+    // and both stay inside the range they promise the CSS
+    for (const h of [0, 1, 10, 60, 5000, 100000]) {
+      const d = depthLevel(stats({ lifetimeMin: h * 60 }));
+      expect(d).toBeGreaterThanOrEqual(0);
+      expect(d).toBeLessThanOrEqual(1);
+    }
+    for (const b of [0, 1, 5, 99, 200, 4000]) {
+      const l = lightLevel(stats({ bestStreak: b }));
+      expect(l).toBeGreaterThanOrEqual(0);
+      expect(l).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it("deepens monotonically — a rung never makes the world shallower", () => {
+    let prev = -1;
+    for (const h of [0, 1, 5, 10, 25, 50, 100, 250, 500, 1000]) {
+      const d = depthLevel(stats({ lifetimeMin: h * 60 }));
+      expect(d).toBeGreaterThanOrEqual(prev);
+      prev = d;
+    }
   });
 
   it("heroTier counts earned hour rungs; rank names stay in-world", () => {
