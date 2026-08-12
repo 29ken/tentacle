@@ -13,7 +13,7 @@
  *
  * Portalled to <body> (same stacking lesson as SkinCollection).
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeftIcon } from "../../ui/icons.tsx";
 import { tapLight } from "../../ui/haptics.ts";
@@ -24,6 +24,8 @@ import {
   isEarned,
   milestoneFrac,
   milestoneValue,
+  depthLevel,
+  lightLevel,
   type HeroStats,
   type Milestone,
 } from "../milestones.ts";
@@ -233,7 +235,22 @@ export function Den({
   };
 
   return createPortal(
-    <div className="sk-collection den" role="dialog" aria-modal="true" aria-label="The den">
+    <div
+      className="sk-collection den"
+      role="dialog"
+      aria-modal="true"
+      aria-label="The den"
+      // The same two dials the home screen reads. They cannot be inherited —
+      // the den is portalled to <body>, outside .sk-home — so it takes them
+      // directly. Down here the LIGHT line does the work the concept always
+      // promised it would: your streak is what lights the ledge.
+      style={
+        {
+          "--sk-depth": depthLevel(stats),
+          "--sk-lume": lightLevel(stats),
+        } as CSSProperties
+      }
+    >
       <header className="sk-collection-top">
         <button
           ref={backRef}
