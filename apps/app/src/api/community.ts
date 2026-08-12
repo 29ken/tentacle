@@ -243,6 +243,14 @@ export interface Assignment {
    *  have (the recital piece, a school part). Set only on a piece-less
    *  assignment. */
   needs_recording?: boolean;
+  /** The teacher's own PDF part, when they attached one — the case the Library
+   *  can't serve (a scan or a publisher part, not a catalogue score). Null when
+   *  there is none; absent from a server that predates attachments.
+   *
+   *  A PDF has no notes the scorer can read, so an assignment carrying one is
+   *  practised, recorded and turned in as a take that the teacher marks by ear.
+   *  Fetch the bytes with `community.assignmentAttachment`. */
+  attachment?: { filename: string; size_bytes: number } | null;
   /** Nothing can grade this automatically — the take is evidence and the
    *  teacher's hand mark is the only score it will get. */
   ungraded?: boolean;
@@ -1463,6 +1471,74 @@ export const community = {
       `/community/classrooms/${id}/assignments/${assignmentId}/done`,
       token,
       { method: done ? "POST" : "DELETE" },
+    );
+  },
+
+  /**
+   * Attach (or replace) the teacher's own PDF part — the repertoire case the
+   * Library can't serve. Teacher only.
+   *
+   * Attaching one makes the assignment recording-only: a PDF has no notes the
+   * scorer can read, so the server refuses to let it be ticked off and the take
+   * is what turns it in.
+   */
+  async uploadAssignmentPart(
+    token: string,
+    id: number,
+    assignmentId: number,
+    file: Blob,
+    filename: string,
+  ): Promise<{ filename: string; size_bytes: number }> {
+    if (isCleartextBase()) guardCleartextAuth();
+    const form = new FormData();
+    form.append("pdf", file, filename);
+    let res: Response;
+    try {
+      // No Content-Type header: the browser sets the multipart boundary.
+      res = await fetch(
+        `${apiBaseUrl()}/community/classrooms/${id}/assignments/${assignmentId}/attachment`,
+        { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form },
+      );
+    } catch {
+      throw new Error("Can't reach the practice server — the part wasn't sent.");
+    }
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      let detail = body;
+      try {
+        detail = (JSON.parse(body) as { detail?: string }).detail ?? body;
+      } catch {
+        /* not JSON */
+      }
+      throw new ApiError(typeof detail === "string" && detail ? detail : `API ${res.status}`, res);
+    }
+    return res.json() as Promise<{ filename: string; size_bytes: number }>;
+  },
+
+  /** The part's bytes, for the reader. Any member of the class — it's the sheet
+   *  they were told to practise. Returned as a Blob so the PDF reader can take
+   *  an object URL; it is never cached to disk by this call. */
+  async assignmentPart(token: string, id: number, assignmentId: number): Promise<Blob> {
+    if (isCleartextBase()) guardCleartextAuth();
+    let res: Response;
+    try {
+      res = await fetch(
+        `${apiBaseUrl()}/community/classrooms/${id}/assignments/${assignmentId}/attachment`,
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+    } catch {
+      throw new Error("Can't reach the practice server — the part didn't load.");
+    }
+    if (!res.ok) throw new ApiError(`API ${res.status}`, res);
+    return res.blob();
+  },
+
+  /** Remove the part (teacher only) — e.g. the wrong scan went up. */
+  removeAssignmentPart(token: string, id: number, assignmentId: number): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(
+      `/community/classrooms/${id}/assignments/${assignmentId}/attachment`,
+      token,
+      { method: "DELETE" },
     );
   },
 
