@@ -230,6 +230,19 @@ export function LivePlayView({
                 report above
               </>
             )}
+            {/* The three parts the one number fuses. A take can be 88 on
+                rhythm and 44 on pitch, and the fused 52 says neither — which
+                for a beginner is the difference between "I'm bad at this" and
+                "my timing is fine, it's my fingers". */}
+            {live.parts && (
+              <>
+                &nbsp;·&nbsp; pitch {Math.round(live.parts.pitch)}
+                {live.parts.rhythm != null && <> &nbsp;·&nbsp; rhythm {Math.round(live.parts.rhythm)}</>}
+                {live.parts.completeness < 1 && (
+                  <> &nbsp;·&nbsp; played {Math.round(live.parts.completeness * 100)}% of the notes</>
+                )}
+              </>
+            )}
             &nbsp;·&nbsp; {greens}/{graded.length} green
             {live.rhythm && <> &nbsp;·&nbsp; {rhythmLabel(live.rhythm)}</>}
             {live.partial && <> &nbsp;·&nbsp; stopped early</>}
