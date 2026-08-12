@@ -850,7 +850,11 @@ html[data-skin="deep"] .cer-inky-img {
   position: absolute;
   right: 12%;
   bottom: 26%;
-  width: clamp(88px, 22vw, 150px);
+  /* His edition, like everywhere else — this was flat, so he arrived at his
+     own ceremony the same size at two hours as at three hundred. Floored
+     higher than the den's wandering cameo: this is a staged close-up and he
+     is the subject of it, so a hatchling reads small but never as a speck. */
+  width: max(60px, calc(clamp(100px, 25vw, 170px) * var(--inky-scale, 1)));
   filter: drop-shadow(0 0 22px rgba(63, 224, 200, 0.3)) drop-shadow(0 10px 16px rgba(0, 0, 0, 0.6));
   pointer-events: none;
   animation: inky-drift 7s ease-in-out infinite alternate;
@@ -864,7 +868,11 @@ html[data-skin="deep"] .cer-inky-img.is-bounce {
 html[data-skin="deep"] .cer-inky-img.is-hatched,
 html[data-skin="deep"] .cer-inky-img.is-encounter {
   position: static;
-  width: clamp(120px, 40vw, 260px);
+  /* The two one-time introductions are hero shots, so they keep a bigger base
+     and a higher floor than a retrieval — but they still show his edition: a
+     player meeting an already-grown Inky should meet a big one, and a hatchling
+     really is small. That is the moment's whole point. */
+  width: max(96px, calc(clamp(140px, 46vw, 300px) * var(--inky-scale, 1)));
   animation: cer-meet 1.6s var(--emph-decel) both;
 }
 @keyframes cer-haul {

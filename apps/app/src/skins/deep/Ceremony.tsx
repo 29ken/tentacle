@@ -15,7 +15,7 @@
  * tab bar would paint over anything mounted inside it (same lesson as
  * SkinCollection). Reduced motion: single crack + crossfade, no press ramp.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import {
   impactMedium,
@@ -25,10 +25,22 @@ import {
   selectionStart,
   tapLight,
 } from "../../ui/haptics.ts";
+import { useHeroStats } from "../useHeroStats.ts";
 import { InkyImage, useInkyLooks } from "./InkyHero.tsx";
+import { inkyScale } from "./inkyStages.ts";
 import { CeremonyStage3D } from "./three/CeremonyStage3D.tsx";
 import { Concretion, TreasureArt, TreasureDefs } from "./treasures.tsx";
 import { treasureImg } from "./treasureImg.ts";
+
+/**
+ * His edition, handed to the ceremony's own root. Like the den, these overlays
+ * are portalled outside the home tree, so they cannot inherit the growth
+ * ladder — without this a two-hour Inky and a three-hundred-hour one arrive at
+ * the ceremony exactly the same size.
+ */
+function useInkyScaleVar(): CSSProperties {
+  return { ["--inky-scale" as string]: inkyScale(useHeroStats()) } as CSSProperties;
+}
 
 /** One honor on the ceremony stage — a milestone rung or an award. */
 export interface CeremonyItem {
@@ -88,6 +100,7 @@ export function Ceremony({
   onDone: () => void;
 }) {
   const look = useInkyLooks();
+  const scaleVar = useInkyScaleVar();
   const calm = reducedMotion();
   const [phase, setPhase] = useState<Phase>(abbreviated || calm ? "ready" : "approach");
   const [progress, setProgress] = useState(0); // pry progress 0..1, kept across releases
@@ -172,7 +185,7 @@ export function Ceremony({
   const date = new Date().toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 
   return createPortal(
-    <div className="cer" role="dialog" aria-modal="true" aria-label="A retrieval">
+    <div className="cer" role="dialog" aria-modal="true" aria-label="A retrieval" style={scaleVar}>
       {!svgScene && (
         <CeremonyStage3D
           phase={phase}
@@ -331,6 +344,7 @@ function VignetteSurface({ card, onSkip, onDone }: { card: boolean; onSkip: () =
 /** The hatch — plays once, at the end of a brand-new player's first session. */
 export function HatchVignette({ onDone }: { onDone: () => void }) {
   const look = useInkyLooks();
+  const scaleVar = useInkyScaleVar();
   const [stage, setStage] = useState<"wobble" | "crack" | "out">("wobble");
   const [card, setCard] = useState(false);
   useContainedEsc(card, onDone);
@@ -358,7 +372,7 @@ export function HatchVignette({ onDone }: { onDone: () => void }) {
   }, [raise]);
   const date = new Date().toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
   return createPortal(
-    <div className="cer" role="dialog" aria-modal="true" aria-label="The hatch">
+    <div className="cer" role="dialog" aria-modal="true" aria-label="The hatch" style={scaleVar}>
       <div className="cer-vignette">
         {stage !== "out" ? (
           <span
@@ -394,6 +408,7 @@ export function HatchVignette({ onDone }: { onDone: () => void }) {
 /** The first encounter — an existing player meets Inky already grown. Quiet. */
 export function EncounterVignette({ hours, onDone }: { hours: number; onDone: () => void }) {
   const look = useInkyLooks();
+  const scaleVar = useInkyScaleVar();
   const [card, setCard] = useState(false);
   useContainedEsc(card, onDone);
   const timer = useRef(0);
@@ -406,7 +421,7 @@ export function EncounterVignette({ hours, onDone }: { hours: number; onDone: ()
     return () => window.clearTimeout(timer.current);
   }, [raise]);
   return createPortal(
-    <div className="cer" role="dialog" aria-modal="true" aria-label="A first encounter">
+    <div className="cer" role="dialog" aria-modal="true" aria-label="A first encounter" style={scaleVar}>
       <div className="cer-vignette">
         <InkyImage className="cer-inky-img is-encounter" src={look.src} parts={look.parts} />
       </div>
