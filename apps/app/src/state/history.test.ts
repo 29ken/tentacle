@@ -15,9 +15,11 @@ import {
   mergeRuns,
   measureDiff,
   mergeSheets,
+  lastPracticedDay,
   missedDays,
   monthOf,
   planFreezes,
+  restoreOffer,
   pruneSheets,
   putSheet,
   runId,
@@ -459,6 +461,32 @@ describe("streak freeze", () => {
   it("planFreezes won't burn a freeze on a mere one-day 'streak'", () => {
     const runs = [run({ date: "2026-06-10T19:00:00" })]; // single day, then a miss
     expect(planFreezes(runs, new Set(), 1, now)).toEqual([]);
+  });
+
+  it("lastPracticedDay is the streak's stable identity as the gap widens", () => {
+    const runs = [run({ date: "2026-06-10T19:00:00" }), run({ date: "2026-06-09T19:00:00" })];
+    expect(lastPracticedDay(runs)).toBe("2026-06-10");
+    expect(lastPracticedDay([])).toBe("");
+  });
+
+  it("restoreOffer reports the cost, the streak saved and the anchor", () => {
+    const runs = [run({ date: "2026-06-10T19:00:00" }), run({ date: "2026-06-09T19:00:00" })];
+    expect(restoreOffer(runs, new Set(), 1, now)).toEqual({
+      days: ["2026-06-11"],
+      streak: 2,
+      anchor: "2026-06-10",
+    });
+  });
+
+  it("restoreOffer needs a bank that covers the whole gap", () => {
+    // A 2-day streak (8th + 9th), then the 10th and 11th missed.
+    const runs = [run({ date: "2026-06-09T19:00:00" }), run({ date: "2026-06-08T19:00:00" })];
+    expect(restoreOffer(runs, new Set(), 1, now)).toBeNull(); // one freeze can't span two days
+    expect(restoreOffer(runs, new Set(), 2, now)).toEqual({
+      days: ["2026-06-11", "2026-06-10"],
+      streak: 2,
+      anchor: "2026-06-09",
+    });
   });
 
   it("monthOf is the YYYY-MM grant cadence", () => {

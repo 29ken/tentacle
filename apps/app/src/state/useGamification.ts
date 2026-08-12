@@ -18,9 +18,10 @@ import { accountScope, scopedKey } from "./accountScope.ts";
 import {
   dayOf,
   monthOf,
-  planFreezes,
+  restoreOffer,
   streakDays,
   type PracticeRun,
+  type RestoreOffer,
 } from "./history.ts";
 import {
   applyRunToTotals,
@@ -67,6 +68,9 @@ export interface Persisted {
   freezeMonth: string;
   /** YYYY-MM-DD days a freeze has protected (bounded, newest first). */
   frozenDays: string[];
+  /** Last practiced day of a streak the player declined to buy back, so "let it
+   *  go" sticks. "" when there's no standing refusal. */
+  declinedRestore: string;
 }
 
 function emptyPersisted(): Persisted {
@@ -80,6 +84,7 @@ function emptyPersisted(): Persisted {
     freezes: 0,
     freezeMonth: "",
     frozenDays: [],
+    declinedRestore: "",
   };
 }
 
@@ -106,6 +111,9 @@ export function mergePersisted(a: Persisted, b: Persisted): Persisted {
     frozenDays: [...new Set([...a.frozenDays, ...b.frozenDays])]
       .sort((x, y) => (x < y ? 1 : -1))
       .slice(0, MAX_FROZEN_DAYS),
+    // The later refusal wins: declining on the newer device is the more recent
+    // answer, and an older anchor can only re-open a streak that's long gone.
+    declinedRestore: a.declinedRestore > b.declinedRestore ? a.declinedRestore : b.declinedRestore,
   };
 }
 
@@ -160,6 +168,11 @@ interface GamifyState extends Persisted {
   /** Replace the persisted snapshot wholesale (account sync, after a merge). */
   hydrate: (p: Persisted) => void;
   dismissCelebration: () => void;
+  /** Buy a broken streak back: one freeze per missed day (see restoreOffer). */
+  restoreStreak: (offer: RestoreOffer) => void;
+  /** Let a broken streak go, and don't ask again for the streak that ended on
+   *  `anchor` (its lastPracticedDay). */
+  declineRestore: (anchor: string) => void;
 }
 
 /** The persisted slice of the store (drops the transient celebration queue). */
@@ -174,6 +187,7 @@ export function gamifySnapshot(s: Persisted): Persisted {
     freezes: s.freezes,
     freezeMonth: s.freezeMonth,
     frozenDays: s.frozenDays,
+    declinedRestore: s.declinedRestore,
   };
 }
 
@@ -203,9 +217,10 @@ export const useGamification = create<GamifyState>((set, get) => ({
       fresh.push({ kind: "level", title: "Level up!", detail: `You reached level ${level}.` });
 
     // Streak freeze / rest day. Grant the free monthly freeze (also seeds the
-    // very first month), then auto-spend freezes to bridge missed days so a
-    // real-life gap doesn't reset an earned streak — the genre's biggest
-    // retention lever, and pure client logic.
+    // very first month). Spending is NOT automatic: a broken streak is offered
+    // back to the player (StreakRestorePrompt reads restoreOffer()), so the
+    // bank only ever moves on a yes and the banked count always means what it
+    // says. sync() therefore just keeps the wallet stocked.
     const month = monthOf(now.toISOString());
     let freezes = s.freezes;
     let freezeMonth = s.freezeMonth;
@@ -214,18 +229,7 @@ export const useGamification = create<GamifyState>((set, get) => ({
       freezeMonth = month;
     }
     const frozenSet = new Set(s.frozenDays);
-    let frozenDays = s.frozenDays;
-    const toFreeze = planFreezes(runs, frozenSet, freezes, now);
-    if (toFreeze.length > 0) {
-      freezes -= toFreeze.length;
-      for (const d of toFreeze) frozenSet.add(d);
-      frozenDays = [...toFreeze, ...s.frozenDays].slice(0, MAX_FROZEN_DAYS);
-      fresh.push({
-        kind: "streak",
-        title: "Streak saved!",
-        detail: `A freeze protected your ${streakDays(runs, now, frozenSet)}-day streak.`,
-      });
-    }
+    const frozenDays = s.frozenDays;
 
     // Streak high-water mark + a once-a-day "streak extended" cheer.
     const streak = streakDays(runs, now, frozenSet);
@@ -295,10 +299,46 @@ export const useGamification = create<GamifyState>((set, get) => ({
       freezes,
       freezeMonth,
       frozenDays,
+      declinedRestore: s.declinedRestore,
     };
     save(next);
     set({ ...next, celebrations: [...s.celebrations, ...fresh] });
   },
+
+  restoreStreak: (offer) =>
+    set((s) => {
+      // Guard the wallet here too, not just in the prompt: one freeze per day,
+      // and never more days than the bank can pay for.
+      if (offer.days.length === 0 || offer.days.length > s.freezes) return {};
+      const next: Persisted = {
+        ...gamifySnapshot(s),
+        freezes: s.freezes - offer.days.length,
+        frozenDays: [...offer.days, ...s.frozenDays].slice(0, MAX_FROZEN_DAYS),
+        bestStreak: Math.max(s.bestStreak, offer.streak),
+        // A restore answers the standing question, so any old refusal is spent.
+        declinedRestore: "",
+      };
+      save(next);
+      return {
+        ...next,
+        celebrations: [
+          ...s.celebrations,
+          {
+            kind: "streak" as const,
+            title: "Streak restored!",
+            detail: `Your ${offer.streak}-day streak is back.`,
+          },
+        ],
+      };
+    }),
+
+  declineRestore: (anchor) =>
+    set((s) => {
+      if (!anchor || s.declinedRestore === anchor) return {};
+      const next: Persisted = { ...gamifySnapshot(s), declinedRestore: anchor };
+      save(next);
+      return next;
+    }),
 
   hydrate: (p) =>
     set(() => {
@@ -339,4 +379,18 @@ export function useGamificationEngine(): void {
     const g = useGamification.getState();
     void publishWidgetSnapshot(buildWidgetSnapshot(runs, g.xp, new Date(), new Set(g.frozenDays)));
   }, [runs, sync, practiceMinutes]);
+}
+
+/**
+ * The streak the player could buy back right now, or null. Null once they've
+ * turned this one down — the refusal is keyed on the day the streak ended, so
+ * it holds as the gap widens rather than re-asking tomorrow.
+ */
+export function useStreakRestoreOffer(): RestoreOffer | null {
+  const runs = useHistory((s) => s.runs);
+  const freezes = useGamification((s) => s.freezes);
+  const frozenDays = useGamification((s) => s.frozenDays);
+  const declined = useGamification((s) => s.declinedRestore);
+  const offer = restoreOffer(runs, new Set(frozenDays), freezes, new Date());
+  return offer && offer.anchor !== declined ? offer : null;
 }

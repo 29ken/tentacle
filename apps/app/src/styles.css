@@ -3635,6 +3635,107 @@ html.dark .score-wrap {
   font-weight: 700;
 }
 
+/* --- Streak restore (StreakRestorePrompt.tsx): the freeze-spending moment ----
+   A centred card over a dimmed app. Layered above the break screen (9450) but
+   under Welcome (9500), WelcomeBack (9600) and the boot veil (9999), so a
+   launch, onboarding or a sign-in greeting is never spoken over — the card is
+   simply already there once they lift. */
+.streak-restore {
+  position: fixed;
+  inset: 0;
+  z-index: 9460;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.55);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+  animation: streak-restore-dim 220ms ease-out both;
+}
+
+@keyframes streak-restore-dim {
+  from {
+    opacity: 0;
+  }
+}
+
+.streak-restore-card {
+  width: min(340px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 26px 22px 20px;
+  border-radius: var(--shape-xl);
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.34);
+  text-align: center;
+  animation: streak-restore-rise 300ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+
+@keyframes streak-restore-rise {
+  from {
+    opacity: 0;
+    translate: 0 14px;
+    scale: 0.97;
+  }
+}
+
+/* The mascot with a flake resting on him — the streak is cold, not gone. */
+.streak-restore-mascot {
+  position: relative;
+  display: inline-flex;
+}
+
+.streak-restore-flake {
+  position: absolute;
+  right: -2px;
+  bottom: 2px;
+  font-size: 1.35rem;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35));
+}
+
+.streak-restore-card h2 {
+  margin: 2px 0 0;
+  font-size: 1.18rem;
+  line-height: 1.25;
+}
+
+.streak-restore-body {
+  margin: 0;
+  font-size: 0.92rem;
+  color: var(--md-on-surface-variant);
+}
+
+.streak-restore-cost {
+  margin: 2px 0 6px;
+  padding: 4px 14px;
+  border-radius: var(--shape-full);
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.streak-restore-card button {
+  width: 100%;
+}
+
+/* Declining costs nothing, so it shouldn't shout as loudly as the restore. */
+.streak-restore-no {
+  background: transparent;
+  color: var(--md-on-surface-variant);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .streak-restore,
+  .streak-restore-card {
+    animation: none;
+  }
+}
+
 /* A piece row: full-width tap target that expands its runs. */
 .history-piece {
   display: flex;
