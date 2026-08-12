@@ -98,6 +98,37 @@ describe("mergeLibraryDocs", () => {
     expect(docs[0].score?.musicxml_url).toBe("/library/only.musicxml");
   });
 
+  it("shows the name the player gave a piece, on the doc and on the score it opens", () => {
+    const key = pieceKey("pdmx", "x9");
+    const source = rep(7, "pdmx", "x9", "Sonata No. 2 in A minor", "2026-07-01T00:00:00Z");
+    const docs = mergeLibraryDocs({
+      scans: [],
+      imports: [],
+      repertoire: [source],
+      downloads: [],
+      titles: { [key]: "  Recital piece  " },
+    });
+    expect(docs[0].title).toBe("Recital piece");
+    // The detail hub opens doc.score, so the name has to travel with it…
+    expect(docs[0].score?.title).toBe("Recital piece");
+    // …but the row the merge was handed is never rewritten — un-name it and it's back.
+    expect(source.title).toBe("Sonata No. 2 in A minor");
+    expect(
+      mergeLibraryDocs({ scans: [], imports: [], repertoire: [source], downloads: [], titles: {} })[0].title,
+    ).toBe("Sonata No. 2 in A minor");
+  });
+
+  it("ignores a blank or unknown-key name", () => {
+    const docs = mergeLibraryDocs({
+      scans: [scan("h1", "My Scan", 10)],
+      imports: [],
+      repertoire: [],
+      downloads: [],
+      titles: { "scan:h1": "   ", "piece:gone:1": "Ghost" },
+    });
+    expect(docs.map((d) => d.title)).toEqual(["My Scan"]);
+  });
+
   it("sorts newest first by timestamp (scans by addedAt, repertoire by created_at, same epoch-ms scale)", () => {
     const docs = mergeLibraryDocs({
       scans: [

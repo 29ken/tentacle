@@ -3,6 +3,7 @@ import { community } from "../api/community.ts";
 import { deleteImport } from "../api/imports.ts";
 import { bytesFromBase64 } from "../state/base64.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useDocTitles } from "../state/useDocTitles.ts";
 import { useDownloads } from "../state/useDownloads.ts";
 import { useImports } from "../state/useImports.ts";
 import { useLibraryFolders } from "../state/useLibraryFolders.ts";
@@ -220,6 +221,28 @@ async function duplicateFolder(
   return { done, skipped };
 }
 
+// --- rename -----------------------------------------------------------------
+
+/**
+ * Name one document, origin-aware — the ⋯ menu's Rename.
+ *
+ * A scan is this device's own file, so it is renamed for real, in the store the reader's
+ * tap-to-rename already writes to (useImports) — one name, wherever the scan is opened.
+ * A MusicXML piece is not ours to rewrite (the catalogue's title is shared, and a server
+ * import has no rename endpoint), so the name is kept as a local override instead
+ * (useDocTitles), which the library merge lays over the piece.
+ *
+ * A blank name means "take my name off it": the override is cleared and the catalogue
+ * title returns. There is nothing to restore for a scan, so a blank one is ignored.
+ */
+export function renameDoc(doc: LibraryDoc, name: string): void {
+  if (doc.origin === "scan" && doc.scan) {
+    useImports.getState().rename(doc.scan.id, name); // ignores a blank name
+    return;
+  }
+  useDocTitles.getState().retitle(doc.key, name);
+}
+
 // --- delete -----------------------------------------------------------------
 
 /**
@@ -274,4 +297,5 @@ export async function removeDoc(doc: LibraryDoc, refresh: () => void, ask = true
     await useDownloads.getState().remove(doc.score.uid);
   }
   folders.forget(doc.key);
+  useDocTitles.getState().forget(doc.key); // …and the name they gave it, if any
 }
