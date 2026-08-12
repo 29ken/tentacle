@@ -661,14 +661,51 @@ html[data-skin="deep"] .inky.has-hat .inky-swim {
 html[data-skin="deep"] .inky-sprite {
   height: 100%;
   display: block;
-  transition: opacity 120ms linear;
+  transition:
+    opacity 120ms linear,
+    filter 900ms ease;
   /* the streak reads as bioluminescence around him; today's practice warms
-     the water he's standing in */
+     the water he's standing in; and the deepest edition carries a light of its
+     own (--inky-aura) that no streak alone can give him */
   filter: drop-shadow(
+      0 0 calc(var(--inky-aura, 0) * 30px) rgba(63, 224, 200, calc(var(--inky-aura, 0) * 0.55))
+    )
+    drop-shadow(
       0 calc(6px + 10px * var(--inky-glow, 0)) calc(14px + 26px * var(--inky-glow, 0))
         rgba(63, 224, 200, calc(0.18 + 0.5 * var(--inky-lume, 0)))
     )
     drop-shadow(0 10px 18px rgba(0, 0, 0, 0.55));
+}
+/* Animating a custom property only interpolates once it is registered; without
+   this the pulse would step rather than breathe. Unsupported engines simply
+   hold the steady value, which is the intended look anyway. */
+@property --inky-aura {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+/* Deep Inky — 200 hours. The edition is NOT bigger (that was always the
+   design); it is the glow-in-the-dark colourway, so he simply carries his own
+   light from here on, at rest and in the dark, whatever the streak is doing.
+   Painted freckles were rejected long ago in favour of bioluminescence — this
+   is that idea at the top of the ladder. */
+html[data-skin="deep"] .inky.inky-deep {
+  --inky-aura: 1;
+}
+html[data-skin="deep"] .inky.inky-deep .inky-sprite {
+  animation: inky-aura 6s ease-in-out infinite alternate;
+}
+@keyframes inky-aura {
+  from {
+    --inky-aura: 0.72;
+  }
+  to {
+    --inky-aura: 1;
+  }
+}
+/* asleep he dims, but the deep colourway never goes out entirely */
+html[data-skin="deep"] .inky.inky-deep.is-resting {
+  --inky-aura: 0.4;
 }
 /* asleep: dimmer and slower, never sad */
 html[data-skin="deep"] .inky.is-resting .inky-sprite {
@@ -1061,8 +1098,24 @@ html[data-skin="deep"] .cer-card-hint {
 /* The abyss plate fills the entire screen in any orientation. It is composed
    so the ledge occupies the bottom quarter and open water the rest — anchored
    to the bottom edge, so the rock never drifts up into the shelf. */
+/* The ledge answers the ladders too. Down here the LIGHT line carries it —
+   the concept always said the streak "alters den light" — because adding glow
+   to a dark scene has range where taking it away has almost none. Depth still
+   thins what little surface light reaches this far. */
 html[data-skin="deep"] .den {
-  background: url(./deep/img/den.jpg) center bottom / cover no-repeat var(--md-surface);
+  background:
+    radial-gradient(
+      ellipse 120% 60% at 50% 78%,
+      rgba(var(--sk-glow-rgb), calc(var(--sk-lume-a) * var(--sk-lume, 0))) 0%,
+      rgba(var(--sk-glow-rgb), 0) 70%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(var(--sk-depth-tint), calc(var(--sk-depth-a) * var(--sk-depth, 0) * 0.8)) 0%,
+      rgba(var(--sk-depth-tint), calc(var(--sk-depth-a) * var(--sk-depth, 0) * 0.35)) 55%,
+      rgba(var(--sk-depth-tint), 0) 100%
+    ),
+    url(./deep/img/den.jpg) center bottom / cover no-repeat var(--md-surface);
 }
 html[data-skin="deep"] .den::before {
   content: "";
@@ -1248,6 +1301,7 @@ html[data-skin="deep"] .tr-ember {
   html[data-skin="deep"] .inky-idle,
   html[data-skin="deep"] .inky-body,
   html[data-skin="deep"] .inky-freckle,
+  html[data-skin="deep"] .inky.inky-deep .inky-sprite,
   html[data-skin="deep"] .inky-egg-pulse,
   html[data-skin="deep"] .sk-den-waiting,
   html[data-skin="deep"] .cer,
