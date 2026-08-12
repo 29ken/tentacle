@@ -222,6 +222,12 @@ interface StudioState {
   /** Active ms accrued in the CURRENT session (runtime only, resets on enter).
    *  Feeds the student model on leave; the daily buckets stay the display truth. */
   sessionMs: number;
+  /** Quiet ms this session that were neither billed as practice nor spent on a
+   *  break — the stretches past the billing grace but short of the break
+   *  threshold (see useStudioTicker). Nothing displays this on its own; it is
+   *  the denominator that keeps the focus score's "share of the session spent
+   *  playing" honest, which would otherwise *rise* as the clock got stricter. */
+  sessionIdleMs: number;
   /** Tools opened this session, first-use order — capture-time context for the
    *  student model (what kind of practice filled those minutes). */
   sessionTools: string[];
@@ -266,8 +272,9 @@ interface StudioState {
   startBreak: () => void;
   /** End the break and start counting again (the break screen's button). */
   resume: () => void;
-  /** Add practiced time to today's bucket + lifetime (throttled persist). */
-  accrue: (ms: number) => void;
+  /** Add practiced time to today's bucket + lifetime (throttled persist).
+   *  `idleMs` is the same tick's unbilled quiet, tallied but never banked. */
+  accrue: (ms: number, idleMs?: number) => void;
   /** Fold the account's mirrored practice time in (see useStudioStatsSync).
    *  MAX-merged, so it only ever adds and a repeat restore is a no-op. */
   restoreFromAccount: (minutes: Record<string, number>, lifetimeMinutes: number) => void;
@@ -324,6 +331,7 @@ export const useStudioSession = create<StudioState>((set, get) => {
       breakSince: null,
       activeTool: "",
       sessionMs: 0,
+      sessionIdleMs: 0,
       sessionTools: [],
       sessionEvents: [],
       sessionBreakMs: 0,
@@ -340,6 +348,7 @@ export const useStudioSession = create<StudioState>((set, get) => {
     ...loadStored(),
     activeTool: "",
     sessionMs: 0,
+    sessionIdleMs: 0,
     sessionTools: [],
     sessionEvents: [],
     sessionBreakMs: 0,
@@ -414,6 +423,7 @@ export const useStudioSession = create<StudioState>((set, get) => {
         breakSince: null,
         activeTool: "",
         sessionMs: 0,
+        sessionIdleMs: 0,
         sessionTools: [],
         sessionEvents: [],
         sessionBreakMs: 0,
@@ -517,7 +527,8 @@ export const useStudioSession = create<StudioState>((set, get) => {
       persistBankedBreak(before);
     },
 
-    accrue: (ms) => {
+    accrue: (ms, idleMs = 0) => {
+      if (idleMs > 0) set((s) => ({ sessionIdleMs: s.sessionIdleMs + idleMs }));
       if (!(ms > 0)) return;
       const totals = addMs(get().totals, ms);
       persistTotals({ totals, breakTotals: get().breakTotals });

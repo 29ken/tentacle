@@ -54,6 +54,9 @@ export interface FocusInputs {
   activeMs: number;
   /** Wall ms spent on breaks this session, the running break included. */
   breakMs: number;
+  /** Quiet ms that were neither: past the billing grace, short of a break.
+   *  Optional so a caller with no idle tally still gets the old ratio. */
+  idleMs?: number;
   /** The session journal — break/tool transitions stamped in active time. */
   events: readonly StudioTimelineEvent[];
 }
@@ -75,8 +78,12 @@ const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
  * Score the live session's focus from what it observably did.
  *
  * Three components, weighted:
- *   • attention — active / (active + break): of the time the studio was open,
- *     how much was actually playing. A running break decays this live.
+ *   • attention — active / (active + break + idle): of the time the studio was
+ *     open, how much was actually playing. A running break decays this live.
+ *     Idle belongs in that denominator for the same reason breaks do: the quiet
+ *     between the billing grace and the break threshold is time you were here
+ *     and not playing. Leaving it out would make the score climb every time the
+ *     clock got stricter about what counts — precisely backwards.
  *   • continuity — the longest unbroken run against what was *possible*
  *     (min(target, active)), so a young session that hasn't paused reads 1.0
  *     instead of being punished for not having had time to prove itself.
@@ -89,8 +96,9 @@ const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
  * capped journal (only the newest MAX_TIMELINE_EVENTS survive) degrade safely —
  * a break_end without its start just opens the next run.
  */
-export function sessionFocus({ activeMs, breakMs, events }: FocusInputs): SessionFocus {
-  const attention = activeMs + breakMs > 0 ? activeMs / (activeMs + breakMs) : 1;
+export function sessionFocus({ activeMs, breakMs, idleMs = 0, events }: FocusInputs): SessionFocus {
+  const accounted = activeMs + breakMs + Math.max(0, idleMs);
+  const attention = accounted > 0 ? activeMs / accounted : 1;
 
   let runStart = 0; // active_ms when the current unbroken run began
   let longestRun = 0;

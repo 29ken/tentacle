@@ -48,6 +48,21 @@ describe("sessionFocus — components", () => {
     expect(f.pct).toBe(75);
   });
 
+  it("unbilled quiet drags attention down like break time does", () => {
+    // 30m played, 30m of stops too short to be breaks but past the billing
+    // grace: standing in the studio not playing, whatever we call it.
+    const f = sessionFocus({ activeMs: 30 * MIN, breakMs: 0, idleMs: 30 * MIN, events: [] });
+    expect(f.attention).toBeCloseTo(0.5);
+  });
+
+  it("a stricter clock cannot raise the score", () => {
+    // The same hour, billed the old way (every stop counted) and the new way
+    // (10m of it was quiet). Attention must not improve for having been honest.
+    const loose = sessionFocus({ activeMs: 60 * MIN, breakMs: 0, events: [] });
+    const strict = sessionFocus({ activeMs: 50 * MIN, breakMs: 0, idleMs: 10 * MIN, events: [] });
+    expect(strict.attention).toBeLessThan(loose.attention);
+  });
+
   it("a running break (no break_end yet) decays the score live", () => {
     const events = [ev("break_start", 15)];
     const f = sessionFocus({ activeMs: 15 * MIN, breakMs: 5 * MIN, events });
