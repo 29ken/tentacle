@@ -443,6 +443,43 @@ export interface ClassroomDetail {
   assignments: Assignment[];
 }
 
+/**
+ * One student on the teacher's roster, with their practice.
+ *
+ * Aggregate by design: minutes and dates, never what they played and never a
+ * recording. The server keeps it that way (classroom.py class_students); this
+ * type is the record of what the teacher is entitled to see.
+ */
+export interface ClassStudent {
+  user: CommunityUser;
+  /** Minutes practised in the last 7 days. */
+  minutes_7d: number;
+  /** Lifetime minutes, which may include practice older than the window. */
+  minutes_total: number;
+  /** "YYYY-MM-DD" of their last practice, or null if they never have. */
+  last_practised: string | null;
+  /** Whole days since that. **null means never practised at all**, which is a
+   *  different thing from a large number and reads differently. */
+  days_since: number | null;
+  /** Oldest → newest, one entry per day of the window, silent days as 0. */
+  minutes_by_day: number[];
+  /** Assignments in this class they've turned something in for. */
+  turned_in: number;
+  /** Graded play-throughs logged in this class (practice, not turn-ins). */
+  attempts: number;
+  best_score: number | null;
+}
+
+export interface ClassStudents {
+  students: ClassStudent[];
+  assignment_count: number;
+  /** How many days `minutes_by_day` covers. */
+  window_days: number;
+  /** The server's today, so the client dates the sparkline without drifting
+   *  across a timezone boundary. */
+  today: string;
+}
+
 /** One student's row of the gradebook — cells in the same order as
  *  `ClassGrades.assignments`. */
 export interface GradebookCell {
@@ -1195,6 +1232,12 @@ export const community = {
   /** Full class view — roster + assignments (members only). */
   getClassroom(token: string, id: number): Promise<ClassroomDetail> {
     return request<ClassroomDetail>(`/community/classrooms/${id}`, token);
+  },
+
+  /** The teacher's roster with practice attached — who is actually playing.
+   *  Teacher-only; 403s for a student, so callers must gate on the role. */
+  classStudents(token: string, id: number): Promise<ClassStudents> {
+    return request<ClassStudents>(`/community/classrooms/${id}/students`, token);
   },
 
   /** Mint a fresh join code (teacher only) — the old code stops working, so a

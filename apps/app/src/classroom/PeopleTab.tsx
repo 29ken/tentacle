@@ -4,14 +4,17 @@
  * a per-student Remove for the teacher). Leaving/deleting the class lives at
  * the bottom — it's about your own membership, so it belongs with the people.
  */
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   community,
   type ClassroomDetail,
+  type ClassStudent,
   type CommunityUser,
   type PendingRequest,
 } from "../api/community.ts";
 import { ClassAvatar } from "./shared.tsx";
+import { StudentDetail } from "./StudentDetail.tsx";
+import { attention, formatMinutes, lastPractisedLabel, rosterSummary } from "./studentStats.ts";
 
 export function PeopleTab({
   token,
@@ -31,6 +34,37 @@ export function PeopleTab({
 }) {
   const teachers = cls.members.filter((m) => m.role === "teacher");
   const students = cls.members.filter((m) => m.role !== "teacher");
+
+  // Practice, teacher-only. Fetched here rather than with the class so a student
+  // never even issues the request (the server 403s them regardless). A failure
+  // is swallowed: the roster is the important part and must still render.
+  const [practice, setPractice] = useState<Record<string, ClassStudent>>({});
+  const [meta, setMeta] = useState<{ today: string; assignments: number } | null>(null);
+  const [openStudent, setOpenStudent] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isTeacher) return;
+    let cancelled = false;
+    community
+      .classStudents(token, cls.id)
+      .then((r) => {
+        if (cancelled) return;
+        setPractice(Object.fromEntries(r.students.map((s) => [s.user.username, s])));
+        setMeta({ today: r.today, assignments: r.assignment_count });
+      })
+      .catch(() => {
+        /* roster still renders without it */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, cls.id, isTeacher]);
+
+  const withPractice = students
+    .map((m) => practice[m.user.username])
+    .filter((s): s is ClassStudent => s != null);
+  const summary = rosterSummary(withPractice);
+  const shown = openStudent ? practice[openStudent] : null;
 
   return (
     <>
@@ -69,6 +103,22 @@ export function PeopleTab({
             {students.length} {students.length === 1 ? "student" : "students"}
           </span>
         </div>
+        {/* The Monday answer, once, at the top — a verdict rather than a number,
+            and no reordering of the list underneath it. */}
+        {summary && (
+          <p
+            className="hint"
+            style={{
+              margin: "2px 0 6px",
+              fontWeight: 600,
+              color: summary.startsWith("Everyone")
+                ? "var(--md-sys-color-primary, #7ad0a8)"
+                : "var(--danger, #e5484d)",
+            }}
+          >
+            {summary}
+          </p>
+        )}
         {students.length === 0 && (
           <p className="hint" style={{ margin: 0 }}>
             {isTeacher
@@ -77,17 +127,22 @@ export function PeopleTab({
           </p>
         )}
         {students.map((m) => (
-          <PersonRow key={m.user.username} user={m.user} onOpenUser={onOpenUser}>
-            {cls.is_owner && (
-              <RoleButton
-                token={token}
-                classId={cls.id}
-                username={m.user.username}
-                to="teacher"
-                label="Make co-teacher"
-                onChanged={onChanged}
-              />
-            )}
+          <PersonRow
+            key={m.user.username}
+            user={m.user}
+            // For a teacher the name opens this student's practice, which is what
+            // they came for; for a classmate it still opens the public profile.
+            onOpenUser={
+              isTeacher && practice[m.user.username]
+                ? () => setOpenStudent(m.user.username)
+                : onOpenUser
+            }
+            practice={isTeacher ? practice[m.user.username] : undefined}
+          >
+            {/* "Make co-teacher" used to sit here, on every row. Promoting a
+                student is rare, and a button per row on a 40-strong orchestra
+                squeezed the practice line down to "2 weeks …". It lives in the
+                student's own panel now. */}
             {isTeacher && (
               <RemoveStudent
                 token={token}
@@ -103,6 +158,29 @@ export function PeopleTab({
       <div className="panel">
         <LeaveOrDelete token={token} classId={cls.id} isTeacher={isTeacher} onDone={onLeft} />
       </div>
+
+      {shown && meta && (
+        <StudentDetail
+          student={shown}
+          today={meta.today}
+          assignmentCount={meta.assignments}
+          onClose={() => setOpenStudent(null)}
+        >
+          {cls.is_owner && (
+            <RoleButton
+              token={token}
+              classId={cls.id}
+              username={shown.user.username}
+              to="teacher"
+              label="Make co-teacher"
+              onChanged={(updated) => {
+                onChanged(updated);
+                setOpenStudent(null);
+              }}
+            />
+          )}
+        </StudentDetail>
+      )}
     </>
   );
 }
@@ -112,12 +190,19 @@ export function PeopleTab({
 function PersonRow({
   user,
   onOpenUser,
+  practice,
   children,
 }: {
   user: CommunityUser;
   onOpenUser: (username: string) => void;
+  /** A teacher's view of this student's practice; absent for everyone else, and
+   *  the row then reads exactly as it always did. */
+  practice?: ClassStudent;
   children?: ReactNode;
 }) {
+  // The handle is only useful to a classmate looking someone up. A teacher wants
+  // to know whether they're playing, so that line takes the slot instead.
+  const state = practice ? attention(practice) : null;
   return (
     <div className="row" style={{ gap: 8, alignItems: "center" }}>
       <button
@@ -128,7 +213,22 @@ function PersonRow({
         <ClassAvatar name={user.display_name} size={32} url={user.avatar} />
         <span className="post-names" style={{ flex: 1, textAlign: "left" }}>
           <span className="post-display">{user.display_name}</span>
-          <span className="post-handle mono">@{user.username}</span>
+          {practice ? (
+            <span
+              className="post-handle"
+              style={{
+                color:
+                  state === "ok"
+                    ? undefined
+                    : "var(--danger, #e5484d)",
+              }}
+            >
+              {lastPractisedLabel(practice.days_since)}
+              {practice.minutes_7d > 0 ? ` · ${formatMinutes(practice.minutes_7d)} this week` : ""}
+            </span>
+          ) : (
+            <span className="post-handle mono">@{user.username}</span>
+          )}
         </span>
       </button>
       {children}

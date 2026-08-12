@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import datetime as _dt
+
 from fastapi import APIRouter
 
 from ._shared import *  # noqa: F401,F403 - shared deps/schemas/helpers (mechanical split)
@@ -1626,3 +1628,145 @@ def class_grades(
             }
         )
     return {"assignments": assignment_cols, "students": student_rows}
+
+
+# How many days of per-day minutes come back with each student. A fortnight is
+# enough for "this week", for "have they stopped", and for a sparkline — without
+# shipping a year of a child's daily habits to draw a chart nobody reads.
+PRACTICE_WINDOW_DAYS = 14
+
+
+def _today_iso() -> str:
+    return cdb.utcnow_iso()[:10]
+
+
+def _day_offset(day: str, back: int) -> str:
+    """`day` ("YYYY-MM-DD") minus `back` days."""
+    d = _dt.date.fromisoformat(day) - _dt.timedelta(days=back)
+    return d.isoformat()
+
+
+def _days_since(day: str | None, today: str) -> int | None:
+    """Whole days from `day` to `today`, or None when they have never practised —
+    which is a different thing from "a long time ago", and reads differently."""
+    if not day:
+        return None
+    try:
+        return (_dt.date.fromisoformat(today) - _dt.date.fromisoformat(day)).days
+    except ValueError:
+        return None
+
+
+@router.get("/classrooms/{class_id}/students")
+def class_students(
+    class_id: int,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """The teacher's roster with practice attached — who is actually playing.
+
+    The gradebook answers "what did they hand in". A director's real Monday
+    question is "who has gone quiet", which no screen could answer: the app has
+    been collecting per-day practice minutes all along and showing the teacher
+    none of it.
+
+    Teacher-only, and scoped to THIS class's active students. Deliberately
+    aggregate: how many minutes and on which days, when they last played, and
+    their turn-in counts — never WHAT they practised, never a recording, and
+    nothing at all about a student outside a class this teacher owns.
+    """
+    _require_teacher(conn, class_id, user)
+    today = _today_iso()
+    students = conn.execute(
+        "SELECT m.user_id, u.username, u.display_name, u.instrument, u.avatar "
+        "FROM classroom_members m JOIN users u ON u.id = m.user_id "
+        "WHERE m.classroom_id = ? AND m.role <> 'teacher' AND m.status = 'active' "
+        "ORDER BY u.display_name ASC, u.username ASC",
+        (class_id,),
+    ).fetchall()
+    if not students:
+        return {
+            "students": [], "assignment_count": 0,
+            "window_days": PRACTICE_WINDOW_DAYS, "today": today,
+        }
+
+    ids = [s["user_id"] for s in students]
+    since = _day_offset(today, PRACTICE_WINDOW_DAYS - 1)
+
+    # Per-day minutes across the window — one query for the whole class, not one
+    # per student, so a 40-strong orchestra is still a single round trip.
+    by_day: dict[int, dict[str, int]] = {i: {} for i in ids}
+    for r in conn.execute(
+        "SELECT user_id, day, minutes FROM practice_minutes "
+        "WHERE user_id = ANY(?) AND day >= ? AND minutes > 0",
+        (ids, since),
+    ):
+        by_day[r["user_id"]][r["day"]] = int(r["minutes"])
+
+    # Lifetime total and the last day with practice on it. That day may fall
+    # OUTSIDE the window, which is exactly the student a teacher most wants to see.
+    totals: dict[int, int] = {i: 0 for i in ids}
+    last_day: dict[int, str | None] = {i: None for i in ids}
+    for r in conn.execute(
+        "SELECT user_id, COALESCE(SUM(minutes), 0) AS total, "
+        "MAX(day) FILTER (WHERE minutes > 0) AS last_day "
+        "FROM practice_minutes WHERE user_id = ANY(?) GROUP BY user_id",
+        (ids,),
+    ):
+        totals[r["user_id"]] = int(r["total"] or 0)
+        last_day[r["user_id"]] = r["last_day"]
+
+    # Turn-ins and graded runs for THIS class only.
+    turned_in: dict[int, int] = {i: 0 for i in ids}
+    attempts: dict[int, int] = {i: 0 for i in ids}
+    best: dict[int, float | None] = {i: None for i in ids}
+    for r in conn.execute(
+        "SELECT r.user_id, COUNT(*) AS attempts, "
+        "COUNT(DISTINCT r.assignment_id) FILTER (WHERE r.submitted_at IS NOT NULL) AS turned_in, "
+        "MAX(r.score) AS best "
+        "FROM assignment_runs r JOIN assignments a ON a.id = r.assignment_id "
+        "WHERE a.classroom_id = ? AND r.user_id = ANY(?) GROUP BY r.user_id",
+        (class_id, ids),
+    ):
+        attempts[r["user_id"]] = int(r["attempts"] or 0)
+        turned_in[r["user_id"]] = int(r["turned_in"] or 0)
+        best[r["user_id"]] = r["best"]
+
+    assignment_count = conn.execute(
+        "SELECT COUNT(*) FROM assignments WHERE classroom_id = ?", (class_id,)
+    ).fetchone()[0]
+
+    week_start = _day_offset(today, 6)
+    out = []
+    for s in students:
+        uid = s["user_id"]
+        days = by_day[uid]
+        out.append(
+            {
+                "user": {
+                    "username": s["username"],
+                    "display_name": s["display_name"],
+                    "instrument": s["instrument"],
+                    "avatar": s["avatar"],
+                },
+                "minutes_7d": sum(m for d, m in days.items() if d >= week_start),
+                "minutes_total": totals[uid],
+                "last_practised": last_day[uid],
+                "days_since": _days_since(last_day[uid], today),
+                # Oldest → newest, one entry per day INCLUDING silent ones, so the
+                # client draws a sparkline without having to fill the gaps itself.
+                "minutes_by_day": [
+                    days.get(_day_offset(today, PRACTICE_WINDOW_DAYS - 1 - i), 0)
+                    for i in range(PRACTICE_WINDOW_DAYS)
+                ],
+                "turned_in": turned_in[uid],
+                "attempts": attempts[uid],
+                "best_score": best[uid],
+            }
+        )
+    return {
+        "students": out,
+        "assignment_count": assignment_count,
+        "window_days": PRACTICE_WINDOW_DAYS,
+        "today": today,
+    }
