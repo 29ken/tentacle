@@ -29,7 +29,23 @@ describe("inky stages", () => {
     expect(inkyStage(stats({ lifetimeMin: 15 * 60 }))).toBe("juvenile");
     expect(inkyStage(stats({ lifetimeMin: 60 * 60 }))).toBe("grown");
     expect(inkyStage(stats({ lifetimeMin: 200 * 60 }))).toBe("deep");
-    expect(inkyScale(stats({ lifetimeMin: 60 * 60 }))).toBe(inkyScale(stats({ lifetimeMin: 500 * 60 })));
+    // deep is the glow colourway: it completes grown's creep and then holds,
+    // rather than being a size of its own
+    const deep = inkyScale(stats({ lifetimeMin: 500 * 60 }));
+    expect(deep).toBeCloseTo(inkyScale(stats({ lifetimeMin: 199 * 60 })), 2);
+    expect(deep).toBe(inkyScale(stats({ lifetimeMin: 5000 * 60 })));
+    expect(deep).toBeLessThanOrEqual(inkyScale(stats({ lifetimeMin: 60 * 60 })) * 1.08 + 1e-9);
+  });
+
+  it("never shrinks him — growth is one-way across every threshold", () => {
+    // passing 200h used to hand back the flat "deep" base and undo the 8% he
+    // had already crept to, so a milestone made him visibly smaller
+    let prev = 0;
+    for (const h of [0.1, 1, 2.9, 3, 10, 14.9, 15, 30, 59.9, 60, 120, 199, 199.9, 200, 400, 1000]) {
+      const s = inkyScale(stats({ lifetimeMin: h * 60 }));
+      expect(s, `${h}h shrank`).toBeGreaterThanOrEqual(prev - 1e-9);
+      prev = s;
+    }
   });
 
   it("grows continuously inside a stage, never past the next edition's base", () => {

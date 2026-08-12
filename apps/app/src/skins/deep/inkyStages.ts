@@ -40,20 +40,30 @@ const STAGE_SCALE: Record<InkyStage, number> = {
   deep: 1,
 };
 
+/** How far a stage grows before the next edition takes over. */
+const CREEP = 0.08;
+
 /**
  * Continuous growth inside a stage: up to +8% before the next threshold, so a
  * week of practice visibly nudges him even between editions.
+ *
+ * Growth is one-way. "deep" is deliberately not BIGGER than grown — it is the
+ * glow-in-the-dark colourway — but it must not be smaller either: reading its
+ * flat base straight off the table used to hand back 1.0 to a player who had
+ * already crept to 1.08, so passing 200 hours visibly shrank him. It holds the
+ * top of the previous edition instead.
  */
 export function inkyScale(stats: HeroStats): number {
   const stage = inkyStage(stats);
   const base = STAGE_SCALE[stage];
-  if (stage === "egg" || stage === "deep") return base;
+  if (stage === "egg") return base;
+  if (stage === "deep") return Math.max(base, STAGE_SCALE.grown * (1 + CREEP));
   const hours = stats.lifetimeMin / 60;
   const idx = STAGES.findIndex((s) => s.id === stage);
   const floor = STAGES[idx].hours;
   const ceil = STAGES[idx + 1]?.hours ?? floor + 1;
   const frac = Math.min(1, Math.max(0, (hours - floor) / (ceil - floor)));
-  return base * (1 + 0.08 * frac);
+  return base * (1 + CREEP * frac);
 }
 
 /** Bioluminescent freckles — the streak made visible (capped; deterministic
