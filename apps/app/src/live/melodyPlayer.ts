@@ -15,6 +15,7 @@
  * sounding through the speakers would bleed into the mic and corrupt live scoring,
  * so this is a listen-only preview, not a backing track played while you're graded.
  */
+import { setAppComplexAudio } from "../audio/playingSignal.ts";
 import { gatedDestination } from "../audio/silentGate.ts";
 import { setStudioReferenceTone } from "../state/studioListener.ts";
 import {
@@ -495,6 +496,11 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
   // player playing perfectly in tune and silently inflate the intonation
   // estimate. Cleared in teardown() below, which runs on both natural end and stop.
   setStudioReferenceTone(true);
+  // And the same output must not tick the practice clock: this is a preview you
+  // LISTEN to, so a melody playing to an empty room is not practice. Many pitches
+  // means there is nothing single to compare a frame against — while it sounds,
+  // no mic frame counts (see playingSignal's self-sound gate).
+  setAppComplexAudio(true);
   // A shared context (passed in) is reused across previews and must not be closed
   // here; only close a context we created ourselves.
   const ownsCtx = !opts.ctx;
@@ -515,6 +521,7 @@ export function playMelody(timeline: PlayTimeline, opts: MelodyOptions): MelodyH
   // their own short stop times but feed into nothing); an owned context is closed.
   const teardown = () => {
     setStudioReferenceTone(false); // sound has stopped — re-enable passive listening
+    setAppComplexAudio(false); // …and the practice clock can hear the room again
     timers.forEach(clearTimeout);
     timers.length = 0;
     if (lookahead != null) {
