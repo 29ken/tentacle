@@ -9,8 +9,12 @@ import { setStudioReferenceTone } from "../state/studioListener.ts";
 import type { NoteReading } from "../pitch/notes.ts";
 import { hzFromMidi, NOTE_NAMES } from "../pitch/notes.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
-import { useInstrument, type StringInstrument } from "../state/useInstrument.ts";
+import { instrumentSpec, useInstrument, type StringInstrument } from "../state/useInstrument.ts";
 import { Select } from "../ui/Select.tsx";
+import { GuidedTune } from "./GuidedTune.tsx";
+import { nearestString } from "./guide.ts";
+import { defaultLayout, useTunerLayout } from "./useTunerLayout.ts";
+import { useFoundation } from "../practice/useFoundation.ts";
 
 /** In-tune within ±5 cents (green), close within ±15 (amber), else off (red). */
 function centsClass(cents: number): string {
@@ -178,12 +182,35 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
     if (running) onStartedRef.current?.();
   }, [running]);
 
+  // Guided or meter. Guessed once from what we know about the player, then
+  // their own choice wins for good (see useTunerLayout).
+  const instrument = useInstrument((s) => instrumentSpec(s.id));
+  const onLadder = useFoundation((s) => s.active);
+  const chosenLayout = useTunerLayout((s) => s.chosen);
+  const chooseLayout = useTunerLayout((s) => s.choose);
+  const layout = chosenLayout ?? defaultLayout({ onFoundationLadder: onLadder });
+  // The string the guided view is working on. Null = follow what's being heard;
+  // a tap pins it, which is what rescues an instrument too far out to guess.
+  const [pinnedMidi, setPinnedMidi] = useState<number | null>(null);
+
   // Hold the displayed reading steady through sub-threshold jitter (deadband).
   const shownRef = useRef<NoteReading | null>(null);
   shownRef.current = nextDisplayReading(shownRef.current, reading);
   const shown = shownRef.current;
 
   const cents = shown ? Math.round(shown.cents) : 0;
+
+  // What the guided view is tuning: a pinned tap wins, else the nearest open
+  // string to what's being heard, else the lowest so the picture is never empty.
+  const heardTarget = nearestString(shown?.midi ?? null, instrument);
+  const guidedTarget =
+    instrument.strings.find((st) => st.midi === pinnedMidi) ?? heardTarget ?? instrument.strings[0];
+  // Cents off THAT string, which is not the same as cents off the nearest
+  // semitone: a pinned A read while a very flat A sounds is still about the A.
+  const guidedCents =
+    shown == null
+      ? null
+      : Math.round((shown.midi - guidedTarget.midi) * 100 + shown.cents);
   const needlePct = 50 + Math.max(-50, Math.min(50, cents));
   const tuneClass = shown ? centsClass(cents) : "";
   // Flat (cents < 0) → raise the pitch; sharp (cents > 0) → lower it.
@@ -198,6 +225,27 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
         </button>
       </div>
 
+      {layout === "guided" ? (
+        <>
+          <GuidedTune
+            instrument={instrument}
+            target={guidedTarget}
+            onPickString={setPinnedMidi}
+            cents={guidedCents}
+            listening={running}
+          />
+          <div className="row" style={{ marginTop: 14, justifyContent: "center" }}>
+            <button
+              className="text-btn hint"
+              style={{ fontWeight: 400, fontSize: "0.85rem" }}
+              onClick={() => chooseLayout("meter")}
+            >
+              I know how to tune — show the meter
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
       {/* Flat / in-tune / sharp LED row. */}
       <div className="tuner-leds" aria-hidden="true">
         <span className={["led", "led-flat", direction === "flat" ? "on" : ""].join(" ")}>♭</span>
@@ -240,6 +288,18 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
       {/* The player's open strings, lighting up the one being tuned. */}
       <OpenStrings activeMidi={shown?.midi ?? null} />
 
+      <div className="row" style={{ marginTop: 16, justifyContent: "center" }}>
+        <button
+          className="text-btn hint"
+          style={{ fontWeight: 400, fontSize: "0.85rem" }}
+          onClick={() => chooseLayout("guided")}
+        >
+          Show me which peg to turn
+        </button>
+      </div>
+        </>
+      )}
+
       <div className="row" style={{ marginTop: 16 }}>
         <span className="hint">
           {shown
@@ -262,10 +322,12 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
 
       {error && <p className="status-bad mono">{error}</p>}
 
+      {layout === "meter" && (
       <p className="hint">
         Detection runs on-device: pitchy (MPM) with a pitchfinder (YIN) octave cross-check,
         clarity-gated, then median + adaptive (One-Euro) smoothing. No audio leaves your device.
       </p>
+      )}
     </div>
   );
 }
