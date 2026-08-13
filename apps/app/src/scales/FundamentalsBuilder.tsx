@@ -17,9 +17,11 @@ import {
   typeOptionsFor,
 } from "./options.ts";
 import { recommendations, weakestDrillableSkill, type Recommendation } from "./recommend.ts";
+import { scaleEngravingUnits } from "./scaleEngraving.ts";
 import {
   defaultSheetTitle,
   exerciseTitle,
+  sheetMeasures,
   sheetSummary,
   sheetToTimeline,
   sheetXml,
@@ -139,7 +141,11 @@ export function FundamentalsBuilder({
             key={reco.kind}
             type="button"
             className="tonal"
+            // `display: block` on purpose: `.tonal` is a flex button, so without it the
+            // name, the exercise and the reason lay out as three COLUMNS and the short
+            // labels wrapped mid-word ("Warm-" / "up") — which read as long names.
             style={{
+              display: "block",
               textAlign: "left",
               padding: "10px 12px",
               outline: picked === reco.kind ? "2px solid var(--md-primary)" : undefined,
@@ -237,6 +243,9 @@ export function FundamentalsBuilder({
               flaggedMeasures={[]}
               cursorBeat={listenBeat}
               onSeekBeat={(b) => listenRef.current?.playFrom(b)}
+              // Re-engrave on a page sized to THIS sheet's length, so a two-bar drill is
+              // big notes on a short page instead of a stave marooned on blank A4.
+              engravingUnits={scaleEngravingUnits(sheetMeasures(sheet))}
             />
           </Suspense>
         </>

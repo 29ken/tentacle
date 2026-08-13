@@ -27,14 +27,31 @@ describe("recommendations", () => {
     expect(rows.some((r) => r.kind === "next")).toBe(true);
   });
 
-  it("hands a ladder player their own rung, not a scale", () => {
+  it("hands a ladder player their own rung, and nothing else", () => {
     const rows = recommendations({ ...base, ladderActive: true });
-    const start = rows.find((r) => r.kind === "start");
-    expect(start?.label).toBe("Start here");
-    expect(start?.exercises[0].family).toBe("foundation");
+    // ONE row: offering a scale to someone the ladder exists for would undo the ladder.
+    expect(rows).toHaveLength(1);
+    expect(rows[0].label).toBe("Start here");
+    expect(rows[0].exercises[0].family).toBe("foundation");
     // The ladder lives on D for every bowed instrument (see practice/foundation.ts).
-    expect(start?.exercises[0].rootName).toBe("D");
-    expect(start?.exercises[0].startOctave).toBe(4); // violin's D string
+    expect(rows[0].exercises[0].rootName).toBe("D");
+    expect(rows[0].exercises[0].startOctave).toBe(4); // violin's D string
+  });
+
+  it("never shows the same exercise twice under two names", () => {
+    // A brand-new player used to get "Start here: A Major" AND "Next up: A Major".
+    for (const input of [base, { ...base, runs: [clears(ROUTINES[0].steps[0])] }]) {
+      const rows = recommendations(input);
+      const single = rows.filter((r) => r.exercises.length === 1);
+      const keys = single.map((r) => JSON.stringify(r.exercises[0]));
+      expect(new Set(keys).size).toBe(keys.length);
+    }
+  });
+
+  it("keeps every row's reason to one short line", () => {
+    for (const row of recommendations({ ...base, weakestSkill: "shifting" })) {
+      expect(row.why.length).toBeLessThanOrEqual(48);
+    }
   });
 
   it("stops handing out rungs once the ladder is finished", () => {
@@ -49,10 +66,13 @@ describe("recommendations", () => {
     expect(rows.some((r) => r.kind === "start")).toBe(false);
   });
 
-  it("still says where to begin when there is no ladder and no history", () => {
+  it("calls the progression's first step 'Start here' when there is no history", () => {
     const rows = recommendations(base);
     expect(rows[0].kind).toBe("start");
+    expect(rows[0].label).toBe("Start here");
     expect(rows[0].exercises).toHaveLength(1);
+    // …and does not ALSO list it as the next step.
+    expect(rows.some((r) => r.kind === "next")).toBe(false);
   });
 
   it("advances the next step as routine steps clear", () => {
