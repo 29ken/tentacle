@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { POKE_MOVES, nextPokeMove } from "./pokeMoves.ts";
+import {
+  MAX_NOTE_BURSTS,
+  POKE_MOVES,
+  nextPokeMove,
+  noteBurst,
+  pushBurst,
+  type NoteBurst,
+} from "./pokeMoves.ts";
 
 describe("poke moves", () => {
   it("has a CSS-timed duration for every move", () => {
@@ -31,5 +38,40 @@ describe("poke moves", () => {
     expect(nextPokeMove(-1, 0.999)).toBe(POKE_MOVES.length - 1);
     expect(nextPokeMove(-1, 1)).toBe(POKE_MOVES.length - 1);
     expect(nextPokeMove(0, 1)).toBeLessThan(POKE_MOVES.length);
+  });
+});
+
+describe("poke notes", () => {
+  const spam = (n: number) => {
+    let bursts: NoteBurst[] = [];
+    for (let i = 1; i <= n; i++) bursts = pushBurst(bursts, i);
+    return bursts;
+  };
+
+  it("adds a set per poke instead of replacing the one in the air", () => {
+    const bursts = spam(4);
+    expect(bursts.map((b) => b.id)).toEqual([1, 2, 3, 4]);
+  });
+
+  it("never stacks two sets on the same spot", () => {
+    const bursts = spam(MAX_NOTE_BURSTS);
+    const spots = new Set(bursts.map((b) => `${b.x}:${b.scale}`));
+    expect(spots.size).toBe(bursts.length);
+  });
+
+  it("keeps every set within the hero's width", () => {
+    for (let id = 1; id <= 50; id++) {
+      const b = noteBurst(id);
+      expect(Math.abs(b.x)).toBeLessThanOrEqual(40);
+      expect(b.scale).toBeGreaterThan(0.6);
+      expect(b.scale).toBeLessThan(1.4);
+    }
+  });
+
+  it("drops the oldest once the water is full", () => {
+    const bursts = spam(MAX_NOTE_BURSTS + 3);
+    expect(bursts.length).toBe(MAX_NOTE_BURSTS);
+    expect(bursts[0].id).toBe(4);
+    expect(bursts[bursts.length - 1].id).toBe(MAX_NOTE_BURSTS + 3);
   });
 });

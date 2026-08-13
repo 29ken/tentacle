@@ -37,3 +37,42 @@ export function nextPokeMove(prev: number, roll: number = Math.random()): number
   const i = clamp(Math.floor(roll * (n - 1)), n - 2);
   return i >= prev ? i + 1 : i;
 }
+
+/**
+ * The notes a poke lets off.
+ *
+ * A poke does NOT replace the notes still in the air — it adds to them, so
+ * spamming him fills the water instead of restarting one puff of five. Each set
+ * therefore has to land somewhere of its own: identical sets stacked on the same
+ * pixels read as one brighter set, which is the very thing we're trying not to
+ * draw.
+ */
+export const NOTE_MS = 1900;
+
+/** Sets kept at once. A cap only a spammer reaches; past it the oldest goes. */
+export const MAX_NOTE_BURSTS = 12;
+
+export interface NoteBurst {
+  id: number;
+  /** px sideways, so a second set doesn't sit on the first */
+  x: number;
+  /** a size of its own, so the stack has depth */
+  scale: number;
+}
+
+/**
+ * Where set `id` sits. Deterministic and spread by odd steps: consecutive pokes
+ * land far apart, and the pattern only comes back around after a dozen of them.
+ */
+export function noteBurst(id: number): NoteBurst {
+  return {
+    id,
+    x: (((id * 5) % 9) - 4) * 9,
+    scale: 0.82 + ((id * 3) % 5) * 0.09,
+  };
+}
+
+/** Add a set, dropping the oldest once the water is full. */
+export function pushBurst(bursts: NoteBurst[], id: number): NoteBurst[] {
+  return [...bursts, noteBurst(id)].slice(-MAX_NOTE_BURSTS);
+}

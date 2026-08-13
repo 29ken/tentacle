@@ -21,7 +21,13 @@ import { impactMedium } from "../../ui/haptics.ts";
 import { freckleCount, glowCharge, inkyScale, inkyStage, isResting } from "./inkyStages.ts";
 import { EYES, colorway, useInkyLook } from "./useInkyLook.ts";
 import { eyeBoxes, faceLayers, facelessBase, isCustomised, type PartLayer } from "./parts.ts";
-import { POKE_MOVES, nextPokeMove } from "./pokeMoves.ts";
+import {
+  NOTE_MS,
+  POKE_MOVES,
+  nextPokeMove,
+  pushBurst,
+  type NoteBurst,
+} from "./pokeMoves.ts";
 import eggShell from "./img/egg.webp";
 
 /** Past this much travel the gesture was a scroll or a drag across him, not a
@@ -120,11 +126,23 @@ export function InkySprite({
   // which of the five he is doing right now; -1 until he has been poked once
   const [move, setMove] = useState(-1);
   const [blink, setBlink] = useState(0);
+  // every poke's notes, each living out its own drift
+  const [notes, setNotes] = useState<NoteBurst[]>([]);
   const timers = useRef<number[]>([]);
+  // notes retire on their own clock: the swim timers get cleared by the next
+  // poke, and a cleared retirement would leave that set hanging in the water
+  const noteTimers = useRef<number[]>([]);
+  const noteId = useRef(0);
   const down = useRef<{ x: number; y: number } | null>(null);
   const pokedAt = useRef(0);
 
-  useEffect(() => () => timers.current.forEach(window.clearTimeout), []);
+  useEffect(
+    () => () => {
+      timers.current.forEach(window.clearTimeout);
+      noteTimers.current.forEach(window.clearTimeout);
+    },
+    [],
+  );
 
   // Idle life. A face that never moves reads as a mask, so he blinks every few
   // seconds — the one thing that keeps a still render from feeling like one.
@@ -157,6 +175,15 @@ export function InkySprite({
     pokedAt.current = Date.now();
     impactMedium();
     setPoke((n) => n + 1);
+    // this poke's notes join the ones still rising — poke him twice as fast and
+    // there are twice as many in the water
+    const id = (noteId.current += 1);
+    setNotes((b) => pushBurst(b, id));
+    const retire = window.setTimeout(() => {
+      noteTimers.current = noteTimers.current.filter((t) => t !== retire);
+      setNotes((b) => b.filter((n) => n.id !== id));
+    }, NOTE_MS);
+    noteTimers.current.push(retire);
     timers.current.forEach(window.clearTimeout);
     timers.current = [];
     if (stage === "egg") return;
@@ -245,13 +272,23 @@ export function InkySprite({
           </span>
         )}
       </span>
-      {poke > 0 && (
-        <span className="inky-notes" key={`n${poke}`} aria-hidden="true">
-          {NOTES.map((n, i) => (
-            <i key={i}>{n}</i>
+      {notes.map((burst) => (
+        <span
+          className="inky-notes"
+          key={`n${burst.id}`}
+          aria-hidden="true"
+          style={{
+            ["--note-x" as string]: `${burst.x}px`,
+            ["--note-size" as string]: burst.scale,
+          }}
+        >
+          {NOTES.map((_, i) => (
+            // the glyphs step round with each poke, so no two sets in the water
+            // spell the same thing
+            <i key={i}>{NOTES[(i + burst.id) % NOTES.length]}</i>
           ))}
         </span>
-      )}
+      ))}
       <span className="inky-floor" aria-hidden="true" />
     </div>
   );
