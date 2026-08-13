@@ -17,10 +17,9 @@ import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeftIcon } from "../../ui/icons.tsx";
 import { notifySuccess, selectionChanged, tapLight } from "../../ui/haptics.ts";
-import { usePreviewStats } from "../../state/usePreviewStats.ts";
-import { useStudioSession } from "../../state/useStudioSession.ts";
 import { InkyImage, useInkyLooks } from "./InkyHero.tsx";
-import { balanceOf, priceOf, spentGlimmers, useGlimmers } from "./glimmers.ts";
+import { priceOf, useGlimmers } from "./glimmers.ts";
+import { useGlimmerBalance } from "./useGlimmerBalance.ts";
 import { COLORWAYS, useInkyLook } from "./useInkyLook.ts";
 import {
   CHEEK_PARTS,
@@ -129,15 +128,9 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
   const built = isCustomised(face);
 
   // The balance is derived, never banked: what practice has earned, less what
-  // you have spent. Nothing to reconcile, and it is retroactive for free.
-  const totals = useStudioSession((s) => s.totals);
-  const unlocked = useGlimmers((s) => s.unlocked);
-  // the testing panel dials what practice has earned; spending still comes off
-  // it, so locked, affordable and just-out-of-reach all behave normally
-  const preview = usePreviewStats();
-  const balance = preview.on
-    ? preview.glimmers - spentGlimmers(unlocked)
-    : balanceOf(totals, unlocked);
+  // you have spent. Nothing to reconcile, and it is retroactive for free. The
+  // same hook feeds the purse on the home corner, so the two always agree.
+  const balance = useGlimmerBalance();
 
   const backRef = useRef<HTMLButtonElement | null>(null);
   const onCloseRef = useRef(onClose);

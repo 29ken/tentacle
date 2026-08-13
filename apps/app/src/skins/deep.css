@@ -1734,6 +1734,57 @@ html[data-skin="deep"] .ink-purse i {
   font-style: normal;
   color: var(--sk-hero-glow);
 }
+/* The same purse up in the home corner, ahead of the tuner. It borrows the
+   neighbouring .sk-iconbtn's height and surface rather than the sheet's dark
+   plate, so the row reads as one set of tools in both appearances; only the
+   glyph keeps the hero's glow, which is what marks the number as currency. */
+html[data-skin="deep"] .sk-purse {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 40px;
+  padding: 0 11px;
+  border-radius: var(--shape-full);
+  background: color-mix(in srgb, var(--md-surface-container-high) 70%, transparent);
+  color: var(--md-on-surface);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+html[data-skin="deep"] .sk-purse i {
+  font-style: normal;
+  color: var(--sk-hero-glow);
+}
+/* Matches the corner tools' small-screen shrink (skins.css) so the wordmark
+   row still fits five items across a 360px phone. */
+@media (max-width: 360px) {
+  html[data-skin="deep"] .sk-purse {
+    height: 36px;
+    padding: 0 9px;
+    font-size: 12px;
+  }
+}
+/* A 320px phone cannot seat five items in that row AND both identity lines:
+   something has to go, and shrinking type only trades one clipped line for a
+   smaller clipped line (a four-digit balance eats the slack back). So the
+   purse sheds its pill — a bare glyph and number still read as the purse
+   beside the round tools — and the greeting, the one line that carries no
+   information, stands down. The wordmark keeps its size and stays whole. */
+@media (max-width: 340px) {
+  html[data-skin="deep"] .sk-purse {
+    padding: 0;
+    gap: 3px;
+    background: none;
+  }
+  /* …and the row closes up, which buys back enough for a four-digit balance
+     to arrive later without pushing the wordmark into an ellipsis. */
+  html[data-skin="deep"] .sk-top-actions {
+    gap: 4px;
+  }
+  html[data-skin="deep"] .sk-top .sk-hello {
+    display: none;
+  }
+}
 /* a locked tile still shows its art — you can see what you are saving for */
 html[data-skin="deep"] .ink-part.is-locked .ink-part-art {
   opacity: 0.42;
