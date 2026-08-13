@@ -1045,11 +1045,11 @@ export function ScalePractice({
                   live={live}
                   musicXml={displayXml}
                   title={label}
-                  subtitle={`${slots.length} beats · ${bpm} bpm`}
+                  subtitle={`${timeline.totalBeats} beats · ${bpm} bpm`}
                   // A drill is a few bars, so it is ENGRAVED on a narrower page rather than
                   // zoomed: big notes, wrapped to the next line by OSMD, the whole thing on one
                   // contained page. See `scaleEngraving.ts` for why zooming cannot do this.
-                  engravingUnits={scaleEngravingUnits(exerciseMeasures(slots.length))}
+                  engravingUnits={scaleEngravingUnits(exerciseMeasures(timeline.totalBeats))}
                   open={stageOpen || active}
                   onClose={() => setStageOpen(false)}
                   onPlay={startLiveRun}
@@ -1063,7 +1063,7 @@ export function ScalePractice({
               )}
               <div className="row play-transport" style={{ marginTop: 12, gap: 8 }}>
                 <span className="hint" style={{ flex: 1 }}>
-                  {slots.length} beats · {bpm} bpm
+                  {timeline.totalBeats} beats · {bpm} bpm
                 </span>
                 <ListenButton
                   ref={listenRef}
