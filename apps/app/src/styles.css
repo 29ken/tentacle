@@ -9109,8 +9109,8 @@ html.dark {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  /* Square tiles: the column width is set by the grid, the height follows it. */
-  aspect-ratio: 1;
+  /* The column width is set by the grid; the height is ⅔ of it (was square). */
+  aspect-ratio: 3 / 2;
   padding: 0;
   border: 1px solid var(--md-outline-variant, color-mix(in srgb, var(--md-on-surface) 14%, transparent));
   border-radius: var(--shape-medium, 14px);
