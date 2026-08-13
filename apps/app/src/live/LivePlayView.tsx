@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { comboState, isCleanRun, ON_FIRE_AT } from "./combo.ts";
-import { isGain, type Improvement } from "../scoring/improvement.ts";
+import { type Improvement } from "../scoring/improvement.ts";
+import { ImprovementLine } from "../scoring/ImprovementLine.tsx";
 import { type RhythmSummary } from "./liveMetrics.ts";
 import { LiveMetronome, NoteStrip, centreActiveChip } from "./liveChrome.tsx";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
@@ -203,21 +204,7 @@ export function LivePlayView({
               intonation, which is their weakest axis — so the absolute number
               sits in the 30s for months while they genuinely improve. Against
               their own last go it says something true at every level. */}
-          {improvement && (
-            <span
-              className="hint"
-              style={{
-                display: "block",
-                fontWeight: 700,
-                margin: "2px 0 0",
-                color: isGain(improvement.kind)
-                  ? "var(--md-sys-color-primary, #7ad0a8)"
-                  : undefined,
-              }}
-            >
-              {improvement.label}
-            </span>
-          )}
+          <ImprovementLine value={improvement} />
           <span className="hint" aria-hidden="true">
             {supersededBy == null ? (
               // A take that can still be sent for a full report is showing a

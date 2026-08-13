@@ -18,6 +18,8 @@ import { ReportSummary } from "../scoring/ReportSummary.tsx";
 import { Heatmap } from "../scoring/Heatmap.tsx";
 import { countGrades, runId, slimNotes } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { improvement } from "../scoring/improvement.ts";
+import { ImprovementLine } from "../scoring/ImprovementLine.tsx";
 import { currentGraderStamp } from "../state/useSkillLevel.ts";
 import { useA4 } from "../state/useA4.ts";
 
@@ -85,6 +87,10 @@ export function ScorePractice({
   const storeMode = useActiveScore((s) => s.mode);
   const setActiveScore = useActiveScore((s) => s.setScore);
   const recordRun = useHistory((s) => s.record);
+  // Past takes, and the key/id this one was logged under, for the
+  // "better than your last go" line on the report below.
+  const runs = useHistory((s) => s.runs);
+  const [loggedRun, setLoggedRun] = useState<{ key: string; id: string } | null>(null);
   const saveSheet = useHistory((s) => s.saveSheet);
 
   // Report a genuine start so a practice "Your piece" step checks itself off.
@@ -268,6 +274,7 @@ export function ScorePractice({
         // run's annotated sheet and feedback later.
         const sheetKey = usingOwn && own!.xml ? key : undefined;
         if (sheetKey) saveSheet(sheetKey, own!.xml!);
+        setLoggedRun({ key, id: runId(date, key, r.overall_score) });
         recordRun({
           id: runId(date, key, r.overall_score),
           key,
@@ -452,6 +459,13 @@ export function ScorePractice({
                   / 100 &nbsp;·&nbsp; pitch {report.pitch_score} &nbsp;·&nbsp; rhythm{" "}
                   {report.rhythm_score ?? "n/a"}
                 </span>
+                {/* The same line the live take shows. Without it the full report
+                    was the one screen that still handed back a bare number. */}
+                {loggedRun && (
+                  <ImprovementLine
+                    value={improvement(report.overall_score, runs, loggedRun.key, loggedRun.id)}
+                  />
+                )}
               </div>
               <ReportSummary report={report} />
               <Heatmap notes={report.notes} />
