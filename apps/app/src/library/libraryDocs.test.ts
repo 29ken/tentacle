@@ -152,9 +152,7 @@ const fundamentals = (title: string, rootName = "A"): FundamentalsSheet => ({
   title,
   bpm: 80,
   instrumentId: "violin",
-  exercises: [
-    { family: "scales", rootName, typeId: "ionian", octaves: 1, startOctave: 4, direction: "up" },
-  ],
+  exercise: { family: "scales", rootName, typeId: "ionian", octaves: 1, startOctave: 4, direction: "up" },
 });
 
 const generatedSheet = (title: string, addedAt: number, rootName = "A"): SavedSheet => {
@@ -186,7 +184,7 @@ describe("mergeLibraryDocs — generated sheets", () => {
   it("carries the spec, so the reader can sound it without a server", () => {
     const g = generatedSheet("A Major", 500);
     const [doc] = mergeLibraryDocs({ ...empty, generated: [g] });
-    expect(doc.sheet?.exercises).toHaveLength(1);
+    expect(doc.sheet?.exercise.rootName).toBe("A");
   });
 
   it("sorts in with everything else, newest first", () => {

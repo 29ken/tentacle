@@ -45,8 +45,19 @@ export interface LibraryFolder {
   /** The folder this one nests inside; absent = at the library root. The tree is kept
    *  acyclic by moveFolder (see library/folderNest.ts). */
   parentId?: string;
+  /**
+   * A folder the app owns and the player cannot delete — currently only Fundamentals,
+   * which is where every generated sheet is filed. Locking it is what lets generated
+   * sheets stay out of the root grid: there is always somewhere for them to go, so
+   * they never need a top-level slot each. Its CONTENTS are ordinary and deletable.
+   */
+  locked?: boolean;
   createdAt: number;
 }
+
+/** The folder generated fundamentals sheets live in. A fixed id, not a minted one, so
+ *  the seed is idempotent and membership survives a reinstall. */
+export const FUNDAMENTALS_FOLDER_ID = "fundamentals";
 
 interface Persisted {
   folders: LibraryFolder[];
@@ -71,16 +82,32 @@ function readOrder(raw: unknown): Record<string, string[]> {
   return out;
 }
 
+/** The built-in Fundamentals folder, added to any library that does not have it —
+ *  including a brand-new one, so it is there before the first sheet is generated. */
+function withFundamentals(folders: LibraryFolder[]): LibraryFolder[] {
+  if (folders.some((f) => f.id === FUNDAMENTALS_FOLDER_ID)) return folders;
+  return [
+    ...folders,
+    {
+      id: FUNDAMENTALS_FOLDER_ID,
+      name: "Fundamentals",
+      color: "teal",
+      locked: true,
+      createdAt: 0, // oldest, so it sorts to the back of a by-age list rather than jumping the queue
+    },
+  ];
+}
+
 function load(): Persisted {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) || "{}") as Partial<Persisted>;
     return {
-      folders: Array.isArray(raw.folders) ? raw.folders : [],
+      folders: withFundamentals(Array.isArray(raw.folders) ? raw.folders : []),
       membership: raw.membership && typeof raw.membership === "object" ? raw.membership : {},
       order: readOrder(raw.order),
     };
   } catch {
-    return { folders: [], membership: {}, order: {} };
+    return { folders: withFundamentals([]), membership: {}, order: {} };
   }
 }
 
@@ -165,6 +192,9 @@ export const useLibraryFolders = create<FoldersState>((set, get) => ({
 
   remove: (id) => {
     const all = get().folders;
+    // A locked folder is the app's, not the player's. Refused here rather than only in
+    // the UI, so no menu, bulk action or future caller can delete it by accident.
+    if (all.find((f) => f.id === id)?.locked) return;
     // Contents move up a level: the deleted folder's documents and subfolders land in
     // its parent — or the root for a top-level folder — instead of vanishing.
     const up = liveParentId(all, all.find((f) => f.id === id) ?? { id });

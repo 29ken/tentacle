@@ -992,17 +992,23 @@ function FolderTile({
               />
             ))}
           </div>
-          <button
-            role="menuitem"
-            className="lib-menu-danger"
-            onClick={() => {
-              closeMenu();
-              if (window.confirm(`Delete the folder “${folder.name}”? Everything inside it moves up a level.`))
-                remove(folder.id);
-            }}
-          >
-            Delete folder
-          </button>
+          {/* A locked folder (Fundamentals) is the app's, not the player's — it is where
+              every generated sheet is filed, so it has to be there. The store refuses the
+              delete too; this is so the menu never offers what would silently do nothing.
+              Everything INSIDE it is ordinary and deletable. */}
+          {!folder.locked && (
+            <button
+              role="menuitem"
+              className="lib-menu-danger"
+              onClick={() => {
+                closeMenu();
+                if (window.confirm(`Delete the folder “${folder.name}”? Everything inside it moves up a level.`))
+                  remove(folder.id);
+              }}
+            >
+              Delete folder
+            </button>
+          )}
         </div>
       )}
     </TileShell>
