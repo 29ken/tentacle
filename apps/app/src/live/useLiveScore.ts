@@ -216,7 +216,7 @@ export function liveParts(
   // rounds — pitch_score and rhythm are each rounded to 1dp BEFORE being combined.
   //   pitch_score  = mean cents-credit over the notes we actually heard
   //   completeness = heard / playable   (a missed note costs you here)
-  //   overall      = 0.8 * (pitch_score * completeness) + 0.2 * rhythm
+  //   overall      = completeness * (0.5 * pitch_score + 0.5 * rhythm)   [v2]
   const matched = playable.filter(({ n }) => n.cents != null);
   const pitchScore = matched.length
     ? round1(
@@ -229,13 +229,17 @@ export function liveParts(
       )
     : 0;
   const completeness = matched.length / playable.length;
-  const pitchPart = pitchScore * completeness;
 
   const timings = playable.map(({ n }) => n.timingMs).filter((t): t is number => t != null);
   const rhythm = timings.length
     ? round1(timings.reduce((s, t) => s + timingCredit(t), 0) / timings.length)
     : null;
-  return { pitch: pitchScore, completeness, rhythm, overall: overallScore(pitchPart, rhythm) };
+  return {
+    pitch: pitchScore,
+    completeness,
+    rhythm,
+    overall: overallScore(pitchScore, rhythm, completeness),
+  };
 }
 
 /** The fused score of record. Kept as its own export so every existing caller —

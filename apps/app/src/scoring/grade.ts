@@ -45,16 +45,36 @@ export const round1 = (x: number): number => Math.round(x * 10) / 10;
  * with clean intonation and sloppy rhythm scored up to 20 points higher live than on the
  * deep report, on the same scale.
  *
- * `pitchPart` = pitch_score × completeness, and `rhythm` = mean timing credit (null when
- * no onset was measurable). Both must ALREADY be rounded to 1dp, because the server rounds
- * them before combining — rounding only at the end would drift by up to 0.1.
+ * `pitch` = mean cents-credit over the notes actually heard, `rhythm` = mean timing credit
+ * (null when no onset was measurable), `completeness` = heard ÷ playable. pitch and rhythm
+ * must ALREADY be rounded to 1dp, because the server rounds them before combining —
+ * rounding only at the end would drift by up to 0.1.
  */
-/** Overall = PITCH_WEIGHT·pitch + RHYTHM_WEIGHT·rhythm (server: build_report). */
-export const PITCH_WEIGHT = 0.8;
-export const RHYTHM_WEIGHT = 0.2;
+/**
+ * Overall = completeness · (PITCH_WEIGHT·pitch + RHYTHM_WEIGHT·rhythm).
+ *
+ * EQUAL weights since v2. At 80/20 timing was very nearly a rounding error, which is
+ * wrong for the instrument and wronger for an orchestra, where playing together IS the
+ * skill. It also punished beginners hardest: intonation is their weakest axis and carried
+ * almost the whole mark, so a student who was genuinely improving watched the number sit
+ * still. Measured over the 21 real takes in the server's golden set, the change lifts takes
+ * with weak intonation by ~10 points and moves clean ones by ~1.
+ *
+ * The other half of the fix is WHERE completeness applies. It used to multiply the pitch
+ * term only, so under equal weights missing notes would suddenly cost half what they used
+ * to: half a piece played perfectly would have scored 75, MORE than the 60 it scores today.
+ * Scaling the whole result instead makes half a piece score 50 — which is what it is.
+ */
+export const PITCH_WEIGHT = 0.5;
+export const RHYTHM_WEIGHT = 0.5;
 
-export function overallScore(pitchPart: number, rhythm: number | null): number {
-  return round1(rhythm == null ? pitchPart : PITCH_WEIGHT * pitchPart + RHYTHM_WEIGHT * rhythm);
+export function overallScore(
+  pitch: number,
+  rhythm: number | null,
+  completeness: number,
+): number {
+  const inner = rhythm == null ? pitch : PITCH_WEIGHT * pitch + RHYTHM_WEIGHT * rhythm;
+  return round1(completeness * inner);
 }
 
 /**
@@ -213,7 +233,7 @@ export function chordVoiceCents(
 
 /** Bump when grading SEMANTICS change in a way the knobs below can't express
  *  (new formula, new credit curve) — it feeds the hash, so old stamps segment out. */
-export const GRADER_VERSION = 1;
+export const GRADER_VERSION = 2;
 
 /**
  * Version + content-hash of the EFFECTIVE grader config: every knob that shaped

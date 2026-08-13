@@ -75,6 +75,28 @@ describe("improvement", () => {
     expect(i.label).toBe("6 better than your last go");
   });
 
+  it("is generous about a dip and strict about a gain", () => {
+    // Take-to-take variance is easily five points, so a small drop is not a
+    // decline; and a +2 nobody can feel isn't worth announcing as progress.
+    const prev = (n: number) => [
+      run({ id: "old", date: "2026-08-01T00:00:00Z", overall: 100 }), // keeps "best" away
+      run({ id: "a", date: "2026-08-09T00:00:00Z", overall: n }),
+    ];
+    expect(improvement(45, prev(50), "pdmx:twinkle").kind).toBe("same"); // -5
+    expect(improvement(44, prev(50), "pdmx:twinkle").kind).toBe("down"); // -6
+    expect(improvement(52, prev(50), "pdmx:twinkle").kind).toBe("same"); // +2
+    expect(improvement(53, prev(50), "pdmx:twinkle").kind).toBe("up"); // +3
+  });
+
+  it("lets an all-time best beat the band", () => {
+    // +2 would normally read as "same", but beating everything they have ever
+    // played on this piece is a new fact and stays worth saying.
+    const runs = [run({ id: "a", overall: 70 })];
+    const i = improvement(72, runs, "pdmx:twinkle");
+    expect(i.kind).toBe("best");
+    expect(i.delta).toBe(2);
+  });
+
   it("calls out a personal best ahead of the plain comparison", () => {
     const runs = [
       run({ id: "a", date: "2026-08-01T00:00:00Z", overall: 70 }),
@@ -95,10 +117,11 @@ describe("improvement", () => {
     expect(i.kind).toBe("up");
   });
 
-  it("treats a point either way as the same — that's noise, not progress", () => {
-    const runs = [run({ id: "a", overall: 50 })];
-    expect(improvement(51, runs, "pdmx:twinkle").kind).toBe("same");
-    expect(improvement(49, runs, "pdmx:twinkle").kind).toBe("same");
+  it("says 'same' in words when nothing meaningful moved", () => {
+    const runs = [
+      run({ id: "old", date: "2026-08-01T00:00:00Z", overall: 100 }),
+      run({ id: "a", date: "2026-08-09T00:00:00Z", overall: 50 }),
+    ];
     expect(improvement(50, runs, "pdmx:twinkle").label).toBe("Same as your last go");
   });
 
@@ -106,9 +129,9 @@ describe("improvement", () => {
     // Beginners need several goes to beat themselves. A score that scolds them
     // for it is how they stop opening the app.
     const runs = [run({ id: "a", overall: 60 })];
-    const i = improvement(57, runs, "pdmx:twinkle");
+    const i = improvement(50, runs, "pdmx:twinkle");
     expect(i.kind).toBe("down");
-    expect(i.label).toBe("Your last go was 3 higher");
+    expect(i.label).toBe("Your last go was 10 higher");
     expect(i.label).not.toMatch(/worse|bad|failed|dropped/i);
   });
 
