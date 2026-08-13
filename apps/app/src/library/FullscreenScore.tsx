@@ -146,6 +146,7 @@ function fmtTime(s: number): string {
 export function FullscreenScore({
   musicXmlUrl,
   listen,
+  drillUnits,
   downloadUrl,
   saved = true,
   onSave,
@@ -167,6 +168,17 @@ export function FullscreenScore({
      */
     timeline?: PlayTimeline;
   };
+  /**
+   * Engrave at THIS page width instead of the size preset — for a generated drill,
+   * whose two or three bars are otherwise tiny notes marooned on a full A4 reading
+   * page (the size presets are calibrated for real repertoire, and even XL is 1.2x
+   * off what a drill wants). `scales/scaleEngraving.ts` computes the number and says
+   * why a zoom cannot do this job.
+   *
+   * A DEFAULT, not a lock: the moment the player picks a note size themselves — or
+   * has already picked one for this score — their choice wins and this is ignored.
+   */
+  drillUnits?: number;
   downloadUrl: string;
   /**
    * Is this piece IN the user's library (repertoire / offline / their own upload)?
@@ -553,6 +565,11 @@ export function FullscreenScore({
   const [size, setSize] = useState<EngravingSizeKey>(
     () => loadScoreSize(scoreId) ?? useSheetPrefs.getState().engravingSize,
   );
+  /** Has the player chosen a note size for THIS score — now, or on a previous open?
+   *  While they have not, a drill engraves at its own width (see `drillUnits`). */
+  const [sizePicked, setSizePicked] = useState(() => loadScoreSize(scoreId) != null);
+  /** The page width actually engraved at. */
+  const units = !sizePicked && drillUnits != null ? drillUnits : unitsForSize(size);
   const setEngravingSize = useSheetPrefs((s) => s.setEngravingSize);
   /**
    * The reader's reported note-size state. `auto` is on when the user has custom page turns, so the
@@ -679,6 +696,8 @@ export function FullscreenScore({
     saveScoreSize(scoreId, next); // this score keeps its size…
     setEngravingSize(next); // …and the choice becomes the default for unsized scores
     setSize(next);
+    setSizePicked(true); // …and it supersedes a drill's own width from here on
+
   };
   /**
    * Once per open, the consent that makes the lock fair: entering marking mode on a piece with
@@ -1114,10 +1133,10 @@ export function FullscreenScore({
           // is false in both: a tap belongs to the shell's chrome toggle. Keyed on size so a preset
           // change remounts it. Reuses onPageInfo/onRendered for counter + filmstrip.
           <PerPageScoreView
-            key={`pp-${size}`}
+            key={`pp-${size}-${units}`}
             ref={perPageRef}
             musicXmlUrl={musicXmlUrl}
-            engravingUnits={unitsForSize(size)}
+            engravingUnits={units}
             cursorBeat={beat}
             onSeekBeat={onSeekBeat}
             seekOnTap={false}
@@ -1131,10 +1150,10 @@ export function FullscreenScore({
           <ScoreView
             // Key = size: a size change REMOUNTS the reader so the full parse→render→paginate
             // pipeline reruns against the new page width — never a hot-swap of a live layout.
-            key={size}
+            key={`${size}-${units}`}
             ref={scoreRef}
             musicXmlUrl={musicXmlUrl}
-            engravingUnits={unitsForSize(size)}
+            engravingUnits={units}
             cursorBeat={beat}
             onSeekBeat={onSeekBeat}
             seekOnTap={false}

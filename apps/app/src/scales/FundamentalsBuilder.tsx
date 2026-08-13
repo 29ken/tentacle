@@ -20,7 +20,6 @@ import { recommendations, weakestDrillableSkill, type Recommendation } from "./r
 import { scaleEngravingUnits } from "./scaleEngraving.ts";
 import {
   defaultSheetTitle,
-  exerciseTitle,
   sheetMeasures,
   sheetSummary,
   sheetToTimeline,
@@ -55,6 +54,9 @@ const MAX_BPM = 208;
  * it are different acts; performing belongs on the saved sheet, in the reader, where
  * every other piece in the library is performed. Listen stays — hearing the thing is
  * how you decide.
+ *
+ * ONE SHEET IS ONE EXERCISE, so picking a row or turning the dials both produce the
+ * same thing: a single exercise, previewed and saved. There is no basket to add to.
  *
  * The component owns no persistence: `onSave` hands the finished sheet to whoever
  * mounted it (the library's + menu), which is what stores it and opens the reader.
@@ -102,33 +104,32 @@ export function FundamentalsBuilder({
   // What is on the page right now. Seeded from the first recommendation so the screen
   // is never empty and never opens on a blank form.
   const [picked, setPicked] = useState<string>(() => recos[0]?.kind ?? "custom");
-  const [exercises, setExercises] = useState<SheetExercise[]>(() => recos[0]?.exercises ?? []);
+  const [exercise, setExercise] = useState<SheetExercise | null>(() => recos[0]?.exercise ?? null);
   const [bpm, setBpm] = useState(() => recos[0]?.bpm ?? 80);
   // Null = "whatever this sheet is called by default"; typing pins a name.
   const [customTitle, setCustomTitle] = useState<string | null>(null);
 
-  const title = customTitle ?? defaultSheetTitle(exercises, instrumentId);
-  const sheet = useMemo<FundamentalsSheet>(
-    () => ({ title, bpm, instrumentId, exercises }),
-    [title, bpm, instrumentId, exercises],
+  const title = customTitle ?? (exercise ? defaultSheetTitle(exercise, instrumentId) : "Fundamentals");
+  // Null only before the very first choice, which cannot happen: `recos` is never empty
+  // and seeds the state. The fallback keeps the preview and Listen honest either way.
+  const sheet = useMemo<FundamentalsSheet | null>(
+    () => (exercise ? { title, bpm, instrumentId, exercise } : null),
+    [title, bpm, instrumentId, exercise],
   );
 
   const applyReco = (reco: Recommendation) => {
     setPicked(reco.kind);
-    setExercises(reco.exercises);
+    setExercise(reco.exercise);
     setBpm(reco.bpm);
     setCustomTitle(null);
   };
 
-  // Notation copy omits nothing — the tempo IS printed, so nudging the slider
-  // re-engraves. That is correct here (the mark is part of the saved document) and
-  // cheap: a sheet is a handful of bars.
-  const xml = useMemo(() => sheetXml(sheet), [sheet]);
-  const timeline = useMemo(() => sheetToTimeline(sheet), [sheet]);
+  // The preview copy omits the tempo mark, so dragging the slider does not re-engrave
+  // on every frame; the SAVED document carries it (see sheetXml's `withTempo`).
+  const xml = useMemo(() => (sheet ? sheetXml(sheet, false) : ""), [sheet]);
+  const timeline = useMemo(() => (sheet ? sheetToTimeline(sheet) : null), [sheet]);
   const [listenBeat, setListenBeat] = useState<number | null>(null);
   const listenRef = useRef<ListenHandle>(null);
-
-  const empty = exercises.length === 0;
 
   return (
     <div className="panel">
@@ -176,33 +177,10 @@ export function FundamentalsBuilder({
           <ExerciseComposer
             instrumentId={instrumentId}
             strings={strings}
-            onAdd={(ex) => setExercises((list) => [...list, ex])}
+            onChange={setExercise}
           />
         </div>
       </div>
-
-      {/* What is on the sheet, and the way to take something back off it. Shown for
-          every route, not just the custom one: a recommendation is a starting point,
-          and dropping the arpeggio out of a warm-up page should not require rebuilding it. */}
-      {!empty && (
-        <ul className="plain-list" style={{ marginTop: 12 }}>
-          {exercises.map((ex, i) => (
-            <li key={`${ex.family}-${ex.rootName}-${ex.typeId}-${i}`} className="row" style={{ gap: 8, alignItems: "center" }}>
-              <span style={{ flex: 1, minWidth: 0 }}>
-                {i + 1}. {exerciseTitle(ex, instrumentId)}
-              </span>
-              <button
-                type="button"
-                className="text-btn"
-                aria-label={`Remove ${exerciseTitle(ex, instrumentId)}`}
-                onClick={() => setExercises((list) => list.filter((_, j) => j !== i))}
-              >
-                Remove
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
 
       {/* --- name and tempo ----------------------------------------------------- */}
       <div className="row" style={{ gap: 10, marginTop: 12, alignItems: "center" }}>
@@ -211,7 +189,7 @@ export function FundamentalsBuilder({
           <input
             type="text"
             value={title}
-            placeholder={defaultSheetTitle(exercises, instrumentId)}
+            placeholder={exercise ? defaultSheetTitle(exercise, instrumentId) : "Fundamentals"}
             onChange={(e) => setCustomTitle(e.target.value)}
           />
         </label>
@@ -230,7 +208,7 @@ export function FundamentalsBuilder({
       </div>
 
       {/* --- the preview -------------------------------------------------------- */}
-      {empty ? (
+      {!sheet ? (
         <p className="hint">Nothing on this sheet yet — pick one above, or build your own.</p>
       ) : (
         <>
@@ -254,13 +232,19 @@ export function FundamentalsBuilder({
       {/* Listen, not Play: hearing it is how you decide. Playing it is what the saved
           sheet is for — see this file's header. */}
       <div className="row" style={{ gap: 8, marginTop: 12, alignItems: "center" }}>
-        <ListenButton ref={listenRef} timeline={timeline} a4={a4} disabled={empty} onBeat={setListenBeat} />
+        <ListenButton
+          ref={listenRef}
+          timeline={timeline ?? undefined}
+          a4={a4}
+          disabled={!sheet}
+          onBeat={setListenBeat}
+        />
         <button
           type="button"
           className="primary"
           style={{ marginLeft: "auto" }}
-          disabled={empty || saving}
-          onClick={() => onSave(sheet)}
+          disabled={!sheet || saving}
+          onClick={() => sheet && onSave(sheet)}
         >
           {saving ? "Saving…" : "Save to library"}
         </button>
@@ -271,20 +255,24 @@ export function FundamentalsBuilder({
 }
 
 /**
- * The full control set — one exercise at a time, added to the sheet.
+ * The full control set — the escape hatch for a player who knows what they want.
  *
- * Kept a separate component so the recommendation list above it does not re-render
- * on every dropdown change, and so the "no controls until you ask for them" rule is
+ * Kept a separate component so the recommendation list above it does not re-render on
+ * every dropdown change, and so the "no controls until you ask for them" rule is
  * structural rather than a promise.
+ *
+ * It reports the exercise as you turn the dials rather than behind an "add" button:
+ * one sheet is one exercise, so there is nothing to collect — the preview below simply
+ * follows the controls, which is what makes it a preview.
  */
 function ExerciseComposer({
   instrumentId,
   strings,
-  onAdd,
+  onChange,
 }: {
   instrumentId: string;
   strings: readonly { name: string; midi: number }[];
-  onAdd: (ex: SheetExercise) => void;
+  onChange: (ex: SheetExercise) => void;
 }) {
   const [family, setFamily] = useState<ExerciseFamily>("scales");
   // Open on the player's own instrument's key, so a cellist composing a sheet starts
@@ -313,6 +301,25 @@ function ExerciseComposer({
       ),
     );
   }, [octaveOptions, startOctave]);
+
+  // Report the exercise these controls describe, whenever they change. `onChange` is
+  // called from an effect rather than from each handler so no control can be added
+  // later and quietly forget to report.
+  const report = useRef(onChange);
+  report.current = onChange;
+  useEffect(() => {
+    report.current({
+      family,
+      rootName,
+      typeId,
+      octaves,
+      startOctave,
+      direction,
+      interval: family === "doubleStops" ? interval : undefined,
+      shiftPattern: family === "shifting" ? shiftPattern : undefined,
+      pedalMidi: family === "stringCrossing" ? pedalMidi : undefined,
+    });
+  }, [family, rootName, typeId, octaves, startOctave, direction, interval, shiftPattern, pedalMidi]);
 
   // Switching family keeps the current base type where the new family still offers it.
   const changeFamily = (f: ExerciseFamily) => {
@@ -402,26 +409,6 @@ function ExerciseComposer({
           />
         </label>
       </div>
-      <button
-        type="button"
-        className="tonal"
-        style={{ marginTop: 8 }}
-        onClick={() =>
-          onAdd({
-            family,
-            rootName,
-            typeId,
-            octaves,
-            startOctave,
-            direction,
-            interval: family === "doubleStops" ? interval : undefined,
-            shiftPattern: family === "shifting" ? shiftPattern : undefined,
-            pedalMidi: family === "stringCrossing" ? pedalMidi : undefined,
-          })
-        }
-      >
-        ＋ Add to sheet
-      </button>
     </>
   );
 }

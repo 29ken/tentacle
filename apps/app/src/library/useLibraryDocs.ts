@@ -44,6 +44,11 @@ export function useLibraryDocs(): UseLibraryDocs {
   const scans = useImports((s) => s.list);
   const downloads = useDownloads((s) => s.list);
   const generated = useGeneratedSheets((s) => s.list);
+  // Plant the sample sheet the first time a library is ever opened, so the built-in
+  // Fundamentals folder is not an empty room. Once ever — see `seedSample`.
+  useEffect(() => {
+    void useGeneratedSheets.getState().seedSample();
+  }, []);
   // The names the player gave pieces themselves — laid over the merged list, so a rename
   // shows the moment it's typed without any of the four sources being rewritten.
   const titles = useDocTitles((s) => s.titles);

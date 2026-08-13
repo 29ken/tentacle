@@ -9,36 +9,39 @@
  * could not write a fingering on their G melodic minor, could not file it in a
  * folder, and a teacher could not assign one the way they assign a PDF part.
  *
- * A sheet fixes that by being an ordinary document: an ordered list of exercises,
- * one tempo, one instrument. Two properties do the work:
+ * ONE SHEET IS ONE EXERCISE (Ken's ruling, 2026-08-13). A page that stacked a scale,
+ * its arpeggio and broken thirds was tried and rejected: mixing kinds of fundamentals
+ * into a single document is not how they are practised or thought about. So a sheet
+ * is one exercise plus the things that are true of the whole document — its name, its
+ * tempo, the instrument it is pitched for. That keeps the engraving on the existing
+ * single-exercise renderer and means the printed page and the played timeline share
+ * one beat space for free, with no padding to reconcile between them.
  *
- *  - **It is a PAGE, not a drill.** Real warm-up pages are a scale, then its
- *    arpeggio, then broken thirds. `exercises` is a list for that reason; a
- *    one-exercise sheet is just the short case, not a different thing.
- *  - **It is CONTENT-ADDRESSED** (`sheetId`). Generating the identical sheet twice
- *    yields the same id, so the library dedups it instead of filling with
- *    near-identical tiles — the same trick `state/useImports` plays on file bytes.
+ * The other property that matters is that a sheet is **content-addressed**
+ * (`sheetId`): generating the identical sheet twice yields the same id, so the library
+ * dedups it instead of filling with near-identical tiles — the same trick
+ * `state/useImports` plays on file bytes.
  *
  * Nothing here is stateful or React-aware: a sheet is a value, so the same spec
  * renders notation, sounds a timeline, and (via the posted MusicXML) grades a take.
  */
-import { exerciseToTimeline, type PlayTimeline, type TimelineNote } from "../live/timeline.ts";
+import { exerciseToTimeline, type PlayTimeline } from "../live/timeline.ts";
 import {
   buildExercise,
   exerciseLabel,
   type DoubleStopInterval,
   type ExerciseFamily,
   type ExerciseParams,
+  type ExerciseSlot,
   type ShiftPattern,
 } from "./exercises.ts";
-import { sectionPadding, sheetToMusicXml, type SheetSection } from "./scaleMusicXml.ts";
+import { exerciseToMusicXml } from "./scaleMusicXml.ts";
+import { exerciseMeasures } from "./scaleEngraving.ts";
 import { instrumentById, keyFifths, rootByName, scaleTypeById, type ScaleDirection } from "./scales.ts";
 
 /**
- * One exercise on a sheet. This is `ScaleSetup` minus the things that belong to the
- * sheet as a whole (tempo, instrument, grading mode) — deliberately, because a sheet
- * is played in one sitting at one tempo, and a per-exercise tempo would be a control
- * per row on a screen whose whole point is having few controls.
+ * The exercise a sheet is of. This is `ScaleSetup` minus the things that belong to the
+ * document as a whole (tempo, instrument, grading mode).
  *
  * `span`/`pattern`/`beats` carry the preset-only families (`foundation`, `pulse`) that
  * never appear in the set-up dropdowns, so a beginner's first document can be the
@@ -59,12 +62,12 @@ export interface SheetExercise {
   beats?: number; // pulse
 }
 
-/** A whole generated sheet: what to play, in what order, at what tempo. */
+/** A whole generated sheet: what to play, at what tempo, on what instrument. */
 export interface FundamentalsSheet {
   title: string;
   bpm: number;
   instrumentId: string;
-  exercises: SheetExercise[];
+  exercise: SheetExercise;
 }
 
 /** A sheet exercise as the generator's parameter object. */
@@ -87,7 +90,7 @@ export function exerciseParams(ex: SheetExercise, instrumentId: string): Exercis
 }
 
 /**
- * The short name for one exercise — "A Major · 2 oct". Same shape as a routine step
+ * The short name for an exercise — "A Major · 2 oct". Same shape as a routine step
  * chip (`routines.stepTitle`) on purpose: one vocabulary for "which exercise is this"
  * everywhere in the section.
  */
@@ -96,71 +99,37 @@ export function exerciseTitle(ex: SheetExercise, instrumentId: string): string {
   return ex.octaves > 1 ? `${label} · ${ex.octaves} oct` : label;
 }
 
-/** Every exercise built out into its titled, key-signed block of beat slots. */
-export function sheetSections(sheet: FundamentalsSheet): SheetSection[] {
-  return sheet.exercises.map((ex) => {
-    const params = exerciseParams(ex, sheet.instrumentId);
-    return {
-      title: exerciseTitle(ex, sheet.instrumentId),
-      slots: buildExercise(ex.family, params),
-      fifths: keyFifths(params.root, params.type),
-    };
-  });
-}
-
-/** The sheet as engraved MusicXML — what the reader draws and the grader parses. */
-export function sheetXml(sheet: FundamentalsSheet): string {
-  return sheetToMusicXml(sheetSections(sheet), sheet.bpm, sheet.title);
+/** The sheet's exercise as beat slots — one slot per beat, chords stacked. */
+export function sheetSlots(sheet: FundamentalsSheet): ExerciseSlot[] {
+  return buildExercise(sheet.exercise.family, exerciseParams(sheet.exercise, sheet.instrumentId));
 }
 
 /**
- * The sheet as a play timeline, for Listen and for a live graded run.
+ * The sheet as engraved MusicXML — what the reader draws and the grader parses.
  *
- * Built section by section and then offset, with the SAME whole-bar padding the
- * engraver inserts written back in as rests. That keeps one beat space across the
- * printed page and the played timeline — drop the rests here and every cursor
- * position after the first section would sit a beat or three ahead of the note it
- * is meant to be under.
+ * `withTempo` prints the metronome mark. On by default because the mark is part of a
+ * saved document (and of what the server grades against); the builder's live preview
+ * passes false so that dragging the tempo slider does not re-engrave on every frame.
  */
-export function sheetToTimeline(sheet: FundamentalsSheet): PlayTimeline {
-  const notes: TimelineNote[] = [];
-  let beat = 0;
-  for (const section of sheetSections(sheet)) {
-    if (section.slots.length === 0) continue;
-    // Per-section so each block keeps its own leading-tone allowances, then shifted
-    // into the sheet's beat space.
-    for (const n of exerciseToTimeline(section.title, sheet.bpm, section.slots).notes) {
-      notes.push({ ...n, beatStart: n.beatStart + beat });
-    }
-    beat += section.slots.length;
-    const pad = sectionPadding(section.slots.length);
-    for (let i = 0; i < pad; i++) {
-      notes.push({
-        name: "rest",
-        display: "—",
-        beatStart: beat + i,
-        durationBeats: 1,
-        isRest: true,
-      });
-    }
-    beat += pad;
-  }
-  return {
-    title: sheet.title,
-    bpm: sheet.bpm,
-    notes,
-    totalBeats: beat,
-    beatsPerMeasure: 4,
-    pickupBeats: 0,
-  };
+export function sheetXml(sheet: FundamentalsSheet, withTempo = true): string {
+  const params = exerciseParams(sheet.exercise, sheet.instrumentId);
+  return exerciseToMusicXml(
+    sheetSlots(sheet),
+    sheet.bpm,
+    sheet.title,
+    keyFifths(params.root, params.type),
+    withTempo,
+  );
 }
 
-/** How many 4/4 bars the whole sheet engraves to — the engraving-size input. */
+/** The sheet as a play timeline, for Listen and for a live graded run. */
+export function sheetToTimeline(sheet: FundamentalsSheet): PlayTimeline {
+  return exerciseToTimeline(sheet.title, sheet.bpm, sheetSlots(sheet));
+}
+
+/** How many 4/4 bars the sheet engraves to — the engraving-size input. */
 export function sheetMeasures(sheet: FundamentalsSheet): number {
-  return sheetSections(sheet).reduce(
-    (n, s) => n + (s.slots.length + sectionPadding(s.slots.length)) / 4,
-    0,
-  );
+  return exerciseMeasures(sheetSlots(sheet).length);
 }
 
 /** Every field of an exercise that changes the MUSIC, in a fixed order. */
@@ -185,7 +154,7 @@ function exerciseKey(ex: SheetExercise): string {
  * Stable id for a sheet's CONTENT (djb2 over a canonical spec string).
  *
  * The title is deliberately NOT in it: two players' "Monday warm-up" and "Scales" of
- * the same three exercises are the same document, and a rename must not orphan the
+ * the same exercise are the same document, and a rename must not orphan the
  * annotations hanging off the id. Tempo IS in it — it is printed on the page as a
  * metronome mark, so a different tempo is a different sheet.
  *
@@ -197,30 +166,19 @@ export function sheetId(sheet: FundamentalsSheet): string {
   const canon = [
     sheet.instrumentId,
     String(Math.round(sheet.bpm)),
-    ...sheet.exercises.map(exerciseKey),
+    exerciseKey(sheet.exercise),
   ].join("¶");
   let h = 5381;
   for (let i = 0; i < canon.length; i++) h = (Math.imul(h, 33) + canon.charCodeAt(i)) >>> 0;
   return h.toString(36);
 }
 
-/** One line under the title in a list — "3 exercises · 80 bpm". */
+/** One line under the title in a list — "A Major · 80 bpm". */
 export function sheetSummary(sheet: FundamentalsSheet): string {
-  const n = sheet.exercises.length;
-  const what =
-    n === 1
-      ? exerciseTitle(sheet.exercises[0], sheet.instrumentId)
-      : `${n} exercise${n === 1 ? "" : "s"}`;
-  return `${what} · ${Math.round(sheet.bpm)} bpm`;
+  return `${exerciseTitle(sheet.exercise, sheet.instrumentId)} · ${Math.round(sheet.bpm)} bpm`;
 }
 
-/**
- * What to call a sheet nobody has named. A single exercise is its own name; a set
- * takes the key it opens in, which is how a warm-up page is actually referred to
- * ("the G major warm-up").
- */
-export function defaultSheetTitle(exercises: SheetExercise[], instrumentId: string): string {
-  if (exercises.length === 0) return "Fundamentals";
-  if (exercises.length === 1) return exerciseTitle(exercises[0], instrumentId);
-  return `${exercises[0].rootName} warm-up`;
+/** What to call a sheet nobody has named: the exercise is its own name. */
+export function defaultSheetTitle(ex: SheetExercise, instrumentId: string): string {
+  return exerciseTitle(ex, instrumentId);
 }

@@ -4,7 +4,8 @@ import { community, type RepertoireItem } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useDownloads } from "../state/useDownloads.ts";
 import { useGeneratedSheets } from "./generatedSheets.ts";
-import { sheetToTimeline } from "../scales/sheet.ts";
+import { sheetMeasures, sheetToTimeline } from "../scales/sheet.ts";
+import { scaleEngravingUnits } from "../scales/scaleEngraving.ts";
 import { loadCachedServerDocs } from "./libraryCache.ts";
 import { useTempo } from "../components/TempoSlider.tsx";
 import type { ScoreMode } from "./useActiveScore.ts";
@@ -152,6 +153,12 @@ export function LibraryDetail({
   // A generated sheet is sounded from its own spec — there is no server timeline for it.
   const localTimeline = useMemo(
     () => (generated ? sheetToTimeline(generated.sheet) : undefined),
+    [generated],
+  );
+  // …and engraved at drill width, not reading width: a two-bar scale on a full A4
+  // page is a stave across the top eighth and blank paper under it.
+  const drillUnits = useMemo(
+    () => (generated ? scaleEngravingUnits(sheetMeasures(generated.sheet)) : undefined),
     [generated],
   );
 
@@ -411,6 +418,7 @@ export function LibraryDetail({
                   tempoMap: tempo.tempoMap ?? undefined,
                   timeline: localTimeline,
                 }}
+                drillUnits={drillUnits}
                 saved={saved}
                 onSave={saveToLibrary}
                 reviewPageTurnsOnOpen={reviewTurns}

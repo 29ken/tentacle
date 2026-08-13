@@ -16,9 +16,9 @@
  *    clearing off real practice history;
  *  - the **student model** — which skill is measurably weakest right now.
  *
- * So this module turns those into at most four ready-made sheets with SHORT names,
+ * So this module turns those into at most three ready-made sheets with SHORT names,
  * and the full control set stays behind "Build your own". Every row is a complete
- * `SheetExercise[]` — nothing here is a hint the player then has to configure.
+ * `SheetExercise` — nothing here is a hint the player then has to configure.
  *
  * Pure and store-free (every input is passed in) so the ranking is testable without
  * a DOM, a network, or a signed-in account.
@@ -33,10 +33,9 @@ import {
 import { ROUTINES, routineProgress, stepTitle, type RoutineStep } from "./routines.ts";
 import type { ExerciseFamily } from "./exercises.ts";
 import type { SheetExercise } from "./sheet.ts";
-import { scaleTypeById } from "./scales.ts";
 
 /** Which row this is. The UI renders them in this order. */
-export type RecoKind = "start" | "next" | "warmup" | "weak";
+export type RecoKind = "start" | "next" | "weak";
 
 export interface Recommendation {
   kind: RecoKind;
@@ -46,7 +45,7 @@ export interface Recommendation {
   detail: string;
   /** One short line saying why it is being offered. */
   why: string;
-  exercises: SheetExercise[];
+  exercise: SheetExercise;
   bpm: number;
   /** What the saved document is called if the player does not rename it. */
   title: string;
@@ -116,25 +115,6 @@ export function currentStep(runs: PracticeRun[]): { step: RoutineStep; routineTi
 }
 
 /**
- * A warm-up PAGE around one step's key: the scale, its own arpeggio, then broken
- * thirds in the same key. This is the shape a real warm-up page takes, and it is the
- * case that makes a generated sheet worth being a document at all.
- *
- * Only offered off a diatonic base — thirds and triads are undefined on a blues or
- * whole-tone set, so a non-diatonic step yields no warm-up row.
- */
-export function warmupExercises(step: RoutineStep): SheetExercise[] | null {
-  const group = scaleTypeById(step.typeId).group;
-  if (group !== "Major" && group !== "Minor") return null;
-  const base = stepExercise(step);
-  return [
-    { ...base, family: "scales" },
-    { ...base, family: "arpeggios", typeId: group === "Major" ? "major-arp" : "minor-arp" },
-    { ...base, family: "brokenThirds" },
-  ];
-}
-
-/**
  * The rows to offer, best first. Never empty: "Next up" is always available, because
  * the routines always have a step to point at.
  */
@@ -161,18 +141,16 @@ export function recommendations(input: RecoInput): Recommendation[] {
           why: rung.blurb,
           bpm: preset.bpm,
           title: rung.title,
-          exercises: [
-            {
-              family: "foundation",
-              rootName: preset.rootName,
-              typeId: "ionian",
-              octaves: 1,
-              startOctave: dStringOctave(input.strings),
-              direction: "up",
-              span: rung.span,
-              pattern: rung.pattern,
-            },
-          ],
+          exercise: {
+            family: "foundation",
+            rootName: preset.rootName,
+            typeId: "ionian",
+            octaves: 1,
+            startOctave: dStringOctave(input.strings),
+            direction: "up",
+            span: rung.span,
+            pattern: rung.pattern,
+          },
         },
       ];
     }
@@ -190,28 +168,13 @@ export function recommendations(input: RecoInput): Recommendation[] {
     why: fresh ? "Where everyone begins." : routineTitle,
     bpm: fresh ? 72 : 80,
     title: stepTitle(step),
-    exercises: [stepExercise(step)],
+    exercise: stepExercise(step),
   });
 
-  // 3. The multi-exercise page in that same key.
-  const warmup = warmupExercises(step);
-  if (warmup) {
-    out.push({
-      kind: "warmup",
-      label: "Warm-up",
-      detail: `Scale, arpeggio, broken 3rds in ${step.rootName}`,
-      why: "A full page, one key.",
-      bpm: 76,
-      title: `${step.rootName} warm-up`,
-      exercises: warmup,
-    });
-  }
-
-  // 4. What the student model says is weakest — only where a generator actually
+  // 3. What the student model says is weakest — only where a generator actually
   //    drills it, and pitched in the key they are already working in.
   const family = input.weakestSkill ? SKILL_DRILL[input.weakestSkill] : undefined;
   if (input.weakestSkill && family) {
-    const exercise: SheetExercise = { ...stepExercise(step), family };
     out.push({
       kind: "weak",
       label: "Weakest",
@@ -219,7 +182,7 @@ export function recommendations(input: RecoInput): Recommendation[] {
       why: `Your lowest measured skill right now.`,
       bpm: 66, // a targeted drill is taken slower than the day's scale
       title: `${step.rootName} ${skillName(input.weakestSkill)}`,
-      exercises: [exercise],
+      exercise: { ...stepExercise(step), family },
     });
   }
 

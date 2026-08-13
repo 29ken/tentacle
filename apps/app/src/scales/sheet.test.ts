@@ -4,14 +4,13 @@ import {
   exerciseTitle,
   sheetId,
   sheetMeasures,
-  sheetSections,
+  sheetSlots,
   sheetSummary,
   sheetToTimeline,
   sheetXml,
   type FundamentalsSheet,
   type SheetExercise,
 } from "./sheet.ts";
-import { sectionPadding } from "./scaleMusicXml.ts";
 
 const scale = (over: Partial<SheetExercise> = {}): SheetExercise => ({
   family: "scales",
@@ -27,7 +26,7 @@ const sheet = (over: Partial<FundamentalsSheet> = {}): FundamentalsSheet => ({
   title: "Test sheet",
   bpm: 80,
   instrumentId: "violin",
-  exercises: [scale()],
+  exercise: scale(),
   ...over,
 });
 
@@ -40,9 +39,10 @@ describe("sheetId", () => {
     expect(sheetId(sheet({ bpm: 80 }))).not.toBe(sheetId(sheet({ bpm: 96 })));
   });
 
-  it("changes with the exercises", () => {
-    expect(sheetId(sheet())).not.toBe(sheetId(sheet({ exercises: [scale({ octaves: 2 })] })));
-    expect(sheetId(sheet())).not.toBe(sheetId(sheet({ exercises: [scale(), scale({ rootName: "G" })] })));
+  it("changes with the exercise", () => {
+    expect(sheetId(sheet())).not.toBe(sheetId(sheet({ exercise: scale({ octaves: 2 }) })));
+    expect(sheetId(sheet())).not.toBe(sheetId(sheet({ exercise: scale({ rootName: "G" }) })));
+    expect(sheetId(sheet())).not.toBe(sheetId(sheet({ exercise: scale({ family: "brokenThirds" }) })));
   });
 
   it("does not depend on the order the spec's keys were written in", () => {
@@ -55,95 +55,67 @@ describe("sheetId", () => {
       rootName: "A",
       family: "scales",
     };
-    expect(sheetId(sheet({ exercises: [reordered] }))).toBe(sheetId(sheet()));
+    expect(sheetId(sheet({ exercise: reordered }))).toBe(sheetId(sheet()));
   });
 });
 
 describe("sheetXml", () => {
-  const three = sheet({
-    exercises: [
-      scale({ direction: "updown" }), // 15 slots — deliberately not a whole bar
-      scale({ family: "arpeggios", typeId: "major-arp" }),
-      scale({ rootName: "G", startOctave: 3 }), // a different key signature
-    ],
+  it("engraves one measure per padded bar of the exercise", () => {
+    const s = sheet({ exercise: scale({ direction: "updown" }) }); // 15 slots → 4 bars
+    expect((sheetXml(s).match(/<measure /g) ?? []).length).toBe(sheetMeasures(s));
   });
 
-  it("prints one measure per padded bar of every section", () => {
-    const xml = sheetXml(three);
-    expect((xml.match(/<measure /g) ?? []).length).toBe(sheetMeasures(three));
+  it("prints the tempo mark on the saved document and omits it for a preview", () => {
+    expect(sheetXml(sheet())).toContain("<per-minute>80</per-minute>");
+    expect(sheetXml(sheet(), false)).not.toContain("per-minute");
   });
 
-  it("names every section over its first bar", () => {
-    const xml = sheetXml(three);
-    for (const section of sheetSections(three)) {
-      expect(xml).toContain(`<words font-weight="bold">${section.title}</words>`);
-    }
+  it("carries the key signature so accidentals are not spelled note by note", () => {
+    // A major = three sharps.
+    expect(sheetXml(sheet())).toContain("<fifths>3</fifths>");
   });
 
-  it("closes inner sections with a double bar and the sheet with a final one", () => {
-    const xml = sheetXml(three);
-    expect((xml.match(/light-light/g) ?? []).length).toBe(2); // sections 1 and 2
-    expect((xml.match(/light-heavy/g) ?? []).length).toBe(1); // the end
-  });
-
-  it("reprints the key only where it changes", () => {
-    // A major, A major arpeggio (same 3 sharps), then G major — one change, plus the
-    // opening signature.
-    expect((sheetXml(three).match(/<key>/g) ?? []).length).toBe(2);
+  it("titles the document with the sheet's name", () => {
+    expect(sheetXml(sheet({ title: "Warm-up" }))).toContain("<work-title>Warm-up</work-title>");
   });
 
   it("survives a title that would otherwise break the document", () => {
-    // The three characters that would break the document are dropped, not escaped —
-    // the same thing `exerciseToMusicXml` has always done to a title.
-    const xml = sheetXml(sheet({ title: "A & <B>" }));
-    expect(xml).toContain("<work-title>A  B</work-title>");
-  });
-
-  it("renders an empty sheet as an empty part rather than throwing", () => {
-    expect(sheetXml(sheet({ exercises: [] }))).toContain("<part id=\"P1\"></part>");
+    // The three characters that would break it are dropped, not escaped — the same
+    // thing `exerciseToMusicXml` has always done to a title.
+    expect(sheetXml(sheet({ title: "A & <B>" }))).toContain("<work-title>A  B</work-title>");
   });
 });
 
 describe("sheetToTimeline", () => {
-  const two = sheet({
-    exercises: [scale({ direction: "updown" }), scale({ family: "arpeggios", typeId: "major-arp" })],
+  it("sounds every slot of the exercise, one per beat", () => {
+    const s = sheet({ exercise: scale({ direction: "updown" }) });
+    const tl = sheetToTimeline(s);
+    expect(tl.notes).toHaveLength(sheetSlots(s).length);
+    expect(tl.notes.every((n, i) => n.beatStart === i)).toBe(true);
   });
 
   it("shares one beat space with the engraved page", () => {
-    const sections = sheetSections(two);
-    const tl = sheetToTimeline(two);
-    // Section 2 must start where the engraver's padded bar line falls, not one beat
-    // after section 1's last note — otherwise every cursor after the first section drifts.
-    const firstLen = sections[0].slots.length;
-    const boundary = firstLen + sectionPadding(firstLen);
-    const sounded = tl.notes.filter((n) => !n.isRest);
-    expect(sounded[firstLen].beatStart).toBe(boundary);
-    expect(tl.totalBeats % 4).toBe(0);
-    expect(tl.totalBeats / 4).toBe(sheetMeasures(two));
-  });
-
-  it("sounds every slot of every section", () => {
-    const total = sheetSections(two).reduce((n, s) => n + s.slots.length, 0);
-    expect(sheetToTimeline(two).notes.filter((n) => !n.isRest).length).toBe(total);
+    // No mid-piece padding to reconcile now that a sheet is a single exercise: the
+    // engraver pads only the LAST bar, past the end of the timeline.
+    const s = sheet({ exercise: scale({ direction: "updown" }) });
+    expect(sheetToTimeline(s).totalBeats).toBe(sheetSlots(s).length);
+    expect(sheetMeasures(s)).toBe(Math.ceil(sheetSlots(s).length / 4));
   });
 
   it("carries the sheet's title and tempo", () => {
-    const tl = sheetToTimeline(two);
+    const tl = sheetToTimeline(sheet());
     expect(tl.title).toBe("Test sheet");
     expect(tl.bpm).toBe(80);
   });
 });
 
 describe("naming", () => {
-  it("titles a lone exercise after itself and a set after its key", () => {
-    expect(defaultSheetTitle([scale()], "violin")).toBe(exerciseTitle(scale(), "violin"));
-    expect(defaultSheetTitle([scale({ rootName: "G" }), scale()], "violin")).toBe("G warm-up");
-    expect(defaultSheetTitle([], "violin")).toBe("Fundamentals");
+  it("names a sheet after its exercise", () => {
+    expect(defaultSheetTitle(scale(), "violin")).toBe(exerciseTitle(scale(), "violin"));
   });
 
-  it("summarises a set by count and a single by name", () => {
+  it("summarises by exercise and tempo", () => {
     expect(sheetSummary(sheet())).toBe(`${exerciseTitle(scale(), "violin")} · 80 bpm`);
-    expect(sheetSummary(sheet({ exercises: [scale(), scale()] }))).toBe("2 exercises · 80 bpm");
   });
 
   it("marks the octave count only when there is more than one", () => {
