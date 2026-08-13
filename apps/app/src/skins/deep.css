@@ -821,10 +821,15 @@ html[data-skin="deep"] .inky-lid {
   }
 }
 /* a phrase of notes rises off him — this is a practice app, not an aquarium */
+/* One set per poke, and they stack: a spammed poke fills the water instead of
+   redrawing the same five. Each set is shifted and sized by the component so
+   the pile reads as MORE notes, not as one brighter set. */
 html[data-skin="deep"] .inky-notes {
   position: absolute;
   inset: 0;
   pointer-events: none;
+  translate: var(--note-x, 0px);
+  scale: var(--note-size, 1);
 }
 html[data-skin="deep"] .inky-notes i {
   position: absolute;

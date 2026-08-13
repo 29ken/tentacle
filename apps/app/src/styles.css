@@ -7503,6 +7503,14 @@ html:not(.dark) .app-shell.shell-account .panel {
 .studio-clock.is-break {
   opacity: 0.45;
 }
+/* Quiet for longer than the billing grace, but not long enough to be a break:
+   the clock has stopped counting and has to look stopped. A frozen number with
+   nothing to explain it reads as a bug — the same "am I being timed?" guess the
+   browse bar exists to answer. Held less faintly than a break, because the
+   session is still live and one note restarts it. */
+.studio-clock.is-holding {
+  opacity: 0.6;
+}
 .studio-head-meta {
   font-size: 0.76rem;
   color: var(--md-on-surface-variant);
@@ -8017,6 +8025,12 @@ html:not(.dark) .app-shell.shell-account .panel {
 .studio-minibar.is-break .studio-minibar-dot {
   animation: none;
   opacity: 0.4;
+}
+/* The pulse means "counting". Holding is not counting, so it stops pulsing —
+   just less faded than a break, which is a bigger claim about where you are. */
+.studio-minibar.is-holding .studio-minibar-dot {
+  animation: none;
+  opacity: 0.55;
 }
 .studio-minibar-label {
   font-weight: 700;
