@@ -3,7 +3,8 @@
  * notation (OSMD) and to score a recorded take (the server `/analyze` endpoint
  * parses it with music21). One quarter note per scale degree, 4/4, with the
  * chosen tempo as a metronome mark so rhythm scoring lines up. The last measure
- * is padded with rests so every bar is complete. The key signature (`fifths`)
+ * is padded with rests so every bar is complete, and closed with a final
+ * (thin-thick) barline so the exercise reads as ended. The key signature (`fifths`)
  * lets diatonic scales print their sharps/flats once, up front, instead of on
  * every note.
  */
@@ -44,6 +45,10 @@ function slotXml(slot: ExerciseSlot): string {
 
 const REST_XML = "<note><rest/><duration>1</duration><type>quarter</type></note>";
 
+// The thin-then-thick line that says "the music ends here". It closes the last
+// measure so a generated exercise looks finished rather than cut off mid-page.
+const FINAL_BARLINE_XML = '<barline location="right"><bar-style>light-heavy</bar-style></barline>';
+
 /**
  * Render an exercise (`ExerciseSlot[]`) to MusicXML — one beat per slot, so a
  * double stop's pitches stack on one beat via `<chord/>`. This is the general
@@ -75,7 +80,12 @@ export function exerciseToMusicXml(
           "<clef><sign>G</sign><line>2</line></clef></attributes>" +
           tempoXml
         : "";
-    measures.push(`<measure number="${number}">${attrs}${cells.slice(i, i + 4).join("")}</measure>`);
+    // A `<barline>` belongs after the notes it follows, so the final one closes
+    // the last measure only.
+    const end = i + 4 >= cells.length ? FINAL_BARLINE_XML : "";
+    measures.push(
+      `<measure number="${number}">${attrs}${cells.slice(i, i + 4).join("")}${end}</measure>`,
+    );
   }
 
   const safeTitle = title.replace(/[<>&]/g, "");
