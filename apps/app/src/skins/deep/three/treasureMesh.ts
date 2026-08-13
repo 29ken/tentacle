@@ -517,8 +517,10 @@ export function buildConcretion(): ConcretionBuild {
   const ball = weld(new THREE.IcosahedronGeometry(1, 3));
   bumpy(ball, 0.12, FREQ, SALT); // displace BEFORE splitting so the seam mates
   const [topGeo, botGeo] = splitByY(ball);
-  const crust = std({ color: 0x182234, roughness: 0.95, side: THREE.DoubleSide });
-  const rim = std({ color: 0x223048, roughness: 0.9 });
+  // Albedo must clear the den photo's near-black water or the rock camouflages;
+  // the faint emissive keeps the shadow side silhouetted under the dim ambient.
+  const crust = std({ color: 0x4e6076, emissive: 0x10192a, roughness: 0.9, side: THREE.DoubleSide });
+  const rim = std({ color: 0x74879c, roughness: 0.85 });
   const topG = grp(mesh(topGeo, crust)), botG = grp(mesh(botGeo, crust));
   for (let i = 0; i < 8; i++) {
     const th = 0.8 + i * 2.39996; // golden-angle spread
