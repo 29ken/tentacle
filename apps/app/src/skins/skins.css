@@ -283,6 +283,7 @@ html[data-skin]:not([data-skin="deep"]) {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: none; /* the tools keep their size; the identity beside them shrinks */
 }
 
 .sk-iconbtn {
@@ -543,11 +544,22 @@ html[data-skin]:not([data-skin="deep"]) {
   height: calc(var(--nav-h) + 26px + env(safe-area-inset-bottom, 0px));
 }
 
-/* Greeting over the wordmark. */
+/* Greeting over the wordmark. The identity is the one member of the top row
+   allowed to give ground: the corner tools are fixed-size, so when a narrow
+   screen runs out of width (The Deep adds a purse to that row) the greeting
+   ellipsises rather than the row overflowing — same trick as classic's
+   .hb-brand. */
 .sk-id {
   display: flex;
   flex-direction: column;
   gap: 1px;
+  min-width: 0;
+}
+.sk-hello,
+.sk-wordmark {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .sk-hello {
   font-size: 12px;

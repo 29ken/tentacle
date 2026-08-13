@@ -62,6 +62,7 @@ import { Den } from "./deep/Den.tsx";
 import { InkyCustomize } from "./deep/InkyCustomize.tsx";
 import { pendingAwards, useDeepAwards } from "./deep/awards.ts";
 import { pendingCeremonies, useDeepState } from "./deep/deepState.ts";
+import { useGlimmerBalance } from "./deep/useGlimmerBalance.ts";
 import { dayKey } from "../state/studioTime.ts";
 import { useStudioSession } from "../state/useStudioSession.ts";
 
@@ -139,6 +140,10 @@ export function SkinHome(props: SkinHomeProps) {
   const sheets = useHistory((s) => s.sheets);
   const unread = useNotifications((s) => s.unread);
   const signedIn = useCommunityAuth((s) => s.token != null && s.user != null);
+  // What practice has earned and not yet spent — shown in the corner, spent in
+  // "Your Inky". Read for every skin (hooks are unconditional); only The Deep,
+  // which is where accessories live, actually renders it.
+  const glimmers = useGlimmerBalance();
   const [collectionOpen, setCollectionOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
 
@@ -224,8 +229,17 @@ export function SkinHome(props: SkinHomeProps) {
             <span className="sk-wordmark">Tentacle</span>
           </div>
           {/* The classic home's corner, in this world's voice: the two tools you
-              reach for mid-practice sit here rather than as cards further down. */}
+              reach for mid-practice sit here rather than as cards further down.
+              The purse leads the row: what practice has earned is worth seeing
+              without opening the shop, and it only exists where it can be spent
+              (The Deep's accessories). */}
           <div className="sk-top-actions">
+            {skin === "deep" && (
+              <span className="sk-purse" aria-label={`${glimmers} glimmers`}>
+                <i aria-hidden="true">✦</i>
+                {glimmers}
+              </span>
+            )}
             <button
               className="sk-iconbtn"
               data-tour="tuner"
