@@ -59,10 +59,11 @@ type GridItem =
 /**
  * The Library tab — a GoodNotes-style home for the player's saved sheet music:
  * folders and documents in one grid. Tapping a folder drills in; tapping a document
- * opens it (a scan in the PDF reader, a MusicXML score in LibraryDetail). "+ New Music"
- * is where music comes from — it first asks how you want to add (search the catalogue,
- * import a file, or scan a paper page), then opens the matching screen. Folders are a local organisation layer
- * (see useLibraryFolders); a document can be filed into one without moving the underlying file.
+ * opens it (a scan in the PDF reader, a MusicXML score in LibraryDetail). Everything you can
+ * ADD hangs off one floating + in the bottom-right corner: "New folder" makes a folder,
+ * "New music" opens the picker that asks how you want to add (search the catalogue, import a
+ * file, or scan a paper page) and then the matching screen. Folders are a local organisation
+ * layer (see useLibraryFolders); a document can be filed into one without moving the underlying file.
  *
  * Folders and documents share ONE hand-sortable sequence rather than sitting in separate
  * bands, so a folder can live between two scores — press and hold any tile to drag it
@@ -71,7 +72,7 @@ type GridItem =
  * the order is persisted per view (see libraryOrder.ts).
  *
  * The same items draw two ways — the board of covers, or a compact one-per-row list (see
- * useLibraryView; the toggle sits beside "New folder"). It is one sequence and one set of
+ * useLibraryView; the toggle sits beside "Select"). It is one sequence and one set of
  * gestures either way: the list is the board's tiles re-shaped by CSS, so a drag files and
  * re-sorts exactly as it does on the board.
  *
@@ -116,6 +117,8 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const [menu, setMenu] = useState<string | null>(null);
   const [moving, setMoving] = useState<LibraryDoc | null>(null);
   const [query, setQuery] = useState("");
+  // The floating + at the bottom right is open, showing "New folder" / "New music".
+  const [addOpen, setAddOpen] = useState(false);
 
   // --- Multi-select ("Select" in the header) -----------------------------------------
   // The tick list holds the same grid item ids as the order and drag layers (a doc key, or
@@ -255,6 +258,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
 
   const beginSelect = () => {
     setMenu(null); // an open ⋯ menu belongs to the mode we're leaving
+    setAddOpen(false); // …and so does the + menu, which select mode hides
     setBulkNote(null);
     setSelecting(true);
   };
@@ -487,12 +491,6 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
                 Select
               </button>
               <ViewToggle view={view} onChange={setView} />
-              <button className="tonal" onClick={onNewFolder}>
-                New folder
-              </button>
-              <button className="primary" onClick={() => setNewMode("choose")}>
-                + New Music
-              </button>
             </>
           )}
         </div>
@@ -575,6 +573,60 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
 
       {/* Click-away layer so an open card menu closes on the next tap anywhere. */}
       {menu && <div className="library-menu-scrim" onClick={() => setMenu(null)} />}
+
+      {/* Both ways to add — a folder to organise with, or music to put in it — live under
+          one floating + in the thumb's corner rather than two buttons crowding the header
+          row (which had to wrap on a phone). Tapping it fans the two out above itself; the
+          + turns into an × so the open state is obvious. Hidden in select mode, where the
+          bottom belongs to the bulk-action bar. */}
+      {!selecting && (
+        <>
+          {addOpen && <div className="library-menu-scrim" onClick={() => setAddOpen(false)} />}
+          <div className="library-fab-wrap">
+            {addOpen && (
+              <div className="library-fab-menu" role="menu">
+                <button
+                  role="menuitem"
+                  className="library-fab-item"
+                  onClick={() => {
+                    setAddOpen(false);
+                    onNewFolder();
+                  }}
+                >
+                  <span className="library-fab-item-icon">
+                    <FolderPlusGlyph />
+                  </span>
+                  New folder
+                </button>
+                <button
+                  role="menuitem"
+                  className="library-fab-item"
+                  onClick={() => {
+                    setAddOpen(false);
+                    setNewMode("choose");
+                  }}
+                >
+                  <span className="library-fab-item-icon">
+                    <NoteAddGlyph />
+                  </span>
+                  New music
+                </button>
+              </div>
+            )}
+            <button
+              className={["library-fab", addOpen ? "open" : ""].filter(Boolean).join(" ")}
+              onClick={() => setAddOpen((o) => !o)}
+              aria-label={addOpen ? "Close add menu" : "Add to your library"}
+              aria-haspopup="menu"
+              aria-expanded={addOpen}
+            >
+              <svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 5v14M5 12h14" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
+        </>
+      )}
 
       {selecting && (
         <SelectBar
@@ -1219,14 +1271,42 @@ function LibraryEmpty({ inFolder, filtered }: { inFolder: boolean; filtered: boo
     );
   return (
     <EmptyState className="library-empty" icon={<BookIcon />}>
-      Your library is empty. Tap <strong>+ New Music</strong> to search the public-domain catalogue or import a
-      MusicXML/PDF file — anything you save shows up here. Use <strong>New folder</strong> to organise it.
+      Your library is empty. Tap the <strong>+</strong> in the corner and choose <strong>New music</strong> to search
+      the public-domain catalogue or import a MusicXML/PDF file — anything you save shows up here. The same button's{" "}
+      <strong>New folder</strong> is how you organise it.
     </EmptyState>
   );
 }
 
 // --- glyphs ------------------------------------------------------------------------
 // (Folders draw their own folder silhouette in CSS — see `.lib-folder`.)
+
+/** The two rows of the floating + menu, at menu-row size (the tile glyphs are 34px). */
+function FolderPlusGlyph() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"
+        fill="currentColor"
+        opacity="0.9"
+      />
+      {/* punched out of the folder in the icon slot's own colour */}
+      <path d="M12 10.5v6M9 13.5h6" stroke="var(--md-secondary-container)" strokeWidth="1.8" strokeLinecap="round" />
+    </svg>
+  );
+}
+function NoteAddGlyph() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M8 16.5a2 2 0 1 1-2-2c.45 0 .86.15 1.2.4V5l9-1.8v8.3a2 2 0 1 1-2-2c.45 0 .86.15 1.2.4V5.6L8 7.1z"
+        fill="currentColor"
+      />
+      <path d="M18.5 15v5M16 17.5h5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 function NoteGlyph() {
   return (
     <svg width="34" height="34" viewBox="0 0 24 24" fill="none" aria-hidden="true">

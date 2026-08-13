@@ -11822,10 +11822,10 @@ html.dark {
   padding: 0;
   margin-right: 8px;
 }
-/* Four controls now share this row (Select, the layout toggle, New folder, + New Music).
-   It may shrink — that's what lets `flex-wrap` actually wrap it onto a second line on a
-   narrow phone; pinned at its max-content width it would simply run off the right edge
-   instead. Wrapped, it stays right-aligned under the title. */
+/* Two controls share this row (Select and the layout toggle) — adding is the floating +
+   in the corner (see `.library-fab`). It may still shrink: that's what lets `flex-wrap`
+   wrap it onto a second line on a narrow phone; pinned at its max-content width it would
+   simply run off the right edge instead. Wrapped, it stays right-aligned under the title. */
 .library-home-actions {
   display: flex;
   align-items: center;
@@ -11834,8 +11834,107 @@ html.dark {
   flex-wrap: wrap;
 }
 
-/* Board ⇄ list, to the left of "New folder" (see ViewToggle). A segmented pill of two
-   icon buttons — icons because this row already carries two text buttons on a phone.
+/* --- The floating + : "New folder" / "New music" --------------------------- */
+/* The two ways to ADD to the library used to be two buttons in the header row, which on a
+   phone wrapped onto a second line and pushed the grid down. They're one floating button
+   in the thumb's corner now — the same shape and docking as the Classes tab's + (see
+   `.class-fab`): fixed above the tab bar, z-index under 50 so it never overlaps the bar or
+   the raised Karaoke circle. The wrap is the fixed element so the fanned-out menu can
+   simply stack above the button. */
+.library-fab-wrap {
+  position: fixed;
+  right: max(16px, env(safe-area-inset-right, 0px));
+  bottom: calc(16px + var(--nav-h) + env(safe-area-inset-bottom, 0px));
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+}
+.library-fab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: none;
+  border-radius: 50%; /* true circle — --shape-full is 2px (sharp), not a pill */
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  box-shadow: var(--elev-2);
+  cursor: pointer;
+  transition: transform 160ms var(--spring, ease);
+}
+.library-fab:active {
+  transform: scale(0.92);
+}
+/* Open, the + turns into an × — the button that opened the menu is also the way out. */
+.library-fab.open {
+  transform: rotate(45deg);
+}
+.library-fab.open:active {
+  transform: rotate(45deg) scale(0.92);
+}
+
+/* The two choices, stacked above the button and right-aligned with it. */
+.library-fab-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border-radius: var(--shape-l);
+  border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-container-high);
+  box-shadow: var(--elev-2);
+  animation: library-fab-in 140ms var(--emph, ease) both;
+}
+@keyframes library-fab-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .library-fab-menu {
+    animation: none;
+  }
+}
+.library-fab-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 14px 10px 10px;
+  border: none;
+  border-radius: var(--shape-m, 10px);
+  background: transparent;
+  color: var(--md-on-surface);
+  font: inherit;
+  font-size: 0.95rem;
+  font-weight: 600;
+  white-space: nowrap;
+  text-align: left;
+  cursor: pointer;
+}
+.library-fab-item:hover,
+.library-fab-item:active {
+  background: var(--md-surface-container-highest);
+}
+.library-fab-item-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: var(--shape-full);
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+
+/* Board ⇄ list, to the right of "Select" (see ViewToggle). A segmented pill of two
+   icon buttons — icons because this row already carries a text button on a phone.
    Track and chip use the same tokens as `.segmented` / `.segment-active`, which is the
    one pairing that stays legible in both themes (several `--md-*-container` values
    collide with each other in light). Flat fill — no gradient, no glow. */
@@ -11948,6 +12047,8 @@ html.dark {
   grid-template-columns: repeat(auto-fill, minmax(138px, 1fr));
   gap: 20px 14px;
   margin-top: 16px;
+  /* Room to scroll the last row out from under the floating + (56px + its own gap). */
+  padding-bottom: 84px;
 }
 @media (min-width: 700px) {
   .library-grid {
