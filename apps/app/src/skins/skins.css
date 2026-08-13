@@ -1237,6 +1237,80 @@ button.sk-plan-seg {
   }
 }
 
+/* ---- 5z2. The seam, done properly where the browser can ------------------
+   The hard seam above (a full nav-space of blank page after the pill) keeps
+   the first screen clean, but the blank scrolls into view as dead space —
+   "too much space between Start practicing and Today". Where scroll-driven
+   animations exist (Safari 26+, Chrome 115+), the curtain is drawn the right
+   way instead: the next sections sit at the NORMAL column gap and are simply
+   invisible until the page actually scrolls, fading in over the first ~80px
+   of travel. At rest the first screen still ends at "Start practicing", and
+   once you scroll there is no dead span between the pill and Today. Browsers
+   without the feature keep the hard seam: correct either way.
+
+   Two animations on one timeline, deliberately:
+   · The fade animates ONLY opacity, so it stays off the main thread (WebKit
+     composites opacity; adding any discrete property to the same keyframes
+     would drag the whole effect onto the main thread, and a fast flick on a
+     real device would show the sections popping in late). Opacity-0 content
+     also stays in the accessibility tree and the tab order — a keyboard or
+     VoiceOver user moving past the pill lands on Today's controls, and the
+     focus scroll itself draws the curtain open. (visibility:hidden would
+     silently skip them, with no focus to trigger the reveal.)
+   · The tap guard is its own discrete pointer-events animation: none at
+     rest, flipping to auto ~4px into the scroll — so the invisible sections
+     can't catch a stray tap near the pill, but are interactive as soon as
+     the page is actually moving. The fade holds at 0 until ~16px so those
+     first armed pixels are still invisible-but-scrolling, not a ghost. */
+@media (min-width: 700px) {
+  @supports (animation-timeline: scroll(root)) {
+    .sk-fold {
+      margin-bottom: 0;
+    }
+    .sk-home > .sk-today-sec,
+    .sk-home > .sk-spot-sec {
+      animation:
+        sk-fold-reveal linear both,
+        sk-fold-arm linear both;
+      animation-timeline: scroll(root), scroll(root);
+      animation-range: 0px 80px, 0px 80px;
+    }
+  }
+}
+/* The landscape phone's below-the-pill instruments get the same treatment. */
+@media (orientation: landscape) and (max-height: 560px) {
+  @supports (animation-timeline: scroll(root)) {
+    .sk-fold-rest {
+      margin-top: 0;
+      animation:
+        sk-fold-reveal linear both,
+        sk-fold-arm linear both;
+      animation-timeline: scroll(root), scroll(root);
+      animation-range: 0px 80px, 0px 80px;
+    }
+  }
+}
+@keyframes sk-fold-reveal {
+  0%,
+  20% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+@keyframes sk-fold-arm {
+  /* Discrete interpolation flips halfway between keyframes: none→auto at 5%
+     of the 80px range = ~4px of scroll. */
+  0% {
+    pointer-events: none;
+  }
+  10%,
+  100% {
+    pointer-events: auto;
+  }
+}
+
 /* ---- 6. The collection --------------------------------------------------- */
 
 .sk-collection {
