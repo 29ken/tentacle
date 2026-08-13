@@ -11,6 +11,7 @@
  */
 import { useGamification } from "../state/useGamification.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { usePreviewStats } from "../state/usePreviewStats.ts";
 import { useStreakOverride } from "../state/useStreakOverride.ts";
 import { useStudioSession } from "../state/useStudioSession.ts";
 import { streakDays } from "../state/history.ts";
@@ -25,6 +26,7 @@ export function useHeroStats(): HeroStats {
   const xp = useGamification((s) => s.xp);
   const streakOverride = useStreakOverride((s) => s.value);
   const totals = useStudioSession((s) => s.totals);
+  const preview = usePreviewStats();
 
   // The Settings testing override previews the DISPLAYED streak only — it must
   // not leak into bestStreak, or collection rungs would earn and then un-earn
@@ -34,7 +36,7 @@ export function useHeroStats(): HeroStats {
   const bestStreak = Math.max(storedBest, realStreak);
   const { level } = levelFromXp(xp);
 
-  return {
+  const real: HeroStats = {
     streak,
     bestStreak,
     lifetimeMin: totals.lifetimeMs / 60_000,
@@ -42,5 +44,26 @@ export function useHeroStats(): HeroStats {
     weekMin: weekMs(totals) / 60_000,
     runCount: runs.length,
     level,
+  };
+  return preview.on ? previewStats(preview, real) : real;
+}
+
+/**
+ * The dialled-in record. `bestStreak` moves with `streak` on purpose: the
+ * ladders measure the streak line against the HIGH-WATER mark, so previewing
+ * the current streak alone would leave the den, the den's light and half the
+ * hero untouched — which reads as the control being broken.
+ */
+function previewStats(p: { hours: number; streak: number; todayMin: number }, real: HeroStats): HeroStats {
+  const lifetimeMin = p.hours * 60;
+  return {
+    ...real,
+    streak: p.streak,
+    bestStreak: p.streak,
+    lifetimeMin,
+    todayMin: p.todayMin,
+    // a plausible week rather than a real one, so the stat row isn't nonsense
+    weekMin: Math.min(lifetimeMin, p.todayMin * 4),
+    runCount: Math.max(real.runCount, p.hours > 0 ? 1 : 0),
   };
 }
