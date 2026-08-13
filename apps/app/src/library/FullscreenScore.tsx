@@ -155,7 +155,18 @@ export function FullscreenScore({
 }: {
   musicXmlUrl: string;
   /** What the in-reader Listen button should play. */
-  listen: { target: AnalyzeTarget; title: string; tempoMap?: [number, number][] };
+  listen: {
+    target: AnalyzeTarget;
+    title: string;
+    tempoMap?: [number, number][];
+    /**
+     * A timeline the caller already has, for a piece the SERVER cannot supply one for
+     * — a generated fundamentals sheet is built on this device and has no `source:id`
+     * to fetch. Given one, the reader never asks the network: Listen sounds it and the
+     * transport measures it. Absent (every server-backed piece) is unchanged.
+     */
+    timeline?: PlayTimeline;
+  };
   downloadUrl: string;
   /**
    * Is this piece IN the user's library (repertoire / offline / their own upload)?
@@ -968,8 +979,16 @@ export function FullscreenScore({
   // Merge every chosen part exactly as ListenButton will, so the transport shows the length of
   // what the reader actually sounds (not the graded part alone).
   const chosenKey = chosenParts.length ? [...chosenParts].sort((a, b) => a - b).join(",") : "all";
+  const localTimeline = listen.timeline;
   useEffect(() => {
     let alive = true;
+    // A locally-built timeline is the whole answer — there is nothing to fetch, and
+    // asking would 404 against a host that does not exist.
+    if (localTimeline) {
+      setTimeline(localTimeline);
+      setScoreParts([]);
+      return;
+    }
     void (async () => {
       try {
         const got = await fetchListenTimeline(listen.target, listen.title, chosenParts);
@@ -984,7 +1003,7 @@ export function FullscreenScore({
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pieceKey, chosenKey]);
+  }, [pieceKey, chosenKey, localTimeline]);
 
   const durationS = timeline ? performanceSeconds(timeline, listen.tempoMap) : 0;
   const currentS = Math.min(scrub ?? playSec, durationS || Infinity);
@@ -1157,6 +1176,7 @@ export function FullscreenScore({
       <div style={{ display: "none" }}>
         <ListenButton
           ref={listenRef}
+          timeline={listen.timeline}
           target={listen.target}
           title={listen.title}
           tempoMap={listen.tempoMap}

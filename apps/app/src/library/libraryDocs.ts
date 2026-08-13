@@ -2,6 +2,8 @@ import type { LibraryScore } from "../api/client.ts";
 import type { RepertoireItem } from "../api/community.ts";
 import type { DownloadedPiece } from "../state/useDownloads.ts";
 import type { SavedImport } from "../state/useImports.ts";
+import { sheetToScore, type SavedSheet } from "./generatedSheets.ts";
+import type { FundamentalsSheet } from "../scales/sheet.ts";
 
 /**
  * Pure model for the unified library document list (no React, no stores) so the
@@ -19,7 +21,7 @@ export interface LibraryDoc {
   kind: LibraryDocKind;
   /** For sorting newest-first; 0 when the source carries no timestamp. */
   addedAt: number;
-  origin: "scan" | "import" | "repertoire" | "download";
+  origin: "scan" | "import" | "repertoire" | "download" | "generated";
   /** kind === "pdf": the scan to open in the reader. */
   scan?: SavedImport;
   /** kind === "score": a LibraryScore good enough for LibraryDetail to render/play. */
@@ -28,6 +30,13 @@ export interface LibraryDoc {
   repertoireId?: number;
   /** Pinned for offline use — drives an "Offline" badge. */
   offline?: boolean;
+  /**
+   * origin === "generated": the spec this document was built from. Carried on the doc
+   * because a generated sheet has no server behind it — the reader needs the spec to
+   * sound a local timeline, and Play along needs it to hand the sheet to the scales
+   * screen. See library/generatedSheets.ts.
+   */
+  sheet?: FundamentalsSheet;
 }
 
 /** The stable identity of a MusicXML-backed piece, shared across the stores that can
@@ -79,6 +88,9 @@ export function mergeLibraryDocs(input: {
   imports: LibraryScore[];
   repertoire: RepertoireItem[];
   downloads: DownloadedPiece[];
+  /** Fundamentals sheets the player generated — local-only, so never deduped against
+   *  the server-backed sources above (their identity is their own content hash). */
+  generated?: SavedSheet[];
   titles?: Record<string, string>;
 }): LibraryDoc[] {
   const byKey = new Map<string, LibraryDoc>();
@@ -139,7 +151,18 @@ export function mergeLibraryDocs(input: {
     scan: s,
   }));
 
-  return [...scans, ...byKey.values()]
+  const generated: LibraryDoc[] = (input.generated ?? []).map((g) => ({
+    key: `sheet:${g.id}`,
+    title: g.sheet.title,
+    composer: null,
+    kind: "score",
+    addedAt: g.addedAt,
+    origin: "generated",
+    score: sheetToScore(g),
+    sheet: g.sheet,
+  }));
+
+  return [...scans, ...generated, ...byKey.values()]
     .map((doc) => named(doc, input.titles?.[doc.key]))
     .sort((a, b) => b.addedAt - a.addedAt);
 }

@@ -150,6 +150,13 @@ interface DownloadsState {
   remove: (uid: string) => Promise<void>;
   /** Pinned MusicXML for an offline read (keyed by request URL), or null if not pinned. */
   pinnedXml: (url: string) => Promise<string | null>;
+  /**
+   * Pin MusicXML the app produced itself, under a URL of its own choosing — a
+   * generated fundamentals sheet has no server to fetch from, but every notation
+   * reader still loads by URL. False = nothing could be stored, so the caller must
+   * not report a save (see library/generatedSheets.ts).
+   */
+  pinXmlAt: (url: string, xml: string) => Promise<boolean>;
 }
 
 export const useDownloads = create<DownloadsState>((set, get) => ({
@@ -206,4 +213,6 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
   },
 
   pinnedXml: (url) => readPinnedXml(url),
+
+  pinXmlAt: (url, xml) => pinXml(url, xml),
 }));
