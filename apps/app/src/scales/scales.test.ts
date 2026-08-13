@@ -132,6 +132,15 @@ describe("scaleToMusicXml", () => {
     expect(scaleToMusicXml(notes, 80, "A Major")).toContain("<fifths>0</fifths>");
   });
 
+  it("closes the last measure — and only the last — with a final barline", () => {
+    const xml = scaleToMusicXml(notes, 80, "A Major");
+    expect((xml.match(/<bar-style>/g) || []).length).toBe(1);
+    // It sits inside the final measure, after that measure's notes.
+    expect(xml).toContain(
+      '<barline location="right"><bar-style>light-heavy</bar-style></barline></measure></part>',
+    );
+  });
+
   it("omits the tempo mark when asked (display copy)", () => {
     expect(scaleToMusicXml(notes, 80, "A Major", 0, false)).not.toContain("per-minute");
   });
