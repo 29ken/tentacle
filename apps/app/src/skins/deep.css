@@ -2049,7 +2049,12 @@ html[data-skin="deep"] .studio-door-start-btn {
    is square because `.inky-swim` sizes off its container's HEIGHT; without a
    height here he would collapse to nothing. */
 html[data-skin="deep"] .studio-door-mascot {
-  width: min(56vw, 208px);
+  /* He is the same Inky as on the home screen, so he is the same SIZE as on
+     the home screen. A flat 208px cap made him 59% of the hero on a phone and
+     only 40% on an iPad, where the hero grows and this did not — so it tracks
+     the viewport's height the way the home fold does. There is room: this slot
+     had ~320px of clear space beneath it on a phone and ~500px on an iPad. */
+  width: min(88vw, 42vh);
   aspect-ratio: 1;
   margin: 0;
 }
