@@ -16,6 +16,7 @@ import type { Homework } from "./practice/homework.ts";
 import { ScorePractice } from "./components/ScorePractice.tsx";
 import { LibraryHome } from "./library/LibraryHome.tsx";
 import { useActiveScore, type ScoreMode } from "./library/useActiveScore.ts";
+import { useGeneratedSheets } from "./library/generatedSheets.ts";
 import { usePendingPiece } from "./state/usePendingPiece.ts";
 import { usePracticeSet, type PracticeStep, type StepKind } from "./state/usePracticeSet.ts";
 import { api, type LibraryScore } from "./api/client.ts";
@@ -491,6 +492,18 @@ export function App() {
   // From the Library / Karaoke / Home feed, choosing a piece stashes it (+ mode)
   // and opens the play session (ScorePractice reads the active score).
   const playScore = (score: LibraryScore, mode: ScoreMode = "live") => {
+    // A generated fundamentals sheet is performed where fundamentals are performed.
+    // Not a preference: it has no server piece, so ScorePractice has nothing to fetch
+    // a timeline from — the scales screen builds one from the spec, and already owns
+    // the count-in, the live scorer and the grader.
+    if (score.source === "generated") {
+      const saved = useGeneratedSheets.getState().list.find((g) => g.id === score.ext_id);
+      if (saved) {
+        setSheetPreset({ sheet: saved.sheet, bpm: saved.sheet.bpm });
+        push("scales");
+        return;
+      }
+    }
     setActiveScore(score, mode);
     push("play");
   };
@@ -595,6 +608,9 @@ export function App() {
   const ladderActive = useFoundation((s) => s.active);
   const ladderCleared = useFoundation((s) => s.cleared);
   const instrumentId = useInstrument((s) => s.id);
+  // A saved sheet opened from the library reader's Play along. Takes precedence over
+  // the foundation rung below: the player asked for THIS document by name.
+  const [sheetPreset, setSheetPreset] = useState<ScalePreset | null>(null);
   const foundationScalePreset: ScalePreset | null = (() => {
     if (!ladderActive) return null;
     const rung = useFoundation.getState().current();
@@ -623,7 +639,12 @@ export function App() {
   // to null either way), forget which step launched it. We do NOT mark it done
   // here: leaving a step you only opened must leave it unchecked.
   useEffect(() => {
-    if (pushed === null) runningStepId.current = null;
+    if (pushed === null) {
+      runningStepId.current = null;
+      // …and the sheet that was being played, so the next trip to the scales screen is
+      // the player's own set-up rather than the last document they opened.
+      setSheetPreset(null);
+    }
   }, [pushed]);
 
   // Sound Check (first-run onboarding) — nudged on practice pushes until done.
@@ -719,7 +740,7 @@ export function App() {
       },
       onStartStep: startStep,
       onStartHomework: playHomework,
-      scalePreset: foundationScalePreset,
+      scalePreset: sheetPreset ?? foundationScalePreset,
       onLaunchRef: (ref, title) => void launchRef(ref, title),
       onActivityStarted: markRunningStepDone,
       onSignedOut: signOutToWelcome,

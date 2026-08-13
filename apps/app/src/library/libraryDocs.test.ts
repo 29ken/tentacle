@@ -4,6 +4,8 @@ import type { LibraryScore } from "../api/client.ts";
 import type { RepertoireItem } from "../api/community.ts";
 import type { DownloadedPiece } from "../state/useDownloads.ts";
 import type { SavedImport } from "../state/useImports.ts";
+import { sheetUrl, type SavedSheet } from "./generatedSheets.ts";
+import { sheetId, type FundamentalsSheet } from "../scales/sheet.ts";
 
 const scan = (id: string, title: string, addedAt: number): SavedImport => ({
   id,
@@ -141,5 +143,72 @@ describe("mergeLibraryDocs", () => {
     });
     // Newest first: New Scan (Jul 20) > Recent Save (Jul 19) > Old Scan (Jan 1).
     expect(docs.map((d) => d.title)).toEqual(["New Scan", "Recent Save", "Old Scan"]);
+  });
+});
+
+// --- generated fundamentals sheets ---------------------------------------------
+
+const fundamentals = (title: string, rootName = "A"): FundamentalsSheet => ({
+  title,
+  bpm: 80,
+  instrumentId: "violin",
+  exercises: [
+    { family: "scales", rootName, typeId: "ionian", octaves: 1, startOctave: 4, direction: "up" },
+  ],
+});
+
+const generatedSheet = (title: string, addedAt: number, rootName = "A"): SavedSheet => {
+  const sheet = fundamentals(title, rootName);
+  return { id: sheetId(sheet), sheet, addedAt };
+};
+
+describe("mergeLibraryDocs — generated sheets", () => {
+  const empty = { scans: [], imports: [], repertoire: [], downloads: [] };
+
+  it("lists a generated sheet as a score document", () => {
+    const g = generatedSheet("A Major", 500);
+    const [doc] = mergeLibraryDocs({ ...empty, generated: [g] });
+    expect(doc.kind).toBe("score");
+    expect(doc.origin).toBe("generated");
+    expect(doc.title).toBe("A Major");
+    expect(doc.key).toBe(`sheet:${g.id}`);
+  });
+
+  it("points the document at a local URL, never the API", () => {
+    const g = generatedSheet("A Major", 500);
+    const [doc] = mergeLibraryDocs({ ...empty, generated: [g] });
+    // `.invalid` is reserved and cannot resolve — the reader must find this in the pin.
+    expect(doc.score?.musicxml_url).toBe(sheetUrl(g.id));
+    expect(doc.score?.musicxml_url).toContain(".invalid/");
+    expect(doc.score?.source).toBe("generated");
+  });
+
+  it("carries the spec, so the reader can sound it without a server", () => {
+    const g = generatedSheet("A Major", 500);
+    const [doc] = mergeLibraryDocs({ ...empty, generated: [g] });
+    expect(doc.sheet?.exercises).toHaveLength(1);
+  });
+
+  it("sorts in with everything else, newest first", () => {
+    const docs = mergeLibraryDocs({
+      ...empty,
+      scans: [scan("s1", "An old scan", 100)],
+      generated: [generatedSheet("A newer sheet", 900)],
+    });
+    expect(docs.map((d) => d.title)).toEqual(["A newer sheet", "An old scan"]);
+  });
+
+  it("keeps two different sheets apart and never dedups them against a server piece", () => {
+    const docs = mergeLibraryDocs({
+      ...empty,
+      generated: [generatedSheet("A", 2, "A"), generatedSheet("G", 1, "G")],
+      imports: [imported("x", "An upload")],
+    });
+    expect(docs).toHaveLength(3);
+    expect(new Set(docs.map((d) => d.key)).size).toBe(3);
+  });
+
+  it("is absent when the caller passes none", () => {
+    expect(mergeLibraryDocs(empty)).toHaveLength(0);
   });
 });

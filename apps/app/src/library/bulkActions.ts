@@ -5,6 +5,7 @@ import { bytesFromBase64 } from "../state/base64.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useDocTitles } from "../state/useDocTitles.ts";
 import { useDownloads } from "../state/useDownloads.ts";
+import { useGeneratedSheets } from "./generatedSheets.ts";
 import { useImports } from "../state/useImports.ts";
 import { useLibraryFolders } from "../state/useLibraryFolders.ts";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
@@ -240,6 +241,15 @@ export function renameDoc(doc: LibraryDoc, name: string): void {
     useImports.getState().rename(doc.scan.id, name); // ignores a blank name
     return;
   }
+  // A generated sheet is wholly ours, so it renames FOR REAL rather than taking a
+  // device-local title override: the name is a field of the spec we already store.
+  // The id is content-addressed and excludes the title (see scales/sheet.sheetId), so
+  // renaming cannot orphan the annotations hanging off it.
+  const trimmed = name.trim();
+  if (doc.origin === "generated" && doc.sheet && doc.score && trimmed) {
+    void useGeneratedSheets.getState().add({ ...doc.sheet, title: trimmed });
+    return;
+  }
   useDocTitles.getState().retitle(doc.key, name);
 }
 
@@ -295,6 +305,11 @@ export async function removeDoc(doc: LibraryDoc, refresh: () => void, ask = true
     refresh();
   } else if (doc.origin === "download" && doc.score) {
     await useDownloads.getState().remove(doc.score.uid);
+  } else if (doc.origin === "generated" && doc.score) {
+    // A generated sheet is local and rebuildable — but its markings are not, so it
+    // still asks before going.
+    if (ask && !window.confirm(`Delete “${doc.title}”? This removes the sheet you generated.`)) return;
+    useGeneratedSheets.getState().remove(doc.score.ext_id);
   }
   folders.forget(doc.key);
   useDocTitles.getState().forget(doc.key); // …and the name they gave it, if any

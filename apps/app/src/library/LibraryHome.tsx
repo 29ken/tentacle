@@ -24,9 +24,11 @@ import {
 } from "../state/useLibraryFolders.ts";
 import { useLibraryView, type LibraryView } from "../state/useLibraryView.ts";
 import { useReaderSession } from "../state/useReaderSession.ts";
+import { sheetToScore, useGeneratedSheets } from "./generatedSheets.ts";
+import type { FundamentalsSheet } from "../scales/sheet.ts";
 import { useLibrarySession } from "./useLibrarySession.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
-import { BookIcon, SearchIcon } from "../ui/icons.tsx";
+import { BookIcon, SearchIcon, TargetIcon } from "../ui/icons.tsx";
 import { track } from "../analytics/track.ts";
 
 // The search / import screen is now reached from "+ New" — lazy so the grid is the
@@ -35,6 +37,11 @@ const LibrarySearch = lazy(() =>
   import("./LibrarySearch.tsx").then((m) => ({ default: m.LibrarySearch })),
 );
 // Opening a MusicXML document reuses the existing detail hub (play / grade / download).
+// The fundamentals generator. Lazy: it pulls OSMD for its live preview, and most
+// library sessions never open it.
+const FundamentalsBuilder = lazy(() =>
+  import("../scales/FundamentalsBuilder.tsx").then((m) => ({ default: m.FundamentalsBuilder })),
+);
 const LibraryDetail = lazy(() =>
   import("./LibraryDetail.tsx").then((m) => ({ default: m.LibraryDetail })),
 );
@@ -99,7 +106,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const [folderId, setFolderId] = useState<string | null>(null);
   // "+ New Music" overlay: null = the grid, "choose" = the how-to-add picker, "search" =
   // the catalogue search / import screen. The picker lets you fork to import a file first.
-  const [newMode, setNewMode] = useState<null | "choose" | "search">(null);
+  const [newMode, setNewMode] = useState<null | "choose" | "search" | "fundamentals">(null);
   // A piece detail is open inside the search screen. It brings its own back button,
   // so the search bar's would be a second one — hide ours while it's up.
   const [searchDetail, setSearchDetail] = useState(false);
@@ -353,6 +360,30 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
     }
   };
 
+  // --- "Fundamentals": generate a sheet, save it, read it ------------------------
+  // The save is what makes the generated exercise a document: it pins the MusicXML and
+  // files it in the grid, then opens the reader — which is where Play along lives, so
+  // performing it comes AFTER generating it rather than being a button on the picker.
+  const [savingSheet, setSavingSheet] = useState(false);
+  const [sheetError, setSheetError] = useState<string | null>(null);
+  const onSaveSheet = async (sheet: FundamentalsSheet) => {
+    setSavingSheet(true);
+    setSheetError(null);
+    try {
+      const saved = await useGeneratedSheets.getState().add(sheet);
+      if (!saved) {
+        // Never report a save we could not make — the reader would open on nothing.
+        setSheetError("Couldn't save this sheet on this device. Free up some space and try again.");
+        return;
+      }
+      setNewMode(null);
+      refresh();
+      openDetail(sheetToScore(saved));
+    } finally {
+      setSavingSheet(false);
+    }
+  };
+
   // --- "+ New Music": choose how to add, then the search / import screen ------------
   if (newMode) {
     const backToLibrary = () => {
@@ -372,11 +403,17 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
             >
               ← {newMode === "search" ? "Back" : "Library"}
             </button>
-            <span className="hint">{newMode === "search" ? "Search music" : "New music"}</span>
+            <span className="hint">
+              {newMode === "search" ? "Search music" : newMode === "fundamentals" ? "Fundamentals" : "New music"}
+            </span>
           </div>
         )}
 
-        {newMode === "search" ? (
+        {newMode === "fundamentals" ? (
+          <Suspense fallback={<p className="hint">Loading…</p>}>
+            <FundamentalsBuilder onSave={(sh) => void onSaveSheet(sh)} saving={savingSheet} error={sheetError} />
+          </Suspense>
+        ) : newMode === "search" ? (
           <Suspense fallback={<p className="hint">Loading…</p>}>
             <LibrarySearch onPractice={onPractice} onDetailChange={setSearchDetail} />
           </Suspense>
@@ -610,6 +647,22 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
                     <NoteAddGlyph />
                   </span>
                   New music
+                </button>
+                {/* Fundamentals is a third SUPPLY ROUTE, beside searching and importing:
+                    music the app writes for you. It belongs on this menu for the same
+                    reason the other two do — it is a way music gets into the library. */}
+                <button
+                  role="menuitem"
+                  className="library-fab-item"
+                  onClick={() => {
+                    setAddOpen(false);
+                    setNewMode("fundamentals");
+                  }}
+                >
+                  <span className="library-fab-item-icon">
+                    <TargetIcon />
+                  </span>
+                  Fundamentals
                 </button>
               </div>
             )}

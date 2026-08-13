@@ -7,6 +7,7 @@ import { useDocTitles } from "../state/useDocTitles.ts";
 import { useDownloads } from "../state/useDownloads.ts";
 import { useImports } from "../state/useImports.ts";
 import { loadCachedServerDocs, saveCachedServerDocs } from "./libraryCache.ts";
+import { useGeneratedSheets } from "./generatedSheets.ts";
 import { mergeLibraryDocs, type LibraryDoc } from "./libraryDocs.ts";
 
 export type { LibraryDoc, LibraryDocKind } from "./libraryDocs.ts";
@@ -18,6 +19,7 @@ export type { LibraryDoc, LibraryDocKind } from "./libraryDocs.ts";
  *   - server MusicXML imports (listImports)    → their own uploaded notation
  *   - saved repertoire        (community API)  → corpus pieces they starred
  *   - offline downloads       (useDownloads)   → corpus pieces pinned for offline
+ *   - generated sheets        (useGeneratedSheets) → fundamentals the player built
  *
  * Scans and downloads are reactive (zustand); imports and repertoire are fetched from
  * the server and refreshed on demand. Signed out, only the local slices appear — the
@@ -41,6 +43,7 @@ export interface UseLibraryDocs {
 export function useLibraryDocs(): UseLibraryDocs {
   const scans = useImports((s) => s.list);
   const downloads = useDownloads((s) => s.list);
+  const generated = useGeneratedSheets((s) => s.list);
   // The names the player gave pieces themselves — laid over the merged list, so a rename
   // shows the moment it's typed without any of the four sources being rewritten.
   const titles = useDocTitles((s) => s.titles);
@@ -111,6 +114,6 @@ export function useLibraryDocs(): UseLibraryDocs {
     };
   }, [token, username, nonce]);
 
-  const docs = mergeLibraryDocs({ scans, imports, repertoire, downloads, titles });
+  const docs = mergeLibraryDocs({ scans, imports, repertoire, downloads, generated, titles });
   return { docs, loading, refresh };
 }

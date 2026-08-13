@@ -1,8 +1,10 @@
-import { Suspense, lazy, useEffect, useState, type CSSProperties } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { api, type LibraryScore } from "../api/client.ts";
 import { community, type RepertoireItem } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useDownloads } from "../state/useDownloads.ts";
+import { useGeneratedSheets } from "./generatedSheets.ts";
+import { sheetToTimeline } from "../scales/sheet.ts";
 import { loadCachedServerDocs } from "./libraryCache.ts";
 import { useTempo } from "../components/TempoSlider.tsx";
 import type { ScoreMode } from "./useActiveScore.ts";
@@ -139,7 +141,19 @@ export function LibraryDetail({
       live = false;
     };
   }, [score.uid, score.source, score.ext_id, token, username]);
-  const saved = repId != null || offline || score.source === "user";
+  // A generated fundamentals sheet is a fourth way a piece is yours: the player built
+  // it on this device. It has no repertoire row and nothing to download, so without
+  // this the reader would treat their own sheet as an unsaved PREVIEW and stand down
+  // the mark-up layer — no fingerings on your own scales, which is half the point.
+  const generated = useGeneratedSheets((s) =>
+    score.source === "generated" ? (s.list.find((g) => g.id === score.ext_id) ?? null) : null,
+  );
+  const saved = repId != null || offline || score.source === "user" || generated != null;
+  // A generated sheet is sounded from its own spec — there is no server timeline for it.
+  const localTimeline = useMemo(
+    () => (generated ? sheetToTimeline(generated.sheet) : undefined),
+    [generated],
+  );
 
   // ---- "Save to library" ---------------------------------------------------------------
   // ONE plain-named action that crosses the gate above. The substance is the offline pin
@@ -395,6 +409,7 @@ export function LibraryDetail({
                   target: { source: score.source, id: score.ext_id },
                   title: score.title,
                   tempoMap: tempo.tempoMap ?? undefined,
+                  timeline: localTimeline,
                 }}
                 saved={saved}
                 onSave={saveToLibrary}
