@@ -1256,11 +1256,13 @@ html[data-skin="deep"] .den-inky {
      always). He was being drawn a whole body down and right of the spot the
      layout picked for him. */
   translate: -50% -50%;
-  /* His edition, same as the home screen — this was a flat clamp, so growth
-     never showed down here at all: a hatchling and a 300-hour Inky were the
-     same size on the ledge. Floored so a hatchling stays findable against a
-     shelf of treasures rather than becoming a speck. */
-  width: max(26px, calc(clamp(64px, 13vw, 118px) * var(--inky-scale, 1)));
+  /* THE SAME SIZE AS ON THE HOME SCREEN (Ken's call). There he is
+     `--inky-scale x 88%` of a hero that fills the fold — about 42vh — so the
+     same figure here is scale x 37vh. A clamp in px cannot follow that: it was
+     pinned at its 118px ceiling on an iPad while home ran to ~390px, which is
+     why growth read as "unchanged" on a big screen even though the dial was
+     working. No floor either — matching means matching at both ends. */
+  width: calc(var(--inky-scale, 1) * var(--den-inky-vh, 37) * 1vh);
   pointer-events: none;
   animation: inky-drift 8s ease-in-out infinite alternate;
   transition:

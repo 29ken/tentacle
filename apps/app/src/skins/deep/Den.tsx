@@ -13,7 +13,7 @@
  *
  * Portalled to <body> (same stacking lesson as SkinCollection).
  */
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeftIcon } from "../../ui/icons.tsx";
 import { tapLight } from "../../ui/haptics.ts";
@@ -36,7 +36,15 @@ import { useStudioSession } from "../../state/useStudioSession.ts";
 import { dayKey } from "../../state/studioTime.ts";
 import { awardItems, pendingAwards, useDeepAwards, type AwardItem } from "./awards.ts";
 import { placeDen, type DenItem, type PlacedItem } from "./denLayout.ts";
-import { nextDenSpot, restMs, swimMs, type Spot } from "./denWander.ts";
+import {
+  DEN_INKY_VH,
+  WANDER_BOUNDS,
+  boundsFor,
+  nextDenSpot,
+  restMs,
+  swimMs,
+  type Spot,
+} from "./denWander.ts";
 import { Den3D } from "./three/Den3D.tsx";
 import { treasureImg } from "./treasureImg.ts";
 import { pendingCeremonies, useDeepState } from "./deepState.ts";
@@ -170,11 +178,19 @@ export function Den({
   // Where he keeps coming back to: just off the shoulder of the nearest locked
   // shell, kept clear of the screen edges. Null once there is nothing left to
   // point at, and he simply has the run of the shelf.
+  // How much room he leaves himself. At home size he is a quarter of an iPad
+  // wide, so a fixed edge margin hung him off the screen; the band is measured
+  // from his actual width against the actual stage, and re-measured on a
+  // rotation. Read through a ref so a resize never restarts the swim.
+  const [bounds, setBounds] = useState(WANDER_BOUNDS);
+  const boundsRef = useRef(bounds);
+  boundsRef.current = bounds;
   const home = useMemo<Spot | null>(() => {
     const slot = nearest ? placed.find((p) => p.id === nearest.id) : null;
     if (!slot) return null;
-    return { nx: Math.min(0.88, Math.max(0.12, slot.nx + 0.08)), ny: slot.ny - 0.02 };
-  }, [nearest, placed]);
+    const b = bounds;
+    return { nx: Math.min(b.maxX, Math.max(b.minX, slot.nx + 0.08)), ny: Math.min(b.maxY, Math.max(b.minY, slot.ny - 0.02)) };
+  }, [nearest, placed, bounds]);
 
   // …and he does not stay there. A glide to a random clear spot, a rest, then
   // another one — the shelf is his room, not a peg. `ms` rides the CSS
@@ -189,6 +205,24 @@ export function Den({
   homeRef.current = home;
   const placedRef = useRef(placed);
   placedRef.current = placed;
+  useLayoutEffect(() => {
+    const measure = () => {
+      const stage = scroller.current?.getBoundingClientRect();
+      if (!stage) return;
+      const inkyPx = (DEN_INKY_VH / 100) * window.innerHeight * inkyScale(stats);
+      const next = boundsFor(inkyPx, stage.width, stage.height);
+      setBounds((b) =>
+        b.minX === next.minX && b.maxX === next.maxX && b.minY === next.minY && b.maxY === next.maxY ? b : next,
+      );
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    window.addEventListener("orientationchange", measure);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("orientationchange", measure);
+    };
+  }, [stats]);
   useEffect(() => {
     if (reducedMotion()) return; // still water: he stays where he is
     let live = true;
@@ -196,7 +230,7 @@ export function Den({
     const hop = () => {
       if (!live) return;
       const from = spotRef.current;
-      const to = nextDenSpot(from, placedRef.current, homeRef.current);
+      const to = nextDenSpot(from, placedRef.current, homeRef.current, Math.random, boundsRef.current);
       const ms = swimMs(from, to);
       spotRef.current = to;
       setSwim({ ...to, ms });
@@ -252,6 +286,7 @@ export function Den({
           // screen. This cameo used to be a flat clamp, which meant a
           // hatchling and a 300-hour Inky were the same size on the ledge.
           "--inky-scale": inkyScale(stats),
+          "--den-inky-vh": DEN_INKY_VH,
         } as CSSProperties
       }
     >
@@ -311,8 +346,11 @@ export function Den({
           src={look.src}
           parts={look.parts}
           style={{
-            left: `${swim.nx * 100}%`,
-            top: `${swim.ny * 100}%`,
+            // clamped here as well as when spots are drawn, so a spot chosen
+            // before the stage was measured — or before a rotation — still
+            // paints him fully on screen rather than half off the edge
+            left: `${Math.min(bounds.maxX, Math.max(bounds.minX, swim.nx)) * 100}%`,
+            top: `${Math.min(bounds.maxY, Math.max(bounds.minY, swim.ny)) * 100}%`,
             ["--den-swim-ms" as string]: `${swim.ms}ms`,
           }}
         />
