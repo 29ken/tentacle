@@ -142,53 +142,53 @@ export function recommendations(input: RecoInput): Recommendation[] {
   const out: Recommendation[] = [];
   const { step, routineTitle } = currentStep(input.runs);
 
-  // 1. The floor, for a player who has one. A first-weeks student's own rung beats
-  //    every other recommendation here — it is the only one they can actually play.
+  // 1. A first-weeks player gets ONE row, and it is their own rung.
+  //
+  //    Nothing else is offered on purpose. The ladder exists because a one-octave
+  //    scale is not yet playable for this person (see practice/foundation.ts), so
+  //    listing one under "Next up" would undercut the very thing the ladder is for
+  //    and hand them back the choice it was built to remove. "Build your own" is
+  //    still there for anyone who wants it.
   if (input.ladderActive && !ladderComplete(input.ladderCleared)) {
     const rung = nextRung(input.ladderCleared);
     if (rung) {
       const preset = foundationPreset(rung, input.strings);
-      out.push({
-        kind: "start",
-        label: "Start here",
-        detail: rung.title,
-        why: rung.blurb,
-        bpm: preset.bpm,
-        title: rung.title,
-        exercises: [
-          {
-            family: "foundation",
-            rootName: preset.rootName,
-            typeId: "ionian",
-            octaves: 1,
-            startOctave: dStringOctave(input.strings),
-            direction: "up",
-            span: rung.span,
-            pattern: rung.pattern,
-          },
-        ],
-      });
+      return [
+        {
+          kind: "start",
+          label: "Start here",
+          detail: rung.title,
+          why: rung.blurb,
+          bpm: preset.bpm,
+          title: rung.title,
+          exercises: [
+            {
+              family: "foundation",
+              rootName: preset.rootName,
+              typeId: "ionian",
+              octaves: 1,
+              startOctave: dStringOctave(input.strings),
+              direction: "up",
+              span: rung.span,
+              pattern: rung.pattern,
+            },
+          ],
+        },
+      ];
     }
-  } else if (input.runs.length === 0) {
-    // No ladder, no history: still say where to begin rather than opening on a form.
-    out.push({
-      kind: "start",
-      label: "Start here",
-      detail: stepTitle(ROUTINES[0].steps[0]),
-      why: ROUTINES[0].blurb,
-      bpm: 72,
-      title: stepTitle(ROUTINES[0].steps[0]),
-      exercises: [stepExercise(ROUTINES[0].steps[0])],
-    });
   }
 
-  // 2. Where the method-book progression says they are.
+  // 2. Where the progression says they are — named "Start here" for someone with no
+  //    history, because for them it IS the start. One row, not two identical ones:
+  //    a brand-new player was being shown "Start here: A Major" and "Next up: A Major",
+  //    which is the exact confusion this screen exists to prevent.
+  const fresh = input.runs.length === 0;
   out.push({
-    kind: "next",
-    label: "Next up",
+    kind: fresh ? "start" : "next",
+    label: fresh ? "Start here" : "Next up",
     detail: stepTitle(step),
-    why: routineTitle,
-    bpm: 80,
+    why: fresh ? "Where everyone begins." : routineTitle,
+    bpm: fresh ? 72 : 80,
     title: stepTitle(step),
     exercises: [stepExercise(step)],
   });
@@ -199,8 +199,8 @@ export function recommendations(input: RecoInput): Recommendation[] {
     out.push({
       kind: "warmup",
       label: "Warm-up",
-      detail: `${step.rootName} scale, arpeggio, broken 3rds`,
-      why: "A full page, in one key.",
+      detail: `Scale, arpeggio, broken 3rds in ${step.rootName}`,
+      why: "A full page, one key.",
       bpm: 76,
       title: `${step.rootName} warm-up`,
       exercises: warmup,
