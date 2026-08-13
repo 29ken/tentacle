@@ -39,6 +39,7 @@ import { KaraokeView } from "./karaoke/KaraokeView.tsx";
 import { AccountView } from "./account/AccountView.tsx";
 import { GrowthTimelineView } from "./account/GrowthTimelineView.tsx";
 import { BottomNav, type RootTab } from "./ui/BottomNav.tsx";
+import { PreviewPanel } from "./ui/PreviewPanel.tsx";
 import { useDailyProgress } from "./state/useDailyProgress.ts";
 import { useGamificationEngine } from "./state/useGamification.ts";
 import { useCommunityAuth } from "./state/useCommunityAuth.ts";
@@ -901,6 +902,9 @@ export function App() {
             the mini-bar pins to the bottom in its place. */}
         {!hideNav && <BottomNav active={tab} onSelect={selectTab} />}
       </div>
+      {/* Testing only, off unless switched on in Settings: dials the stats the
+          skins draw from, so every state can be seen without practising for it. */}
+      <PreviewPanel />
       <LockPrompt />
       {/* Asks the one question a pre-gate account was never asked. At the root
           because the block it answers can come from any screen — the API client
