@@ -41,6 +41,7 @@ import { RecordingPlayer } from "../components/RecordingPlayer.tsx";
 import { liveNoteResults } from "../live/liveReport.ts";
 import { countGrades, runId, slimNotes } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { improvement } from "../scoring/improvement.ts";
 import { currentGraderStamp } from "../state/useSkillLevel.ts";
 import { ROUTINE_CLEAR, ROUTINES, routineProgress, stepKey, stepTitle } from "./routines.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
@@ -445,6 +446,9 @@ export function ScalePractice({
   // generated notation is stored alongside so history can re-show the run's
   // annotated sheet + feedback.
   const recordRun = useHistory((s) => s.record);
+  // The id this take was logged under, so "better than your last go" compares
+  // against the PREVIOUS scale run rather than against itself.
+  const [loggedRunId, setLoggedRunId] = useState<string | null>(null);
   const saveSheet = useHistory((s) => s.saveSheet);
   const recordedRef = useRef<string | null>(null);
   useEffect(() => {
@@ -453,6 +457,7 @@ export function ScalePractice({
     const id = runId(date, `scale:${label}`, live.overall);
     if (recordedRef.current === id) return;
     recordedRef.current = id;
+    setLoggedRunId(id);
     saveSheet(`scale:${label}`, displayXml);
     recordRun({
       id,
@@ -998,6 +1003,14 @@ export function ScalePractice({
           live={live}
           title={label}
           wrapperClass=""
+          // A scale is the thing a student repeats most, so "better than your
+          // last go" is where it reads most clearly — and the drill is exactly
+          // where a beginner's absolute score sits still for weeks.
+          improvement={
+            loggedRunId && live.overall != null
+              ? improvement(live.overall, runs, `scale:${label}`, loggedRunId)
+              : null
+          }
           // The take is played on the full-screen sheet, so bring the result back into view
           // when that closes.
           scrollToScoreOnDone
