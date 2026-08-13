@@ -60,7 +60,16 @@ describe("guidance", () => {
     // they started, or snaps the string.
     const g = guidance(-8, "A4");
     expect(g.tool).toBe("fine-tuner");
-    expect(g.label).toBe("Too low — tighten the A fine tuner a little");
+    // A screw is unambiguous, so rotation is safe to name: righty-tighty
+    // raises pitch on every fine tuner made.
+    expect(g.label).toBe("Too low — turn the A fine tuner to the right a little");
+    expect(guidance(8, "A4").label).toBe("Too high — turn the A fine tuner to the left a little");
+  });
+
+  it("sends everything to the peg when the instrument has no fine tuners", () => {
+    const g = guidance(-8, "A4", false);
+    expect(g.tool).toBe("peg");
+    expect(g.label).toBe("Too low — tighten the A peg");
   });
 
   it("sends a big correction to the peg", () => {
@@ -79,12 +88,16 @@ describe("guidance", () => {
     expect(guidance(30, "D4").action).toBe("loosen"); // sharp → lower
   });
 
-  it("never claims a rotation direction", () => {
+  it("never claims a rotation direction FOR A PEG", () => {
     // Which way a peg turns to raise pitch depends on which side of the scroll
-    // it sits and how the string was wound — an instruction that says
-    // "clockwise" is backwards for half the pegs on the instrument.
-    for (const cents of [-50, -10, 0, 10, 50]) {
+    // it sits — an instruction that says "clockwise" is backwards for half the
+    // pegs on the instrument. The drawing carries the direction instead.
+    // (Fine tuners are screws and DO get "to the right" — that's safe.)
+    for (const cents of [-50, -30, 30, 50]) {
       expect(guidance(cents, "A4").label).not.toMatch(/clock|left|right|towards|away/i);
+    }
+    for (const cents of [-20, -10, 10, 20]) {
+      expect(guidance(cents, "A4", false).label).not.toMatch(/clock|left|right|towards|away/i);
     }
   });
 

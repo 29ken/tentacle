@@ -18,6 +18,7 @@ import { loadSkillLevel } from "../state/useSkillLevel.ts";
 export type TunerLayout = "guided" | "meter";
 
 const KEY = "tentacle.tuner.layout";
+const FT_KEY = "tentacle.tuner.finetuners";
 
 /**
  * The opening guess, used only until the player expresses a preference.
@@ -47,6 +48,19 @@ interface TunerLayoutState {
   /** null until the player has chosen — the caller falls back to defaultLayout. */
   chosen: TunerLayout | null;
   choose: (layout: TunerLayout) => void;
+  /** Whether their instrument has fine tuners. Defaults ON: nearly every school
+   *  instrument does, and when it does they're the safer tool to be sent to. */
+  fineTuners: boolean;
+  setFineTuners: (on: boolean) => void;
+}
+
+function loadFineTuners(): boolean {
+  if (!canStore()) return true;
+  try {
+    return localStorage.getItem(FT_KEY) !== "0";
+  } catch {
+    return true;
+  }
 }
 
 export const useTunerLayout = create<TunerLayoutState>((set) => ({
@@ -60,5 +74,16 @@ export const useTunerLayout = create<TunerLayoutState>((set) => ({
       }
     }
     set({ chosen: layout });
+  },
+  fineTuners: loadFineTuners(),
+  setFineTuners: (on) => {
+    if (canStore()) {
+      try {
+        localStorage.setItem(FT_KEY, on ? "1" : "0");
+      } catch {
+        /* private mode — holds for the session */
+      }
+    }
+    set({ fineTuners: on });
   },
 }));
