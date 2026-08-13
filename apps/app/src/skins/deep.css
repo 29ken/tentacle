@@ -461,6 +461,20 @@ html[data-skin="deep"].dark {
   --sk-depth-tint: 1, 5, 12; /* the abyss */
   --sk-lume-a: 0.55;
 }
+/* The banner is a PHOTOGRAPH with a dark scrim over it in BOTH themes, so the
+   type on it is light in both. Inheriting the page's ink by day put dark text
+   on a darkened photo: the greeting measured 1.01:1 — invisible — the wordmark
+   2.61:1 and the pill 2.70:1, all under WCAG. The rank and its label were
+   already light down there; this brings the rest in line. */
+html[data-skin="deep"] .sk-banner .sk-wordmark,
+html[data-skin="deep"] .sk-banner .sk-customize {
+  color: #eef7fa;
+}
+html[data-skin="deep"] .sk-banner .sk-hello {
+  /* dimmer than the wordmark it sits above, but only as dim as 4.5:1 allows */
+  color: #e4f0f5;
+}
+
 html[data-skin="deep"] .sk-banner {
   position: relative;
   margin-inline: -18px; /* exactly the page padding — reaches both edges */
