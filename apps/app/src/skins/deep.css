@@ -350,8 +350,8 @@ html[data-skin="deep"].dark {
   --inky-freckle: #7ef0da;
   --sk-egg-shell: rgba(220, 235, 242, 0.1);
   --sk-egg-rim: #3fe0c8;
-  --sk-crust: #182234;
-  --sk-crust-rim: #223048;
+  --sk-crust: #3d4e61;
+  --sk-crust-rim: #64798f;
   --sk-peek-bg: rgba(16, 28, 48, 0.95);
   --sk-ledge: #22364a;
   --sk-ledge-fill: rgba(11, 21, 38, 0.7);
@@ -977,8 +977,8 @@ html[data-skin="deep"] .cer,
 html[data-skin="deep"] .den-lift {
   --sk-egg-shell: rgba(220, 235, 242, 0.1);
   --sk-egg-rim: #3fe0c8;
-  --sk-crust: #182234;
-  --sk-crust-rim: #223048;
+  --sk-crust: #3d4e61;
+  --sk-crust-rim: #64798f;
   --sk-hero-glow: #3fe0c8;
 }
 html[data-skin="deep"] .cer {
