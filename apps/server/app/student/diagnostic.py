@@ -76,10 +76,10 @@ DIAGNOSTIC_PROBES: list[dict] = [
     # --- Core: one probe per faculty, run at onboarding -------------------
     {
         "id": "scale_intonation",
-        "title": "One-octave scale — slow and in tune",
-        "instructions": "Play a one-octave scale, up and down, slowly (♩≈60) and as "
-                        "in tune as you can. Take your time on every note — we're "
-                        "listening to your pitch, not your speed.",
+        "title": "A slow scale, one octave",
+        "instructions": "Play one octave up and back down, slowly — about one note a "
+                        "second. Take your time on every note. We are listening to how "
+                        "in tune you are, not how fast you go.",
         "kind": "scale",
         "tier": "core",
         "focus": "intonation",
@@ -90,9 +90,9 @@ DIAGNOSTIC_PROBES: list[dict] = [
     {
         "id": "pulse_rhythm",
         "title": "Open strings on the beat",
-        "instructions": "Alternate the two open strings on every beat at ♩=80, one "
-                        "bow per note. No left hand at all — this is purely about "
-                        "landing each note with the click.",
+        "instructions": "Swap between two open strings, one note on every click, one "
+                        "bow per note. Do not use your left hand at all. This one is "
+                        "only about landing each note right on the beat.",
         # Deliberately fingering-free: on the old sequence the rhythm probe was a
         # scale, so a student who could not find the third scored badly on RHYTHM.
         # Open strings a fifth apart keep the pitch changes (which the score-to-audio
@@ -106,10 +106,11 @@ DIAGNOSTIC_PROBES: list[dict] = [
     },
     {
         "id": "bow_long_tones",
-        "title": "Long bows on an open string",
-        "instructions": "Bow an open string with long, even strokes — one whole bow "
-                        "per four beats at ♩=60. Keep the sound steady from frog to "
-                        "tip; we're listening to the bow, not the notes.",
+        "title": "Long bows on one string",
+        "instructions": "Play one open string with long, slow bows — one whole bow for "
+                        "every four clicks. Try to keep the sound the same the whole "
+                        "way, from one end of the bow to the other. We are listening "
+                        "to your bow, not your fingers.",
         # Routed to the open-string warm-up (practice/BowCheck.tsx), whose 4-strand
         # grader is calibrated against 14 labelled single-fault recordings. It was
         # already the best-validated detector in the app and the placement never
@@ -123,10 +124,10 @@ DIAGNOSTIC_PROBES: list[dict] = [
     # --- Extended: the sharpening pass, gated behind the core ------------
     {
         "id": "string_crossing",
-        "title": "String crossing — bariolage",
-        "instructions": "Alternate the open string with the scale line above it, "
-                        "one note per beat at ♩=66. Let the bow do the work — the "
-                        "crossings should stay smooth and even.",
+        "title": "Crossing between two strings",
+        "instructions": "Play an open string, then a note on the string above it, and "
+                        "keep swapping — one note on every click. Let your bow do the "
+                        "work. Try to keep the changes smooth and even.",
         "kind": "scale",
         "tier": "extended",
         "focus": "string_crossing",
@@ -136,10 +137,12 @@ DIAGNOSTIC_PROBES: list[dict] = [
     },
     {
         "id": "shifting",
-        "title": "Shift and return",
-        "instructions": "From the tonic, shift up to each scale degree and come back "
-                        "to the tonic each time, slowly (♩≈60). The return note is "
-                        "the check — land it in tune every time.",
+        "title": "Slide up and come back",
+        "instructions": "Start on the first note of the scale. Slide your hand up to "
+                        "the next note, then come straight back to the first one. Do "
+                        "that again for each note, going a little higher each time. "
+                        "The note you come back to is the one we are checking — try to "
+                        "land it in tune every time.",
         "kind": "scale",
         "tier": "extended",
         "focus": "shifting",
@@ -149,10 +152,10 @@ DIAGNOSTIC_PROBES: list[dict] = [
     },
     {
         "id": "double_stops",
-        "title": "Double-stop thirds",
-        "instructions": "Play a one-octave scale in double-stop thirds, slowly and as "
-                        "in tune as you can. Take it note by note — this shows how you "
-                        "tune two strings at once.",
+        "title": "Two notes at once",
+        "instructions": "Play a one-octave scale with two strings sounding together, "
+                        "slowly and as in tune as you can. Take it one step at a time. "
+                        "This shows how you tune two notes at the same time.",
         "kind": "double_stops",
         "tier": "extended",
         "focus": "double_stops",
