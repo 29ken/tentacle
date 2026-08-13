@@ -68,6 +68,10 @@ export function useStudioTicker(): void {
       const elapsed = Math.min(dt, MAX_TICK_MS);
       const billed = billableMs(idle, elapsed);
       store.accrue(billed, elapsed - billed);
+      // Say so where the player can see it. Nothing takes the screen over — this
+      // is a page turn, not a walk-away, and one note ends it — but a clock that
+      // has quietly stopped must not look like a clock that is running.
+      store.setHolding(billed <= 0);
     };
 
     const id = window.setInterval(tick, TICK_MS);

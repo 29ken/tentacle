@@ -52,6 +52,26 @@ describe("useStudioSession — per-session tracking", () => {
     expect(useStudioSession.getState().sessionIdleMs).toBe(0);
   });
 
+  it("holds the clock when a tick bills nothing, and lets go when it bills again", () => {
+    useStudioSession.getState().enter();
+    expect(useStudioSession.getState().holding).toBe(false);
+    useStudioSession.getState().setHolding(true);
+    expect(useStudioSession.getState().holding).toBe(true);
+    // The next tick that bills anything lets go — playing is all it takes.
+    useStudioSession.getState().setHolding(false);
+    expect(useStudioSession.getState().holding).toBe(false);
+    // Coming back from a break clears it too, so Resume can't flash a stale
+    // "paused" caption over a clock that is already counting again.
+    useStudioSession.getState().setHolding(true);
+    useStudioSession.getState().startBreak();
+    useStudioSession.getState().resume();
+    expect(useStudioSession.getState().holding).toBe(false);
+    // …and a fresh session never inherits it.
+    useStudioSession.getState().setHolding(true);
+    useStudioSession.getState().enter();
+    expect(useStudioSession.getState().holding).toBe(false);
+  });
+
   it("collects tools used during the session, once each, in first-use order", () => {
     useStudioSession.getState().enter();
     useStudioSession.getState().setActiveTool("tuner");

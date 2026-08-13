@@ -242,6 +242,7 @@ function FocusRing({ pct }: { pct: number | null }) {
 export function StudioView(props: StudioViewProps) {
   const session = useStudioSession((s) => s.session);
   const onBreak = useStudioSession((s) => s.onBreak);
+  const holding = useStudioSession((s) => s.holding);
   const totals = useStudioSession((s) => s.totals);
   const sessionMs = useStudioSession((s) => s.sessionMs);
   const sessionIdleMs = useStudioSession((s) => s.sessionIdleMs);
@@ -349,8 +350,18 @@ export function StudioView(props: StudioViewProps) {
       <header className="studio-head">
         <div className="studio-head-top">
           <div className="studio-clock-wrap">
-            <span className="studio-clock-label">Practised today</span>
-            <span className={["studio-clock", onBreak ? "is-break" : ""].join(" ")}>
+            {/* The label carries the explanation, so a stopped clock is never a
+                mystery: the number freezes 10s after the last note, a full 50s
+                before the break screen is due to say anything. */}
+            <span className="studio-clock-label">
+              {holding && !onBreak ? "Paused — play to resume" : "Practised today"}
+            </span>
+            <span
+              className={[
+                "studio-clock",
+                onBreak ? "is-break" : holding ? "is-holding" : "",
+              ].join(" ")}
+            >
               <b>{clock.h > 0 ? clock.h : clock.m}</b>
               <small>{clock.h > 0 ? "h" : "m"}</small>
               <b>{clock.h > 0 ? String(clock.m).padStart(2, "0") : clock.s}</b>

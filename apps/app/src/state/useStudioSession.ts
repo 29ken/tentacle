@@ -222,6 +222,17 @@ interface StudioState {
   /** Active ms accrued in the CURRENT session (runtime only, resets on enter).
    *  Feeds the student model on leave; the daily buckets stay the display truth. */
   sessionMs: number;
+  /**
+   * The clock is open but not counting *right now*: quiet for longer than the
+   * billing grace, yet not long enough to be a break. The player is mid-session
+   * and one note resumes it, so nothing takes the screen over — but the clock
+   * has to LOOK stopped, because a frozen number with no explanation reads as a
+   * bug. (Before the grace and the break threshold were separated they were the
+   * same moment, and the break screen was the whole explanation.)
+   *
+   * Meaningless while `onBreak`, which is a bigger claim and wins in the UI.
+   */
+  holding: boolean;
   /** Quiet ms this session that were neither billed as practice nor spent on a
    *  break — the stretches past the billing grace but short of the break
    *  threshold (see useStudioTicker). Nothing displays this on its own; it is
@@ -275,6 +286,8 @@ interface StudioState {
   /** Add practiced time to today's bucket + lifetime (throttled persist).
    *  `idleMs` is the same tick's unbilled quiet, tallied but never banked. */
   accrue: (ms: number, idleMs?: number) => void;
+  /** The ticker's verdict on whether this second counted (see `holding`). */
+  setHolding: (b: boolean) => void;
   /** Fold the account's mirrored practice time in (see useStudioStatsSync).
    *  MAX-merged, so it only ever adds and a repeat restore is a no-op. */
   restoreFromAccount: (minutes: Record<string, number>, lifetimeMinutes: number) => void;
@@ -326,6 +339,7 @@ export const useStudioSession = create<StudioState>((set, get) => {
     set({
       session: { startedAt: new Date().toISOString(), visibility, origin },
       onBreak: false,
+      holding: false,
       breakManual: false,
       browsing: false,
       breakSince: null,
@@ -342,6 +356,7 @@ export const useStudioSession = create<StudioState>((set, get) => {
   return {
     session: null,
     onBreak: false,
+    holding: false,
     breakManual: false,
     browsing: false,
     breakSince: null,
@@ -418,6 +433,7 @@ export const useStudioSession = create<StudioState>((set, get) => {
       set({
         session: null,
         onBreak: false,
+        holding: false,
         breakManual: false,
         browsing: false,
         breakSince: null,
@@ -487,6 +503,7 @@ export const useStudioSession = create<StudioState>((set, get) => {
         return {
           browsing,
           onBreak: false,
+          holding: false,
           breakSince: null,
           ...bankBreak(s),
           sessionEvents: journal(s, "break_end"),
@@ -518,6 +535,7 @@ export const useStudioSession = create<StudioState>((set, get) => {
         if (!s.onBreak) return s;
         return {
           onBreak: false,
+          holding: false,
           breakManual: false,
           breakSince: null,
           ...bankBreak(s),
@@ -526,6 +544,8 @@ export const useStudioSession = create<StudioState>((set, get) => {
       });
       persistBankedBreak(before);
     },
+
+    setHolding: (holding) => set((s) => (s.holding === holding ? s : { holding })),
 
     accrue: (ms, idleMs = 0) => {
       if (idleMs > 0) set((s) => ({ sessionIdleMs: s.sessionIdleMs + idleMs }));
