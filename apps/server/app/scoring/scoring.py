@@ -791,11 +791,25 @@ def build_report(
     n_real = max(1, len([r for r in results if r.pitch_name != "rest"]))
     completeness = len(played) / n_real
 
-    pitch_part = pitch_score * completeness
+    # EQUAL weights since grader v2 (mirrors the client's scoring/grade.ts —
+    # serverParity.test.ts holds the two together).
+    #
+    # At 80/20 timing was very nearly a rounding error, which is wrong for the
+    # instrument and wronger for an orchestra, where playing together IS the
+    # skill. It also punished beginners hardest: intonation is their weakest
+    # axis and carried almost the whole mark, so a student who was genuinely
+    # improving watched the number sit still. Measured over the 21 real takes in
+    # tests/golden/real_takes.json, this lifts takes with weak intonation by ~10
+    # points and moves clean ones by ~1.
+    #
+    # Completeness now scales the WHOLE result rather than the pitch term alone.
+    # Left inside, equal weights would have made missing notes half as costly as
+    # they used to be — half a piece played perfectly would score 75, MORE than
+    # the 60 it scored at 80/20. Outside, half a piece scores 50.
     if rhythm_score is not None:
-        overall = round(0.8 * pitch_part + 0.2 * rhythm_score, 1)
+        overall = round(completeness * (0.5 * pitch_score + 0.5 * rhythm_score), 1)
     else:
-        overall = round(pitch_part, 1)
+        overall = round(completeness * pitch_score, 1)
 
     return PerformanceReport(
         overall_score=overall,

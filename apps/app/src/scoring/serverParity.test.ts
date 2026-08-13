@@ -38,11 +38,13 @@ function serverOverall(perNoteCredit: number[], timings: number[], nPlayable: nu
     ? round1(perNoteCredit.reduce((s, c) => s + c, 0) / perNoteCredit.length)
     : 0;
   const completeness = perNoteCredit.length / nPlayable;
-  const pitchPart = pitchScore * completeness;
   const rhythm = timings.length
     ? round1(timings.reduce((s, t) => s + serverTimingCredit(t), 0) / timings.length)
     : null;
-  return round1(rhythm == null ? pitchPart : 0.8 * pitchPart + 0.2 * rhythm);
+  // v2: equal weights, completeness scaling the WHOLE result (scoring.py build_report).
+  return round1(
+    completeness * (rhythm == null ? pitchScore : 0.5 * pitchScore + 0.5 * rhythm),
+  );
 }
 
 describe("client/server grading parity", () => {
@@ -77,21 +79,32 @@ describe("client/server grading parity", () => {
       const pitchScore = credits.length
         ? round1(credits.reduce((s, c) => s + c, 0) / credits.length)
         : 0;
-      const pitchPart = pitchScore * (credits.length / nPlayable);
+      const completeness = credits.length / nPlayable;
       const rhythm = timings.length
         ? round1(timings.reduce((s, t) => s + timingCredit(t), 0) / timings.length)
         : null;
 
-      expect(overallScore(pitchPart, rhythm)).toBe(serverOverall(credits, timings, nPlayable));
+      expect(overallScore(pitchScore, rhythm, completeness)).toBe(
+        serverOverall(credits, timings, nPlayable),
+      );
     }
   });
 
-  it("rhythm actually moves the score — a sloppy-but-in-tune take is no longer a free 100", () => {
+  it("rhythm carries HALF the mark — timing is not a rounding error", () => {
     // Every note dead in tune (100 credit), all of them heard, but every onset 250ms out.
-    const perfectPitch = round1(100) * 1; // pitch_score 100, completeness 1
-    const sloppy = overallScore(perfectPitch, round1(timingCredit(250))); // rhythm = 0
-    const tight = overallScore(perfectPitch, round1(timingCredit(0))); // rhythm = 100
+    const sloppy = overallScore(100, round1(timingCredit(250)), 1); // rhythm = 0
+    const tight = overallScore(100, round1(timingCredit(0)), 1); // rhythm = 100
     expect(tight).toBe(100);
-    expect(sloppy).toBe(80); // 0.8*100 + 0.2*0 — used to report 100
+    expect(sloppy).toBe(50); // was 80 at the old 80/20 weighting
+  });
+
+  it("completeness scales the WHOLE result, not just the pitch half", () => {
+    // Half the notes, each played perfectly and dead in time. Under equal
+    // weights with completeness left inside the pitch term this would have
+    // scored 75 — MORE than the 60 it scored at 80/20, which would have made
+    // stopping halfway through a piece a scoring improvement.
+    expect(overallScore(100, 100, 0.5)).toBe(50);
+    // And with no measurable rhythm it still scales.
+    expect(overallScore(100, null, 0.5)).toBe(50);
   });
 });

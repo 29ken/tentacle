@@ -30,9 +30,19 @@ export interface Improvement {
   label: string;
 }
 
-/** Scores within this of each other are "the same" — a point either way is
- *  noise on a take, and calling it progress (or a slip) would be dishonest. */
-export const SAME_WITHIN = 1;
+/**
+ * The band that counts as "the same as last time" — DELIBERATELY LOPSIDED.
+ *
+ * A beginner's take-to-take variance is easily five points, so calling a −4 a
+ * decline tells a student they got worse when they simply played again. Being
+ * generous downward costs nothing: nobody is misled by "same as your last go".
+ *
+ * Upward is strict for the opposite reason. A +2 is not something a player can
+ * feel, and announcing it cheapens the line for the day a real gain arrives. A
+ * gain has to be worth saying out loud before it gets said.
+ */
+export const SAME_FROM = -5; // a drop this size or smaller still reads as "same"
+export const SAME_TO = 2; // a gain this size or smaller still reads as "same"
 
 /**
  * The most recent earlier take of this piece.
@@ -96,12 +106,13 @@ export function improvement(
   const delta = Math.round(overall - prev.overall);
   const best = bestBefore(runs, key, excludeId);
 
-  // A personal best outranks the plain comparison: it's the more meaningful
-  // fact, and it's the one worth saying out loud.
-  if (best !== null && overall > best && Math.abs(delta) > SAME_WITHIN) {
+  // A personal best outranks the band entirely. Beating everything they have
+  // ever played on this piece is a genuinely new fact, and stays worth saying
+  // even when it is only two points above yesterday.
+  if (best !== null && overall > best) {
     return { kind: "best", delta, previous: prev.overall, label: "Your best on this yet" };
   }
-  if (Math.abs(delta) <= SAME_WITHIN) {
+  if (delta >= SAME_FROM && delta <= SAME_TO) {
     return { kind: "same", delta, previous: prev.overall, label: "Same as your last go" };
   }
   if (delta > 0) {
