@@ -12,9 +12,17 @@ import { TapTempo } from "../components/TapTempo.tsx";
 import { InfoButton } from "../components/InfoButton.tsx";
 import { ChevronRightIcon } from "../ui/icons.tsx";
 import {
+  DEFAULT_SCALE_TYPE,
+  FAMILY_OPTIONS,
+  INTERVAL_OPTIONS,
+  SHIFT_OPTIONS,
+  baseTypeLabel,
+  defaultTypeFor,
+  typeOptionsFor,
+} from "./options.ts";
+import {
   INSTRUMENTS,
   ROOTS,
-  SCALE_TYPES,
   instrumentById,
   keyFifths,
   playableStartOctaves,
@@ -33,6 +41,7 @@ import {
   type ShiftPattern,
 } from "./exercises.ts";
 import { exerciseToMusicXml } from "./scaleMusicXml.ts";
+import { sheetSummary, sheetToTimeline, sheetXml, type FundamentalsSheet } from "./sheet.ts";
 import { exerciseMeasures, scaleEngravingUnits } from "./scaleEngraving.ts";
 import { PracticePlan } from "../scoring/PracticePlan.tsx";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
@@ -68,62 +77,6 @@ const AnnotatedScore = lazy(() =>
 );
 const MIN_BPM = 40;
 const MAX_BPM = 208;
-
-// Scale/mode types stay grouped for the dropdown's section headings; arpeggios are
-// their own flat list; the derived technique families run over a major/minor base.
-const ARP_GROUP = "Arpeggios";
-const GROUPS = [...new Set(SCALE_TYPES.map((t) => t.group))];
-const SCALE_OPTIONS = GROUPS.filter((g) => g !== ARP_GROUP).flatMap((g) =>
-  SCALE_TYPES.filter((t) => t.group === g).map((t) => ({ value: t.id, label: t.name, group: g })),
-);
-const ARP_OPTIONS = SCALE_TYPES.filter((t) => t.group === ARP_GROUP).map((t) => ({
-  value: t.id,
-  label: t.name,
-}));
-// Double stops / broken 3rds / shifting are generated from a diatonic base — the
-// major & minor scales only (thirds/sixths/octaves are undefined on chromatic sets).
-const DIATONIC_OPTIONS = SCALE_TYPES.filter(
-  (t) => t.group === "Major" || t.group === "Minor",
-).map((t) => ({ value: t.id, label: t.name }));
-const DEFAULT_SCALE_TYPE = "ionian";
-const DEFAULT_ARP_TYPE = ARP_OPTIONS[0]?.value ?? "major-arp";
-
-// The generated Fundamentals families, in the order they're offered.
-const FAMILY_OPTIONS: { value: ExerciseFamily; label: string }[] = [
-  { value: "scales", label: "Scales" },
-  { value: "arpeggios", label: "Arpeggios" },
-  { value: "doubleStops", label: "Double stops" },
-  { value: "brokenThirds", label: "Broken 3rds" },
-  { value: "shifting", label: "Shifting" },
-  { value: "stringCrossing", label: "String crossing" },
-  { value: "pulse", label: "Open-string pulse" },
-];
-const INTERVAL_OPTIONS: { value: DoubleStopInterval; label: string }[] = [
-  { value: "thirds", label: "Thirds" },
-  { value: "sixths", label: "Sixths" },
-  { value: "octaves", label: "Octaves" },
-];
-const SHIFT_OPTIONS: { value: ShiftPattern; label: string }[] = [
-  { value: "shiftReturn", label: "Shift & return" },
-  { value: "oneFinger", label: "One-finger scale" },
-];
-
-/** Base scale/arpeggio dropdown options for a family. */
-function typeOptionsFor(family: ExerciseFamily) {
-  if (family === "arpeggios") return ARP_OPTIONS;
-  if (family === "scales") return SCALE_OPTIONS;
-  return DIATONIC_OPTIONS;
-}
-/** Label for the base-type dropdown, per family. */
-function baseTypeLabel(family: ExerciseFamily): string {
-  if (family === "arpeggios") return "Arpeggio";
-  if (family === "scales") return "Scale / mode";
-  return "Base scale";
-}
-/** A valid default base type when switching into a family. */
-function defaultTypeFor(family: ExerciseFamily): string {
-  return family === "arpeggios" ? DEFAULT_ARP_TYPE : DEFAULT_SCALE_TYPE;
-}
 
 // Root pitch class, to pick a musical open-string pedal for string crossing.
 const LETTER_PC: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
@@ -177,6 +130,19 @@ export interface ScalePreset {
    *  FAMILY_OPTIONS or the set-up dropdowns. */
   span?: number;
   pattern?: number[];
+  /**
+   * Play a saved fundamentals SHEET rather than a configured exercise — how the
+   * library reader's Play along lands here (a generated sheet is a library document;
+   * performing one is still this screen's job, because this is where the count-in,
+   * the live scorer and the grader already live).
+   *
+   * A sheet supersedes the exercise controls entirely: it supplies the notation, the
+   * timeline and the graded MusicXML, and may be several exercises long, which no
+   * single set of dropdowns can describe. The set-up panel is hidden while one is
+   * loaded — same rule as a foundation rung, for the same reason: the player asked
+   * for THIS document, not for a form.
+   */
+  sheet?: FundamentalsSheet;
   tag?: string;
   /** Which attempt at this probe this is (1-based). Recorded on the take that's
    *  kept, so "needed three goes at the pulse drill" survives as signal. */
@@ -398,7 +364,14 @@ export function ScalePractice({
     [root, type, startOctave, octaves, direction, interval, shiftPattern, pedal, instrument.high,
      preset?.span, preset?.pattern],
   );
-  const label = useMemo(() => exerciseLabel(family, params), [family, params]);
+  // A saved sheet (opened from the library reader's Play along) drives everything
+  // below instead of the controls: it is a whole document, possibly several
+  // exercises long, and its tempo is printed on the page. See `preset.sheet`.
+  const sheet = preset?.sheet ?? null;
+  const label = useMemo(
+    () => (sheet ? sheet.title : exerciseLabel(family, params)),
+    [sheet, family, params],
+  );
 
   // Start octaves that keep the scale on the chosen instrument (e.g. E starts at
   // octave 4 on a violin, not 3 — E3 is below the open G string).
@@ -422,9 +395,24 @@ export function ScalePractice({
   // Key signature for the notation: diatonic scales/arpeggios print their sharps
   // or flats up front instead of accidental-per-note (0 = none). See keyFifths.
   const fifths = useMemo(() => keyFifths(root, type), [root, type]);
-  // Notation copy omits the tempo mark so dragging BPM doesn't reload OSMD.
-  const displayXml = useMemo(() => exerciseToMusicXml(slots, bpm, label, fifths, false), [slots, label, fifths]); // eslint-disable-line react-hooks/exhaustive-deps
-  const timeline = useMemo(() => exerciseToTimeline(label, bpm, slots), [label, bpm, slots]);
+  // A sheet is played at whatever the tempo slider says, not only the tempo it was
+  // saved at — so the document is rebuilt at the current bpm rather than read as-is.
+  const atTempo = useMemo(() => (sheet ? { ...sheet, bpm } : null), [sheet, bpm]);
+  // Notation copy omits the tempo mark so dragging BPM doesn't reload OSMD. A sheet
+  // prints its mark either way: it is a document, and the tempo is part of it.
+  const displayXml = useMemo(
+    () => (atTempo ? sheetXml(atTempo) : exerciseToMusicXml(slots, bpm, label, fifths, false)),
+    [atTempo, slots, label, fifths], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  /** What the SERVER grades — the same music, with the tempo mark it is judged against. */
+  const gradedXml = useMemo(
+    () => (atTempo ? sheetXml(atTempo) : exerciseToMusicXml(slots, bpm, label, fifths, true)),
+    [atTempo, slots, bpm, label, fifths],
+  );
+  const timeline = useMemo(
+    () => (atTempo ? sheetToTimeline(atTempo) : exerciseToTimeline(label, bpm, slots)),
+    [atTempo, label, bpm, slots],
+  );
 
   /**
    * Press Play: put the sheet on screen and start the count-in. `live.start` stays SYNCHRONOUS
@@ -518,7 +506,7 @@ export function ScalePractice({
       const file = new File([blob], `scale-take${ext}`, { type });
       // Grade against the tempo-bearing XML (auto_tempo still refits to the take),
       // not the tempo-stripped notation copy used for on-screen rendering.
-      const xml = exerciseToMusicXml(slots, bpm, label, fifths, true);
+      const xml = gradedXml;
       const lead = live.recordingLeadMs ?? undefined;
       const rep = await api.analyzeWithScore(file, xml, a4, expressive, true, lead);
       setFullReport(rep);
@@ -556,7 +544,7 @@ export function ScalePractice({
     } finally {
       setReportBusy(false);
     }
-  }, [live.recordingUrl, live.recordingLeadMs, slots, bpm, label, fifths, a4, expressive]);
+  }, [live.recordingUrl, live.recordingLeadMs, gradedXml, bpm, label, fifths, a4, expressive]);
 
   // Under a diagnostic probe, run the server report as soon as a live take finishes.
   // The guided check can't ask the player to hunt for "Get full report" — and that
@@ -581,7 +569,7 @@ export function ScalePractice({
       // Keep the uploaded take so you can hear yourself back alongside the report.
       setUploadRecording(URL.createObjectURL(file));
       try {
-        const xml = exerciseToMusicXml(slots, bpm, label, fifths, true);
+        const xml = gradedXml;
         // auto_tempo like the live path: without it the server grades on the marked
         // grid and tempo_bpm just echoes it, so the student model's tempo-adherence
         // check (score_bpm vs tempo_bpm) can never fire for uploaded takes.
@@ -639,33 +627,37 @@ export function ScalePractice({
         setBusy(false);
       }
     },
-    [slots, bpm, label, fifths, a4, expressive, recordRun, saveSheet, displayXml, setUploadRecording],
+    [gradedXml, bpm, label, fifths, a4, expressive, recordRun, saveSheet, displayXml, setUploadRecording],
   );
 
   return (
     <div className="panel">
       <div className="row" style={{ gap: 12, alignItems: "center" }}>
-        <strong style={{ flex: 1 }}>Fundamentals</strong>
-        <button
-          type="button"
-          className="tonal"
-          style={{ fontSize: 12 }}
-          aria-pressed={saved}
-          onClick={() => toggleFavorite(setup)}
-          title={
-            saved
-              ? "Saved — tap to remove this set-up"
-              : "Save this exercise, key, register, grading and tempo as one chip"
-          }
-        >
-          {saved ? "★ Saved" : "☆ Save set-up"}
-        </button>
+        <strong style={{ flex: 1 }}>{sheet ? sheet.title : "Fundamentals"}</strong>
+        {/* A saved sheet has nothing to star: it IS the saved thing, and it lives in
+            the library rather than in this screen's chip row. */}
+        {!sheet && (
+          <button
+            type="button"
+            className="tonal"
+            style={{ fontSize: 12 }}
+            aria-pressed={saved}
+            onClick={() => toggleFavorite(setup)}
+            title={
+              saved
+                ? "Saved — tap to remove this set-up"
+                : "Save this exercise, key, register, grading and tempo as one chip"
+            }
+          >
+            {saved ? "★ Saved" : "☆ Save set-up"}
+          </button>
+        )}
       </div>
 
       {/* Saved set-ups. "Three-octave G melodic minor, up & down, expressive, 63 bpm"
           is eight controls to rebuild, and a student rebuilds the same handful every
           day. A chip restores all of them at once; the star above adds and removes. */}
-      {favorites.length > 0 && (
+      {!sheet && favorites.length > 0 && (
         <div
           className="row"
           style={{ gap: 6, marginTop: 10, flexWrap: "wrap", alignItems: "center" }}
@@ -695,18 +687,22 @@ export function ScalePractice({
       {/* What you are about to play, in one line, with every control that defines it
           folded in behind it. Tempo, the sheet and Play stay outside: those are what
           you touch between takes — the set-up is what you touch once. */}
-      <div className="row" style={{ gap: 10, marginTop: 12, alignItems: "center" }}>
-        <span style={{ flex: 1, minWidth: 0, fontWeight: 600 }}>{setupSummary(setup)}</span>
-        <button
-          type="button"
-          className={`advanced-toggle ${setupOpen ? "open" : ""}`}
-          onClick={() => setSetupOpen((o) => !o)}
-          aria-expanded={setupOpen}
-        >
-          {setupOpen ? "Done" : "Change"}
-          <ChevronRightIcon />
-        </button>
-      </div>
+      {sheet ? (
+        <p className="hint" style={{ marginTop: 12 }}>{sheetSummary(sheet)}</p>
+      ) : (
+        <div className="row" style={{ gap: 10, marginTop: 12, alignItems: "center" }}>
+          <span style={{ flex: 1, minWidth: 0, fontWeight: 600 }}>{setupSummary(setup)}</span>
+          <button
+            type="button"
+            className={`advanced-toggle ${setupOpen ? "open" : ""}`}
+            onClick={() => setSetupOpen((o) => !o)}
+            aria-expanded={setupOpen}
+          >
+            {setupOpen ? "Done" : "Change"}
+            <ChevronRightIcon />
+          </button>
+        </div>
+      )}
 
       {/* A picked routine's steps stay in the open: while you are following one they
           ARE the control, so burying them behind Change would cost a tap per step. */}
