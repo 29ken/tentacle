@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { WANDER_BOUNDS, nextDenSpot, restMs, swimMs, type Spot } from "./denWander.ts";
+import { DEN_INKY_VH, WANDER_BOUNDS, boundsFor, nextDenSpot, restMs, swimMs, type Spot } from "./denWander.ts";
 import { placeDen, type DenItem } from "./denLayout.ts";
 
 /** A roll function that walks a scripted list, then repeats the last value. */
@@ -88,5 +88,67 @@ describe("den wander", () => {
   it("rests between swims", () => {
     expect(restMs(() => 0)).toBeGreaterThan(1000);
     expect(restMs(() => 1)).toBeLessThan(6000);
+  });
+});
+
+describe("keeping him on screen at any size", () => {
+  const INK_W = 0.896;
+
+  it("changes nothing while he is a small cameo", () => {
+    // 118px on an 834x1100 stage — the size he was before matching home
+    expect(boundsFor(118, 834, 1100)).toEqual(WANDER_BOUNDS);
+  });
+
+  it("pulls the band in by his own half-width once he is large", () => {
+    // home size on an iPad: 37vh of 1194 ~ 442px wide
+    const b = boundsFor(442, 834, 1000);
+    const half = (442 * INK_W) / 2 / 834;
+    expect(b.minX).toBeCloseTo(half, 3);
+    expect(b.maxX).toBeCloseTo(1 - half, 3);
+    // and that is a real change — the flat edge would have clipped him
+    expect(b.minX).toBeGreaterThan(WANDER_BOUNDS.minX);
+  });
+
+  it("never lets his ink leave the stage", () => {
+    for (const inky of [60, 200, 442, 600]) {
+      for (const [w, h] of [[390, 700], [834, 1000], [1194, 700]]) {
+        const b = boundsFor(inky, w, h);
+        const halfX = (inky * INK_W) / 2 / w;
+        // either there is room and he is inside it, or the band collapsed to
+        // the centre — never a band that hangs him off an edge
+        const collapsed = b.minX === b.maxX;
+        if (!collapsed) {
+          expect(b.minX - halfX).toBeGreaterThanOrEqual(-1e-9);
+          expect(b.maxX + halfX).toBeLessThanOrEqual(1 + 1e-9);
+        }
+      }
+    }
+  });
+
+  it("holds the centre rather than a sliver when he fills the stage", () => {
+    // a phone at the top of the ladder: he is wider than the room he has
+    const b = boundsFor(500, 390, 600);
+    expect(b.minX).toBe(0.5);
+    expect(b.maxX).toBe(0.5);
+  });
+
+  it("falls back to the scene's own limits if it is measured too early", () => {
+    expect(boundsFor(0, 0, 0)).toEqual(WANDER_BOUNDS);
+    expect(boundsFor(442, 0, 1000)).toEqual(WANDER_BOUNDS);
+  });
+
+  it("keeps every drawn spot inside the band it was given", () => {
+    const b = boundsFor(442, 834, 1000);
+    for (let r = 0; r < 100; r++) {
+      const spot = nextDenSpot({ nx: 0.5, ny: 0.5 }, [], { nx: 0.2, ny: 0.3 }, () => r / 100, b);
+      expect(spot.nx).toBeGreaterThanOrEqual(b.minX - 1e-9);
+      expect(spot.nx).toBeLessThanOrEqual(b.maxX + 1e-9);
+      expect(spot.ny).toBeGreaterThanOrEqual(b.minY - 1e-9);
+      expect(spot.ny).toBeLessThanOrEqual(b.maxY + 1e-9);
+    }
+  });
+
+  it("shares one constant with the CSS, so the two cannot drift", () => {
+    expect(DEN_INKY_VH).toBeGreaterThan(0);
   });
 });

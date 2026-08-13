@@ -23,8 +23,52 @@ export interface Spot {
   ny: number;
 }
 
-/** Where he may swim: inside the stage, off the edges, clear of the hint line. */
+/** Where he may swim: inside the stage, off the edges, clear of the hint line.
+ *  These are the SCENE's limits; his own size narrows them further below. */
 export const WANDER_BOUNDS = { minX: 0.13, maxX: 0.87, minY: 0.24, maxY: 0.86 };
+
+/**
+ * His height in vh — the single source shared with the CSS, which sizes him
+ * `--inky-scale * DEN_INKY_VH`. Matching the home screen means matching a hero
+ * that fills the fold (~42vh) at 88% of it.
+ */
+export const DEN_INKY_VH = 37;
+
+/** How much of his square canvas is actually ink, measured off the render. */
+const INK_W = 0.896;
+const INK_H = 0.842;
+
+export interface Bounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+/**
+ * The scene's limits, pulled in by however big he currently is.
+ *
+ * At cameo size this changes nothing. At home size he is a quarter of an iPad
+ * wide, and the flat 0.13 edge left a quarter of him off the screen — so the
+ * margin has to come from his own width, not a constant. If he is so large
+ * that no band survives (a phone, at the top of the ladder), he simply holds
+ * the centre rather than being clamped to a sliver.
+ */
+export function boundsFor(inkyPx: number, stageW: number, stageH: number): Bounds {
+  if (!(inkyPx > 0) || !(stageW > 0) || !(stageH > 0)) return WANDER_BOUNDS;
+  const halfX = (inkyPx * INK_W) / 2 / stageW;
+  const halfY = (inkyPx * INK_H) / 2 / stageH;
+  const minX = Math.max(WANDER_BOUNDS.minX, halfX);
+  const maxX = Math.min(WANDER_BOUNDS.maxX, 1 - halfX);
+  const minY = Math.max(WANDER_BOUNDS.minY, halfY);
+  const maxY = Math.min(WANDER_BOUNDS.maxY, 1 - halfY);
+  return {
+    minX: minX <= maxX ? minX : 0.5,
+    maxX: minX <= maxX ? maxX : 0.5,
+    minY: minY <= maxY ? minY : 0.5,
+    maxY: minY <= maxY ? maxY : 0.5,
+  };
+}
 
 /** How close he may pass a treasure before he is sitting on it. Wider than it
  *  is tall: a fraction of the stage's WIDTH is more pixels than the same
@@ -57,20 +101,17 @@ function clearance(spot: Spot, items: Spot[]): number {
   return worst;
 }
 
-function draw(home: Spot | null, roll: () => number): Spot {
+function draw(home: Spot | null, roll: () => number, b: Bounds): Spot {
   const pick = roll();
   const rx = roll();
   const ry = roll();
   if (home && pick < HOME_ODDS) {
     return {
-      nx: clamp(home.nx + (rx - 0.5) * 2 * HOME_JITTER, WANDER_BOUNDS.minX, WANDER_BOUNDS.maxX),
-      ny: clamp(home.ny + (ry - 0.5) * 2 * HOME_JITTER, WANDER_BOUNDS.minY, WANDER_BOUNDS.maxY),
+      nx: clamp(home.nx + (rx - 0.5) * 2 * HOME_JITTER, b.minX, b.maxX),
+      ny: clamp(home.ny + (ry - 0.5) * 2 * HOME_JITTER, b.minY, b.maxY),
     };
   }
-  return {
-    nx: WANDER_BOUNDS.minX + rx * (WANDER_BOUNDS.maxX - WANDER_BOUNDS.minX),
-    ny: WANDER_BOUNDS.minY + ry * (WANDER_BOUNDS.maxY - WANDER_BOUNDS.minY),
-  };
+  return { nx: b.minX + rx * (b.maxX - b.minX), ny: b.minY + ry * (b.maxY - b.minY) };
 }
 
 /**
@@ -86,11 +127,12 @@ export function nextDenSpot(
   items: Spot[],
   home: Spot | null,
   roll: () => number = Math.random,
+  bounds: Bounds = WANDER_BOUNDS,
 ): Spot {
   let best = from;
   let bestScore = -Infinity;
   for (let i = 0; i < TRIES; i++) {
-    const spot = draw(home, roll);
+    const spot = draw(home, roll, bounds);
     const travel = Math.hypot(spot.nx - from.nx, spot.ny - from.ny);
     const clear = clearance(spot, items);
     if (travel >= MIN_TRAVEL && clear >= 1) return spot;
