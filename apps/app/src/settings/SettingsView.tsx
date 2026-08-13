@@ -7,6 +7,7 @@ import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
 import { useTheme, type ThemeMode } from "../state/useTheme.ts";
 import { SKINS } from "../skins/index.ts";
 import { useHomeLayout, type HomeLayout } from "../state/useHomeLayout.ts";
+import { usePreviewStats } from "../state/usePreviewStats.ts";
 import { useStreakOverride } from "../state/useStreakOverride.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useHistory } from "../state/useHistory.ts";
@@ -817,6 +818,8 @@ export function SettingsView({
   const homeLayout = useHomeLayout((s) => s.layout);
   const setHomeLayout = useHomeLayout((s) => s.setLayout);
   const streakOverride = useStreakOverride((s) => s.value);
+  const previewOn = usePreviewStats((s) => s.on);
+  const setPreview = usePreviewStats((s) => s.set);
   const setStreakOverride = useStreakOverride((s) => s.setValue);
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
   const setLockDuringPractice = useSessionLock((s) => s.setLockDuringPractice);
@@ -906,7 +909,18 @@ export function SettingsView({
         </div>
         <p className="hint">{t("home.hint")}</p>
         <div className="row" style={{ marginTop: 18 }}>
-          <strong>Streak (testing)</strong>
+          <strong>Testing</strong>
+        </div>
+        <div className="settings-row">
+          <div className="settings-row-text">
+            <span className="settings-row-title">Preview panel</span>
+            <span className="settings-row-sub">
+              A draggable set of sliders for lifetime hours, streak, today's minutes and glimmers — so
+              every state of a skin can be seen without practising for it. Display only: your real
+              record is untouched and comes straight back when you switch this off.
+            </span>
+          </div>
+          <Toggle checked={previewOn} onChange={(on) => setPreview({ on })} label="Preview panel" />
         </div>
         <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
           <div className="settings-row-text">
