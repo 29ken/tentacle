@@ -17,9 +17,10 @@ import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeftIcon } from "../../ui/icons.tsx";
 import { notifySuccess, selectionChanged, tapLight } from "../../ui/haptics.ts";
+import { usePreviewStats } from "../../state/usePreviewStats.ts";
 import { useStudioSession } from "../../state/useStudioSession.ts";
 import { InkyImage, useInkyLooks } from "./InkyHero.tsx";
-import { balanceOf, priceOf, useGlimmers } from "./glimmers.ts";
+import { balanceOf, priceOf, spentGlimmers, useGlimmers } from "./glimmers.ts";
 import { COLORWAYS, useInkyLook } from "./useInkyLook.ts";
 import {
   CHEEK_PARTS,
@@ -131,7 +132,12 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
   // you have spent. Nothing to reconcile, and it is retroactive for free.
   const totals = useStudioSession((s) => s.totals);
   const unlocked = useGlimmers((s) => s.unlocked);
-  const balance = balanceOf(totals, unlocked);
+  // the testing panel dials what practice has earned; spending still comes off
+  // it, so locked, affordable and just-out-of-reach all behave normally
+  const preview = usePreviewStats();
+  const balance = preview.on
+    ? preview.glimmers - spentGlimmers(unlocked)
+    : balanceOf(totals, unlocked);
 
   const backRef = useRef<HTMLButtonElement | null>(null);
   const onCloseRef = useRef(onClose);
