@@ -1,31 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { impactMedium } from "../../ui/haptics.ts";
-import { DRAG, mouseShouldDrag, touchIntent, travel } from "../dragToFolder.ts";
-import { nearestDockSide, type DockSide } from "./dockDrag.ts";
+import { DRAG, mouseShouldDrag, travel } from "../dragToFolder.ts";
+import { dockTouchIntent, isVerticalSide, nearestDockSide, type DockSide } from "./dockDrag.ts";
 
 /**
- * Drag the annotation tool bar to any screen edge.
+ * Drag the annotation tool bar to any screen edge or corner.
  *
  * The same hand-rolled pointer gesture as `useFolderDrag` (HTML5 drag-and-drop is a
  * dead end in the app's WKWebView), tuned by the same `DRAG` constants so the two
- * drags feel like one idiom:
- *   • Touch — press-and-hold anywhere on the bar to lift it (a firm haptic confirms),
- *     then drag; release docks it at the nearest edge. Moving before the hold fires
- *     reads as scrolling the bar's own overflow strip, so the lift is abandoned and
- *     the strip scrolls as normal. Once lifted, a non-passive `touchmove` handler
- *     blocks scrolling for the rest of the drag.
- *   • Mouse / pen — press and move; nothing to disambiguate against, so a small
- *     travel starts the drag straight away.
+ * drags feel like one idiom — with one deliberate difference, which is that this bar
+ * does NOT wait for a hold:
+ *   • Touch — press and drag in one motion and the bar comes with you immediately, the
+ *     way Apple's Markup palette does; release docks it where the finger let go. Only a
+ *     bar that is actually a scrolling strip (more tools than fit across the screen) can
+ *     read a drag ALONG its own axis as a scroll instead — see `dockTouchIntent`. Once
+ *     lifted, a non-passive `touchmove` handler blocks scrolling for the rest of the drag.
+ *   • Mouse / pen — press and move; a small travel starts the drag, same as before.
  *
- * A lift lands on whatever button the finger happened to press, so the click that
- * iOS synthesizes on release is swallowed the same way `useFolderDrag` swallows the
- * tile-open click — a grabbed bar must never also fire the tool under the finger.
- * Releasing a lifted bar without real travel keeps the current side (a hold-and-let-go
- * is a change of mind, not a request to re-dock).
+ * The hold is still there as a second way in: keep a finger still on the bar and it lifts
+ * with a haptic, which is what lets a scrolling strip be dragged along its own axis. It no
+ * longer costs a tap, though — a lift that never travels lets the click through, so
+ * resting on a tool button before choosing it still arms that tool.
+ *
+ * A lift that DOES travel lands on whatever button the finger happened to press, so the
+ * click that iOS synthesizes on release is swallowed the same way `useFolderDrag` swallows
+ * the tile-open click — a bar that was dragged must never also fire the tool under the
+ * finger.
  */
 export interface DockDrag {
-  /** The edge the bar is docked to right now. */
+  /** The edge or corner the bar is docked to right now. */
   side: DockSide;
   /** Finger offset from the docked position while the bar is lifted, else null. */
   drag: { dx: number; dy: number } | null;
@@ -40,7 +44,11 @@ interface Press {
   touch: boolean;
   lifted: boolean;
   liftTimer: number | null;
-  /** Latest offset, tracked pre-lift so a touch lift starts from the true position. */
+  /** Is the bar an overflowing strip right now — i.e. is a drag along it ambiguous? */
+  scrollable: boolean;
+  /** Is the bar laid out as a column? Decides which axis "along it" means. */
+  vertical: boolean;
+  /** Latest offset, tracked pre-lift so a held lift starts from the true position. */
   lastDx: number;
   lastDy: number;
 }
@@ -105,10 +113,13 @@ export function useDockDrag(initialSide: DockSide, onLift?: () => void): DockDra
 
     if (!p.lifted) {
       if (p.touch) {
-        if (touchIntent(dx, dy) === "scroll") cleanup(); // it's a scroll — let go of the bar
-        return; // otherwise keep waiting for the hold timer
+        const intent = dockTouchIntent(dx, dy, { scrollable: p.scrollable, vertical: p.vertical });
+        if (intent === "scroll") return cleanup(); // it's a scroll — let go of the bar
+        if (intent === "wait") return; // too small to mean anything yet
+        lift();
+      } else if (mouseShouldDrag(dx, dy)) {
+        lift();
       }
-      if (mouseShouldDrag(dx, dy)) lift();
       if (!press.current?.lifted) return;
     }
 
@@ -119,23 +130,24 @@ export function useDockDrag(initialSide: DockSide, onLift?: () => void): DockDra
     const p = press.current;
     if (!p || e.pointerId !== p.pointerId) return;
     if (p.lifted && e.type === "pointerup") {
-      // Only real travel re-docks; a hold-and-release stays put.
+      // Only real travel re-docks; a hold-and-release stays put, and — because it was
+      // never a drag — is still allowed to be the tap it looks like.
       if (travel(e.clientX - p.startX, e.clientY - p.startY) > DRAG.SCROLL_SLOP_PX) {
         const next = nearestDockSide(e.clientX, e.clientY, window.innerWidth, window.innerHeight);
         if (next !== side) {
           setSide(next);
           impactMedium();
         }
+        // A drag also synthesizes a click; swallow it so dropping the bar doesn't also
+        // press the tool button the finger grabbed it by.
+        const swallow = (ev: Event) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+          document.removeEventListener("click", swallow, true);
+        };
+        document.addEventListener("click", swallow, true);
+        window.setTimeout(() => document.removeEventListener("click", swallow, true), 400);
       }
-      // A drag also synthesizes a click; swallow it so dropping the bar doesn't also
-      // press the tool button the finger grabbed it by.
-      const swallow = (ev: Event) => {
-        ev.stopPropagation();
-        ev.preventDefault();
-        document.removeEventListener("click", swallow, true);
-      };
-      document.addEventListener("click", swallow, true);
-      window.setTimeout(() => document.removeEventListener("click", swallow, true), 400);
     }
     cleanup();
   };
@@ -146,6 +158,15 @@ export function useDockDrag(initialSide: DockSide, onLift?: () => void): DockDra
       if (press.current) return;
       if (e.pointerType === "mouse" && e.button !== 0) return;
 
+      // Measured at press time, not render time: whether the bar overflows depends on how
+      // many tools this surface offers and how wide the window is right now, and it is the
+      // only thing that can make a drag along the bar mean something other than "move it".
+      const bar = e.currentTarget;
+      const vertical = isVerticalSide(side);
+      const scrollable = vertical
+        ? bar.scrollHeight > bar.clientHeight + 1
+        : bar.scrollWidth > bar.clientWidth + 1;
+
       const touch = e.pointerType === "touch";
       press.current = {
         pointerId: e.pointerId,
@@ -154,6 +175,8 @@ export function useDockDrag(initialSide: DockSide, onLift?: () => void): DockDra
         touch,
         lifted: false,
         liftTimer: null,
+        scrollable,
+        vertical,
         lastDx: 0,
         lastDy: 0,
       };
@@ -162,11 +185,14 @@ export function useDockDrag(initialSide: DockSide, onLift?: () => void): DockDra
       document.addEventListener("pointercancel", endHandler);
       document.addEventListener("touchmove", touchHandler, { passive: false });
 
+      // The hold is now a fallback rather than the way in: it is what lets a scrolling
+      // strip be dragged along its own axis, and it gives the "you can move me" cue to
+      // anyone who presses and thinks before moving.
       if (touch) {
         press.current.liftTimer = window.setTimeout(lift, DRAG.LIFT_MS);
       }
     },
-    [lift, moveHandler, endHandler, touchHandler],
+    [lift, moveHandler, endHandler, touchHandler, side],
   );
 
   // Drop any listeners if the component unmounts mid-gesture.
