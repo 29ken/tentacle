@@ -131,26 +131,6 @@ function greeting(): string {
   return hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
 }
 
-/**
- * Focus arriving in a curtained section must draw the curtain open. At rest
- * the sections after the pill are transparent (skins.css §5z2, scroll-driven),
- * and when one is already inside the viewport the browser's focus scroll does
- * nothing — a keyboard or VoiceOver user would land on invisible content. A
- * ~100px nudge advances the scroll timeline to fully visible. No-op wherever
- * the curtain media doesn't apply, and at any real scroll position. Taps
- * can't trigger this at rest: the same block holds pointer-events: none.
- */
-function openCurtain(landscapeOnly = false): void {
-  if (window.scrollY >= 80) return;
-  const landPhone = window.matchMedia("(orientation: landscape) and (max-height: 560px)").matches;
-  if (landscapeOnly && !landPhone) return;
-  if (!landPhone && !window.matchMedia("(min-width: 700px)").matches) return;
-  const behavior: ScrollBehavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    ? "auto"
-    : "smooth";
-  window.scrollTo({ top: 96, behavior });
-}
-
 export function SkinHome(props: SkinHomeProps) {
   const skin = useTheme((s) => s.skin) as Exclude<Skin, "classic">;
   const meta = skinMeta(skin);
@@ -356,7 +336,7 @@ export function SkinHome(props: SkinHomeProps) {
             this box is invisible to the layout; a phone on its side turns it
             into a real column and moves it BELOW the pill (skins.css §5z) —
             ~390px of height cannot hold it between the sea and the pill. */}
-        <div className="sk-fold-rest" onFocus={() => openCurtain(true)}>
+        <div className="sk-fold-rest">
           <button
             className="sk-stats"
             data-tour="widgets"
@@ -436,7 +416,6 @@ export function SkinHome(props: SkinHomeProps) {
         onOpen={props.onOpenPracticeSet}
         onLaunchRef={props.onLaunchRef}
         signedIn={signedIn}
-        onFocus={() => openCurtain()}
       />
 
       <SkinSpotlight
@@ -444,7 +423,6 @@ export function SkinHome(props: SkinHomeProps) {
         onResume={resume}
         onOpenKaraoke={props.onOpenKaraoke}
         onOpenCommunity={props.onOpenCommunity}
-        onFocus={() => openCurtain()}
       />
 
       {/* room for the floating session pill + nav */}
@@ -471,13 +449,10 @@ function TodayCard({
   onOpen,
   onLaunchRef,
   signedIn,
-  onFocus,
 }: {
   onOpen: () => void;
   onLaunchRef?: (ref: string, title?: string) => void;
   signedIn: boolean;
-  /** Focus entering the section — the home opens the scroll curtain with it. */
-  onFocus?: () => void;
 }) {
   const steps = usePracticeSet((s) => s.steps);
   const done = useDailyProgress((s) => s.done);
@@ -506,7 +481,7 @@ function TodayCard({
       : `${completed} of ${steps.length} done — finish today's set`;
 
   return (
-    <section className="sk-today-sec" onFocus={onFocus}>
+    <section className="sk-today-sec">
       <div className="sk-section-head">
         <span className="sk-label">Today</span>
         <span className="sk-today-side">
@@ -617,14 +592,11 @@ function SkinSpotlight({
   onResume,
   onOpenKaraoke,
   onOpenCommunity,
-  onFocus,
 }: {
   groups: PieceGroup[];
   onResume: (group: PieceGroup) => void;
   onOpenKaraoke: () => void;
   onOpenCommunity: () => void;
-  /** Focus entering the section — the home opens the scroll curtain with it. */
-  onFocus?: () => void;
 }) {
   const [posts, setPosts] = useState<Post[] | null>(null);
   useEffect(() => {
@@ -646,7 +618,7 @@ function SkinSpotlight({
     p.caption || (p.piece_title ? `practiced ${p.piece_title}` : "shared a run");
 
   return (
-    <section className="sk-spot-sec" aria-label="Recent pieces" onFocus={onFocus}>
+    <section className="sk-spot-sec" aria-label="Recent pieces">
       <div className="sk-section-head">
         <span className="sk-label">Keep playing</span>
         <button className="sk-more" onClick={onOpenKaraoke}>
