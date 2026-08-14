@@ -3,36 +3,38 @@
  *
  * The meter says "−32¢", which is the right answer for a player who already
  * knows what to do with it and no answer at all for a beginner. This one shows
- * the INSTRUMENT instead — the scroll and pegbox drawn in the player's own view
- * (their G on the left, exactly as the reference every string teacher uses),
- * the peg they need lit up, a curved arrow for which way, and the string
- * highlighted all the way down the fingerboard so peg connects to string.
+ * the WHOLE INSTRUMENT instead, drawn to its real shape in the player's own
+ * view (their G on the left): the scroll with its volute ears, the pegbox with
+ * the pegs where they actually sit, the fingerboard, the hourglass body with
+ * its f-holes, the bridge, and the tailpiece — with the fine tuners on it
+ * whenever the player says their instrument has them. One picture, both ends,
+ * so a peg correction lights the top and a fine-tuner correction lights the
+ * bottom of the same instrument they're holding, with the string highlighted
+ * the whole way between.
  *
- * When the correction is small and the instrument has fine tuners, the drawing
- * swaps to the TAILPIECE — fine tuners live at the other end of the instrument,
- * and pointing at the pegbox while saying "fine tuner" teaches the wrong thing.
- * A screw's rotation is unambiguous, so that arrow is circular and the words
- * say "to the right". Which tool, and why a peg never gets a rotation named:
- * guide.ts.
+ * Direction is drawn, not spoken, for pegs: a curved arrow beside the head —
+ * up-and-over to tighten, down to loosen, mirrored per side. A fine tuner is a
+ * screw, so its arrow is circular and its words say "to the right" (guide.ts
+ * has the full argument for why pegs never get a rotation named).
  *
  * Peg positions are the real ones. Sorted low→high the slots are bottom-left,
  * top-left, top-right, bottom-right — on a violin that's G bottom-left, D
- * top-left, A top-right, E bottom-right, which is where they are on the
- * instrument in the player's hands. The same rule places viola, cello and bass
- * correctly from their own strings.
+ * top-left, A top-right, E bottom-right. The same rule places viola, cello and
+ * bass correctly from their own strings.
  */
 import type { CSSProperties } from "react";
 import type { StringInstrument } from "../state/useInstrument.ts";
 import { IN_TUNE_CENTS, guidance, stringLabel, type TuneGuidance } from "./guide.ts";
 
 const PRIMARY = "var(--md-sys-color-primary, #7ad0a8)";
-const WOOD = "#7a4a22";
-const WOOD_DARK = "#5b3618";
+const WOOD = "#8a5a28";
+const WOOD_EDGE = "#5b3618";
 const CHANNEL = "#241509";
 const EBONY = "#17110c";
 const METAL = "#94a0a9";
 const STRING = "#cbd5dc";
-const IDLE_PEG = "#4a545c";
+const IDLE_PEG = "#3a3430";
+const BRIDGE = "#d8c9a8";
 
 export function GuidedTune({
   instrument,
@@ -62,7 +64,6 @@ export function GuidedTune({
     cents == null ? null : guidance(cents, target.name, hasFineTuners);
   const inTune = g?.action === "in-tune";
   const strings = [...instrument.strings].sort((a, b) => a.midi - b.midi);
-  const showTailpiece = g != null && g.tool === "fine-tuner" && !inTune;
 
   return (
     <div style={{ marginTop: 4 }}>
@@ -106,16 +107,14 @@ export function GuidedTune({
         })}
       </div>
 
-      <div style={{ display: "flex", justifyContent: "center", margin: "10px 0 4px" }}>
-        {showTailpiece ? (
-          <Tailpiece strings={strings} targetMidi={target.midi} action={g!.action} />
-        ) : (
-          <Pegbox
-            strings={strings}
-            targetMidi={target.midi}
-            action={g == null || g.action === "in-tune" ? null : g.action}
-          />
-        )}
+      <div style={{ display: "flex", justifyContent: "center", margin: "8px 0 4px" }}>
+        <Violin
+          strings={strings}
+          targetMidi={target.midi}
+          action={g == null || g.action === "in-tune" ? null : g.action}
+          tool={g?.tool ?? null}
+          fineTuners={hasFineTuners}
+        />
       </div>
 
       {/* How far out, under the picture rather than instead of it. */}
@@ -135,7 +134,7 @@ export function GuidedTune({
       </div>
       <p className="hint" style={{ textAlign: "center", margin: "6px 0 0" }}>
         {cents == null
-          ? " "
+          ? " "
           : Math.abs(cents) <= IN_TUNE_CENTS
             ? "In tune"
             : `${Math.abs(Math.round(cents))} cents ${cents < 0 ? "flat" : "sharp"}`}
@@ -165,97 +164,191 @@ export function GuidedTune({
   );
 }
 
-/* ── The scroll and pegbox, player's view ─────────────────────────────────── */
+/* ── The instrument, whole, in the player's own view ──────────────────────── */
 
 /** Peg slots for strings sorted low→high: [bottom-left, top-left, top-right,
  *  bottom-right] — the real arrangement on all four instruments. */
 const PEG_SLOTS = [
-  { headX: 46, y: 138, side: "left" as const },
-  { headX: 50, y: 96, side: "left" as const },
-  { headX: 170, y: 96, side: "right" as const },
-  { headX: 174, y: 138, side: "right" as const },
+  { headX: 58, y: 122, side: "left" as const },
+  { headX: 62, y: 86, side: "left" as const },
+  { headX: 178, y: 86, side: "right" as const },
+  { headX: 182, y: 122, side: "right" as const },
 ];
 
-/** Where each string meets the nut / runs down the fingerboard, left→right in
- *  the player's view = low→high. */
-const STRING_X = [99, 106.5, 113.5, 121];
+/** String x at the nut, left→right in the player's view = low→high. */
+const NUT_X = [111, 117, 123, 129];
+/** String x crossing the bridge — wider, as on the instrument. */
+const BRIDGE_X = [105, 115, 125, 135];
+/** Where each string anchors on the tailpiece (or its fine tuner). */
+const TAIL_X = [102, 114, 126, 138];
+const BRIDGE_Y = 402;
+const TAIL_Y = 456;
 
-function Pegbox({
+function Violin({
   strings,
   targetMidi,
   action,
+  tool,
+  fineTuners,
 }: {
   strings: { name: string; midi: number }[];
   targetMidi: number;
   action: "tighten" | "loosen" | null;
+  tool: "peg" | "fine-tuner" | null;
+  fineTuners: boolean;
 }) {
   return (
     <svg
-      width={230}
-      height={330}
-      viewBox="0 0 220 316"
+      width={250}
+      height={572}
+      viewBox="0 0 240 552"
       role="img"
-      aria-label="The scroll and pegs, as you hold the instrument"
+      aria-label="Your instrument, front on: the pegs at the top, the fine tuners on the tailpiece"
     >
-      {/* Scroll: the curl, its eye, and the flare into the pegbox. */}
-      <circle cx={110} cy={34} r={25} fill={WOOD} />
-      <circle cx={110} cy={34} r={13} fill={WOOD_DARK} />
-      <circle cx={110} cy={34} r={5} fill={CHANNEL} />
-      <path d="M 84 44 Q 110 66 136 44 L 133 66 L 87 66 Z" fill={WOOD} />
+      {/* ── Scroll, front view: the tip of the spiral between its two volute
+             ears, each showing the eye of the curl. ── */}
+      <path d="M 99 28 Q 120 16 141 28 L 141 56 Q 120 66 99 56 Z" fill={WOOD} />
+      <rect x={110} y={6} width={20} height={26} rx={9} fill={WOOD_EDGE} />
+      <circle cx={99} cy={40} r={14} fill={WOOD} stroke={WOOD_EDGE} strokeWidth={1.5} />
+      <circle cx={141} cy={40} r={14} fill={WOOD} stroke={WOOD_EDGE} strokeWidth={1.5} />
+      <circle cx={99} cy={40} r={6.5} fill={WOOD_EDGE} />
+      <circle cx={141} cy={40} r={6.5} fill={WOOD_EDGE} />
+      <circle cx={99} cy={40} r={2.3} fill={CHANNEL} />
+      <circle cx={141} cy={40} r={2.3} fill={CHANNEL} />
+      {/* The scroll's chin, narrowing into the pegbox. */}
+      <path d="M 92 48 Q 120 68 148 48 L 138 64 L 102 64 Z" fill={WOOD} />
 
-      {/* Pegbox walls and the open channel the strings run through. */}
-      <path d="M 87 62 L 133 62 L 137 168 L 83 168 Z" fill={WOOD} />
-      <path d="M 96 66 L 124 66 L 127 166 L 93 166 Z" fill={CHANNEL} />
+      {/* ── Pegbox: tapering walls, open channel. ── */}
+      <path d="M 100 60 L 140 60 L 136 150 L 104 150 Z" fill={WOOD} />
+      <path d="M 108 64 L 132 64 L 129 148 L 111 148 Z" fill={CHANNEL} />
 
-      {/* Pegs behind the strings, so the string reads as passing over its peg. */}
+      {/* Pegs (under the strings, so the string passes over its peg). */}
       {strings.map((s, i) => (
-        <Peg
+        <PegHead
           key={s.name}
           name={s.name}
           slot={PEG_SLOTS[i] ?? PEG_SLOTS[0]}
           on={s.midi === targetMidi}
-          action={s.midi === targetMidi ? action : null}
+          action={s.midi === targetMidi && tool === "peg" ? action : null}
         />
       ))}
 
-      {/* Strings: peg → nut inside the box, then straight down the fingerboard.
-          The one being tuned is thicker and lit, so peg connects to string. */}
+      {/* Strings inside the pegbox: peg shaft → nut. */}
       {strings.map((s, i) => {
         const slot = PEG_SLOTS[i] ?? PEG_SLOTS[0];
         const on = s.midi === targetMidi;
-        const shaftX = slot.side === "left" ? 96 : 124;
-        const x = STRING_X[i] ?? 110;
-        return (
-          <g key={s.name} stroke={on ? PRIMARY : STRING} strokeWidth={on ? 3 : 1.4}>
-            <line x1={shaftX} y1={slot.y} x2={x} y2={168} />
-            <line x1={x} y1={168} x2={x} y2={316} />
-          </g>
-        );
-      })}
-
-      {/* Nut, then the fingerboard running off the bottom of the picture. */}
-      <rect x={90} y={166} width={40} height={5} rx={2} fill="#d8cfc0" />
-      <path d="M 91 171 L 129 171 L 127 316 L 93 316 Z" fill={EBONY} />
-      {strings.map((s, i) => {
-        const on = s.midi === targetMidi;
-        const x = STRING_X[i] ?? 110;
+        const shaftX = slot.side === "left" ? 108 : 132;
         return (
           <line
             key={s.name}
-            x1={x}
-            y1={171}
-            x2={x}
-            y2={316}
+            x1={shaftX}
+            y1={slot.y}
+            x2={NUT_X[i] ?? 120}
+            y2={150}
             stroke={on ? PRIMARY : STRING}
-            strokeWidth={on ? 3 : 1.4}
+            strokeWidth={on ? 2.6 : 1.3}
           />
         );
       })}
+
+      {/* ── Body: upper bout, waist, lower bout — the hourglass that makes it
+             read as a violin and not a lollipop. Drawn before the fingerboard
+             so the board overlays it, as on the instrument. ── */}
+      <path
+        d="M 120 236
+           C 152 236 178 246 190 268
+           C 200 286 200 306 188 322
+           C 174 334 168 344 167 358
+           C 166 372 168 384 176 394
+           C 186 402 202 410 208 430
+           C 216 452 216 484 204 508
+           C 192 532 160 546 120 546
+           C 80 546 48 532 36 508
+           C 24 484 24 452 32 430
+           C 38 410 54 402 64 394
+           C 72 384 74 372 73 358
+           C 72 344 66 334 52 322
+           C 40 306 40 286 50 268
+           C 62 246 88 236 120 236 Z"
+        fill={WOOD}
+        stroke={WOOD_EDGE}
+        strokeWidth={2.5}
+      />
+
+      {/* f-holes, flanking the bridge. */}
+      <g stroke={CHANNEL} strokeWidth={4.5} strokeLinecap="round" fill="none">
+        <path d="M 158 352 C 150 372 152 396 162 424" />
+        <path d="M 82 352 C 90 372 88 396 78 424" />
+      </g>
+      <g fill={CHANNEL}>
+        <circle cx={157} cy={349} r={4.5} />
+        <circle cx={163} cy={427} r={4.5} />
+        <circle cx={83} cy={349} r={4.5} />
+        <circle cx={77} cy={427} r={4.5} />
+      </g>
+
+      {/* Neck + fingerboard, widening toward the body, over the top of it. */}
+      <rect x={102} y={148} width={36} height={6} rx={2} fill="#d8cfc0" />
+      <path d="M 103 154 L 137 154 L 144 336 Q 120 346 96 336 Z" fill={EBONY} />
+
+      {/* Bridge, holding the strings off the belly. */}
+      <path d="M 100 422 L 140 422 L 136 402 L 104 402 Z" fill={BRIDGE} />
+
+      {/* Tailpiece — and the fine tuners, whenever the player has them. */}
+      <path d="M 96 446 L 144 446 L 134 522 Q 120 534 106 522 Z" fill={EBONY} />
+      <line x1={120} y1={528} x2={120} y2={546} stroke={EBONY} strokeWidth={5} />
+      {fineTuners &&
+        strings.map((s, i) => {
+          const on = s.midi === targetMidi;
+          const x = TAIL_X[i] ?? 120;
+          return (
+            <g key={s.name}>
+              <circle cx={x} cy={TAIL_Y} r={5.5} fill={on ? PRIMARY : METAL} />
+              <rect x={x - 1} y={TAIL_Y - 8} width={2} height={8} fill={METAL} opacity={0.8} />
+            </g>
+          );
+        })}
+
+      {/* ── Strings, full length: nut → bridge → tailpiece. The one being tuned
+             is lit the whole way, so peg connects to string connects to fine
+             tuner on one instrument. ── */}
+      {strings.map((s, i) => {
+        const on = s.midi === targetMidi;
+        const anchorY = fineTuners ? TAIL_Y - 5 : 448;
+        return (
+          <polyline
+            key={s.name}
+            points={`${NUT_X[i] ?? 120},150 ${BRIDGE_X[i] ?? 120},${BRIDGE_Y} ${TAIL_X[i] ?? 120},${anchorY}`}
+            fill="none"
+            stroke={on ? PRIMARY : STRING}
+            strokeWidth={on ? 2.6 : 1.3}
+          />
+        );
+      })}
+
+      {/* A fine tuner is a centimetre of screw on a whole instrument — too
+          small for its rotation arrow to read at this scale. So the screw gets
+          a magnifier: a zoom circle beside the tailpiece showing it large, with
+          the arrow around it, tethered to the real one. Clockwise raises. */}
+      {fineTuners &&
+        tool === "fine-tuner" &&
+        action &&
+        strings.map((s, i) =>
+          s.midi === targetMidi ? (
+            <FineTunerInset
+              key={s.name}
+              screwX={TAIL_X[i] ?? 120}
+              screwY={TAIL_Y}
+              letter={stringLabel(s.name)}
+              clockwise={action === "tighten"}
+            />
+          ) : null,
+        )}
     </svg>
   );
 }
 
-function Peg({
+function PegHead({
   name,
   slot,
   on,
@@ -267,7 +360,7 @@ function Peg({
   action: "tighten" | "loosen" | null;
 }) {
   const { headX, y, side } = slot;
-  const boxEdge = side === "left" ? 96 : 124;
+  const boxEdge = side === "left" ? 108 : 132;
   return (
     <g>
       {/* Shaft from the head through the pegbox wall. */}
@@ -277,17 +370,25 @@ function Peg({
         width={Math.abs(boxEdge - headX)}
         height={7}
         rx={3}
-        fill={on ? PRIMARY : "#3c342e"}
+        fill={on ? PRIMARY : IDLE_PEG}
       />
-      {/* The head the player actually grabs. */}
-      <ellipse cx={headX} cy={y} rx={16} ry={13} fill={on ? PRIMARY : IDLE_PEG} />
+      {/* The head the player actually grabs — ebony, oval, as on the instrument. */}
+      <ellipse
+        cx={headX}
+        cy={y}
+        rx={15}
+        ry={12}
+        fill={on ? PRIMARY : IDLE_PEG}
+        stroke={on ? "none" : "#4c443e"}
+        strokeWidth={1.5}
+      />
       <text
         x={headX}
         y={y + 4.5}
         textAnchor="middle"
-        fontSize={13}
+        fontSize={12.5}
         fontWeight={700}
-        fill={on ? "#08231a" : "#e8edf0"}
+        fill={on ? "#08231a" : "#cfd6da"}
       >
         {stringLabel(name)}
       </text>
@@ -314,7 +415,7 @@ function TurnArrow({
   action: "tighten" | "loosen";
 }) {
   const dir = side === "right" ? 1 : -1;
-  const x = headX + dir * 27; // the arc sits just outside the head
+  const x = headX + dir * 26; // the arc sits just outside the head
   const up = action === "tighten";
   const y1 = up ? y + 22 : y - 22;
   const y2 = up ? y - 22 : y + 22;
@@ -333,94 +434,65 @@ function TurnArrow({
   );
 }
 
-/* ── The tailpiece, where the fine tuners actually live ───────────────────── */
-
-function Tailpiece({
-  strings,
-  targetMidi,
-  action,
+/**
+ * The magnified fine tuner: a zoom circle to the side of the tailpiece with the
+ * screw drawn large, its letter, and the rotation arrow around it — tethered to
+ * the real screw so it reads as "this one, closer up".
+ */
+function FineTunerInset({
+  screwX,
+  screwY,
+  letter,
+  clockwise,
 }: {
-  strings: { name: string; midi: number }[];
-  targetMidi: number;
-  action: "tighten" | "loosen" | "in-tune";
+  screwX: number;
+  screwY: number;
+  letter: string;
+  clockwise: boolean;
 }) {
-  // Fine tuners sit left→right in the same low→high order the strings cross
-  // the bridge, so the letters line up with the chips above. Spread wide enough
-  // that each screw's rotation arrow has room to read as a circle of its own.
-  const xs = [64, 95, 126, 157];
-  return (
-    <svg
-      width={230}
-      height={260}
-      viewBox="0 0 220 250"
-      role="img"
-      aria-label="The tailpiece and fine tuners, at the bottom of the instrument"
-    >
-      {/* The lower bout behind everything — so this reads as the BOTTOM of the
-          instrument, the opposite end from the scroll. */}
-      <ellipse cx={110} cy={265} rx={150} ry={120} fill={WOOD} opacity={0.5} />
-
-      {/* Strings arriving from the bridge above. */}
-      {strings.map((s, i) => {
-        const on = s.midi === targetMidi;
-        return (
-          <line
-            key={s.name}
-            x1={STRING_X[i] ?? 110}
-            y1={0}
-            x2={xs[i] ?? 110}
-            y2={72}
-            stroke={on ? PRIMARY : STRING}
-            strokeWidth={on ? 3 : 1.4}
-          />
-        );
-      })}
-
-      {/* The tailpiece itself. */}
-      <path d="M 50 64 L 170 64 L 146 212 Q 110 230 74 212 Z" fill={EBONY} />
-
-      {strings.map((s, i) => {
-        const on = s.midi === targetMidi;
-        const x = xs[i] ?? 110;
-        return (
-          <g key={s.name}>
-            {/* The screw the player turns. */}
-            <circle cx={x} cy={86} r={10} fill={on ? PRIMARY : METAL} />
-            <rect x={x - 1.5} y={78} width={3} height={16} fill={EBONY} opacity={0.55} />
-            <text
-              x={x}
-              y={116}
-              textAnchor="middle"
-              fontSize={12}
-              fontWeight={700}
-              fill={on ? PRIMARY : "#8f9aa3"}
-            >
-              {stringLabel(s.name)}
-            </text>
-            {on && action !== "in-tune" && (
-              <ScrewArrow x={x} y={86} clockwise={action === "tighten"} />
-            )}
-          </g>
-        );
-      })}
-    </svg>
-  );
-}
-
-/** A circular arrow around the screw: clockwise = tighten = "to the right". */
-function ScrewArrow({ x, y, clockwise }: { x: number; y: number; clockwise: boolean }) {
-  const r = 17;
-  // Sweep over the top of the screw; the sweep flag mirrors for anticlockwise.
+  // The inset always sits in the clear space to the right of the lower bout's
+  // waistline; the tether line reaches whichever screw it magnifies.
+  const cx = 196;
+  const cy = 452;
+  const r = 38;
+  const sr = 13; // the magnified screw
+  const ar = 24; // the rotation arc
   const d = clockwise
-    ? `M ${x - r} ${y + 8} A ${r} ${r} 0 1 1 ${x + r} ${y + 8}`
-    : `M ${x + r} ${y + 8} A ${r} ${r} 0 1 0 ${x - r} ${y + 8}`;
-  const tipX = clockwise ? x + r : x - r;
-  const lean = clockwise ? 7 : -7;
+    ? `M ${cx - ar} ${cy + 10} A ${ar} ${ar} 0 1 1 ${cx + ar} ${cy + 10}`
+    : `M ${cx + ar} ${cy + 10} A ${ar} ${ar} 0 1 0 ${cx - ar} ${cy + 10}`;
+  const tipX = clockwise ? cx + ar : cx - ar;
+  const lean = clockwise ? 9 : -9;
   return (
     <g aria-hidden="true">
-      <path d={d} fill="none" stroke={PRIMARY} strokeWidth={4.5} strokeLinecap="round" />
+      {/* Tether from the real screw to the magnifier. */}
+      <line
+        x1={screwX}
+        y1={screwY}
+        x2={cx - r + 4}
+        y2={cy - 12}
+        stroke={PRIMARY}
+        strokeWidth={1.5}
+        strokeDasharray="3 3"
+      />
+      {/* The zoom circle. */}
+      <circle cx={cx} cy={cy} r={r} fill="#101418" stroke={PRIMARY} strokeWidth={2} />
+      {/* The screw, large: barrel, prong, letter. */}
+      <circle cx={cx} cy={cy} r={sr} fill={METAL} />
+      <rect x={cx - 2} y={cy - sr - 7} width={4} height={9} rx={1.5} fill={METAL} />
+      <text
+        x={cx}
+        y={cy + 4.5}
+        textAnchor="middle"
+        fontSize={12}
+        fontWeight={700}
+        fill="#101418"
+      >
+        {letter}
+      </text>
+      {/* Which way it turns. */}
+      <path d={d} fill="none" stroke={PRIMARY} strokeWidth={5} strokeLinecap="round" />
       <polygon
-        points={`${tipX},${y + 18} ${tipX - lean},${y + 4} ${tipX + lean * 0.5},${y + 4}`}
+        points={`${tipX},${cy + 20} ${tipX - lean},${cy + 6} ${tipX + lean * 0.6},${cy + 6}`}
         fill={PRIMARY}
       />
     </g>
