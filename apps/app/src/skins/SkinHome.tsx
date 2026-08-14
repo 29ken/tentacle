@@ -229,186 +229,175 @@ export function SkinHome(props: SkinHomeProps) {
       {/* Per-skin atmosphere (gradients / rays / dust — pure CSS layers). */}
       <div className="sk-atmo" aria-hidden="true" />
 
-      {/* The fold — everything down to the pill, sized to ONE screen on every
-          device (skins.css .sk-fold). The hero is the only elastic member, so
-          a shorter phone takes its millimetres out of the picture and the
-          rhythm below it stays exactly as designed. */}
-      <div className="sk-fold">
-        {/* The banner: wordmark row + hero + honorific, as one edge-to-edge
-            block. The Deep fills it with its water plate (deep.css); the other
-            identities leave it transparent and it reads as plain layout. */}
-        <div className="sk-banner">
-        <header className="sk-top">
-          <div className="sk-id">
-            <span className="sk-hello">{greeting()}</span>
-            <span className="sk-wordmark">Tentacle</span>
-          </div>
-          {/* The classic home's corner, in this world's voice: the two tools you
-              reach for mid-practice sit here rather than as cards further down.
-              The purse leads the row: what practice has earned is worth seeing
-              without opening the shop, and it only exists where it can be spent
-              (The Deep's accessories). */}
-          <div className="sk-top-actions">
-            {skin === "deep" && (
-              <span className="sk-purse" aria-label={`${glimmers} glimmers`}>
-                <i aria-hidden="true">✦</i>
-                {glimmers}
+      {/* The banner: wordmark row + hero + honorific, as one edge-to-edge
+          block. The Deep fills it with its water plate (deep.css); the other
+          identities leave it transparent and it reads as plain layout. */}
+      <div className="sk-banner">
+      <header className="sk-top">
+        <div className="sk-id">
+          <span className="sk-hello">{greeting()}</span>
+          <span className="sk-wordmark">Tentacle</span>
+        </div>
+        {/* The classic home's corner, in this world's voice: the two tools you
+            reach for mid-practice sit here rather than as cards further down.
+            The purse leads the row: what practice has earned is worth seeing
+            without opening the shop, and it only exists where it can be spent
+            (The Deep's accessories). */}
+        <div className="sk-top-actions">
+          {skin === "deep" && (
+            <span className="sk-purse" aria-label={`${glimmers} glimmers`}>
+              <i aria-hidden="true">✦</i>
+              {glimmers}
+            </span>
+          )}
+          <button
+            className="sk-iconbtn"
+            data-tour="tuner"
+            aria-label="Tuner"
+            title="Tuner"
+            onClick={props.onOpenTuner}
+          >
+            <TuningForkIcon />
+          </button>
+          <button
+            className="sk-iconbtn"
+            data-tour="metronome"
+            aria-label="Metronome"
+            title="Metronome"
+            onClick={props.onOpenMetronome}
+          >
+            <MetronomeIcon />
+          </button>
+          <button
+            className="sk-iconbtn"
+            data-tour="notifications"
+            aria-label={unread > 0 ? `Notifications, ${unread} unread` : "Notifications"}
+            onClick={props.onOpenNotifications}
+          >
+            <BellIcon />
+            {unread > 0 && (
+              <span className="sk-badge" aria-hidden="true">
+                {unread > 99 ? "99+" : unread}
               </span>
             )}
-            <button
-              className="sk-iconbtn"
-              data-tour="tuner"
-              aria-label="Tuner"
-              title="Tuner"
-              onClick={props.onOpenTuner}
-            >
-              <TuningForkIcon />
-            </button>
-            <button
-              className="sk-iconbtn"
-              data-tour="metronome"
-              aria-label="Metronome"
-              title="Metronome"
-              onClick={props.onOpenMetronome}
-            >
-              <MetronomeIcon />
-            </button>
-            <button
-              className="sk-iconbtn"
-              data-tour="notifications"
-              aria-label={unread > 0 ? `Notifications, ${unread} unread` : "Notifications"}
-              onClick={props.onOpenNotifications}
-            >
-              <BellIcon />
-              {unread > 0 && (
-                <span className="sk-badge" aria-hidden="true">
-                  {unread > 99 ? "99+" : unread}
-                </span>
-              )}
-            </button>
-            <button
-              className="sk-iconbtn"
-              data-tour="settings"
-              aria-label="Settings"
-              onClick={props.onOpenSettings}
-            >
-              <GearIcon />
-            </button>
-          </div>
-        </header>
-
-        <section className="sk-stage">
-          {/* The hero belongs to the creature: touching it plays with him and
-              goes nowhere. The honorific below is the door to the collection. */}
-          <div className="sk-hero">
-            <Hero stats={stats} tier={tier} onSea={skin === "deep" ? openCollection : undefined} />
-          </div>
-          {skin === "deep" && (
-            <button
-              className="sk-customize"
-              onClick={() => {
-                tapLight();
-                setCustomizeOpen(true);
-              }}
-              aria-label="Customize your Inky"
-            >
-              Your Inky
-            </button>
-          )}
-          <button
-            className="sk-rank"
-            onClick={openCollection}
-            aria-label={
-              denWaiting ? "Open your collection — something is waiting" : "Open your collection"
-            }
-          >
-            <span className="sk-label">{meta.axisLabel}</span>
-            <span className="sk-rank-name">
-              {heroRankName(skin, stats)}
-              <ChevronRightIcon />
-            </span>
-            {denWaiting && <span className="sk-den-waiting" aria-hidden="true" />}
           </button>
-        </section>
+          <button
+            className="sk-iconbtn"
+            data-tour="settings"
+            aria-label="Settings"
+            onClick={props.onOpenSettings}
+          >
+            <GearIcon />
+          </button>
         </div>
+      </header>
 
-        {/* The instruments under the stage. `display: contents` in portrait, so
-            this box is invisible to the layout there and only becomes a real
-            column when a phone on its side needs the parts side by side. */}
-        <div className="sk-fold-rest">
+      <section className="sk-stage">
+        {/* The hero belongs to the creature: touching it plays with him and
+            goes nowhere. The honorific below is the door to the collection. */}
+        <div className="sk-hero">
+          <Hero stats={stats} tier={tier} onSea={skin === "deep" ? openCollection : undefined} />
+        </div>
+        {skin === "deep" && (
           <button
-            className="sk-stats"
-            data-tour="widgets"
-            aria-label="Practice stats — open your account"
-            onClick={props.onOpenAccount}
-          >
-            <span className="sk-stat">
-              <span className="sk-label">Streak</span>
-              <strong className="sk-stat-num">
-                {stats.streak}
-                <em>d</em>
-              </strong>
-            </span>
-            <span className="sk-stat">
-              <span className="sk-label">This week</span>
-              <strong className="sk-stat-num">{fmtMin(stats.weekMin)}</strong>
-            </span>
-            {/* Today's quests — the classic home's third widget, same fraction. */}
-            <span className="sk-stat">
-              <span className="sk-label">Today's quests</span>
-              <strong className="sk-stat-num">
-                {questsDone}/{quests.length}
-              </strong>
-            </span>
-          </button>
-
-          {/* What's being worked towards, right above the pill that starts it. */}
-          {next && (
-            <button className="sk-card sk-next" onClick={openCollection}>
-              <div className="sk-next-text">
-                <span className="sk-label">Next — {next.names[skin]}</span>
-                <span className="sk-next-frac">
-                  {Math.floor(milestoneValue(next, stats))}/{next.threshold}
-                  {next.axis === "hours" ? "h" : " days"}
-                </span>
-              </div>
-              <div className="sk-track" aria-hidden="true">
-                <span
-                  style={{
-                    width: `${Math.round((milestoneValue(next, stats) / next.threshold) * 100)}%`,
-                  }}
-                />
-              </div>
-            </button>
-          )}
-
-          {/* Sign-in invite when the account isn't connected (streak/XP/quests
-              live there), else nothing — the stat row is the account's door. */}
-          {!signedIn && (
-            <button className="sk-signin" onClick={props.onSignIn}>
-              <span className="sk-signin-icon" aria-hidden="true">
-                <PersonIcon filled />
-              </span>
-              <span className="sk-signin-text">
-                <strong>Sign in</strong>
-                <span>Track your streak, XP &amp; quests</span>
-              </span>
-              <ChevronRightIcon />
-            </button>
-          )}
-
-          <button
-            className="sk-cta"
-            data-tour="play"
+            className="sk-customize"
             onClick={() => {
               tapLight();
-              props.onOpenKaraoke();
+              setCustomizeOpen(true);
             }}
+            aria-label="Customize your Inky"
           >
-            Start practicing
+            Your Inky
           </button>
-        </div>
+        )}
+        <button
+          className="sk-rank"
+          onClick={openCollection}
+          aria-label={
+            denWaiting ? "Open your collection — something is waiting" : "Open your collection"
+          }
+        >
+          <span className="sk-label">{meta.axisLabel}</span>
+          <span className="sk-rank-name">
+            {heroRankName(skin, stats)}
+            <ChevronRightIcon />
+          </span>
+          {denWaiting && <span className="sk-den-waiting" aria-hidden="true" />}
+        </button>
+      </section>
       </div>
+
+      <button
+        className="sk-stats"
+        data-tour="widgets"
+        aria-label="Practice stats — open your account"
+        onClick={props.onOpenAccount}
+      >
+        <span className="sk-stat">
+          <span className="sk-label">Streak</span>
+          <strong className="sk-stat-num">
+            {stats.streak}
+            <em>d</em>
+          </strong>
+        </span>
+        <span className="sk-stat">
+          <span className="sk-label">This week</span>
+          <strong className="sk-stat-num">{fmtMin(stats.weekMin)}</strong>
+        </span>
+        {/* Today's quests — the classic home's third widget, same fraction. */}
+        <span className="sk-stat">
+          <span className="sk-label">Today's quests</span>
+          <strong className="sk-stat-num">
+            {questsDone}/{quests.length}
+          </strong>
+        </span>
+      </button>
+
+      {/* What's being worked towards, right above the pill that starts it. */}
+      {next && (
+        <button className="sk-card sk-next" onClick={openCollection}>
+          <div className="sk-next-text">
+            <span className="sk-label">Next — {next.names[skin]}</span>
+            <span className="sk-next-frac">
+              {Math.floor(milestoneValue(next, stats))}/{next.threshold}
+              {next.axis === "hours" ? "h" : " days"}
+            </span>
+          </div>
+          <div className="sk-track" aria-hidden="true">
+            <span
+              style={{
+                width: `${Math.round((milestoneValue(next, stats) / next.threshold) * 100)}%`,
+              }}
+            />
+          </div>
+        </button>
+      )}
+
+      {/* Sign-in invite when the account isn't connected (streak/XP/quests
+          live there), else nothing — the stat row is the account's door. */}
+      {!signedIn && (
+        <button className="sk-signin" onClick={props.onSignIn}>
+          <span className="sk-signin-icon" aria-hidden="true">
+            <PersonIcon filled />
+          </span>
+          <span className="sk-signin-text">
+            <strong>Sign in</strong>
+            <span>Track your streak, XP &amp; quests</span>
+          </span>
+          <ChevronRightIcon />
+        </button>
+      )}
+
+      <button
+        className="sk-cta"
+        data-tour="play"
+        onClick={() => {
+          tapLight();
+          props.onOpenKaraoke();
+        }}
+      >
+        Start practicing
+      </button>
 
       <TodayCard
         onOpen={props.onOpenPracticeSet}
