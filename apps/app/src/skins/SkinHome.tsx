@@ -332,10 +332,9 @@ export function SkinHome(props: SkinHomeProps) {
         </section>
         </div>
 
-        {/* The instruments under the stage. `display: contents` normally, so
-            this box is invisible to the layout; a phone on its side turns it
-            into a real column and moves it BELOW the pill (skins.css §5z) —
-            ~390px of height cannot hold it between the sea and the pill. */}
+        {/* The instruments under the stage. `display: contents` in portrait, so
+            this box is invisible to the layout there and only becomes a real
+            column when a phone on its side needs the parts side by side. */}
         <div className="sk-fold-rest">
           <button
             className="sk-stats"
@@ -398,18 +397,17 @@ export function SkinHome(props: SkinHomeProps) {
             </button>
           )}
 
+          <button
+            className="sk-cta"
+            data-tour="play"
+            onClick={() => {
+              tapLight();
+              props.onOpenKaraoke();
+            }}
+          >
+            Start practicing
+          </button>
         </div>
-
-        <button
-          className="sk-cta"
-          data-tour="play"
-          onClick={() => {
-            tapLight();
-            props.onOpenKaraoke();
-          }}
-        >
-          Start practicing
-        </button>
       </div>
 
       <TodayCard

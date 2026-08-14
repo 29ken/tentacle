@@ -608,6 +608,14 @@ html[data-skin="deep"] .sk-hero > .inky {
   grid-template-rows: 100%;
 }
 
+/* Side-by-side (a phone on its side, skins.css): the water keeps its bleed off
+   the left edge but stops at the column it now shares with the instruments. */
+@media (orientation: landscape) and (max-height: 560px) {
+  html[data-skin="deep"] .sk-banner {
+    margin-right: 0;
+  }
+}
+
 /* On a short screen the water's own inset comes in with everything else. */
 @media (max-height: 700px) {
   html[data-skin="deep"] .sk-banner {
