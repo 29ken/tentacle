@@ -67,6 +67,11 @@ export const SCOPED_BASES = [
   // list is a capped cache). Same reasoning.
   "tentacle.deep.awards.v1",
   "tentacle.deep.glimmers.v1",
+  // How this player dressed Inky. It was a bare global key while the look was
+  // considered a device preference, so a shared device showed everyone the same
+  // customised Inky; now that it syncs with the account it must be scoped like
+  // the rest of their data.
+  "tentacle.deep.look.v1",
 ] as const;
 
 /** The slice of the Storage API we use (injectable for tests). */

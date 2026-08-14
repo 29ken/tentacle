@@ -7,29 +7,35 @@
  * hatched again, the first encounter played again, and rungs already retrieved
  * queued fresh ceremonies. A once-ever beat has to be once-ever per *player*.
  *
- * Every merge here is a UNION that only ever adds: a beat seen on any device is
- * seen, a collected honor stays collected, an award is never un-awarded. That
- * matches the ladders' own earned-stays-earned contract, and it means a stale
- * device coming back online can't undo anything.
+ * Progress merges here are a UNION that only ever adds: a beat seen on any
+ * device is seen, a collected honor stays collected, an award is never
+ * un-awarded. That matches the ladders' own earned-stays-earned contract, and
+ * it means a stale device coming back online can't undo anything.
  *
- * Inky's LOOK is deliberately not here — it's a display preference, device-local
- * like the skin and theme (see useInkyLook). What he WEARS is different: an
- * accessory was bought with practice, so it travels with the player like any
- * other earned thing (see glimmers — only the spending is stored, the balance
- * derives itself).
+ * Inky's LOOK rides along too, and it is the exception to that rule. What he
+ * WEARS is earned — an accessory bought with practice, so ownership unions like
+ * everything else (see glimmers). Which of them he has ON is a choice, and a
+ * choice can't be unioned: one colourway at a time, one hat at a time. So the
+ * look travels as a single stamped artefact and the newest one wins (see
+ * mergeLook in useInkyLook). It is here rather than filed with the skin and the
+ * theme because a dressed Inky is the player's, not the device's.
  */
 import { emptyAwards, type AwardsState, type PieceProgress } from "./awards.ts";
 import { emptyLedger, type DeepLedger } from "./deepState.ts";
+import { defaultLook, mergeLook, normalizeLook, type SavedLook } from "./useInkyLook.ts";
 
 export interface DeepBackup {
   ledger: DeepLedger;
   awards: AwardsState;
   /** Accessory ids bought with glimmers. */
   unlocked: string[];
+  /** His colourway and face, with the stamp that decides which device's
+   *  version is the newer one. */
+  look: SavedLook;
 }
 
 export function emptyDeepBackup(): DeepBackup {
-  return { ledger: emptyLedger(), awards: emptyAwards(), unlocked: [] };
+  return { ledger: emptyLedger(), awards: emptyAwards(), unlocked: [], look: defaultLook() };
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
@@ -90,6 +96,10 @@ export function normalizeDeepBackup(data: unknown): DeepBackup {
       collected: strList(a.collected),
     },
     unlocked: strList(d.unlocked),
+    // Absent from a blob written before looks synced, which reads as "this
+    // account has never dressed him" — so the device's own look survives the
+    // first merge and is what gets uploaded.
+    look: normalizeLook(d.look),
   };
 }
 
@@ -145,5 +155,7 @@ export function mergeDeepBackups(a: DeepBackup, b: DeepBackup): DeepBackup {
     },
     // Bought on either device, owned on both — nothing is ever repossessed.
     unlocked: union(a.unlocked, b.unlocked),
+    // …but how he is DRESSED is a choice, not a holding: newest wins, whole.
+    look: mergeLook(a.look, b.look),
   };
 }

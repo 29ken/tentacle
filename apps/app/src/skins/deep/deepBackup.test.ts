@@ -18,6 +18,7 @@ interface BackupOver {
   ledger?: Partial<DeepBackup["ledger"]>;
   awards?: Partial<DeepBackup["awards"]>;
   unlocked?: string[];
+  look?: Partial<DeepBackup["look"]>;
 }
 
 function backup(over: BackupOver = {}): DeepBackup {
@@ -26,6 +27,7 @@ function backup(over: BackupOver = {}): DeepBackup {
     ledger: { ...e.ledger, ...over.ledger },
     awards: { ...e.awards, ...over.awards },
     unlocked: over.unlocked ?? e.unlocked,
+    look: { ...e.look, ...over.look },
   };
 }
 
@@ -91,6 +93,66 @@ describe("mergeDeepBackups", () => {
     expect(m.awards.scales["scale:D"]).toBe("2026-04-01");
     expect(m.awards.weekCount).toBe(5);
     expect(m.awards.lastWeek).toBe("2026-04-06");
+  });
+
+  it("dresses a fresh device from the account instead of resetting him", () => {
+    // The ask: customise Inky on one phone, sign in on another, find the same
+    // Inky. The second device has never touched him, so it must not win.
+    const dressed = backup({ look: { colorway: "coral", updatedAt: "2026-08-01T10:00:00.000Z" } });
+    const untouched = emptyDeepBackup();
+    for (const m of [mergeDeepBackups(untouched, dressed), mergeDeepBackups(dressed, untouched)]) {
+      expect(m.look.colorway).toBe("coral");
+      expect(m.look.updatedAt).toBe("2026-08-01T10:00:00.000Z");
+    }
+  });
+
+  it("takes the newer look whole — a look is a choice, not a pile", () => {
+    const older = backup({
+      look: { colorway: "coral", face: { eyes: "star", mouth: "grin", cheeks: "gold", hat: "crown", cosmetic: null }, updatedAt: "2026-08-01T10:00:00.000Z" },
+    });
+    const newer = backup({
+      look: { colorway: "kelp", face: { eyes: "wink", mouth: "smile", cheeks: "blush", hat: null, cosmetic: "glasses" }, updatedAt: "2026-08-02T09:00:00.000Z" },
+    });
+    for (const m of [mergeDeepBackups(older, newer), mergeDeepBackups(newer, older)]) {
+      // no blending: the crown does not survive onto the newer look
+      expect(m.look).toEqual(newer.look);
+    }
+  });
+
+  it("keeps a look saved before looks synced, but lets a dated one beat it", () => {
+    // An undated look on the device is a real customisation of unknown age…
+    const legacy = normalizeDeepBackup({ look: { colorway: "jelly" } });
+    expect(legacy.look.colorway).toBe("jelly");
+    expect(legacy.look.updatedAt).toBe("1970-01-01T00:00:00.000Z");
+    // …so it survives an account that never carried one…
+    expect(mergeDeepBackups(legacy, emptyDeepBackup()).look.colorway).toBe("jelly");
+    // …and yields to a look the player actually dated somewhere else.
+    const dated = backup({ look: { colorway: "rose", updatedAt: "2026-08-01T10:00:00.000Z" } });
+    expect(mergeDeepBackups(legacy, dated).look.colorway).toBe("rose");
+  });
+
+  it("reads a blob written before looks synced as 'never dressed'", () => {
+    const d = normalizeDeepBackup({ ledger: { adopted: "2026-01-01" }, unlocked: ["crown"] });
+    expect(d.look.updatedAt).toBeNull(); // so the device's own look wins the first merge
+    expect(d.look.colorway).toBe("ink");
+  });
+
+  it("owns every accessory but wears only the newest choice", () => {
+    // The two halves of "customised" pull apart here: what he OWNS unions
+    // (bought with practice), what he WEARS does not.
+    const a = backup({ unlocked: ["crown"], look: { colorway: "coral", updatedAt: "2026-08-01T10:00:00.000Z" } });
+    const b = backup({ unlocked: ["glasses"], look: { colorway: "kelp", updatedAt: "2026-08-02T10:00:00.000Z" } });
+    const m = mergeDeepBackups(a, b);
+    expect([...m.unlocked].sort()).toEqual(["crown", "glasses"]);
+    expect(m.look.colorway).toBe("kelp");
+  });
+
+  it("settles a same-instant tie the same way from both devices", () => {
+    // Otherwise each device keeps pushing its own look back at the other.
+    const t = "2026-08-01T10:00:00.000Z";
+    const a = backup({ look: { colorway: "coral", updatedAt: t } });
+    const b = backup({ look: { colorway: "kelp", updatedAt: t } });
+    expect(mergeDeepBackups(a, b).look).toEqual(mergeDeepBackups(b, a).look);
   });
 
   it("merging an empty backup in changes nothing (an account that never synced it)", () => {

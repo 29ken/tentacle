@@ -53,6 +53,7 @@ import {
   heroRankName,
   lightLevel,
   heroTier,
+  milestoneFrac,
   milestoneValue,
   nextMilestone,
 } from "./milestones.ts";
@@ -149,6 +150,7 @@ export function SkinHome(props: SkinHomeProps) {
 
   const recent = groupByPiece(runs).slice(0, 8);
   const next = nextMilestone(stats);
+  const nextFrac = next ? milestoneFrac(next, stats) : 0;
   const Hero = meta.hero;
 
   // Publish the size the hero actually draws him at, so the den can be exactly
@@ -364,9 +366,13 @@ export function SkinHome(props: SkinHomeProps) {
             </span>
           </div>
           <div className="sk-track" aria-hidden="true">
+            {/* A percentage alone vanishes on a phone: 2% of a tablet's bar is
+                a visible mark, 2% of a 344px one is three pixels. Any progress
+                at all is worth at least a round nub of colour; none stays
+                empty, so the bar never claims a day that wasn't practised. */}
             <span
               style={{
-                width: `${Math.round((milestoneValue(next, stats) / next.threshold) * 100)}%`,
+                width: nextFrac > 0 ? `max(12px, ${Math.round(nextFrac * 100)}%)` : 0,
               }}
             />
           </div>
