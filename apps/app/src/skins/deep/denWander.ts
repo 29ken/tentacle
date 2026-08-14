@@ -28,11 +28,12 @@ export interface Spot {
 export const WANDER_BOUNDS = { minX: 0.13, maxX: 0.87, minY: 0.24, maxY: 0.86 };
 
 /**
- * His height in vh — the single source shared with the CSS, which sizes him
- * `--inky-scale * DEN_INKY_VH`. Matching the home screen means matching a hero
- * that fills the fold (~42vh) at 88% of it.
+ * Fallback height in vh, for the one render before the home screen has ever
+ * published its own. Normally the den copies `--inky-home-vh` — the hero's
+ * MEASURED box — because the hero is elastic and a hat shrinks it, neither of
+ * which a constant can follow.
  */
-export const DEN_INKY_VH = 37;
+export const DEN_INKY_VH = 30;
 
 /** How much of his square canvas is actually ink, measured off the render. */
 const INK_W = 0.896;

@@ -209,7 +209,12 @@ export function Den({
     const measure = () => {
       const stage = scroller.current?.getBoundingClientRect();
       if (!stage) return;
-      const inkyPx = (DEN_INKY_VH / 100) * window.innerHeight * inkyScale(stats);
+      // the same number the CSS uses, read from the same place, so the band
+      // he may roam in can never disagree with the size he is drawn at
+      const vh =
+        parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--inky-home-vh")) ||
+        DEN_INKY_VH;
+      const inkyPx = (vh / 100) * window.innerHeight;
       const next = boundsFor(inkyPx, stage.width, stage.height);
       setBounds((b) =>
         b.minX === next.minX && b.maxX === next.maxX && b.minY === next.minY && b.maxY === next.maxY ? b : next,
@@ -286,7 +291,6 @@ export function Den({
           // screen. This cameo used to be a flat clamp, which meant a
           // hatchling and a 300-hour Inky were the same size on the ledge.
           "--inky-scale": inkyScale(stats),
-          "--den-inky-vh": DEN_INKY_VH,
         } as CSSProperties
       }
     >
