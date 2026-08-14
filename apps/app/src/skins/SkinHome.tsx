@@ -18,7 +18,7 @@
  * it and each skins/<id>.css colors it. Data comes from the same stores the
  * classic home reads — nothing new is persisted.
  */
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { type LibraryScore } from "../api/client.ts";
 import { community, type Post } from "../api/community.ts";
 import { fetchPracticePlan, type StudentPlanOut } from "../api/student.ts";
@@ -170,6 +170,21 @@ export function SkinHome(props: SkinHomeProps) {
   const recent = groupByPiece(runs).slice(0, 8);
   const next = nextMilestone(stats);
   const Hero = meta.hero;
+
+  // Publish the size the hero actually draws him at, so the den can be exactly
+  // the same rather than approximately. Measuring beats deriving: the hero is
+  // elastic (it takes whatever the fold leaves), and a hat shrinks him here to
+  // make headroom — a rule the den has no equivalent of. Copying the rendered
+  // box inherits both for free. No dependency list: it re-reads on every
+  // render, which is when any of that can have changed.
+  useLayoutEffect(() => {
+    const sw = document.querySelector(".inky-hero .inky-swim");
+    if (!sw) return;
+    const h = sw.getBoundingClientRect().height;
+    if (h > 0) {
+      document.documentElement.style.setProperty("--inky-home-vh", String((h / window.innerHeight) * 100));
+    }
+  });
 
   // The Deep adopts on first home render (idempotent): existing progress is
   // backfilled as already-collected so the den never queues a ceremony spam.
