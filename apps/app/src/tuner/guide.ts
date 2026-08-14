@@ -1,23 +1,24 @@
 /**
  * What to actually DO about the note you're hearing.
  *
- * The meter answers "how wrong am I" — which is the right answer for a player
- * who already knows how to tune, and useless to a beginner. They can see they
- * are 30 cents flat and still not know which peg to touch or which way it goes.
- * This turns the same reading into an instruction.
+ * The meter answers "how wrong am I" — the right answer for a player who
+ * already knows how to tune, and useless to a beginner. They can see they are
+ * 30 cents flat and still not know which peg to touch or which way it goes.
+ * This turns the same reading into an instruction, rendered over a drawing of
+ * the instrument (GuidedTune) with the control they need lit up.
  *
- * Two deliberate choices, both about not being confidently wrong:
+ * Direction is told two different ways, on purpose:
  *
- * 1. It says TIGHTEN or LOOSEN, never "turn the peg clockwise". Which rotation
- *    raises the pitch depends on which side of the scroll the peg sits and how
- *    the string was wound, so a rotation instruction is right for half of them
- *    and backwards for the rest. Tighten/loosen is true for every peg on every
- *    one of the four instruments.
+ * * A FINE TUNER is a screw, so rotation is unambiguous: righty-tighty, for
+ *   every fine tuner on every instrument. The label says "to the right".
+ * * A PEG is not. Which rotation raises pitch depends on which side of the
+ *   scroll it sits, so the label says TIGHTEN or LOOSEN — true for every peg —
+ *   and the DRAWING carries the direction as an arrow on the correct side.
  *
- * 2. It sends small corrections to the FINE TUNER, not the peg. Nearly every
- *    school instrument has them, they are what they are for, and a beginner who
- *    reaches for a peg to fix 8 cents usually ends up further out than they
- *    started — or snaps the string.
+ * Small corrections go to the fine tuner when the instrument has them: nearly
+ * every school instrument does, they are what they are for, and a beginner who
+ * reaches for a peg to fix 8 cents usually ends up further out than they
+ * started — or snaps the string.
  */
 import type { StringInstrument } from "../state/useInstrument.ts";
 
@@ -78,8 +79,14 @@ export function stringLabel(name: string): string {
 
 /**
  * The instruction for a reading. `cents` is signed: negative = flat (too low).
+ * `fineTuners` — whether this instrument has them (the player's own toggle);
+ * without them every correction is a peg correction.
  */
-export function guidance(cents: number, stringName: string): TuneGuidance {
+export function guidance(
+  cents: number,
+  stringName: string,
+  fineTuners = true,
+): TuneGuidance {
   const label = stringLabel(stringName);
   const off = Math.abs(cents);
 
@@ -87,15 +94,30 @@ export function guidance(cents: number, stringName: string): TuneGuidance {
     return { action: "in-tune", tool: "fine-tuner", label: `${label} is in tune`, cents };
   }
 
-  const tool: TuneTool = off <= FINE_TUNER_CENTS ? "fine-tuner" : "peg";
-  const where = tool === "fine-tuner" ? `${label} fine tuner` : `${label} peg`;
+  const tool: TuneTool = fineTuners && off <= FINE_TUNER_CENTS ? "fine-tuner" : "peg";
 
-  // "A little" vs nothing: the size of the move matters more to a beginner than
-  // the number does, and it's the difference between a nudge and a real turn.
-  const amount = tool === "fine-tuner" ? " a little" : "";
-
-  if (cents < 0) {
-    return { action: "tighten", tool, label: `Too low — tighten the ${where}${amount}`, cents };
+  if (tool === "fine-tuner") {
+    // A screw: rotation is safe to name, and "which way do I twist" is the
+    // whole question. Righty-tighty raises pitch on every fine tuner made.
+    return cents < 0
+      ? {
+          action: "tighten",
+          tool,
+          label: `Too low — turn the ${label} fine tuner to the right a little`,
+          cents,
+        }
+      : {
+          action: "loosen",
+          tool,
+          label: `Too high — turn the ${label} fine tuner to the left a little`,
+          cents,
+        };
   }
-  return { action: "loosen", tool, label: `Too high — loosen the ${where}${amount}`, cents };
+
+  // A peg: tighten/loosen only. The drawing shows the way with an arrow on the
+  // correct side; naming a rotation here would be right for half the pegs on
+  // the instrument and backwards for the rest.
+  return cents < 0
+    ? { action: "tighten", tool, label: `Too low — tighten the ${label} peg`, cents }
+    : { action: "loosen", tool, label: `Too high — loosen the ${label} peg`, cents };
 }

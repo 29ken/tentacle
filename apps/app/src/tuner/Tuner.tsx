@@ -188,6 +188,8 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
   const onLadder = useFoundation((s) => s.active);
   const chosenLayout = useTunerLayout((s) => s.chosen);
   const chooseLayout = useTunerLayout((s) => s.choose);
+  const fineTuners = useTunerLayout((s) => s.fineTuners);
+  const setFineTuners = useTunerLayout((s) => s.setFineTuners);
   const layout = chosenLayout ?? defaultLayout({ onFoundationLadder: onLadder });
   // The string the guided view is working on. Null = follow what's being heard;
   // a tap pins it, which is what rescues an instrument too far out to guess.
@@ -233,6 +235,8 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
             onPickString={setPinnedMidi}
             cents={guidedCents}
             listening={running}
+            fineTuners={fineTuners}
+            onToggleFineTuners={setFineTuners}
           />
           <div className="row" style={{ marginTop: 14, justifyContent: "center" }}>
             <button
