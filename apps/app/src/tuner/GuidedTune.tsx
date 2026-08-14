@@ -209,43 +209,33 @@ function Violin({
       <path d="M 100 60 L 140 60 L 136 150 L 104 150 Z" fill={WOOD} />
       <path d="M 108 64 L 132 64 L 129 148 L 111 148 Z" fill={CHANNEL} />
 
-      {/* ── Scroll, front view. From the front you see the volute's stacked
-             TURNS, not its eyes (those face sideways): a rounded tip, two
-             winding tiers each wider than the last, and the broad ears at the
-             bottom overhanging the pegbox cheeks. A centre ridge and a ledge
-             at each step read as the spiral winding outward. ── */}
+      {/* ── Scroll, copied from the reference construction: two pairs of
+             angular side fins (the volute's turns seen edge-on — upper pair
+             narrower, lower pair wider), a central column with a rounded top
+             that flares downward IN FRONT of the fins, and a rounded foot
+             wider than the pegbox. ── */}
+      {/* The fins, behind the column. */}
+      <g fill={WOOD}>
+        <path d="M 120 14 L 146 18 Q 152 19 152 24 L 152 26 Q 152 31 146 31 L 120 31 Z" />
+        <path d="M 120 14 L 94 18 Q 88 19 88 24 L 88 26 Q 88 31 94 31 L 120 31 Z" />
+        <path d="M 120 33 L 149 37 Q 155 38 155 44 L 155 46 Q 155 52 149 52 L 120 52 Z" />
+        <path d="M 120 33 L 91 37 Q 85 38 85 44 L 85 46 Q 85 52 91 52 L 120 52 Z" />
+      </g>
+      {/* The column: rounded top, flaring down over the fins. */}
       <path
-        d="M 120 4
-           C 127 4 131 9 131 14
-           L 131 18
-           L 124 20
-           C 134 21 139 26 139 33
-           L 139 37
-           L 130 39
-           C 143 40 148 46 148 55
-           L 148 58
-           C 148 64 143 67 136 67
-           L 104 67
-           C 97 67 92 64 92 58
-           L 92 55
-           C 92 46 97 40 110 39
-           L 101 37
-           L 101 33
-           C 101 26 106 21 116 20
-           L 109 18
-           L 109 14
-           C 109 9 113 4 120 4 Z"
+        d="M 109 9
+           Q 109 2 116 2
+           L 124 2
+           Q 131 2 131 9
+           C 132 25 136 43 141 60
+           L 99 60
+           C 104 43 108 25 109 9 Z"
         fill={WOOD}
         stroke={WOOD_EDGE}
-        strokeWidth={1.5}
+        strokeWidth={2}
       />
-      {/* The winding, read as crisp ledges where each turn steps out, plus the
-          centre ridge of the spiral's spine. */}
-      <g stroke={WOOD_EDGE} strokeWidth={2} opacity={0.8} strokeLinecap="round">
-        <line x1={109} y1={19} x2={131} y2={19} />
-        <line x1={101} y1={38} x2={139} y2={38} />
-      </g>
-      <line x1={120} y1={7} x2={120} y2={64} stroke={WOOD_EDGE} strokeWidth={3} opacity={0.5} />
+      {/* The foot, wider than the pegbox it sits on. */}
+      <rect x={91} y={54} width={58} height={13} rx={6.5} fill={WOOD} />
 
       {/* Pegs (under the strings, so the string passes over its peg). */}
       {strings.map((s, i) => (
@@ -321,7 +311,6 @@ function Violin({
 
       {/* Chin rest, tucked in beside the tailpiece on the lower right. */}
       <ellipse cx={172} cy={506} rx={33} ry={24} fill={EBONY} stroke="#2c2620" strokeWidth={1.5} />
-      <ellipse cx={174} cy={504} rx={22} ry={15} fill="none" stroke="#332c25" strokeWidth={2} />
 
       {/* Tailpiece — and the fine tuners, whenever the player has them. */}
       <path d="M 96 446 L 144 446 L 134 522 Q 120 534 106 522 Z" fill={EBONY} />
