@@ -25,6 +25,7 @@ import {
   type DeepBackup,
 } from "../skins/deep/deepBackup.ts";
 import { useDeepState } from "../skins/deep/deepState.ts";
+import { lookSnapshot, useInkyLook } from "../skins/deep/useInkyLook.ts";
 import { registerRestoreChannel, useSyncStatus } from "./syncStatus.ts";
 import { useCommunityAuth } from "./useCommunityAuth.ts";
 import {
@@ -42,7 +43,9 @@ import {
   type Persisted,
 } from "./useGamification.ts";
 
-const SNAPSHOT_VERSION = 2;
+// v3 added Inky's look to the deep backup. Nothing reads this number — every
+// field is normalized defensively — it's here to date a blob when debugging.
+const SNAPSHOT_VERSION = 3;
 /** This module's restore channel — anything gated on "the account has landed"
  *  waits for it (see syncStatus). Registered at module load, so a reader that
  *  asks before the first pull even starts still waits. */
@@ -56,9 +59,10 @@ export interface PracticeSnapshot {
   runs: PracticeRun[];
   sheets: SheetMap;
   gamify: Persisted;
-  /** The Deep's ceremony ledger + honors. Progress, not decoration: it lives
-   *  here so a once-ever beat (the hatch, the first encounter) is once-ever for
-   *  the PLAYER instead of once per device they sign into. */
+  /** The Deep's ceremony ledger, honors, and how Inky is dressed. Progress
+   *  lives here so a once-ever beat (the hatch, the first encounter) is
+   *  once-ever for the PLAYER instead of once per device they sign into; his
+   *  look lives here because the Inky they made is theirs, not the device's. */
   deep: DeepBackup;
 }
 
@@ -89,6 +93,7 @@ function localSnapshot(): PracticeSnapshot {
         collected: a.collected,
       },
       unlocked: g.unlocked,
+      look: lookSnapshot(),
     },
   };
 }
@@ -154,6 +159,7 @@ function applySnapshot(s: PracticeSnapshot): void {
   useDeepState.getState().hydrate(s.deep.ledger);
   useDeepAwards.getState().hydrate(s.deep.awards);
   useGlimmers.getState().hydrate(s.deep.unlocked);
+  useInkyLook.getState().hydrate(s.deep.look);
 }
 
 /** Push a snapshot with optimistic concurrency. On a 409 — another device wrote
@@ -261,6 +267,9 @@ export function usePracticeSync(): void {
     const unsubDeep = useDeepState.subscribe(schedule);
     const unsubAwards = useDeepAwards.subscribe(schedule);
     const unsubWallet = useGlimmers.subscribe(schedule);
+    // Dressing him is a change the player made and expects to find waiting on
+    // their other device, so it uploads like anything else.
+    const unsubLook = useInkyLook.subscribe(schedule);
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
       unsubHistory();
@@ -268,6 +277,7 @@ export function usePracticeSync(): void {
       unsubDeep();
       unsubAwards();
       unsubWallet();
+      unsubLook();
     };
   }, [token]);
 }
