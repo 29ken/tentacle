@@ -29,27 +29,6 @@ html[data-skin] {
   --shape-l: 24px;
   --shape-xl: 28px;
 
-  /* The home's vertical rhythm, as one dial. It gives a little on a short
-     screen so the fold below has something to spend before the picture pays
-     for all of it — but stays in a range where 18 and 13 read as the same
-     spacing decision, not as two different designs. */
-  --sk-gap: clamp(13px, 2.1vh, 18px);
-  /* The page's own top padding (The Deep moves it onto the banner instead). */
-  --sk-pad-top: calc(14px + env(safe-area-inset-top, 0px));
-  /* What the tab bar takes off the bottom of the viewport: --nav-h plus the
-     5px of padding and border it carries under a skin. */
-  --sk-nav-space: calc(var(--nav-h) + 5px + env(safe-area-inset-bottom, 0px));
-  /* The pill's clearance above that bar — the fold stops here. */
-  --sk-fold-breath: 14px;
-  /* The pill's height, as a token: the landscape-phone banner (§5z) has to
-     subtract it, so the number must live in one place. */
-  --sk-cta-h: 54px;
-  /* How far the hero may stretch to absorb the difference. The floor keeps the
-     creature legible on a small phone; the ceiling stops a tablet from turning
-     the home into one enormous portrait. */
-  --sk-hero-min: clamp(88px, 13vh, 200px);
-  --sk-hero-max: min(52vh, 520px);
-
   /* Depth = glow. Skins tint --glow-hero; these stay structural. */
   --elev-1: 0 0 0 1px color-mix(in srgb, var(--md-outline-variant) 55%, transparent),
     0 8px 30px -18px var(--glow-hero);
@@ -176,84 +155,10 @@ html[data-skin] .segmented {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--sk-gap);
+  gap: 18px;
   min-height: 100dvh;
-  padding: var(--sk-pad-top) 18px 0;
+  padding: calc(14px + env(safe-area-inset-top, 0px)) 18px 0;
   isolation: isolate;
-}
-
-/* ---- 5a. The fold — the first screen ends at the pill --------------------
-   Everything from the wordmark down to "Start practicing" is one block sized
-   to the screen above the tab bar, so the pill lands on the opening screen of
-   every device instead of hanging under the bar on a short phone or floating
-   halfway up a tablet.
-
-   The trick is that only ONE member of the block is elastic — the hero. A
-   screen 100px shorter takes those 100px out of the picture; the gaps, the
-   cards and the pill keep the sizes they were designed with, which is what
-   stops "it fits" from turning into squashed or stretched spacing.
-
-   (The two screens that can't be met this way — the smallest phones and any
-   phone on its side — are handled at the end of this section.) */
-.sk-fold {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sk-gap);
-  min-height: calc(100dvh - var(--sk-pad-top) - var(--sk-nav-space) - var(--sk-fold-breath));
-}
-
-/* The elastic chain: the banner hands its slack down to the stage, the stage
-   to the hero. min-height:0 at every link — a flex item's automatic minimum is
-   its content, and without this the picture would refuse to shrink at all. */
-.sk-fold > .sk-banner {
-  flex: 1 1 auto;
-  min-height: 0;
-}
-.sk-banner > .sk-stage {
-  flex: 1 1 auto;
-  min-height: 0;
-  /* Once the hero hits its ceiling (a tablet), the leftover height becomes air
-     around the stage rather than a gap somewhere odd further down. */
-  justify-content: center;
-}
-.sk-stage > .sk-hero {
-  flex: 1 1 auto;
-  min-height: var(--sk-hero-min);
-  max-height: var(--sk-hero-max);
-}
-
-/* The drawn heroes are width-driven — a viewBox capped at 340px wide — so a
-   taller box would only pad the drawing out and push the honorific away from
-   it. They take a tighter ceiling and let the stage hold the extra air, which
-   keeps the object and its name together. The Deep's hero is a photographed
-   water column and genuinely wants the height. */
-html[data-skin]:not([data-skin="deep"]) {
-  --sk-hero-max: 300px;
-}
-
-/* The instruments are a plain part of the column until the screen turns on its
-   side (bottom of this section) — this box exists only to be a column then. */
-.sk-fold-rest {
-  display: contents;
-}
-
-/* From 700px the tab bar becomes a floating dock, lifted off the bottom edge
-   (styles.css) — it eats more of the screen than the full-bleed bar does. */
-@media (min-width: 700px) {
-  html[data-skin] {
-    --sk-nav-space: calc(var(--nav-h) + 18px + env(safe-area-inset-bottom, 0px));
-  }
-  /* And it doesn't SPAN the screen: on a phone the full-bleed bar is the
-     curtain the next section hides behind, but beside a floating dock the page
-     shows through — "Today" was visible under the pill. So wherever the dock
-     exists, the section after the pill is pushed to start exactly at the
-     screen's bottom edge: the first screen ends at "Start practicing" and
-     nothing else, and the next section enters only when scrolled to.
-     (The margin is the fold line → screen bottom distance, minus the column
-     gap the flexbox adds on its own.) */
-  .sk-fold {
-    margin-bottom: calc(var(--sk-nav-space) + var(--sk-fold-breath) - var(--sk-gap));
-  }
 }
 
 /* Atmosphere canvas — each skin paints its world onto this fixed layer. */
@@ -316,20 +221,6 @@ html[data-skin]:not([data-skin="deep"]) {
     width: 36px;
     height: 36px;
   }
-  /* At this width it is the small-caps TRACKING that wraps a label onto a
-     second line — a line that then costs the fold 16px it hasn't got. Tighten
-     the letter-spacing rather than the layout, and each label stays a label. */
-  .sk-label {
-    letter-spacing: 0.06em;
-    font-size: 10.5px;
-  }
-  .sk-stat .sk-label {
-    letter-spacing: 0.02em;
-    font-size: 10px;
-  }
-  .sk-signin-text span {
-    font-size: 11.5px;
-  }
 }
 
 .sk-dot {
@@ -361,23 +252,16 @@ html[data-skin]:not([data-skin="deep"]) {
 }
 
 .sk-hero {
-  position: relative;
   width: min(100%, 340px);
   padding: 0;
   border: none;
   background: none;
   cursor: pointer;
 }
-/* The art is painted INTO the box, not what sizes it: the box's height comes
-   from the fold now, and an absolutely-placed child can't argue with it. The
-   drawing keeps its own proportions inside — every hero carries a viewBox, so
-   the default xMidYMid meet centres and scales it to fit. */
-.sk-hero > svg {
-  position: absolute;
-  inset: 0;
+.sk-hero svg {
   display: block;
   width: 100%;
-  height: 100%;
+  height: auto;
 }
 /* (the hero is a stage, not a button — see .sk-rank for the way in) */
 
@@ -480,8 +364,7 @@ html[data-skin]:not([data-skin="deep"]) {
 
 /* The one loud pill. */
 .sk-cta {
-  flex: none;
-  height: var(--sk-cta-h);
+  height: 54px;
   border: none;
   border-radius: var(--shape-full);
   background: var(--md-on-surface);
@@ -1138,177 +1021,6 @@ button.sk-plan-seg {
   width: 100%;
   height: 100%;
   object-fit: cover;
-}
-
-/* ---- 5z. The fold on a screen that hasn't got the height -----------------
-   These sit at the END of the home section on purpose: they adjust rules
-   defined above and this file's overrides win by source order. */
-
-/* The smallest phones, and any phone on its side: the register steps down with
-   the screen rather than letting the picture pay for all of it. These are
-   sizes the type scale already uses one rung lower, so it reads as the same
-   design at a smaller size — not as a squeeze. */
-@media (max-height: 700px) {
-  html[data-skin] {
-    --sk-gap: 11px;
-    --sk-hero-min: 68px;
-    --sk-fold-breath: 10px;
-    --sk-cta-h: 50px;
-  }
-  .sk-stage {
-    gap: 4px;
-  }
-  .sk-stats {
-    padding-top: 0;
-  }
-  /* The honorific goes on ONE line — "DEPTH  Twilight Zone" reads the same way
-     stacked or in a row, and the row is 23px the picture keeps. */
-  .sk-rank {
-    flex-direction: row;
-    align-items: baseline;
-    gap: 8px;
-    padding: 2px 10px 4px;
-  }
-  .sk-rank-name {
-    font-size: 24px;
-  }
-  .sk-rank-name svg {
-    width: 17px;
-    height: 17px;
-  }
-  .sk-stat-num {
-    font-size: 22px;
-  }
-  /* The cards keep their shape, on a tighter inset. */
-  .sk-card {
-    gap: 7px;
-    padding: 12px 14px;
-  }
-  .sk-signin {
-    padding: 9px 14px;
-  }
-  .sk-signin-icon {
-    width: 30px;
-    height: 30px;
-  }
-}
-
-/* A phone on its side has ~390px of height: even with the picture at nothing,
-   header + stats + milestone + pill stack past 300px and cannot all sit above
-   the fold. The column NEVER splits sideways — the sea keeps the full width
-   and the pill sits directly under it; it is the instruments (stats, next,
-   sign-in) that give way, moving BELOW the pill onto the next screen. The
-   first screen is sea → "Start practicing", exactly.
-
-   The banner takes an explicit height here instead of flex slack: with the
-   instruments after the pill inside the same block, min-height stretching
-   would hand the surplus to the wrong members. (No iPad reaches this media —
-   landscape there is 768px tall and stacks like a phone in portrait.) */
-@media (orientation: landscape) and (max-height: 560px) {
-  html[data-skin] {
-    /* He may be small on a screen this short — but present. */
-    --sk-hero-min: 40px;
-  }
-  .sk-fold {
-    min-height: 0;
-    /* The seam after the pill is carried by .sk-fold-rest's margin here (the
-       instruments now sit between the pill and "Today"), not the fold's own. */
-    margin-bottom: 0;
-  }
-  .sk-fold > .sk-banner {
-    flex: none;
-    height: calc(
-      100dvh - var(--sk-pad-top) - var(--sk-nav-space) - var(--sk-fold-breath) - var(--sk-cta-h) -
-        var(--sk-gap)
-    );
-  }
-  /* Visual order: sea, pill, then the instruments (DOM order is unchanged). */
-  .sk-fold > .sk-cta {
-    order: 1;
-  }
-  .sk-fold-rest {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sk-gap);
-    order: 2;
-    /* Start exactly at the screen's bottom edge — the same fold rule the dock
-       breakpoint enforces (§5a): nothing after the pill on the first screen. */
-    margin-top: calc(var(--sk-nav-space) + var(--sk-fold-breath) - var(--sk-gap));
-  }
-}
-
-/* ---- 5z2. The seam, done properly where the browser can ------------------
-   The hard seam above (a full nav-space of blank page after the pill) keeps
-   the first screen clean, but the blank scrolls into view as dead space —
-   "too much space between Start practicing and Today". Where scroll-driven
-   animations exist (Safari 26+, Chrome 115+), the curtain is drawn the right
-   way instead: the next sections sit at the NORMAL column gap and are simply
-   invisible until the page actually scrolls, fading in over the first ~80px
-   of travel. At rest the first screen still ends at "Start practicing", and
-   once you scroll there is no dead span between the pill and Today. Browsers
-   without the feature keep the hard seam: correct either way.
-
-   Two animations on one timeline, deliberately:
-   · The fade animates ONLY opacity, so it stays off the main thread (WebKit
-     composites opacity; adding any discrete property to the same keyframes
-     would drag the whole effect onto the main thread, and a fast flick on a
-     real device would show the sections popping in late). Opacity-0 content
-     also stays in the accessibility tree and the tab order — a keyboard or
-     VoiceOver user moving past the pill lands on Today's controls, and the
-     focus scroll itself draws the curtain open. (visibility:hidden would
-     silently skip them, with no focus to trigger the reveal.)
-   · The tap guard is its own discrete pointer-events animation: none at
-     rest, flipping to auto ~4px into the scroll — so the invisible sections
-     can't catch a stray tap near the pill, but are interactive as soon as
-     the page is actually moving. The fade holds at 0 until ~16px so those
-     first armed pixels are still invisible-but-scrolling, not a ghost. */
-@media (min-width: 700px) {
-  @supports (animation-timeline: scroll(root)) {
-    .sk-fold {
-      margin-bottom: 0;
-    }
-    .sk-home > .sk-today-sec,
-    .sk-home > .sk-spot-sec {
-      animation:
-        sk-fold-reveal linear both,
-        sk-fold-arm linear both;
-      animation-timeline: scroll(root), scroll(root);
-      animation-range: 0px 80px, 0px 80px;
-    }
-  }
-}
-/* The landscape phone's below-the-pill instruments get the same treatment. */
-@media (orientation: landscape) and (max-height: 560px) {
-  @supports (animation-timeline: scroll(root)) {
-    .sk-fold-rest {
-      margin-top: 0;
-      animation:
-        sk-fold-reveal linear both,
-        sk-fold-arm linear both;
-      animation-timeline: scroll(root), scroll(root);
-      animation-range: 0px 80px, 0px 80px;
-    }
-  }
-}
-@keyframes sk-fold-reveal {
-  0%,
-  20% {
-    opacity: 0;
-  }
-  100% {
-    opacity: 1;
-  }
-}
-@keyframes sk-fold-arm {
-  /* Discrete interpolation flips halfway between keyframes: none→auto at 5%
-     of the 80px range = ~4px of scroll. */
-  0% {
-    pointer-events: none;
-  }
-  10%,
-  100% {
-    pointer-events: auto;
-  }
 }
 
 /* ---- 6. The collection --------------------------------------------------- */
