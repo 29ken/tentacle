@@ -325,13 +325,6 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
       </div>
 
       {error && <p className="status-bad mono">{error}</p>}
-
-      {layout === "meter" && (
-      <p className="hint">
-        Detection runs on-device: pitchy (MPM) with a pitchfinder (YIN) octave cross-check,
-        clarity-gated, then median + adaptive (One-Euro) smoothing. No audio leaves your device.
-      </p>
-      )}
     </div>
   );
 }
@@ -448,12 +441,6 @@ function ToneView({ onStarted }: { onStarted?: () => void }) {
           />
         </label>
       </div>
-
-      <p className="hint">
-        Sounds a steady reference pitch (a pitch pipe). Tap an open string or pick any note and
-        octave to match by ear, or sound it alongside your instrument and listen for the beats to
-        slow as you close in.
-      </p>
     </div>
   );
 }
@@ -651,12 +638,6 @@ function DroneView({ onStarted }: { onStarted?: () => void }) {
       </div>
 
       {error && <p className="status-bad mono">{error}</p>}
-
-      <p className="hint">
-        Play against the sustained drone and tune the interval until it stops beating — the meter
-        shows your distance from the pure (just) interval, not equal temperament. Headphones give
-        the cleanest reading; without them, play louder than the drone.
-      </p>
     </div>
   );
 }
