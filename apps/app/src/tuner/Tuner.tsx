@@ -227,6 +227,26 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
         </button>
       </div>
 
+      {/* Which tuner: the meter, or the drawn instrument. Sub-tabs rather than
+          a text link buried under each view — the switch is a first-class
+          choice, and picking one is what makes it stick (useTunerLayout). */}
+      <div className="segmented" style={{ margin: "10px 0 12px" }}>
+        <button
+          type="button"
+          className={["segment", layout === "meter" ? "segment-active" : ""].join(" ")}
+          onClick={() => chooseLayout("meter")}
+        >
+          Meter
+        </button>
+        <button
+          type="button"
+          className={["segment", layout === "guided" ? "segment-active" : ""].join(" ")}
+          onClick={() => chooseLayout("guided")}
+        >
+          {instrument.name}
+        </button>
+      </div>
+
       {layout === "guided" ? (
         <>
           <GuidedTune
@@ -238,15 +258,6 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
             fineTuners={fineTuners}
             onToggleFineTuners={setFineTuners}
           />
-          <div className="row" style={{ marginTop: 14, justifyContent: "center" }}>
-            <button
-              className="text-btn hint"
-              style={{ fontWeight: 400, fontSize: "0.85rem" }}
-              onClick={() => chooseLayout("meter")}
-            >
-              I know how to tune — show the meter
-            </button>
-          </div>
         </>
       ) : (
         <>
@@ -292,15 +303,6 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
       {/* The player's open strings, lighting up the one being tuned. */}
       <OpenStrings activeMidi={shown?.midi ?? null} />
 
-      <div className="row" style={{ marginTop: 16, justifyContent: "center" }}>
-        <button
-          className="text-btn hint"
-          style={{ fontWeight: 400, fontSize: "0.85rem" }}
-          onClick={() => chooseLayout("guided")}
-        >
-          Show me which peg to turn
-        </button>
-      </div>
         </>
       )}
 

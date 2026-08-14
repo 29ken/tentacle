@@ -205,22 +205,47 @@ function Violin({
       role="img"
       aria-label="Your instrument, front on: the pegs at the top, the fine tuners on the tailpiece"
     >
-      {/* ── Scroll, front view: the tip of the spiral between its two volute
-             ears, each showing the eye of the curl. ── */}
-      <path d="M 99 28 Q 120 16 141 28 L 141 56 Q 120 66 99 56 Z" fill={WOOD} />
-      <rect x={110} y={6} width={20} height={26} rx={9} fill={WOOD_EDGE} />
-      <circle cx={99} cy={40} r={14} fill={WOOD} stroke={WOOD_EDGE} strokeWidth={1.5} />
-      <circle cx={141} cy={40} r={14} fill={WOOD} stroke={WOOD_EDGE} strokeWidth={1.5} />
-      <circle cx={99} cy={40} r={6.5} fill={WOOD_EDGE} />
-      <circle cx={141} cy={40} r={6.5} fill={WOOD_EDGE} />
-      <circle cx={99} cy={40} r={2.3} fill={CHANNEL} />
-      <circle cx={141} cy={40} r={2.3} fill={CHANNEL} />
-      {/* The scroll's chin, narrowing into the pegbox. */}
-      <path d="M 92 48 Q 120 68 148 48 L 138 64 L 102 64 Z" fill={WOOD} />
-
-      {/* ── Pegbox: tapering walls, open channel. ── */}
+      {/* ── Pegbox first, so the scroll's ears overhang it as they really do. ── */}
       <path d="M 100 60 L 140 60 L 136 150 L 104 150 Z" fill={WOOD} />
       <path d="M 108 64 L 132 64 L 129 148 L 111 148 Z" fill={CHANNEL} />
+
+      {/* ── Scroll, front view. From the front you see the volute's stacked
+             TURNS, not its eyes (those face sideways): a rounded tip, two
+             winding tiers each wider than the last, and the broad ears at the
+             bottom overhanging the pegbox cheeks. A centre ridge and a ledge
+             at each step read as the spiral winding outward. ── */}
+      <path
+        d="M 120 4
+           C 127 4 131 9 131 14
+           L 131 18
+           L 124 20
+           C 134 21 139 26 139 33
+           L 139 37
+           L 130 39
+           C 143 40 148 46 148 55
+           L 148 58
+           C 148 64 143 67 136 67
+           L 104 67
+           C 97 67 92 64 92 58
+           L 92 55
+           C 92 46 97 40 110 39
+           L 101 37
+           L 101 33
+           C 101 26 106 21 116 20
+           L 109 18
+           L 109 14
+           C 109 9 113 4 120 4 Z"
+        fill={WOOD}
+        stroke={WOOD_EDGE}
+        strokeWidth={1.5}
+      />
+      {/* The winding, read as crisp ledges where each turn steps out, plus the
+          centre ridge of the spiral's spine. */}
+      <g stroke={WOOD_EDGE} strokeWidth={2} opacity={0.8} strokeLinecap="round">
+        <line x1={109} y1={19} x2={131} y2={19} />
+        <line x1={101} y1={38} x2={139} y2={38} />
+      </g>
+      <line x1={120} y1={7} x2={120} y2={64} stroke={WOOD_EDGE} strokeWidth={3} opacity={0.5} />
 
       {/* Pegs (under the strings, so the string passes over its peg). */}
       {strings.map((s, i) => (
@@ -293,6 +318,10 @@ function Violin({
 
       {/* Bridge, holding the strings off the belly. */}
       <path d="M 100 422 L 140 422 L 136 402 L 104 402 Z" fill={BRIDGE} />
+
+      {/* Chin rest, tucked in beside the tailpiece on the lower right. */}
+      <ellipse cx={172} cy={506} rx={33} ry={24} fill={EBONY} stroke="#2c2620" strokeWidth={1.5} />
+      <ellipse cx={174} cy={504} rx={22} ry={15} fill="none" stroke="#332c25" strokeWidth={2} />
 
       {/* Tailpiece — and the fine tuners, whenever the player has them. */}
       <path d="M 96 446 L 144 446 L 134 522 Q 120 534 106 522 Z" fill={EBONY} />
@@ -450,9 +479,9 @@ function FineTunerInset({
   letter: string;
   clockwise: boolean;
 }) {
-  // The inset always sits in the clear space to the right of the lower bout's
-  // waistline; the tether line reaches whichever screw it magnifies.
-  const cx = 196;
+  // The inset sits bottom-LEFT — the chin rest owns the lower right — and the
+  // tether line reaches whichever screw it magnifies.
+  const cx = 44;
   const cy = 452;
   const r = 38;
   const sr = 13; // the magnified screw
@@ -468,7 +497,7 @@ function FineTunerInset({
       <line
         x1={screwX}
         y1={screwY}
-        x2={cx - r + 4}
+        x2={cx + r - 4}
         y2={cy - 12}
         stroke={PRIMARY}
         strokeWidth={1.5}
