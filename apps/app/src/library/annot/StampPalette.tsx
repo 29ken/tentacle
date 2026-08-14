@@ -24,10 +24,11 @@
  * why some obvious alternative was not built:
  *   - Targets are `TOUCH_TARGET_PX` and the bar never becomes a scrolling strip of tiny icons,
  *     because a mis-tap while holding an instrument costs an undo and a re-aim.
- *   - The bar DOCKS, and can be dragged to any of the four edges (`useDockDrag` — hold the bar
- *     to lift it, drop it where it should sit), because a fixed bottom bar sits exactly on top
- *     of the last system of a page — which is statistically the passage being marked, since
- *     that is where a page's music runs out.
+ *   - The bar DOCKS, and can be dragged to any of the four edges or parked in any of the four
+ *     corners (`useDockDrag` — touch it and it moves, no hold), because a fixed bottom bar sits
+ *     exactly on top of the last system of a page — which is statistically the passage being
+ *     marked, since that is where a page's music runs out. A corner park folds the bar down to
+ *     the one armed tool, Apple's Markup answer to "I need the whole page and one pen".
  *   - The stamp grid opens as a PANEL over the sheet and closes on pick. A permanently visible
  *     23-symbol grid would eat a third of the screen; a nested menu would cost two taps per
  *     mark. One tap to open, one to pick, and the bar remembers the pick so a run of the same
@@ -36,7 +37,7 @@
  * Per project policy this is functional chrome, not decorative: no animation, no theming beyond
  * what is needed for the marks to read against a white page and a grey reader background.
  */
-import { useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { MARK_FONT_FAMILY, PEN_COLOR, STAMP_ART, STAMP_STROKE_FRACTION, TAPE_COLOR } from "./exportPdf.ts";
 import type { StampSymbol } from "./types.ts";
 import { type AnnotTool } from "../layout/penRouting.ts";
@@ -54,7 +55,7 @@ import {
   TextIcon,
   UndoIcon,
 } from "./ToolIcons.tsx";
-import type { DockSide } from "./dockDrag.ts";
+import { isCorner, isVerticalSide, type DockCorner, type DockSide } from "./dockDrag.ts";
 import { useDockDrag } from "./useDockDrag.ts";
 
 /** Which nib the pen button draws with — chosen in the pen's dropdown. */
@@ -94,9 +95,18 @@ export type PaletteTool = AnnotTool;
 export const TOUCH_TARGET_PX = 48;
 
 /** Where the bar may sit — the geometry lives in `dockDrag`, the gesture in `useDockDrag`. */
-export { DOCK_SIDES, type DockSide } from "./dockDrag.ts";
+export { DOCK_SIDES, DOCK_EDGES, DOCK_CORNERS, type DockSide } from "./dockDrag.ts";
 
-const isVertical = (side: DockSide): boolean => side === "left" || side === "right";
+/**
+ * Which way the "put me away" chevron points when the bar is expanded in a corner:
+ * at the corner it will fold back into. `ChevronIcon` draws a ⌄, so 0° is "down".
+ */
+const CORNER_CHEVRON_DEG: Record<DockCorner, number> = {
+  topLeft: 135,
+  topRight: -135,
+  bottomLeft: 45,
+  bottomRight: -45,
+};
 
 /**
  * The palette, grouped the way a player thinks about it.
@@ -272,10 +282,28 @@ export function StampPalette({
    *  away from it, below, so it can never float over the wrong tool. */
   const [openFor, setOpenFor] = useState<PaletteTool | null>(null);
 
-  /** The bar itself is the drag handle: hold it (touch) or press-and-move (mouse/pen) to lift,
-   *  drop it at any edge. Lifting closes an open dropdown so the panel is not left floating at
-   *  the old edge while the bar travels. */
+  /** The bar itself is the drag handle: press and drag it (no hold) to lift, drop it at any
+   *  edge or corner. Lifting closes an open dropdown so the panel is not left floating at the
+   *  old edge while the bar travels. */
   const { side, drag, startPress } = useDockDrag("bottom", () => setOpenFor(null));
+
+  /**
+   * Has a corner-parked bar been opened back up?
+   *
+   * A corner is a PARK, the way it is in Apple's Markup palette: the bar folds down to the one
+   * tool that is armed, because the reason to fling it into a corner is to get a full-length
+   * bar off the music. Tapping that button opens the bar again — in place, at the same corner,
+   * because the bar is where the user put it and expanding by teleporting back to an edge would
+   * undo the very thing they just asked for. The chevron at the corner end folds it away again.
+   *
+   * Any re-dock resets this: landing in a corner parks, landing on an edge is always full-length.
+   */
+  const [cornerOpen, setCornerOpen] = useState(false);
+  useEffect(() => {
+    setCornerOpen(false);
+    setOpenFor(null);
+  }, [side]);
+  const parked = isCorner(side) && !cornerOpen;
 
   const isPen = tool === "pen" || tool === "fountain";
   const tapeOffered = onTapeColorChange != null;
@@ -360,6 +388,34 @@ export function StampPalette({
       </>
     ) : null;
 
+  /**
+   * The face of one tool, drawn the way its own button draws it.
+   *
+   * Exists for the parked bar, which is nothing but this: the single icon that answers "what
+   * will the next stroke be?" while the rest of the bar is folded away. Sourcing it here rather
+   * than hard-coding a pen means the parked button follows the nib, the eraser mode and the
+   * chosen stamp exactly as the full bar does.
+   */
+  const toolIcon = (t: PaletteTool): ReactNode => {
+    switch (t) {
+      case "pen":
+      case "fountain":
+        return penStyle === "fountain" ? <FountainIcon /> : <PenIcon />;
+      case "highlighter":
+        return <HighlighterIcon />;
+      case "tape":
+        return <TapeIcon />;
+      case "stamp":
+        return <StampGlyph symbol={stampSymbol} size={22} />;
+      case "text":
+        return <TextIcon />;
+      case "eraser":
+        return eraserMode === "precise" ? <EraserPreciseIcon /> : <EraserIcon />;
+      default:
+        return <HandIcon />;
+    }
+  };
+
   /** One tool button, optionally with a dropdown chevron. */
   const toolButton = (
     t: PaletteTool,
@@ -382,6 +438,42 @@ export function StampPalette({
         {hasDropdown && <ChevronIcon />}
       </span>
     </button>
+  );
+
+  /**
+   * The "fold me away" chevron, shown only on a bar that is open in a corner.
+   *
+   * A corner-parked bar has to be re-openable and re-parkable, and dragging it out and back for
+   * every mark would be absurd — so the open state carries one explicit control that folds it
+   * to the armed tool again. It points AT its corner, and it sits at the corner end of the bar
+   * (leading at a left corner, trailing at a right one) so the fold reads as a direction rather
+   * than a mystery button.
+   */
+  const cornerSide = isCorner(side) ? side : null;
+  const foldFirst = cornerSide === "topLeft" || cornerSide === "bottomLeft";
+  const foldButton = cornerSide && (
+    <button
+      type="button"
+      aria-label="Hide annotation tools"
+      title="Hide annotation tools"
+      aria-expanded
+      style={buttonStyle(false)}
+      onClick={() => {
+        setCornerOpen(false);
+        setOpenFor(null);
+      }}
+    >
+      <span style={{ display: "flex", transform: `rotate(${CORNER_CHEVRON_DEG[cornerSide]}deg)` }}>
+        <ChevronIcon size={20} />
+      </span>
+    </button>
+  );
+  const foldAway = foldButton && (
+    <>
+      {foldFirst && foldButton}
+      <span style={dividerStyle(side)} />
+      {!foldFirst && foldButton}
+    </>
   );
 
   return (
@@ -533,56 +625,78 @@ export function StampPalette({
         onPointerDown={startPress}
         role="toolbar"
       >
-        {toolButton(penTool, "Pen", penStyle === "fountain" ? <FountainIcon /> : <PenIcon />, isPen, !!onPenStyleChange)}
-        {toolButton("highlighter", "Highlighter", <HighlighterIcon />, tool === "highlighter", true)}
-        {tapeOffered && toolButton("tape", "Tape", <TapeIcon />, tool === "tape", true)}
-        {toolButton("stamp", "Stamp", <StampGlyph symbol={stampSymbol} size={22} />, tool === "stamp", true)}
-        {allowText && toolButton("text", "Text", <TextIcon />, tool === "text", false)}
-        {toolButton(
-          "eraser",
-          eraserMode === "precise" ? "Erase precisely" : "Erase",
-          eraserMode === "precise" ? <EraserPreciseIcon /> : <EraserIcon />,
-          tool === "eraser",
-          !!onEraserModeChange,
-        )}
-
-        {/* The single "Draw with finger" toggle — GoodNotes' finger switch, and it replaces BOTH the
-            old ✋ read tool and the ✐ Pencil-mode button. The Pencil ALWAYS draws; this decides only
-            what the FINGER does. Highlighted: the finger draws too. Off: the finger navigates and
-            only the Pencil writes. This is our `prefersPencilOnlyDrawing`, and like Apple's it is
-            REMEMBERED device-wide: tapping it writes the preference the next tools-open reads back
-            (see `penPresence`), so a user only ever has to say it once. Shown whenever the surface
-            manages pen mode — it is the read/navigate switch even on a phone. */}
-        {onPenModeChange && (
+        {parked ? (
+          /* Parked in a corner: the armed tool and nothing else. It is the "what will I draw?"
+             read-out, the button that opens the bar back up, and — since the whole bar is the
+             drag handle — the grip that flings it somewhere else, all in one 48px target. */
           <button
             type="button"
-            aria-label={penMode ? "Draw with finger off" : "Draw with finger on"}
-            title={
-              penMode
-                ? "Finger navigates — the Pencil writes. Tap to draw with the finger."
-                : "Finger draws. Tap so the finger navigates instead."
-            }
-            aria-pressed={!penMode}
-            style={buttonStyle(!penMode)}
-            onClick={() => onPenModeChange(!penMode)}
+            aria-label="Show annotation tools"
+            title="Show annotation tools"
+            aria-expanded={false}
+            style={buttonStyle(false)}
+            onClick={() => setCornerOpen(true)}
           >
-            <HandIcon />
+            <span style={{ color: inkTinted(tool) ? inkColor : undefined, display: "flex", alignItems: "center" }}>
+              {toolIcon(tool)}
+            </span>
           </button>
-        )}
-
-        <span style={dividerStyle(side)} />
-
-        <button type="button" aria-label="Undo" title="Undo" style={buttonStyle(false)} disabled={!canUndo} onClick={onUndo}>
-          <UndoIcon size={22} />
-        </button>
-        <button type="button" aria-label="Redo" title="Redo" style={buttonStyle(false)} disabled={!canRedo} onClick={onRedo}>
-          <RedoIcon size={22} />
-        </button>
-
-        {extra != null && (
+        ) : (
           <>
+            {foldFirst && foldAway}
+            {toolButton(penTool, "Pen", penStyle === "fountain" ? <FountainIcon /> : <PenIcon />, isPen, !!onPenStyleChange)}
+            {toolButton("highlighter", "Highlighter", <HighlighterIcon />, tool === "highlighter", true)}
+            {tapeOffered && toolButton("tape", "Tape", <TapeIcon />, tool === "tape", true)}
+            {toolButton("stamp", "Stamp", <StampGlyph symbol={stampSymbol} size={22} />, tool === "stamp", true)}
+            {allowText && toolButton("text", "Text", <TextIcon />, tool === "text", false)}
+            {toolButton(
+              "eraser",
+              eraserMode === "precise" ? "Erase precisely" : "Erase",
+              eraserMode === "precise" ? <EraserPreciseIcon /> : <EraserIcon />,
+              tool === "eraser",
+              !!onEraserModeChange,
+            )}
+
+            {/* The single "Draw with finger" toggle — GoodNotes' finger switch, and it replaces BOTH the
+                old ✋ read tool and the ✐ Pencil-mode button. The Pencil ALWAYS draws; this decides only
+                what the FINGER does. Highlighted: the finger draws too. Off: the finger navigates and
+                only the Pencil writes. This is our `prefersPencilOnlyDrawing`, and like Apple's it is
+                REMEMBERED device-wide: tapping it writes the preference the next tools-open reads back
+                (see `penPresence`), so a user only ever has to say it once. Shown whenever the surface
+                manages pen mode — it is the read/navigate switch even on a phone. */}
+            {onPenModeChange && (
+              <button
+                type="button"
+                aria-label={penMode ? "Draw with finger off" : "Draw with finger on"}
+                title={
+                  penMode
+                    ? "Finger navigates — the Pencil writes. Tap to draw with the finger."
+                    : "Finger draws. Tap so the finger navigates instead."
+                }
+                aria-pressed={!penMode}
+                style={buttonStyle(!penMode)}
+                onClick={() => onPenModeChange(!penMode)}
+              >
+                <HandIcon />
+              </button>
+            )}
+
             <span style={dividerStyle(side)} />
-            {extra}
+
+            <button type="button" aria-label="Undo" title="Undo" style={buttonStyle(false)} disabled={!canUndo} onClick={onUndo}>
+              <UndoIcon size={22} />
+            </button>
+            <button type="button" aria-label="Redo" title="Redo" style={buttonStyle(false)} disabled={!canRedo} onClick={onRedo}>
+              <RedoIcon size={22} />
+            </button>
+
+            {extra != null && (
+              <>
+                <span style={dividerStyle(side)} />
+                {extra}
+              </>
+            )}
+            {!foldFirst && foldAway}
           </>
         )}
       </div>
@@ -674,17 +788,32 @@ const EDGE_RIGHT = "calc(env(safe-area-inset-right, 0px) + 14px)";
  * `transition` on the offsets is what makes that read as riding with them rather than teleporting.
  * A left/right dock turns the bar into a COLUMN pinned to the screen edge, centred vertically;
  * banner insets do not apply there (the side edges have no banner to clear).
+ *
+ * A CORNER is pinned on both axes and centred on neither — no `transform`, so it grows inward
+ * from the corner it was dropped in. It still clears the top/bottom banner, because a corner is
+ * on one of those edges too. Parked, it is one button wide and that is the point; opened, it is
+ * the same row of tools running away from the corner into the page.
  */
 const barPlacement = (side: DockSide, bottomInset: number, topInset: number): CSSProperties => {
+  const top = { top: `calc(${EDGE_TOP} + ${topInset}px)` };
+  const bottom = { bottom: `calc(${EDGE} + ${bottomInset}px)` };
   switch (side) {
     case "bottom":
-      return { bottom: `calc(${EDGE} + ${bottomInset}px)`, left: "50%", transform: "translateX(-50%)" };
+      return { ...bottom, left: "50%", transform: "translateX(-50%)" };
     case "top":
-      return { top: `calc(${EDGE_TOP} + ${topInset}px)`, left: "50%", transform: "translateX(-50%)" };
+      return { ...top, left: "50%", transform: "translateX(-50%)" };
     case "left":
       return { left: EDGE_LEFT, top: "50%", transform: "translateY(-50%)" };
     case "right":
       return { right: EDGE_RIGHT, top: "50%", transform: "translateY(-50%)" };
+    case "topLeft":
+      return { ...top, left: EDGE_LEFT };
+    case "topRight":
+      return { ...top, right: EDGE_RIGHT };
+    case "bottomLeft":
+      return { ...bottom, left: EDGE_LEFT };
+    case "bottomRight":
+      return { ...bottom, right: EDGE_RIGHT };
   }
 };
 
@@ -700,13 +829,13 @@ const barStyle = (
     ...placement,
     zIndex: 1002,
     display: "flex",
-    flexDirection: isVertical(side) ? "column" : "row",
+    flexDirection: isVerticalSide(side) ? "column" : "row",
     alignItems: "center",
     gap: 4,
-    padding: isVertical(side) ? "8px 6px" : "6px 8px",
+    padding: isVerticalSide(side) ? "8px 6px" : "6px 8px",
     borderRadius: 999,
     background: "rgba(0,0,0,.78)",
-    ...(isVertical(side)
+    ...(isVerticalSide(side)
       ? { maxHeight: "92vh", overflowY: "auto" }
       : { maxWidth: "96vw", overflowX: "auto" }),
     transition: "opacity .2s, top .25s, bottom .25s",
@@ -721,17 +850,33 @@ const barStyle = (
   };
 };
 
-/** The panel opens on the far side of the bar from its edge, so the bar is never covered. */
+/**
+ * The panel opens on the far side of the bar from its edge, so the bar is never covered.
+ *
+ * From a corner it opens inward along the SHORT axis — below a top corner, above a bottom one —
+ * and stays flush with the corner's own flank, so the panel and the bar read as one stack rather
+ * than a panel that wandered off to the middle of the screen.
+ */
 const panelStyle = (side: DockSide, bottomInset = 0, topInset = 0): CSSProperties => {
   const clear = TOUCH_TARGET_PX + 18;
+  const below = { top: `calc(${EDGE_TOP} + ${clear + topInset}px)` };
+  const above = { bottom: `calc(${EDGE} + ${clear + bottomInset}px)` };
   const place: CSSProperties =
     side === "bottom"
-      ? { bottom: `calc(${EDGE} + ${clear + bottomInset}px)`, left: "50%", transform: "translateX(-50%)" }
+      ? { ...above, left: "50%", transform: "translateX(-50%)" }
       : side === "top"
-        ? { top: `calc(${EDGE_TOP} + ${clear + topInset}px)`, left: "50%", transform: "translateX(-50%)" }
+        ? { ...below, left: "50%", transform: "translateX(-50%)" }
         : side === "left"
           ? { left: `calc(${EDGE_LEFT} + ${clear}px)`, top: "50%", transform: "translateY(-50%)" }
-          : { right: `calc(${EDGE_RIGHT} + ${clear}px)`, top: "50%", transform: "translateY(-50%)" };
+          : side === "right"
+            ? { right: `calc(${EDGE_RIGHT} + ${clear}px)`, top: "50%", transform: "translateY(-50%)" }
+            : side === "topLeft"
+              ? { ...below, left: EDGE_LEFT }
+              : side === "topRight"
+                ? { ...below, right: EDGE_RIGHT }
+                : side === "bottomLeft"
+                  ? { ...above, left: EDGE_LEFT }
+                  : { ...above, right: EDGE_RIGHT };
   return {
     position: "absolute",
     ...place,
@@ -779,7 +924,7 @@ const swatchStyle = (on: boolean): CSSProperties => ({
 });
 
 const dividerStyle = (side: DockSide): CSSProperties => ({
-  ...(isVertical(side) ? { width: 24, height: 1 } : { width: 1, height: 24 }),
+  ...(isVerticalSide(side) ? { width: 24, height: 1 } : { width: 1, height: 24 }),
   background: "rgba(255,255,255,.25)",
   flex: "0 0 auto",
 });
