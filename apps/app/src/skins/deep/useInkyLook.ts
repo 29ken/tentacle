@@ -21,7 +21,10 @@
  * any part of it and he is rebuilt from cut-outs on the blank base (see
  * parts.ts, which explains why the two cannot be mixed).
  *
- * Nothing here is earned, priced, or limited — cosmetics stay free.
+ * This store holds only what is WORN. What a part costs, and whether it has
+ * been bought, lives in glimmers.ts — the gate is on choosing, never on
+ * rendering, so a look already on his face keeps working whatever the wallet
+ * says.
  */
 import { create } from "zustand";
 import { accountScope, scopedKey, type ScopedStorage } from "../../state/accountScope.ts";

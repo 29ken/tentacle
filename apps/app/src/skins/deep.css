@@ -1835,7 +1835,8 @@ html[data-skin="deep"] .ink-part-dot {
 /* ---- row 1: the categories, as pictures --------------------------------- */
 /* Six across, always one row — eyes, mouth, cheeks, hat, extras, colour. Each
    tile wears what that slot is wearing, so the rail reads as the face you have
-   built and no word is needed to say which is which. */
+   built, with the slot's name under it (Ken, 2026-08-15): the picture says
+   what you are wearing and the word says which slot it is. */
 html[data-skin="deep"] .ink-cat-rail {
   display: grid;
   /* minmax(0, …) so the six squares shrink with a 320px phone instead of
@@ -1850,9 +1851,10 @@ html[data-skin="deep"] .ink-cat-rail {
 }
 html[data-skin="deep"] .ink-cat {
   display: grid;
-  place-items: center;
-  aspect-ratio: 1;
-  padding: 7px;
+  justify-items: center;
+  align-content: center;
+  gap: 4px;
+  padding: 7px 2px 6px;
   border: 1.5px solid transparent;
   border-radius: var(--shape-l);
   background: color-mix(in srgb, #04101c 55%, transparent);
@@ -1869,10 +1871,27 @@ html[data-skin="deep"] .ink-cat.is-on {
 html[data-skin="deep"] .ink-cat:active {
   transform: scale(0.94);
 }
+/* the art keeps the square the tile used to be; the name sits under it */
 html[data-skin="deep"] .ink-cat-art {
   width: 100%;
-  height: 100%;
+  aspect-ratio: 1;
   object-fit: contain;
+}
+/* Small, and it may not wrap: six names across a 320px phone only fit if each
+   stays on one line, so "Cheeks" tightens rather than breaking in two. */
+html[data-skin="deep"] .ink-cat-name {
+  max-width: 100%;
+  font-size: 10px;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.7;
+}
+html[data-skin="deep"] .ink-cat.is-on .ink-cat-name {
+  opacity: 1;
 }
 /* An empty hat or extras slot still needs a picture, so it shows that
    category's own art ghosted: the row keeps its six landmarks whether or not
@@ -1884,9 +1903,12 @@ html[data-skin="deep"] .ink-cat.is-bare .ink-cat-art {
   opacity: 0.5;
   filter: grayscale(1) brightness(1.9);
 }
+/* The margins make the dot occupy the same square the art does (76 + 12 + 12),
+   so the colour tile's caption lines up with the other five. */
 html[data-skin="deep"] .ink-cat-dot {
   width: 76%;
   aspect-ratio: 1;
+  margin: 12% 0;
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.22);
   background: radial-gradient(circle at 34% 30%, color-mix(in srgb, var(--sw) 70%, #ffffff), var(--sw) 55%, #16181c);
@@ -1962,8 +1984,13 @@ html[data-skin="deep"] .sk-purse i {
 }
 /* a locked tile still shows its art — you can see what you are saving for */
 html[data-skin="deep"] .ink-part.is-locked .ink-part-art {
-  opacity: 0.42;
-  filter: grayscale(0.7);
+  opacity: 0.5;
+  filter: grayscale(0.65);
+}
+/* A locked colourway dims but KEEPS its hue — the colour is the whole of what
+   you are saving for, and greying it out would hide the thing on sale. */
+html[data-skin="deep"] .ink-part.is-locked .ink-part-dot {
+  opacity: 0.6;
 }
 /* …and dims further once it is out of reach, so affordable reads at a glance */
 html[data-skin="deep"] .ink-part.is-dear {

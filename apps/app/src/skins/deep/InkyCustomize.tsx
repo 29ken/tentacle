@@ -3,8 +3,8 @@
  *
  * SHAPED LIKE A CHARACTER SCREEN (Ken, 2026-08-15): he stays big at the top,
  * and under him is ONE row of categories — eyes, mouth, cheeks, hat, extras,
- * colour — shown as PICTURES, not words. Each tile wears whatever that slot is
- * currently wearing, so the row doubles as a read-out of the face you have
+ * colour — shown as the PICTURE of what that slot is wearing, with the slot's
+ * name captioned under it. The row doubles as a read-out of the face you have
  * built. Press one and the options for it fill the space below in a grid that
  * wraps freely, instead of six stacked strips you had to scroll sideways.
  *
@@ -12,9 +12,9 @@
  * everything else cheapest-first, so the next thing you can afford is the next
  * thing you see rather than something buried at the end of a row.
  *
- * His FACE is free: eyes, mouth, cheeks and colour cost nothing and always
- * have, so a new player can look like themselves on the first visit. The hats
- * and extras are the earned axis — bought with glimmers, which come from
+ * WHAT IS FREE IS THE INKY HE ARRIVES AS (Ken, 2026-08-15): round eyes, his own
+ * smile, gold cheeks, bare head, ink. Everything else — every other eye, mouth,
+ * cheek, colourway, hat and extra — is bought with glimmers, which come from
  * practice and practice alone (the den's treasures are prestige, not money).
  *
  * Never a shop in the bad sense: nothing is priced in money, timed, or
@@ -29,7 +29,7 @@ import { createPortal } from "react-dom";
 import { ArrowLeftIcon } from "../../ui/icons.tsx";
 import { notifySuccess, selectionChanged, tapLight } from "../../ui/haptics.ts";
 import { InkyImage, useInkyLooks } from "./InkyHero.tsx";
-import { pickerOrder, priceOf, useGlimmers } from "./glimmers.ts";
+import { partKey, pickerOrder, priceOf, useGlimmers } from "./glimmers.ts";
 import { useGlimmerBalance } from "./useGlimmerBalance.ts";
 import { COLORWAYS, useInkyLook } from "./useInkyLook.ts";
 import {
@@ -53,10 +53,8 @@ interface PartCat {
   label: string;
   slot: keyof Face;
   options: PartOption[];
-  /** adds a "None" tile — a hat can be taken off */
+  /** adds a "None" tile — a hat can be taken off, and taking it off is free */
   optional?: boolean;
-  /** earned: locked tiles show what they cost */
-  priced?: boolean;
   /** what the category tile shows while the slot is empty */
   bare?: string;
 }
@@ -65,26 +63,25 @@ const PART_CATS: PartCat[] = [
   { tab: "eye", label: "Eyes", slot: "eyes", options: EYE_PARTS },
   { tab: "mouth", label: "Mouth", slot: "mouth", options: MOUTH_PARTS },
   { tab: "cheek", label: "Cheeks", slot: "cheeks", options: CHEEK_PARTS },
-  { tab: "hat", label: "Hat", slot: "hat", options: HAT_PARTS, optional: true, priced: true, bare: "crown" },
-  {
-    tab: "cos",
-    label: "Extras",
-    slot: "cosmetic",
-    options: COSMETIC_PARTS,
-    optional: true,
-    priced: true,
-    bare: "glasses",
-  },
+  { tab: "hat", label: "Hat", slot: "hat", options: HAT_PARTS, optional: true, bare: "crown" },
+  { tab: "cos", label: "Extras", slot: "cosmetic", options: COSMETIC_PARTS, optional: true, bare: "glasses" },
 ];
 
-/** The options for one category: every tile is the art, ordered yours-first. */
+/**
+ * The options for one category: every tile is the art, ordered yours-first.
+ *
+ * Every slot is priced now — the free look is the one he arrives in, and the
+ * table simply has no price for those (see PRICES), so they fall out as owned
+ * without a special case here.
+ */
 function PartGrid({ cat, balance }: { cat: PartCat; balance: number }) {
   const chosen = useInkyLook((s) => s.face[cat.slot]);
   const setPart = useInkyLook((s) => s.setPart);
   const unlocked = useGlimmers((s) => s.unlocked);
   const buy = useGlimmers((s) => s.buy);
-  // worn already counts as yours, whatever the ledger says
-  const owns = (id: string) => !cat.priced || unlocked.includes(id) || chosen === id;
+  const keyOf = (id: string) => partKey(cat.tab, id);
+  // free, bought, or already being worn — a look never undresses itself
+  const owns = (id: string) => priceOf(keyOf(id)) === 0 || unlocked.includes(keyOf(id)) || chosen === id;
   return (
     <div className="ink-parts" role="radiogroup" aria-label={cat.label}>
       {cat.optional && (
@@ -101,9 +98,9 @@ function PartGrid({ cat, balance }: { cat: PartCat; balance: number }) {
           <span className="ink-part-name">None</span>
         </button>
       )}
-      {pickerOrder(cat.options, owns).map((o) => {
+      {pickerOrder(cat.options, owns, keyOf).map((o) => {
         const owned = owns(o.id);
-        const price = priceOf(o.id);
+        const price = priceOf(keyOf(o.id));
         const afford = balance >= price;
         return (
           <button
@@ -122,7 +119,7 @@ function PartGrid({ cat, balance }: { cat: PartCat; balance: number }) {
                 setPart(cat.slot, o.id);
                 return;
               }
-              if (!buy(o.id, balance)) return; // not enough yet
+              if (!buy(keyOf(o.id), balance)) return; // not enough yet
               notifySuccess();
               setPart(cat.slot, o.id); // wear it the moment it's yours
             }}
@@ -142,29 +139,55 @@ function PartGrid({ cat, balance }: { cat: PartCat; balance: number }) {
   );
 }
 
-/** The colourways, in the same tile as every other option. */
-function ColorGrid() {
+/** The colourways, in the same tile — and on the same terms — as every other
+ *  option: ink is his own, the other eight are bought. */
+function ColorGrid({ balance }: { balance: number }) {
   const colorway = useInkyLook((s) => s.colorway);
   const setColorway = useInkyLook((s) => s.setColorway);
+  const unlocked = useGlimmers((s) => s.unlocked);
+  const buy = useGlimmers((s) => s.buy);
+  const keyOf = (id: string) => partKey("color", id);
+  const owns = (id: string) => priceOf(keyOf(id)) === 0 || unlocked.includes(keyOf(id)) || colorway === id;
   return (
     <div className="ink-parts" role="radiogroup" aria-label="Colour">
-      {COLORWAYS.map((c) => (
-        <button
-          key={c.id}
-          role="radio"
-          aria-checked={colorway === c.id}
-          aria-label={c.name}
-          className={["ink-part", colorway === c.id ? "is-on" : ""].join(" ")}
-          style={{ ["--sw" as string]: c.swatch }}
-          onClick={() => {
-            selectionChanged();
-            setColorway(c.id);
-          }}
-        >
-          <span className="ink-part-dot" aria-hidden="true" />
-          <span className="ink-part-name">{c.name}</span>
-        </button>
-      ))}
+      {pickerOrder(COLORWAYS, owns, keyOf).map((c) => {
+        const owned = owns(c.id);
+        const price = priceOf(keyOf(c.id));
+        const afford = balance >= price;
+        return (
+          <button
+            key={c.id}
+            role="radio"
+            aria-checked={colorway === c.id}
+            aria-label={owned ? c.name : `${c.name} — ${price} glimmers`}
+            className={[
+              "ink-part",
+              colorway === c.id ? "is-on" : "",
+              owned ? "" : afford ? "is-locked" : "is-locked is-dear",
+            ].join(" ")}
+            style={{ ["--sw" as string]: c.swatch }}
+            onClick={() => {
+              if (owned) {
+                selectionChanged();
+                setColorway(c.id);
+                return;
+              }
+              if (!buy(keyOf(c.id), balance)) return; // not enough yet
+              notifySuccess();
+              setColorway(c.id); // wear it the moment it's yours
+            }}
+          >
+            <span className="ink-part-dot" aria-hidden="true" />
+            <span className="ink-part-name">{c.name}</span>
+            {!owned && (
+              <span className="ink-part-price">
+                <i aria-hidden="true">✦</i>
+                {price}
+              </span>
+            )}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -263,6 +286,7 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
                 alt=""
                 draggable={false}
               />
+              <span className="ink-cat-name">{c.label}</span>
             </button>
           );
         })}
@@ -278,20 +302,19 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
           }}
         >
           <span className="ink-cat-dot" aria-hidden="true" />
+          <span className="ink-cat-name">Colour</span>
         </button>
       </div>
 
+      {/* the rail's own caption names the slot, so the panel doesn't repeat it */}
       <section className="ink-cust-section" role="tabpanel" aria-label={cat?.label ?? "Colour"}>
-        <span className="sk-label">{cat?.label ?? "Colour"}</span>
-        {cat ? <PartGrid cat={cat} balance={balance} /> : <ColorGrid />}
+        {cat ? <PartGrid cat={cat} balance={balance} /> : <ColorGrid balance={balance} />}
       </section>
 
-      {cat?.priced && (
-        <p className="den-hint">
-          Glimmers come from practising &mdash; fifteen minutes earns the day, and the longer you play
-          the more you earn.
-        </p>
-      )}
+      <p className="den-hint">
+        Glimmers come from practising &mdash; fifteen minutes earns the day, and the longer you play
+        the more you earn.
+      </p>
     </div>,
     document.body,
   );

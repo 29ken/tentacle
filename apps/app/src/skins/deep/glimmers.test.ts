@@ -8,13 +8,15 @@ import {
   balanceOf,
   earnedGlimmers,
   earnedOnDay,
+  partKey,
   pickerOrder,
   priceOf,
   spentGlimmers,
   useGlimmers,
 } from "./glimmers.ts";
 import { emptyTotals } from "../../state/studioTime.ts";
-import { COSMETIC_PARTS, HAT_PARTS } from "./parts.ts";
+import { CHEEK_PARTS, COSMETIC_PARTS, EYE_PARTS, HAT_PARTS, MOUTH_PARTS } from "./parts.ts";
+import { COLORWAYS } from "./useInkyLook.ts";
 
 const MIN = 60_000;
 const days = (d: Record<string, number>) => ({ ...emptyTotals(), daily: d });
@@ -67,12 +69,41 @@ describe("earning glimmers", () => {
 });
 
 describe("spending glimmers", () => {
-  it("prices every accessory, and nothing else", () => {
-    for (const o of [...HAT_PARTS, ...COSMETIC_PARTS]) expect(priceOf(o.id)).toBeGreaterThan(0);
-    expect(Object.keys(PRICES).sort()).toEqual([...HAT_PARTS, ...COSMETIC_PARTS].map((o) => o.id).sort());
-    // the face stays free
-    expect(priceOf("round")).toBe(0);
-    expect(priceOf("smile")).toBe(0);
+  it("prices everything except the Inky he arrives as", () => {
+    const free = [
+      partKey("eye", "round"),
+      partKey("mouth", "smile"),
+      partKey("cheek", "gold"),
+      partKey("color", "ink"),
+    ];
+    for (const k of free) expect(priceOf(k)).toBe(0);
+
+    const shelf = [
+      ...EYE_PARTS.map((o) => partKey("eye", o.id)),
+      ...MOUTH_PARTS.map((o) => partKey("mouth", o.id)),
+      ...CHEEK_PARTS.map((o) => partKey("cheek", o.id)),
+      ...COLORWAYS.map((c) => partKey("color", c.id)),
+      ...HAT_PARTS.map((o) => partKey("hat", o.id)),
+      ...COSMETIC_PARTS.map((o) => partKey("cos", o.id)),
+    ].filter((k) => !free.includes(k));
+    for (const k of shelf) expect(priceOf(k)).toBeGreaterThan(0);
+    // …and the table sells nothing that isn't on the shelf
+    expect(Object.keys(PRICES).sort()).toEqual([...shelf].sort());
+  });
+
+  it("keys a part by its slot, so the lume cheek is not the lume colour", () => {
+    expect(partKey("cheek", "lume")).not.toBe(partKey("color", "lume"));
+    useGlimmers.getState().buy(partKey("cheek", "lume"), 9999);
+    expect(useGlimmers.getState().owns(partKey("cheek", "lume"))).toBe(true);
+    expect(useGlimmers.getState().owns(partKey("color", "lume"))).toBe(false);
+  });
+
+  it("leaves hats and extras on their bare ids, so wallets in the field keep them", () => {
+    expect(partKey("hat", "crown")).toBe("crown");
+    expect(partKey("cos", "glasses")).toBe("glasses");
+    useGlimmers.getState().hydrate(["crown", "glasses"]); // a wallet from before the change
+    expect(useGlimmers.getState().owns("crown")).toBe(true);
+    expect(useGlimmers.getState().owns("glasses")).toBe(true);
   });
 
   it("refuses what you cannot afford, and charges once for what you can", () => {
@@ -88,7 +119,8 @@ describe("spending glimmers", () => {
   });
 
   it("will not sell something that is not for sale", () => {
-    expect(useGlimmers.getState().buy("round", 9999)).toBe(false);
+    // the free arrival look has no price, so there is nothing to charge for
+    expect(useGlimmers.getState().buy(partKey("eye", "round"), 9999)).toBe(false);
     expect(useGlimmers.getState().buy("not-a-thing", 9999)).toBe(false);
   });
 
@@ -121,8 +153,17 @@ describe("spending glimmers", () => {
     expect([...prices].sort((a, b) => a - b)).toEqual(prices);
   });
 
-  it("leaves a free row exactly as it was drawn", () => {
-    const free = [{ id: "round" }, { id: "happy" }, { id: "sleepy" }];
-    expect(pickerOrder(free, () => true)).toEqual(free);
+  it("leaves a row you own outright exactly as it was drawn", () => {
+    const mine = [{ id: "round" }, { id: "happy" }, { id: "sleepy" }];
+    expect(pickerOrder(mine, () => true)).toEqual(mine);
+  });
+
+  it("orders a slot by its SLOT-keyed price, not the bare id", () => {
+    const key = (id: string) => partKey("color", id);
+    const owns = (id: string) => priceOf(key(id)) === 0;
+    const order = pickerOrder(COLORWAYS, owns, key).map((c) => c.id);
+    expect(order[0]).toBe("ink"); // the free one is already yours
+    const prices = order.slice(1).map((id) => priceOf(key(id)));
+    expect([...prices].sort((a, b) => a - b)).toEqual(prices);
   });
 });
