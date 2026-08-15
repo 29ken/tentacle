@@ -7408,30 +7408,45 @@ html:not(.dark) .app-shell.shell-account .panel {
    the Karaoke tab never renders the bottom nav (App.tsx `hideNav`) yet the tab
    frame still reserved --nav-h for it, and <main> is a block, so the studio
    sized to its content instead of stretching. */
+/* ONE SCREEN, no page scroll: the shell pins to the viewport and every block
+   inside compresses (dvh-clamped air, shrinkable panels) instead of pushing the
+   page taller. If content still can't fit — a long set on a tiny screen — the
+   trail scrolls inside itself; the screen never does. */
+.app-shell:has(.studio) {
+  height: 100vh;
+  height: 100dvh;
+  /* The shell is a `flex: 1` item (basis 0), so `height` alone loses to the
+     flexed size and the shell would still grow with its content — max-height
+     is what actually clamps a flex item to the viewport. */
+  max-height: 100vh;
+  max-height: 100dvh;
+  overflow: hidden;
+}
 .tab-main:has(.studio) {
   display: flex;
   flex-direction: column;
-  padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  min-height: 0;
+  overflow: hidden;
+  padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
 }
 .studio {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  /* The room's spare height goes INTO the blocks, never around them. On a phone
-     there IS no spare height — the content already overflows and scrolls — so
-     every grow factor below is inert and the layout is unchanged. On a taller
-     screen (iPad portrait) each block takes a share of the slack so the page
-     fills top to bottom, instead of floating a phone-height column between two
-     voids. Centring it (what this used to do) only moved the void: half above
-     the clock, half under the trail.
+  /* The room's spare height goes INTO the blocks, never around them. On a
+     taller screen (iPad portrait) each block takes a share of the slack so the
+     page fills top to bottom, instead of floating a phone-height column between
+     two voids. Centring it (what this used to do) only moved the void: half
+     above the clock, half under the trail.
      Shares track each block's natural height (header 3 : tools 1 : set 6) so they
      grow together and nothing reads as stretched — the earlier version that
      handed the whole slack to the trail alone was too spread out. */
   justify-content: flex-start;
-  /* Generous, because the clock and the Anytime strip are the only things
-     above the path and they were reading as one bunched-up block. */
-  gap: 28px;
-  padding-top: 10px;
+  /* Generous on a tall screen — the clock and the Anytime strip are the only
+     things above the path — but spent first when height is short. */
+  gap: clamp(10px, 2.2dvh, 28px);
+  padding-top: clamp(2px, 1.2dvh, 10px);
 }
 
 /* --- the stat header ------------------------------------------------------
@@ -7443,11 +7458,12 @@ html:not(.dark) .app-shell.shell-account .panel {
   flex-direction: column;
   /* Takes the biggest share of a tall screen's slack (see .studio) and spends it
      as air around its two rows, so it grows into a roomier card rather than a
-     phone-sized card with a gap over it. */
-  flex: 3 0 auto;
+     phone-sized card with a gap over it. Shrink allowed: on a short screen it
+     gives its slack back and stops at its own content. */
+  flex: 3 1 auto;
   justify-content: center;
-  gap: 14px;
-  padding: 16px;
+  gap: clamp(8px, 1.4dvh, 14px);
+  padding: clamp(10px, 1.6dvh, 16px) 16px;
   border: 1px solid var(--md-outline-variant);
   border-radius: var(--shape-xl);
   background: var(--md-surface-container-low);
@@ -7489,7 +7505,10 @@ html:not(.dark) .app-shell.shell-account .panel {
   transition: opacity 300ms ease;
 }
 .studio-clock b {
-  font-size: clamp(1.6rem, 8vw, 2.8rem);
+  /* vw grows it on wide screens, dvh reins it back in when the screen is short
+     (a landscape phone is wide AND short — vw alone made the clock the tallest
+     thing on a screen with no height to spare). */
+  font-size: clamp(1.6rem, min(8vw, 6dvh), 2.8rem);
   font-weight: 800;
   line-height: 1;
   letter-spacing: -0.03em;
@@ -7534,8 +7553,10 @@ html:not(.dark) .app-shell.shell-account .panel {
   position: relative;
   display: grid;
   place-items: center;
-  width: clamp(60px, 15.4vw, 86px);
-  height: clamp(60px, 15.4vw, 86px);
+  /* Same wide-but-short guard as the clock: dvh keeps the ring from towering
+     over a landscape header. */
+  width: clamp(54px, min(15.4vw, 12dvh), 86px);
+  height: clamp(54px, min(15.4vw, 12dvh), 86px);
   border-radius: 50%;
   background: conic-gradient(
     from -90deg,
@@ -7610,7 +7631,7 @@ html:not(.dark) .app-shell.shell-account .panel {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 12px;
-  padding-top: 12px;
+  padding-top: clamp(8px, 1.2dvh, 12px);
   border-top: 1px solid var(--md-outline-variant);
 }
 .studio-live,
@@ -7619,7 +7640,11 @@ html:not(.dark) .app-shell.shell-account .panel {
   align-items: center;
   gap: 7px;
   margin: 0;
-  flex: 1;
+  /* Basis auto, not `flex: 1` (basis 0): on a narrow header the zero basis let
+     the greeting be dealt onto the BUTTONS' wrap line and crushed into a
+     one-word-per-line tower beside them. With its content as the basis it
+     claims its own line and wraps like a sentence. */
+  flex: 1 1 auto;
   min-width: 0;
   font-size: 0.84rem;
   font-weight: 600;
@@ -7727,8 +7752,12 @@ html:not(.dark) .app-shell.shell-account .panel {
 .studio-set {
   display: flex;
   flex-direction: column;
-  flex: 6 0 auto;
-  gap: 10px;
+  flex: 6 1 auto;
+  /* Shrinkable below its content: the trail inside carries the overflow (it
+     scrolls itself as a last resort), so a long set squeezes here instead of
+     pushing the page past one screen. */
+  min-height: 0;
+  gap: clamp(6px, 1.1dvh, 10px);
 }
 /* Title left, then "Edit today's set" and the count paired at the right end —
    the edit control travels with the thing it edits, and `auto` on the title
@@ -7766,11 +7795,17 @@ html:not(.dark) .app-shell.shell-account .panel {
   list-style: none;
   display: flex;
   flex-direction: column;
-  /* Where the set's share of a tall screen's slack lands. */
-  flex: 1 0 auto;
-  gap: 10px;
-  margin: 0;
-  padding: 0;
+  /* Where the set's share of a tall screen's slack lands — and, squeezed, the
+     one place allowed to scroll internally, so the PAGE never grows. The -6/+6
+     margin/padding swap keeps the now-dot's 6px halo inside the scroll box
+     instead of clipped at its edge. */
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  gap: clamp(6px, 1.1dvh, 10px);
+  margin: -6px;
+  padding: 6px;
 }
 /* Phone rhythm as the floor (min-height), then an equal share of whatever height
    the trail was given — the STEPS deepen, never the gaps between them: the dashed
@@ -7783,7 +7818,9 @@ html:not(.dark) .app-shell.shell-account .panel {
   align-items: center;
   gap: 12px;
   flex: 1 0 auto;
-  min-height: 68px;
+  /* Phone rhythm scales with the screen: 68px of air on a tall display, down
+     to a tap-target floor on a short one, so a full set still fits the fold. */
+  min-height: clamp(44px, 6.6dvh, 68px);
 }
 /* The trail itself — a dashed rule threaded behind every dot. Trimmed to a
    half-length at the two ends so the path starts and stops AT a node rather
@@ -7884,9 +7921,9 @@ html:not(.dark) .app-shell.shell-account .panel {
 .studio-now-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: clamp(7px, 1.1dvh, 10px);
   width: 100%;
-  padding: 13px 14px;
+  padding: clamp(9px, 1.4dvh, 13px) 14px;
   border: 1px solid var(--md-outline-variant);
   border-radius: var(--shape-l);
   background: var(--md-surface-container-high);
@@ -7927,7 +7964,7 @@ html:not(.dark) .app-shell.shell-account .panel {
   align-items: center;
   justify-content: center;
   gap: 7px;
-  padding: 11px;
+  padding: clamp(8px, 1.3dvh, 11px);
   border-radius: var(--shape-full);
   background: var(--md-primary);
   color: var(--md-on-primary);
@@ -7980,6 +8017,47 @@ html:not(.dark) .app-shell.shell-account .panel {
   padding: 4px 8px;
   font-size: 0.78rem;
   white-space: nowrap;
+}
+
+/* Short screens in any orientation (SE-class phones, any landscape phone):
+   denser chrome, so the one-screen budget is spent on the set. The tool chips
+   drop their wrap for one sideways-scrollable rail — every tool stays
+   reachable, at a fixed one-row cost — and the week/all-time meta line yields
+   its height to the trail (the big clock still carries the number that
+   matters). */
+@media (max-height: 700px) {
+  .studio-tool {
+    padding: 4px 11px 4px 4px;
+    font-size: 0.78rem;
+  }
+  .studio-tool-icon {
+    width: 24px;
+    height: 24px;
+  }
+  .studio-tool svg {
+    width: 14px;
+    height: 14px;
+  }
+  .studio-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    /* Chip labels must not wrap once the row can pan. */
+    white-space: nowrap;
+    margin: 0 -16px;
+    padding: 0 16px;
+    scrollbar-width: none;
+  }
+  .studio-head-meta {
+    display: none;
+  }
+  .studio-streak {
+    padding: 6px clamp(6px, 1.8vw, 10px);
+  }
+  .studio-trail-end .studio-end-dot {
+    width: 32px;
+    height: 32px;
+  }
 }
 
 /* "In the studio" mini-bar — follows the player above the bottom nav onto
@@ -8547,6 +8625,11 @@ html:not(.dark) .app-shell.shell-account .panel {
   border: 1px solid var(--md-outline-variant);
   border-radius: var(--shape-l);
   background: var(--md-surface-container-low);
+  /* In the one-screen studio the panel holds its natural height — its chrome
+     (roster, composer) must never crumple or spill — and the comment wall's
+     dvh cap keeps that height proportionate to the screen; the trail's own
+     internal scroll absorbs whatever the panel displaces. */
+  flex: 0 0 auto;
 }
 .studio-room-head {
   font-size: 0.85rem;
@@ -8578,8 +8661,15 @@ html:not(.dark) .app-shell.shell-account .panel {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: 260px;
+  /* The panel's flexible middle: grows to its cap when there's room (260px,
+     less on a short screen — the dvh term), compresses to a two-line strip
+     when squeezed — never to zero, so the wall stays present (and scrollable)
+     on every screen. */
+  flex: 1 1 auto;
+  min-height: 48px;
+  max-height: min(260px, 24dvh);
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .studio-comment {
   display: flex;
@@ -8613,6 +8703,64 @@ html:not(.dark) .app-shell.shell-account .panel {
   background: var(--md-surface);
   color: var(--md-on-surface);
   font: inherit;
+}
+
+/* --- one screen, sideways --------------------------------------------------
+   A landscape phone (or any short window) has no height for the studio lobby's
+   stacked column but plenty of width: the header, tools and room panel move
+   into a left column and today's set gets the full height on the right. iPads
+   in landscape are tall enough that the stacked layout already fits — the
+   height cut-off spares them. (Lives below the .studio-room rules so its
+   overrides win the cascade.) */
+@media (orientation: landscape) and (max-height: 760px) {
+  .tab-main:has(.studio) {
+    /* Two columns need more than the phone reading column; still capped so a
+       desktop window doesn't stretch the pair across the whole monitor. */
+    max-width: 1100px;
+  }
+  .studio {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-areas:
+      "head set"
+      "tools set"
+      "room set";
+    column-gap: clamp(18px, 3vw, 32px);
+    row-gap: 14px;
+  }
+  .studio-head {
+    grid-area: head;
+  }
+  .studio-anytime {
+    grid-area: tools;
+  }
+  .studio-set {
+    grid-area: set;
+  }
+  /* The share hint (rendered instead of the panel) auto-places into the same
+     free cell, so it doesn't need a name of its own. Scoped under .studio —
+     the same classes render in the visitor's room view, which is a normal
+     scrolling page and must keep its own sizing. */
+  .studio .studio-room {
+    grid-area: room;
+    /* Fills whatever the head and tools leave; on a truly tiny screen it clips
+       at the column's floor rather than growing the page. */
+    overflow: hidden;
+  }
+  .studio .studio-room-comments {
+    min-height: 0;
+    max-height: none;
+  }
+}
+/* A landscape PHONE has no honest room for roster + wall + composer under the
+   header and tools — clipping the panel mid-composer reads as broken, so it
+   steps aside entirely; it's back the moment there's height for it (and on
+   every portrait). */
+@media (orientation: landscape) and (max-height: 470px) {
+  .studio .studio-room {
+    display: none;
+  }
 }
 
 /* --- Live studios list (community Studios tab) -------------------------- */
