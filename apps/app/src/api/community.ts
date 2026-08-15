@@ -178,6 +178,12 @@ export interface AssignmentPiece {
   /** "musicxml" = playable here, "external" = links out (PDF). */
   kind: string | null;
   musicxml_url: string;
+  /** The passage, when the teacher assigned a slice: printed bar numbers
+   *  (1-based, inclusive) and an optional starting tempo. Null/absent = the
+   *  whole piece (and older servers never send them). */
+  bars_from?: number | null;
+  bars_to?: number | null;
+  start_bpm?: number | null;
 }
 
 /** A Classwork topic — the heading assignments group under on the Classwork
@@ -317,6 +323,36 @@ export interface CommentThread {
 /** The Library identity of an attached piece — the key runs are matched on. */
 export function pieceKey(piece: AssignmentPiece): string {
   return `${piece.source}:${piece.ext_id}`;
+}
+
+/** The slice a piece asks for, shaped for the play session's section bracket
+ *  (usePendingPassage), or null when it's the whole piece at the player's own
+ *  tempo. A lone start_bpm still counts — "whole piece, but start it slow". */
+export function piecePassage(
+  piece: AssignmentPiece,
+): { from?: number; to?: number; bpm?: number } | null {
+  const out: { from?: number; to?: number; bpm?: number } = {};
+  if (piece.bars_from != null && piece.bars_to != null) {
+    out.from = piece.bars_from;
+    out.to = piece.bars_to;
+  }
+  if (piece.start_bpm != null) out.bpm = piece.start_bpm;
+  return out.from != null || out.bpm != null ? out : null;
+}
+
+/** "Bars 12–24 · start at ♩=60", for the assignment card and the homework step
+ *  — so the student knows the slice before the sheet opens on it. */
+export function passageLabel(piece: AssignmentPiece): string | null {
+  const parts: string[] = [];
+  if (piece.bars_from != null && piece.bars_to != null) {
+    parts.push(
+      piece.bars_from === piece.bars_to
+        ? `Bar ${piece.bars_from}`
+        : `Bars ${piece.bars_from}–${piece.bars_to}`,
+    );
+  }
+  if (piece.start_bpm != null) parts.push(`start at ♩=${piece.start_bpm}`);
+  return parts.length ? parts.join(" · ") : null;
 }
 
 /** Every piece attached to an assignment. Falls back to the single-piece field a

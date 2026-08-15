@@ -31,7 +31,7 @@ from fastapi import (
     Response,
     UploadFile,
 )
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .. import db_pg
 # Request-auth dependencies live in app.auth so any router can share them without a
@@ -522,6 +522,24 @@ class AssignmentPieceIn(BaseModel):
     instrument: str | None = Field(default=None, max_length=200)
     kind: str | None = Field(default=None, max_length=20)
     musicxml_url: str = Field(min_length=1, max_length=500)
+    # The passage, when the teacher wants a slice rather than the whole piece:
+    # printed bar numbers (1-based, inclusive) and an optional starting tempo.
+    # The client seeds its section bracket from these — the student can still
+    # widen or drop it, this is where practice STARTS, not a fence.
+    bars_from: int | None = Field(default=None, ge=1, le=9_999)
+    bars_to: int | None = Field(default=None, ge=1, le=9_999)
+    # ♩ bounds match the client's tempo slider; a tempo may come alone
+    # ("whole piece, but start it slow").
+    start_bpm: int | None = Field(default=None, ge=20, le=300)
+
+    @model_validator(mode="after")
+    def _bars_paired(self) -> "AssignmentPieceIn":
+        # Half a bracket is meaningless — "from bar 12" to nowhere.
+        if (self.bars_from is None) != (self.bars_to is None):
+            raise ValueError("bars_from and bars_to must be set together")
+        if self.bars_from is not None and self.bars_to is not None and self.bars_from > self.bars_to:
+            raise ValueError("bars_from must not be past bars_to")
+        return self
 
 
 class AssignmentRunIn(BaseModel):
@@ -1480,7 +1498,8 @@ def _assignments_payload(
     attached: dict[int, list[dict]] = {}
     for r in conn.execute(
         "SELECT p.assignment_id, p.title, p.source, p.ext_id, p.composer, "
-        "p.instrument, p.kind, p.musicxml_url FROM assignment_pieces p "
+        "p.instrument, p.kind, p.musicxml_url, "
+        "p.bars_from, p.bars_to, p.start_bpm FROM assignment_pieces p "
         "JOIN assignments a ON a.id = p.assignment_id "
         "WHERE a.classroom_id = ? ORDER BY p.position ASC, p.id ASC",
         (class_id,),
@@ -1494,6 +1513,9 @@ def _assignments_payload(
                 "instrument": r["instrument"],
                 "kind": r["kind"],
                 "musicxml_url": r["musicxml_url"],
+                "bars_from": r["bars_from"],
+                "bars_to": r["bars_to"],
+                "start_bpm": r["start_bpm"],
             }
         )
     # Which of those pieces the VIEWER has a graded run of, so a multi-piece

@@ -336,6 +336,11 @@ def init_db(conn: db_pg.Conn) -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_assignment_pieces_assignment
             ON assignment_pieces(assignment_id, position, id);
+        -- The passage, when the teacher assigns a slice ("bars 12–24, start at
+        -- ♩=60") rather than the whole piece; whole-piece rows leave them null.
+        ALTER TABLE assignment_pieces ADD COLUMN IF NOT EXISTS bars_from INTEGER;
+        ALTER TABLE assignment_pieces ADD COLUMN IF NOT EXISTS bars_to INTEGER;
+        ALTER TABLE assignment_pieces ADD COLUMN IF NOT EXISTS start_bpm INTEGER;
         -- Backfill: assignments posted before multi-piece keep their one piece in
         -- the assignments row, so copy it in — every attached piece then lives in
         -- one place and the read path has a single shape. The NOT EXISTS guard

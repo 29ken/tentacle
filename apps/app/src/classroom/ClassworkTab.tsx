@@ -12,7 +12,9 @@ import { useEffect, useRef, useState } from "react";
 import {
   assignmentPieces,
   community,
+  passageLabel,
   pieceKey,
+  piecePassage,
   playedPieceKeys,
   requiresRecording,
   isScalePiece,
@@ -25,6 +27,7 @@ import {
   type ClassroomDetail,
 } from "../api/community.ts";
 import { armHomework } from "./homeworkReporter.ts";
+import { usePendingPassage } from "../state/usePendingPassage.ts";
 import { FeedbackThread } from "./Feedback.tsx";
 import { RecordTurnIn } from "./RecordTurnIn.tsx";
 import { PartTurnIn } from "./PartTurnIn.tsx";
@@ -343,6 +346,48 @@ function AssignmentComposer({
   const [pieces, setPieces] = useState<LibraryScore[]>(
     editing ? assignmentPieces(editing).map(pieceToScore) : [],
   );
+  // Per-piece passage drafts, keyed by the piece's uid. Kept beside `pieces`
+  // (not folded into LibraryScore, which has no such fields) and left in place
+  // when a piece is detached — re-attaching it gets the draft back.
+  const [passages, setPassages] = useState<Record<string, { from: string; to: string; bpm: string }>>(
+    () =>
+      editing
+        ? Object.fromEntries(
+            assignmentPieces(editing).map((p) => [
+              pieceKey(p),
+              {
+                from: p.bars_from != null ? String(p.bars_from) : "",
+                to: p.bars_to != null ? String(p.bars_to) : "",
+                bpm: p.start_bpm != null ? String(p.start_bpm) : "",
+              },
+            ]),
+          )
+        : {},
+  );
+  const passageDraft = (uid: string) => passages[uid] ?? { from: "", to: "", bpm: "" };
+  const setPassageField = (uid: string, field: "from" | "to" | "bpm", value: string) =>
+    setPassages((prev) => ({ ...prev, [uid]: { ...passageDraft(uid), [field]: value } }));
+  /** Whether this piece can carry a passage at all — a scale has no bar numbers
+   *  and a PDF part opens outside the play session's bracket. */
+  const canPassage = (score: LibraryScore) =>
+    score.source !== SCALE_SOURCE && (score.kind ?? "musicxml") === "musicxml";
+  /** The draft parsed into the fields the server takes, or an error string. */
+  const parsePassage = (
+    score: LibraryScore,
+  ): { bars_from: number | null; bars_to: number | null; start_bpm: number | null } | string => {
+    const empty = { bars_from: null, bars_to: null, start_bpm: null };
+    if (!canPassage(score)) return empty;
+    const d = passageDraft(score.uid);
+    const from = d.from.trim() === "" ? null : Number(d.from);
+    const to = d.to.trim() === "" ? null : Number(d.to);
+    const bpm = d.bpm.trim() === "" ? null : Number(d.bpm);
+    if ((from == null) !== (to == null)) return `Bars on “${score.title}” need both a start and an end.`;
+    if (from != null && to != null && (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || from > to))
+      return `Check the bars on “${score.title}” — whole numbers, first ≤ last.`;
+    if (bpm != null && (!Number.isInteger(bpm) || bpm < 20 || bpm > 300))
+      return `The starting tempo on “${score.title}” must be 20–300.`;
+    return { bars_from: from, bars_to: to, start_bpm: bpm };
+  };
   const [picking, setPicking] = useState(false);
   const [due, setDue] = useState(editing?.due_at ?? "");
   // Ask for a recorded take of something the Library doesn't have. Only offered
@@ -370,6 +415,18 @@ function AssignmentComposer({
   const post = async () => {
     setBusy(true);
     setError(null);
+    // Parse every passage draft first, so a half-typed bracket is a message
+    // here and not a bare 422 from the server.
+    const withPassages: AssignmentPiece[] = [];
+    for (const score of pieces) {
+      const parsed = parsePassage(score);
+      if (typeof parsed === "string") {
+        setError(parsed);
+        setBusy(false);
+        return;
+      }
+      withPassages.push({ ...scoreToPiece(score), ...parsed });
+    }
     try {
       // The teacher is looking at the whole form, so an edit sends the whole
       // form — the server's "only write what's sent" rule is what protects a
@@ -378,7 +435,7 @@ function AssignmentComposer({
         ? await community.editAssignment(token, classId, editing.id, {
             title: title.trim(),
             body: body.trim(),
-            pieces: pieces.map(scoreToPiece),
+            pieces: withPassages,
             due_at: due || null,
             topic_id: topicId,
             needs_recording: pieces.length === 0 && wantRecording,
@@ -386,7 +443,7 @@ function AssignmentComposer({
         : await community.addAssignment(token, classId, {
             title: title.trim(),
             body: body.trim(),
-            pieces: pieces.map(scoreToPiece),
+            pieces: withPassages,
             due_at: due || null,
             topic_id: topicId,
             needs_recording: pieces.length === 0 && wantRecording,
@@ -410,6 +467,7 @@ function AssignmentComposer({
         setTitle("");
         setBody("");
         setPieces([]);
+        setPassages({});
         setDue("");
         setTopicId(null);
         setWantRecording(false);
@@ -465,6 +523,49 @@ function AssignmentComposer({
               <span className="composer-attachment-sub">
                 {[piece.composer, piece.instrument].filter(Boolean).join(" · ") || "From the Library"}
               </span>
+              {/* The passage, all optional: blank = the whole piece at its own
+                  tempo. One quiet line, no extra buttons to find. */}
+              {canPassage(piece) && (
+                <span className="composer-attachment-passage">
+                  <span className="composer-passage-group">
+                    <span>Bars</span>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      max={9999}
+                      placeholder="all"
+                      value={passageDraft(piece.uid).from}
+                      onChange={(e) => setPassageField(piece.uid, "from", e.target.value)}
+                      aria-label={`First bar of ${piece.title}`}
+                    />
+                    <span>to</span>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      max={9999}
+                      placeholder="all"
+                      value={passageDraft(piece.uid).to}
+                      onChange={(e) => setPassageField(piece.uid, "to", e.target.value)}
+                      aria-label={`Last bar of ${piece.title}`}
+                    />
+                  </span>
+                  <span className="composer-passage-group">
+                    <span>start ♩</span>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={20}
+                      max={300}
+                      placeholder="—"
+                      value={passageDraft(piece.uid).bpm}
+                      onChange={(e) => setPassageField(piece.uid, "bpm", e.target.value)}
+                      aria-label={`Starting tempo for ${piece.title}`}
+                    />
+                  </span>
+                </span>
+              )}
             </span>
             <button
               className="composer-attachment-remove"
@@ -694,7 +795,14 @@ function AssignmentCard({
                     // A scale has no sheet to open — it's generated by the Scales
                     // tool, which is also what grades it, so send them there.
                     if (isScalePiece(piece)) onOpenScales?.();
-                    else onPlayScore(pieceToScore(piece), "live");
+                    else {
+                      // Hand the play session the assigned slice, so the sheet
+                      // opens already bracketed to it (teachers previewing get
+                      // the same view the student will).
+                      const slice = piecePassage(piece);
+                      if (slice) usePendingPassage.getState().set(slice);
+                      onPlayScore(pieceToScore(piece), "live");
+                    }
                   }}
                   aria-label={
                     isScalePiece(piece)
@@ -708,10 +816,13 @@ function AssignmentCard({
                   <span className="assignment-piece-text">
                     <span className="assignment-piece-title">{piece.title}</span>
                     <span className="assignment-piece-sub">
+                      {/* The assigned passage outranks composer/instrument on
+                          this line — it's the actual homework. */}
                       {isScalePiece(piece)
                         ? "Tap to practise it in Scales"
-                        : [piece.composer, piece.instrument].filter(Boolean).join(" · ") ||
-                          "Tap to open & play along"}
+                        : passageLabel(piece) ??
+                          ([piece.composer, piece.instrument].filter(Boolean).join(" · ") ||
+                            "Tap to open & play along")}
                     </span>
                   </span>
                   {/* Per piece, so a multi-piece assignment shows what's left. */}

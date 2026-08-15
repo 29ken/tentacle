@@ -1869,6 +1869,10 @@ def test_assignment_with_attached_library_piece(client):
         "kind": "musicxml",
         # Reconstructed, not the hostile input.
         "musicxml_url": "/library/pdmx/abc123/musicxml",
+        # No passage set: the whole piece.
+        "bars_from": None,
+        "bars_to": None,
+        "start_bpm": None,
     }
 
     # The student sees the same safe, server-built piece reference.
@@ -1933,6 +1937,51 @@ def test_assignment_with_several_pieces(client):
     s_view = client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]
     assert [p["ext_id"] for p in s_view["pieces"]] == ["scale1", "abc123", "etude7"]
     assert s_view["played_pieces"] == []
+
+
+def test_assignment_piece_passage_round_trips(client):
+    """A piece can carry a passage — "bars 12–24, start at ♩=60" — and half a
+    bracket or a backwards one is refused, not stored."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+
+    posted = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={
+            "title": "The hard bit",
+            "pieces": [_lib_piece("abc123", "Gavotte", bars_from=12, bars_to=24, start_bpm=60)],
+        },
+        headers=auth_t,
+    )
+    assert posted.status_code == 200, posted.text
+    piece = posted.json()["assignments"][0]["pieces"][0]
+    assert (piece["bars_from"], piece["bars_to"], piece["start_bpm"]) == (12, 24, 60)
+
+    # A tempo may come alone ("whole piece, but start it slow")…
+    solo_bpm = client.post(
+        f"/community/classrooms/{cid}/assignments",
+        json={"title": "Slowly", "pieces": [_lib_piece("abc124", "Etude", start_bpm=48)]},
+        headers=auth_t,
+    )
+    assert solo_bpm.status_code == 200, solo_bpm.text
+    piece = solo_bpm.json()["assignments"][0]["pieces"][0]
+    assert (piece["bars_from"], piece["bars_to"], piece["start_bpm"]) == (None, None, 48)
+
+    # …but half a bar bracket, a backwards one, or an absurd tempo is a 422.
+    for bad in (
+        {"bars_from": 12},
+        {"bars_to": 24},
+        {"bars_from": 24, "bars_to": 12},
+        {"bars_from": 0, "bars_to": 4},
+        {"start_bpm": 500},
+    ):
+        r = client.post(
+            f"/community/classrooms/{cid}/assignments",
+            json={"title": "Bad", "pieces": [_lib_piece("abc125", "Nope", **bad)]},
+            headers=auth_t,
+        )
+        assert r.status_code == 422, (bad, r.text)
 
 
 def test_same_piece_attached_twice_is_collapsed(client):

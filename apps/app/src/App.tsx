@@ -18,6 +18,8 @@ import { LibraryHome } from "./library/LibraryHome.tsx";
 import { useActiveScore, type ScoreMode } from "./library/useActiveScore.ts";
 import { useGeneratedSheets } from "./library/generatedSheets.ts";
 import { usePendingPiece } from "./state/usePendingPiece.ts";
+import { usePendingPassage } from "./state/usePendingPassage.ts";
+import { piecePassage } from "./api/community.ts";
 import { usePracticeSet, type PracticeStep, type StepKind } from "./state/usePracticeSet.ts";
 import { api, type LibraryScore } from "./api/client.ts";
 import { parseRef } from "./student/launchRef.ts";
@@ -514,6 +516,10 @@ export function App() {
   // through the same path as picking the piece out of the Library by hand — which
   // is what makes the run count as practice on that assignment.
   const playHomework = (hw: Homework) => {
+    // The assigned passage, when the teacher set one — the sheet opens already
+    // bracketed to it, same as launching from the assignment card.
+    const slice = piecePassage(hw.piece);
+    if (slice) usePendingPassage.getState().set(slice);
     playScore(
       {
         uid: `${hw.piece.source}:${hw.piece.ext_id}`,
