@@ -14,9 +14,10 @@
 import { create } from "zustand";
 
 export interface PendingPassage {
-  /** 1-based printed bar numbers, inclusive. */
-  from: number;
-  to: number;
+  /** 1-based printed bar numbers, inclusive. Absent together = the whole piece
+   *  (a passage can be just a starting tempo — "whole piece, but start it slow"). */
+  from?: number;
+  to?: number;
   /** The tempo to start the ladder at, when the teacher set one. */
   bpm?: number;
 }
