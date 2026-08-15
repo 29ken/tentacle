@@ -23,6 +23,7 @@ import { EYES, colorway, useInkyLook } from "./useInkyLook.ts";
 import { eyeBoxes, faceLayers, facelessBase, isCustomised, type PartLayer } from "./parts.ts";
 import {
   NOTE_MS,
+  CHEER_MOVE,
   POKE_MOVES,
   nextPokeMove,
   pushBurst,
@@ -110,6 +111,7 @@ export function InkySprite({
   className = "",
   interactive = false,
   onSea,
+  cheer = false,
 }: {
   stats: HeroProps["stats"];
   className?: string;
@@ -117,6 +119,8 @@ export function InkySprite({
   interactive?: boolean;
   /** Tapping the open water around him — the way into the den. */
   onSea?: () => void;
+  /** The player just finished a graded run — celebrate it once, unprompted. */
+  cheer?: boolean;
 }) {
   const stage = inkyStage(stats);
   const resting = isResting(stats);
@@ -125,6 +129,8 @@ export function InkySprite({
   const [swimming, setSwimming] = useState(false);
   // which of the five he is doing right now; -1 until he has been poked once
   const [move, setMove] = useState(-1);
+  // the run celebration, distinct from the poke pool — see CHEER_MOVE
+  const [cheering, setCheering] = useState(false);
   const [blink, setBlink] = useState(0);
   // every poke's notes, each living out its own drift
   const [notes, setNotes] = useState<NoteBurst[]>([]);
@@ -170,6 +176,32 @@ export function InkySprite({
     };
   }, [interactive, swimming, stage]);
 
+  // He heard that. `cheer` is the home screen saying a graded run just finished
+  // — the celebration plays once on arrival, notes and all. The beat before it
+  // starts is what makes it read as a response instead of an autoplay loop.
+  useEffect(() => {
+    if (!cheer || !interactive || stage === "egg") return;
+    const start = window.setTimeout(() => {
+      const id = (noteId.current += 1);
+      setNotes((b) => pushBurst(b, id));
+      const retire = window.setTimeout(() => {
+        noteTimers.current = noteTimers.current.filter((t) => t !== retire);
+        setNotes((b) => b.filter((n) => n.id !== id));
+      }, NOTE_MS);
+      noteTimers.current.push(retire);
+      setCheering(true);
+      setSwimming(true);
+      timers.current.push(
+        window.setTimeout(() => {
+          setSwimming(false);
+          setCheering(false);
+        }, CHEER_MOVE.ms),
+      );
+    }, 450);
+    timers.current.push(start);
+    // cheer/stage are fixed for the life of a home visit, so this runs once
+  }, [cheer, interactive, stage]);
+
   const onPoke = () => {
     if (!interactive) return;
     pokedAt.current = Date.now();
@@ -186,6 +218,8 @@ export function InkySprite({
     noteTimers.current.push(retire);
     timers.current.forEach(window.clearTimeout);
     timers.current = [];
+    // a poke mid-celebration takes over — the timers above are already dead
+    setCheering(false);
     if (stage === "egg") return;
     // a different gesture each time — and never the one he just did
     const next = nextPokeMove(move);
@@ -195,7 +229,7 @@ export function InkySprite({
     timers.current.push(window.setTimeout(() => setSwimming(false), POKE_MOVES[next].ms));
   };
 
-  const doing = POKE_MOVES[move] ?? POKE_MOVES[0];
+  const doing = cheering ? CHEER_MOVE : (POKE_MOVES[move] ?? POKE_MOVES[0]);
   const style: CSSProperties = {
     ["--inky-scale" as string]: inkyScale(stats),
     ["--inky-glow" as string]: glowCharge(stats),
@@ -294,6 +328,6 @@ export function InkySprite({
   );
 }
 
-export function InkyHero({ stats, onSea }: HeroProps & { onSea?: () => void }) {
-  return <InkySprite stats={stats} className="inky-hero" interactive onSea={onSea} />;
+export function InkyHero({ stats, onSea, cheer }: HeroProps & { onSea?: () => void }) {
+  return <InkySprite stats={stats} className="inky-hero" interactive onSea={onSea} cheer={cheer} />;
 }
