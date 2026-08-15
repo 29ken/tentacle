@@ -174,13 +174,23 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
   const { status, reading, clarity, a4, setA4, error, start, stop } = usePitch();
   const running = status === "running";
 
-  // Report a genuine start (mic listening) so a practice "Tune up" step checks
-  // itself off — but only once the player actually taps Start, not on open.
+  // Listening is the whole point of this view, so the mic opens with it — no
+  // Start tap. Safe against a quick back-out: usePitch stops on unmount and
+  // its generation counter releases a mic granted after the fact. The button
+  // stays for stopping (and restarting after a stop or a denied permission).
+  useEffect(() => {
+    void start();
+  }, [start]);
+
+  // Report a genuine start so a practice "Tune up" step checks itself off.
+  // The mic opens on its own now, so listening no longer proves intent the
+  // way tapping Start did — the first note actually heard does.
+  const heard = reading != null;
   const onStartedRef = useRef(onStarted);
   onStartedRef.current = onStarted;
   useEffect(() => {
-    if (running) onStartedRef.current?.();
-  }, [running]);
+    if (heard) onStartedRef.current?.();
+  }, [heard]);
 
   // Guided or meter. Guessed once from what we know about the player, then
   // their own choice wins for good (see useTunerLayout).
@@ -255,6 +265,7 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
             onPickString={setPinnedMidi}
             cents={guidedCents}
             listening={running}
+            starting={status === "requesting"}
             fineTuners={fineTuners}
             onToggleFineTuners={setFineTuners}
           />
@@ -314,7 +325,9 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
               }`
             : running
               ? "Play a note…"
-              : "Tap Start and play a single sustained note."}
+              : status === "requesting"
+                ? "Starting the mic…"
+                : "Tap Start and play a single sustained note."}
         </span>
         <label className="a-ref">
           A4
@@ -496,12 +509,22 @@ function DroneView({ onStarted }: { onStarted?: () => void }) {
   const [onSilent, setOnSilent] = useState(false);
   useEffect(() => subscribeSilent(setOnSilent), []);
 
-  // Practicing against the drone is a real use of the tuner.
+  // The mic half opens on its own, like the tuner — judging your interval
+  // against the drone is the point of the view. The drone itself stays behind
+  // its button: an unasked-for tone out of the speaker would be a surprise.
+  useEffect(() => {
+    void start();
+  }, [start]);
+
+  // Practicing against the drone is a real use of the tuner — but with the mic
+  // auto-opening, only deliberate acts count: sounding the drone, or playing a
+  // note over it.
+  const heard = reading != null;
   const onStartedRef = useRef(onStarted);
   onStartedRef.current = onStarted;
   useEffect(() => {
-    if (running || playing) onStartedRef.current?.();
-  }, [running, playing]);
+    if (playing || heard) onStartedRef.current?.();
+  }, [playing, heard]);
 
   const midi = (octave + 1) * 12 + noteIdx;
   const droneHz = hzFromMidi(midi, a4);
