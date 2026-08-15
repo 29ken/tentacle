@@ -215,6 +215,19 @@ async def lifespan(_app: FastAPI):
     except Exception:  # noqa: BLE001 - a cold DB must not stop the app booting
         logging.getLogger("tentacle").exception("rebuild job reclaim failed")
 
+    # Materialise + ingest the built-in First Songs (beginner repertoire) if the
+    # catalog doesn't have the current set. Background + best-effort: a boot must
+    # never hang on music21, and an already-current catalog returns immediately.
+    def _seed_first_songs() -> None:
+        try:
+            from .library.first_songs import ensure_first_songs
+
+            ensure_first_songs()
+        except Exception:  # noqa: BLE001 - the library works without them
+            logging.getLogger("tentacle").exception("first songs seed failed")
+
+    threading.Thread(target=_seed_first_songs, name="first-songs-seed", daemon=True).start()
+
     threading.Thread(target=warmup, name="analyze-warmup", daemon=True).start()
     yield
 

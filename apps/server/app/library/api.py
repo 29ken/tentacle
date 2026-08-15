@@ -176,10 +176,18 @@ def search(
     page: int = Query(1, ge=1),
     per_page: int = Query(20, ge=1, le=100),
     source: str | None = Query(None, description="restrict to one source; omit = all sources"),
-    sort: str = Query("relevance", description="relevance | composer | title"),
+    sort: str = Query(
+        "relevance", description="relevance | composer | title | difficulty (easiest first)"
+    ),
     instrument: str | None = Query(None, description="filter: instrument substring (e.g. violin)"),
     solo: bool | None = Query(None, description="filter: solo (single-part) pieces only"),
     genre: str | None = Query(None, description="filter: genre substring (e.g. classical)"),
+    level: str | None = Query(
+        None,
+        pattern="(?i)^(beginner|intermediate|advanced|professional)$",
+        description="filter: difficulty tier (from the algorithmic banding; pieces the "
+        "backfill hasn't rated yet are hidden while a level is picked)",
+    ),
     fmt: str = Query(
         "musicxml",
         alias="format",
@@ -194,8 +202,8 @@ def search(
 
     # Category filters only exist in the local catalog, so live providers (IMSLP)
     # can't honor them — skip the live merge whenever any filter is active.
-    has_filter = bool(instrument or genre) or solo is not None
-    cat = dict(instrument=instrument, solo=solo, genre=genre, max_notes=MAX_NOTES)
+    has_filter = bool(instrument or genre or level) or solo is not None
+    cat = dict(instrument=instrument, solo=solo, genre=genre, max_notes=MAX_NOTES, tier=level)
 
     provider = get_provider(source) if source else None
     if provider is not None and getattr(provider, "live", False):

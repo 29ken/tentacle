@@ -54,6 +54,8 @@ interface LibrarySnapshot {
   genre: string;
   solo: boolean;
   format: LibraryFormat;
+  /** Difficulty tier ("" = any). Optional: snapshots predating the control lack it. */
+  level?: string;
   sources: string[];
   results: LibraryScore[];
   total: number;
@@ -88,6 +90,7 @@ export function LibrarySearch({ onPractice, onDetailChange }: LibrarySearchProps
   const [genre, setGenre] = useState(snap?.genre ?? "");
   const [solo, setSolo] = useState(snap?.solo ?? false);
   const [format, setFormat] = useState<LibraryFormat>(snap?.format ?? "all");
+  const [level, setLevel] = useState(snap?.level ?? "");
   const [sources, setSources] = useState<string[]>(snap?.sources ?? []);
   const [results, setResults] = useState<LibraryScore[]>(snap?.results ?? []);
   const [total, setTotal] = useState(snap?.total ?? 0);
@@ -193,6 +196,7 @@ export function LibrarySearch({ onPractice, onDetailChange }: LibrarySearchProps
         genre: s.genre || undefined,
         solo: s.solo || undefined,
         format: s.format,
+        level: s.level || undefined,
       });
     }
   }, [runSearch]);
@@ -201,9 +205,9 @@ export function LibrarySearch({ onPractice, onDetailChange }: LibrarySearchProps
   // the staleness clock while the user is actively browsing.
   useEffect(() => {
     writeCache<LibrarySnapshot>(SNAPSHOT_KEY, {
-      q, source, sort, instrument, genre, solo, format, sources, results, total, page,
+      q, source, sort, instrument, genre, solo, format, level, sources, results, total, page,
     });
-  }, [q, source, sort, instrument, genre, solo, format, sources, results, total, page]);
+  }, [q, source, sort, instrument, genre, solo, format, level, sources, results, total, page]);
 
   // Warm the durable MusicXML cache for the first results, so opening one is a cache
   // hit (ScoreView.loadMusicXml reads xmlStore under this exact URL) — the network
@@ -236,18 +240,19 @@ export function LibrarySearch({ onPractice, onDetailChange }: LibrarySearchProps
   }, [results]);
 
   // Build the filter payload, allowing per-control overrides (state updates are async).
-  const filtersOf = (i = instrument, g = genre, s = solo, f = format): LibraryFilters => ({
+  const filtersOf = (i = instrument, g = genre, s = solo, f = format, lv = level): LibraryFilters => ({
     instrument: i || undefined,
     genre: g || undefined,
     solo: s || undefined,
     format: f,
+    level: lv || undefined,
   });
 
   // Pull-to-refresh: re-run the current query from page 1.
   const refresh = useCallback(
     () => runSearch(q, 1, source, sort, filtersOf()),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [runSearch, q, source, sort, instrument, genre, solo, format],
+    [runSearch, q, source, sort, instrument, genre, solo, format, level],
   );
 
   const liveSource = source === "imslp"; // live source has no sort/category metadata
@@ -388,6 +393,29 @@ export function LibrarySearch({ onPractice, onDetailChange }: LibrarySearchProps
           />
         </label>
         <label className="a-ref">
+          Level
+          <Select
+            value={level}
+            disabled={liveSource}
+            title={
+              liveSource
+                ? "IMSLP results carry no difficulty data"
+                : "Difficulty banding read off the notation — picking a level hides pieces that haven't been rated yet"
+            }
+            onChange={(v) => {
+              setLevel(v);
+              void runSearch(q, 1, source, sort, filtersOf(instrument, genre, solo, format, v));
+            }}
+            options={[
+              { value: "", label: "Any level" },
+              { value: "beginner", label: "Beginner" },
+              { value: "intermediate", label: "Intermediate" },
+              { value: "advanced", label: "Advanced" },
+              { value: "professional", label: "Professional" },
+            ]}
+          />
+        </label>
+        <label className="a-ref">
           Format
           <Select
             value={format}
@@ -424,6 +452,7 @@ export function LibrarySearch({ onPractice, onDetailChange }: LibrarySearchProps
               { value: "relevance", label: "Relevance" },
               { value: "composer", label: "Composer" },
               { value: "title", label: "Title" },
+              { value: "difficulty", label: "Easiest first" },
             ]}
           />
         </label>
