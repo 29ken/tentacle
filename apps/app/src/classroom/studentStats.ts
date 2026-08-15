@@ -7,7 +7,9 @@
  * Deliberately does NOT reorder the roster. Sorting the quiet students to the
  * top sounds helpful and isn't — a teacher scanning for one name loses it when
  * the order moves under them. The list stays alphabetical and predictable; the
- * ones who need attention are marked, and counted once at the top.
+ * ones who need attention are marked, and counted once at the top. Narrowing is
+ * the one allowed move: the roster can hide the fine rows behind the summary's
+ * toggle, because the rows that remain keep their alphabetical places.
  */
 import type { ClassStudent } from "../api/community.ts";
 
@@ -26,6 +28,12 @@ export type Attention = "never" | "quiet" | "ok";
 export function attention(s: ClassStudent): Attention {
   if (s.days_since == null) return "never";
   return s.days_since >= QUIET_DAYS ? "quiet" : "ok";
+}
+
+/** Worth acting on — quiet or never started. What the roster's "show just
+ *  them" filter keeps. */
+export function needsAttention(s: ClassStudent): boolean {
+  return attention(s) !== "ok";
 }
 
 /** Minutes as a human duration: "0 min", "45 min", "2h 15m". */
