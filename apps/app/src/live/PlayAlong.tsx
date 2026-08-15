@@ -72,7 +72,7 @@ interface PlayAlongProps {
    * bars clamp exactly as a hand-made selection would. The player can still
    * clear or move the bracket — it's a starting point, not a cage.
    */
-  initialSlice?: { from: number; to: number; bpm?: number } | null;
+  initialSlice?: { from?: number; to?: number; bpm?: number } | null;
   /**
    * Skip the setup screen: open straight onto the full-screen sheet, with the run's conditions
    * on its own bottom bar (see `StageControls`). This is what "Play along live" now means — the
