@@ -66,6 +66,29 @@ export function priceOf(id: string): number {
   return PRICES[id] ?? 0;
 }
 
+/**
+ * The order the picker shows options in: what's already yours first, then
+ * everything else cheapest-first — so the next thing you can afford is the
+ * next thing you see, rather than something buried past four crowns.
+ *
+ * Within a group the authored order stands (the sort is stable, and the index
+ * tiebreak says so out loud), which keeps the free rows — where everything is
+ * owned — exactly as they were drawn.
+ */
+export function pickerOrder<T extends { id: string }>(options: T[], owns: (id: string) => boolean): T[] {
+  return options
+    .map((o, i) => ({ o, i, mine: owns(o.id) }))
+    .sort((a, b) => {
+      if (a.mine !== b.mine) return a.mine ? -1 : 1;
+      if (!a.mine) {
+        const d = priceOf(a.o.id) - priceOf(b.o.id);
+        if (d !== 0) return d;
+      }
+      return a.i - b.i;
+    })
+    .map((x) => x.o);
+}
+
 /** What one day at the instrument is worth: the day's reward once you reach
  *  fifteen minutes, then more for every further stretch you play. */
 export function earnedOnDay(ms: number): number {
