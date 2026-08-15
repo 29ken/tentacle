@@ -26,9 +26,13 @@ from ..sources import FOLDER_PRESETS
 from .base import register
 
 # Presets that show up as selectable sources. Empty until you ingest into them.
-# The first group is the long-standing set; FOLDER_PRESETS adds the public-domain
-# git sources from musicxml.com (josquin, asap, symbtr, seils, …) — see sources.py.
-FOLDER_SOURCES = ("musetrainer", "openscore", "kernscores", "mutopia", "custom", *FOLDER_PRESETS)
+# The first group is the long-standing set; "firstsongs" is the built-in beginner
+# set that first_songs.py materialises and ingests at startup; FOLDER_PRESETS adds
+# the public-domain git sources from musicxml.com (josquin, asap, …) — see sources.py.
+FOLDER_SOURCES = (
+    "musetrainer", "openscore", "kernscores", "mutopia", "custom", "firstsongs",
+    *FOLDER_PRESETS,
+)
 
 
 class FolderProvider:
