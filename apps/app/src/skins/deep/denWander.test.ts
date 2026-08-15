@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEN_INKY_VH, WANDER_BOUNDS, boundsFor, nextDenSpot, restMs, swimMs, type Spot } from "./denWander.ts";
+import { DEN_INKY_VH, WANDER_BOUNDS, boundsFor, nextDenSpot, swimMs, type Spot } from "./denWander.ts";
 import { placeDen, type DenItem } from "./denLayout.ts";
 
 /** A roll function that walks a scripted list, then repeats the last value. */
@@ -58,6 +58,15 @@ describe("den wander", () => {
     expect(onTop).toBe(0);
   });
 
+  it("always answers a poke by going somewhere else", () => {
+    // the one outcome that reads as a poke that didn't register
+    for (let n = 0; n < 400; n++) {
+      const from = { nx: 0.2 + (n % 7) * 0.1, ny: 0.3 + (n % 5) * 0.1 };
+      const to = nextDenSpot(from, SHELF, { nx: 0.3, ny: 0.35 });
+      expect(to).not.toEqual(from);
+    }
+  });
+
   it("comes home to the nearest shell, but does not live there", () => {
     const home = { nx: 0.3, ny: 0.35 };
     let near = 0;
@@ -83,11 +92,6 @@ describe("den wander", () => {
     expect(hop).toBeLessThan(cross);
     expect(hop).toBeGreaterThanOrEqual(900);
     expect(cross).toBeLessThanOrEqual(3400);
-  });
-
-  it("rests between swims", () => {
-    expect(restMs(() => 0)).toBeGreaterThan(1000);
-    expect(restMs(() => 1)).toBeLessThan(6000);
   });
 });
 
