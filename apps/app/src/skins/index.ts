@@ -26,6 +26,8 @@ export interface HeroProps {
   onSea?: () => void;
   /** Index into the hours milestone ladder (0 = nothing earned yet). */
   tier: number;
+  /** The player just finished a graded run — greet it (The Deep celebrates). */
+  cheer?: boolean;
 }
 
 export interface SkinMeta {

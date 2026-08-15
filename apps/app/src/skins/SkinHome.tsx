@@ -26,6 +26,7 @@ import { canLaunchRef } from "../student/launchRef.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { dayOf, groupByPiece, type PieceGroup, type SheetMap } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { scopedKey } from "../state/accountScope.ts";
 import { useTheme, type Skin } from "../state/useTheme.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { dailyQuests, questProgress } from "../state/quests.ts";
@@ -147,6 +148,26 @@ export function SkinHome(props: SkinHomeProps) {
   const glimmers = useGlimmerBalance();
   const [collectionOpen, setCollectionOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
+
+  // Inky answers the PLAYING, not just the poke: a graded run recorded since
+  // the last home visit earns one unprompted celebration on arrival — that is
+  // the loop for a seven-year-old. The stored token keeps a run from being
+  // cheered twice; the freshness bound keeps a restored or synced history from
+  // making him celebrate something played last Tuesday. Computed once per
+  // mount, which IS "per home visit" — the tab shell remounts this screen.
+  const [cheer] = useState(() => {
+    if (skin !== "deep") return false;
+    const last = runs[0];
+    if (last == null) return false;
+    const key = scopedKey("tentacle.deep.cheered");
+    try {
+      if (localStorage.getItem(key) === last.id) return false;
+      localStorage.setItem(key, last.id);
+    } catch {
+      // degraded storage: he may over-celebrate, which beats never celebrating
+    }
+    return Date.now() - new Date(last.date).getTime() < 30 * 60_000;
+  });
 
   const recent = groupByPiece(runs).slice(0, 8);
   const next = nextMilestone(stats);
@@ -298,7 +319,12 @@ export function SkinHome(props: SkinHomeProps) {
         {/* The hero belongs to the creature: touching it plays with him and
             goes nowhere. The honorific below is the door to the collection. */}
         <div className="sk-hero">
-          <Hero stats={stats} tier={tier} onSea={skin === "deep" ? openCollection : undefined} />
+          <Hero
+            stats={stats}
+            tier={tier}
+            cheer={cheer}
+            onSea={skin === "deep" ? openCollection : undefined}
+          />
         </div>
         {skin === "deep" && (
           <button

@@ -29,6 +29,13 @@ export const POKE_MOVES: PokeMove[] = [
  * Index of the move to play next, given the one just played (`-1` for none).
  * `roll` is injectable so the no-repeat rule can be tested.
  */
+/**
+ * The unprompted celebration for a graded run he just heard. NOT in the poke
+ * pool: it is his answer to the child's PLAYING, and a gesture that can also
+ * fall out of a random poke stops meaning that.
+ */
+export const CHEER_MOVE: PokeMove = { id: "cheer", ms: 2600 };
+
 export function nextPokeMove(prev: number, roll: number = Math.random()): number {
   const n = POKE_MOVES.length;
   const clamp = (i: number, max: number) => Math.max(0, Math.min(i, max));

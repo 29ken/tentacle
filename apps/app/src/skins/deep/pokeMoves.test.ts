@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import {
+  CHEER_MOVE,
   MAX_NOTE_BURSTS,
   POKE_MOVES,
   nextPokeMove,
@@ -30,6 +32,19 @@ describe("poke moves", () => {
       const seen = new Set<number>();
       for (let r = 0; r < 100; r++) seen.add(nextPokeMove(prev, r / 100));
       expect(seen.size).toBe(POKE_MOVES.length - 1);
+    }
+  });
+
+  it("keeps the cheer out of the poke pool, but animated like one", () => {
+    // The cheer answers the PLAYING; a random poke must never produce it.
+    expect(POKE_MOVES.some((m) => m.id === CHEER_MOVE.id)).toBe(false);
+    expect(CHEER_MOVE.ms).toBeGreaterThan(600);
+    // Same class/keyframe contract as the pokes: the ms only holds the class
+    // on, the animation itself must exist in deep.css.
+    const css = readFileSync(new URL("../deep.css", import.meta.url), "utf8");
+    for (const m of [...POKE_MOVES, CHEER_MOVE]) {
+      expect(css).toContain(`@keyframes inky-${m.id}`);
+      expect(css).toContain(`.poke-${m.id} .inky-swim`);
     }
   });
 
