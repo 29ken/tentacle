@@ -20,6 +20,7 @@ import { Logo } from "../ui/Logo.tsx";
 import { scoreBand } from "../community/share.ts";
 import { timeAgo } from "../community/timeago.ts";
 import { useNotifications } from "../notifications/useNotifications.ts";
+import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import {
   BellIcon,
   CheckIcon,
@@ -112,6 +113,9 @@ export function HomeView({
   // The bell's badge. The count is polled by useUnreadPoll (mounted at the app
   // root) — Home only reads it, so arriving here never costs a request.
   const unread = useNotifications((s) => s.unread);
+  // Inky is the player's, not the device's — signed out he simply isn't here
+  // (the same rule The Deep's home follows, where he is the whole stage).
+  const signedIn = useCommunityAuth((s) => s.token != null && s.user != null);
   const recent = groupByPiece(runs).slice(0, 8);
   const layout = useHomeLayout((s) => s.layout);
   const frozenDays = useGamification((s) => s.frozenDays);
@@ -185,9 +189,11 @@ export function HomeView({
       <button className="hb-hero" data-tour="play" onClick={onOpenKaraoke} aria-label="Play something">
         <span className="hb-hero-rings" aria-hidden="true" />
         <span className="hb-hero-kicker">Strings karaoke</span>
-        <span className="hb-hero-mascot" aria-hidden="true">
-          <Mascot happy={runs.length > 0} size={110} fireEyes={streakTier(streak) >= 3} />
-        </span>
+        {signedIn && (
+          <span className="hb-hero-mascot" aria-hidden="true">
+            <Mascot happy={runs.length > 0} size={110} fireEyes={streakTier(streak) >= 3} />
+          </span>
+        )}
         <span className="hb-hero-title">Let's play something</span>
         <span className="hb-hero-go">
           Start playing <ChevronRightIcon />
