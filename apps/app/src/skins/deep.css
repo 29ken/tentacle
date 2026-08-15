@@ -1689,22 +1689,17 @@ html[data-skin="deep"] .sk-customize:active {
 }
 
 /* ---- the parts picker ---------------------------------------------------- */
-/* one scrolling row per slot: every option is the actual art, so you choose by
-   looking at the thing rather than reading its name */
+/* ONE category at a time, filling the width and wrapping onto as many rows as
+   it needs — a sideways strip per slot hid most of what you owned behind a
+   scroll nobody made. Every option is the actual art, so you choose by looking
+   at the thing rather than reading its name. */
 html[data-skin="deep"] .ink-parts {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(74px, 1fr));
   gap: 8px;
-  overflow-x: auto;
   padding: 2px 0 4px;
-  scrollbar-width: none;
-  -webkit-overflow-scrolling: touch;
-}
-html[data-skin="deep"] .ink-parts::-webkit-scrollbar {
-  display: none;
 }
 html[data-skin="deep"] .ink-part {
-  flex: 0 0 auto;
-  width: 74px;
   display: grid;
   justify-items: center;
   gap: 5px;
@@ -1736,6 +1731,75 @@ html[data-skin="deep"] .ink-part-none {
   height: 46px;
   border-radius: 50%;
   border: 1px dashed color-mix(in srgb, currentColor 38%, transparent);
+}
+/* a colourway rides in the same tile as every other option — its picture is
+   the vinyl as that colour would lift it, rather than a flat chip */
+html[data-skin="deep"] .ink-part-dot {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: radial-gradient(circle at 34% 30%, color-mix(in srgb, var(--sw) 70%, #ffffff), var(--sw) 55%, #16181c);
+}
+
+/* ---- row 1: the categories, as pictures --------------------------------- */
+/* Six across, always one row — eyes, mouth, cheeks, hat, extras, colour. Each
+   tile wears what that slot is wearing, so the rail reads as the face you have
+   built and no word is needed to say which is which. */
+html[data-skin="deep"] .ink-cat-rail {
+  display: grid;
+  /* minmax(0, …) so the six squares shrink with a 320px phone instead of
+     pushing the row wider than the sheet; capped so they stay tiles rather
+     than billboards on a tablet */
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  width: 100%;
+  max-width: 460px;
+  margin-inline: auto;
+  padding: 0 18px 14px;
+}
+html[data-skin="deep"] .ink-cat {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  padding: 7px;
+  border: 1.5px solid transparent;
+  border-radius: var(--shape-l);
+  background: color-mix(in srgb, #04101c 55%, transparent);
+  color: inherit;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease;
+}
+html[data-skin="deep"] .ink-cat.is-on {
+  border-color: var(--sk-hero-glow);
+  background: color-mix(in srgb, var(--sk-hero-glow) 16%, #04101c 55%);
+}
+html[data-skin="deep"] .ink-cat:active {
+  transform: scale(0.94);
+}
+html[data-skin="deep"] .ink-cat-art {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+/* An empty hat or extras slot still needs a picture, so it shows that
+   category's own art ghosted: the row keeps its six landmarks whether or not
+   he is wearing anything. */
+/* Lifted, not just faded: the extras art is black-framed glasses, and dimming
+   a dark sprite on a dark plate erases it. Brightening first leaves an outline
+   you can still read as "extras" at 44px. */
+html[data-skin="deep"] .ink-cat.is-bare .ink-cat-art {
+  opacity: 0.5;
+  filter: grayscale(1) brightness(1.9);
+}
+html[data-skin="deep"] .ink-cat-dot {
+  width: 76%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: radial-gradient(circle at 34% 30%, color-mix(in srgb, var(--sw) 70%, #ffffff), var(--sw) 55%, #16181c);
 }
 /* ---- glimmers: the purse, and what a locked accessory costs -------------- */
 html[data-skin="deep"] .ink-purse {
@@ -1849,6 +1913,12 @@ html[data-skin="deep"] .ink-cust-reset {
 
 html[data-skin="deep"] .ink-cust {
   background: url(./deep/img/home-dark.jpg) center / cover no-repeat var(--md-surface);
+  /* The sheet is the dark sea in BOTH appearances, so it carries its own ink:
+     in light mode the theme's near-black type was sinking into the photograph
+     and the part names were unreadable. */
+  --md-on-surface: #eef5f7;
+  --md-on-surface-variant: #a8c2c7;
+  color: var(--md-on-surface);
 }
 html[data-skin="deep"] .ink-cust::before {
   content: "";
@@ -1871,37 +1941,12 @@ html[data-skin="deep"] .ink-cust-section {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  width: 100%;
+  /* same cap as the rail above it, so the two line up edge to edge and a
+     tablet gets a column of tiles rather than one endless row */
+  max-width: 460px;
+  margin-inline: auto;
   padding: 0 18px 22px;
-}
-html[data-skin="deep"] .ink-cust-swatches {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
-  gap: 10px;
-}
-html[data-skin="deep"] .ink-swatch {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 4px;
-  border: 1.5px solid transparent;
-  border-radius: var(--shape-l);
-  background: color-mix(in srgb, #04101c 45%, transparent);
-  color: var(--md-on-surface-variant);
-  font-size: 11px;
-  cursor: pointer;
-}
-html[data-skin="deep"] .ink-swatch.is-on {
-  border-color: var(--sk-hero-glow);
-  color: var(--md-on-surface);
-}
-html[data-skin="deep"] .ink-swatch-dot {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  /* the swatch shows the vinyl as that colourway would lift it */
-  background: radial-gradient(circle at 34% 30%, color-mix(in srgb, var(--sw) 70%, #ffffff), var(--sw) 55%, #16181c);
 }
 html[data-skin="deep"] .ink-cust-faces {
   display: grid;

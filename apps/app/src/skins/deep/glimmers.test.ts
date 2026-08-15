@@ -8,6 +8,7 @@ import {
   balanceOf,
   earnedGlimmers,
   earnedOnDay,
+  pickerOrder,
   priceOf,
   spentGlimmers,
   useGlimmers,
@@ -108,5 +109,20 @@ describe("spending glimmers", () => {
     // and drops anything we no longer sell rather than charging rent for it
     useGlimmers.getState().hydrate(["not-a-thing"]);
     expect(useGlimmers.getState().unlocked).not.toContain("not-a-thing");
+  });
+
+  it("shows what is yours first, then the rest cheapest-first", () => {
+    useGlimmers.getState().buy("crown", 9999); // the dearest hat, and now owned
+    const owns = (id: string) => useGlimmers.getState().owns(id);
+    const order = pickerOrder(HAT_PARTS, owns).map((h) => h.id);
+    expect(order[0]).toBe("crown");
+    const rest = order.slice(1);
+    const prices = rest.map(priceOf);
+    expect([...prices].sort((a, b) => a - b)).toEqual(prices);
+  });
+
+  it("leaves a free row exactly as it was drawn", () => {
+    const free = [{ id: "round" }, { id: "happy" }, { id: "sleepy" }];
+    expect(pickerOrder(free, () => true)).toEqual(free);
   });
 });
