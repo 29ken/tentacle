@@ -36,7 +36,8 @@ import {
   useDiagnostic,
 } from "../state/useDiagnostic.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
-import type { DiagnosticProbe } from "../api/student.ts";
+import { fetchStudentModel, type DiagnosticProbe } from "../api/student.ts";
+import { loadSkillLevel, useSkillLevel } from "../state/useSkillLevel.ts";
 import { ScalePractice, type ScalePreset } from "../scales/ScalePractice.tsx";
 import { useFoundation } from "../practice/useFoundation.ts";
 import { BowCheck, type BowPreset } from "../practice/BowCheck.tsx";
@@ -139,9 +140,13 @@ function bowPresetFor(
 export function DiagnosticRunner({
   probes,
   onClose,
+  onFinished,
 }: {
   probes: DiagnosticProbe[];
   onClose: () => void;
+  /** Called instead of `onClose` when every probe is done — a completed check
+   *  and a mid-way Close are different exits (only one may earn a follow-up). */
+  onFinished?: () => void;
 }) {
   const { info, localDone, markComplete, markProbeDone, refresh } = useDiagnostic();
 
@@ -208,8 +213,8 @@ export function DiagnosticRunner({
     finished.current = true;
     if (probes.length > 0) markComplete();
     void refresh();
-    onClose();
-  }, [i, probes.length, markComplete, refresh, onClose]);
+    (onFinished ?? onClose)();
+  }, [i, probes.length, markComplete, refresh, onClose, onFinished]);
 
   const probe = probes[i];
   if (!probe) return null;
@@ -274,6 +279,80 @@ export function DiagnosticRunner({
   );
 }
 
+/** Model average (0-100) below which the completed check offers Beginner grading.
+ *  Conservative on purpose: only a clearly-low read earns the offer — the default
+ *  Standard bands are right for everyone in the middle, and proposing "advanced"
+ *  off one diagnostic would overreach the other way. */
+const OFFER_BEGINNER_BELOW = 40;
+
+/**
+ * After a completed skill check: if the model read clearly low and the player has
+ * never chosen a grading strictness, offer Beginner ONCE. This is the wire between
+ * the check and the setting — without it a brand-new player is graded at Standard
+ * (±15/35¢), sees red on most notes, and reads it as "I'm bad at the violin" when
+ * the app had already measured exactly how new they are.
+ *
+ * Best-effort by design: the last take folds into the model on the server's own
+ * time, so we wait a beat, read whatever it has, and on any doubt (no model,
+ * offline, mid read) show nothing at all rather than a wrong proposal.
+ */
+function StrictnessProposal({ onDone }: { onDone: () => void }) {
+  const setLevel = useSkillLevel((s) => s.setLevel);
+  const [offer, setOffer] = useState(false);
+
+  useEffect(() => {
+    if (loadSkillLevel() != null) {
+      onDone();
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      await new Promise((r) => setTimeout(r, 1500)); // let the last ingest land
+      const model = await fetchStudentModel();
+      if (cancelled) return;
+      const levels = Object.values(model?.technical.skills ?? {})
+        .map((s) => s.level)
+        .filter((x): x is number => x != null);
+      const avg = levels.length ? levels.reduce((a, b) => a + b, 0) / levels.length : null;
+      if (avg != null && avg < OFFER_BEGINNER_BELOW) setOffer(true);
+      else onDone();
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  if (!offer) return null;
+  return (
+    <div style={veil}>
+      <div className="panel" style={card}>
+        <h2>Friendlier grading while you learn?</h2>
+        <p className="hint">
+          Your skill check says you&apos;re just getting started. Beginner grading counts a
+          note as in tune a little more easily, so the colours show you what to fix instead
+          of going red at everything. You can change this any time in Settings → Grading
+          strictness.
+        </p>
+        <div className="row" style={{ gap: 8 }}>
+          <button className="text-btn" onClick={onDone}>
+            Not now
+          </button>
+          <button
+            className="primary"
+            onClick={() => {
+              setLevel("beginner");
+              onDone();
+            }}
+          >
+            Use beginner grading
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** Pull-up distance (px) past which a swipe dismisses the banner; a touch that moves
  *  less than TAP_SLOP counts as a tap that opens the check instead. */
 const DISMISS_PX = 44;
@@ -287,7 +366,7 @@ const TAP_SLOP = 8;
 export function DiagnosticBanner() {
   const { info, dismissed, localDone, clearLocalDone, dismiss, refresh } = useDiagnostic();
   const username = useCommunityAuth((s) => s.user?.username ?? null);
-  const [phase, setPhase] = useState<"idle" | "intro" | "run">("idle");
+  const [phase, setPhase] = useState<"idle" | "intro" | "run" | "propose">("idle");
   const [pull, setPull] = useState(0); // px the banner has been dragged upward (>= 0)
   const [dragging, setDragging] = useState(false);
   const [dismissing, setDismissing] = useState(false);
@@ -315,7 +394,19 @@ export function DiagnosticBanner() {
   const probes = coreProbes(info);
 
   if (phase === "run" && info) {
-    return <DiagnosticRunner probes={probes} onClose={() => setPhase("idle")} />;
+    return (
+      <DiagnosticRunner
+        probes={probes}
+        onClose={() => setPhase("idle")}
+        // A finished check may earn one follow-up: the Beginner-grading offer
+        // (only when no strictness was ever chosen — see StrictnessProposal).
+        onFinished={() => setPhase(loadSkillLevel() == null ? "propose" : "idle")}
+      />
+    );
+  }
+
+  if (phase === "propose") {
+    return <StrictnessProposal onDone={() => setPhase("idle")} />;
   }
 
   // Silent while they're on the foundation ladder: they've already told us they
@@ -445,6 +536,14 @@ export function DiagnosticBanner() {
                 style={{ width: "100%", marginTop: 10 }}
                 onClick={() => {
                   useFoundation.getState().begin();
+                  // They just told us they're brand new — that's the clearest
+                  // signal the app will ever get, so set Beginner grading
+                  // (±20/40¢) on the spot rather than scoring their first-ever
+                  // notes at Standard. Only when nothing was chosen before:
+                  // an explicit Settings choice always stands.
+                  if (loadSkillLevel() == null) {
+                    useSkillLevel.getState().setLevel("beginner");
+                  }
                   setPhase("idle");
                 }}
               >

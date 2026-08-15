@@ -379,9 +379,19 @@ html[data-skin] .segmented {
   transform: scale(0.98);
 }
 
+/* The cards are <button>s, and a button is not a plain box: WebKit's UA
+   stylesheet gives it `align-items: flex-start`, so unlike every other flex
+   container in the app it does NOT stretch its children across its width.
+   The progress track is an empty div whose only content is a percentage-width
+   span, so under flex-start it shrink-wraps to ZERO and the bar vanishes
+   outright — measured on an iPhone XS Max (iOS 18): the card is 378px and its
+   track is 0px. Newer WebKit (iPadOS 26) stretches instead, which is why the
+   same build drew a bar on the tablet and nothing on the phone. Say it out
+   loud rather than inherit it. */
 .sk-card {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 10px;
   padding: 16px;
   border: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
@@ -411,6 +421,10 @@ html[data-skin] .segmented {
    bar and not a slab, and the channel is dark enough to be seen when it is
    empty — a goal at 0 should show what it is 0 of. */
 .sk-track {
+  /* Own its width outright: a bar that measures its length from whatever
+     container it lands in is one alignment default away from being 0px wide
+     and invisible, which is exactly what happened inside .sk-card's button. */
+  width: 100%;
   height: 6px;
   border-radius: 3px;
   overflow: hidden;
