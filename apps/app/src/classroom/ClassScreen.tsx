@@ -189,7 +189,7 @@ export function ClassroomScreen({
       )}
       {tab === "grades" &&
         (isTeacher ? (
-          <GradesTab token={token} classId={cls.id} />
+          <GradesTab token={token} classId={cls.id} className={cls.name} />
         ) : (
           <MyGradesTab token={token} classId={cls.id} />
         ))}

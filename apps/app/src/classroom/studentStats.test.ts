@@ -11,6 +11,7 @@ import {
   classMinutes7d,
   formatMinutes,
   lastPractisedLabel,
+  needsAttention,
   rosterSummary,
   sparkDays,
   sparkHeights,
@@ -43,6 +44,16 @@ describe("attention", () => {
 
   it("counts today as fine", () => {
     expect(attention(student({ days_since: 0 }))).toBe("ok");
+  });
+});
+
+describe("needsAttention", () => {
+  it("keeps exactly the students the summary counts", () => {
+    // The roster's "show just them" filter must agree with the verdict line —
+    // both the drifted and the never-started stay; the fine rows go.
+    expect(needsAttention(student({ days_since: null }))).toBe(true);
+    expect(needsAttention(student({ days_since: QUIET_DAYS }))).toBe(true);
+    expect(needsAttention(student({ days_since: 0 }))).toBe(false);
   });
 });
 

@@ -14,7 +14,13 @@ import {
 } from "../api/community.ts";
 import { ClassAvatar } from "./shared.tsx";
 import { StudentDetail } from "./StudentDetail.tsx";
-import { attention, formatMinutes, lastPractisedLabel, rosterSummary } from "./studentStats.ts";
+import {
+  attention,
+  formatMinutes,
+  lastPractisedLabel,
+  needsAttention,
+  rosterSummary,
+} from "./studentStats.ts";
 
 export function PeopleTab({
   token,
@@ -41,6 +47,9 @@ export function PeopleTab({
   const [practice, setPractice] = useState<Record<string, ClassStudent>>({});
   const [meta, setMeta] = useState<{ today: string; assignments: number } | null>(null);
   const [openStudent, setOpenStudent] = useState<string | null>(null);
+  // "Show just them": narrow the roster to the students the summary counts. At
+  // orchestra size (60 rows) the count alone still leaves the teacher hunting.
+  const [onlyStalled, setOnlyStalled] = useState(false);
 
   useEffect(() => {
     if (!isTeacher) return;
@@ -64,6 +73,16 @@ export function PeopleTab({
     .map((m) => practice[m.user.username])
     .filter((s): s is ClassStudent => s != null);
   const summary = rosterSummary(withPractice);
+  const stalled = withPractice.filter(needsAttention).length;
+  // The filter narrows, never reorders — and quietly stands down once everyone
+  // has practised (or the practice fetch failed and there's nothing to narrow by).
+  const filtering = onlyStalled && stalled > 0;
+  const visibleStudents = filtering
+    ? students.filter((m) => {
+        const p = practice[m.user.username];
+        return p != null && needsAttention(p);
+      })
+    : students;
   const shown = openStudent ? practice[openStudent] : null;
 
   return (
@@ -117,6 +136,18 @@ export function PeopleTab({
             }}
           >
             {summary}
+            {stalled > 0 && (
+              <>
+                {" · "}
+                <button
+                  className="text-btn"
+                  aria-pressed={filtering}
+                  onClick={() => setOnlyStalled((v) => !v)}
+                >
+                  {filtering ? `Show all ${students.length}` : "Show just them"}
+                </button>
+              </>
+            )}
           </p>
         )}
         {students.length === 0 && (
@@ -126,7 +157,7 @@ export function PeopleTab({
               : "No classmates yet."}
           </p>
         )}
-        {students.map((m) => (
+        {visibleStudents.map((m) => (
           <PersonRow
             key={m.user.username}
             user={m.user}

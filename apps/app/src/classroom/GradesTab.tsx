@@ -7,9 +7,20 @@
  */
 import { useEffect, useState } from "react";
 import { community, type ClassGrades, type GradebookCell } from "../api/community.ts";
+import { fileStem, shareOrSaveFile } from "../ui/share.ts";
+import { gradebookCsv } from "./gradebookCsv.ts";
 import { ClassAvatar } from "./shared.tsx";
 
-export function GradesTab({ token, classId }: { token: string; classId: number }) {
+export function GradesTab({
+  token,
+  classId,
+  className,
+}: {
+  token: string;
+  classId: number;
+  /** For the export's filename; the tab itself never shows it. */
+  className?: string;
+}) {
   const [book, setBook] = useState<ClassGrades | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,8 +63,25 @@ export function GradesTab({ token, classId }: { token: string; classId: number }
     return cell.attempts > 0 ? `${cell.attempts}×` : "—";
   };
 
+  const exportCsv = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    void shareOrSaveFile(
+      new File([gradebookCsv(book)], `${fileStem(className, "class")}_grades_${today}.csv`, {
+        type: "text/csv",
+      }),
+    );
+  };
+
   return (
     <div className="panel">
+      {/* The way out to the district gradebook — teachers otherwise re-type
+          every number by hand. */}
+      <div className="row">
+        <strong>Gradebook</strong>
+        <button className="text-btn" onClick={exportCsv}>
+          Export CSV
+        </button>
+      </div>
       <div className="gradebook-scroll">
         <table className="gradebook">
           <thead>
