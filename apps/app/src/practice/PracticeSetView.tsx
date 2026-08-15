@@ -25,7 +25,6 @@ import { useStudioSession } from "../state/useStudioSession.ts";
 import { todayMs } from "../state/studioTime.ts";
 import {
   MAX_TARGET_MIN,
-  MIN_TARGET_MIN,
   TARGET_STEP_MIN,
   clampTarget,
   minutesLine,
@@ -172,34 +171,124 @@ function MinutesNote() {
   );
 }
 
-/** Edit mode's one knob for the goal the minutes line measures against. */
+/** Edit mode's knob for the goal the minutes line measures against: an
+ *  iOS-alarm-style pair of wheels (hours · minutes) you flick with a thumb.
+ *  Values snap under the center highlight; an out-of-range combination
+ *  (0 h 0 min, or past the 2 h cap) glides back to the nearest valid goal. */
 function TargetEditor() {
   const [target, setTarget] = useState(readDailyTarget);
-  const adjust = (delta: number) => {
-    const next = clampTarget(target + delta);
+  const commit = (totalMin: number) => {
+    const next = clampTarget(totalMin);
     setTarget(next);
     writeDailyTarget(next);
   };
+  const hrs = Math.floor(target / 60);
+  const mins = target % 60;
   return (
     <div className="practice-target">
-      <span className="hint">Daily goal:</span>
-      <button
-        className="tonal"
-        onClick={() => adjust(-TARGET_STEP_MIN)}
-        disabled={target <= MIN_TARGET_MIN}
-        aria-label="Lower the daily goal"
-      >
-        −
-      </button>
-      <strong>{target} min</strong>
-      <button
-        className="tonal"
-        onClick={() => adjust(TARGET_STEP_MIN)}
-        disabled={target >= MAX_TARGET_MIN}
-        aria-label="Raise the daily goal"
-      >
-        +
-      </button>
+      <div className="practice-target-label">
+        <span className="hint">Daily goal</span>
+        <strong>{hrs > 0 ? (mins > 0 ? `${hrs} hr ${mins} min` : `${hrs} hr`) : `${mins} min`}</strong>
+      </div>
+      <div className="practice-goal-wheels">
+        <div className="practice-wheel-highlight" aria-hidden="true" />
+        <WheelColumn
+          values={HOUR_VALUES}
+          value={hrs}
+          onChange={(h) => commit(h * 60 + mins)}
+          label="Goal hours"
+        />
+        <span className="practice-wheel-unit" aria-hidden="true">
+          hr
+        </span>
+        <WheelColumn
+          values={MINUTE_VALUES}
+          value={mins}
+          onChange={(m) => commit(hrs * 60 + m)}
+          label="Goal minutes"
+        />
+        <span className="practice-wheel-unit" aria-hidden="true">
+          min
+        </span>
+      </div>
+    </div>
+  );
+}
+
+const HOUR_VALUES = Array.from({ length: MAX_TARGET_MIN / 60 + 1 }, (_, i) => i);
+const MINUTE_VALUES = Array.from({ length: 60 / TARGET_STEP_MIN }, (_, i) => i * TARGET_STEP_MIN);
+
+/** Row pitch of one wheel entry — must match .practice-wheel-item height. */
+const WHEEL_ITEM_H = 34;
+
+function nearestIdx(values: number[], v: number): number {
+  let best = 0;
+  for (let i = 1; i < values.length; i++) {
+    if (Math.abs(values[i] - v) < Math.abs(values[best] - v)) best = i;
+  }
+  return best;
+}
+
+/** One drum of the picker: a scroll-snap column, so the flick physics and the
+ *  snap are the platform's own (that's what makes it feel like the Apple
+ *  wheel). The value is committed once the scroll settles; taps jump too. */
+function WheelColumn({
+  values,
+  value,
+  onChange,
+  label,
+}: {
+  values: number[];
+  value: number;
+  onChange: (v: number) => void;
+  label: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  // Highlighted row while the drum is still moving (live, per scroll event).
+  const [liveIdx, setLiveIdx] = useState(() => nearestIdx(values, value));
+  const settleTimer = useRef<number | undefined>(undefined);
+  const mounted = useRef(false);
+
+  // Keep the drum on the value — instantly on first layout, gliding when a
+  // clamp corrects an out-of-range combination afterwards.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const idx = nearestIdx(values, value);
+    const curIdx = Math.round(el.scrollTop / WHEEL_ITEM_H);
+    if (idx !== curIdx) {
+      el.scrollTo({ top: idx * WHEEL_ITEM_H, behavior: mounted.current ? "smooth" : "auto" });
+      setLiveIdx(idx);
+    }
+    mounted.current = true;
+  }, [value, values]);
+
+  const onScroll = () => {
+    const el = ref.current;
+    if (!el) return;
+    const idx = Math.max(0, Math.min(values.length - 1, Math.round(el.scrollTop / WHEEL_ITEM_H)));
+    setLiveIdx(idx);
+    // No `scrollend` in older WebKit — treat a pause in scroll events as the
+    // settle. Mid-momentum commits are harmless (the store just re-clamps).
+    window.clearTimeout(settleTimer.current);
+    settleTimer.current = window.setTimeout(() => {
+      if (values[idx] !== value) onChange(values[idx]);
+    }, 140);
+  };
+
+  return (
+    <div className="practice-wheel" ref={ref} onScroll={onScroll} role="listbox" aria-label={label}>
+      {values.map((v, i) => (
+        <button
+          key={v}
+          className={i === liveIdx ? "practice-wheel-item on" : "practice-wheel-item"}
+          role="option"
+          aria-selected={v === value}
+          onClick={() => onChange(v)}
+        >
+          {v}
+        </button>
+      ))}
     </div>
   );
 }
