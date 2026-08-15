@@ -21,6 +21,17 @@ import { homeworkSubtitle, type Homework } from "./homework.ts";
 import { useHomeworkStore } from "./useHomework.ts";
 import { rungPosition, type Rung } from "./foundation.ts";
 import { useFoundation } from "./useFoundation.ts";
+import { useStudioSession } from "../state/useStudioSession.ts";
+import { todayMs } from "../state/studioTime.ts";
+import {
+  MAX_TARGET_MIN,
+  MIN_TARGET_MIN,
+  TARGET_STEP_MIN,
+  clampTarget,
+  minutesLine,
+  readDailyTarget,
+  writeDailyTarget,
+} from "./dailyTarget.ts";
 
 const STEP_ICON: Record<StepKind, ReactNode> = {
   tuning: <TuningForkIcon />,
@@ -102,6 +113,7 @@ export function PracticeSetView({
         </button>
       </div>
 
+      {!editing && <MinutesNote />}
       {!editing && <ProgressNote steps={steps} />}
 
       {editing ? (
@@ -117,8 +129,69 @@ export function PracticeSetView({
       )}
 
       {editing && <EditControls />}
+      {editing && <TargetEditor />}
 
       {pickFor !== null && <RepertoirePicker onPick={onPicked} onClose={() => setPickFor(null)} />}
+    </div>
+  );
+}
+
+/** Measured practice against the day's goal: "12 of 20 minutes today" over a
+ *  thin bar. The minutes are the studio clock's mic-verified time — what
+ *  actually happened, not an estimate of what the steps might take — and the
+ *  same number a teacher's roster shows. The goal is adjusted in Edit mode. */
+function MinutesNote() {
+  // Minute resolution on purpose: subscribing to `totals` itself would
+  // re-render this screen every clock tick.
+  const todayMin = useStudioSession((s) => Math.floor(todayMs(s.totals) / 60_000));
+  // Re-read on each mount — the editor writes it, and leaving Edit remounts us.
+  const [target] = useState(readDailyTarget);
+  const met = todayMin >= target;
+  return (
+    <div className={met ? "practice-minutes goal-met" : "practice-minutes"}>
+      <p>{minutesLine(todayMin, target)}</p>
+      <div
+        className="practice-minutes-bar"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={target}
+        aria-valuenow={Math.min(todayMin, target)}
+        aria-label="Practice minutes today"
+      >
+        <span style={{ width: `${Math.min(100, (todayMin / target) * 100)}%` }} />
+      </div>
+    </div>
+  );
+}
+
+/** Edit mode's one knob for the goal the minutes line measures against. */
+function TargetEditor() {
+  const [target, setTarget] = useState(readDailyTarget);
+  const adjust = (delta: number) => {
+    const next = clampTarget(target + delta);
+    setTarget(next);
+    writeDailyTarget(next);
+  };
+  return (
+    <div className="practice-target">
+      <span className="hint">Daily goal:</span>
+      <button
+        className="tonal"
+        onClick={() => adjust(-TARGET_STEP_MIN)}
+        disabled={target <= MIN_TARGET_MIN}
+        aria-label="Lower the daily goal"
+      >
+        −
+      </button>
+      <strong>{target} min</strong>
+      <button
+        className="tonal"
+        onClick={() => adjust(TARGET_STEP_MIN)}
+        disabled={target >= MAX_TARGET_MIN}
+        aria-label="Raise the daily goal"
+      >
+        +
+      </button>
     </div>
   );
 }
