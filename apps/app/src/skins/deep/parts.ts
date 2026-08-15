@@ -16,7 +16,10 @@
  * colour. Hence a table per colourway: the renders are the same pose but not
  * pixel-identical, and his eyes sit ~7% further apart on the coloured ones.
  *
- * Nothing here is earned, priced, timed or randomised — cosmetics stay free.
+ * Nothing here is timed or randomised, and nothing costs money. What it costs
+ * in GLIMMERS lives in glimmers.ts: the look he arrives in (round eyes, his own
+ * smile, gold cheeks, no hat, no extra) is free and every other part is earned
+ * by practising.
  */
 
 /**

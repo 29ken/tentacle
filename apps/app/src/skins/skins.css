@@ -451,11 +451,12 @@ html[data-skin] .segmented {
 }
 
 /* Progress bar — the rationed iridescence lives here.
-   It was a 3px hairline, which measures the same on every screen and yet is
-   only readable on a tablet: the phone's bar is a third as long in the hand,
-   and a line that short has to be thicker to register at all. 6px is still a
-   bar and not a slab, and the channel is dark enough to be seen when it is
-   empty — a goal at 0 should show what it is 0 of. */
+   It went 3px → 6px on the theory that the phone's bar was too fine to read.
+   That was a misreading: the bar was not thin on a phone, it was ZERO pixels
+   wide (see .sk-card — a button never stretched it), so no height would have
+   helped. 6px is what the tablet has always drawn and it is a bar rather than
+   a slab; the channel stays dark enough to be seen when it is empty, because
+   a goal at 0 should still show what it is 0 of. */
 .sk-track {
   /* Own its width outright: a bar that measures its length from whatever
      container it lands in is one alignment default away from being 0px wide
@@ -471,33 +472,6 @@ html[data-skin] .segmented {
   height: 100%;
   border-radius: 3px;
   background: linear-gradient(90deg, var(--sk-iris-a), var(--sk-iris-b), var(--sk-iris-c));
-}
-
-/* The home's copy of the bar is the one that has to be findable at a glance,
-   and it is the copy that suffers most on a phone: the same 6px thread, but
-   spanning 344px instead of a tablet's 954px, is a third of the target and
-   still the same hair of height. Give that one bar real body, and paint a
-   ghost of the gradient down the WHOLE channel — so the colourful line is
-   there to be seen before any of it has been earned, and the earned part
-   reads as the bright stretch of a line rather than as the only line. */
-.sk-next .sk-track {
-  position: relative;
-  height: 10px;
-  border-radius: var(--shape-full);
-  background-color: color-mix(in srgb, var(--md-outline-variant) 85%, transparent);
-}
-.sk-next .sk-track::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, var(--sk-iris-a), var(--sk-iris-b), var(--sk-iris-c));
-  opacity: 0.28;
-}
-/* Above the ghost, and round at both ends so a small lead still reads as a
-   deliberate mark rather than a chip off the channel. */
-.sk-next .sk-track > span {
-  position: relative;
-  border-radius: var(--shape-full);
 }
 
 .sk-tail {

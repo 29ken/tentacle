@@ -3,9 +3,16 @@
  *
  * Ken's call: glimmers come from PRACTICE ONLY. Fifteen minutes in a day earns
  * the day's reward, and every further stretch at the instrument earns more, so
- * the thing being paid for is time actually spent playing. Spend them on
- * accessories; faces, mouths, cheeks and colours stay free, so a new player
- * always has a face. Nothing is priced in money, timed, or randomised.
+ * the thing being paid for is time actually spent playing. Nothing is priced in
+ * money, timed, or randomised.
+ *
+ * WHAT IS FREE IS EXACTLY THE INKY HE ARRIVES AS (Ken, 2026-08-15): round eyes,
+ * the smile he was drawn with, gold cheeks, no hat, no extras, and ink. That is
+ * a whole, finished character on day one — nothing is missing, nothing nags.
+ * Every OTHER eye, mouth, cheek, colourway, hat and extra is bought with
+ * glimmers, so the shelf is a reason to practise rather than a menu you empty
+ * in the first minute. An accessory bought is owned forever, and anything
+ * already being worn keeps working whatever the wallet says.
  *
  * DEN TREASURES DELIBERATELY PAY NOTHING (Ken, 2026-08-12). Their worth is
  * prestige — something to show other players, and something that changes how
@@ -43,9 +50,63 @@ export const PER_STEP = 5;
 const DAILY_AT_MS = DAILY_AT_MIN * 60_000;
 const STEP_MS = STEP_MIN * 60_000;
 
-/** What each accessory costs. Roughly by presence: a crown should feel like a
- *  thing you saved for, a moustache like a thing you picked up. */
+/**
+ * The wallet is a flat set of ids, and part ids are NOT unique across slots —
+ * there is a `lume` cheek AND a `lume` colourway, so a bare set would have sold
+ * you one and handed you the other. Everything priced therefore carries its
+ * slot: `eye:star`, `color:abyss`.
+ *
+ * Hats and extras keep their BARE ids on purpose: wallets already in the field
+ * store them that way, no two of them collide, and leaving them alone means no
+ * migration and no player losing a hat they paid for.
+ */
+export type Slot = "eye" | "mouth" | "cheek" | "hat" | "cos" | "color";
+
+export function partKey(slot: Slot, id: string): string {
+  return slot === "hat" || slot === "cos" ? id : `${slot}:${id}`;
+}
+
+/**
+ * What each thing costs. Three tiers, by how much of him it changes: a face
+ * part is about a day's practice, a whole new colour two or three, and the
+ * accessories stay where they were — a crown should feel like a thing you
+ * saved for, a moustache like a thing you picked up.
+ *
+ * Absent from this table = free. That is exactly the look he arrives in:
+ * `eye:round`, `mouth:smile`, `cheek:gold`, `color:ink`, and no hat or extra.
+ */
 export const PRICES: Record<string, number> = {
+  // eyes — the round ones he was drawn with are free
+  "eye:happy": 15,
+  "eye:sleepy": 15,
+  "eye:startled": 15,
+  "eye:dot": 20,
+  "eye:wink": 20,
+  "eye:cool": 25,
+  "eye:star": 30,
+  // mouths — his own smile is free
+  "mouth:open": 15,
+  "mouth:oh": 15,
+  "mouth:neutral": 15,
+  "mouth:grin": 20,
+  "mouth:smirk": 20,
+  "mouth:tongue": 25,
+  "mouth:wavy": 25,
+  // cheeks — the gold dots are free
+  "cheek:blush": 15,
+  "cheek:freckles": 20,
+  "cheek:lume": 25,
+  "cheek:sparkle": 25,
+  "cheek:swirl": 30,
+  // colourways — ink is free
+  "color:abyss": 35,
+  "color:lume": 35,
+  "color:jelly": 40,
+  "color:coral": 40,
+  "color:sunset": 45,
+  "color:kelp": 45,
+  "color:rose": 50,
+  "color:pebble": 55,
   // hats
   beanie: 40,
   party: 40,
@@ -62,6 +123,7 @@ export const PRICES: Record<string, number> = {
   eyepatch: 50,
 };
 
+/** What a key costs; anything absent from the table is free. */
 export function priceOf(id: string): number {
   return PRICES[id] ?? 0;
 }
@@ -72,16 +134,23 @@ export function priceOf(id: string): number {
  * next thing you see, rather than something buried past four crowns.
  *
  * Within a group the authored order stands (the sort is stable, and the index
- * tiebreak says so out loud), which keeps the free rows — where everything is
- * owned — exactly as they were drawn.
+ * tiebreak says so out loud), so the free part of a slot keeps the order it
+ * was drawn in.
+ *
+ * `key` maps an option id to its price key, because what a part costs is keyed
+ * by slot (see partKey) while the option only knows its own id.
  */
-export function pickerOrder<T extends { id: string }>(options: T[], owns: (id: string) => boolean): T[] {
+export function pickerOrder<T extends { id: string }>(
+  options: T[],
+  owns: (id: string) => boolean,
+  key: (id: string) => string = (id) => id,
+): T[] {
   return options
     .map((o, i) => ({ o, i, mine: owns(o.id) }))
     .sort((a, b) => {
       if (a.mine !== b.mine) return a.mine ? -1 : 1;
       if (!a.mine) {
-        const d = priceOf(a.o.id) - priceOf(b.o.id);
+        const d = priceOf(key(a.o.id)) - priceOf(key(b.o.id));
         if (d !== 0) return d;
       }
       return a.i - b.i;
