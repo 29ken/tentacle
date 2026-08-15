@@ -85,6 +85,9 @@ export function normalizeDeepBackup(data: unknown): DeepBackup {
       collected: strList(l.collected),
       hatchSeen: l.hatchSeen === true,
       encounterSeen: l.encounterSeen === true,
+      // Absent from a blob written before the egg's arrival was a beat — an
+      // account adopted back then has had its egg, so it is not owed again.
+      eggArrived: l.eggArrived === undefined ? str(l.adopted) != null : l.eggArrived === true,
     },
     awards: {
       initialized: str(a.initialized),
@@ -135,6 +138,7 @@ export function mergeDeepBackups(a: DeepBackup, b: DeepBackup): DeepBackup {
       // A vignette either device has played is spent — never show it twice.
       hatchSeen: a.ledger.hatchSeen || b.ledger.hatchSeen,
       encounterSeen: a.ledger.encounterSeen || b.ledger.encounterSeen,
+      eggArrived: a.ledger.eggArrived || b.ledger.eggArrived,
     },
     awards: {
       initialized: earliest(a.awards.initialized, b.awards.initialized),

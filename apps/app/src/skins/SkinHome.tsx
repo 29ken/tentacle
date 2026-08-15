@@ -18,7 +18,7 @@
  * it and each skins/<id>.css colors it. Data comes from the same stores the
  * classic home reads — nothing new is persisted.
  */
-import { useEffect, useLayoutEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { type LibraryScore } from "../api/client.ts";
 import { community, type Post } from "../api/community.ts";
 import { fetchPracticePlan, type StudentPlanOut } from "../api/student.ts";
@@ -34,7 +34,7 @@ import { stepTitle, usePracticeSet, type StepKind } from "../state/usePracticeSe
 import { useDailyProgress } from "../state/useDailyProgress.ts";
 import { useNotifications } from "../notifications/useNotifications.ts";
 import { scoreBand } from "../community/share.ts";
-import { tapLight } from "../ui/haptics.ts";
+import { notifySuccess, tapLight } from "../ui/haptics.ts";
 import {
   BellIcon,
   CheckIcon,
@@ -61,6 +61,8 @@ import {
 import { useHeroStats } from "./useHeroStats.ts";
 import { SkinCollection } from "./SkinCollection.tsx";
 import { Den } from "./deep/Den.tsx";
+import { reducedMotion } from "./deep/Ceremony.tsx";
+import { inkyStage } from "./deep/inkyStages.ts";
 import { InkyCustomize } from "./deep/InkyCustomize.tsx";
 import { pendingAwards, useDeepAwards } from "./deep/awards.ts";
 import { pendingCeremonies, useDeepState } from "./deep/deepState.ts";
@@ -80,6 +82,11 @@ interface SkinHomeProps {
   onOpenAccount: () => void;
   /** Open the Welcome (join/sign-in) screen from the signed-out invite. */
   onSignIn: () => void;
+  /** Nothing from first run is over the home screen any more — the boot veil
+   *  has lifted and the sign-up, its setup prompts and the guided tour are all
+   *  done. The Deep waits for this before handing over the egg (below): an
+   *  arrival that plays under the Welcome sheet is an arrival nobody saw. */
+  introDone?: boolean;
   /** Open what a plan segment recommends (its server `ref`). */
   onLaunchRef?: (ref: string, title?: string) => void;
   /** Resume a library piece in the play-along session. */
@@ -127,6 +134,11 @@ const STEP_ICON: Record<StepKind, ReactNode> = {
   piece: <PlayIcon />,
 };
 
+/** The egg's arrival: it sinks in, touches down (tapLight), then the water
+ *  settles around it. Held in step with the `inky-egg-arrive` keyframes. */
+const EGG_SETTLE_MS = 1500;
+const EGG_ARRIVE_MS = 2600;
+
 /** Time-of-day greeting — same voice as the classic home. */
 function greeting(): string {
   const hour = new Date().getHours();
@@ -156,7 +168,9 @@ export function SkinHome(props: SkinHomeProps) {
   // making him celebrate something played last Tuesday. Computed once per
   // mount, which IS "per home visit" — the tab shell remounts this screen.
   const [cheer] = useState(() => {
-    if (skin !== "deep") return false;
+    // no creature on the stage → nothing to cheer with, and the token must not
+    // be spent on a celebration that cannot be seen
+    if (skin !== "deep" || !signedIn) return false;
     const last = runs[0];
     if (last == null) return false;
     const key = scopedKey("tentacle.deep.cheered");
@@ -203,17 +217,70 @@ export function SkinHome(props: SkinHomeProps) {
   // glow dot on the hero — presence, not popup.
   const deepCollected = useDeepState((s) => s.collected);
   const deepAdopted = useDeepState((s) => s.adopted);
+  // Whether there is a creature at all. Inky belongs to the PLAYER — ledger,
+  // look and hoard all ride on the account — so signed out The Deep shows the
+  // water with nothing in it (no Inky, no egg) and the empty stage is the
+  // invitation to sign in. Every other identity's hero is an object, not a
+  // pet, and is unaffected.
+  const hasInky = skin !== "deep" || (signedIn && deepAdopted != null);
   const deepHatchSeen = useDeepState((s) => s.hatchSeen);
   const deepEncounterSeen = useDeepState((s) => s.encounterSeen);
   const awardsDue = useDeepAwards((s) => pendingAwards(s).length);
   const hasPracticed = stats.lifetimeMin > 0 || stats.runCount > 0;
   const denWaiting =
+    hasInky &&
     skin === "deep" &&
     deepAdopted != null &&
     (pendingCeremonies(stats, deepCollected).length > 0 ||
       awardsDue > 0 ||
       (!deepHatchSeen && hasPracticed) || // the egg only "waits" once it can hatch
       (!deepEncounterSeen && hasPracticed));
+
+  // ---- the egg's arrival -------------------------------------------------
+  // A brand-new player's egg is HANDED OVER, not found already floating there:
+  // the first clear look at the home screen — sign-up, its setup prompts and
+  // the tour all behind them — is the moment it sinks into the water and
+  // settles. Once ever, per player (the ledger rides on the account), and only
+  // for someone who actually has an egg: adoption marks the beat spent for
+  // anyone who has already practised.
+  const eggArrived = useDeepState((s) => s.eggArrived);
+  const [arriving, setArriving] = useState(false);
+  const arrivalRun = useRef(false);
+  useEffect(() => {
+    if (!hasInky || skin !== "deep" || eggArrived || arrivalRun.current) return;
+    if (!props.introDone) return;
+    arrivalRun.current = true;
+    // Adoption only leaves this owed when the stage is still "egg", but the
+    // player can have practised in between (a first take before ever opening
+    // Home) — he is hatched by then and there is no arrival to play.
+    if (inkyStage(stats) !== "egg") {
+      useDeepState.getState().markEggArrived();
+      return;
+    }
+    setArriving(true);
+  }, [hasInky, skin, eggArrived, props.introDone, stats]);
+
+  // Its own effect so a re-render mid-arrival cannot restart or strand it: the
+  // timers hang off the `arriving` flag alone. Leaving the screen before it
+  // lands simply leaves the beat unspent — it plays on the next visit.
+  useEffect(() => {
+    if (!arriving) return;
+    // Under still water the CSS drops the descent entirely (deep.css), so the
+    // beat is just as short — there is nothing left to wait for.
+    const calm = reducedMotion();
+    const timers = [
+      window.setTimeout(() => tapLight(), calm ? 120 : EGG_SETTLE_MS),
+      window.setTimeout(
+        () => {
+          notifySuccess();
+          useDeepState.getState().markEggArrived();
+          setArriving(false);
+        },
+        calm ? 500 : EGG_ARRIVE_MS,
+      ),
+    ];
+    return () => timers.forEach(window.clearTimeout);
+  }, [arriving]);
 
   // Quests today (same computation as the classic HomeWidgets).
   const now = new Date();
@@ -233,6 +300,9 @@ export function SkinHome(props: SkinHomeProps) {
 
   const openCollection = () => {
     tapLight();
+    // The den is Inky's own room — his hoard, his ledge, him on it. With no
+    // account there is no Inky to visit, so the door asks you in first.
+    if (!hasInky) return props.onSignIn();
     setCollectionOpen(true);
   };
 
@@ -267,7 +337,8 @@ export function SkinHome(props: SkinHomeProps) {
             without opening the shop, and it only exists where it can be spent
             (The Deep's accessories). */}
         <div className="sk-top-actions">
-          {skin === "deep" && (
+          {/* …and only while there is an Inky to spend them on */}
+          {skin === "deep" && hasInky && (
             <span className="sk-purse" aria-label={`${glimmers} glimmers`}>
               <i aria-hidden="true">✦</i>
               {glimmers}
@@ -319,14 +390,19 @@ export function SkinHome(props: SkinHomeProps) {
         {/* The hero belongs to the creature: touching it plays with him and
             goes nowhere. The honorific below is the door to the collection. */}
         <div className="sk-hero">
-          <Hero
-            stats={stats}
-            tier={tier}
-            cheer={cheer}
-            onSea={skin === "deep" ? openCollection : undefined}
-          />
+          {hasInky ? (
+            <Hero
+              stats={stats}
+              tier={tier}
+              cheer={cheer}
+              arrive={arriving}
+              onSea={skin === "deep" ? openCollection : undefined}
+            />
+          ) : (
+            <EmptySea onSignIn={props.onSignIn} />
+          )}
         </div>
-        {skin === "deep" && (
+        {skin === "deep" && hasInky && (
           <button
             className="sk-customize"
             onClick={() => {
@@ -342,7 +418,11 @@ export function SkinHome(props: SkinHomeProps) {
           className="sk-rank"
           onClick={openCollection}
           aria-label={
-            denWaiting ? "Open your collection — something is waiting" : "Open your collection"
+            !hasInky
+              ? "Sign in to meet Inky"
+              : denWaiting
+                ? "Open your collection — something is waiting"
+                : "Open your collection"
           }
         >
           <span className="sk-label">{meta.axisLabel}</span>
@@ -456,6 +536,29 @@ export function SkinHome(props: SkinHomeProps) {
           <SkinCollection skin={skin} stats={stats} onClose={() => setCollectionOpen(false)} />
         ))}
     </div>
+  );
+}
+
+/**
+ * The stage before there is anyone on it. Signed out, The Deep shows its water
+ * and nothing in it — no Inky, no egg — because the creature is the player's
+ * and there is no player yet. The whole stage is the way in, so the biggest
+ * thing on the screen is also the offer rather than a decoration above one.
+ */
+function EmptySea({ onSignIn }: { onSignIn: () => void }) {
+  return (
+    <button
+      className="sk-empty-sea"
+      onClick={() => {
+        tapLight();
+        onSignIn();
+      }}
+    >
+      <span className="sk-empty-sea-title">Sign in to meet Inky</span>
+      <span className="sk-empty-sea-sub">
+        He arrives as an egg and grows with everything you practice.
+      </span>
+    </button>
   );
 }
 
