@@ -7347,6 +7347,49 @@ html:not(.dark) .app-shell.shell-account .panel {
   font-weight: 600;
 }
 
+/* Measured minutes against the daily goal: one line over a thin bar. */
+.practice-minutes {
+  margin: 0 0 10px;
+}
+.practice-minutes p {
+  margin: 0 0 6px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+}
+.practice-minutes.goal-met p {
+  color: var(--grade-green);
+}
+.practice-minutes-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--md-on-surface) 12%, transparent);
+  overflow: hidden;
+}
+.practice-minutes-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.4s ease;
+}
+.practice-minutes.goal-met .practice-minutes-bar > span {
+  background: var(--grade-green);
+}
+
+/* Edit mode's knob for that goal. */
+.practice-target {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+.practice-target strong {
+  min-width: 3.6em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Run mode: each row sits beside a round, read-only "done today" status check —
    it fills in automatically when the activity is finished (not tappable). */
 .practice-list:not(.editing) li {
