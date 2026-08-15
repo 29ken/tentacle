@@ -16,9 +16,10 @@
 import { scopedKey } from "../state/accountScope.ts";
 
 export const DEFAULT_TARGET_MIN = 20;
-/** Below this a goal is a tap-slip, above it a typo — a day has limits. */
+/** Below this a goal is a tap-slip; the ceiling is the wheel's own last stop —
+ *  23 hr 55 min, i.e. the whole day the picker can express. */
 export const MIN_TARGET_MIN = 5;
-export const MAX_TARGET_MIN = 120;
+export const MAX_TARGET_MIN = 23 * 60 + 55;
 /** The stepper's grain: fine enough for "my teacher said 15", coarse enough
  *  to cross the whole range in a few taps. */
 export const TARGET_STEP_MIN = 5;
