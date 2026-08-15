@@ -215,7 +215,7 @@ function TargetEditor() {
   );
 }
 
-const HOUR_VALUES = Array.from({ length: MAX_TARGET_MIN / 60 + 1 }, (_, i) => i);
+const HOUR_VALUES = Array.from({ length: Math.floor(MAX_TARGET_MIN / 60) + 1 }, (_, i) => i);
 const MINUTE_VALUES = Array.from({ length: 60 / TARGET_STEP_MIN }, (_, i) => i * TARGET_STEP_MIN);
 
 /** Row pitch of one wheel entry — must match .practice-wheel-item height. */
