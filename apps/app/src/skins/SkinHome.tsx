@@ -301,8 +301,10 @@ export function SkinHome(props: SkinHomeProps) {
   const openCollection = () => {
     tapLight();
     // The den is Inky's own room — his hoard, his ledge, him on it. With no
-    // account there is no Inky to visit, so the door asks you in first.
-    if (!hasInky) return props.onSignIn();
+    // account there is no Inky to visit, so the door asks you in first. (Signed
+    // in and merely still restoring, the den is theirs — it waits for the
+    // account exactly like this screen does.)
+    if (skin === "deep" && !signedIn) return props.onSignIn();
     setCollectionOpen(true);
   };
 
@@ -399,7 +401,7 @@ export function SkinHome(props: SkinHomeProps) {
               onSea={skin === "deep" ? openCollection : undefined}
             />
           ) : (
-            <EmptySea onSignIn={props.onSignIn} />
+            <EmptySea signedIn={signedIn} onSignIn={props.onSignIn} />
           )}
         </div>
         {skin === "deep" && hasInky && (
@@ -418,7 +420,7 @@ export function SkinHome(props: SkinHomeProps) {
           className="sk-rank"
           onClick={openCollection}
           aria-label={
-            !hasInky
+            !signedIn && skin === "deep"
               ? "Sign in to meet Inky"
               : denWaiting
                 ? "Open your collection — something is waiting"
@@ -544,8 +546,22 @@ export function SkinHome(props: SkinHomeProps) {
  * and nothing in it — no Inky, no egg — because the creature is the player's
  * and there is no player yet. The whole stage is the way in, so the biggest
  * thing on the screen is also the offer rather than a decoration above one.
+ *
+ * Signed in it means something else entirely: the account is real but its
+ * story hasn't landed on this device yet (a first launch, or an offline one),
+ * and adoption refuses to read a half-restored device. That is waiting, not an
+ * invitation — telling someone already signed in to sign in would be a lie —
+ * so the stage just says he's on his way and holds.
  */
-function EmptySea({ onSignIn }: { onSignIn: () => void }) {
+function EmptySea({ signedIn, onSignIn }: { signedIn: boolean; onSignIn: () => void }) {
+  if (signedIn) {
+    return (
+      <div className="sk-empty-sea" aria-live="polite">
+        <span className="sk-empty-sea-title">Finding your Inky…</span>
+        <span className="sk-empty-sea-sub">One moment — his den is still coming down.</span>
+      </div>
+    );
+  }
   return (
     <button
       className="sk-empty-sea"
