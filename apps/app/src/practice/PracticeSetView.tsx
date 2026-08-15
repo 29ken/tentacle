@@ -50,7 +50,7 @@ function stepSub(step: PracticeStep): string {
   if (step.kind === "tuning") return "Tune your strings to pitch";
   if (step.kind === "warmup") return "Clean, even tone on open strings";
   if (step.kind === "scales") return "Graded scales & arpeggios";
-  if (!step.pieceXml) return "Choose your music in Edit";
+  if (!step.pieceXml) return "Tap to choose your music";
   // When the title already shows the piece's name, describe the activity here
   // rather than repeating the name.
   return stepTitle(step) === step.pieceTitle ? "Graded play-along" : (step.pieceTitle ?? "Your piece");
@@ -61,8 +61,10 @@ function stepSub(step: PracticeStep): string {
  * them, not separate cards). Tap a row to start/record that activity; each step
  * checks itself off automatically once you actually *start* its activity (mic
  * listening, live play begun, a scored take…) — there's no manual check, and
- * merely opening then leaving a step doesn't count. Edit mode lets you
- * finger-drag to reorder, rename, add/remove, and choose your own piece.
+ * merely opening then leaving a step doesn't count. A piece step with no music
+ * yet opens the chooser right from its row. Edit mode keeps the same rows and
+ * puts the controls at the edges: remove on the left, drag handle on the
+ * right, tap a name to rename it in place.
  */
 export function PracticeSetView({
   onStartStep,
@@ -113,8 +115,14 @@ export function PracticeSetView({
         </button>
       </div>
 
-      {!editing && <MinutesNote />}
-      {!editing && <ProgressNote steps={steps} />}
+      {editing ? (
+        <p className="practice-edit-hint">Drag the handle to reorder · tap a name to rename</p>
+      ) : (
+        <>
+          <MinutesNote />
+          <ProgressNote steps={steps} />
+        </>
+      )}
 
       {editing ? (
         <EditList steps={steps} onOpenPicker={setPickFor} />
@@ -125,11 +133,11 @@ export function PracticeSetView({
           homework={onStartHomework ? homework : null}
           onStartHomework={onStartHomework}
           rung={rung}
+          onChoosePiece={setPickFor}
         />
       )}
 
-      {editing && <EditControls />}
-      {editing && <TargetEditor />}
+      {editing && <EditFooter />}
 
       {pickFor !== null && <RepertoirePicker onPick={onPicked} onClose={() => setPickFor(null)} />}
     </div>
@@ -222,6 +230,7 @@ function StartList({
   homework,
   onStartHomework,
   rung,
+  onChoosePiece,
 }: {
   steps: PracticeStep[];
   onStartStep: (step: PracticeStep) => void;
@@ -229,6 +238,8 @@ function StartList({
   onStartHomework?: (hw: Homework) => void;
   /** The foundation rung to show in place of "Scales & arpeggios", or null. */
   rung: Rung | null;
+  /** Open the music chooser for an empty `piece` step, right from its row. */
+  onChoosePiece: (stepId: string) => void;
 }) {
   const done = useDailyProgress((s) => s.done);
   return (
@@ -246,10 +257,15 @@ function StartList({
           <li key={step.id} className={isDone ? "done" : ""}>
             <button
               className="practice-row"
+              // An empty piece row opens the music chooser directly — no detour
+              // through Edit mode to make the row come alive.
               onClick={() =>
-                usesHomework && homework ? onStartHomework?.(homework) : onStartStep(step)
+                needsPiece
+                  ? onChoosePiece(step.id)
+                  : usesHomework && homework
+                    ? onStartHomework?.(homework)
+                    : onStartStep(step)
               }
-              disabled={needsPiece}
             >
               <span className="practice-row-no mono">{i + 1}</span>
               <span className={`practice-row-icon hue-${STEP_HUE[step.kind]}`} aria-hidden="true">
@@ -271,11 +287,9 @@ function StartList({
                       : stepSub(step)}
                 </span>
               </span>
-              {!needsPiece && (
-                <span className="practice-row-go" aria-hidden="true">
-                  <ChevronRightIcon />
-                </span>
-              )}
+              <span className="practice-row-go" aria-hidden="true">
+                <ChevronRightIcon />
+              </span>
             </button>
             {!needsPiece && (
               // Read-only status, not a button: a step is checked off only by
@@ -296,11 +310,14 @@ function StartList({
   );
 }
 
-/** Edit mode: finger-drag to reorder, rename, choose a piece, remove.
+/** Edit mode: the rows keep their run-mode look (icon + name), and the controls
+ * sit at the edges — a red − to remove on the left, a big drag handle on the
+ * right. The name is plain text; tapping it swaps in an input to rename, so the
+ * list never turns into a wall of form fields.
  *
- * The dragged row LIFTS and follows the finger (translateY tracking the pointer),
- * while the rows it passes slide out of the way; the actual array reorder is
- * committed only on release, so there's no mid-drag "warp". */
+ * Reorder: the dragged row LIFTS and follows the finger (translateY tracking the
+ * pointer), while the rows it passes slide out of the way; the actual array
+ * reorder is committed only on release, so there's no mid-drag "warp". */
 interface DragState {
   id: string;
   from: number; // original index of the dragged row
@@ -316,6 +333,9 @@ function EditList({
   onOpenPicker: (stepId: string) => void;
 }) {
   const [drag, setDrag] = useState<DragState | null>(null);
+  // The step whose name is being edited in place, or null (names are static
+  // text otherwise — tapping one opens this).
+  const [renaming, setRenaming] = useState<string | null>(null);
   const startYRef = useRef(0);
   const rowHRef = useRef(64); // measured row pitch at drag start
 
@@ -357,6 +377,7 @@ function EditList({
     return 0;
   };
 
+  const { renameStep, removeStep } = usePracticeSet.getState();
   return (
     <ol className="practice-list editing">
       {steps.map((step, i) => {
@@ -371,6 +392,43 @@ function EditList({
               zIndex: isDragged ? 2 : 1,
             }}
           >
+            <button
+              className="practice-remove"
+              disabled={steps.length <= 1}
+              onClick={() => removeStep(step.id)}
+              aria-label={`Remove ${stepTitle(step)}`}
+            >
+              −
+            </button>
+            <span className={`practice-row-icon hue-${STEP_HUE[step.kind]}`} aria-hidden="true">
+              {STEP_ICON[step.kind]}
+            </span>
+            <span className="practice-edit-text">
+              {renaming === step.id ? (
+                <RenameInput
+                  initial={stepTitle(step)}
+                  onCommit={(name) => {
+                    if (name && name !== stepTitle(step)) renameStep(step.id, name);
+                    setRenaming(null);
+                  }}
+                />
+              ) : (
+                <button
+                  className="practice-edit-name"
+                  onClick={() => setRenaming(step.id)}
+                  title="Tap to rename"
+                >
+                  {stepTitle(step)}
+                </button>
+              )}
+              {step.kind === "piece" && (
+                // One clear entry point — the sheet handles both "from your
+                // repertoire" and "upload a file".
+                <button className="practice-music-link" onClick={() => onOpenPicker(step.id)}>
+                  {step.pieceXml ? "Change music" : "Choose music"}
+                </button>
+              )}
+            </span>
             <span
               className="practice-grip"
               aria-label="Drag to reorder"
@@ -379,9 +437,16 @@ function EditList({
               onPointerUp={onGripUp}
               onPointerCancel={onGripUp}
             >
-              ⠿
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                <path
+                  d="M4 8h16M4 16h16"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  fill="none"
+                />
+              </svg>
             </span>
-            <EditFields step={step} onOpenPicker={onOpenPicker} />
           </li>
         );
       })}
@@ -389,57 +454,69 @@ function EditList({
   );
 }
 
-function EditFields({
-  step,
-  onOpenPicker,
-}: {
-  step: PracticeStep;
-  onOpenPicker: (stepId: string) => void;
-}) {
-  const { renameStep, removeStep } = usePracticeSet.getState();
-  const stepsLen = usePracticeSet((s) => s.steps.length);
-
+/** The in-place name editor a tapped step name turns into. Commits on Enter or
+ *  blur; Escape cancels. Committing an empty string means "leave it alone". */
+function RenameInput({ initial, onCommit }: { initial: string; onCommit: (name: string) => void }) {
+  const [value, setValue] = useState(initial);
+  // Guards the double-fire when Escape/Enter close the input and the removal
+  // itself then blurs it.
+  const doneRef = useRef(false);
+  const commit = (name: string) => {
+    if (doneRef.current) return;
+    doneRef.current = true;
+    onCommit(name);
+  };
   return (
-    <>
-      <input
-        type="text"
-        className="practice-step-name"
-        value={step.label}
-        onChange={(e) => renameStep(step.id, e.target.value)}
-        aria-label="Step name"
-      />
-      {step.kind === "piece" && (
-        // One clear entry point — the sheet handles both "from your repertoire"
-        // and "upload a file", so there's nothing cryptic to decode.
-        <button className="practice-piece-btn" onClick={() => onOpenPicker(step.id)}>
-          {step.pieceXml ? "Change music" : "Choose music"}
-        </button>
-      )}
-      <button
-        className="zoom-btn"
-        disabled={stepsLen <= 1}
-        onClick={() => removeStep(step.id)}
-        aria-label="Remove step"
-      >
-        ×
-      </button>
-    </>
+    <input
+      type="text"
+      className="practice-rename-input"
+      value={value}
+      autoFocus
+      onFocus={(e) => e.target.select()}
+      onChange={(e) => setValue(e.target.value)}
+      onBlur={() => commit(value.trim())}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") commit(value.trim());
+        if (e.key === "Escape") commit("");
+      }}
+      aria-label="Step name"
+    />
   );
 }
 
-function EditControls() {
+/** Short names for the add-chips — the full preset label still becomes the new
+ *  step's name, this is just what fits on a chip. */
+const STEP_SHORT: Record<StepKind, string> = {
+  tuning: "Tuning",
+  warmup: "Warm-up",
+  scales: "Scales",
+  piece: "Piece",
+};
+
+function EditFooter() {
   const { addStep, resetToDefault } = usePracticeSet.getState();
   return (
-    <div className="practice-add">
-      <span className="hint">Add a step:</span>
-      {STEP_PRESETS.map((p) => (
-        // Every kind (piece included) adds a step you can fill in place — so a
-        // removed "Your piece" can always be added back, then have music chosen.
-        <button key={p.kind} className="tonal" onClick={() => addStep(p.kind)}>
-          + {p.label}
-        </button>
-      ))}
-      <button className="text-btn" onClick={resetToDefault}>
+    <div className="practice-edit-footer">
+      <div className="practice-add">
+        <span className="hint">Add:</span>
+        {STEP_PRESETS.map((p) => (
+          // Every kind (piece included) adds a step you can fill in place — so a
+          // removed "Your piece" can always be added back, then have music chosen.
+          <button
+            key={p.kind}
+            className="practice-kind-chip"
+            onClick={() => addStep(p.kind)}
+            aria-label={`Add ${p.label}`}
+          >
+            <span className={`practice-kind-icon hue-${STEP_HUE[p.kind]}`} aria-hidden="true">
+              {STEP_ICON[p.kind]}
+            </span>
+            {STEP_SHORT[p.kind]}
+          </button>
+        ))}
+      </div>
+      <TargetEditor />
+      <button className="text-btn practice-reset" onClick={resetToDefault}>
         Reset to default
       </button>
     </div>

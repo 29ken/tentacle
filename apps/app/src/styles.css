@@ -7269,14 +7269,15 @@ html:not(.dark) .app-shell.shell-account .panel {
   display: inline-flex;
 }
 
-/* Edit mode: drag-to-reorder rows. */
+/* Edit mode: the rows keep their run-mode look; controls sit at the edges —
+   a red − to remove on the left, one big drag handle on the right. Names are
+   static text (tap to rename in place), so the list never reads as a form. */
 .practice-list.editing li {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 4px;
-  border-top: 1px solid var(--md-outline-variant);
+  gap: 12px;
+  padding: 10px 12px;
   background: var(--md-surface-container-low);
 }
 .practice-list.editing li.dragging {
@@ -7286,49 +7287,130 @@ html:not(.dark) .app-shell.shell-account .panel {
   box-shadow: var(--elev-2);
   scale: 1.02;
 }
+.practice-remove {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 999px;
+  background: var(--grade-red-container);
+  color: var(--grade-red);
+  font-size: 1.15rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.practice-remove:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.practice-edit-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.practice-edit-name {
+  max-width: 100%;
+  padding: 2px 0;
+  border: none;
+  background: none;
+  color: var(--md-on-surface);
+  font-size: 1rem;
+  font-weight: 600;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: text;
+}
+.practice-rename-input {
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--accent);
+  border-radius: var(--shape-s);
+  background: var(--md-surface-container);
+  color: var(--md-on-surface);
+  font: inherit;
+  font-weight: 600;
+}
+.practice-music-link {
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+}
+/* A 44px grab target that doesn't inflate the row. */
 .practice-grip {
   flex: 0 0 auto;
-  padding: 6px 8px;
-  font-size: 1.2rem;
-  line-height: 1;
+  width: 44px;
+  height: 44px;
+  margin: -8px -10px -8px -6px;
+  display: grid;
+  place-items: center;
   color: var(--md-on-surface-variant);
   cursor: grab;
   touch-action: none; /* let the grip drag without the page scrolling */
   user-select: none;
 }
-.practice-step-name {
-  flex: 1;
-  min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--md-outline-variant);
-  border-radius: var(--shape-s);
-  background: var(--md-surface-container);
-  color: var(--md-on-surface);
-  font-size: 0.95rem;
+
+/* Edit footer: add-chips, the daily-goal knob, then a quiet reset. */
+.practice-edit-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 14px;
+}
+.practice-edit-hint {
+  margin: 0 0 10px;
+  font-size: 0.85rem;
+  color: var(--md-on-surface-variant);
 }
 .practice-add {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-  margin-top: 14px;
 }
-/* Edit: one clear "Choose/Change music" button replaces the old glyph buttons. */
-.practice-piece-btn {
-  flex: 0 0 auto;
-  padding: 8px 12px;
+.practice-kind-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px 5px 6px;
   border: 1px solid var(--md-outline-variant);
-  border-radius: var(--shape-s);
+  border-radius: 999px;
   background: var(--md-surface-container-high);
   color: var(--md-on-surface);
-  font-size: 0.85rem;
+  font-size: 0.88rem;
   font-weight: 600;
-  white-space: nowrap;
   cursor: pointer;
   transition: transform 160ms var(--spring), border-color 160ms;
 }
-.practice-piece-btn:active {
+.practice-kind-chip:active {
   transform: scale(0.97);
+}
+.practice-kind-icon {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+}
+.practice-kind-icon svg {
+  width: 14px;
+  height: 14px;
+}
+.practice-reset {
+  align-self: flex-start;
 }
 
 /* Reminder / progress line above the list (home preview + full screen). */
@@ -7377,12 +7459,11 @@ html:not(.dark) .app-shell.shell-account .panel {
   background: var(--grade-green);
 }
 
-/* Edit mode's knob for that goal. */
+/* Edit mode's knob for that goal (sits in the edit footer, which spaces it). */
 .practice-target {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-top: 10px;
 }
 .practice-target strong {
   min-width: 3.6em;
