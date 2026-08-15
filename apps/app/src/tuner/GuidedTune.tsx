@@ -60,8 +60,12 @@ export function GuidedTune({
   // tuners to offer, so the toggle disappears rather than asking a question
   // that has no answer on their instrument.
   const hasFineTuners = fineTuners && instrument.id !== "bass";
+  // A violin E is steel and virtually always carries a fine tuner — many won't
+  // hold tune from the peg at all — so it keeps one even with the toggle off.
+  // Violin-only: a bass's LOWEST string is also lettered E (see guide.ts).
+  const eAlways = instrument.id === "violin";
   const g: TuneGuidance | null =
-    cents == null ? null : guidance(cents, target.name, hasFineTuners);
+    cents == null ? null : guidance(cents, target.name, hasFineTuners, eAlways);
   const inTune = g?.action === "in-tune";
   const strings = [...instrument.strings].sort((a, b) => a.midi - b.midi);
 
@@ -114,6 +118,7 @@ export function GuidedTune({
           action={g == null || g.action === "in-tune" ? null : g.action}
           tool={g?.tool ?? null}
           fineTuners={hasFineTuners}
+          eAlways={eAlways}
         />
       </div>
 
@@ -190,13 +195,18 @@ function Violin({
   action,
   tool,
   fineTuners,
+  eAlways,
 }: {
   strings: { name: string; midi: number }[];
   targetMidi: number;
   action: "tighten" | "loosen" | null;
   tool: "peg" | "fine-tuner" | null;
   fineTuners: boolean;
+  /** The violin's E keeps its fine tuner even with the toggle off. */
+  eAlways: boolean;
 }) {
+  const hasScrew = (i: number) =>
+    fineTuners || (eAlways && stringLabel(strings[i]?.name ?? "") === "E");
   return (
     <svg
       width={250}
@@ -214,12 +224,26 @@ function Violin({
              narrower, lower pair wider), a central column with a rounded top
              that flares downward IN FRONT of the fins, and a rounded foot
              wider than the pegbox. ── */}
-      {/* The fins, behind the column. */}
-      <g fill={WOOD}>
+      <defs>
+        <linearGradient id="scrollWood" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#9a6a33" />
+          <stop offset="55%" stopColor={WOOD} />
+          <stop offset="100%" stopColor="#6e401c" />
+        </linearGradient>
+      </defs>
+      {/* The fins, behind the column — a shade darker, each with a shadowed
+          underside so the turns read as wound wood, not flat tabs. */}
+      <g fill="#7c4e21">
         <path d="M 120 14 L 146 18 Q 152 19 152 24 L 152 26 Q 152 31 146 31 L 120 31 Z" />
         <path d="M 120 14 L 94 18 Q 88 19 88 24 L 88 26 Q 88 31 94 31 L 120 31 Z" />
         <path d="M 120 33 L 149 37 Q 155 38 155 44 L 155 46 Q 155 52 149 52 L 120 52 Z" />
         <path d="M 120 33 L 91 37 Q 85 38 85 44 L 85 46 Q 85 52 91 52 L 120 52 Z" />
+      </g>
+      <g stroke={WOOD_EDGE} strokeWidth={2} opacity={0.5} strokeLinecap="round">
+        <line x1={96} y1={29.5} x2={116} y2={29.5} />
+        <line x1={124} y1={29.5} x2={144} y2={29.5} />
+        <line x1={93} y1={50.5} x2={116} y2={50.5} />
+        <line x1={124} y1={50.5} x2={147} y2={50.5} />
       </g>
       {/* The column: rounded top, flaring down over the fins. */}
       <path
@@ -230,10 +254,16 @@ function Violin({
            C 132 25 136 43 141 60
            L 99 60
            C 104 43 108 25 109 9 Z"
-        fill={WOOD}
+        fill="url(#scrollWood)"
         stroke={WOOD_EDGE}
         strokeWidth={2}
       />
+      {/* Grain following the flare of the column. */}
+      <g stroke={WOOD_EDGE} fill="none" strokeWidth={1.3} opacity={0.4}>
+        <path d="M 115 8 C 115 25 117 42 119 58" />
+        <path d="M 125 8 C 125 25 123 42 121 58" />
+        <path d="M 120 5 C 120 24 120 42 120 58" />
+      </g>
       {/* The foot, wider than the pegbox it sits on. */}
       <rect x={91} y={54} width={58} height={13} rx={6.5} fill={WOOD} />
 
@@ -315,24 +345,24 @@ function Violin({
       {/* Tailpiece — and the fine tuners, whenever the player has them. */}
       <path d="M 96 446 L 144 446 L 134 522 Q 120 534 106 522 Z" fill={EBONY} />
       <line x1={120} y1={528} x2={120} y2={546} stroke={EBONY} strokeWidth={5} />
-      {fineTuners &&
-        strings.map((s, i) => {
-          const on = s.midi === targetMidi;
-          const x = TAIL_X[i] ?? 120;
-          return (
-            <g key={s.name}>
-              <circle cx={x} cy={TAIL_Y} r={5.5} fill={on ? PRIMARY : METAL} />
-              <rect x={x - 1} y={TAIL_Y - 8} width={2} height={8} fill={METAL} opacity={0.8} />
-            </g>
-          );
-        })}
+      {strings.map((s, i) => {
+        if (!hasScrew(i)) return null;
+        const on = s.midi === targetMidi;
+        const x = TAIL_X[i] ?? 120;
+        return (
+          <g key={s.name}>
+            <circle cx={x} cy={TAIL_Y} r={5.5} fill={on ? PRIMARY : METAL} />
+            <rect x={x - 1} y={TAIL_Y - 8} width={2} height={8} fill={METAL} opacity={0.8} />
+          </g>
+        );
+      })}
 
       {/* ── Strings, full length: nut → bridge → tailpiece. The one being tuned
              is lit the whole way, so peg connects to string connects to fine
              tuner on one instrument. ── */}
       {strings.map((s, i) => {
         const on = s.midi === targetMidi;
-        const anchorY = fineTuners ? TAIL_Y - 5 : 448;
+        const anchorY = hasScrew(i) ? TAIL_Y - 5 : 448;
         return (
           <polyline
             key={s.name}
@@ -348,11 +378,10 @@ function Violin({
           small for its rotation arrow to read at this scale. So the screw gets
           a magnifier: a zoom circle beside the tailpiece showing it large, with
           the arrow around it, tethered to the real one. Clockwise raises. */}
-      {fineTuners &&
-        tool === "fine-tuner" &&
+      {tool === "fine-tuner" &&
         action &&
         strings.map((s, i) =>
-          s.midi === targetMidi ? (
+          s.midi === targetMidi && hasScrew(i) ? (
             <FineTunerInset
               key={s.name}
               screwX={TAIL_X[i] ?? 120}

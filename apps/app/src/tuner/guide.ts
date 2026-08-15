@@ -86,6 +86,11 @@ export function guidance(
   cents: number,
   stringName: string,
   fineTuners = true,
+  /** The E string keeps its fine tuner even when the toggle is off — a violin
+   *  E is steel and virtually always carries one; many won't hold tune from the
+   *  peg at all. VIOLIN-ONLY: the caller must pass false for anything else
+   *  (a double bass's lowest string is also lettered E). */
+  eStringAlways = false,
 ): TuneGuidance {
   const label = stringLabel(stringName);
   const off = Math.abs(cents);
@@ -94,7 +99,8 @@ export function guidance(
     return { action: "in-tune", tool: "fine-tuner", label: `${label} is in tune`, cents };
   }
 
-  const tool: TuneTool = fineTuners && off <= FINE_TUNER_CENTS ? "fine-tuner" : "peg";
+  const hasFineTuner = fineTuners || (eStringAlways && label === "E");
+  const tool: TuneTool = hasFineTuner && off <= FINE_TUNER_CENTS ? "fine-tuner" : "peg";
 
   if (tool === "fine-tuner") {
     // A screw: rotation is safe to name, and "which way do I twist" is the
