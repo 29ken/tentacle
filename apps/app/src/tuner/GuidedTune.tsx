@@ -44,6 +44,8 @@ export function GuidedTune({
   /** Cents off `target`, or null when nothing is being heard. */
   cents,
   listening,
+  /** Mic permission/warm-up in flight — the auto-start on open, usually. */
+  starting,
   /** Whether this instrument has fine tuners (the player's own toggle). */
   fineTuners,
   onToggleFineTuners,
@@ -53,6 +55,7 @@ export function GuidedTune({
   onPickString: (midi: number) => void;
   cents: number | null;
   listening: boolean;
+  starting?: boolean;
   fineTuners: boolean;
   onToggleFineTuners: (on: boolean) => void;
 }) {
@@ -85,7 +88,9 @@ export function GuidedTune({
         aria-live="polite"
       >
         {!listening
-          ? "Tap Start, then play one open string"
+          ? starting
+            ? "Starting the mic…"
+            : "Tap Start, then play one open string"
           : g
             ? g.label
             : `Play your open ${stringLabel(target.name)} string`}
