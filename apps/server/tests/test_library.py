@@ -160,6 +160,75 @@ def test_search_sort_by_composer(tmp_path):
         conn.close()
 
 
+def test_search_difficulty_filter_and_sort(tmp_path):
+    """The beginner's browse: `tier` keeps only matching-banded pieces (unrated rows
+    are hidden, not passed off as easy), and sort="difficulty" runs easiest-first
+    with unrated rows last."""
+    from app.library import difficulty
+
+    conn = catalog.connect(tmp_path / "diff.db")
+    catalog.insert_many(
+        conn,
+        [
+            {"uid": "pdmx:easy", "source": "pdmx", "ext_id": "easy", "title": "Open Strings",
+             "composer": "Trad", "genre": "exercise", "n_notes": 8, "tempo_bpm": None,
+             "rel_path": "e.mxl", "license": None},
+            {"uid": "pdmx:mid", "source": "pdmx", "ext_id": "mid", "title": "A Reel",
+             "composer": "Trad", "genre": "folk", "n_notes": 80, "tempo_bpm": None,
+             "rel_path": "m.mxl", "license": None},
+            {"uid": "pdmx:hard", "source": "pdmx", "ext_id": "hard", "title": "Caprice",
+             "composer": "Paganini", "genre": "classical", "n_notes": 900, "tempo_bpm": None,
+             "rel_path": "h.mxl", "license": None},
+            {"uid": "pdmx:unrated", "source": "pdmx", "ext_id": "unrated", "title": "Aria",
+             "composer": "Anon", "genre": "classical", "n_notes": 50, "tempo_bpm": None,
+             "rel_path": "u.mxl", "license": None},
+        ],
+    )
+    difficulty.ensure_table(conn)
+    conn.executemany(
+        "INSERT INTO score_difficulty "
+        "(uid, difficulty, grade, tier, sub_level, label, subscores, version, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        [
+            ("pdmx:easy", 5, 1, "Beginner", "Early", "Early Beginner", "{}", 1, "t"),
+            ("pdmx:mid", 40, 6, "Intermediate", "Mid", "Mid Intermediate", "{}", 1, "t"),
+            ("pdmx:hard", 92, 10, "Professional", "", "Professional", "{}", 1, "t"),
+        ],
+    )
+    conn.commit()
+    try:
+        # Tier filter: only the matching band, case-insensitively; the unrated row
+        # never sneaks in.
+        rows, total = catalog.search(conn, "", 1, 20, tier="beginner")
+        assert total == 1 and rows[0]["uid"] == "pdmx:easy"
+        # Easiest-first sort: rated ascending, unrated last (not posing as easy).
+        rows, _ = catalog.search(conn, "", 1, 20, sort="difficulty")
+        assert [r["uid"] for r in rows] == ["pdmx:easy", "pdmx:mid", "pdmx:hard", "pdmx:unrated"]
+        # The sort holds on the full-text MATCH path too, not just browse.
+        rows, _ = catalog.search(conn, "trad", 1, 20, sort="difficulty")
+        assert [r["uid"] for r in rows] == ["pdmx:easy", "pdmx:mid"]
+    finally:
+        conn.close()
+
+
+def test_search_difficulty_without_sidecar_degrades(tmp_path):
+    # A never-backfilled catalog has no score_difficulty table: the filter finds
+    # nothing (honest — nothing IS rated) and the sort falls back instead of crashing.
+    conn = catalog.connect(tmp_path / "nodiff.db")
+    catalog.insert_many(
+        conn,
+        [{"uid": "pdmx:1", "source": "pdmx", "ext_id": "1", "title": "Aria", "composer": "Anon",
+          "genre": "classical", "n_notes": 10, "tempo_bpm": None, "rel_path": "a.mxl",
+          "license": None}],
+    )
+    try:
+        assert catalog.search(conn, "", 1, 20, tier="beginner") == ([], 0)
+        rows, total = catalog.search(conn, "", 1, 20, sort="difficulty")
+        assert total == 1 and rows[0]["uid"] == "pdmx:1"
+    finally:
+        conn.close()
+
+
 def test_ingest_folder_extracts_metadata_and_serves(tmp_path, monkeypatch):
     # Generic folder ingester: index a repo of .musicxml, pulling title + composer
     # from the header so search-by-composer works, then serve the file.

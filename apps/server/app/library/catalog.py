@@ -172,7 +172,12 @@ def _terms(q: str) -> list[str]:
 
 # Whitelisted sort orders -> SQL ORDER BY. NULL composer/title sort last; ties by
 # the other field. "relevance" depends on whether it's a search or a browse.
-SORTS = ("relevance", "composer", "title")
+SORTS = ("relevance", "composer", "title", "difficulty")
+
+# Difficulty lives in the sidecar score_difficulty table (see difficulty.py — FTS5
+# can't take new columns without a full re-ingest), so ordering by it is a correlated
+# PK lookup per row rather than a join the FTS query planner can't do.
+_DIFF = "(SELECT d.difficulty FROM score_difficulty d WHERE d.uid = scores.uid)"
 
 
 def _order_by(sort: str, has_match: bool) -> str:
@@ -180,7 +185,19 @@ def _order_by(sort: str, has_match: bool) -> str:
         return "composer IS NULL, composer COLLATE NOCASE, title COLLATE NOCASE"
     if sort == "title":
         return "title IS NULL, title COLLATE NOCASE"
+    if sort == "difficulty":
+        # Easiest first; unscored rows sink to the end rather than posing as easy.
+        return f"{_DIFF} IS NULL, {_DIFF}, title COLLATE NOCASE"
     return "bm25(scores)" if has_match else "n_notes DESC"
+
+
+def _difficulty_ready(conn: sqlite3.Connection) -> bool:
+    """Whether the sidecar exists — a fresh/never-backfilled db has no
+    score_difficulty table, and referencing it would crash every query."""
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'score_difficulty'"
+    ).fetchone()
+    return row is not None
 
 
 def _filters(
@@ -189,6 +206,7 @@ def _filters(
     solo: bool | None,
     genre: str | None,
     max_notes: int | None = None,
+    tier: str | None = None,
 ) -> tuple[list[str], list]:
     """Build plain-column WHERE conditions (ANDed) + their params for the category filters."""
     clauses: list[str] = []
@@ -209,6 +227,13 @@ def _filters(
         # Unknown note counts (NULL) are kept; CAST guards against text-typed rows.
         clauses.append("(n_notes IS NULL OR CAST(n_notes AS INTEGER) <= ?)")
         params.append(max_notes)
+    if tier:
+        # Unlike max_notes, an unscored row is EXCLUDED here: someone asking for
+        # Beginner pieces wants pieces known to be beginner, not unknowns.
+        clauses.append(
+            "uid IN (SELECT d.uid FROM score_difficulty d WHERE d.tier = ? COLLATE NOCASE)"
+        )
+        params.append(tier)
     return clauses, params
 
 
@@ -261,6 +286,7 @@ def search(
     solo: bool | None = None,
     genre: str | None = None,
     max_notes: int | None = None,
+    tier: str | None = None,
 ) -> tuple[list[dict], int]:
     """Forgiving full-text search across all sources (or browse when ``q`` is empty).
 
@@ -275,13 +301,21 @@ def search(
     ("relevance" | "composer" | "title"). The category filters ``instrument``
     (substring), ``solo`` (bool), and ``genre`` (substring) further narrow results.
     ``max_notes`` hides scores with more notes than that (NULL counts are kept).
+    ``tier`` keeps only pieces whose difficulty banding matches (case-insensitive,
+    e.g. "beginner"); ``sort="difficulty"`` orders easiest-first. Both need the
+    difficulty sidecar — without it the filter finds nothing (honest: nothing IS
+    rated yet) and the sort falls back to title.
     Returns (rows, total).
     """
     per_page = max(1, min(per_page, 100))
     offset = max(0, (max(1, page) - 1)) * per_page
     sort = sort if sort in SORTS else "relevance"
+    if (tier or sort == "difficulty") and not _difficulty_ready(conn):
+        if tier:
+            return [], 0
+        sort = "title"
     terms = _terms(q)
-    clauses, fparams = _filters(source, instrument, solo, genre, max_notes)
+    clauses, fparams = _filters(source, instrument, solo, genre, max_notes, tier)
 
     if not terms:  # browse
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""

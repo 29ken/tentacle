@@ -340,6 +340,7 @@ export const api = {
     if (filters?.genre) params.set("genre", filters.genre);
     if (filters?.solo) params.set("solo", "true");
     if (filters?.format) params.set("format", filters.format);
+    if (filters?.level) params.set("level", filters.level);
     return request<LibrarySearchResponse>(`/library/search?${params.toString()}`, { signal });
   },
 
@@ -398,7 +399,7 @@ export interface LibraryScore {
   difficulty_subscores?: Record<string, number> | null;  // per-skill 0-100
 }
 
-export type LibrarySort = "relevance" | "composer" | "title";
+export type LibrarySort = "relevance" | "composer" | "title" | "difficulty";
 
 /** Result format: playable MusicXML (default), external PDF links (IMSLP), or both. */
 export type LibraryFormat = "musicxml" | "pdf" | "all";
@@ -409,6 +410,9 @@ export interface LibraryFilters {
   genre?: string;
   solo?: boolean;
   format?: LibraryFormat;
+  /** Difficulty tier ("beginner" | "intermediate" | "advanced" | "professional") —
+   *  pieces the backfill hasn't rated yet are hidden while a level is picked. */
+  level?: string;
 }
 
 export interface LibrarySearchResponse {
