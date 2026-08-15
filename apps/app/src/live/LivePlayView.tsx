@@ -5,12 +5,15 @@ import { ImprovementLine } from "../scoring/ImprovementLine.tsx";
 import { type RhythmSummary } from "./liveMetrics.ts";
 import { LiveMetronome, NoteStrip, centreActiveChip } from "./liveChrome.tsx";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
+import { useSkillLevel } from "../state/useSkillLevel.ts";
 import type { UseLiveScore } from "./useLiveScore.ts";
 
 /** "3 notes behind the beat (~180 ms)" — the right-pitch-wrong-time readout.
  *  A measured tempo drift adds ", rushing" / ", dragging": the player pulled
- *  progressively ahead of (or fell behind) the click over the take. */
-function rhythmLabel(r: RhythmSummary): string {
+ *  progressively ahead of (or fell behind) the click over the take. Under
+ *  Beginner strictness the "(~180 ms)" figure is dropped — which notes and
+ *  which direction is the useful part; milliseconds are engineer talk. */
+function rhythmLabel(r: RhythmSummary, plainWords: boolean): string {
   const what =
     r.lateCount && r.earlyCount
       ? "off the beat"
@@ -19,7 +22,8 @@ function rhythmLabel(r: RhythmSummary): string {
         : "ahead of the beat";
   const drift =
     r.trendMsPerBeat == null ? "" : r.trendMsPerBeat < 0 ? ", rushing" : ", dragging";
-  return `${r.offCount} note${r.offCount === 1 ? "" : "s"} ${what} (~${r.medianAbsMs} ms)${drift}`;
+  const ms = plainWords ? "" : ` (~${r.medianAbsMs} ms)`;
+  return `${r.offCount} note${r.offCount === 1 ? "" : "s"} ${what}${ms}${drift}`;
 }
 
 interface LivePlayViewProps {
@@ -109,6 +113,8 @@ export function LivePlayView({
 
   const graded = live.notes.filter((n) => n.cents !== null);
   const greens = live.notes.filter((n) => n.grade === "green").length;
+  // Beginner strictness doubles as a reading-level signal — no "(~180 ms)".
+  const plainWords = useSkillLevel((s) => s.level) === "beginner";
   const combo = comboState(live.notes);
   // "Flawless" needs the beat too — all-green pitch with dragged/rushed notes isn't it.
   const cleanRun = live.phase === "done" && isCleanRun(live.notes) && !live.rhythm;
@@ -188,7 +194,7 @@ export function LivePlayView({
             supersededBy == null
               ? `Score ${live.overall} out of 100`
               : `Quick score ${live.overall}, refined to ${supersededBy} out of 100 by the full report above`
-          }.${improvement ? ` ${improvement.label}.` : ""} ${greens} of ${graded.length} notes in tune${live.rhythm ? `, ${rhythmLabel(live.rhythm)}` : ""}${live.partial ? ", stopped early" : ""}.`}
+          }.${improvement ? ` ${improvement.label}.` : ""} ${greens} of ${graded.length} notes in tune${live.rhythm ? `, ${rhythmLabel(live.rhythm, plainWords)}` : ""}${live.partial ? ", stopped early" : ""}.`}
         >
           {/* Once the full report has graded this take there is exactly ONE score
               on the screen, and it is that one: the quick number stops being a
@@ -231,7 +237,7 @@ export function LivePlayView({
               </>
             )}
             &nbsp;·&nbsp; {greens}/{graded.length} green
-            {live.rhythm && <> &nbsp;·&nbsp; {rhythmLabel(live.rhythm)}</>}
+            {live.rhythm && <> &nbsp;·&nbsp; {rhythmLabel(live.rhythm, plainWords)}</>}
             {live.partial && <> &nbsp;·&nbsp; stopped early</>}
             {combo.best >= ON_FIRE_AT && !cleanRun && (
               <> &nbsp;·&nbsp; best streak {combo.best} 🔥</>

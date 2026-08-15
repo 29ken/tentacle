@@ -1,6 +1,7 @@
 import type { PerformanceReport, ReportAnalysis } from "../api/client.ts";
 import { practiceSummary } from "./summary.ts";
 import { crossingHints, crossingTrouble } from "./bowing.ts";
+import { useSkillLevel } from "../state/useSkillLevel.ts";
 
 function tendencyLabel(cents: number | null): string {
   if (cents == null) return "—";
@@ -24,7 +25,10 @@ function Metric({ label, value }: { label: string; value: string }) {
  */
 export function ReportSummary({ report }: { report: PerformanceReport }) {
   const a: ReportAnalysis | null | undefined = report.analysis;
-  const summary = practiceSummary(report);
+  // Beginner strictness doubles as a reading-level signal: the same player who
+  // needs ±20/40¢ bands needs "a little sharp", not "9¢".
+  const plainWords = useSkillLevel((s) => s.level) === "beginner";
+  const summary = practiceSummary(report, { plainWords });
   const bowing = crossingHints(report.notes);
 
   return (
