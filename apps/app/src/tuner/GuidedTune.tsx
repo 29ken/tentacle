@@ -44,7 +44,8 @@ export function GuidedTune({
   /** Cents off `target`, or null when nothing is being heard. */
   cents,
   listening,
-  /** Mic permission/warm-up in flight — the auto-start on open, usually. */
+  /** Mic permission/warm-up in flight (there is no Start button — the mic
+   *  opens with the view, so !listening means starting or failed). */
   starting,
   /** Whether this instrument has fine tuners (the player's own toggle). */
   fineTuners,
@@ -90,7 +91,7 @@ export function GuidedTune({
         {!listening
           ? starting
             ? "Starting the mic…"
-            : "Tap Start, then play one open string"
+            : "Mic unavailable — allow microphone access in Settings"
           : g
             ? g.label
             : `Play your open ${stringLabel(target.name)} string`}

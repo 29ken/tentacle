@@ -171,13 +171,13 @@ function useTone(a4: number) {
 }
 
 function TuneView({ onStarted }: { onStarted?: () => void }) {
-  const { status, reading, clarity, a4, setA4, error, start, stop } = usePitch();
+  const { status, reading, clarity, a4, setA4, error, start } = usePitch();
   const running = status === "running";
 
-  // Listening is the whole point of this view, so the mic opens with it — no
-  // Start tap. Safe against a quick back-out: usePitch stops on unmount and
-  // its generation counter releases a mic granted after the fact. The button
-  // stays for stopping (and restarting after a stop or a denied permission).
+  // Listening is the whole point of this view, so the mic simply runs while
+  // it's open — no Start/Stop button at all; leaving the view is the stop.
+  // Safe against a quick back-out: usePitch stops on unmount and its
+  // generation counter releases a mic granted after the fact.
   useEffect(() => {
     void start();
   }, [start]);
@@ -232,9 +232,6 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
     <div className="panel">
       <div className="row">
         <strong>Tuner</strong>
-        <button className="primary" onClick={running ? stop : () => void start()}>
-          {running ? "Stop" : status === "requesting" ? "Starting…" : "Start"}
-        </button>
       </div>
 
       {/* Which tuner: the meter, or the drawn instrument. Sub-tabs rather than
@@ -265,7 +262,7 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
             onPickString={setPinnedMidi}
             cents={guidedCents}
             listening={running}
-            starting={status === "requesting"}
+            starting={status !== "error"}
             fineTuners={fineTuners}
             onToggleFineTuners={setFineTuners}
           />
@@ -325,9 +322,9 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
               }`
             : running
               ? "Play a note…"
-              : status === "requesting"
-                ? "Starting the mic…"
-                : "Tap Start and play a single sustained note."}
+              : status === "error"
+                ? "Mic unavailable — allow microphone access in Settings"
+                : "Starting the mic…"}
         </span>
         <label className="a-ref">
           A4
@@ -481,7 +478,7 @@ function DroneView({ onStarted }: { onStarted?: () => void }) {
   const playingRef = useRef(false);
   // AEC on: the drone is our own speaker output — same rationale as the bow
   // check's opt-in. (It helps below ~C#5; the leak guard below covers the rest.)
-  const { status, reading, clarity, a4, error, start, stop } = usePitch({
+  const { reading, clarity, a4, error, start } = usePitch({
     echoCancellation: true,
     onFrame: (f) => {
       if (!playingRef.current) return;
@@ -493,7 +490,6 @@ function DroneView({ onStarted }: { onStarted?: () => void }) {
       if (leakBuf.current.length > 24) leakBuf.current.shift();
     },
   });
-  const running = status === "running";
   // Below the melody, like an open-string drone: an octave under the player's
   // tuning A (violin → A3, cello → A2), clamped to their lowest open string so a
   // double bass lands on its E1 rather than an unplayable A0.
@@ -562,14 +558,9 @@ function DroneView({ onStarted }: { onStarted?: () => void }) {
     <div className="panel">
       <div className="row">
         <strong>Drone</strong>
-        <span style={{ display: "flex", gap: 8 }}>
-          <button className="primary" onClick={playing ? stopTone : () => void play(droneHz)}>
-            {playing ? "Stop drone" : "Play drone"}
-          </button>
-          <button className="primary" onClick={running ? stop : () => void start()}>
-            {running ? "Stop mic" : status === "requesting" ? "Starting…" : "Start mic"}
-          </button>
-        </span>
+        <button className="primary" onClick={playing ? stopTone : () => void play(droneHz)}>
+          {playing ? "Stop drone" : "Play drone"}
+        </button>
       </div>
 
       {onSilent && (
