@@ -471,6 +471,15 @@ html[data-skin="deep"] .sk-banner .sk-hello {
   /* dimmer than the wordmark it sits above, but only as dim as 4.5:1 allows */
   color: #e4f0f5;
 }
+/* the empty stage (signed out) reads on the photograph for the same reason */
+html[data-skin="deep"] .sk-empty-sea-title {
+  color: #eef7fa;
+  text-shadow: 0 1px 14px rgba(0, 20, 26, 0.6);
+}
+html[data-skin="deep"] .sk-empty-sea-sub {
+  color: #dcebf1;
+  text-shadow: 0 1px 10px rgba(0, 20, 26, 0.55);
+}
 
 html[data-skin="deep"] .sk-banner {
   position: relative;
@@ -746,10 +755,87 @@ html[data-skin="deep"] img.inky-egg {
   filter: drop-shadow(0 0 34px rgba(63, 224, 200, 0.4));
   animation: inky-drift 8s ease-in-out infinite alternate;
 }
-html[data-skin="deep"] .inky-egg + .inky-sprite {
+/* Him inside the glass: small, dim and soft, so what you see is the EGG.
+   This was written as `.inky-egg + .inky-sprite` and matched nothing — the
+   swim wrapper sits between the two — so he was drawn at full size and full
+   brightness on top of his own shell, like a sticker on it. Selecting from the
+   stage class instead reaches him wherever the wrapper is. */
+html[data-skin="deep"] .inky.inky-egg .inky-swim {
   height: 26%;
+}
+html[data-skin="deep"] .inky.inky-egg .inky-sprite {
   opacity: 0.36;
   filter: blur(1.1px) drop-shadow(0 0 10px rgba(63, 224, 200, 0.4));
+}
+
+/* ---- the egg's arrival ---------------------------------------------------
+   A new player's egg is handed over, not found already floating there: on the
+   first clear look at the home screen (sign-up, its prompts and the tour all
+   behind them) it sinks in from above, touches down, and the water closes over
+   it. Once ever, per player — SkinHome owns the ledger beat and the haptics,
+   and its EGG_SETTLE_MS / EGG_ARRIVE_MS are these timings. */
+html[data-skin="deep"] .inky.is-arriving img.inky-egg {
+  animation: inky-egg-arrive 2600ms cubic-bezier(0.3, 0.85, 0.3, 1) both;
+}
+@keyframes inky-egg-arrive {
+  0% {
+    transform: translateY(-150%) scale(0.5) rotate(-9deg);
+    opacity: 0;
+  }
+  22% {
+    opacity: 1;
+  }
+  /* touchdown at ~1.5s — the tapLight lands here */
+  58% {
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
+  /* it takes the water: a squash, one slow rebound, then still */
+  66% {
+    transform: translateY(2%) scale(1.05, 0.94);
+  }
+  80% {
+    transform: translateY(-2%) scale(0.98, 1.03);
+  }
+  100% {
+    /* into the drift's own first frame, so the loop takes over invisibly */
+    transform: translateY(3px) scale(1);
+    opacity: 1;
+  }
+}
+/* the water it displaces — a ring that opens as it lands and fades out.
+   Centred with `translate` and grown with `scale`, NOT transform: an animated
+   transform would silently eat the centring. */
+html[data-skin="deep"] .inky-egg-land {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 62%;
+  /* flat, like a ring seen across the water rather than from above it */
+  aspect-ratio: 2.6;
+  translate: -50% -50%;
+  border-radius: 50%;
+  background: radial-gradient(
+    closest-side,
+    rgba(63, 224, 200, 0) 52%,
+    rgba(63, 224, 200, 0.34) 72%,
+    rgba(63, 224, 200, 0) 82%
+  );
+  opacity: 0;
+  pointer-events: none;
+  animation: inky-egg-land 1200ms ease-out 1500ms both;
+}
+@keyframes inky-egg-land {
+  0% {
+    opacity: 0;
+    scale: 0.4;
+  }
+  20% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    scale: 2.1;
+  }
 }
 
 /* ---- he answers a poke ---- */
@@ -1343,6 +1429,10 @@ html[data-skin="deep"] .tr-ember {
   html[data-skin="deep"] .inky-freckle,
   html[data-skin="deep"] .inky.inky-deep .inky-sprite,
   html[data-skin="deep"] .inky-egg-pulse,
+  /* the egg is simply there, already in the water — no descent, no ripple
+     (its ring is transparent until its animation runs) */
+  html[data-skin="deep"] .inky.is-arriving img.inky-egg,
+  html[data-skin="deep"] .inky-egg-land,
   html[data-skin="deep"] .sk-den-waiting,
   html[data-skin="deep"] .cer,
   html[data-skin="deep"] .cer *,

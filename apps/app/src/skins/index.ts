@@ -28,6 +28,9 @@ export interface HeroProps {
   tier: number;
   /** The player just finished a graded run — greet it (The Deep celebrates). */
   cheer?: boolean;
+  /** The Deep: the egg has just been handed over (sign-up done) — play it
+   *  arriving in the water, once. */
+  arrive?: boolean;
 }
 
 export interface SkinMeta {

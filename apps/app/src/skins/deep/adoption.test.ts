@@ -18,7 +18,13 @@ function stats(over: Partial<HeroStats> = {}): HeroStats {
 
 /** Put the ledger back to "never adopted" between cases. */
 function resetLedger(): void {
-  useDeepState.setState({ adopted: null, collected: [], hatchSeen: false, encounterSeen: false });
+  useDeepState.setState({
+    adopted: null,
+    collected: [],
+    hatchSeen: false,
+    encounterSeen: false,
+    eggArrived: false,
+  });
 }
 
 beforeEach(() => {
@@ -28,9 +34,9 @@ beforeEach(() => {
 });
 
 describe("ensureAdopted waits for the account", () => {
-  it("adopts immediately when signed out — local storage IS the truth", () => {
+  it("refuses to adopt at all while signed out — no account, no creature", () => {
     useDeepState.getState().ensureAdopted(stats({ lifetimeMin: 120, runCount: 9 }));
-    expect(useDeepState.getState().adopted).not.toBeNull();
+    expect(useDeepState.getState().adopted).toBeNull();
   });
 
   it("refuses to stamp while a signed-in device is still restoring", () => {
@@ -72,9 +78,38 @@ describe("ensureAdopted waits for the account", () => {
   });
 
   it("is still idempotent — a second call never re-stamps", () => {
+    useCommunityAuth.setState({ token: "tok" });
     useDeepState.getState().ensureAdopted(stats({ lifetimeMin: 120 }));
     const first = useDeepState.getState().adopted;
+    expect(first).not.toBeNull();
     useDeepState.getState().ensureAdopted(stats({ lifetimeMin: 900 }));
     expect(useDeepState.getState().adopted).toBe(first);
+  });
+});
+
+/** The egg is handed over on the home screen, once per player — so adoption
+ *  decides then and there whether one is owed at all. */
+describe("the egg's arrival", () => {
+  it("is owed to a brand-new account", () => {
+    useCommunityAuth.setState({ token: "tok" });
+    useDeepState.getState().ensureAdopted(stats());
+    expect(useDeepState.getState().eggArrived).toBe(false);
+  });
+
+  it("is not owed to anyone already past the egg", () => {
+    useCommunityAuth.setState({ token: "tok" });
+    // one recorded minute is a hatched Inky — there is no egg to arrive
+    useDeepState.getState().ensureAdopted(stats({ lifetimeMin: 12, runCount: 1 }));
+    expect(useDeepState.getState().eggArrived).toBe(true);
+  });
+
+  it("is spent for good once it has played", () => {
+    useCommunityAuth.setState({ token: "tok" });
+    useDeepState.getState().ensureAdopted(stats());
+    useDeepState.getState().markEggArrived();
+    expect(useDeepState.getState().eggArrived).toBe(true);
+    // and nothing later un-spends it
+    useDeepState.getState().ensureAdopted(stats());
+    expect(useDeepState.getState().eggArrived).toBe(true);
   });
 });

@@ -265,6 +265,42 @@ html[data-skin] .segmented {
 }
 /* (the hero is a stage, not a button — see .sk-rank for the way in) */
 
+/* …except when there is nobody on it. The Deep's creature belongs to the
+   player, so signed out the water is empty and the whole stage becomes the way
+   in — it fills the hero's own box so the fold doesn't move when he arrives. */
+.sk-empty-sea {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+  padding: 20px 18px;
+  border: none;
+  background: none;
+  color: inherit;
+  text-align: center;
+  cursor: pointer;
+}
+.sk-empty-sea:active {
+  transform: scale(0.99);
+}
+.sk-empty-sea-title {
+  font-family: var(--font-display);
+  font-size: 27px;
+  font-weight: 400;
+  line-height: 1.15;
+  color: var(--md-on-surface);
+}
+.sk-empty-sea-sub {
+  max-width: 28ch;
+  font-family: var(--font-body);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--md-on-surface-variant);
+}
+
 /* The honorific doubles as the door to the collection — the one thing on the
    stage you can press, so playing with the creature never navigates. */
 .sk-rank {

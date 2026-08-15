@@ -831,6 +831,17 @@ export function App() {
               onOpenCommunity={() => selectTab("community")}
               onOpenAccount={() => selectTab("account")}
               onSignIn={openWelcome}
+              // First run is finished only when nothing of it is still over the
+              // home screen: the boot veil, the join/setup sheet, the one-time
+              // sheet-music prompt, the greeting, the guided tour. The Deep
+              // hands a new player their egg on the other side of all of it.
+              introDone={
+                bootPhase === "done" &&
+                !welcomeOpen &&
+                !showSheetPrompt &&
+                !tourOpen &&
+                greetName === null
+              }
               onLaunchRef={(ref, title) => void launchRef(ref, title)}
               onPlayScore={playScore}
               onResumePiece={resumePiece}

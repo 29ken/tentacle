@@ -112,6 +112,7 @@ export function InkySprite({
   interactive = false,
   onSea,
   cheer = false,
+  arriving = false,
 }: {
   stats: HeroProps["stats"];
   className?: string;
@@ -121,6 +122,8 @@ export function InkySprite({
   onSea?: () => void;
   /** The player just finished a graded run — celebrate it once, unprompted. */
   cheer?: boolean;
+  /** The egg is being handed over right now — it sinks in and settles. */
+  arriving?: boolean;
 }) {
   const stage = inkyStage(stats);
   const resting = isResting(stats);
@@ -204,6 +207,8 @@ export function InkySprite({
 
   const onPoke = () => {
     if (!interactive) return;
+    // the egg is still settling into the water — let it land first
+    if (arriving) return;
     pokedAt.current = Date.now();
     impactMedium();
     setPoke((n) => n + 1);
@@ -245,6 +250,7 @@ export function InkySprite({
         "inky",
         `inky-${stage}`,
         resting ? "is-resting" : "",
+        arriving ? "is-arriving" : "",
         interactive ? "is-interactive" : "",
         swimming ? "is-swimming" : "",
         swimming ? `poke-${doing.id}` : "",
@@ -257,11 +263,19 @@ export function InkySprite({
       // whose click can land here if he has already darted out from under the
       // finger
       onClick={() => {
+        if (arriving) return;
         if (Date.now() - pokedAt.current < 500) return;
         onSea?.();
       }}
     >
-      {stage === "egg" && <img className="inky-egg" src={eggShell} alt="" aria-hidden="true" />}
+      {stage === "egg" && (
+        <>
+          {/* the water it displaces as it lands — behind the shell, so the ring
+              opens around the egg rather than glowing through it */}
+          {arriving && <span className="inky-egg-land" aria-hidden="true" />}
+          <img className="inky-egg" src={eggShell} alt="" aria-hidden="true" />
+        </>
+      )}
       <span
         className="inky-swim"
         // remounting restarts the swim, so a second poke replays it from the top
@@ -328,6 +342,15 @@ export function InkySprite({
   );
 }
 
-export function InkyHero({ stats, onSea, cheer }: HeroProps & { onSea?: () => void }) {
-  return <InkySprite stats={stats} className="inky-hero" interactive onSea={onSea} cheer={cheer} />;
+export function InkyHero({ stats, onSea, cheer, arrive }: HeroProps & { onSea?: () => void }) {
+  return (
+    <InkySprite
+      stats={stats}
+      className="inky-hero"
+      interactive
+      onSea={onSea}
+      cheer={cheer}
+      arriving={arrive}
+    />
+  );
 }
