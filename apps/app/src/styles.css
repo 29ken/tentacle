@@ -9788,6 +9788,34 @@ html.dark {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.composer-attachment-passage {
+  display: flex;
+  /* The card can be narrow (the edit form nests inside it) — wrap whole
+     label+input pairs rather than poking past the card's edge. */
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin-top: 6px;
+  font-size: 0.82rem;
+  color: var(--md-on-surface-variant);
+}
+.composer-passage-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.composer-attachment-passage input {
+  width: 3.2em;
+  height: 32px;
+  padding: 2px;
+  font-size: 0.85rem;
+  text-align: center;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 8px;
+  background: var(--md-surface);
+  color: var(--md-on-surface);
+}
 .composer-attachment-remove {
   flex: none;
   width: 28px;

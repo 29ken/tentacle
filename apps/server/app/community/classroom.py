@@ -303,7 +303,8 @@ def _parse_pieces(incoming: list) -> list[tuple]:
 
     Shared by posting an assignment and editing one so the two can't drift on what
     counts as a valid attachment. Returns rows ready for assignment_pieces:
-    (title, source, ext_id, composer, instrument, kind, musicxml_url).
+    (title, source, ext_id, composer, instrument, kind, musicxml_url,
+    bars_from, bars_to, start_bpm).
 
     An item is either a Library score or a scale (source == SCALE_SOURCE) — the
     difference is only that a scale has no sheet URL to fetch, so the same
@@ -332,6 +333,9 @@ def _parse_pieces(incoming: list) -> list[tuple]:
                 (p.instrument or "").strip() or None,
                 (p.kind or "").strip() or None,
                 _piece_musicxml_url(src, ext),
+                p.bars_from,
+                p.bars_to,
+                p.start_bpm,
             )
         )
     return attached
@@ -340,13 +344,13 @@ def _parse_pieces(incoming: list) -> list[tuple]:
 def _write_pieces(conn: sqlite3.Connection, assignment_id: int, attached: list[tuple]) -> None:
     """Replace an assignment's attached items with `attached`, in order."""
     conn.execute("DELETE FROM assignment_pieces WHERE assignment_id = ?", (assignment_id,))
-    for position, (p_title, src, ext, composer, instrument, kind, url) in enumerate(attached):
+    for position, (p_title, src, ext, composer, instrument, kind, url, b_from, b_to, bpm) in enumerate(attached):
         conn.execute(
             "INSERT INTO assignment_pieces "
             "(assignment_id, position, title, source, ext_id, "
-            "composer, instrument, kind, musicxml_url) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (assignment_id, position, p_title, src, ext, composer, instrument, kind, url),
+            "composer, instrument, kind, musicxml_url, bars_from, bars_to, start_bpm) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (assignment_id, position, p_title, src, ext, composer, instrument, kind, url, b_from, b_to, bpm),
         )
 
 
@@ -416,7 +420,9 @@ def add_assignment(
         # The assignments row keeps the FIRST piece so a client that predates
         # multi-piece still sees one; the full list lives in assignment_pieces.
         first_title, *first_ref = attached[0]
-        piece_title, piece_ref = first_title, tuple(first_ref)
+        # Only the legacy single-piece columns — the passage tail of the tuple
+        # (bars_from, bars_to, start_bpm) lives in assignment_pieces alone.
+        piece_title, piece_ref = first_title, tuple(first_ref[:6])
     else:
         piece_title = (body.piece_title or "").strip() or None
         piece_ref = (None, None, None, None, None, None)
@@ -542,7 +548,8 @@ def edit_assignment(
                 "piece_musicxml_url = ?",
             ]
         )
-        params.extend(list(first) if first else [None] * 7)
+        # First 7 fields only — the passage tail stays in assignment_pieces.
+        params.extend(list(first)[:7] if first else [None] * 7)
     if sets:
         conn.execute(
             f"UPDATE assignments SET {', '.join(sets)} WHERE id = ?",
