@@ -72,6 +72,19 @@ describe("guidance", () => {
     expect(g.label).toBe("Too low — tighten the A peg");
   });
 
+  it("the violin E keeps its fine tuner even with the toggle off", () => {
+    // A violin E is steel and virtually always carries one — many won't hold
+    // tune from the peg at all.
+    const g = guidance(-8, "E5", false, true);
+    expect(g.tool).toBe("fine-tuner");
+    expect(g.label).toBe("Too low — turn the E fine tuner to the right a little");
+    // The other strings still go to the peg.
+    expect(guidance(-8, "A4", false, true).tool).toBe("peg");
+    // And without the violin-only flag (viola/cello/bass), E gets no exception —
+    // a double bass's LOWEST string is also lettered E.
+    expect(guidance(-8, "E5", false, false).tool).toBe("peg");
+  });
+
   it("sends a big correction to the peg", () => {
     const g = guidance(-40, "A4");
     expect(g.tool).toBe("peg");
