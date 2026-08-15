@@ -15,7 +15,14 @@
  * Data contract unchanged: hours → size, today's minutes → glow, streak →
  * bioluminescence. Scores never reach here.
  */
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
 import type { HeroProps } from "../index.ts";
 import { impactMedium } from "../../ui/haptics.ts";
 import { freckleCount, glowCharge, inkyScale, inkyStage, isResting } from "./inkyStages.ts";
@@ -67,12 +74,17 @@ export function InkyImage({
   className = "",
   style,
   parts,
+  children,
 }: {
   src: string;
   className?: string;
   style?: CSSProperties;
   /** Face layers to draw over the base; `src` should be the blank render. */
   parts?: PartLayer[];
+  /** Anything that has to sit on his canvas — his lids, a hit target. His box
+   *  is the positioning frame the eye fractions are measured against, so an
+   *  overlay only lands right from in here. */
+  children?: ReactNode;
 }) {
   return (
     <span className={["inky-img", className].join(" ")} style={style}>
@@ -80,6 +92,7 @@ export function InkyImage({
       {parts?.map((l) => (
         <Part key={l.key} layer={l} />
       ))}
+      {children}
     </span>
   );
 }
@@ -104,6 +117,103 @@ export function useInkyLooks(): InkyLook {
   // his own body with the face erased, so the colour survives being customised;
   // a built face puts the eyes where WE put them, so the blink needs no table
   return { src: facelessBase(way.id), parts: faceLayers(face, way.id), eyes: eyeBoxes(way.id), lid };
+}
+
+/**
+ * Idle life, on whatever screen he is standing on.
+ *
+ * A face that never moves reads as a mask, so he blinks every few seconds —
+ * the one thing that keeps a still render from feeling like one. The returned
+ * counter goes up once per blink; drawing the lids under `key={counter}` is
+ * what replays the animation, since it runs `1 both` and would otherwise only
+ * ever play once.
+ *
+ * The interval walks rather than repeats: a fixed one is a metronome, and a
+ * blinking metronome is its own kind of uncanny.
+ */
+export function useBlink(enabled = true): number {
+  const [blink, setBlink] = useState(0);
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    const idle: number[] = [];
+    const schedule = (n: number) => {
+      if (!live) return;
+      idle.push(
+        window.setTimeout(
+          () => {
+            if (!live) return;
+            setBlink((b) => b + 1);
+            schedule(n + 1);
+          },
+          3200 + ((n * 1700) % 4200),
+        ),
+      );
+    };
+    schedule(0);
+    return () => {
+      live = false;
+      idle.forEach(window.clearTimeout);
+    };
+  }, [enabled]);
+  return blink;
+}
+
+/**
+ * His lids, drawn onto his own eyes — measured off the photograph, or placed
+ * by us on a built face. Nothing at all until he has blinked once, so a render
+ * that has just mounted is a render of open eyes.
+ *
+ * Must be drawn INSIDE his square canvas: the eye boxes are fractions of it.
+ */
+export function InkyBlink({ look, blink }: { look: InkyLook; blink: number }) {
+  if (!look.eyes || blink <= 0) return null;
+  return (
+    <span className="inky-face" key={`b${blink}`} aria-hidden="true">
+      {look.eyes.map((eye, i) => (
+        <span
+          key={i}
+          className="inky-lid"
+          style={{
+            left: `${(eye.x - eye.w / 2) * 100}%`,
+            top: `${(eye.y - eye.h / 2) * 100}%`,
+            width: `${eye.w * 100}%`,
+            height: `${eye.h * 100}%`,
+            background: `linear-gradient(180deg, ${look.lid[0]}, ${look.lid[1]})`,
+          }}
+        />
+      ))}
+    </span>
+  );
+}
+
+/**
+ * What counts as poking him, wherever he is standing.
+ *
+ * The poke rides pointerup, NOT click: a real thumb drifts a few pixels, and
+ * iOS reads that as the start of a scroll and swallows the click entirely — so
+ * a click-driven poke simply never fires on a phone. pointerup still arrives; a
+ * gesture that truly becomes a scroll gets pointercancel instead, which is
+ * exactly when we don't want a poke.
+ *
+ * Keyboards send neither, so a focusable target wants `onKeyDown` as well.
+ */
+export function usePokeGesture(onPoke: () => void) {
+  const down = useRef<{ x: number; y: number } | null>(null);
+  return {
+    onPointerDown: (e: ReactPointerEvent) => {
+      down.current = { x: e.clientX, y: e.clientY };
+    },
+    onPointerUp: (e: ReactPointerEvent) => {
+      const from = down.current;
+      down.current = null;
+      if (from && Math.hypot(e.clientX - from.x, e.clientY - from.y) > TAP_SLOP) return;
+      onPoke();
+    },
+    onPointerCancel: () => {
+      down.current = null;
+    },
+  };
 }
 
 export function InkySprite({
@@ -134,7 +244,8 @@ export function InkySprite({
   const [move, setMove] = useState(-1);
   // the run celebration, distinct from the poke pool — see CHEER_MOVE
   const [cheering, setCheering] = useState(false);
-  const [blink, setBlink] = useState(0);
+  // he blinks while he is standing there — never mid-gesture, and never as an egg
+  const blink = useBlink(interactive && !swimming && stage !== "egg");
   // every poke's notes, each living out its own drift
   const [notes, setNotes] = useState<NoteBurst[]>([]);
   const timers = useRef<number[]>([]);
@@ -142,7 +253,6 @@ export function InkySprite({
   // poke, and a cleared retirement would leave that set hanging in the water
   const noteTimers = useRef<number[]>([]);
   const noteId = useRef(0);
-  const down = useRef<{ x: number; y: number } | null>(null);
   const pokedAt = useRef(0);
 
   useEffect(
@@ -152,32 +262,6 @@ export function InkySprite({
     },
     [],
   );
-
-  // Idle life. A face that never moves reads as a mask, so he blinks every few
-  // seconds — the one thing that keeps a still render from feeling like one.
-  useEffect(() => {
-    if (!interactive || swimming || stage === "egg") return;
-    let live = true;
-    const idle: number[] = [];
-    const schedule = (n: number) => {
-      if (!live) return;
-      idle.push(
-        window.setTimeout(
-          () => {
-            if (!live) return;
-            setBlink((b) => b + 1);
-            schedule(n + 1);
-          },
-          3200 + ((n * 1700) % 4200),
-        ),
-      );
-    };
-    schedule(0);
-    return () => {
-      live = false;
-      idle.forEach(window.clearTimeout);
-    };
-  }, [interactive, swimming, stage]);
 
   // He heard that. `cheer` is the home screen saying a graded run just finished
   // — the celebration plays once on arrival, notes and all. The beat before it
@@ -233,6 +317,7 @@ export function InkySprite({
     setSwimming(true);
     timers.current.push(window.setTimeout(() => setSwimming(false), POKE_MOVES[next].ms));
   };
+  const pokeGesture = usePokeGesture(onPoke);
 
   const doing = cheering ? CHEER_MOVE : (POKE_MOVES[move] ?? POKE_MOVES[0]);
   const style: CSSProperties = {
@@ -280,45 +365,14 @@ export function InkySprite({
         className="inky-swim"
         // remounting restarts the swim, so a second poke replays it from the top
         key={swimming ? `s${poke}` : "idle"}
-        onPointerDown={(e) => {
-          down.current = { x: e.clientX, y: e.clientY };
-        }}
-        // The poke rides pointerup, NOT click: a real thumb drifts a few pixels,
-        // and iOS reads that as the start of a scroll and swallows the click
-        // entirely — so a click-driven poke simply never fires on a phone.
-        // pointerup still arrives; a gesture that truly becomes a scroll gets
-        // pointercancel instead, which is exactly when we don't want a poke.
-        onPointerUp={(e) => {
-          const from = down.current;
-          down.current = null;
-          if (from && Math.hypot(e.clientX - from.x, e.clientY - from.y) > TAP_SLOP) return;
-          onPoke();
-        }}
-        onPointerCancel={() => {
-          down.current = null;
-        }}
+        // pointerup, not click — see usePokeGesture
+        {...pokeGesture}
         // touching HIM is playing with him — it never opens the den
         onClick={(e) => e.stopPropagation()}
       >
         <InkyImage className="inky-sprite" src={look.src} parts={look.parts} />
         {/* he blinks — the lids sit on his own eyes, measured or placed */}
-        {look.eyes && blink > 0 && !swimming && (
-          <span className="inky-face" key={`b${blink}`} aria-hidden="true">
-            {look.eyes.map((eye, i) => (
-              <span
-                key={i}
-                className="inky-lid"
-                style={{
-                  left: `${(eye.x - eye.w / 2) * 100}%`,
-                  top: `${(eye.y - eye.h / 2) * 100}%`,
-                  width: `${eye.w * 100}%`,
-                  height: `${eye.h * 100}%`,
-                  background: `linear-gradient(180deg, ${look.lid[0]}, ${look.lid[1]})`,
-                }}
-              />
-            ))}
-          </span>
-        )}
+        {!swimming && <InkyBlink look={look} blink={blink} />}
       </span>
       {notes.map((burst) => (
         <span

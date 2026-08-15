@@ -3,9 +3,10 @@
  * Heavy accreted treasures (hours) REST on the basalt shelf in a tier arc;
  * light-line pieces (streak) FLOAT above on kelp tethers. Locked rungs sit in
  * place as crusted concretions whose glow seams lengthen with progress —
- * anticipation rendered in the crust. Inky roams the shelf, drawn back again
- * and again to whichever shell you're closest to opening; that is the only
- * nudge this system gives (see denWander).
+ * anticipation rendered in the crust. Inky holds his spot on the shelf and
+ * blinks there; POKE him and he swims off to another one, more often than not
+ * beside whichever shell you're closest to opening — that is the only nudge
+ * this system gives (see denWander).
  *
  * Also the ceremony gate: the one-time vignettes (hatch / first encounter)
  * play here, and pending retrievals surface as a glowing shell at the den
@@ -16,7 +17,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeftIcon } from "../../ui/icons.tsx";
-import { tapLight } from "../../ui/haptics.ts";
+import { impactMedium, tapLight } from "../../ui/haptics.ts";
 import {
   HOUR_MILESTONES,
   MILESTONES,
@@ -41,7 +42,6 @@ import {
   WANDER_BOUNDS,
   boundsFor,
   nextDenSpot,
-  restMs,
   swimMs,
   type Spot,
 } from "./denWander.ts";
@@ -49,14 +49,8 @@ import { Den3D } from "./three/Den3D.tsx";
 import { treasureImg } from "./treasureImg.ts";
 import { pendingCeremonies, useDeepState } from "./deepState.ts";
 import { inkyScale, inkyStage } from "./inkyStages.ts";
-import {
-  Ceremony,
-  EncounterVignette,
-  HatchVignette,
-  reducedMotion,
-  type CeremonyItem,
-} from "./Ceremony.tsx";
-import { InkyImage, useInkyLooks } from "./InkyHero.tsx";
+import { Ceremony, EncounterVignette, HatchVignette, type CeremonyItem } from "./Ceremony.tsx";
+import { InkyBlink, InkyImage, useBlink, useInkyLooks, usePokeGesture } from "./InkyHero.tsx";
 import { TreasureViewer3D } from "./three/CeremonyStage3D.tsx";
 import { Concretion, TreasureArt, TreasureDefs } from "./treasures.tsx";
 
@@ -181,10 +175,8 @@ export function Den({
   // How much room he leaves himself. At home size he is a quarter of an iPad
   // wide, so a fixed edge margin hung him off the screen; the band is measured
   // from his actual width against the actual stage, and re-measured on a
-  // rotation. Read through a ref so a resize never restarts the swim.
+  // rotation. The poke reads it straight, at the moment of the poke.
   const [bounds, setBounds] = useState(WANDER_BOUNDS);
-  const boundsRef = useRef(bounds);
-  boundsRef.current = bounds;
   const home = useMemo<Spot | null>(() => {
     const slot = nearest ? placed.find((p) => p.id === nearest.id) : null;
     if (!slot) return null;
@@ -192,19 +184,28 @@ export function Den({
     return { nx: Math.min(b.maxX, Math.max(b.minX, slot.nx + 0.08)), ny: Math.min(b.maxY, Math.max(b.minY, slot.ny - 0.02)) };
   }, [nearest, placed, bounds]);
 
-  // …and he does not stay there. A glide to a random clear spot, a rest, then
-  // another one — the shelf is his room, not a peg. `ms` rides the CSS
+  // …and he does not stay there for good: POKE him and he glides off to another
+  // clear spot. He moves because the player touched him, never on a timer — a
+  // creature that drifts off by itself while you are reading the shelf is
+  // scenery, one that darts when you prod him is a pet. `ms` rides the CSS
   // transition so a long crossing takes longer than a short hop.
   const [swim, setSwim] = useState<Spot & { ms: number }>(() => ({
     ...(home ?? { nx: 0.5, ny: 0.62 }),
     ms: 0,
   }));
-  // Read fresh inside the timer chain, so a stats tick never restarts the swim.
+  // Where he is headed. Poke him mid-glide and the next hop is measured from
+  // the spot he is on his way to, so two fast pokes never fight over one swim.
   const spotRef = useRef<Spot>(swim);
-  const homeRef = useRef(home);
-  homeRef.current = home;
-  const placedRef = useRef(placed);
-  placedRef.current = placed;
+  const pokeInky = () => {
+    impactMedium();
+    const from = spotRef.current;
+    const to = nextDenSpot(from, placed, home, Math.random, bounds);
+    spotRef.current = to;
+    setSwim({ ...to, ms: swimMs(from, to) });
+  };
+  const pokeGesture = usePokeGesture(pokeInky);
+  // …and he blinks while he waits, exactly as he does on the home screen
+  const blink = useBlink();
   useLayoutEffect(() => {
     const measure = () => {
       const stage = scroller.current?.getBoundingClientRect();
@@ -228,25 +229,6 @@ export function Den({
       window.removeEventListener("orientationchange", measure);
     };
   }, [stats]);
-  useEffect(() => {
-    if (reducedMotion()) return; // still water: he stays where he is
-    let live = true;
-    let t = 0;
-    const hop = () => {
-      if (!live) return;
-      const from = spotRef.current;
-      const to = nextDenSpot(from, placedRef.current, homeRef.current, Math.random, boundsRef.current);
-      const ms = swimMs(from, to);
-      spotRef.current = to;
-      setSwim({ ...to, ms });
-      t = window.setTimeout(hop, ms + restMs());
-    };
-    t = window.setTimeout(hop, 900); // let the den settle before he sets off
-    return () => {
-      live = false;
-      window.clearTimeout(t);
-    };
-  }, []);
 
   const startRetrievals = () => {
     tapLight();
@@ -343,8 +325,8 @@ export function Den({
           </button>
         ))}
 
-        {/* Inky, roaming the shelf — often past whatever you are closest to
-            opening, never parked on it */}
+        {/* Inky on the shelf — poke him and he swims somewhere else, often past
+            whatever you are closest to opening, never parked on it */}
         <InkyImage
           className="den-inky"
           src={look.src}
@@ -357,7 +339,23 @@ export function Den({
             top: `${Math.min(bounds.maxY, Math.max(bounds.minY, swim.ny)) * 100}%`,
             ["--den-swim-ms" as string]: `${swim.ms}ms`,
           }}
-        />
+        >
+          <InkyBlink look={look} blink={blink} />
+          {/* The poke itself: a disc over his body, not his whole canvas — see
+              .den-poke. It rides pointerup like the home screen's (a phone
+              swallows the click of a thumb that drifted), so the keyboard needs
+              its own way in. */}
+          <button
+            className="den-poke"
+            aria-label="Poke Inky"
+            {...pokeGesture}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" && e.key !== " ") return;
+              e.preventDefault(); // …and no second poke from the click it would fire
+              pokeInky();
+            }}
+          />
+        </InkyImage>
 
         {/* what Inky brought back, waiting at the den mouth */}
         {pending.length > 0 && !queue && (

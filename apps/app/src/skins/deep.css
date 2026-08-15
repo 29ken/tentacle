@@ -1339,6 +1339,29 @@ html[data-skin="deep"] .den-inky {
     left var(--den-swim-ms, 2s) cubic-bezier(0.45, 0, 0.25, 1),
     top var(--den-swim-ms, 2s) cubic-bezier(0.45, 0, 0.25, 1);
 }
+/* Poking him is the ONLY thing that moves him down here (Den.tsx). The target
+   is a disc over his body rather than his whole canvas: at home size that
+   canvas is a third of the screen wide, and a square that big would swallow
+   taps meant for the treasures he happens to be floating over. His wrapper
+   stays transparent to touches — this is the one part of him that is not. */
+html[data-skin="deep"] .den-poke {
+  position: absolute;
+  inset: 14% 10%;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  pointer-events: auto;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+html[data-skin="deep"] .den-poke:focus {
+  outline: none;
+}
+html[data-skin="deep"] .den-poke:focus-visible {
+  outline: 2px solid var(--sk-hero-glow);
+  outline-offset: -8px;
+}
 
 /* what he brought back, glowing at the den mouth */
 html[data-skin="deep"] .den-pending {
@@ -1443,8 +1466,8 @@ html[data-skin="deep"] .tr-ember {
   html[data-skin="deep"] .tr-ember {
     animation: none !important;
   }
-  /* the wander is off entirely under still water (Den.tsx), so this is only
-     belt and braces for the spot he happens to be standing on */
+  /* a poke still moves him — it is the player asking him to — but he arrives
+     rather than travels: a cut carries none of the motion a glide does */
   html[data-skin="deep"] .den-inky {
     transition: none !important;
   }

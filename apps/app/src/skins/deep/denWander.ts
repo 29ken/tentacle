@@ -2,17 +2,19 @@
  * Where Inky swims to next in the den.
  *
  * He used to be pinned beside the shell you are closest to opening, which read
- * as a marker rather than a creature. Now he roams the whole shelf — a slow
- * glide to a random spot, a rest, then another — in the same screen fractions
- * everything else in the den is placed in (see denLayout).
+ * as a marker rather than a creature. Then he wandered off on a timer, which
+ * read as scenery. Now he holds his spot until you POKE him, and answers by
+ * gliding to a fresh one — in the same screen fractions everything else in the
+ * den is placed in (see denLayout).
  *
  * Two rules keep the randomness from looking like a glitch:
  *
- *   · a hop must actually travel (`MIN_TRAVEL`), or he twitches in place
+ *   · a hop must actually travel (`MIN_TRAVEL`), or he twitches in place —
+ *     which reads as a poke that didn't register
  *   · a spot must clear the treasures, or he parks inside a concretion
  *
- * The nudge survives the roaming: roughly one stop in three is HOME — beside
- * the nearest locked shell — so he still spends his time near the thing you are
+ * The nudge survives: roughly one poke in three lands him HOME — beside the
+ * nearest locked shell — so he still spends his time near the thing you are
  * closest to opening without standing there like a pin.
  *
  * Rolls are injected so all of this is testable; the caller passes Math.random.
@@ -150,9 +152,4 @@ export function nextDenSpot(
 export function swimMs(from: Spot, to: Spot): number {
   const d = Math.hypot(to.nx - from.nx, to.ny - from.ny);
   return Math.round(clamp(700 + d * 4200, 900, 3400));
-}
-
-/** How long he hangs there before the next one. */
-export function restMs(roll: () => number = Math.random): number {
-  return Math.round(1600 + roll() * 3400);
 }
