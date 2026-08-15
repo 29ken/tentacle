@@ -23,21 +23,30 @@ function accuracyPhrase(report: PerformanceReport): string | null {
   return "Most notes missed the pitch center";
 }
 
-function tendencyPhrase(a: ReportAnalysis): string | null {
+function tendencyPhrase(a: ReportAnalysis, plainWords: boolean): string | null {
   const t = a.pitch_tendency_cents;
   if (t == null) return null;
   if (Math.abs(t) < 3) return "your pitch center is balanced";
   const dir = t > 0 ? "sharp" : "flat";
   const lopsided =
     t > 0 ? a.sharp_note_count > 2 * a.flat_note_count : a.flat_note_count > 2 * a.sharp_note_count;
-  return `you lean ${Math.abs(Math.round(t))}¢ ${dir}${lopsided ? ` — most misses were ${dir}` : ""}`;
+  // Plain words: "sharp"/"flat" are lesson-one vocabulary, the ¢ figure isn't —
+  // size becomes "a little"/"quite" instead of a number.
+  const size = plainWords
+    ? Math.abs(t) < 10
+      ? "a little"
+      : "quite"
+    : `${Math.abs(Math.round(t))}¢`;
+  return `you lean ${size} ${dir}${lopsided ? ` — most misses were ${dir}` : ""}`;
 }
 
-function steadinessPhrase(a: ReportAnalysis): string | null {
+function steadinessPhrase(a: ReportAnalysis, plainWords: boolean): string | null {
   const s = a.steadiness_cents;
   if (s == null) return null;
-  if (s <= STEADY_GOOD) return "sustained notes hold steady";
-  if (s >= STEADY_BAD) return `sustained notes wander (±${Math.round(s)}¢)`;
+  if (s <= STEADY_GOOD) return plainWords ? "long notes hold steady" : "sustained notes hold steady";
+  if (s >= STEADY_BAD) {
+    return plainWords ? "long notes wobble" : `sustained notes wander (±${Math.round(s)}¢)`;
+  }
   return null; // mid-band: not worth a sentence either way
 }
 
@@ -57,13 +66,18 @@ function weakestPhrase(a: ReportAnalysis): string | null {
   return w ? `measure ${w.measure} cost the most` : null;
 }
 
-/** The whole take in one sentence, or null when there is nothing honest to say. */
-export function practiceSummary(report: PerformanceReport): string | null {
+/** The whole take in one sentence, or null when there is nothing honest to say.
+ *  `plainWords` (Beginner strictness) swaps the ¢ figures for lesson-one words —
+ *  the reader may be eleven, and "9¢" tells them nothing "a little sharp" doesn't. */
+export function practiceSummary(
+  report: PerformanceReport,
+  { plainWords = false }: { plainWords?: boolean } = {},
+): string | null {
   const a = report.analysis;
   const parts = [
     accuracyPhrase(report),
-    a ? tendencyPhrase(a) : null,
-    a ? steadinessPhrase(a) : null,
+    a ? tendencyPhrase(a, plainWords) : null,
+    a ? steadinessPhrase(a, plainWords) : null,
     timingPhrase(report),
     a ? weakestPhrase(a) : null,
   ].filter((p): p is string => p != null);
