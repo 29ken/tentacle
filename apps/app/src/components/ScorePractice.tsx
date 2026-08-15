@@ -12,6 +12,7 @@ import {
 import { RecordingPlayer } from "./RecordingPlayer.tsx";
 import { InfoButton } from "./InfoButton.tsx";
 import { usePendingPiece } from "../state/usePendingPiece.ts";
+import { usePendingPassage, type PendingPassage } from "../state/usePendingPassage.ts";
 import { PracticePlan, type WeakMeasure } from "../scoring/PracticePlan.tsx";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
 import { ReportSummary } from "../scoring/ReportSummary.tsx";
@@ -170,6 +171,14 @@ export function ScorePractice({
     [setActiveScore],
   );
 
+  // An assigned passage ("bars 12–24, start at ♩=60") rides in on its own baton,
+  // consumed once per mount. It belongs to the piece it was launched WITH, so the
+  // first piece to render claims it (render-time, via the ref below) and any later
+  // piece the player switches to gets no bracket — a passage assigned on Tuesday
+  // must never silently slice an unrelated piece opened from the same screen.
+  const [passage] = useState<PendingPassage | null>(() => usePendingPassage.getState().consume());
+  const passageClaim = useRef<string | null>(null);
+
   // A practice-set "piece" step hands its uploaded MusicXML here: load it once,
   // then clear the baton so it doesn't reload on the next visit.
   const pendingXml = usePendingPiece((s) => s.xml);
@@ -318,6 +327,22 @@ export function ScorePractice({
     [havePiece, usingOwn, own, target, tuningA, expressive, setRecording, recordRun, saveSheet, libraryScore, pieceTitle],
   );
 
+  // Same identity PlayAlong keys on. Claiming during render (not an effect)
+  // matters: a piece switch remounts PlayAlong in the same commit, and an
+  // effect would clear the passage one render too late — after the new piece
+  // had already seeded its bar bracket from it.
+  const pieceKey = havePiece
+    ? usingOwn
+      ? `own:${own!.title}`
+      : typeof target === "string"
+        ? target
+        : `${target!.source}:${target!.id}`
+    : null;
+  if (passage != null && pieceKey != null && passageClaim.current == null) {
+    passageClaim.current = pieceKey;
+  }
+  const initialSlice = passage != null && passageClaim.current === pieceKey ? passage : null;
+
   // Only the empty state says anything here — once a piece is loaded its title
   // is already on the take's own header, so a second label just repeats it.
   const pieceBar =
@@ -402,6 +427,7 @@ export function ScorePractice({
             expressive={expressive}
             wrapperClass=""
             analyzeScoreFile={usingOwn ? own!.file : undefined}
+            initialSlice={initialSlice}
             onStarted={onStarted}
             // "Play along live" opens the SHEET, not a page about the sheet: with notation to
             // put the run's controls on, this setup screen has nothing left to say (see

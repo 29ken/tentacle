@@ -66,6 +66,14 @@ interface PlayAlongProps {
    *  step check itself off only once the player really plays, not on open. */
   onStarted?: () => void;
   /**
+   * Open with a passage already bracketed — "bars 12–24, start at ♩=60". How a
+   * teacher's passage assignment lands: the section bracket and its per-slice
+   * run tracking already exist, this just sets them from outside. Out-of-range
+   * bars clamp exactly as a hand-made selection would. The player can still
+   * clear or move the bracket — it's a starting point, not a cage.
+   */
+  initialSlice?: { from: number; to: number; bpm?: number } | null;
+  /**
    * Skip the setup screen: open straight onto the full-screen sheet, with the run's conditions
    * on its own bottom bar (see `StageControls`). This is what "Play along live" now means — the
    * setup page in front of the music was the thing being asked about, and every control it held
@@ -107,6 +115,7 @@ export function PlayAlong({
   analyzeScoreFile,
   onRunDone,
   onStarted,
+  initialSlice = null,
   stageOnly = false,
   onExit,
   onScoreRecording,
@@ -124,13 +133,13 @@ export function PlayAlong({
   const [playPart, setPlayPart] = useState<number | null>(null);
   // Playback tempo — defaults to the score's marking, then the player can adjust
   // it (slower to learn, faster to push). null until the timeline loads.
-  const [bpm, setBpm] = useState<number | null>(null);
+  const [bpm, setBpm] = useState<number | null>(initialSlice?.bpm ?? null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   // Section practice: play just bars [from..to], and loop the selection.
   const [loop, setLoop] = useState(false);
-  const [fromBar, setFromBar] = useState<number | null>(null);
-  const [toBar, setToBar] = useState<number | null>(null);
+  const [fromBar, setFromBar] = useState<number | null>(initialSlice?.from ?? null);
+  const [toBar, setToBar] = useState<number | null>(initialSlice?.to ?? null);
   // Server-side deep report on the finished live take ("Get full report").
   const [fullReport, setFullReport] = useState<PerformanceReport | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
