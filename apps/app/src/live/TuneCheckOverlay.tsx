@@ -1,0 +1,151 @@
+/**
+ * The quick tune check that stands between "Play" and the count-in when one is
+ * due (see tuneCheck.ts for when that is, and why it is rare).
+ *
+ * Deliberately one screenful of one instruction. It is not the tuner — the tuner
+ * is a place you go to tune the whole instrument, and this is a doorway you pass
+ * through in about a second on a fiddle that is already fine. Play any open
+ * string; if it is in tune you get a tick and Start; if it is not, you get the
+ * same plain-words instruction the guided tuner gives ("Too low — turn the A fine
+ * tuner to the right a little") and can still start anyway.
+ *
+ * Nothing here ever starts the run by itself. The player taps Start (or Skip),
+ * and that tap is what carries the run into `live.start` — an auto-start fired
+ * from hearing a good string would run outside a user gesture, and iOS would let
+ * the count-in exist without letting it make a sound.
+ */
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
+import { usePitch } from "../pitch/usePitch.ts";
+import { useInstrument } from "../state/useInstrument.ts";
+import { useTunerLayout } from "../tuner/useTunerLayout.ts";
+import { guidance, IN_TUNE_CENTS } from "../tuner/guide.ts";
+import {
+  openStringLabel,
+  stableReading,
+  toOpenString,
+  type OpenStringReading,
+} from "./tuneCheck.ts";
+import type { TuneGate } from "./useTuneGate.ts";
+
+const veil: CSSProperties = {
+  position: "fixed",
+  inset: 0,
+  background: "rgba(0,0,0,0.55)",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  padding: 16,
+  zIndex: 80,
+};
+const card: CSSProperties = { maxWidth: 380, width: "100%" };
+
+export function TuneCheckOverlay({ gate }: { gate: TuneGate }) {
+  const instrument = useInstrument((s) => s.instrument);
+  const fineTuners = useTunerLayout((s) => s.fineTuners);
+  const [reading, setReading] = useState<OpenStringReading | null>(null);
+  // Strings heard in tune during this check. Not required — one is enough to
+  // pass — but a player tuning up gets to see the set fill in.
+  const [cleared, setCleared] = useState<string[]>([]);
+  const framesRef = useRef<OpenStringReading[]>([]);
+
+  const pitch = usePitch({
+    onReading: (r) => {
+      const open = toOpenString(r ? r.midi + r.cents / 100 : null, instrument);
+      if (open == null) {
+        framesRef.current = [];
+        return;
+      }
+      framesRef.current = [...framesRef.current.slice(-11), open];
+      const stable = stableReading(framesRef.current);
+      if (!stable) return;
+      setReading(stable);
+      if (Math.abs(stable.cents) <= IN_TUNE_CENTS) {
+        setCleared((prev) => (prev.includes(stable.name) ? prev : [...prev, stable.name]));
+      }
+    },
+  });
+
+  // The mic runs for as long as the check is up. No stop() in the cleanup, on
+  // purpose — same as the Tuner: usePitch already releases on unmount, and its
+  // generation counter drops a mic granted after the fact, so a cleanup here only
+  // races that machinery. Handing the mic over before a run is explicit instead
+  // (see `leave` below), which is the part that actually needs to be ordered.
+  const start = pitch.start;
+  useEffect(() => {
+    void start();
+  }, [start]);
+
+  // Hand the microphone back BEFORE the run opens its own: the held action fires
+  // synchronously, so without this the check's stream and the take's stream
+  // overlap for a moment — which iOS does not reliably forgive.
+  const leave = (decide: () => void) => () => {
+    pitch.stop();
+    decide();
+  };
+
+  const hasFineTuners = fineTuners && instrument.id !== "bass";
+  const advice =
+    reading == null
+      ? null
+      : guidance(reading.cents, reading.name, hasFineTuners, instrument.id === "violin");
+  const inTune = advice?.action === "in-tune";
+
+  // Portalled to the body: a fixed overlay rendered inside a tab is trapped by
+  // that tab's stacking context and would sit UNDER the bottom nav.
+  return createPortal(
+    <div style={veil}>
+      <div className="panel" style={card}>
+        <h2 style={{ margin: "0 0 4px" }}>Quick tune check</h2>
+        <p className="hint" style={{ marginTop: 0 }}>
+          Play any open string — no fingers down. It only takes a second, and it
+          means the colours you get are about your playing, not your pegs.
+        </p>
+
+        {/* One line: what to do about what we can hear. Reserves its own height so
+            the card doesn't jump as readings come and go. */}
+        <p
+          aria-live="polite"
+          style={{
+            minHeight: "2.6em",
+            display: "flex",
+            alignItems: "center",
+            fontWeight: 600,
+            color: inTune ? "var(--md-sys-color-primary, #7ad0a8)" : undefined,
+          }}
+        >
+          {pitch.error
+            ? "No microphone — you can start anyway."
+            : reading && advice
+              ? inTune
+                ? `${openStringLabel(reading.name)} is in tune ✓`
+                : advice.label
+              : "Listening…"}
+        </p>
+
+        {cleared.length > 0 && (
+          <p className="hint" style={{ margin: "0 0 8px" }}>
+            In tune: {cleared.map(openStringLabel).join(" · ")}
+          </p>
+        )}
+
+        <div className="row" style={{ gap: 8 }}>
+          {/* Skip is never punished: it starts the run, and quiets the check for
+              a while rather than asking again on the very next take. */}
+          <button className="text-btn" onClick={leave(gate.skip)}>
+            Skip
+          </button>
+          {/* Starting out of tune is a skip, not a pass: the memory records that
+              we asked and were waved off, never that the instrument was verified. */}
+          <button
+            className={inTune ? "primary" : "tonal"}
+            onClick={leave(inTune ? gate.pass : gate.skip)}
+          >
+            {inTune ? "Start ▶" : "Start anyway"}
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}

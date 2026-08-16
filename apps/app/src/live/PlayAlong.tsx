@@ -24,6 +24,8 @@ import {
 import { tempoAdvice } from "./tempoCoach.ts";
 import { LivePlayView } from "./LivePlayView.tsx";
 import { PerformStage } from "./PerformStage.tsx";
+import { TuneCheckOverlay } from "./TuneCheckOverlay.tsx";
+import { useTuneGate } from "./useTuneGate.ts";
 import { markScoreId } from "../library/layout/readerGeometry.ts";
 import { LiveSettingsBar, useLiveSettings, type PartChoice } from "./LiveSettings.tsx";
 import { StageControls, type SectionPick, type StagePanel } from "./StageControls.tsx";
@@ -449,6 +451,19 @@ export function PlayAlong({
   }, [play, bpm, startRun]);
 
   /**
+   * Pressing Play may first ask for an open string (see tuneCheck.ts) — rarely,
+   * and always skippable. When nothing is due this runs `beginRun` synchronously,
+   * so the ordinary path is untouched, gesture and all.
+   *
+   * Only the PLAYER'S press goes through the gate. The Loop re-trigger below calls
+   * `startRun` directly and must keep doing so: it fires from a timer with no
+   * gesture behind it, and interrupting a loop to ask about tuning would be
+   * exactly the nagging this is written to avoid.
+   */
+  const tuneGate = useTuneGate();
+  const pressPlay = useCallback(() => tuneGate.request(beginRun), [tuneGate, beginRun]);
+
+  /**
    * Leave the sheet. With the setup screen gone (`stageOnly`) the sheet IS the piece, so ✕ goes
    * back to where the piece was opened from — EXCEPT once there is a finished take, when what is
    * behind the sheet is that take's report and closing means "show me it".
@@ -658,6 +673,7 @@ export function PlayAlong({
       : null;
 
   return (
+    <>
     <LivePlayView
       live={live}
       title={title}
@@ -724,7 +740,7 @@ export function PlayAlong({
               scoreId={target ? markScoreId(target) : undefined}
               open={stageOpen || active}
               onClose={closeStage}
-              onPlay={beginRun}
+              onPlay={pressPlay}
               canPlay={Boolean(timeline)}
               onScoreRecording={onScoreRecording}
               // The run's conditions, on the sheet they are about (see `StageControls`). They are
@@ -887,7 +903,7 @@ export function PlayAlong({
                     Open the sheet
                   </button>
                 )}
-                <button className="primary" disabled={!timeline} onClick={beginRun}>
+                <button className="primary" disabled={!timeline} onClick={pressPlay}>
                   Play live
                 </button>
               </div>
@@ -1042,5 +1058,7 @@ export function PlayAlong({
       // Errors only — the "how Play live works" blurb is gone.
       hint={loadError ? <span className="status-bad">{loadError}</span> : undefined}
     />
+    {tuneGate.pending && <TuneCheckOverlay gate={tuneGate} />}
+    </>
   );
 }
