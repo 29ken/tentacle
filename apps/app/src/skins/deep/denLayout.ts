@@ -61,9 +61,24 @@ export function toWorld(
   return { x: (item.nx - 0.5) * world.w, y: (0.5 - item.ny) * world.h };
 }
 
-/** How big one piece may be so a row never collides, in world units. */
+/**
+ * How wide one piece is drawn, in whatever units `stage` is given in — THE size
+ * rule for the shelf, obeyed by both halves of it: the crusted rocks live in
+ * the 3D scene (world units, via itemScale) and the earned treasures are photos
+ * in the DOM (px, via --den-piece), and a shelf where those two disagree looks
+ * broken. They used to: the photos were sized by CSS alone at a flat 15% of the
+ * stage, so on a phone — nine rungs sharing one row — an earned piece came out
+ * two to three times the rock beside it, and wide enough to overlap the piece
+ * next to it. Everything comes from here now.
+ */
+export function itemPx(rowCount: number, stage: { w: number; h: number }): number {
+  const cell = stage.w / Math.max(rowCount, 1);
+  // ...and never so tall it crowds the row below on a short, wide screen
+  return Math.min(cell * 0.72, stage.h * 0.15);
+}
+
+/** The same budget as a mesh scale: treasures are built to fit a unit sphere
+ *  (diameter 2), so half of it. */
 export function itemScale(rowCount: number, world: { w: number; h: number }): number {
-  const cell = world.w / Math.max(rowCount, 1);
-  // treasures are built to fit a unit sphere (diameter 2), so halve the budget
-  return Math.min(cell * 0.62, world.h * 0.13) / 2;
+  return itemPx(rowCount, world) / 2;
 }
