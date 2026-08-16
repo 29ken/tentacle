@@ -121,3 +121,174 @@ def test_get_on_absent_table_returns_none():
     conn.row_factory = sqlite3.Row
     assert D.get(conn, "user:x") is None          # table not created yet -> None, not crash
     assert D.get_many(conn, ["user:x"]) == {}
+
+
+# --- response invariants: move ONE dimension, the right sub-score must move ----
+#
+# These are the ground truth available without a syllabus: "sixteenths are harder
+# than quarters" is not in dispute, and every bug fixed in the v2 scorer showed up
+# first as one of these relations being violated.
+
+
+def _part(notes, bpm=80, sharps=2, repeats=1, name=None, instrument=None):
+    """A single part: notes are (pitch | None | tuple-of-pitches, quarterLength)."""
+    from music21 import (chord as m21chord, instrument as m21instrument, key as m21key,
+                         meter as m21meter, note as m21note, stream as m21stream,
+                         tempo as m21tempo)
+
+    p = m21stream.Part()
+    if name:
+        p.partName = name
+    p.insert(0, instrument() if instrument else m21instrument.Violin())
+    p.append(m21key.KeySignature(sharps))
+    p.append(m21meter.TimeSignature("4/4"))
+    p.append(m21tempo.MetronomeMark(number=bpm))
+    for _ in range(repeats):
+        for pitch, ql in notes:
+            if pitch is None:
+                n = m21note.Rest()
+            elif isinstance(pitch, tuple):
+                n = m21chord.Chord(list(pitch))
+            else:
+                n = m21note.Note(pitch)
+            n.duration.quarterLength = ql
+            p.append(n)
+    return p
+
+
+def _score_of(*parts):
+    from music21 import stream as m21stream
+
+    s = m21stream.Score()
+    for p in parts:
+        s.append(p)
+    return s
+
+
+SCALE_UP = [("D4", 1), ("E4", 1), ("F#4", 1), ("G4", 1), ("A4", 1), ("B4", 1), ("C#5", 1), ("D5", 1)]
+
+
+def test_shorter_note_values_raise_the_speed_dimension():
+    quarters = D.analyze(_score_of(_part(SCALE_UP, repeats=4)))
+    sixteenths = D.analyze(_score_of(_part([(p, 0.25) for p, _ in SCALE_UP], repeats=4)))
+    assert sixteenths.subscores["speed"] > quarters.subscores["speed"]
+    assert sixteenths.difficulty > quarters.difficulty
+
+
+def test_higher_register_raises_the_left_hand_dimension():
+    low = D.analyze(_score_of(_part(SCALE_UP, repeats=4)))
+    high = D.analyze(_score_of(_part([(p.replace("4", "6").replace("5", "7"), q)
+                                      for p, q in SCALE_UP], repeats=4)))
+    assert high.subscores["left_hand"] > low.subscores["left_hand"]
+    assert high.difficulty > low.difficulty
+
+
+def test_endurance_tracks_playing_TIME_not_the_measure_count():
+    # The v1 bug: endurance counted measures, so 32 thirty-seconds (one measure)
+    # scored as LESS tiring than 32 half notes (sixteen measures) — backwards, and
+    # it made a fast passage look easier the faster it got.
+    halves = D.analyze(_score_of(_part([(p, 2.0) for p, _ in SCALE_UP], repeats=4)))
+    thirtyseconds = D.analyze(_score_of(_part([(p, 0.125) for p, _ in SCALE_UP], repeats=4)))
+    assert halves.features["play_minutes"] > thirtyseconds.features["play_minutes"]
+    assert halves.subscores["endurance"] > thirtyseconds.subscores["endurance"]
+
+    # And the same music played slower takes longer, so it is more tiring, not less.
+    fast = D.analyze(_score_of(_part(SCALE_UP, bpm=200, repeats=4)))
+    slow = D.analyze(_score_of(_part(SCALE_UP, bpm=40, repeats=4)))
+    assert slow.subscores["endurance"] > fast.subscores["endurance"]
+
+
+def test_repeating_easy_material_does_not_make_it_advanced():
+    # Length is a real dimension but a weak one: playing an easy scale for longer
+    # must not walk a beginner piece up the ladder.
+    short = D.analyze(_score_of(_part(SCALE_UP, repeats=1)))
+    long_ = D.analyze(_score_of(_part(SCALE_UP, repeats=32)))
+    assert long_.difficulty >= short.difficulty            # longer is not EASIER
+    assert long_.difficulty - short.difficulty <= 10       # but it is not a new piece
+    assert long_.tier == "Beginner"
+
+
+def test_multipart_score_is_rated_on_the_part_a_player_reads():
+    # The v1 bug: a quartet was rated as its four parts merged, so the number
+    # described nobody's job — and every chord in a piano accompaniment counted as
+    # a double stop the violinist had to play.
+    violin = _part([(p, 0.25) for p, _ in SCALE_UP], repeats=4, name="Violin I")
+    from music21 import instrument as m21instrument
+
+    piano = _part([((("C3", "E3", "G3")), 1.0)] * 8, repeats=4, name="Piano",
+                  instrument=m21instrument.Piano)
+
+    solo = D.analyze(_score_of(violin))
+    duo = D.analyze(_score_of(violin, piano))
+    # The violinist's difficulty is the same whether or not an accompanist is printed.
+    assert duo.difficulty == solo.difficulty
+    assert duo.features["part_name"] == "Violin I"
+    assert duo.features["n_parts"] == 2
+    # The pianist's chords are NOT the violinist's double stops.
+    assert duo.subscores["double_stops"] == 0
+
+
+def test_a_fermata_is_not_an_ornament():
+    # The v1 bug: every entry in .expressions counted, so a chorale line pinned the
+    # ornament score for holding its phrase ends.
+    from music21 import expressions as m21expressions
+
+    plain = _part(SCALE_UP, repeats=2)
+    held = _part(SCALE_UP, repeats=2)
+    for n in held.recurse().notes:
+        n.expressions.append(m21expressions.Fermata())
+    assert D.analyze(_score_of(held)).subscores["ornaments"] == 0
+    assert D.analyze(_score_of(held)).difficulty == D.analyze(_score_of(plain)).difficulty
+
+    trilled = _part(SCALE_UP, repeats=2)
+    for n in trilled.recurse().notes:
+        n.expressions.append(m21expressions.Trill())
+    assert D.analyze(_score_of(trilled)).subscores["ornaments"] > 0
+
+
+# --- provenance: an estimate must never overwrite a human grade ----------------
+
+
+def test_algorithmic_rescore_never_clobbers_a_human_grade():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    easy = _score(SCORES / "twinkle.musicxml")
+    D.store(conn, "pdmx:1", easy)
+    assert D.get(conn, "pdmx:1")["provenance"] == D.PROV_ALGORITHM
+
+    # A published grade lands and is marked as such.
+    D.set_human_grade(conn, "pdmx:1", 6, D.PROV_SYLLABUS, note="RCM 2021 list B")
+    got = D.get(conn, "pdmx:1")
+    assert got["grade"] == 6 and got["tier"] == "Intermediate"
+    assert got["provenance"] == D.PROV_SYLLABUS
+    # The subscores still describe the notation — only the banding was corrected.
+    assert got["subscores"] == easy.subscores
+
+    # A later backfill must leave it alone and say it did nothing.
+    harder = _score(SHEETS / "val_highreg.musicxml")
+    assert D.store(conn, "pdmx:1", harder) is False
+    assert D.get(conn, "pdmx:1")["grade"] == 6
+
+    # An untouched piece still re-scores normally.
+    D.store(conn, "pdmx:2", easy)
+    assert D.store(conn, "pdmx:2", harder) is True
+    assert D.get(conn, "pdmx:2")["difficulty"] == harder.difficulty
+
+
+def test_provenance_column_is_added_to_a_pre_existing_table():
+    # The sidecar shipped before provenance existed; upgrading must not require
+    # re-scoring the catalog.
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(D._TABLE)
+    conn.execute(
+        "INSERT INTO score_difficulty (uid, difficulty, grade, tier, sub_level, label, "
+        "subscores, version, updated_at) VALUES ('old:1', 42, 6, 'Intermediate', 'Late', "
+        "'Late Intermediate', '{}', 1, 't')"
+    )
+    conn.commit()
+    got = D.get(conn, "old:1")          # ensure_table runs via store/get paths
+    D.ensure_table(conn)
+    got = D.get(conn, "old:1")
+    assert got["grade"] == 6
+    assert got["provenance"] == D.PROV_ALGORITHM     # legacy rows read as estimates

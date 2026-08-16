@@ -75,6 +75,10 @@ class LibraryScore(BaseModel):
     difficulty_tier: str | None = None         # Beginner|Intermediate|Advanced|Professional
     difficulty_label: str | None = None        # e.g. "Late Intermediate"
     difficulty_subscores: dict | None = None   # per-skill 0-100 breakdown
+    # Where the grade came from: "algorithm" (read off the notation), "syllabus" (a
+    # published RCM/ABRSM/Suzuki grade) or "override" (set by hand). An estimate and
+    # a published grade must not read as the same claim.
+    difficulty_source: str | None = None
 
 
 class LibrarySearchResponse(BaseModel):
@@ -133,6 +137,7 @@ def _to_score(row: dict) -> LibraryScore:
         difficulty_tier=(d or {}).get("tier"),
         difficulty_label=(d or {}).get("label"),
         difficulty_subscores=(d or {}).get("subscores"),
+        difficulty_source=(d or {}).get("provenance"),
     )
 
 
