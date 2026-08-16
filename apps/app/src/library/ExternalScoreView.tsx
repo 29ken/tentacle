@@ -1,5 +1,6 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
+import { useMarksFullscreenReader } from "../state/useFullscreenReader.ts";
 
 /**
  * An external score (an IMSLP scan) read INSIDE the app.
@@ -26,6 +27,9 @@ interface ExternalScoreViewProps {
 }
 
 export function ExternalScoreView({ url, title, source, onClose }: ExternalScoreViewProps) {
+  // Tell the app shell it is covered, so the studio's practice clock can follow
+  // you in here — the bars it normally speaks through are all underneath us.
+  useMarksFullscreenReader();
   const [loading, setLoading] = useState(true);
   // Bumping this re-mounts the frame, which is the only way back to the work page: the frame
   // is cross-origin, so we can't reach into its history to go back a step.

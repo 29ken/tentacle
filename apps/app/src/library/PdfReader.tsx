@@ -96,6 +96,7 @@ import {
 } from "./layout/penRouting.ts";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 import { getReaderEntry, putReaderDoc, type ReaderCacheEntry } from "../state/useReaderSession.ts";
+import { useMarksFullscreenReader } from "../state/useFullscreenReader.ts";
 import {
   usePenPresence,
   penModeNow,
@@ -375,6 +376,9 @@ export function PdfReader({
   title: string;
   onClose: () => void;
 }) {
+  // Tell the app shell it is covered, so the studio's practice clock can follow
+  // you in here — the bars it normally speaks through are all underneath us.
+  useMarksFullscreenReader();
   const hostRef = useRef<HTMLDivElement>(null);
   const docRef = useRef<PdfDoc | null>(null);
   const wrappersRef = useRef<HTMLDivElement[]>([]);

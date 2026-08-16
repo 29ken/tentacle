@@ -53,6 +53,7 @@ import { PEN_COLOR, TAPE_COLOR, TEXT_SIZE_FRACTION } from "./annot/exportPdf.ts"
 import { appliedKeyboardInset, KEYBOARD_DISMISS_MS } from "./keyboardInset.ts";
 import { RecordingsPanel } from "./RecordingsPanel.tsx";
 import { useRecordings } from "./recordings.ts";
+import { useMarksFullscreenReader } from "../state/useFullscreenReader.ts";
 import type { Anchor, StampSymbol } from "./annot/types.ts";
 
 /**
@@ -207,6 +208,9 @@ export function FullscreenScore({
   onPlayAlong: () => void;
   onClose: () => void;
 }) {
+  // Tell the app shell it is covered, so the studio's practice clock can follow
+  // you in here — the bars it normally speaks through are all underneath us.
+  useMarksFullscreenReader();
   const listenRef = useRef<ListenHandle>(null);
   const scoreRef = useRef<ScoreViewHandle>(null);
   /** The div the reader fills — also where the filmstrip finds the engraved page SVGs. */
