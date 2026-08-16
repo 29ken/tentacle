@@ -124,8 +124,18 @@ export function pruneDaily(totals: StudioTotals, keep: number = MAX_DAILY_DAYS):
    is ten minutes nobody played. Splitting the two leaves the break screen
    exactly as forgiving as it was while the clock counts only what was played. */
 
-/** Silence still billed as practice, measured from the last sound heard. */
-export const BILL_GRACE_MS = 10_000;
+/**
+ * Silence still billed as practice, measured from the last sound heard.
+ *
+ * Thirty seconds, not ten (Ken): ten was strict enough to be *wrong about the
+ * player*. Reading the next line, working out a fingering, marking a bar, tuning
+ * a peg by hand, a teacher talking — all of that is practice, and all of it goes
+ * quiet for longer than ten seconds, so the clock kept stopping on someone who
+ * had never left. Half a minute is still nowhere near the break threshold, so
+ * genuinely walking away is caught exactly as fast as before; it just no longer
+ * treats a pause for thought as absence.
+ */
+export const BILL_GRACE_MS = 30_000;
 
 /**
  * How much of one tick to bill: the part of it the grace window covers.
