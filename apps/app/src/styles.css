@@ -6910,6 +6910,9 @@ html:not(.dark) .app-shell.shell-account .panel {
   color: color-mix(in srgb, var(--md-on-primary) 68%, transparent);
 }
 .studio-door-title {
+  /* The blurb under the quote is gone (KaraokeView) — the quote drops into the
+     space it left rather than the whole block riding up under Inky. */
+  margin-top: 16px;
   max-width: 14ch;
   font-size: 2.5rem;
   line-height: 1.02;
@@ -6969,10 +6972,6 @@ html:not(.dark) .app-shell.shell-account .panel {
   align-self: center;
   width: min(100%, 520px);
   gap: 10px;
-}
-.studio-door-start-hint {
-  font-size: 0.85rem;
-  color: color-mix(in srgb, var(--md-on-primary) 70%, transparent);
 }
 .studio-door-start-btn {
   display: flex;
