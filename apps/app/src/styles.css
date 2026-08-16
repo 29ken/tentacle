@@ -8444,6 +8444,132 @@ html:not(.dark) .app-shell.shell-account .panel {
   }
 }
 
+/* --- Studio time pill (studio/StudioTimePill.tsx) -------------------------
+   The clock on the screens you play on — a tool, or a sheet open in a reader —
+   where the mini-bar isn't rendered and a full-screen reader would cover it
+   anyway. It is chrome floating OVER a page rather than part of one, so it wears
+   the reader's own idiom (dark, translucent, white text) instead of the app's
+   surface colours: one look that reads on a mint studio header, a white settings
+   list and a grey reader alike.
+
+   Top-LEFT, below the bar every one of those screens puts at the top: the
+   readers' settings menus drop from the right, so the left corner under the bar
+   is the one spot free in both of them. Half-faded at rest and shrunk to a dot
+   plus the clock; it fills out to a sentence for a few seconds when it arrives
+   and whenever the clock changes state (see ANNOUNCE_MS). --- */
+.studio-pill {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 68px);
+  left: calc(env(safe-area-inset-left, 0px) + 10px);
+  /* Over the Library's readers (1000–1004), under the break screen (9450) —
+     which is a takeover that has already said all of this at full size. */
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: calc(100vw - 24px);
+  padding: 6px 11px;
+  /* A hairline, because in dark mode the chip and the page behind it are both
+     nearly black — without an edge it stops reading as an object. */
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: var(--shape-full);
+  background: rgba(18, 22, 22, 0.72);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  color: #fff;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  opacity: 0.55;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+  transition: opacity 240ms var(--emph), transform 180ms var(--spring);
+  animation: studio-pill-in 260ms var(--spring);
+}
+.studio-pill.is-wide {
+  opacity: 1;
+}
+.studio-pill:active {
+  transform: scale(0.96);
+}
+.studio-pill-mark {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.studio-pill-mark svg {
+  width: 13px;
+  height: 13px;
+}
+/* Counting. The same pulse the mini-bar and the browse bar use for the same
+   claim, so one dot means one thing everywhere in the studio. */
+.studio-pill-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #5ee0b0;
+  animation: studio-pulse 1.6s var(--emph) infinite;
+}
+/* Stopped: only the mark changes colour. Amber text would make the number
+   itself look like a warning, when the number is simply the truth. */
+.studio-pill.is-paused .studio-pill-mark {
+  color: #ffcf6b;
+}
+.studio-pill-time {
+  font-size: 0.86rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+/* Collapses to nothing rather than unmounting, so the pill narrows in place
+   instead of two different pills flickering past each other. The negative margin
+   eats the flex gap it would otherwise still occupy at zero width. */
+.studio-pill-label {
+  overflow: hidden;
+  max-width: 0;
+  margin-left: -7px;
+  opacity: 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  transition: max-width 320ms var(--emph), margin 320ms var(--emph), opacity 180ms linear;
+}
+.studio-pill.is-wide .studio-pill-label {
+  max-width: 62vw;
+  margin-left: 0;
+  opacity: 0.92;
+}
+/* The strip the pill floats in on a pushed screen (App.tsx sets the class). A
+   fixed chip over a page that starts right under the app bar lands on that
+   page's first control, so the page starts below it instead. The readers need
+   no such thing — they own the whole screen, and the pill sits in the margin
+   beside the sheet. */
+.section-page.with-studio-pill main {
+  padding-top: 50px;
+}
+@keyframes studio-pill-in {
+  from {
+    transform: translateY(-6px) scale(0.94);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .studio-pill {
+    animation: none;
+  }
+  .studio-pill-dot {
+    animation: none;
+  }
+  .studio-pill-label {
+    transition: opacity 180ms linear;
+  }
+}
+
 /* "Take a break" and "Leave studio" — the two quiet pills that end the mint
    studio header (StudioView.tsx). Same shape on purpose: they're the pair of
    ways to stop, so neither should out-shout the other. */
