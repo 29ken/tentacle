@@ -80,6 +80,8 @@ import { WelcomeBack } from "./onboarding/WelcomeBack.tsx";
 import { StudioMiniBar } from "./studio/StudioMiniBar.tsx";
 import { BreakScreen } from "./studio/BreakScreen.tsx";
 import { StudioBrowseBar } from "./studio/StudioBrowseBar.tsx";
+import { StudioTimePill } from "./studio/StudioTimePill.tsx";
+import { useFullscreenReader } from "./state/useFullscreenReader.ts";
 import { useStudioPlayingMonitor } from "./studio/useStudioPlayingMonitor.ts";
 import { StudioSummary } from "./studio/StudioSummary.tsx";
 import { useStudioSession } from "./state/useStudioSession.ts";
@@ -462,6 +464,22 @@ export function App() {
   // (not 60s in) and shows the browse bar instead of the break takeover.
   const studioBrowsing =
     studioActive && (studioLibrary || (pushed !== null && BROWSE_PUSHES.includes(pushed)));
+  // A Library reader is on top of everything (see useFullscreenReader) — it is
+  // opened from component state three levels down, so the shell can only learn
+  // about it by being told.
+  const readerOpen = useFullscreenReader((s) => s.count > 0);
+  // Where the clock has to speak for itself, because no other studio chrome
+  // reaches the screen:
+  //   • a pushed tool — the tuner, the metronome, a play session — renders no
+  //     mini-bar at all (that lives on the tab shell), so being timed there was
+  //     invisible. Except on a browse push, where the browse bar already says it;
+  //   • under a full-screen reader, which covers the tab shell and every bar on
+  //     it, browse bar included — so the sheet music you opened to practise FROM
+  //     was the screen with the least to go on. That one overrides browsing: a
+  //     bar you cannot see is not an answer.
+  // The studio itself is not on the list — the room has a clock on the wall.
+  const studioPill =
+    studioActive && (readerOpen || (pushed !== null && !studioBrowsing));
   // Keep listening wherever practice could happen with nothing else on the mic:
   // the studio's own lobby, the browse screens, the metronome. Never over a tool
   // that runs its own — this is what lets playing un-pause a browse stop.
@@ -763,6 +781,12 @@ export function App() {
           className={[
             "section-page",
             studioBrowsing ? "with-studio-bar" : "",
+            // Give the pill a strip of its own under the app bar. It floats, so
+            // without this it lands ON the first control of the screen (the
+            // tuner's Tune/Tone/Drone sat right under it) — and a clock that
+            // covers the thing you came to press is exactly the kind of
+            // "informative" nobody asked for.
+            studioPill ? "with-studio-pill" : "",
             pushAnim === "leave" ? "page-leave-back" : pushAnim === "enter" ? "page-enter" : "",
           ].join(" ")}
         >
@@ -790,7 +814,11 @@ export function App() {
             // No app bar means nothing else is clearing the notch for this screen.
             style={
               pushed === "play"
-                ? { paddingTop: "calc(14px + env(safe-area-inset-top, 0px))" }
+                ? {
+                    // Same strip as `.with-studio-pill` buys the others — spelled
+                    // out here because this screen sets its own top padding.
+                    paddingTop: `calc(${studioPill ? 50 : 14}px + env(safe-area-inset-top, 0px))`,
+                  }
                 : undefined
             }
           >
@@ -805,6 +833,9 @@ export function App() {
             <ErrorBoundary key={pushed}>{node}</ErrorBoundary>
           </main>
         </div>
+        {/* Same reasoning one size down: on a tool screen this pill is the only
+            thing that says the clock is running (and what it says). */}
+        <StudioTimePill show={studioPill} onReturn={returnToStudio} />
         {/* The studio's full-screen states belong at every altitude, not just on
             the tab shell: a pushed screen used to render neither, so an idle
             break here stopped the clock with nothing on screen to say so. */}
@@ -948,6 +979,9 @@ export function App() {
           because the block it answers can come from any screen — the API client
           raises it, and replays the blocked request once it's answered. */}
       <AgeGatePrompt />
+      {/* Outside the shell, not in it: the Library's readers are portalled over
+          the whole tab shell, and this has to be readable on top of one. */}
+      <StudioTimePill show={studioPill} onReturn={returnToStudio} />
       {/* Full-screen while the practice clock is paused — at the root, so it
           covers the studio lobby and any tool the session opened into. */}
       <BreakScreen />

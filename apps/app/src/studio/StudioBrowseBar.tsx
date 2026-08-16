@@ -25,6 +25,11 @@ export function StudioBrowseBar({ onReturn }: { onReturn: () => void }) {
   const browsing = useStudioSession((s) => s.browsing);
   const paused = useStudioSession((s) => s.onBreak);
   const manual = useStudioSession((s) => s.breakManual);
+  // Heard, then gone quiet past the billing grace. The bar used to keep saying
+  // "counting" through this, because it only ever looked at `onBreak` — so the
+  // one stretch where the clock stops without a break was also the one stretch
+  // this bar got wrong, in the direction that matters most.
+  const holding = useStudioSession((s) => s.holding);
   const today = useStudioSession((s) => todayMs(s.totals));
 
   // An ambient session (auto-started by a graded run) keeps the studio chrome
@@ -32,20 +37,23 @@ export function StudioBrowseBar({ onReturn }: { onReturn: () => void }) {
   // rule as BreakScreen.
   if (!session || !browsing || session.origin === "ambient") return null;
 
+  const stopped = paused || holding;
   const label = manual
     ? "You're on a break"
     : paused
       ? "Paused while you browse"
-      : "Counting — we can hear you playing";
+      : holding
+        ? "Paused — play to resume"
+        : "Counting — we can hear you playing";
 
   return (
     <button
-      className={["studio-browse-bar", paused ? "is-paused" : "is-live"].join(" ")}
+      className={["studio-browse-bar", stopped ? "is-paused" : "is-live"].join(" ")}
       onClick={onReturn}
       aria-label="Back to your studio"
     >
       <span className="studio-browse-mark" aria-hidden="true">
-        {paused ? <PauseIcon /> : <span className="studio-browse-dot" />}
+        {stopped ? <PauseIcon /> : <span className="studio-browse-dot" />}
       </span>
       <span className="studio-browse-text">
         <span className="studio-browse-label">{label}</span>
