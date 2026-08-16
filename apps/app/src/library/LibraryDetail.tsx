@@ -268,8 +268,17 @@ export function LibraryDetail({
     score.is_solo ? "Solo" : null,
     score.genre,
     score.n_notes ? `${score.n_notes} notes` : null,
+    // A published grade and a guess from the notation are different claims, so the
+    // line says which one this is rather than letting an estimate pass for a
+    // syllabus grade. Only an estimate is qualified — a real grade just states itself.
     score.difficulty_label
-      ? `${score.difficulty_label}${score.difficulty_grade ? ` (grade ${score.difficulty_grade})` : ""}`
+      ? `${score.difficulty_label}${score.difficulty_grade ? ` (grade ${score.difficulty_grade}` : ""}${
+          score.difficulty_grade
+            ? score.difficulty_source === "algorithm" || score.difficulty_source == null
+              ? ", estimated)"
+              : ")"
+            : ""
+        }`
       : null,
     score.source,
   ]

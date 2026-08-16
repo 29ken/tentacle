@@ -24,10 +24,20 @@ Design:
   vocabulary is meant to be reused for the student's own skill level, so "is this
   piece right for me?" reads at a glance.
 * **Calibratable to an official scale.** ``GRADE_BOUNDARIES`` maps the raw 0-100
-  onto a recognised 1-10 grade; Developer A calibrates the boundaries against
-  published RCM / ABRSM / Suzuki graded repertoire (the precision step). The
-  algorithm then extends that same official scale to every piece that has no
-  published grade.
+  onto a recognised 1-10 grade. The boundaries are fitted against published RCM /
+  ABRSM / Suzuki repertoire by ``calibrate.py`` — see it for the procedure and for
+  why ±1 grade is the honest target. THE SHIPPED BOUNDARIES ARE NOT YET FITTED to a
+  real syllabus; they are the original hand-seeded defaults. The algorithm then
+  extends whatever scale they encode to every piece that has no published grade.
+* **Honest about where a rating came from.** Every stored rating carries a
+  ``provenance``: an estimate read off the notation, a published syllabus grade, or
+  a hand-set override — and a re-score never overwrites the latter two.
+
+How difficulty is known for a piece, in descending order of trust: a published
+grade (``set_human_grade`` with ``PROV_SYLLABUS``) > a hand override > this
+scorer's estimate. A fourth layer — what real players actually score on the piece,
+which beats notation analysis once there is enough play data — is deliberately not
+here yet; it needs volume the pilot has still to produce.
 
 CLI: ``python -m app.library.difficulty --backfill`` scores existing catalog rows.
 """
@@ -41,7 +51,7 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-SCORER_VERSION = 1  # bump when features/weights change so a rebuild is detectable
+SCORER_VERSION = 2  # bump when features/weights change so a rebuild is detectable
 
 # Violin reference pitches (MIDI): open strings G3=55 D4=62 A4=69 E5=76. First
 # position on the E string tops out around B5 (MIDI 83); above that = shifting.
@@ -129,23 +139,103 @@ class DifficultyResult:
 # ---------------------------------------------------------------------------
 
 
+# Instrument names that mean "a part a player of a bowed string instrument reads".
+# Matched case-insensitively as substrings against the part's instrument and its
+# printed name, violin first — this app is violin-first, and on a quartet the
+# question a violinist is asking is how hard the FIRST VIOLIN part is.
+_SOLO_PART_HINTS = ("violin", "violino", "viola", "cello", "violoncello", "fiddle")
+
+
+def _part_pitch_median(part) -> float:
+    """Median sounding pitch of a part — how the melody line is identified when no
+    instrument name says which part a soloist would read."""
+    from music21 import chord as m21chord, note as m21note
+
+    midis: list[int] = []
+    for n in part.recurse().notes:
+        if isinstance(n, m21chord.Chord):
+            midis.append(max(p.midi for p in n.pitches))
+        elif isinstance(n, m21note.Note):
+            midis.append(n.pitch.midi)
+    if not midis:
+        return -1.0
+    midis.sort()
+    return float(midis[len(midis) // 2])
+
+
+def pick_part(score):
+    """The part to rate, for a score that has several.
+
+    Rating the merged texture is the wrong answer and was the old behaviour: a
+    string quartet came out as the average of four different players' jobs (Mozart
+    K155 rated 55 whole, while its first violin part alone rates 59 and its cello
+    33), and a violin sonata's difficulty was inflated by the pianist's notes —
+    every chord in the piano part counted as a double stop the violinist has to
+    play. A player reads ONE part, so that is what gets scored.
+
+    Order of preference: a part whose instrument or printed name says it is a bowed
+    string (violin before viola before cello), else the highest-pitched part, which
+    on nearly all notation is the melody. Returns the score unchanged when it has no
+    parts (a flat single-line stream) or only one.
+    """
+    parts = [p for p in getattr(score, "parts", []) or [] if list(p.recurse().notes)]
+    if len(parts) <= 1:
+        return parts[0] if parts else score
+
+    def named(part) -> str:
+        bits = [part.partName or ""]
+        try:
+            inst = part.getInstrument(returnDefault=False)
+            if inst is not None:
+                bits += [inst.instrumentName or "", inst.partName or ""]
+        except Exception:  # noqa: BLE001 - metadata is optional and often absent
+            pass
+        return " ".join(bits).lower()
+
+    for hint in _SOLO_PART_HINTS:
+        for part in parts:
+            if hint in named(part):
+                return part
+    return max(parts, key=_part_pitch_median)
+
+
 def _features(score) -> dict | None:
     from music21 import chord as m21chord, note as m21note, tempo as m21tempo
+
+    # Tempo can be marked on the score rather than the part, so read it before
+    # narrowing (a part-only search would miss it and fall back to 100).
+    score_bpm = None
+    for m in score.recurse().getElementsByClass(m21tempo.MetronomeMark):
+        if m.number:
+            score_bpm = float(m.number)
+            break
+
+    part = pick_part(score)
+    part_name = getattr(part, "partName", None)
+    n_parts = len([p for p in getattr(score, "parts", []) or [] if list(p.recurse().notes)])
+    score = part
 
     notes = list(score.recurse().notes)  # Note + Chord
     n_events = len(notes)
     if n_events == 0:
         return None
-    bpm = None
-    for m in score.recurse().getElementsByClass(m21tempo.MetronomeMark):
-        if m.number:
-            bpm = float(m.number)
-            break
-    bpm = bpm or 100.0
+    bpm = score_bpm or 100.0
     qls = [float(n.quarterLength) for n in notes if n.quarterLength]
     shortest = min(qls) if qls else 1.0
     total_ql = sum(qls) or 1.0
     notes_per_sec = (n_events / total_ql) * (bpm / 60.0)
+    # How long the player is actually playing, in minutes. THE endurance measure:
+    # the old one counted measures, which is not a length at all — 32 notes of
+    # thirty-seconds occupy one measure and 32 half notes occupy sixteen, so a
+    # blistering passage scored as LESS tiring than a slow one, and on a quartet the
+    # count was multiplied by the number of parts. Uses the part's own timeline
+    # (rests included — the player is still standing there) with a fallback to the
+    # sounding total for a flat stream that carries no duration.
+    try:
+        span_ql = float(score.duration.quarterLength) or total_ql
+    except Exception:  # noqa: BLE001 - some streams have no resolvable duration
+        span_ql = total_ql
+    play_minutes = (span_ql / max(bpm, 1.0)) if bpm else span_ql / 100.0
     tuplet = sum(1 for n in notes if n.duration.tuplets)
     dotted = sum(1 for n in notes if n.duration.dots)
     distinct_durs = len({round(q, 3) for q in qls})
@@ -178,9 +268,19 @@ def _features(score) -> dict | None:
             tops.append(n.pitch.midi)
     leaps = sum(1 for a, b in zip(tops, tops[1:]) if abs(b - a) > 7)
     leap_ratio = leaps / max(1, len(tops) - 1)
+    # Ornaments the LEFT HAND has to execute — trills, mordents, turns, grace
+    # notes. Deliberately not "anything in .expressions": that counted every
+    # fermata and text marking, which pinned a plain Bach chorale line at a
+    # saturated ornament score for holding its phrase ends.
+    from music21 import expressions as m21expressions
+
     orn = 0
     for n in notes:
-        orn += len(getattr(n, "expressions", ()) or ())
+        orn += sum(
+            1
+            for e in (getattr(n, "expressions", ()) or ())
+            if isinstance(e, m21expressions.Ornament)
+        )
         if getattr(n, "duration", None) is not None and n.duration.isGrace:
             orn += 1
     orn_ratio = orn / n_events
@@ -192,6 +292,10 @@ def _features(score) -> dict | None:
         est_position=round(est_position, 1), acc_ratio=round(acc_ratio, 3), key_sf=key_sf,
         ds_ratio=round(ds_ratio, 3), chord_max=chord_max, leap_ratio=round(leap_ratio, 3),
         orn_ratio=round(orn_ratio, 3), measures=measures,
+        play_minutes=round(play_minutes, 2),
+        # Which part was rated, so a surprising number can be traced to the right
+        # staff rather than guessed at.
+        part_name=part_name, n_parts=n_parts,
     )
 
 
@@ -206,7 +310,9 @@ def _subscores(f: dict) -> dict:
                        + 0.06 * _clip(f["key_sf"] / 7.0) + 0.10 * _clip(f["leap_ratio"] * 3))
     poly = 100 * _clip(0.7 * _clip(f["ds_ratio"] * 3) + 0.3 * _clip((f["chord_max"] - 1) / 3.0))
     orn = 100 * _clip(f["orn_ratio"] * 8)
-    endur = 100 * _clip(math.log10(max(f["measures"], 1)) / 2.2)
+    # Endurance from PLAYING TIME, log-scaled: ~1 min reads low, ~12 min saturates.
+    # (See the play_minutes note in _features for why measure counting was wrong.)
+    endur = 100 * _clip(math.log10(1 + max(f.get("play_minutes", 0.0), 0.0)) / math.log10(13))
     return {"left_hand": round(left), "speed": round(speed), "double_stops": round(poly),
             "rhythm": round(rhythm), "ornaments": round(orn), "endurance": round(endur)}
 
@@ -270,6 +376,14 @@ CREATE TABLE IF NOT EXISTS score_difficulty (
 )
 """
 
+# Where a rating came from. Surfaced to the UI because "grade 4 (RCM)" and "grade 4
+# (estimated)" are different claims, and a teacher setting homework is entitled to
+# know which one they are reading.
+PROV_ALGORITHM = "algorithm"   # the scorer read the notation
+PROV_SYLLABUS = "syllabus"     # a published grade (RCM/ABRSM/Suzuki) — ground truth
+PROV_OVERRIDE = "override"     # set by hand for this catalog
+_HUMAN_PROV = (PROV_SYLLABUS, PROV_OVERRIDE)
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -277,20 +391,76 @@ def _now() -> str:
 
 def ensure_table(conn: sqlite3.Connection) -> None:
     conn.execute(_TABLE)
+    # Added after the table shipped; ALTER rather than a version bump so existing
+    # ratings survive (re-scoring 250k pieces to gain a label would be absurd).
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(score_difficulty)")}
+    if "provenance" not in cols:
+        conn.execute(
+            f"ALTER TABLE score_difficulty ADD COLUMN provenance TEXT NOT NULL "
+            f"DEFAULT '{PROV_ALGORITHM}'"
+        )
+    if "note" not in cols:
+        conn.execute("ALTER TABLE score_difficulty ADD COLUMN note TEXT")
     conn.commit()
 
 
-def store(conn: sqlite3.Connection, uid: str, r: DifficultyResult) -> None:
+def store(conn: sqlite3.Connection, uid: str, r: DifficultyResult) -> bool:
+    """Store an ALGORITHMIC rating. Returns False (changing nothing) when a human
+    grade is already on file: a backfill or a re-score must never quietly overwrite
+    a published or hand-set grade — that is the whole value of recording provenance.
+    Use `set_human_grade` to replace one deliberately."""
     ensure_table(conn)
+    row = conn.execute(
+        "SELECT provenance FROM score_difficulty WHERE uid = ?", (uid,)
+    ).fetchone()
+    if row is not None and row["provenance"] in _HUMAN_PROV:
+        return False
     conn.execute(
         "INSERT INTO score_difficulty "
-        "(uid, difficulty, grade, tier, sub_level, label, subscores, version, updated_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?) "
+        "(uid, difficulty, grade, tier, sub_level, label, subscores, version, updated_at, "
+        " provenance) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT(uid) DO UPDATE SET difficulty=excluded.difficulty, grade=excluded.grade, "
         "tier=excluded.tier, sub_level=excluded.sub_level, label=excluded.label, "
-        "subscores=excluded.subscores, version=excluded.version, updated_at=excluded.updated_at",
+        "subscores=excluded.subscores, version=excluded.version, updated_at=excluded.updated_at, "
+        "provenance=excluded.provenance",
         (uid, r.difficulty, r.grade, r.tier, r.sub_level, r.label,
-         json.dumps(r.subscores), r.version, _now()),
+         json.dumps(r.subscores), r.version, _now(), PROV_ALGORITHM),
+    )
+    conn.commit()
+    return True
+
+
+def set_human_grade(
+    conn: sqlite3.Connection,
+    uid: str,
+    grade: int,
+    provenance: str = PROV_OVERRIDE,
+    note: str | None = None,
+) -> None:
+    """Pin a piece's grade by hand (a published syllabus grade, or a judgement call
+    on a piece the engine reads badly). Keeps whatever subscores are already on file
+    — they still describe the notation truthfully; it is only the banding being
+    corrected — and re-scores never overwrite it (see `store`)."""
+    ensure_table(conn)
+    grade = max(1, min(10, int(grade)))
+    tier, sub_level = band_of(grade)
+    existing = conn.execute(
+        "SELECT difficulty, subscores FROM score_difficulty WHERE uid = ?", (uid,)
+    ).fetchone()
+    # No engine reading yet: park the difficulty mid-band so ordering stays sane.
+    mid = GRADE_BOUNDARIES[grade - 2] if 2 <= grade <= 10 else 0
+    conn.execute(
+        "INSERT INTO score_difficulty "
+        "(uid, difficulty, grade, tier, sub_level, label, subscores, version, updated_at, "
+        " provenance, note) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(uid) DO UPDATE SET grade=excluded.grade, tier=excluded.tier, "
+        "sub_level=excluded.sub_level, label=excluded.label, updated_at=excluded.updated_at, "
+        "provenance=excluded.provenance, note=excluded.note",
+        (uid, int(existing["difficulty"]) if existing else mid, grade, tier, sub_level,
+         label_of(tier, sub_level), existing["subscores"] if existing else "{}",
+         SCORER_VERSION, _now(), provenance, note),
     )
     conn.commit()
 
@@ -298,8 +468,9 @@ def store(conn: sqlite3.Connection, uid: str, r: DifficultyResult) -> None:
 def get(conn: sqlite3.Connection, uid: str) -> dict | None:
     try:
         row = conn.execute(
-            "SELECT difficulty, grade, tier, sub_level, label, subscores, version "
-            "FROM score_difficulty WHERE uid = ?", (uid,)).fetchone()
+            "SELECT difficulty, grade, tier, sub_level, label, subscores, version, "
+            "COALESCE(provenance, ?) AS provenance "
+            "FROM score_difficulty WHERE uid = ?", (PROV_ALGORITHM, uid)).fetchone()
     except sqlite3.OperationalError:
         return None  # table not created yet
     if not row:
@@ -320,7 +491,8 @@ def get_many(conn: sqlite3.Connection, uids: list[str]) -> dict[str, dict]:
     q = ",".join("?" for _ in uids)
     try:
         rows = conn.execute(
-            f"SELECT uid, difficulty, grade, tier, sub_level, label, subscores, version "
+            f"SELECT uid, difficulty, grade, tier, sub_level, label, subscores, version, "
+            f"COALESCE(provenance, '{PROV_ALGORITHM}') AS provenance "
             f"FROM score_difficulty WHERE uid IN ({q})", list(uids)).fetchall()
     except sqlite3.OperationalError:
         return {}
@@ -339,19 +511,28 @@ def get_many(conn: sqlite3.Connection, uids: list[str]) -> dict[str, dict]:
 # ---------------------------------------------------------------------------
 
 
-def _backfill(limit: int | None, only_missing: bool) -> None:
+def _backfill(limit: int | None, only_missing: bool, stale_only: bool = False) -> None:
     from . import catalog
     from .providers import get_provider
 
     conn = catalog.connect()
     ensure_table(conn)
-    done = have = skip = fail = 0
+    done = have = skip = fail = kept = 0
     rows = conn.execute(
         "SELECT uid, source, ext_id FROM scores ORDER BY rowid"
     ).fetchall()
     for row in rows:
         uid, source, ext_id = row["uid"], row["source"], row["ext_id"]
-        if only_missing and get(conn, uid) is not None:
+        existing = get(conn, uid)
+        # A human grade is never re-scored — `store` would refuse anyway, but
+        # skipping here avoids fetching and parsing the score for nothing.
+        if existing is not None and existing.get("provenance") in _HUMAN_PROV:
+            kept += 1
+            continue
+        if stale_only and existing is not None and existing.get("version") == SCORER_VERSION:
+            have += 1
+            continue
+        if only_missing and existing is not None:
             have += 1
             continue
         try:
@@ -372,7 +553,10 @@ def _backfill(limit: int | None, only_missing: bool) -> None:
             print(f"  … {done} scored", file=sys.stderr)
         if limit and done >= limit:
             break
-    print(f"backfill: scored={done} already={have} no-xml={skip} unparsable={fail}")
+    print(
+        f"backfill: scored={done} already={have} human-graded={kept} "
+        f"no-xml={skip} unparsable={fail}"
+    )
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -380,13 +564,18 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--backfill", action="store_true", help="score existing catalog rows")
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--all", action="store_true", help="re-score even rows already scored")
+    ap.add_argument(
+        "--stale", action="store_true",
+        help=f"re-score only rows scored by an older engine (current v{SCORER_VERSION}) — "
+             "what to run after a SCORER_VERSION bump",
+    )
     ap.add_argument("--file", help="score a single MusicXML file and print the result")
     args = ap.parse_args(argv)
     if args.file:
         res = analyze_musicxml(args.file)
         print(json.dumps(res.to_row(), indent=2) if res else "no notes / unparsable")
     elif args.backfill:
-        _backfill(args.limit, only_missing=not args.all)
+        _backfill(args.limit, only_missing=not (args.all or args.stale), stale_only=args.stale)
     else:
         ap.print_help()
 

@@ -397,6 +397,10 @@ export interface LibraryScore {
   difficulty_tier?: string | null;          // Beginner|Intermediate|Advanced|Professional
   difficulty_label?: string | null;         // e.g. "Late Intermediate"
   difficulty_subscores?: Record<string, number> | null;  // per-skill 0-100
+  /** Where the grade came from: "algorithm" (read off the notation), "syllabus" (a
+   *  published RCM/ABRSM/Suzuki grade) or "override" (set by hand). An estimate and
+   *  a published grade must not read as the same claim. */
+  difficulty_source?: "algorithm" | "syllabus" | "override" | null;
 }
 
 export type LibrarySort = "relevance" | "composer" | "title" | "difficulty";

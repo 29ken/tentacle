@@ -35,23 +35,24 @@ def test_seed_ingests_and_rates_every_tune(tmp_path, monkeypatch):
         assert all(r["genre"] == "folk" for r in rows)
 
         # Every tune is rated — the beginner level filter hides unrated pieces, so
-        # an unrated First Song would defeat its own purpose. The engine currently
-        # bands the plain-quarter tunes Beginner (grades 2-3) and the dotted-rhythm
-        # ones Early Intermediate (grade 4) — a fair half-step; anything past that
-        # means the tune data or the rater regressed. (Boundaries recalibrate under
-        # the pending difficulty-calibration pass.)
+        # an unrated First Song would defeat its own purpose. And every one of them
+        # bands Beginner: these are first-position quarter-note nursery tunes, and a
+        # First Song that comes out Intermediate means the tune data or the scorer
+        # regressed. (Four of them DID, under the v1 scorer, because endurance was
+        # counted in measures — see test_difficulty's endurance invariant.)
         for r in rows:
             d = conn.execute(
                 "SELECT difficulty, grade, tier FROM score_difficulty WHERE uid = ?",
                 (r["uid"],),
             ).fetchone()
             assert d is not None, f"{r['title']} is unrated"
-            assert d["grade"] <= 4, f"{r['title']} rated grade {d['grade']}"
+            assert d["tier"] == "Beginner", f"{r['title']} banded {d['tier']}"
+            assert d["grade"] <= 3, f"{r['title']} rated grade {d['grade']}"
 
         # The reason this set exists: browsing Beginner finds a real first shelf.
         rows, total = catalog.search(conn, "", 1, 50, tier="beginner")
         beginner_uids = {r["uid"] for r in rows}
-        assert sum(1 for r in beginner_uids if r.startswith("firstsongs:")) >= 4
+        assert sum(1 for r in beginner_uids if r.startswith("firstsongs:")) == 8
     finally:
         conn.close()
 
