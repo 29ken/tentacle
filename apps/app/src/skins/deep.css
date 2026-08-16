@@ -1322,15 +1322,16 @@ html[data-skin="deep"] .den3d-host {
   position: absolute;
   inset: 0;
 }
+/* Sized from --den-piece, which Den.tsx computes with the SAME rule the 3D
+   scene scales its rocks by (denLayout's itemPx) — the slot itself only ever
+   grows past it to keep a thumb-sized tap target under a small piece. */
 html[data-skin="deep"] .den-hit {
   position: absolute;
   transform: translate(-50%, -50%);
   display: grid;
   place-items: center;
-  width: 15%;
-  max-width: 92px;
-  min-width: 46px;
-  aspect-ratio: 1;
+  width: max(var(--den-piece, 46px), 44px);
+  height: max(var(--den-piece, 46px), 44px);
   padding: 0;
   border: none;
   border-radius: 50%;
@@ -1342,8 +1343,8 @@ html[data-skin="deep"] .den-hit:active {
   transform: translate(-50%, -50%) scale(0.92);
 }
 html[data-skin="deep"] .den-hit-art {
-  width: 100%;
-  height: 100%;
+  width: var(--den-piece, 46px);
+  height: var(--den-piece, 46px);
 }
 /* with the real objects on screen the SVG shelf is only the fallback */
 html[data-skin="deep"] .den-stage.has-3d .den-hit-art {
@@ -1534,25 +1535,25 @@ html[data-skin="deep"] .tr-ember {
    Real objects shot on black: they sit in the den's water with their own
    shadow, and the six rungs still borrowing a relative are tinted so no two
    read as the same thing. */
-/* Inset rather than sized: a percentage HEIGHT never resolves here (the slot's
-   height comes from its own aspect-ratio, which is not a definite height), so
-   an in-flow image fell back to its intrinsic aspect and grew the slot with it
-   — the strand is 1:4.6 and made a 59px slot 250px tall. Out of flow, the art
-   can only ever be letterboxed inside the square it was given. */
+/* Out of flow and sized in px, never as a share of the slot: the slot can be
+   bigger than the piece (it carries the tap target), and a percentage HEIGHT
+   would not resolve against it anyway — which is how an in-flow image once fell
+   back to its intrinsic aspect and made a 59px slot 250px tall (the strand is
+   1:4.6). The box is exactly one piece wide, so a shell and the rock beside it
+   are the same size of object. */
 html[data-skin="deep"] .den-photo {
   position: absolute;
-  left: 4%;
-  top: 4%;
-  /* an absolutely positioned <img> ignores `inset` for SIZE — a replaced
-     element with auto width falls back to its intrinsic size — but these
-     percentages resolve, because out of flow they measure against the slot */
-  width: 92%;
-  /* taller than the slot on purpose: the rows sit far apart, and a piece like
-     the strand (1:4.6) letterboxed into a square would be a 12px sliver beside
-     a 40px lantern. Square-ish pieces are width-limited, so this only gives
-     the tall ones back some presence. */
-  height: 145%;
-  top: -22%;
+  left: 50%;
+  top: 50%;
+  /* `translate`, not `transform` — the slot animates its own transform on
+     :active, and these must not fight over the property */
+  translate: -50% -50%;
+  width: var(--den-piece, 46px);
+  /* taller than it is wide on purpose: the rows sit far apart, and a piece like
+     the strand letterboxed into a square would be a sliver beside a lantern.
+     Square-ish pieces stay width-limited, so this only gives the tall ones back
+     their height — the shells and the lens ARE taller than a rock. */
+  height: calc(var(--den-piece, 46px) * 1.45);
   object-fit: contain;
   filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.7));
 }

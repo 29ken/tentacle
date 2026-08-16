@@ -36,7 +36,7 @@ import { useLocalStateComplete } from "../../state/syncStatus.ts";
 import { useStudioSession } from "../../state/useStudioSession.ts";
 import { dayKey } from "../../state/studioTime.ts";
 import { awardItems, pendingAwards, useDeepAwards, type AwardItem } from "./awards.ts";
-import { placeDen, type DenItem, type PlacedItem } from "./denLayout.ts";
+import { itemPx, placeDen, type DenItem, type PlacedItem } from "./denLayout.ts";
 import {
   DEN_INKY_VH,
   WANDER_BOUNDS,
@@ -177,6 +177,14 @@ export function Den({
   // from his actual width against the actual stage, and re-measured on a
   // rotation. The poke reads it straight, at the moment of the poke.
   const [bounds, setBounds] = useState(WANDER_BOUNDS);
+  // The stage's real box, so the photographed treasures can be drawn at the
+  // same size the 3D scene gives the rocks they sit beside (see itemPx).
+  const [stage, setStage] = useState({ w: 0, h: 0 });
+  const perRow = useMemo(() => {
+    const n = new Map<number, number>();
+    for (const p of placed) n.set(p.row, (n.get(p.row) ?? 0) + 1);
+    return n;
+  }, [placed]);
   const home = useMemo<Spot | null>(() => {
     const slot = nearest ? placed.find((p) => p.id === nearest.id) : null;
     if (!slot) return null;
@@ -210,6 +218,9 @@ export function Den({
     const measure = () => {
       const stage = scroller.current?.getBoundingClientRect();
       if (!stage) return;
+      setStage((s) =>
+        s.w === stage.width && s.h === stage.height ? s : { w: stage.width, h: stage.height },
+      );
       // the same number the CSS uses, read from the same place, so the band
       // he may roam in can never disagree with the size he is drawn at
       const vh =
@@ -303,7 +314,18 @@ export function Den({
           <button
             key={it.id}
             className={["den-hit", `is-${it.kind}`, peek === it.id ? "is-peeking" : ""].join(" ")}
-            style={{ left: `${it.nx * 100}%`, top: `${it.ny * 100}%` }}
+            style={{
+              left: `${it.nx * 100}%`,
+              top: `${it.ny * 100}%`,
+              // the shelf's one size rule, in px — the same budget the 3D scene
+              // scales its rocks by, so a photographed treasure is drawn as the
+              // same size of object as the crusted one next to it. Withheld
+              // until the stage has been measured; the CSS fallback covers that
+              // single frame rather than collapsing every piece to nothing.
+              ...(stage.w > 0
+                ? { ["--den-piece" as string]: `${itemPx(perRow.get(it.row) ?? 1, stage)}px` }
+                : null),
+            }}
             aria-label={it.label}
             onClick={() => (it.kind === "earned" ? openLift(it) : setPeek(peek === it.id ? null : it.id))}
           >

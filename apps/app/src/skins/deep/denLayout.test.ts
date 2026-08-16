@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { itemScale, placeDen, toWorld, type DenItem } from "./denLayout.ts";
+import { itemPx, itemScale, placeDen, toWorld, type DenItem } from "./denLayout.ts";
 
 const item = (id: string): DenItem => ({
   id,
@@ -58,5 +58,18 @@ describe("den layout", () => {
     expect(busy).toBeLessThan(wide);
     // a 12-piece row must fit inside its cell (diameter 2 × scale)
     expect(busy * 2).toBeLessThanOrEqual(world.w / 12);
+  });
+
+  it("draws a photographed treasure the size of the rock beside it", () => {
+    // the DOM asks in px and the 3D scene in world units, but it is one rule:
+    // a mesh scaled to itemScale spans exactly one itemPx across (diameter 2).
+    const world = { w: 16, h: 10 };
+    expect(itemScale(9, world) * 2).toBeCloseTo(itemPx(9, world));
+    // …and on a phone-shaped shelf with nine rungs in a row, that piece still
+    // clears its neighbour instead of overlapping it (the old flat 15% did not)
+    const phone = { w: 390, h: 660 };
+    const piece = itemPx(9, phone);
+    expect(piece).toBeLessThan((phone.w * (1 - 0.075 * 2)) / 8); // centre spacing
+    expect(piece).toBeGreaterThan(24); // and is still a thing you can look at
   });
 });
