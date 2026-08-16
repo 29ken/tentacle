@@ -1,0 +1,28 @@
+# Difficulty calibration anchors — pieces whose grade a syllabus already states.
+#
+#   python -m app.library.calibrate --anchors app/library/anchors.example.csv --verbose
+#
+# Columns:
+#   ref       path/to.musicxml | corpus:<music21 path> | uid:<catalog uid>
+#   grade     the PUBLISHED grade, 1-10 — the ground truth being fitted to
+#   syllabus  where that grade comes from (RCM / ABRSM / Suzuki / provisional)
+#   title     for the report only
+#
+# EVERY ROW BELOW IS `provisional`: a plausible level read off the notation by a
+# non-teacher, kept only so the harness runs out of the box on files already in the
+# repo. They are NOT syllabus grades and calibrating against them would only teach
+# the engine to agree with a guess. Replace them with real graded repertoire — the
+# violin lists of one syllabus edition, roughly ten pieces per grade, spread across
+# grades 1-10 — and mark the `syllabus` column accordingly. Both the accuracy figure
+# and the fitted boundaries are only ever as good as this file.
+#
+ref,grade,syllabus,title
+scores/twinkle.musicxml,1,provisional,"Twinkle, Twinkle"
+scores/scale.musicxml,1,provisional,C major scale
+corpus:bach/bwv66.6,3,provisional,Bach chorale BWV66.6 (top line)
+corpus:essenFolksong/han1,3,provisional,Essen folk melody han1
+scores/minuet_g.musicxml,4,provisional,Minuet in G
+scores/double_stops.musicxml,5,provisional,Double-stop study
+recording_protocol/sheets/val_highreg.musicxml,6,provisional,High-register study
+corpus:mozart/k155,8,provisional,Mozart K155 (violin I)
+corpus:beethoven/opus18no1,8,provisional,Beethoven Op.18 No.1 (violin I)
