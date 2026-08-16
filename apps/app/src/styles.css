@@ -12499,13 +12499,24 @@ html.dark {
 }
 
 /* Back panel — the rear half of the folder, sitting in shade (darker), with the
-   raised tab as its own top-left extension. */
+   raised tab as its own top-left extension.
+
+   The shade is a black wash painted INTO the background rather than a
+   `filter: brightness()` laid over it. A filter gives an element its own render
+   surface, and the tab was a filtered pseudo-element nested inside this filtered
+   panel, inside the folder's own drop-shadow — three stacked surfaces to draw one
+   darker rectangle. On an older iPhone the tab's surface went unpainted, so the tab
+   was missing until a touch invalidated the subtree and it appeared for as long as
+   the tile was held. Nothing here needs a filter: an 18% black wash over an opaque
+   fill IS brightness(0.82), so the folder looks the same and draws in one surface
+   instead of three. Keep it filter-free. */
 .lib-folder-back {
   position: absolute;
   inset: 15% 5% 7% 5%;
   border-radius: 4px 12px 11px 11px;
-  background: linear-gradient(158deg, var(--fc-hi), var(--fc-lo));
-  filter: brightness(0.82) saturate(1.05); /* rear of the folder is in shadow */
+  background:
+    linear-gradient(rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0.18)),
+    linear-gradient(158deg, var(--fc-hi), var(--fc-lo)); /* rear of the folder is in shadow */
 }
 .lib-folder-back::before {
   content: ""; /* the raised tab */
@@ -12515,8 +12526,11 @@ html.dark {
   width: 46%;
   height: 20%;
   border-radius: 8px 12px 0 0;
-  background: linear-gradient(160deg, var(--fc-hi), var(--fc-lo));
-  filter: brightness(0.82) saturate(1.05);
+  /* A deeper wash than the panel's, because the tab sat inside the panel's filter
+     and was darkened twice (0.82 × 0.82 ≈ 0.67) — this keeps that same shade. */
+  background:
+    linear-gradient(rgba(0, 0, 0, 0.33), rgba(0, 0, 0, 0.33)),
+    linear-gradient(160deg, var(--fc-hi), var(--fc-lo));
 }
 
 /* Sheets of music paper tucked inside, peeking above the front pocket. The
