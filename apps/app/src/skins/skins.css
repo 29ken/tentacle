@@ -62,9 +62,15 @@ html[data-skin] .app-shell.shell-account {
   background: var(--md-surface);
 }
 
-/* ---- 2. Tab bar → icon-only ---------------------------------------------- */
+/* ---- 2. Tab bar → icon-only ----------------------------------------------
+   THE DEEP OPTS OUT (`:not([data-skin="deep"])` on every rule here): Ken's call
+   is that the Deep wears the *shipped* tab bar — labels, the M3 pill, the raised
+   Karaoke disc, classic's spacing — and changes nothing but the palette, which
+   its tokens already do. Excluding it beats re-stating classic's values in
+   deep.css: there's nothing to keep in sync when the shipped bar changes.
+   ------------------------------------------------------------------------- */
 
-html[data-skin] .bottom-nav {
+html[data-skin]:not([data-skin="deep"]) .bottom-nav {
   gap: 6px;
   padding-top: 10px;
   background: color-mix(in srgb, var(--md-surface) 82%, transparent);
@@ -75,7 +81,7 @@ html[data-skin] .bottom-nav {
 }
 
 /* Labels leave the eye but stay in the accessibility tree. */
-html[data-skin] .bottom-nav-label {
+html[data-skin]:not([data-skin="deep"]) .bottom-nav-label {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -84,25 +90,25 @@ html[data-skin] .bottom-nav-label {
   white-space: nowrap;
 }
 
-html[data-skin] .bottom-nav-item {
+html[data-skin]:not([data-skin="deep"]) .bottom-nav-item {
   color: color-mix(in srgb, var(--md-on-surface) 42%, transparent);
 }
-html[data-skin] .bottom-nav-item .bottom-nav-icon {
+html[data-skin]:not([data-skin="deep"]) .bottom-nav-item .bottom-nav-icon {
   background: none;
   width: 40px;
   height: 40px;
 }
-html[data-skin] .bottom-nav-item.active {
+html[data-skin]:not([data-skin="deep"]) .bottom-nav-item.active {
   color: var(--md-on-surface);
 }
-html[data-skin] .bottom-nav-item.active .bottom-nav-icon {
+html[data-skin]:not([data-skin="deep"]) .bottom-nav-item.active .bottom-nav-icon {
   background: none;
   color: var(--md-on-surface);
   filter: drop-shadow(0 0 10px var(--glow-hero));
 }
 
 /* The raised center tab flattens — every destination is equal in this world. */
-html[data-skin] .bottom-nav-primary .bottom-nav-icon {
+html[data-skin]:not([data-skin="deep"]) .bottom-nav-primary .bottom-nav-icon {
   width: 40px;
   height: 40px;
   margin-top: 0;
@@ -112,11 +118,11 @@ html[data-skin] .bottom-nav-primary .bottom-nav-icon {
   color: inherit;
   box-shadow: none;
 }
-html[data-skin] .bottom-nav-primary .bottom-nav-icon svg {
+html[data-skin]:not([data-skin="deep"]) .bottom-nav-primary .bottom-nav-icon svg {
   width: 26px;
   height: 26px;
 }
-html[data-skin] .bottom-nav-primary.active .bottom-nav-icon {
+html[data-skin]:not([data-skin="deep"]) .bottom-nav-primary.active .bottom-nav-icon {
   background: none;
   color: var(--md-on-surface);
 }

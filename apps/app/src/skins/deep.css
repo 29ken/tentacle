@@ -103,6 +103,35 @@ html[data-skin="deep"].dark {
   --sk-page-rgb: 0, 0, 0;
 }
 
+/* ---- tab bar: the shipped bar, in the Deep's colours -----------------------
+   The Deep is opted out of skins.css's icon-only bar (see its section 2), so
+   the bottom tabs are classic's — labels, the M3 pill, the raised Karaoke disc
+   — and only the palette differs, because every one of those rules colours
+   through the tokens above.
+
+   What's left are the two SKIN-WIDE re-registers in skins.css §1 that would
+   still reshape the bar. Undone for the bar alone (scoped to .bottom-nav, so
+   the rest of the skin keeps them):
+
+     · font — skins swap the body face for the OS sans; the labels take
+       classic's back. A custom property alone wouldn't do it: font-family is
+       inherited as a COMPUTED value from <body>, so the var has to be re-used
+       here for the change to reach the labels.
+     · elevation — skins trade classic's layered drop shadow for a hairline
+       ring + halo, which reads as a different button under the Karaoke disc.
+       Same geometry as classic's --elev-2, in the Deep's own ink rather than
+       classic's brass. */
+html[data-skin="deep"] .bottom-nav {
+  --font-body: "Space Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: var(--font-body);
+  --elev-2: 0 4px 16px rgba(0, 0, 0, 0.14), 0 16px 40px -12px rgba(0, 0, 0, 0.24);
+}
+
+html[data-skin="deep"].dark .bottom-nav {
+  --elev-2: 0 4px 16px rgba(0, 0, 0, 0.55), 0 18px 44px -12px rgba(0, 0, 0, 0.7),
+    0 0 24px -6px var(--glow-hero);
+}
+
 /* ---- atmosphere ------------------------------------------------------------
    TEST (2026-08-08): the page under the water is flat paper — pure white by
    day, pure black by night — so nothing but the banner carries colour and the
