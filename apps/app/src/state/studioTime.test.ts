@@ -64,6 +64,13 @@ describe("studioTime — billing grace", () => {
     expect(billableMs(BILL_GRACE_MS - TICK, TICK)).toBe(TICK);
   });
 
+  it("counts through a pause for thought, not just a breath", () => {
+    // Ken: at ten seconds the clock stopped on a player who was reading the next
+    // line or marking a bar — practice, and quiet for longer than that.
+    expect(BILL_GRACE_MS).toBe(30_000);
+    expect(billableMs(20_000, TICK)).toBe(TICK);
+  });
+
   it("splits the tick the grace runs out in", () => {
     // Quiet reaches 500ms past the grace by the end of this tick, so only the
     // 500ms before that boundary is practice.
@@ -90,7 +97,7 @@ describe("studioTime — billing grace", () => {
       }
       return total;
     };
-    // Played 30s + one 10s tail = 40s, regardless of tick size.
+    // Played 30s + one grace tail, regardless of tick size.
     expect(bill(1_000)).toBe(30_000 + BILL_GRACE_MS);
     expect(bill(250)).toBe(30_000 + BILL_GRACE_MS);
     expect(bill(2_000)).toBe(30_000 + BILL_GRACE_MS);
