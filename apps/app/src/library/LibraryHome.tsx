@@ -919,7 +919,7 @@ function FolderTile({
   return (
     <TileShell
       chrome={chrome}
-      label={`${folder.name}, folder`}
+      label={`${folder.name}, ${folder.locked ? "locked folder" : "folder"}`}
       extra={dropOver ? "drop-over" : ""}
       onNode={onNode}
     >
@@ -938,6 +938,10 @@ function FolderTile({
           aria-label={`Open folder ${folder.name}`}
         >
           <FolderArt hasPapers={count > 0} />
+          {/* A locked folder (Fundamentals) is the app's shelf, not the player's — it can't
+              be deleted, and the cover says so with a padlock on the pocket. Decorative:
+              the label below carries "locked" for anyone who isn't looking at it. */}
+          {folder.locked && <span className="lib-lock" aria-hidden="true" />}
           {folder.favorite && <span className="lib-star" aria-hidden="true">★</span>}
         </button>
       </span>
