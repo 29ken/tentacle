@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { HeroStats } from "../milestones.ts";
 import { MILESTONES } from "../milestones.ts";
@@ -81,5 +82,36 @@ describe("ceremony queue", () => {
   it("everything collected → nothing pending (the adoption backfill case)", () => {
     const s = stats({ lifetimeMin: 1000 * 60, bestStreak: 200 });
     expect(pendingCeremonies(s, MILESTONES.map((m) => m.id))).toEqual([]);
+  });
+});
+
+describe("how he is lit", () => {
+  const css = readFileSync(new URL("../deep.css", import.meta.url), "utf8");
+
+  it("the resting look and his cast shadow come from the dials, not literals", () => {
+    // A hard-coded brightness()/black here is what put a shadow over him on the
+    // daylit plate — the rules must read the per-plate dials instead.
+    expect(css).toMatch(/\.inky\.is-resting \.inky-sprite \{\s*filter: var\(--inky-rest\)/);
+    expect(css).toContain("rgba(var(--inky-cast), var(--inky-cast-a))");
+    expect(css).not.toMatch(/filter: brightness\(0\.68\) saturate\(0\.85\)/);
+  });
+
+  it("the abyss default is unchanged: asleep down there he still dims", () => {
+    expect(css).toMatch(/--inky-rest: brightness\(0\.68\) saturate\(0\.85\);/);
+    expect(css).toMatch(/--inky-cast: 0, 0, 0;/);
+    expect(css).toMatch(/--inky-cast-a: 0\.55;/);
+  });
+
+  it("the daylit hero HAZES — it never darkens him", () => {
+    const day = css.match(
+      /html\[data-skin="deep"\]:not\(\.dark\) \.inky-hero \{([\s\S]*?)\n\}/,
+    );
+    expect(day).not.toBeNull();
+    const block = day![1].replace(/\/\*[\s\S]*?\*\//g, ""); // the note explains the mistake by name
+    // opacity/saturate pull him back into bright water; brightness below 1 or a
+    // black cast is the mistake this rule exists to prevent
+    expect(block).toMatch(/--inky-rest:[^;]*opacity\(/);
+    expect(block).not.toMatch(/brightness\(0/);
+    expect(block).not.toMatch(/--inky-cast: 0, 0, 0/);
   });
 });
