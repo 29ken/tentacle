@@ -135,6 +135,9 @@
     var(--md-primary-container)
   );
   --on-raised: var(--on-mint-container); /* readable color over --grad-raised */
+  /* The entered studio's wall — a light-blue wash, the one place the parchment
+     palette gives way to open sky (see .app-shell:has(.studio)). */
+  --studio-bg: linear-gradient(180deg, #bfdff7 0%, #d9edfb 42%, #eff7fe 100%);
   --glow-hero: color-mix(in srgb, var(--accent) 30%, transparent);
   --glass-bg: color-mix(in srgb, var(--md-surface) 78%, transparent);
   --glass-blur: saturate(1.4) blur(16px);
@@ -213,6 +216,9 @@ html.dark {
     var(--accent)
   );
   --on-raised: var(--on-accent); /* dark raised button is gold accent → dark ink reads on it */
+  /* Same wall after dark: deep water rather than sky, so the cream cards and
+     text keep the contrast they have on #100c0a. */
+  --studio-bg: linear-gradient(180deg, #16283a 0%, #101d2b 55%, #0b141d 100%);
   --glow-hero: color-mix(in srgb, var(--accent) 22%, transparent);
   --glass-bg: color-mix(in srgb, var(--md-surface) 70%, transparent);
 }
@@ -7615,6 +7621,11 @@ html:not(.dark) .app-shell.shell-account .panel {
   max-height: 100vh;
   max-height: 100dvh;
   overflow: hidden;
+  /* The wall is painted on the SHELL, not on .tab-main: <main> is capped at
+     680px and centred, so painting there would leave parchment margins down
+     both sides of a wide screen. The shell is full-width and full-height, and
+     the studio hides the bottom nav, so the wash runs edge to edge. */
+  background: var(--studio-bg);
 }
 .tab-main:has(.studio) {
   display: flex;
