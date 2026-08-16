@@ -227,11 +227,13 @@ export function KaraokeView({
             )}
           </span>
           <span className="studio-door-title">{dailyMotto()}</span>
-          <span className="studio-door-sub">
-            {today > 0
-              ? `${formatDuration(today)} practised today — back for more?`
-              : "Your room for the tuner, metronome, scales and pieces — all in one place."}
-          </span>
+          {/* No blurb explaining what the Studio is — the quote carries the page.
+              The only line that earns its place is today's real practice time. */}
+          {today > 0 && (
+            <span className="studio-door-sub">
+              {`${formatDuration(today)} practised today — back for more?`}
+            </span>
+          )}
 
           {(streak > 0 || today > 0 || week > today) && (
             <div className="studio-door-stats">
@@ -311,17 +313,14 @@ export function KaraokeView({
               )}
             </>
           ) : (
-            <>
-              <span className="studio-door-start-hint">A private room — no one watching.</span>
-              <button
-                className="studio-door-start-btn"
-                disabled={descending}
-                onClick={() => startStudio("private")}
-              >
-                Start Studio
-                <ChevronRightIcon />
-              </button>
-            </>
+            <button
+              className="studio-door-start-btn"
+              disabled={descending}
+              onClick={() => startStudio("private")}
+            >
+              Start Studio
+              <ChevronRightIcon />
+            </button>
           )}
         </div>
       </div>
