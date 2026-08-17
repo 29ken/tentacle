@@ -573,6 +573,11 @@ function hide(base: CSSProperties, chrome: boolean): CSSProperties {
 /**
  * Hidden means INVISIBLE AND INERT, never un-laid-out: the whole point of the early mount is that
  * the engraving inside has a real full-screen box to lay out against before it is ever shown.
+ *
+ * The stage owns 1000–1003 (this backdrop, then its own chrome). Anything that must be ANSWERED
+ * over the music — the tune check that Play live can open — belongs above that, on the app's
+ * "over a reader" tier (1100); below it, the prompt opens behind the sheet and the press that
+ * summoned it looks like a dead button.
  */
 const overlayStyle = (open: boolean): CSSProperties => ({
   position: "fixed",

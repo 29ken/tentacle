@@ -36,7 +36,14 @@ const veil: CSSProperties = {
   alignItems: "center",
   justifyContent: "center",
   padding: 16,
-  zIndex: 80,
+  // ABOVE the full-screen sheet, not merely above the page. Where there is notation the run is
+  // played on `PerformStage` — an opaque fixed overlay at z-index 1000 whose own chrome climbs to
+  // 1003 — and Play live is pressed while it is already up. At z-index 80 this card opened
+  // UNDERNEATH the music: the press appeared to do nothing, the run sat held waiting on a button
+  // nobody could see, and since only that button records the check, it was due again on the very
+  // next press — a permanently dead Play live. 1100 is the app's "over a reader" tier (the age
+  // gate, the sheet-prefs sheet, the crop editor), which is exactly what this is.
+  zIndex: 1100,
 };
 const card: CSSProperties = { maxWidth: 380, width: "100%" };
 
