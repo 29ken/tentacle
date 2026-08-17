@@ -20,7 +20,13 @@ export type ImslpCaptureStatus = "saved" | "files" | "cancelled";
 
 interface NativeResult {
   status: ImslpCaptureStatus;
-  /** Base64 of the downloaded file — present only when status is "saved". */
+  /** file:// URL of the downloaded file — present when status is "saved". This is how a
+   *  save arrives now: a path costs nothing to send, and the JS side reads the bytes out of
+   *  the file itself. */
+  path?: string;
+  /** Base64 of the downloaded file — the OLD hand-off, kept only so a JS bundle running on
+   *  a shell built before the path existed still imports rather than silently dropping the
+   *  score. It is also the thing that froze a big scan; nothing new should reach for it. */
   base64?: string;
   filename?: string;
   mimeType?: string;
@@ -59,13 +65,17 @@ export function nativeCaptureAvailable(): boolean {
 
 export interface CaptureOutcome {
   status: ImslpCaptureStatus;
-  /** Downloaded bytes, ready for captureBytes — present only when status is "saved". */
-  bytes?: Uint8Array;
+  /** Where the download landed — present on "saved". Read it with `readFileBytes`, and
+   *  delete it once the import has taken it. */
+  path?: string;
+  /** Downloaded bytes, only on the legacy base64 hand-off (see `NativeResult.base64`). */
+  bytes?: Uint8Array<ArrayBuffer>;
   filename?: string;
 }
 
 /** Present IMSLP's page and capture a download. Returns null off iOS (fall back to the
- *  iframe). On "saved" the bytes are decoded and ready to route through captureBytes. */
+ *  iframe). On "saved" the file is on disk at `path`, ready to read and route through
+ *  captureBytes — the download is NOT carried back through the bridge as bytes. */
 export async function presentImslpCapture(
   url: string,
   title?: string,
@@ -73,6 +83,9 @@ export async function presentImslpCapture(
   const plugin = get();
   if (!plugin) return null;
   const res = await plugin.present({ url, title });
+  if (res.status === "saved" && res.path) {
+    return { status: "saved", path: res.path, filename: res.filename };
+  }
   if (res.status === "saved" && res.base64) {
     return { status: "saved", bytes: bytesFromBase64(res.base64), filename: res.filename };
   }

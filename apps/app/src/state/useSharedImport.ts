@@ -28,6 +28,7 @@ import { useEffect, useRef } from "react";
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { App as CapApp } from "@capacitor/app";
 import { Filesystem } from "@capacitor/filesystem";
+import { readFileBytes } from "./fileBytes.ts";
 import { usePendingShare } from "./usePendingShare.ts";
 import { extractSharedVideo } from "../lessons/videoImport.ts";
 import { MAX_UPLOAD_MB } from "../api/lessons.ts";
@@ -53,14 +54,11 @@ function extType(name: string): string {
   return VIDEO.test(name) ? "video/mp4" : "audio/mp4";
 }
 
-/** Read a shared file out of the Inbox as raw bytes. The explicit `<ArrayBuffer>` matters:
- *  a bare `Uint8Array` widens to `ArrayBufferLike`, which is not a valid `BlobPart` and so
- *  cannot be handed to `new File([...])` on the lesson path. */
+/** Read a shared file out of the Inbox as raw bytes. Goes through the file scheme rather
+ *  than base64 (see state/fileBytes.ts) — the same round-trip that froze a big IMSLP scan is
+ *  waiting here for anyone who shares a large PDF into the app. */
 async function readShared(path: string): Promise<Uint8Array<ArrayBuffer> | null> {
-  const res = await Filesystem.readFile({ path });
-  const b64 = typeof res.data === "string" ? res.data : "";
-  if (!b64) return null;
-  return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  return readFileBytes(path);
 }
 
 /**
@@ -82,7 +80,9 @@ async function handleSharedScore(path: string, name: string): Promise<boolean> {
     import("../library/pdfjs.ts"),
   ]);
   const title = name.replace(/\.[^.]+$/, "");
-  const res = await captureBytes(bytes, name, { title, source: "file" }, pdfMeta);
+  // `path` too: the shared file is already on disk, so a PDF is pinned by copying it rather
+  // than re-encoding the whole thing to base64 to push back over the bridge.
+  const res = await captureBytes(bytes, name, { title, source: "file" }, pdfMeta, path);
   if (res.error) {
     console.warn("[tentacle] shared score import failed:", res.error);
     return false;

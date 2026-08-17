@@ -56,12 +56,15 @@ describe("handleSharedUrl — a shared PDF", () => {
 
     await handleSharedUrl("file:///Inbox/Bach%20Partita.pdf", onScore);
 
-    // Titled from the filename, with the extension dropped and the escape decoded.
+    // Titled from the filename, with the extension dropped and the escape decoded. The
+    // shared file's own path goes along too, so the capture can pin it by copying the file
+    // instead of pushing the whole thing back over the bridge as base64.
     expect(captureBytes).toHaveBeenCalledWith(
       expect.any(Uint8Array),
       "Bach Partita.pdf",
       expect.objectContaining({ title: "Bach Partita", source: "file" }),
       expect.anything(),
+      "file:///Inbox/Bach%20Partita.pdf",
     );
     expect(openReader).toHaveBeenCalledWith({ id: "abc" });
     expect(onScore).toHaveBeenCalled();

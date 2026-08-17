@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
-import { base64FromBytes, bytesFromBase64, hashBytes, useImports } from "../state/useImports.ts";
+import { base64FromBytes, hashBytes, useImports } from "../state/useImports.ts";
 import { loadPdf, type PdfDoc } from "./pdfjs.ts";
 import { jpegPagesToPdf, type JpegPage } from "./scan/pdfEncode.ts";
 import { PageOrganizer, type PageOp } from "./reader/PageOrganizer.tsx";
@@ -1167,15 +1167,18 @@ export function PdfReader({
     setLoading(true);
     setError(null);
     void (async () => {
-      const b64 = await useImports.getState().readBase64(importId);
+      // Raw bytes, not base64: a big scan reaching pdf.js through `atob` and a per-byte loop
+      // costs three extra copies of the whole file and freezes the reader before it can draw
+      // anything. This is the same read the import path does — see state/fileBytes.ts.
+      const bytes = await useImports.getState().readBytes(importId);
       if (cancelled) return;
-      if (!b64) {
+      if (!bytes) {
         setError("This score isn't saved on this device.");
         setLoading(false);
         return;
       }
       try {
-        const doc = await loadPdf(bytesFromBase64(b64));
+        const doc = await loadPdf(bytes);
         if (cancelled) {
           void doc.loadingTask.destroy();
           return;

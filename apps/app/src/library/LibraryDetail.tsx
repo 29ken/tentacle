@@ -213,33 +213,50 @@ export function LibraryDetail({
     setSaving(true);
     setSaveError(null);
     try {
-      const [{ presentImslpCapture }, { captureBytes }, { pdfMeta }] = await Promise.all([
-        import("./imslpCapture.ts"),
-        import("./importCapture.ts"),
-        import("./pdfjs.ts"),
-      ]);
+      const [{ presentImslpCapture }, { captureBytes }, { pdfMeta }, { deleteFileAt, readFileBytes }] =
+        await Promise.all([
+          import("./imslpCapture.ts"),
+          import("./importCapture.ts"),
+          import("./pdfjs.ts"),
+          import("../state/fileBytes.ts"),
+        ]);
       const outcome = await presentImslpCapture(url, score.title);
       if (outcome === null) {
         setExternalOpen(true); // no native capture on this platform — read it in-page
         return;
       }
-      if (outcome.status !== "saved" || !outcome.bytes) return; // saved-to-Files / cancelled
-      const res = await captureBytes(
-        outcome.bytes,
-        outcome.filename ?? `${score.title}.pdf`,
-        {
-          title: score.title,
-          composer: score.composer,
-          source: "imslp",
-          ext_id: score.ext_id,
-          workUid: score.uid,
-          externalUrl: score.external_url,
-          license: score.license,
-        },
-        pdfMeta,
-      );
-      if (res.savedImport) setReadingImport(res.savedImport);
-      else if (res.error) setSaveError(res.error);
+      if (outcome.status !== "saved") return; // saved-to-Files / cancelled
+      try {
+        // The download comes back as a FILE. Reading it here streams the bytes in as one
+        // ArrayBuffer; the scan never becomes a JavaScript string, which is what used to
+        // take the app down on anything the size of a real IMSLP scan.
+        const bytes = outcome.bytes ?? (outcome.path ? await readFileBytes(outcome.path) : null);
+        if (!bytes) {
+          setSaveError("Couldn't read the downloaded score.");
+          return;
+        }
+        const res = await captureBytes(
+          bytes,
+          outcome.filename ?? `${score.title}.pdf`,
+          {
+            title: score.title,
+            composer: score.composer,
+            source: "imslp",
+            ext_id: score.ext_id,
+            workUid: score.uid,
+            externalUrl: score.external_url,
+            license: score.license,
+          },
+          pdfMeta,
+          outcome.path,
+        );
+        if (res.savedImport) setReadingImport(res.savedImport);
+        else if (res.error) setSaveError(res.error);
+      } finally {
+        // The native side deliberately stops tracking the download once it hands the path
+        // over, so clearing it is ours — imported, failed, or unreadable, nothing else will.
+        if (outcome.path) await deleteFileAt(outcome.path);
+      }
     } catch (e) {
       setSaveError(e instanceof Error ? e.message : "Couldn't save the score.");
     } finally {

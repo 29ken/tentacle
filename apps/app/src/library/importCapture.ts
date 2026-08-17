@@ -63,12 +63,18 @@ export type PdfMetaFn = (
  * Capture raw bytes into the app (used by the native IMSLP capture, which hands back
  * bytes, not a File). `pdfMeta` is only invoked for PDFs. Never throws for an expected
  * outcome — a bad file or a failed server import comes back as `result.error`.
+ *
+ * `srcUri` is the file those bytes were read from, when there is one. Pass it: a PDF is then
+ * pinned by copying the file, instead of re-encoding the whole thing to base64 to push back
+ * over the bridge. The caller still needs the bytes here (the id is a content hash, and
+ * pdf.js has to measure page one), but only once and only as an ArrayBuffer.
  */
 export async function captureBytes(
   bytes: Uint8Array,
   filename: string,
   meta: CaptureMeta,
   pdfMeta: PdfMetaFn,
+  srcUri?: string,
 ): Promise<CaptureResult> {
   const format = sniffFormat(bytes);
 
@@ -80,24 +86,29 @@ export async function captureBytes(
     } catch {
       return { format, error: "That PDF couldn't be opened." };
     }
-    const saved = await useImports.getState().add(
-      {
-        id,
-        kind: "pdf",
-        title: meta.title,
-        composer: meta.composer,
-        source: meta.source,
-        ext_id: meta.ext_id,
-        workUid: meta.workUid,
-        externalUrl: meta.externalUrl,
-        license: meta.license,
-        byteSize: bytes.length,
-        pageCount: pages.pageCount,
-        intrinsicW: pages.intrinsicW,
-        intrinsicH: pages.intrinsicH,
-      },
-      base64FromBytes(bytes),
-    );
+    const row = {
+      id,
+      kind: "pdf" as const,
+      title: meta.title,
+      composer: meta.composer,
+      source: meta.source,
+      ext_id: meta.ext_id,
+      workUid: meta.workUid,
+      externalUrl: meta.externalUrl,
+      license: meta.license,
+      byteSize: bytes.length,
+      pageCount: pages.pageCount,
+      intrinsicW: pages.intrinsicW,
+      intrinsicH: pages.intrinsicH,
+    };
+    // When the file is still on disk (an IMSLP download, a shared PDF) pin it by COPYING it.
+    // `base64FromBytes` would build a string a third larger than the scan and hand it back
+    // across the bridge to be decoded and written — on a 40 MB scan that alone is enough to
+    // hang the app. Bytes that only ever existed in JS (a page edit) have no file to copy.
+    const store = useImports.getState();
+    const saved = srcUri
+      ? await store.addFile(row, srcUri)
+      : await store.add(row, base64FromBytes(bytes));
     return saved
       ? { format, savedImport: saved }
       : { format, error: "Couldn't save the file on this device." };
