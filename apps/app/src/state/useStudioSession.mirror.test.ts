@@ -1,0 +1,107 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+/**
+ * The clock's survival across a swipe-out, tested against a fake native
+ * filesystem (the durable tier is device-only — see studioMirror).
+ *
+ * What this pins down is the bug it was written for: iOS may drop the WebView's
+ * localStorage when the app is force-quit, and the studio came back reading
+ * "practised today 0:00" and counted the day a second time. The minutes were
+ * never lost — they had been pushed to the account — but the phone could only
+ * get them back over the network, and the number it showed until then was wrong.
+ */
+const { files } = vi.hoisted(() => ({ files: new Map<string, string>() }));
+
+vi.mock("@capacitor/core", () => ({ Capacitor: { isNativePlatform: () => true } }));
+vi.mock("@capacitor/filesystem", () => ({
+  Directory: { Data: "DATA" },
+  Encoding: { UTF8: "utf8" },
+  Filesystem: {
+    readFile: ({ path }: { path: string }) =>
+      files.has(path) ? Promise.resolve({ data: files.get(path) }) : Promise.reject(new Error("ENOENT")),
+    writeFile: ({ path, data }: { path: string; data: string }) => {
+      files.set(path, data);
+      return Promise.resolve();
+    },
+    deleteFile: ({ path }: { path: string }) => {
+      files.delete(path);
+      return Promise.resolve();
+    },
+  },
+}));
+vi.mock("../api/student.ts", () => ({ recordStudioSession: vi.fn().mockResolvedValue(true) }));
+
+import { emptyTotals, todayMs } from "./studioTime.ts";
+import { hydrateFromMirror, useStudioSession } from "./useStudioSession.ts";
+
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+/** What a force-quit can do to a WebView: the storage goes, the process restarts
+ *  with an empty store, and only the durable copy is still standing.
+ *
+ *  There is no localStorage in this runner at all, which is the scenario itself:
+ *  every assertion below runs against a store whose localStorage tier is doing
+ *  nothing — so it is the durable copy alone that answers, exactly as on a phone
+ *  that lost (or could never write) its WebView storage. */
+function restartWithNoWebViewStorage(): void {
+  useStudioSession.setState({ totals: emptyTotals(), breakTotals: emptyTotals() });
+}
+
+beforeEach(() => {
+  files.clear();
+  restartWithNoWebViewStorage();
+});
+
+describe("useStudioSession — the durable copy of practice time", () => {
+  it("puts today's practice back on the clock after the storage is dropped", async () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(15 * 60_000);
+    useStudioSession.getState().flush(); // backgrounding — what a swipe-out does first
+    await settle();
+
+    restartWithNoWebViewStorage();
+    expect(todayMs(useStudioSession.getState().totals)).toBe(0);
+
+    await hydrateFromMirror();
+    expect(todayMs(useStudioSession.getState().totals)).toBe(15 * 60_000);
+    expect(useStudioSession.getState().totals.lifetimeMs).toBe(15 * 60_000);
+  });
+
+  it("keeps the day's break time too", async () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().startBreak();
+    useStudioSession.getState().resume(); // banks the break, forces a flush
+    await settle();
+    const banked = useStudioSession.getState().breakTotals.lifetimeMs;
+
+    restartWithNoWebViewStorage();
+    await hydrateFromMirror();
+    expect(useStudioSession.getState().breakTotals.lifetimeMs).toBe(banked);
+  });
+
+  it("never shrinks what the device already has", async () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(5 * 60_000);
+    useStudioSession.getState().flush();
+    await settle();
+    // The session carried on after that write — the mirror is a minute behind.
+    useStudioSession.getState().accrue(10 * 60_000);
+
+    await hydrateFromMirror();
+    expect(todayMs(useStudioSession.getState().totals)).toBe(15 * 60_000);
+  });
+
+  it("re-reads it, unchanged, however many times it is asked", async () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(15 * 60_000);
+    useStudioSession.getState().flush();
+    await settle();
+
+    restartWithNoWebViewStorage();
+    await hydrateFromMirror();
+    const once = useStudioSession.getState().totals;
+    await hydrateFromMirror();
+    // Identity, not just equality: a repeat restore must not re-render the app.
+    expect(useStudioSession.getState().totals).toBe(once);
+  });
+});
