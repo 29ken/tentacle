@@ -126,6 +126,7 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     await migrateLegacyToken();
     const token = await getToken();
     let user = get().user;
+    let recovered = false;
     if (token && !user) {
       // The localStorage profile was evicted (iOS can wipe WebView storage on a
       // full kill); restore it from the durable Keychain copy so the still-valid
@@ -134,10 +135,30 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
       if (blob) {
         try {
           user = JSON.parse(blob) as Profile;
+          recovered = true;
         } catch {
           /* corrupt blob → stay signed out */
         }
       }
+    }
+    if (recovered && user) {
+      // Whatever evicted the profile evicted the scope marker with it, so
+      // accountScope resolved this boot as ANONYMOUS (it peeks the very key that
+      // went missing). Point it back at the account before anything reads or
+      // writes personal data — otherwise the whole run accrues into the
+      // anonymous buckets, and that work is orphaned on the next launch, when
+      // the scope resolves properly again: adoption only runs when no scope was
+      // ever saved, and absorption only on an explicit sign-in. Practice time
+      // was the visible cost — the studio clock reading 0:00 after a swipe-out
+      // even though the account had the minutes (see state/studioMirror, which
+      // restores them from disk once this points at the right account).
+      //
+      // Ordering matches signIn(): the scope switches BEFORE effects see the
+      // token, so the syncs merge the right local state. saveUser puts the
+      // profile back in localStorage too, so the next boot resolves the scope
+      // synchronously and never reaches this path at all.
+      saveUser(user);
+      accountScope.switchTo(user.username);
     }
     set({ token, user, hydrated: true });
   },
