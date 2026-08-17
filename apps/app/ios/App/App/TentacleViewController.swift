@@ -960,8 +960,15 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
         let name = suggestedFilename.isEmpty ? "score.pdf" : suggestedFilename
         downloadName = name
         // WKDownload refuses an existing path, so a UUID makes it certainly free.
+        //
+        // The name on disk is the UUID ALONE, not the IMSLP one. This path is handed to the
+        // JS side and fetched back through Capacitor's file scheme, whose URL is built by
+        // plain string concatenation — a '#' or '?' anywhere in an IMSLP filename would cut
+        // the URL short and the score would read as missing. The human name travels
+        // separately (`downloadName`), so nothing is lost by keeping the on-disk one dull.
+        let ext = (name as NSString).pathExtension
         let dest = FileManager.default.temporaryDirectory
-            .appendingPathComponent("imslp-\(UUID().uuidString)-\(name)")
+            .appendingPathComponent("imslp-\(UUID().uuidString).\(ext.isEmpty ? "pdf" : ext)")
         let stale = downloadURL
         downloadURL = dest
         completionHandler(dest)
@@ -1116,13 +1123,28 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
         guard let vc = topVC(), let fileURL = downloadURL else { return }
         let sheet = UIAlertController(title: downloadName, message: nil, preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: "Save to Tentacle", style: .default) { _ in
-            guard let data = try? Data(contentsOf: fileURL) else {
-                self.finish(["status": "cancelled"])
-                return
-            }
+            // Hand over the FILE, not its bytes.
+            //
+            // This used to read the whole download and resolve with `base64EncodedString()`.
+            // On a small part that is invisible; on a real IMSLP scan it is a freeze. A 40 MB
+            // `Data` plus a 53 MB base64 String, both built on the MAIN thread inside this
+            // handler, then serialised through the bridge and evaluated into the web view —
+            // which decoded it back with `atob` and a 40-million-iteration loop, and encoded
+            // it AGAIN to write it out. The dismissal requested just below could not animate
+            // while any of that ran, so the IMSLP page stayed on screen with a ✕ that did
+            // nothing, and the web content process was usually memory-killed before the end.
+            //
+            // A path costs nothing to send. The JS side reads the bytes over Capacitor's own
+            // file scheme and copies the file into place, so the scan never becomes a string.
+            //
+            // Clearing `downloadURL` first is what keeps it: `finish` deletes whatever is
+            // still tracked there, and JS has not read the file yet. Cleanup moves to the JS
+            // side, which knows when it is actually done with it.
+            let path = fileURL.absoluteString
+            self.downloadURL = nil
             self.finish([
                 "status": "saved",
-                "base64": data.base64EncodedString(),
+                "path": path,
                 "filename": self.downloadName,
                 "mimeType": "application/pdf",
             ])
@@ -1142,11 +1164,20 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
         vc.present(sheet, animated: true)
     }
 
-    /// Resolve the JS call exactly once, dismiss the webview, and delete the temp file.
+    /// Dismiss the webview, delete any temp file still ours, and resolve the JS call — the
+    /// call at most once, the teardown every time.
+    ///
+    /// The teardown used to sit BEHIND the `pendingCall` guard, which made ✕ a dead button
+    /// the moment a save had resolved: `closeTapped` came straight back here, found no call,
+    /// and returned having touched nothing. So if the dismissal below had not actually
+    /// landed — and while a 40 MB scan was being base64'd through the bridge it could not —
+    /// the player was sealed inside the IMSLP webview with the only way out disabled.
+    /// Closing a view has nothing to do with whether a promise is still outstanding, so it
+    /// no longer asks. `webVC` is likewise left alone rather than nil'd: it is weak, so it
+    /// clears itself once the controller is really gone, and until then a second ✕ can still
+    /// reach the thing that is still on screen.
     private func finish(_ result: [String: Any]) {
         DispatchQueue.main.async {
-            guard let call = self.pendingCall else { return }
-            self.pendingCall = nil
             // Stop observing before the views go: a KVO token outliving its object is the
             // one way this teardown can crash.
             self.pageProgressObs = nil
@@ -1155,11 +1186,12 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
             self.previewVC = nil
             // Dismissing the webview takes the preview (presented over it) with it.
             self.webVC?.dismiss(animated: true)
-            self.webVC = nil
             if let url = self.downloadURL {
                 try? FileManager.default.removeItem(at: url)
                 self.downloadURL = nil
             }
+            guard let call = self.pendingCall else { return }
+            self.pendingCall = nil
             call.resolve(result)
         }
     }
