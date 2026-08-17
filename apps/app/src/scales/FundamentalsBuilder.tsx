@@ -60,30 +60,67 @@ const MAX_BPM = 208;
  *  nobody scrolls past the first screen; the count line says what was left off. */
 const MAX_HITS = 40;
 
+/** The offered start octave nearest `want`, since not every register fits every
+ *  instrument. `ExerciseComposer` clamps the same way when the dials move. */
+function nearestOctave(options: readonly number[], want: number): number {
+  if (options.length === 0) return want;
+  return options.reduce((best, o) => (Math.abs(o - want) < Math.abs(best - want) ? o : best));
+}
+
+/**
+ * The exercise the "Build your own" dials describe the moment they open.
+ *
+ * Shared with `ExerciseComposer`'s own initial state, on purpose: the composer only
+ * reports itself when a control actually moves (see the note on its effect), so if these
+ * two disagreed the preview would show one exercise while the dials read another until
+ * something was touched.
+ */
+function composerDefaults(instrumentId: string): SheetExercise {
+  const rootName = instrumentSpec(instrumentId).defaultRoot;
+  const octaves = 1;
+  const fits = playableStartOctaves(rootByName(rootName), octaves, instrumentById(instrumentId));
+  return {
+    family: "scales",
+    rootName,
+    typeId: defaultTypeFor("scales"),
+    octaves,
+    startOctave: nearestOctave(fits, 4),
+    direction: "up",
+  };
+}
+
 /**
  * Generate a fundamentals SHEET and save it to the library.
  *
  * THE SHAPE OF THIS SCREEN, and the reasoning it is built on.
  *
- * 1. IT NEVER OPENS AS A FORM. The generator can build thousands of exercises, and a
- *    student who does not already know what they want cannot be helped by being shown
- *    that — they pick the default forever. So the first thing on screen is at most
- *    three ready-made rows (see `recommend.ts`, which reads the foundation ladder, the
- *    routines and the student model), each already a complete sheet. An empty search
- *    box is the emptiest possible first screen, so it sits BELOW them, never above.
+ * 1. IT OPENS ON THE SEARCH (Ken, 2026-08-17: "it straight up goes to the find an
+ *    exercise search bar kind of place"). Fundamentals is a thing you come here to LOOK
+ *    UP, so the box you type into is the first thing on screen rather than a disclosure
+ *    you have to notice and open. It still never opens as a *form*: an empty search box
+ *    is the emptiest possible first screen, so while nothing has been typed the results
+ *    are preceded by at most three ready-made rows (see `recommend.ts`, which reads the
+ *    foundation ladder, the routines and the student model) and followed by the corpus
+ *    itself, so there is always something to tap.
  *
- * 2. WHAT AND HOW ARE DIFFERENT QUESTIONS, and this is the split the screen turns on.
+ * 2. FIND AND SHEET ARE TWO STEPS, not one long page. Picking swaps the list for the
+ *    sheet it made — preview, tempo, shaping, Save — so the save button is never forty
+ *    search hits below the row you tapped, and "← Find another" comes back to the same
+ *    query you left. (`step`.)
+ *
+ * 3. WHAT AND HOW ARE DIFFERENT QUESTIONS, and this is the split the screen turns on.
  *    *What* to play — root, type, octaves, register — is a lookup: there is a finite,
  *    named corpus of them (`catalogue.ts`) and you find yours by typing "g maj 3".
  *    *How* to play it — rhythm, note order, bowing, repeats (`shaping.ts`) — is not a
  *    lookup at all; it is a shaping laid over whatever you found. Splitting them that
  *    way is what stops the two halves from being the same form twice: search does not
  *    duplicate the dials, and the dials do not have to re-enumerate the corpus.
- *    So the order down the page is: what → how → save.
  *
- * 3. "BUILD YOUR OWN" IS THE ESCAPE HATCH, not the main road. The catalogue enumerates
- *    what a teacher assigns; the full dials reach what it deliberately left out (a
- *    Locrian arpeggio, a five-octave run). It stays folded away.
+ * 4. "BUILD YOUR OWN" IS THE ESCAPE HATCH, not the main road — and it is phrased as one:
+ *    it sits under the results as *"Can't find what you're looking for?"*, which is the
+ *    only moment anyone wants it. The catalogue enumerates what a teacher assigns; the
+ *    full dials reach what it deliberately left out (a Locrian arpeggio, a five-octave
+ *    run). It marks itself when the search comes back empty.
  *
  * THERE IS NO PLAY LIVE HERE, deliberately. Deciding what to practise and practising it
  * are different acts; performing belongs on the saved sheet, in the reader, where every
@@ -138,11 +175,23 @@ export function FundamentalsBuilder({
     [runs, ladderActive, ladderCleared, strings, weakestSkill],
   );
 
-  // What is on the page right now. Seeded from the first recommendation so the screen
-  // is never empty and never opens on a blank form.
-  const [picked, setPicked] = useState<string>(() => recos[0]?.kind ?? "custom");
-  const [exercise, setExercise] = useState<SheetExercise | null>(() => recos[0]?.exercise ?? null);
-  const [bpm, setBpm] = useState(() => recos[0]?.bpm ?? 80);
+  // WHICH STEP you are on: the search, or the sheet a pick made. Opens on the search —
+  // see point 1 in this file's header.
+  const [step, setStep] = useState<"find" | "sheet">("find");
+  // Whether this sheet came from the dials rather than the list. The dials then stay on
+  // screen above the preview, because in that case they ARE the choice.
+  const [built, setBuilt] = useState(false);
+
+  // The query you left behind, held here rather than inside the list so that coming back
+  // from a sheet lands on the same hits instead of an empty box.
+  const [text, setText] = useState("");
+  const [group, setGroup] = useState<CatalogueGroup | null>(null);
+
+  // What is on the sheet right now. Nothing until something is picked: the first screen
+  // is the search, so there is no selection to seed and no form to default.
+  const [picked, setPicked] = useState<string | null>(null);
+  const [exercise, setExercise] = useState<SheetExercise | null>(null);
+  const [bpm, setBpm] = useState(80);
   // Null = "whatever this sheet is called by default"; typing pins a name.
   const [customTitle, setCustomTitle] = useState<string | null>(null);
   // HOW to play it. Deliberately NOT reset when the exercise changes: having settled
@@ -168,6 +217,8 @@ export function FundamentalsBuilder({
     setExercise(reco.exercise);
     setBpm(reco.bpm);
     setCustomTitle(null);
+    setBuilt(false);
+    setStep("sheet");
   };
 
   const applyEntry = (entry: CatalogueEntry) => {
@@ -175,6 +226,20 @@ export function FundamentalsBuilder({
     setExercise(entry.exercise);
     setBpm(entry.bpm);
     setCustomTitle(null);
+    setBuilt(false);
+    setStep("sheet");
+  };
+
+  // "Can't find what you're looking for?" — the dials, seeded with exactly what they
+  // themselves open on (`composerDefaults`) so the preview is right from the first frame
+  // rather than blank until a control is touched.
+  const buildYourOwn = () => {
+    setPicked("custom");
+    setExercise(composerDefaults(instrumentId));
+    setBpm(80);
+    setCustomTitle(null);
+    setBuilt(true);
+    setStep("sheet");
   };
 
   // The preview copy omits the tempo mark, so dragging the slider does not re-engrave
@@ -184,70 +249,71 @@ export function FundamentalsBuilder({
   const [listenBeat, setListenBeat] = useState<number | null>(null);
   const listenRef = useRef<ListenHandle>(null);
 
-  const [browseOpen, setBrowseOpen] = useState(false);
   const [shapeOpen, setShapeOpen] = useState(false);
-  const [customOpen, setCustomOpen] = useState(false);
   const howSummary = shapingSummary(shaping);
 
+  // --- STEP 1: find it ------------------------------------------------------------
+  if (step === "find") {
+    return (
+      <div className="panel">
+        <FindExercise
+          instrumentId={instrumentId}
+          recos={recos}
+          picked={picked}
+          text={text}
+          onText={setText}
+          group={group}
+          onGroup={setGroup}
+          onPickReco={applyReco}
+          onPickEntry={applyEntry}
+          onBuildYourOwn={buildYourOwn}
+        />
+      </div>
+    );
+  }
+
+  // --- STEP 2: the sheet it made --------------------------------------------------
   return (
     <div className="panel">
-      {/* --- 1. for you ----------------------------------------------------------
-          Short names, one compact line of substance under each. A beginner reads
-          three rows and taps one; nobody has to know what a Dorian mode is to start. */}
-      <div className="row" style={{ flexDirection: "column", alignItems: "stretch", gap: 6 }}>
-        {recos.map((reco) => (
-          <button
-            key={reco.kind}
-            type="button"
-            className="tonal"
-            // `display: block` on purpose: `.tonal` is a flex button, so without it the
-            // name, the exercise and the reason lay out as three COLUMNS and the short
-            // labels wrapped mid-word ("Warm-" / "up") — which read as long names.
-            style={{
-              display: "block",
-              textAlign: "left",
-              padding: "10px 12px",
-              outline: picked === reco.kind ? "2px solid var(--md-primary)" : undefined,
+      {/* Back to the list, with the query intact. The screen's own bar steps out to the
+          library, so this one has to say what it goes back TO, not just "Back". Wrapped in
+          a block because both `.text-btn` and `.advanced-toggle` are inline-flex — left
+          bare, the "How to play it" pill sits beside it on the same line. */}
+      <div>
+        <button
+          type="button"
+          className="text-btn"
+          style={{ padding: 0 }}
+          onClick={() => setStep("find")}
+        >
+          ← Find another exercise
+        </button>
+      </div>
+
+      {/* Built by hand: the dials sit above the preview, since they are the choice. */}
+      {built && (
+        <>
+          <p className="hint" style={{ marginTop: 6, marginBottom: 8 }}>
+            Your own exercise — turn the dials and the sheet below follows.
+          </p>
+          <ExerciseComposer
+            instrumentId={instrumentId}
+            strings={strings}
+            onChange={(ex) => {
+              setPicked("custom");
+              setExercise(ex);
+              setCustomTitle(null);
             }}
-            onClick={() => applyReco(reco)}
-          >
-            <strong style={{ display: "block" }}>{reco.label}</strong>
-            <span style={{ display: "block" }}>{reco.detail}</span>
-            <span className="hint" style={{ display: "block", margin: 0 }}>
-              {reco.why}
-            </span>
-          </button>
-        ))}
-      </div>
+          />
+        </>
+      )}
 
-      {/* --- 2. WHAT: find it in the corpus -------------------------------------- */}
-      <button
-        type="button"
-        className={`advanced-toggle ${browseOpen ? "open" : ""}`}
-        aria-expanded={browseOpen}
-        style={{ marginTop: 8 }}
-        onClick={() => setBrowseOpen((o) => !o)}
-      >
-        Find an exercise
-        <ChevronRightIcon />
-      </button>
-      <div className={`advanced-panel ${browseOpen ? "open" : ""}`}>
-        <div className="advanced-inner">
-          {browseOpen && (
-            <CatalogueSearch
-              instrumentId={instrumentId}
-              pickedId={picked.startsWith("cat:") ? picked.slice(4) : null}
-              onPick={applyEntry}
-            />
-          )}
-        </div>
-      </div>
-
-      {/* --- 3. HOW: shape what you found ---------------------------------------- */}
+      {/* --- HOW: shape what you found ------------------------------------------- */}
       <button
         type="button"
         className={`advanced-toggle ${shapeOpen ? "open" : ""}`}
         aria-expanded={shapeOpen}
+        style={{ marginTop: 10 }}
         onClick={() => setShapeOpen((o) => !o)}
       >
         {howSummary ? `How to play it · ${howSummary}` : "How to play it"}
@@ -259,30 +325,6 @@ export function FundamentalsBuilder({
             shaping={shaping}
             family={exercise?.family ?? "scales"}
             onChange={setShaping}
-          />
-        </div>
-      </div>
-
-      {/* --- 4. the escape hatch -------------------------------------------------- */}
-      <button
-        type="button"
-        className={`advanced-toggle ${customOpen ? "open" : ""}`}
-        aria-expanded={customOpen}
-        onClick={() => setCustomOpen((o) => !o)}
-      >
-        Build your own
-        <ChevronRightIcon />
-      </button>
-      <div className={`advanced-panel ${customOpen ? "open" : ""}`}>
-        <div className="advanced-inner">
-          <ExerciseComposer
-            instrumentId={instrumentId}
-            strings={strings}
-            onChange={(ex) => {
-              setPicked("custom");
-              setExercise(ex);
-              setCustomTitle(null);
-            }}
           />
         </div>
       </div>
@@ -360,35 +402,61 @@ export function FundamentalsBuilder({
 }
 
 /**
- * Look an exercise up by name — the WHAT half.
+ * Look an exercise up by name — the WHAT half, and the screen you land on.
  *
- * The corpus is built on first open and memoised per instrument (`catalogueFor`), so
- * the cost is paid once, by someone who has actually asked to browse, rather than by
- * everyone who opens the screen to tap a recommendation.
+ * The corpus is built on first render and memoised per instrument (`catalogueFor`), and
+ * a cellist never pays for the violin one. That cost moved from "someone opened the
+ * browser" to "someone opened Fundamentals" when the search became the landing screen;
+ * it is ~500 arithmetic-only entries, no notation, so it is a frame at most.
+ *
+ * While the box is empty the list is not: the recommendations come first (an empty search
+ * box is a terrible first screen, and a beginner who does not know what a Dorian mode is
+ * still has three rows to tap), then the corpus in its own musically-sensible order. So
+ * nothing here requires you to know the name of the thing you want.
  */
-function CatalogueSearch({
+function FindExercise({
   instrumentId,
-  pickedId,
-  onPick,
+  recos,
+  picked,
+  text,
+  onText,
+  group,
+  onGroup,
+  onPickReco,
+  onPickEntry,
+  onBuildYourOwn,
 }: {
   instrumentId: string;
-  pickedId: string | null;
-  onPick: (entry: CatalogueEntry) => void;
+  recos: Recommendation[];
+  /** The current selection, so returning from a sheet shows which row made it. */
+  picked: string | null;
+  text: string;
+  onText: (t: string) => void;
+  group: CatalogueGroup | null;
+  onGroup: (g: CatalogueGroup | null) => void;
+  onPickReco: (reco: Recommendation) => void;
+  onPickEntry: (entry: CatalogueEntry) => void;
+  onBuildYourOwn: () => void;
 }) {
-  const [text, setText] = useState("");
-  const [group, setGroup] = useState<CatalogueGroup | null>(null);
   const entries = useMemo(() => catalogueFor(instrumentId), [instrumentId]);
   const hits = useMemo(() => searchCatalogue(entries, { text, group }), [entries, text, group]);
+  const pickedId = picked?.startsWith("cat:") ? picked.slice(4) : null;
+  // Nothing asked for yet — so the recommendations are worth the space above the corpus.
+  const browsing = text.trim() === "" && group == null;
 
   return (
     <>
-      <label className="a-ref" style={{ display: "block" }}>
-        Search
+      {/* A COLUMN `.a-ref`, not the default row: the row keeps `white-space: nowrap`, so a
+          label longer than a word ("Find an exercise") cannot break before the box and the
+          two collide. Stacked, the box is also full width, which is what a search field
+          this central should be. */}
+      <label className="a-ref" style={{ flexDirection: "column", alignItems: "stretch", gap: 4 }}>
+        Find an exercise
         <input
           type="search"
           value={text}
           placeholder="g harmonic minor 2 oct"
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => onText(e.target.value)}
         />
       </label>
       <div className="row" style={{ gap: 6, marginTop: 8, flexWrap: "wrap" }}>
@@ -396,7 +464,7 @@ function CatalogueSearch({
           type="button"
           className="tonal"
           style={{ fontSize: 12, outline: group == null ? "2px solid var(--md-primary)" : undefined }}
-          onClick={() => setGroup(null)}
+          onClick={() => onGroup(null)}
         >
           All
         </button>
@@ -406,18 +474,53 @@ function CatalogueSearch({
             type="button"
             className="tonal"
             style={{ fontSize: 12, outline: group === g ? "2px solid var(--md-primary)" : undefined }}
-            onClick={() => setGroup(group === g ? null : g)}
+            onClick={() => onGroup(group === g ? null : g)}
           >
             {g}
           </button>
         ))}
       </div>
 
-      <p className="hint" style={{ marginTop: 8 }}>
+      {/* Short names, one compact line of substance under each. A beginner reads three
+          rows and taps one; nobody has to know a mode's name to start. */}
+      {browsing && recos.length > 0 && (
+        <>
+          <p className="hint" style={{ marginTop: 10, marginBottom: 6 }}>
+            Suggested for you
+          </p>
+          <div className="row" style={{ flexDirection: "column", alignItems: "stretch", gap: 6 }}>
+            {recos.map((reco) => (
+              <button
+                key={reco.kind}
+                type="button"
+                className="tonal"
+                // `display: block` on purpose: `.tonal` is a flex button, so without it
+                // the name, the exercise and the reason lay out as three COLUMNS and the
+                // short labels wrapped mid-word ("Warm-" / "up") — reading as long names.
+                style={{
+                  display: "block",
+                  textAlign: "left",
+                  padding: "10px 12px",
+                  outline: picked === reco.kind ? "2px solid var(--md-primary)" : undefined,
+                }}
+                onClick={() => onPickReco(reco)}
+              >
+                <strong style={{ display: "block" }}>{reco.label}</strong>
+                <span style={{ display: "block" }}>{reco.detail}</span>
+                <span className="hint" style={{ display: "block", margin: 0 }}>
+                  {reco.why}
+                </span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+
+      <p className="hint" style={{ marginTop: 10 }}>
         {hits.length === 0
           ? "Nothing matches — try a key, a quality, or a technique."
           : hits.length > MAX_HITS
-            ? `${hits.length} exercises · showing the first ${MAX_HITS}`
+            ? `${browsing ? "All " : ""}${hits.length} exercises · showing the first ${MAX_HITS}`
             : `${hits.length} exercise${hits.length === 1 ? "" : "s"}`}
       </p>
       <div
@@ -435,7 +538,7 @@ function CatalogueSearch({
               padding: "8px 12px",
               outline: pickedId === entry.id ? "2px solid var(--md-primary)" : undefined,
             }}
-            onClick={() => onPick(entry)}
+            onClick={() => onPickEntry(entry)}
           >
             <strong style={{ display: "block" }}>{entry.name}</strong>
             <span className="hint" style={{ display: "block", margin: 0 }}>
@@ -444,6 +547,27 @@ function CatalogueSearch({
           </button>
         ))}
       </div>
+
+      {/* The escape hatch, at the one moment anyone wants it: under the results, phrased
+          as the question you are asking by then. It marks itself when nothing matched —
+          a failed search is exactly when the dials stop being an advanced option. */}
+      <button
+        type="button"
+        className="tonal"
+        style={{
+          display: "block",
+          textAlign: "left",
+          padding: "10px 12px",
+          marginTop: 12,
+          outline: hits.length === 0 ? "2px solid var(--md-primary)" : undefined,
+        }}
+        onClick={onBuildYourOwn}
+      >
+        <strong style={{ display: "block" }}>Can't find what you're looking for?</strong>
+        <span style={{ display: "block" }}>
+          Build your own — any root, type, register, direction and pattern.
+        </span>
+      </button>
     </>
   );
 }
@@ -613,14 +737,16 @@ function ExerciseComposer({
   strings: readonly { name: string; midi: number }[];
   onChange: (ex: SheetExercise) => void;
 }) {
-  const [family, setFamily] = useState<ExerciseFamily>("scales");
-  // Open on the player's own instrument's key, so a cellist composing a sheet starts
-  // from cello-register C, not violin A.
-  const [rootName, setRootName] = useState(instrumentSpec(instrumentId).defaultRoot);
-  const [typeId, setTypeId] = useState(defaultTypeFor("scales"));
-  const [octaves, setOctaves] = useState(1);
-  const [startOctave, setStartOctave] = useState(4);
-  const [direction, setDirection] = useState<ScaleDirection>("up");
+  // Open on the player's own instrument's key and register, so a cellist composing a
+  // sheet starts from cello-register C, not violin A. The same defaults the caller seeds
+  // the preview with — see `composerDefaults`.
+  const initial = useMemo(() => composerDefaults(instrumentId), [instrumentId]);
+  const [family, setFamily] = useState<ExerciseFamily>(initial.family);
+  const [rootName, setRootName] = useState(initial.rootName);
+  const [typeId, setTypeId] = useState(initial.typeId);
+  const [octaves, setOctaves] = useState(initial.octaves);
+  const [startOctave, setStartOctave] = useState(initial.startOctave);
+  const [direction, setDirection] = useState<ScaleDirection>(initial.direction);
   const [interval, setInterval] = useState<DoubleStopInterval>("thirds");
   const [shiftPattern, setShiftPattern] = useState<ShiftPattern>("shiftReturn");
   const [pedalMidi, setPedalMidi] = useState<number | null>(null);
@@ -645,12 +771,13 @@ function ExerciseComposer({
   // called from an effect rather than from each handler so no control can be added
   // later and quietly forget to report.
   //
-  // THE FIRST RUN IS SKIPPED, which is not a detail. This panel is mounted (collapsed)
-  // from the moment the screen opens, so an unconditional effect fires on mount and
-  // replaces the seeded recommendation with these dials' defaults — the row above
-  // stays highlighted while the preview quietly shows something else. Reporting only
-  // on a real change also means opening "Build your own" to look does not silently
-  // take over the selection; touching a control does.
+  // THE FIRST RUN IS SKIPPED, which is not a detail: reporting on mount would mean the
+  // dials take over the selection merely by being rendered. That mattered when this panel
+  // was mounted collapsed behind a disclosure (it silently replaced the seeded
+  // recommendation, so the highlighted row and the preview disagreed) and it still
+  // matters — the caller seeds the preview with the SAME defaults these dials open on
+  // (`composerDefaults`), so there is nothing for a mount report to add, and a clamp of
+  // `startOctave` below still reports because that is a real change.
   const report = useRef(onChange);
   report.current = onChange;
   const mounted = useRef(false);
