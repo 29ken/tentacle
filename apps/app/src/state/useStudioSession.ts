@@ -26,10 +26,12 @@ import {
   setStudioListenerActiveMs,
   takeStudioObservation,
 } from "./studioListener.ts";
+import { clearStudioMirror, readStudioMirror, writeStudioMirror } from "./studioMirror.ts";
 import {
   addMs,
   BREAK_LIMIT_MS,
   emptyTotals,
+  maxMergeTotals,
   pruneDaily,
   restoreTotals,
   STUDIO_VERSION,
@@ -127,9 +129,22 @@ function loadStored(): StoredTime {
 // need not hit storage that often. Flush at most every 10s, and force a flush on
 // the events that matter (leaving the studio, app backgrounding, a break ending).
 let lastPersist = 0;
+/** The durable mirror is a native file write, so it goes at a slower beat than
+ *  localStorage — a hard kill mid-session can then cost at most this much. Every
+ *  forced flush (backgrounding, leaving, a banked break) writes it regardless,
+ *  and backgrounding is what precedes a swipe-out. */
+const MIRROR_EVERY_MS = 60_000;
+let lastMirror = 0;
 function persistTotals(stored: StoredTime, force = false): void {
-  if (!canStore()) return;
   const now = Date.now();
+  // Durable first, and independently of localStorage: the whole point is that it
+  // outlives storage the WebView is free to drop (see studioMirror), and it must
+  // still be written on a device where localStorage is full or switched off.
+  if (force || now - lastMirror >= MIRROR_EVERY_MS) {
+    lastMirror = now;
+    writeStudioMirror(stored);
+  }
+  if (!canStore()) return;
   if (!force && now - lastPersist < 10_000) return;
   lastPersist = now;
   try {
@@ -138,6 +153,27 @@ function persistTotals(stored: StoredTime, force = false): void {
   } catch {
     /* over quota / disabled — keep the in-memory totals */
   }
+}
+
+/**
+ * Fold the durable copy back in after a boot (and after a scope switch).
+ *
+ * MAX-merged, exactly like the account restore: the mirror is a snapshot of the
+ * same buckets, so the larger of the two wins per day, a repeat is a no-op, and
+ * a mirror that is a minute behind can never shrink what the device already has.
+ * Nothing is awaited by the studio — the clock paints from localStorage first and
+ * corrects itself the moment the file lands.
+ */
+export async function hydrateFromMirror(): Promise<void> {
+  const mirror = await readStudioMirror();
+  if (!mirror) return;
+  // Read state AFTER the await: a session may have accrued while the file loaded.
+  const cur = useStudioSession.getState();
+  const totals = maxMergeTotals(cur.totals, mirror.totals);
+  const breakTotals = maxMergeTotals(cur.breakTotals, mirror.breakTotals);
+  if (totals === cur.totals && breakTotals === cur.breakTotals) return;
+  persistTotals({ totals, breakTotals }, true);
+  useStudioSession.setState({ totals, breakTotals });
 }
 
 /** Don't bother the student model with sub-minute studio visits. */
@@ -579,11 +615,28 @@ function isEmpty(t: StudioTotals): boolean {
   return t.lifetimeMs <= 0 && Object.keys(t.daily).length === 0;
 }
 
+/** Whose durable mirror the store is currently pointed at — so a scope switch
+ *  can drop the account it just left behind (see below). */
+let mirrorOwner: string | null = accountScope.owner();
+
 accountScope.register({
   // The live session (if any) keeps running — only whose totals we accrue
   // into changes with the scope.
-  reload: () => useStudioSession.setState(loadStored()),
+  reload: () => {
+    const prev = mirrorOwner;
+    mirrorOwner = accountScope.owner();
+    // Walking away from an account (sign-out) drops its durable copy too —
+    // accountScope.clearAccount purges its localStorage buckets for the same
+    // reason, so that a recycled username on a shared device inherits nothing.
+    // Nothing real is lost: the next sign-in restores from the account mirror.
+    if (prev !== null && prev !== mirrorOwner) clearStudioMirror(prev);
+    useStudioSession.setState(loadStored());
+    void hydrateFromMirror();
+  },
   absorbAnon: (readAnon) => {
+    // The anonymous durable copy is absorbed the same way its localStorage twin
+    // is — by being dropped once the account has taken the data over.
+    clearStudioMirror(null);
     const anon = parseStored(readAnon(KEY));
     if (isEmpty(anon.totals) && isEmpty(anon.breakTotals)) return;
     // One-time absorption of time accrued signed out on this device, so the
@@ -598,3 +651,10 @@ accountScope.register({
     useStudioSession.setState(stored);
   },
 });
+
+// Boot: paint from localStorage (already done, synchronously, above), then fold
+// in the durable copy as soon as it can be read. On a device that kept its
+// storage this changes nothing; on one that lost it, this is what puts today's
+// practice back on the clock — with no network, and before the account mirror
+// could have answered. A no-op off-device.
+void hydrateFromMirror();

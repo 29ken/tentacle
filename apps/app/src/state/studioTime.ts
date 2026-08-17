@@ -84,18 +84,33 @@ export function restoreTotals(
   minutes: Record<string, number>,
   lifetimeMinutes: number,
 ): StudioTotals {
+  const daily: Record<string, number> = {};
+  for (const [day, mins] of Object.entries(minutes)) daily[day] = Math.max(0, mins) * 60_000;
+  return maxMergeTotals(cur, { daily, lifetimeMs: Math.max(0, lifetimeMinutes) * 60_000 });
+}
+
+/**
+ * MAX-merge one set of totals into another — the shape every *restore* takes.
+ *
+ * Both restores (the account mirror above, and the on-device durable copy —
+ * state/studioMirror) are re-mergeable SNAPSHOTS of the same buckets rather than
+ * disjoint accruals, so the larger of the two wins per day and a repeat merge is
+ * a no-op. Summing would count the same afternoon twice; letting the incoming
+ * copy win outright would let a stale one SHRINK what the device knows.
+ *
+ * Returns the input unchanged when nothing was new, so callers can skip the
+ * write (and the re-render) on the common "already up to date" path.
+ */
+export function maxMergeTotals(cur: StudioTotals, add: StudioTotals): StudioTotals {
   const daily = { ...cur.daily };
   let changed = false;
-  for (const [day, mins] of Object.entries(minutes)) {
-    const ms = Math.max(0, mins) * 60_000;
-    if (ms > (daily[day] ?? 0)) {
+  for (const [day, ms] of Object.entries(add.daily)) {
+    if (typeof ms === "number" && ms > (daily[day] ?? 0)) {
       daily[day] = ms;
       changed = true;
     }
   }
-  const lifetimeMs = Math.max(cur.lifetimeMs, Math.max(0, lifetimeMinutes) * 60_000);
-  // Identity when the mirror had nothing new — the caller skips a needless
-  // write, and a retried restore stays a genuine no-op.
+  const lifetimeMs = Math.max(cur.lifetimeMs, add.lifetimeMs);
   if (!changed && lifetimeMs === cur.lifetimeMs) return cur;
   return pruneDaily({ daily, lifetimeMs });
 }

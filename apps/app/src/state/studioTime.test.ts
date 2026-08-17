@@ -16,6 +16,7 @@ import {
   LOBBY_LABEL,
   MAX_DAILY_DAYS,
   pruneDaily,
+  maxMergeTotals,
   restoreTotals,
   type StudioSegment,
   tallyStudioActivity,
@@ -373,5 +374,29 @@ describe("studioTime — restoring the account's mirrored minutes", () => {
     const t = restoreTotals(emptyTotals(), { "2026-08-01": -5 }, -1);
     expect(t.daily["2026-08-01"] ?? 0).toBe(0);
     expect(t.lifetimeMs).toBe(0);
+  });
+});
+
+describe("studioTime — merging a snapshot of the same buckets", () => {
+  const MIN = 60_000;
+
+  it("takes the larger of the two for each day", () => {
+    // Both restores are snapshots, not separate accruals: the account mirror
+    // already holds this device's pushes, and the durable on-device copy IS this
+    // device. Summing either one would count the same afternoon twice.
+    const cur = { daily: { mon: 50 * MIN, tue: 10 * MIN }, lifetimeMs: 60 * MIN };
+    const merged = maxMergeTotals(cur, { daily: { mon: 20 * MIN, tue: 40 * MIN }, lifetimeMs: 60 * MIN });
+    expect(merged.daily).toEqual({ mon: 50 * MIN, tue: 40 * MIN });
+  });
+
+  it("is identity when the copy brings nothing new — no write, no re-render", () => {
+    const cur = { daily: { mon: 50 * MIN }, lifetimeMs: 60 * MIN };
+    expect(maxMergeTotals(cur, { daily: { mon: 50 * MIN }, lifetimeMs: 60 * MIN })).toBe(cur);
+    expect(maxMergeTotals(cur, emptyTotals())).toBe(cur);
+  });
+
+  it("keeps the longer lifetime, which the day buckets can't be summed to get", () => {
+    const cur = { daily: {}, lifetimeMs: 10 * MIN };
+    expect(maxMergeTotals(cur, { daily: {}, lifetimeMs: 900 * MIN }).lifetimeMs).toBe(900 * MIN);
   });
 });
