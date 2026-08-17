@@ -38,6 +38,7 @@ import {
   menuHintStyle,
   menuPanelStyle,
 } from "./reader/readerMenu.tsx";
+import { SheetToolButtons, SheetToolWindows, useSheetTools } from "./reader/sheetTools.tsx";
 import { loadScoreSize, saveScoreSize } from "./layout/scoreSize.ts";
 import { isEmptyOverrides, loadOverrides, serializeOverrides } from "./layout/breakOverrides.ts";
 import { loadReaderMode, resolveReaderMode, saveReaderMode } from "./layout/readerMode.ts";
@@ -296,6 +297,9 @@ export function FullscreenScore({
    */
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsView, setSettingsView] = useState<"main" | "display">("main");
+  /** The floating tuner / metronome windows — the scan reader's, from `reader/sheetTools.tsx`.
+   *  Not a popover off the bar: they move, and they stay put over the page. */
+  const sheetTools = useSheetTools();
   /**
    * Performance mode: while it is on, a tap on the sheet no longer toggles the chrome, so a
    * player turning pages mid-piece can't summon the bars over the music by accident. The one way
@@ -1380,6 +1384,17 @@ export function FullscreenScore({
           </button>
         )}
 
+        {/* Tune and click WITHOUT leaving the page — the scan reader's pair, on a score. Each
+            opens a small window that floats over the sheet and drags anywhere it isn't in the
+            way. Unlike ✎ / 🎙 these are NOT gated on `saved`: a preview you are deciding about
+            is exactly when you want to play a line of it, and neither tool touches the piece.
+            See `reader/sheetTools.tsx`. */}
+        <SheetToolButtons
+          tools={sheetTools}
+          btnStyle={barBtnStyle}
+          onOpen={() => setRecordingsOpen(false)}
+        />
+
         {/* Record or play a performance against this sheet — the PDF reader's 🎙, on a score.
             A preview owns no takes (nothing to record against until the piece is yours). Shares
             the top-right with settings, so opening one closes the other. */}
@@ -1391,6 +1406,8 @@ export function FullscreenScore({
             style={barBtnStyle(recordingsOpen)}
             onClick={() => {
               setSettingsOpen(false);
+              // The tuner holds the mic too, and two mic sessions fight on iOS — recording wins.
+              sheetTools.close("tuner");
               setRecordingsOpen((v) => !v);
             }}
           >
@@ -1733,6 +1750,11 @@ export function FullscreenScore({
           )}
         </div>
       )}
+
+      {/* The floating tuner / metronome. LAST, and deliberately NOT wrapped in `hide()`: a tool
+          you opened is not chrome, so tapping the page to read it full-bleed must not take the
+          click away mid-passage. Each window's own ✕ is the way out. */}
+      <SheetToolWindows tools={sheetTools} />
     </div>,
     document.body,
   );
@@ -1814,6 +1836,12 @@ const topBarStyle: CSSProperties = {
   paddingTop: "calc(env(safe-area-inset-top, 0px) + 8px)",
   background: "rgba(0,0,0,.62)",
   transition: "opacity .2s",
+  // Fully loaded — bookmark jumps, save CTA, write, tuner, metronome, record, settings — the bar
+  // wants more width than a phone has. The title shrinks to an ellipsis first (`minWidth: 0`),
+  // and past that the bar scrolls rather than pushing ⚙ off the edge. PdfReader's.
+  overflowX: "auto",
+  overflowY: "hidden",
+  scrollbarWidth: "none",
 };
 
 /** Title block takes the slack so the buttons pin to the two ends. */
