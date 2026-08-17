@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { Capacitor } from "@capacitor/core";
 import { Directory, Filesystem } from "@capacitor/filesystem";
 import { base64FromBytes, bytesFromBase64 } from "./base64.ts";
+import { deleteFileAt, readFileBytes } from "./fileBytes.ts";
 import { dropDocPages } from "../library/pageStore.ts";
 
 /**
@@ -129,6 +130,38 @@ async function pinBytes(id: string, base64: string): Promise<boolean> {
   }
 }
 
+/**
+ * Pin a file that is ALREADY on the device, by copying it — no bytes cross the bridge.
+ *
+ * This is the counterpart to `readFileBytes`: an IMSLP download or a shared PDF arrives as a
+ * file, and `pinBytes` would make the app turn it into a 53 MB base64 string just to hand it
+ * back to the native side to be written out again. `Filesystem.copy` moves the same file with
+ * nothing in between, which is what keeps a big scan from taking the app down at the moment
+ * it is saved.
+ *
+ * Off native there is no file to copy (imports live in Cache Storage), so read and pin.
+ */
+async function pinFile(id: string, srcUri: string): Promise<boolean> {
+  if (!native) {
+    const bytes = await readFileBytes(srcUri);
+    return bytes ? pinBytes(id, base64FromBytes(bytes)) : false;
+  }
+  try {
+    await Filesystem.mkdir({ path: FS_FOLDER, directory: Directory.Data, recursive: true });
+  } catch {
+    /* already there */
+  }
+  // `copy` refuses an occupied destination. A stale file with no list row behind it would
+  // otherwise make every re-import of that scan fail for good.
+  await deleteFileAt(fileFor(id), Directory.Data);
+  try {
+    await Filesystem.copy({ from: srcUri, to: fileFor(id), toDirectory: Directory.Data });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function readBytesBase64(id: string): Promise<string | null> {
   if (native) {
     try {
@@ -143,6 +176,18 @@ async function readBytesBase64(id: string): Promise<string | null> {
   const r = await store.match(id);
   if (!r) return null;
   return base64FromBytes(new Uint8Array(await r.arrayBuffer()));
+}
+
+/** The pinned file's bytes, read straight out of storage. Prefer this over `readBase64`
+ *  wherever the caller only wants bytes: it skips the encode/decode pair entirely, which on
+ *  a big scan is the difference between opening and freezing. */
+async function readBytesRaw(id: string): Promise<Uint8Array<ArrayBuffer> | null> {
+  if (native) return readFileBytes(fileFor(id), Directory.Data);
+  const store = await bucket();
+  if (!store) return null;
+  const r = await store.match(id);
+  if (!r) return null;
+  return new Uint8Array(await r.arrayBuffer());
 }
 
 async function deletePinned(id: string): Promise<void> {
@@ -165,6 +210,10 @@ interface ImportsState {
    *  bytes couldn't be stored (so the caller can report a real failure). Re-adding
    *  an existing id just moves it to the front (content-addressed dedup). */
   add: (meta: Omit<SavedImport, "addedAt">, base64: string) => Promise<SavedImport | null>;
+  /** Same, for a file the device ALREADY holds (a download, a shared PDF): the file is
+   *  copied into place rather than pushed through the bridge as base64. Use this whenever a
+   *  path is available — `add` only for bytes that were made here in JS. */
+  addFile: (meta: Omit<SavedImport, "addedAt">, srcUri: string) => Promise<SavedImport | null>;
   /** Rename a saved scan. The title is trimmed; an empty result is a no-op so a doc can
    *  never lose its name. No-op too if the id isn't present. Persists + notifies subscribers,
    *  so the library grid and any open reader re-derive the new name. */
@@ -172,44 +221,61 @@ interface ImportsState {
   remove: (id: string) => Promise<void>;
   /** The imported file's bytes as base64 for a reader (pdf.js), or null if missing. */
   readBase64: (id: string) => Promise<string | null>;
+  /** The imported file's raw bytes, or null if missing. Cheaper than `readBase64` by two
+   *  full copies of the file and a per-byte loop — prefer it unless base64 is what's wanted. */
+  readBytes: (id: string) => Promise<Uint8Array<ArrayBuffer> | null>;
 }
 
-export const useImports = create<ImportsState>((set, get) => ({
-  list: loadList(),
-  has: (id) => get().list.some((d) => d.id === id),
-
-  add: async (meta, base64) => {
-    if (!get().has(meta.id) && !(await pinBytes(meta.id, base64))) return null;
+export const useImports = create<ImportsState>((set, get) => {
+  /** File the row once its bytes are pinned. Shared by both pin routes so an import records
+   *  itself identically whether it arrived as bytes or as a file. */
+  const record = (meta: Omit<SavedImport, "addedAt">): SavedImport => {
     const row: SavedImport = { ...meta, addedAt: Date.now() };
     const list = [row, ...get().list.filter((d) => d.id !== meta.id)];
     saveList(list);
     set({ list });
     if (!native) void navigator.storage?.persist?.();
     return row;
-  },
+  };
 
-  rename: (id, title) => {
-    const next = title.trim();
-    if (!next) return;
-    const cur = get().list;
-    const idx = cur.findIndex((d) => d.id === id);
-    // Missing id, or the name is already what was asked for — no new array, no re-render.
-    if (idx < 0 || cur[idx].title === next) return;
-    const list = cur.map((d, i) => (i === idx ? { ...d, title: next } : d));
-    saveList(list);
-    set({ list });
-  },
+  return {
+    list: loadList(),
+    has: (id) => get().list.some((d) => d.id === id),
 
-  remove: async (id) => {
-    await deletePinned(id);
-    // The reader caches this scan's rendered pages on disk (tens of MB for a big one), keyed by
-    // this same content hash. Deleting the score has to take them with it, or the pixels of a
-    // document nobody can open any more sit there until the cache's own budget evicts them.
-    await dropDocPages(id);
-    const list = get().list.filter((d) => d.id !== id);
-    saveList(list);
-    set({ list });
-  },
+    add: async (meta, base64) => {
+      if (!get().has(meta.id) && !(await pinBytes(meta.id, base64))) return null;
+      return record(meta);
+    },
 
-  readBase64: (id) => readBytesBase64(id),
-}));
+    addFile: async (meta, srcUri) => {
+      if (!get().has(meta.id) && !(await pinFile(meta.id, srcUri))) return null;
+      return record(meta);
+    },
+
+    rename: (id, title) => {
+      const next = title.trim();
+      if (!next) return;
+      const cur = get().list;
+      const idx = cur.findIndex((d) => d.id === id);
+      // Missing id, or the name is already what was asked for — no new array, no re-render.
+      if (idx < 0 || cur[idx].title === next) return;
+      const list = cur.map((d, i) => (i === idx ? { ...d, title: next } : d));
+      saveList(list);
+      set({ list });
+    },
+
+    remove: async (id) => {
+      await deletePinned(id);
+      // The reader caches this scan's rendered pages on disk (tens of MB for a big one), keyed
+      // by this same content hash. Deleting the score has to take them with it, or the pixels
+      // of a document nobody can open any more sit there until the cache's budget evicts them.
+      await dropDocPages(id);
+      const list = get().list.filter((d) => d.id !== id);
+      saveList(list);
+      set({ list });
+    },
+
+    readBase64: (id) => readBytesBase64(id),
+    readBytes: (id) => readBytesRaw(id),
+  };
+});
