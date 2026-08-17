@@ -37,13 +37,27 @@ const KEY_V1 = "tentacle.practiceset.v1";
 const newId = () =>
   typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `s${Date.now()}${Math.random()}`;
 
-/** The default routine for a new player: tune up, warm up, scales, then your piece. */
+/** The default routine for a new player: tune up, warm up, scales, then your piece.
+ *
+ *  The ids are FIXED, not minted. Today's progress (state/useDailyProgress) checks
+ *  steps off *by id*, and a routine the player never edited is never persisted — so
+ *  minting random ids here meant every cold launch (swiping the app away kills it)
+ *  handed the home screen four brand-new ids, orphaning the ticks it had saved: a
+ *  finished set came back as "up next — Tune up". Fixed ids survive that, and survive
+ *  a device with storage disabled, where nothing can be persisted at all. */
+const DEFAULT_ID: Record<StepKind, string> = {
+  tuning: "default:tuning",
+  warmup: "default:warmup",
+  scales: "default:scales",
+  piece: "default:piece",
+};
+
 export function defaultSteps(): PracticeStep[] {
   return [
-    { id: newId(), kind: "tuning", label: "Tune up" },
-    { id: newId(), kind: "warmup", label: "Open strings & bow control" },
-    { id: newId(), kind: "scales", label: "Scales & arpeggios" },
-    { id: newId(), kind: "piece", label: "Your piece" },
+    { id: DEFAULT_ID.tuning, kind: "tuning", label: "Tune up" },
+    { id: DEFAULT_ID.warmup, kind: "warmup", label: "Open strings & bow control" },
+    { id: DEFAULT_ID.scales, kind: "scales", label: "Scales & arpeggios" },
+    { id: DEFAULT_ID.piece, kind: "piece", label: "Your piece" },
   ];
 }
 
@@ -81,7 +95,7 @@ function load(): PracticeStep[] {
     if (legacy) {
       const migrated = legacy.some((s) => s.kind === "tuning")
         ? legacy
-        : [{ id: newId(), kind: "tuning" as const, label: "Tune up" }, ...legacy];
+        : [{ id: DEFAULT_ID.tuning, kind: "tuning" as const, label: "Tune up" }, ...legacy];
       persist(migrated);
       return migrated;
     }
@@ -166,7 +180,7 @@ accountScope.register({
         // Same v1 migration as load(): prepend the tuning step v1 never had.
         anon = v1.some((s) => s.kind === "tuning")
           ? v1
-          : [{ id: newId(), kind: "tuning" as const, label: "Tune up" }, ...v1];
+          : [{ id: DEFAULT_ID.tuning, kind: "tuning" as const, label: "Tune up" }, ...v1];
       }
     }
     if (!anon) return;
