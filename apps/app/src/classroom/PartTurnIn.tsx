@@ -17,16 +17,21 @@
 import { useEffect, useState } from "react";
 import { community } from "../api/community.ts";
 import { PdfReader } from "../library/PdfReader.tsx";
+import { scopedKey } from "../state/accountScope.ts";
 import { RecordTurnIn } from "./RecordTurnIn.tsx";
 import { useHeardPractice } from "./useHeardPractice.ts";
 
 /** Where a class part's local import id is remembered, so re-opening it doesn't
- *  download and re-import the same bytes every time. Keyed by assignment. */
+ *  download and re-import the same bytes every time. Keyed by assignment, and
+ *  scoped to the account: assignment ids are global, so on a shared device an
+ *  unscoped map handed the next student the previous one's imported part —
+ *  annotations and all. (Listed in accountScope's SCOPED_BASES so sign-out
+ *  purges it, like every other personal bucket.) */
 const KEY = "tentacle.classparts.v1";
 
 function readIds(): Record<string, string> {
   try {
-    return JSON.parse(localStorage.getItem(KEY) || "{}") as Record<string, string>;
+    return JSON.parse(localStorage.getItem(scopedKey(KEY)) || "{}") as Record<string, string>;
   } catch {
     return {};
   }
@@ -34,7 +39,7 @@ function readIds(): Record<string, string> {
 
 function rememberId(assignmentId: number, importId: string): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ ...readIds(), [assignmentId]: importId }));
+    localStorage.setItem(scopedKey(KEY), JSON.stringify({ ...readIds(), [assignmentId]: importId }));
   } catch {
     /* private mode — it re-imports next time, which still works */
   }

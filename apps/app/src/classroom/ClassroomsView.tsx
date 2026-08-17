@@ -14,8 +14,15 @@ import { createPortal } from "react-dom";
 import { community, type ClassroomSummary } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useCachedResource } from "../state/resourceCache.ts";
+import { useConnectivity } from "../state/useConnectivity.ts";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
-import { CLASSES_KEY, ClassAvatar } from "./shared.tsx";
+import {
+  CLASSES_KEY,
+  ClassAvatar,
+  OfflineEmptyNote,
+  SavedCopyNote,
+  useSavedCopy,
+} from "./shared.tsx";
 
 export { ClassroomScreen } from "./ClassScreen.tsx";
 
@@ -28,12 +35,16 @@ export function ClassroomsTab({
   token: string;
   onOpen: (id: number) => void;
 }) {
+  // Durable: the class list is the door to everything else, so it has to be there
+  // on a cold start with no connection — an empty grid reads as "you have no
+  // classes", which is a lie the app used to tell on the bus.
   const classes = useCachedResource<ClassroomSummary[]>(
     CLASSES_KEY,
     () => community.myClassrooms(token).then((r) => r.classrooms),
-    { ttl: 20_000 },
+    { ttl: 20_000, persist: true },
   );
   const list = classes.data ?? [];
+  const savedCopy = useSavedCopy(classes.error, classes.data !== undefined);
 
   // A student account can't create classes — only teachers. (An account cached by
   // an older client has no role; the server enforces the gate regardless, so we
@@ -46,14 +57,23 @@ export function ClassroomsTab({
   return (
     <>
       <PullToRefresh onRefresh={classes.refresh}>
-        {classes.error && (
+        {/* Nothing to show AND nothing to show it from: the only case where a
+            message replaces the grid. A failed refresh with classes cached keeps
+            the classes — see the saved-copy note under them. */}
+        {classes.data === undefined && (
           <div className="panel">
-            <p className="hint" style={{ margin: 0 }}>
-              Classes aren't available yet — check the server address in Settings.
-            </p>
+            {classes.error ? (
+              <OfflineEmptyNote what="your classes" />
+            ) : (
+              <p className="hint" style={{ margin: 0 }}>
+                Loading…
+              </p>
+            )}
           </div>
         )}
-        {!classes.error && list.length === 0 && (
+        {/* "You're not in any class" must be a FACT, not a guess: it's only true
+            once a load has actually answered with an empty list. */}
+        {classes.data !== undefined && list.length === 0 && (
           <div className="panel">
             <p className="hint" style={{ margin: 0 }}>
               You're not in any class yet. Tap + to{" "}
@@ -98,6 +118,9 @@ export function ClassroomsTab({
             ),
           )}
         </div>
+        {list.length > 0 && (
+          <SavedCopyNote updatedAt={classes.updatedAt} stale={savedCopy} />
+        )}
       </PullToRefresh>
 
       {/* Outside PullToRefresh on purpose — see `.class-fab` in styles.css. */}
@@ -145,6 +168,9 @@ function PendingClassCard({
   onChanged: () => void;
 }) {
   const [busy, setBusy] = useState(false);
+  // Withdrawing the request fails silently offline (the catch just re-enables the
+  // button), which reads as the app ignoring the tap.
+  const online = useConnectivity((s) => s.online);
   const cancel = async () => {
     setBusy(true);
     try {
@@ -169,7 +195,7 @@ function PendingClassCard({
         </span>
       </span>
       <span className="class-card-footer">
-        <button className="text-btn danger" onClick={cancel} disabled={busy}>
+        <button className="text-btn danger" onClick={cancel} disabled={busy || !online}>
           {busy ? "…" : "Cancel"}
         </button>
       </span>
@@ -205,6 +231,10 @@ function JoinOrCreate({
   const [requested, setRequested] = useState<string | null>(null);
 
   const effectiveMode = canCreate ? mode : "join";
+  // Joining and creating are server acts — there's no offline version of "give me
+  // a class code". Say so up front rather than letting Submit fail into a red
+  // "can't reach the practice server".
+  const online = useConnectivity((s) => s.online);
 
   const submit = async () => {
     setBusy(true);
@@ -321,9 +351,15 @@ function JoinOrCreate({
           </>
         )}
 
+        {!online && (
+          <p className="hint" style={{ marginTop: 6 }}>
+            You're offline — {effectiveMode === "join" ? "joining" : "creating"} a class needs a
+            connection. Your existing classes are still readable.
+          </p>
+        )}
         {error && <p className="form-error">{error}</p>}
         <div className="row" style={{ justifyContent: "flex-end" }}>
-          <button className="primary" disabled={busy || !canSubmit} onClick={submit}>
+          <button className="primary" disabled={busy || !canSubmit || !online} onClick={submit}>
             {busy ? "…" : effectiveMode === "join" ? "Ask to join" : "Create"}
           </button>
         </div>

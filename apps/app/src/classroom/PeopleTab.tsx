@@ -4,15 +4,18 @@
  * a per-student Remove for the teacher). Leaving/deleting the class lives at
  * the bottom — it's about your own membership, so it belongs with the people.
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   community,
   type ClassroomDetail,
   type ClassStudent,
+  type ClassStudents,
   type CommunityUser,
   type PendingRequest,
 } from "../api/community.ts";
-import { ClassAvatar } from "./shared.tsx";
+import { useCachedResource } from "../state/resourceCache.ts";
+import { useConnectivity } from "../state/useConnectivity.ts";
+import { ClassAvatar, classStudentsKey } from "./shared.tsx";
 import { StudentDetail } from "./StudentDetail.tsx";
 import {
   attention,
@@ -43,31 +46,25 @@ export function PeopleTab({
 
   // Practice, teacher-only. Fetched here rather than with the class so a student
   // never even issues the request (the server 403s them regardless). A failure
-  // is swallowed: the roster is the important part and must still render.
-  const [practice, setPractice] = useState<Record<string, ClassStudent>>({});
-  const [meta, setMeta] = useState<{ today: string; assignments: number } | null>(null);
+  // is swallowed: the roster is the important part and must still render — and
+  // it's durable, so offline the teacher still sees who has been practising as of
+  // the last time this loaded.
+  const stats = useCachedResource<ClassStudents>(
+    classStudentsKey(cls.id),
+    () => community.classStudents(token, cls.id),
+    { persist: true, enabled: isTeacher },
+  );
+  const practice: Record<string, ClassStudent> = stats.data
+    ? Object.fromEntries(stats.data.students.map((s) => [s.user.username, s]))
+    : {};
+  const meta = stats.data
+    ? { today: stats.data.today, assignments: stats.data.assignment_count }
+    : null;
+
   const [openStudent, setOpenStudent] = useState<string | null>(null);
   // "Show just them": narrow the roster to the students the summary counts. At
   // orchestra size (60 rows) the count alone still leaves the teacher hunting.
   const [onlyStalled, setOnlyStalled] = useState(false);
-
-  useEffect(() => {
-    if (!isTeacher) return;
-    let cancelled = false;
-    community
-      .classStudents(token, cls.id)
-      .then((r) => {
-        if (cancelled) return;
-        setPractice(Object.fromEntries(r.students.map((s) => [s.user.username, s])));
-        setMeta({ today: r.today, assignments: r.assignment_count });
-      })
-      .catch(() => {
-        /* roster still renders without it */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [token, cls.id, isTeacher]);
 
   const withPractice = students
     .map((m) => practice[m.user.username])
@@ -371,6 +368,9 @@ function JoinRequests({
 }) {
   // The username currently being approved/denied (disables just its two buttons).
   const [busy, setBusy] = useState<string | null>(null);
+  // Approving is a decision only the server can record. Offline, the failure path
+  // here is silent (the request just stays put), so the buttons say why instead.
+  const online = useConnectivity((s) => s.online);
 
   const act = async (username: string, approve: boolean) => {
     if (busy) return;
@@ -396,6 +396,11 @@ function JoinRequests({
           {pending.length}
         </span>
       </div>
+      {!online && (
+        <p className="hint" style={{ margin: "4px 0 0" }}>
+          You're offline — these will wait until you reconnect.
+        </p>
+      )}
       {pending.map((p) => {
         const working = busy === p.user.username;
         return (
@@ -412,14 +417,14 @@ function JoinRequests({
             <button
               className="text-btn danger"
               onClick={() => act(p.user.username, false)}
-              disabled={working}
+              disabled={working || !online}
             >
               Deny
             </button>
             <button
               className="primary"
               onClick={() => act(p.user.username, true)}
-              disabled={working}
+              disabled={working || !online}
             >
               {working ? "…" : "Accept"}
             </button>
@@ -444,6 +449,9 @@ function LeaveOrDelete({
 }) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Leaving/deleting fails silently offline (the catch just resets the buttons),
+  // which would read as "the app ignored me" on a destructive action.
+  const online = useConnectivity((s) => s.online);
 
   const act = async () => {
     setBusy(true);
@@ -467,12 +475,16 @@ function LeaveOrDelete({
   return (
     <div className="row" style={{ gap: 8 }}>
       <span className="hint" style={{ margin: 0, flex: 1 }}>
-        {isTeacher ? "Delete for everyone? This can't be undone." : "Leave this class?"}
+        {!online
+          ? "You're offline — this needs a connection."
+          : isTeacher
+            ? "Delete for everyone? This can't be undone."
+            : "Leave this class?"}
       </span>
       <button className="text-btn" onClick={() => setConfirming(false)} disabled={busy}>
         Cancel
       </button>
-      <button className="text-btn danger" onClick={act} disabled={busy}>
+      <button className="text-btn danger" onClick={act} disabled={busy || !online}>
         {busy ? "…" : isTeacher ? "Delete" : "Leave"}
       </button>
     </div>

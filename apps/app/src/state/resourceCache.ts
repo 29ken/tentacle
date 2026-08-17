@@ -7,8 +7,15 @@
  * to re-hit the server on every open. This cache lets a reopened tab paint its
  * last data instantly and only call the network when the data has gone stale
  * (older than the TTL) or the user explicitly pulls to refresh.
+ *
+ * Module scope survives an unmount but not the process, so a resource can opt into
+ * a DURABLE second tier (`persist: true`) that also writes to disk — see
+ * state/offlineCache. That is what lets the classroom open with no connection:
+ * a cold start hydrates from disk and paints the class you already had, instead of
+ * an empty grid telling you to check the server address.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { clearPersisted, readPersisted, writePersisted } from "./offlineCache.ts";
 
 interface Entry<T> {
   data: T;
@@ -17,6 +24,24 @@ interface Entry<T> {
 }
 
 const store = new Map<string, Entry<unknown>>();
+
+/**
+ * Keys whose data is mirrored to disk. A hook registers its key when mounted with
+ * `persist`, so every later write — a refetch OR an optimistic local edit — is
+ * written through, and the durable copy never drifts from what's on screen.
+ *
+ * Deliberately opt-in: the feed and profile caches carry avatars as base64 data
+ * URLs and churn constantly, so persisting them would burn disk for data nobody
+ * needs offline.
+ */
+const persistent = new Set<string>();
+
+/** Mark a key durable. Idempotent — the hook calls it on every render with
+ *  `persist`, and callers that write through writeCache/setData outside a hook
+ *  need the key registered before their first write. */
+export function persistKey(key: string): void {
+  persistent.add(key);
+}
 
 /** Reopening a tab within this window reuses the cache without a network call. */
 export const DEFAULT_TTL = 60_000; // 1 minute
@@ -34,12 +59,19 @@ export function readCache<T>(key: string): Entry<T> | undefined {
 
 /** Write fresh data (resets the staleness clock). */
 export function writeCache<T>(key: string, data: T): void {
+  writeAt(key, data, Date.now());
+}
+
+/** Write with an explicit age — used when rehydrating from disk, where the entry's
+ *  real fetch time must be preserved (a 3-day-old class must not claim to be new). */
+function writeAt<T>(key: string, data: T, ts: number): void {
   store.delete(key); // re-insert so Map order tracks recency
-  store.set(key, { data, ts: Date.now() });
+  store.set(key, { data, ts });
   if (store.size > MAX_ENTRIES) {
     const oldest = store.keys().next().value;
     if (oldest !== undefined) store.delete(oldest);
   }
+  if (persistent.has(key)) void writePersisted(key, data, ts);
 }
 
 /**
@@ -49,7 +81,22 @@ export function writeCache<T>(key: string, data: T): void {
  */
 function writeKeepAge<T>(key: string, data: T): void {
   const prev = store.get(key);
-  store.set(key, { data, ts: prev ? prev.ts : Date.now() });
+  const ts = prev ? prev.ts : Date.now();
+  store.set(key, { data, ts });
+  // Write the edit through to disk too: a comment posted or an assignment ticked
+  // off must still be there after a restart, not revert to the pre-edit copy.
+  if (persistent.has(key)) void writePersisted(key, data, ts);
+}
+
+/** Seed the in-memory tier from the durable one, keeping the entry's real age and
+ *  WITHOUT writing back to disk — the bytes came from there. */
+function hydrate<T>(key: string, data: T, ts: number): void {
+  store.delete(key);
+  store.set(key, { data, ts });
+  if (store.size > MAX_ENTRIES) {
+    const oldest = store.keys().next().value;
+    if (oldest !== undefined) store.delete(oldest);
+  }
 }
 
 export function dropCache(key: string): void {
@@ -63,8 +110,12 @@ export function dropCache(key: string): void {
  * someone else on the same device briefly showed them the previous user's classroom list,
  * join codes included.
  */
-export function clearCache(): void {
+export function clearCache(owner?: string | null): void {
   store.clear();
+  // …and the durable tier, or the next account would find the previous one's
+  // classes on disk. With a username only that account's copy goes; with no
+  // argument, everyone's does.
+  void clearPersisted(owner);
 }
 
 /**
@@ -88,6 +139,10 @@ export interface CachedResource<T> {
   refresh: () => Promise<void>;
   /** Update the data locally (write-through, keeps age) — for optimistic edits. */
   setData: (updater: T | ((prev: T | undefined) => T)) => void;
+  /** When `data` was last fetched from the server (epoch ms), undefined if never.
+   *  Lets a screen say how old the copy it's showing is instead of implying it's
+   *  live — the honest half of reading a class offline. */
+  updatedAt: number | undefined;
 }
 
 /**
@@ -97,16 +152,27 @@ export interface CachedResource<T> {
  *
  * `fetcher` is read through a ref, so it needn't be memoized; the effect re-keys on
  * `key` (and `enabled`) only.
+ *
+ * With `persist`, the resource also gets the durable tier (state/offlineCache): a
+ * mount with nothing in memory reads the last copy off disk while it revalidates,
+ * so a cold start with no connection shows the data instead of an error.
  */
 export function useCachedResource<T>(
   key: string,
   fetcher: () => Promise<T>,
-  options?: { ttl?: number; enabled?: boolean },
+  options?: { ttl?: number; enabled?: boolean; persist?: boolean },
 ): CachedResource<T> {
   const ttl = options?.ttl ?? DEFAULT_TTL;
   const enabled = options?.enabled ?? true;
+  const persist = options?.persist ?? false;
+
+  // Registered during render, not in an effect: writeCache must already know this
+  // key is durable by the time the first fetch or optimistic edit lands. Adding to
+  // a Set is idempotent, so a re-render (or strict-mode double render) is harmless.
+  if (persist) persistKey(key);
 
   const [data, setDataState] = useState<T | undefined>(() => readCache<T>(key)?.data);
+  const [updatedAt, setUpdatedAt] = useState<number | undefined>(() => readCache<T>(key)?.ts);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -125,6 +191,7 @@ export function useCachedResource<T>(
       if (reqRef.current !== req) return; // superseded by a newer key/refresh
       writeCache(key, result);
       setDataState(result);
+      setUpdatedAt(readCache<T>(key)?.ts);
     } catch (e) {
       if (reqRef.current !== req) return;
       setError(e instanceof Error ? e.message : String(e));
@@ -138,11 +205,35 @@ export function useCachedResource<T>(
     const entry = readCache<T>(key);
     // Paint whatever we have for this key (it may differ from the last render's key).
     setDataState(entry?.data);
+    setUpdatedAt(entry?.ts);
     setError(null);
-    if (!isFresh(entry, ttl)) void doFetch();
+    if (entry) {
+      if (!isFresh(entry, ttl)) void doFetch();
+      return;
+    }
+    if (!persist) {
+      void doFetch();
+      return;
+    }
+    // Nothing in memory and this resource is durable: read the disk copy and
+    // revalidate at the same time, rather than waiting on a network round-trip
+    // that may never come back. Whichever answers first wins honestly — the disk
+    // copy stands down if the fetch already filled the cache, so a successful
+    // refresh is never overwritten by the older bytes it just replaced.
+    let cancelled = false;
+    void readPersisted<T>(key).then((stored) => {
+      if (cancelled || !stored || readCache<T>(key)) return;
+      hydrate(key, stored.data, stored.ts);
+      setDataState(stored.data);
+      setUpdatedAt(stored.ts);
+    });
+    void doFetch();
+    return () => {
+      cancelled = true;
+    };
     // ttl is read once per (re)mount on purpose; key/enabled drive re-runs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, enabled, doFetch]);
+  }, [key, enabled, persist, doFetch]);
 
   const setData = useCallback(
     (updater: T | ((prev: T | undefined) => T)) => {
@@ -163,5 +254,6 @@ export function useCachedResource<T>(
     refreshing,
     refresh: doFetch,
     setData,
+    updatedAt,
   };
 }

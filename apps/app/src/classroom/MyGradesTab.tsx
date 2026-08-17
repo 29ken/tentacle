@@ -9,8 +9,9 @@
  *
  * Deliberately no class average and no ranking — this is an arc, not a standing.
  */
-import { useEffect, useState } from "react";
 import { community, type MyGradeRow, type MyGrades } from "../api/community.ts";
+import { useCachedResource } from "../state/resourceCache.ts";
+import { OfflineEmptyNote, SavedCopyNote, myGradesKey, useSavedCopy } from "./shared.tsx";
 
 /** What the row's number means, in the one word the student needs. A turned-in
  *  take with no mark yet is NOT the same as work that was never handed in, and
@@ -25,26 +26,26 @@ function standing(r: MyGradeRow): { label: string; tone: "good" | "warn" | "bad"
 }
 
 export function MyGradesTab({ token, classId }: { token: string; classId: number }) {
-  const [mine, setMine] = useState<MyGrades | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // Durable: this is the student's own record — what they owe and what they've
+  // been marked. It's the page you'd most want in a practice room with no signal.
+  const record = useCachedResource<MyGrades>(
+    myGradesKey(classId),
+    () => community.myGrades(token, classId),
+    { persist: true },
+  );
+  const mine = record.data;
+  const savedCopy = useSavedCopy(record.error, mine !== undefined);
 
-  useEffect(() => {
-    let cancelled = false;
-    community
-      .myGrades(token, classId)
-      .then((m) => !cancelled && setMine(m))
-      .catch((e: Error) => !cancelled && setError(e.message));
-    return () => {
-      cancelled = true;
-    };
-  }, [token, classId]);
-
-  if (error || !mine) {
+  if (!mine) {
     return (
       <div className="panel">
-        <p className="hint" style={{ margin: 0 }}>
-          {error ?? "Loading…"}
-        </p>
+        {record.error ? (
+          <OfflineEmptyNote what="your work in this class" />
+        ) : (
+          <p className="hint" style={{ margin: 0 }}>
+            Loading…
+          </p>
+        )}
       </div>
     );
   }
@@ -128,6 +129,7 @@ export function MyGradesTab({ token, classId }: { token: string; classId: number
             </div>
           );
         })}
+        <SavedCopyNote updatedAt={record.updatedAt} stale={savedCopy} />
       </div>
     </>
   );
