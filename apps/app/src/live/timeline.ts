@@ -11,6 +11,7 @@ import type { ExpectedNote, ScoreTimeline } from "../api/client.ts";
 import type { Drill } from "../practice/drills.ts";
 import type { ScaleNote } from "../scales/scales.ts";
 import type { ExerciseSlot } from "../scales/exercises.ts";
+import { beatSlots, type TimedSlot } from "../scales/shaping.ts";
 import { hzFromMidi, hzFromName } from "../pitch/notes.ts";
 
 export interface TimelineNote {
@@ -507,13 +508,39 @@ function prettyName(name: string): string {
 // server's LEADING_TONE_BONUS).
 const SCALE_LEADING_TONE_BONUS = 12;
 
-/** A generated technique exercise (`ExerciseSlot[]`) → one beat per slot at `bpm`.
- *  A slot with two or more pitches is a double stop: every pitch is carried in
- *  `chordHzs440` (so the melody preview sounds them all) while the live scorer
- *  tracks the lower voice via `targetHz440`. */
-export function exerciseToTimeline(title: string, bpm: number, slots: ExerciseSlot[]): PlayTimeline {
-  const tl: TimelineNote[] = slots.map((slot, i) => {
+/**
+ * A SHAPED exercise (`TimedSlot[]`, see `scales/shaping.ts`) → a play timeline.
+ *
+ * The general form: slots carry their own duration, so a drill in eighths or triplets
+ * sounds at the rhythm it is written at instead of one note per beat. An empty slot is
+ * a rest (the rhythm ladder's breathing bars), and `repeats` > 1 becomes `segments`,
+ * which is how the melody player already replays a repeated section.
+ *
+ * A slot with two or more pitches is a double stop: every pitch is carried in
+ * `chordHzs440` (so the melody preview sounds them all) while the live scorer tracks
+ * the lower voice via `targetHz440`.
+ */
+export function timedSlotsToTimeline(
+  title: string,
+  bpm: number,
+  slots: TimedSlot[],
+  repeats = 1,
+): PlayTimeline {
+  const tl: TimelineNote[] = [];
+  let beat = 0;
+  slots.forEach((slot, i) => {
     const lo = slot.pitches[0];
+    if (!lo) {
+      tl.push({
+        name: "rest",
+        display: "—",
+        beatStart: beat,
+        durationBeats: slot.beats,
+        isRest: true,
+      });
+      beat += slot.beats;
+      return;
+    }
     const chordHzs =
       slot.pitches.length >= 2 ? slot.pitches.map((p) => hzFromMidi(p.midi, 440)) : undefined;
     // A single note that resolves UP by a semitone is a leading tone (e.g. the
@@ -521,20 +548,37 @@ export function exerciseToTimeline(title: string, bpm: number, slots: ExerciseSl
     // the server. Double stops are excluded (the whole dyad isn't a leading tone).
     const next = slots[i + 1];
     const isLeadingTone =
-      slot.pitches.length === 1 && next?.pitches.length === 1 && next.pitches[0].midi - lo.midi === 1;
-    return {
+      slot.pitches.length === 1 &&
+      next?.pitches.length === 1 &&
+      next.pitches[0].midi - lo.midi === 1;
+    tl.push({
       name: lo.display,
       display: slot.pitches.length >= 2 ? slot.pitches.map((p) => p.display).join("+") : lo.display,
-      beatStart: i,
-      durationBeats: 1,
+      beatStart: beat,
+      durationBeats: slot.beats,
       isRest: false,
       // Target from MIDI (at A4=440) — robust to spelling; the scorer scales by A4.
       targetHz440: hzFromMidi(lo.midi, 440),
       chordHzs440: chordHzs,
       expressiveBonus: isLeadingTone ? SCALE_LEADING_TONE_BONUS : 0,
-    };
+      // A slurred note is played connected — the same thing the score pipeline
+      // reports as "legato" — so the preview bows it as one gesture.
+      articulation:
+        slot.articulation === "staccato" ? "staccato" : slot.slur ? "legato" : undefined,
+    });
+    beat += slot.beats;
   });
-  return withTotal(title, bpm, tl);
+
+  const times = Math.max(1, Math.round(repeats));
+  const segments: [number, number][] | undefined =
+    times > 1 && beat > 0 ? Array.from({ length: times }, () => [0, beat] as [number, number]) : undefined;
+  return withTotal(title, bpm, tl, 4, 0, segments);
+}
+
+/** A generated technique exercise (`ExerciseSlot[]`) → one beat per slot at `bpm` —
+ *  the unshaped special case of `timedSlotsToTimeline`. */
+export function exerciseToTimeline(title: string, bpm: number, slots: ExerciseSlot[]): PlayTimeline {
+  return timedSlotsToTimeline(title, bpm, beatSlots(slots));
 }
 
 /** A generated scale (`ScaleNote[]`) → one note per beat — the single-note special
