@@ -24,6 +24,7 @@ import {
   type ClassroomDetail,
   type StreamPost,
 } from "../api/community.ts";
+import { useConnectivity } from "../state/useConnectivity.ts";
 import { timeAgo } from "../community/timeago.ts";
 import {
   ClassAvatar,
@@ -228,6 +229,9 @@ function AnnouncementComposer({
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // An announcement only means anything once the class can see it, so there's
+  // nothing to gain from letting it be "posted" into a queue on the teacher's phone.
+  const online = useConnectivity((s) => s.online);
 
   const post = async () => {
     setBusy(true);
@@ -250,12 +254,21 @@ function AnnouncementComposer({
         maxLength={2000}
         autoFocus
       />
+      {!online && (
+        <p className="hint" style={{ margin: "4px 0 0" }}>
+          You're offline — post this once you're back on.
+        </p>
+      )}
       {error && <p className="form-error">{error}</p>}
       <div className="row" style={{ justifyContent: "flex-end" }}>
         <button className="text-btn" onClick={() => onDone(null)} disabled={busy}>
           Cancel
         </button>
-        <button className="primary" disabled={busy || !body.trim()} onClick={() => void post()}>
+        <button
+          className="primary"
+          disabled={busy || !body.trim() || !online}
+          onClick={() => void post()}
+        >
           {busy ? "Posting…" : "Post"}
         </button>
       </div>
@@ -328,6 +341,9 @@ function CodeCard({
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Reading and copying the code work offline (it came down with the class);
+  // retiring it and minting a new one is a server act.
+  const online = useConnectivity((s) => s.online);
 
   const copy = async () => {
     try {
@@ -400,13 +416,19 @@ function CodeCard({
           {confirming ? (
             <>
               <p className="hint" style={{ margin: 0 }}>
-                New code? The old one stops working.
+                {online
+                  ? "New code? The old one stops working."
+                  : "You're offline — minting a new code needs a connection."}
               </p>
               <div className="row" style={{ justifyContent: "flex-end", gap: 4 }}>
                 <button className="text-btn" onClick={() => setConfirming(false)} disabled={busy}>
                   Cancel
                 </button>
-                <button className="text-btn danger" onClick={() => void refresh()} disabled={busy}>
+                <button
+                  className="text-btn danger"
+                  onClick={() => void refresh()}
+                  disabled={busy || !online}
+                >
                   {busy ? "…" : "Reset code"}
                 </button>
               </div>

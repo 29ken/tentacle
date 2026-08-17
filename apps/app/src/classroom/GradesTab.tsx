@@ -5,11 +5,17 @@
  * shows as attempt counts, never as a grade. The matrix scrolls sideways inside
  * its panel; the student column stays put.
  */
-import { useEffect, useState } from "react";
 import { community, type ClassGrades, type GradebookCell } from "../api/community.ts";
+import { useCachedResource } from "../state/resourceCache.ts";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 import { gradebookCsv } from "./gradebookCsv.ts";
-import { ClassAvatar } from "./shared.tsx";
+import {
+  ClassAvatar,
+  OfflineEmptyNote,
+  SavedCopyNote,
+  classGradesKey,
+  useSavedCopy,
+} from "./shared.tsx";
 
 export function GradesTab({
   token,
@@ -21,26 +27,26 @@ export function GradesTab({
   /** For the export's filename; the tab itself never shows it. */
   className?: string;
 }) {
-  const [book, setBook] = useState<ClassGrades | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // Durable: a teacher looking up where a student stands, in a rehearsal room with
+  // no signal, should get the marks they had rather than an error.
+  const grades = useCachedResource<ClassGrades>(
+    classGradesKey(classId),
+    () => community.classGrades(token, classId),
+    { persist: true },
+  );
+  const book = grades.data;
+  const savedCopy = useSavedCopy(grades.error, book !== undefined);
 
-  useEffect(() => {
-    let cancelled = false;
-    community
-      .classGrades(token, classId)
-      .then((b) => !cancelled && setBook(b))
-      .catch((e: Error) => !cancelled && setError(e.message));
-    return () => {
-      cancelled = true;
-    };
-  }, [token, classId]);
-
-  if (error || !book) {
+  if (!book) {
     return (
       <div className="panel">
-        <p className="hint" style={{ margin: 0 }}>
-          {error ?? "Loading…"}
-        </p>
+        {grades.error ? (
+          <OfflineEmptyNote what="this gradebook" />
+        ) : (
+          <p className="hint" style={{ margin: 0 }}>
+            Loading…
+          </p>
+        )}
       </div>
     );
   }
@@ -155,6 +161,7 @@ export function GradesTab({
         that weren't turned in; ✓ is a ticked-off checklist assignment. ✎ marks a
         grade you set by hand, ! one turned in after the due date.
       </p>
+      <SavedCopyNote updatedAt={grades.updatedAt} stale={savedCopy} />
     </div>
   );
 }

@@ -1,8 +1,81 @@
 /** Small pieces shared across the classroom views (class list + class tabs). */
+import { useConnectivity } from "../state/useConnectivity.ts";
+import { timeAgo } from "../community/timeago.ts";
 
 /** The resource-cache key for "my classes" — one place so every surface that
  *  refreshes the list (join, create, leave) invalidates the same entry. */
 export const CLASSES_KEY = "community:classrooms";
+
+/** Cache keys for one class's server data. Every classroom read is durable (see
+ *  state/offlineCache), so a class you have opened before stays readable with no
+ *  connection — collected here so the keys can't drift between the screen that
+ *  writes one and the screen that reads it. */
+export const classKey = (id: number): string => `community:class:${id}`;
+export const classStudentsKey = (id: number): string => `community:class:${id}:students`;
+export const classGradesKey = (id: number): string => `community:class:${id}:grades`;
+export const myGradesKey = (id: number): string => `community:class:${id}:mygrades`;
+export const assignmentProgressKey = (classId: number, assignmentId: number): string =>
+  `community:class:${classId}:work:${assignmentId}:progress`;
+export const assignmentCommentsKey = (
+  classId: number,
+  assignmentId: number,
+  student?: string,
+): string => `community:class:${classId}:work:${assignmentId}:comments:${student ?? "me"}`;
+
+/**
+ * "This is the copy we had, not necessarily what's there now."
+ *
+ * Shown when a class surface is painting cached data it couldn't revalidate. The
+ * app already flags the disconnection globally (ui/OfflineBar), so this is the
+ * quieter, local half: how old what you're reading is. Renders nothing while a
+ * refresh is succeeding, so an online class page carries no clutter.
+ */
+export function SavedCopyNote({
+  updatedAt,
+  stale,
+}: {
+  /** When this data was last fetched (epoch ms), from the cached resource. */
+  updatedAt: number | undefined;
+  /** True when the latest revalidation didn't land (offline, or the fetch failed). */
+  stale: boolean;
+}) {
+  if (!stale) return null;
+  const age = updatedAt ? timeAgo(new Date(updatedAt).toISOString()) : "";
+  return (
+    <p className="hint" style={{ margin: "6px 0 0" }} role="status">
+      Saved on this device{age ? ` · last updated ${age === "just now" ? "just now" : `${age} ago`}` : ""}
+      . You'll see any changes when you're back online.
+    </p>
+  );
+}
+
+/**
+ * Whether a classroom surface should present itself as a saved copy: it has data
+ * to show, but the last attempt to refresh it didn't land. Being offline is the
+ * usual cause; a failed request while nominally online counts too, because from
+ * the reader's side those are the same thing.
+ */
+export function useSavedCopy(error: string | null, hasData: boolean): boolean {
+  const online = useConnectivity((s) => s.online);
+  return hasData && (!online || error !== null);
+}
+
+/**
+ * What a class surface says when it has nothing cached AND can't reach the server
+ * — the one case offline support genuinely can't paint over. Deliberately not the
+ * old "check the server address in Settings", which blamed the setup for a subway
+ * tunnel.
+ */
+export function OfflineEmptyNote({ what }: { what: string }) {
+  const online = useConnectivity((s) => s.online);
+  return (
+    <p className="hint" style={{ margin: 0 }}>
+      {online
+        ? `${what} couldn't be loaded. Pull down to try again.`
+        : `You're offline, and ${what} hasn't been saved on this device yet. It'll be here once you reconnect.`}
+    </p>
+  );
+}
 
 /** A musical-note glyph — marks an attached piece, echoing the chip in the feed. */
 export function NoteIcon({ size = 18 }: { size?: number }) {

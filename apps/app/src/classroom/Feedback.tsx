@@ -11,11 +11,15 @@
  *
  * The thread is fetched on expand rather than with the class, because a class
  * view already carries every assignment and this would multiply it by the roster.
+ * Each thread that HAS been expanded is cached durably, so the remark a student
+ * was told to work on is still readable in the practice room with no signal.
  */
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { community, type AssignmentComment } from "../api/community.ts";
+import { useCachedResource } from "../state/resourceCache.ts";
+import { useConnectivity } from "../state/useConnectivity.ts";
 import { timeAgo } from "../community/timeago.ts";
-import { ClassAvatar } from "./shared.tsx";
+import { ClassAvatar, assignmentCommentsKey } from "./shared.tsx";
 
 export function FeedbackThread({
   token,
@@ -34,30 +38,26 @@ export function FeedbackThread({
   /** Lets the card badge update without re-reading the whole class. */
   onCountChanged?: (count: number) => void;
 }) {
-  const [comments, setComments] = useState<AssignmentComment[] | null>(null);
+  const thread = useCachedResource<AssignmentComment[]>(
+    assignmentCommentsKey(classId, assignmentId, student),
+    () =>
+      community
+        .assignmentComments(token, classId, assignmentId, student)
+        .then((t) => t.comments),
+    { persist: true },
+  );
+  const comments = thread.data ?? null;
+  const setComments = thread.setData;
+
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Saying something back is a server act — there's no useful offline draft here
+  // (the point of a remark is that the other person gets it).
+  const online = useConnectivity((s) => s.online);
   // The thread scrolls to its newest line as it grows, the way a conversation
   // should; skipped on the first load so expanding doesn't yank the page.
   const endRef = useRef<HTMLDivElement | null>(null);
-  const loadedRef = useRef(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    setComments(null);
-    community
-      .assignmentComments(token, classId, assignmentId, student)
-      .then((t) => {
-        if (cancelled) return;
-        setComments(t.comments);
-        loadedRef.current = true;
-      })
-      .catch((e: Error) => !cancelled && setError(e.message));
-    return () => {
-      cancelled = true;
-    };
-  }, [token, classId, assignmentId, student]);
 
   const send = async () => {
     const text = draft.trim();
@@ -65,15 +65,15 @@ export function FeedbackThread({
     setBusy(true);
     setError(null);
     try {
-      const thread = await community.addAssignmentComment(
+      const updated = await community.addAssignmentComment(
         token,
         classId,
         assignmentId,
         text,
         student,
       );
-      setComments(thread.comments);
-      onCountChanged?.(thread.comments.length);
+      setComments(updated.comments);
+      onCountChanged?.(updated.comments.length);
       setDraft("");
       endRef.current?.scrollIntoView({ block: "nearest" });
     } catch (e) {
@@ -99,9 +99,9 @@ export function FeedbackThread({
 
   return (
     <div style={{ marginTop: 6 }}>
-      {comments === null && !error ? (
+      {comments === null ? (
         <p className="hint" style={{ margin: "4px 0" }}>
-          Loading…
+          {thread.error ? "This thread isn't saved on this device yet." : "Loading…"}
         </p>
       ) : (
         <>
@@ -134,7 +134,7 @@ export function FeedbackThread({
               <button
                 className="text-btn"
                 onClick={() => void remove(c.id)}
-                disabled={busy}
+                disabled={busy || !online}
                 aria-label="Delete this comment"
               >
                 ×
@@ -146,15 +146,20 @@ export function FeedbackThread({
             <input
               type="text"
               value={draft}
-              placeholder={placeholder}
+              placeholder={online ? placeholder : "You're offline — you can read, not reply"}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") void send();
               }}
+              disabled={!online}
               style={{ flex: 1, minWidth: 0 }}
               aria-label={placeholder}
             />
-            <button className="primary" onClick={() => void send()} disabled={busy || !draft.trim()}>
+            <button
+              className="primary"
+              onClick={() => void send()}
+              disabled={busy || !draft.trim() || !online}
+            >
               Send
             </button>
           </div>

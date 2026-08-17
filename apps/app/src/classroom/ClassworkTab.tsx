@@ -27,6 +27,8 @@ import {
   type ClassroomDetail,
 } from "../api/community.ts";
 import { armHomework } from "./homeworkReporter.ts";
+import { useCachedResource } from "../state/resourceCache.ts";
+import { useConnectivity } from "../state/useConnectivity.ts";
 import { usePendingPassage } from "../state/usePendingPassage.ts";
 import { FeedbackThread } from "./Feedback.tsx";
 import { RecordTurnIn } from "./RecordTurnIn.tsx";
@@ -35,7 +37,7 @@ import type { LibraryScore } from "../api/client.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { timeAgo } from "../community/timeago.ts";
 import { PiecePicker } from "./PiecePicker.tsx";
-import { ClassAvatar, NoteIcon, localToday } from "./shared.tsx";
+import { ClassAvatar, NoteIcon, assignmentProgressKey, localToday } from "./shared.tsx";
 import { formatMinutes } from "./studentStats.ts";
 
 /** Rebuild the LibraryScore an attached assignment piece references, so tapping it
@@ -711,6 +713,9 @@ function AssignmentCard({
   // The student's own feedback thread, and the teacher's edit form.
   const [showFeedback, setShowFeedback] = useState(false);
   const [editing, setEditing] = useState(false);
+  // Ticking a box optimistically and then reverting it looks like the app undid
+  // the student's own action; offline the box is simply not available.
+  const online = useConnectivity((s) => s.online);
   const pieces = assignmentPieces(assignment);
   const playedKeys = playedPieceKeys(assignment);
   // With a piece set, turning in means submitting a graded take from the play
@@ -767,7 +772,8 @@ function AssignmentCard({
             className="assignment-check"
             checked={assignment.done}
             onChange={toggleDone}
-            disabled={busy}
+            disabled={busy || !online}
+            title={online ? undefined : "You're offline — this needs a connection"}
             aria-label={
               assignment.done
                 ? `Mark "${assignment.title}" not done`
@@ -1193,35 +1199,23 @@ function ProgressPanel({
   classId: number;
   assignmentId: number;
 }) {
-  const [progress, setProgress] = useState<AssignmentProgress | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // Durable, like the rest of the class: a teacher checking who has turned work in
+  // shouldn't lose the answer the moment the building's wifi drops.
+  const roster = useCachedResource<AssignmentProgress>(
+    assignmentProgressKey(classId, assignmentId),
+    () => community.assignmentProgress(token, classId, assignmentId),
+    { persist: true },
+  );
+  const progress = roster.data;
   // Whose feedback thread is open, if any — one at a time keeps the roster short.
   const [openThread, setOpenThread] = useState<string | null>(null);
-  // Bumped to re-read the roster after a mark moves, so the totals agree with it.
-  const [reload, setReload] = useState(0);
+  // Re-read the roster after a mark moves, so the totals agree with it.
+  const refreshRoster = roster.refresh;
 
-  useEffect(() => {
-    let cancelled = false;
-    community
-      .assignmentProgress(token, classId, assignmentId)
-      .then((p) => !cancelled && setProgress(p))
-      .catch((e: Error) => !cancelled && setError(e.message));
-    return () => {
-      cancelled = true;
-    };
-  }, [token, classId, assignmentId, reload]);
-
-  if (error) {
-    return (
-      <p className="hint" style={{ margin: "6px 0 0" }}>
-        {error}
-      </p>
-    );
-  }
   if (!progress) {
     return (
       <p className="hint" style={{ margin: "6px 0 0" }}>
-        Loading…
+        {roster.error ? "Not saved on this device yet — reconnect to see it." : "Loading…"}
       </p>
     );
   }
@@ -1311,7 +1305,7 @@ function ProgressPanel({
                 assignmentId={assignmentId}
                 take={take}
                 showPiece={total > 1}
-                onRegraded={() => setReload((n) => n + 1)}
+                onRegraded={() => void refreshRoster()}
               />
             ))}
             {threadOpen && (
@@ -1322,7 +1316,7 @@ function ProgressPanel({
                   assignmentId={assignmentId}
                   student={s.user.username}
                   placeholder={`Tell ${s.user.display_name} what to work on…`}
-                  onCountChanged={() => setReload((n) => n + 1)}
+                  onCountChanged={() => void refreshRoster()}
                 />
               </div>
             )}

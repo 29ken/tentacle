@@ -9,17 +9,31 @@
  * The screen fetches the class ONCE and every mutation swaps the whole detail
  * object (the server returns the fresh `ClassroomDetail` from each write), so
  * the tabs all read from one source of truth.
+ *
+ * That one object carries the roster, the topics, the posts and the assignments,
+ * which is why caching it durably (state/offlineCache) is most of what "the class
+ * works offline" means: Stream, Classwork and People all come back from disk
+ * together, and a mutation's returned detail is written straight back through.
  */
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { community, type ClassroomDetail } from "../api/community.ts";
 import type { LibraryScore } from "../api/client.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
+import { useCachedResource } from "../state/resourceCache.ts";
+import { useConnectivity } from "../state/useConnectivity.ts";
 import { StreamTab } from "./StreamTab.tsx";
 import { ClassworkTab } from "./ClassworkTab.tsx";
 import { PeopleTab } from "./PeopleTab.tsx";
 import { GradesTab } from "./GradesTab.tsx";
 import { MyGradesTab } from "./MyGradesTab.tsx";
-import { BannerArt, PencilIcon } from "./shared.tsx";
+import {
+  BannerArt,
+  OfflineEmptyNote,
+  PencilIcon,
+  SavedCopyNote,
+  classKey,
+  useSavedCopy,
+} from "./shared.tsx";
 
 type ClassTab = "stream" | "classwork" | "people" | "grades";
 
@@ -40,26 +54,24 @@ export function ClassroomScreen({
   /** Open the Scales tool — where an assigned scale is played and graded. */
   onOpenScales?: () => void;
 }) {
-  const [cls, setCls] = useState<ClassroomDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const detail = useCachedResource<ClassroomDetail>(
+    classKey(classId),
+    () => community.getClassroom(token, classId),
+    { persist: true },
+  );
+  const cls = detail.data;
+  const setCls = detail.setData;
+  const savedCopy = useSavedCopy(detail.error, cls !== undefined);
+
   const [tab, setTab] = useState<ClassTab>("stream");
   const [renaming, setRenaming] = useState(false);
   // Set when the Stream's "New assignment" sent us to Classwork: the composer
   // opens itself there, then clears the flag so a later visit starts closed.
   const [composeWork, setComposeWork] = useState(false);
 
-  useEffect(() => {
-    let cancelled = false;
-    community
-      .getClassroom(token, classId)
-      .then((c) => !cancelled && setCls(c))
-      .catch((e: Error) => !cancelled && setError(e.message));
-    return () => {
-      cancelled = true;
-    };
-  }, [token, classId]);
-
-  if (error || !cls) {
+  // Only when there is genuinely nothing to show — a class opened before comes
+  // back from disk, so a lost connection no longer empties the screen.
+  if (!cls) {
     return (
       <div className="panel">
         <div className="row studio-room-bar">
@@ -68,9 +80,13 @@ export function ClassroomScreen({
           </button>
           <strong>Class</strong>
         </div>
-        <p className="hint" style={{ margin: 0 }}>
-          {error ?? "Loading…"}
-        </p>
+        {detail.error ? (
+          <OfflineEmptyNote what="this class" />
+        ) : (
+          <p className="hint" style={{ margin: 0 }}>
+            Loading…
+          </p>
+        )}
       </div>
     );
   }
@@ -146,6 +162,9 @@ export function ClassroomScreen({
             </button>
           ))}
         </div>
+        {/* One note for the whole class: Stream, Classwork and People are all
+            slices of this same fetched object, so their age is the same age. */}
+        <SavedCopyNote updatedAt={detail.updatedAt} stale={savedCopy} />
       </div>
 
       {tab === "stream" && (
@@ -213,6 +232,9 @@ function ClassRename({
   const [name, setName] = useState(current);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A rename is the teacher's edit of shared state; there's no local-only version
+  // of it, so offline the control says why rather than failing on Save.
+  const online = useConnectivity((s) => s.online);
 
   const save = async () => {
     const next = name.trim();
@@ -243,13 +265,18 @@ function ClassRename({
           aria-label="Class name"
           autoFocus
         />
-        <button className="primary" onClick={() => void save()} disabled={busy || !name.trim()}>
+        <button
+          className="primary"
+          onClick={() => void save()}
+          disabled={busy || !name.trim() || !online}
+        >
           Save
         </button>
         <button className="text-btn" onClick={() => onDone(null)} disabled={busy}>
           Cancel
         </button>
       </span>
+      {!online && <span className="hint">Renaming needs a connection.</span>}
       {error && <span className="status-bad">{error}</span>}
     </span>
   );
