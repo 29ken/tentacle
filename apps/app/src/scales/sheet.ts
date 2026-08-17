@@ -25,7 +25,7 @@
  * Nothing here is stateful or React-aware: a sheet is a value, so the same spec
  * renders notation, sounds a timeline, and (via the posted MusicXML) grades a take.
  */
-import { exerciseToTimeline, type PlayTimeline } from "../live/timeline.ts";
+import { timedSlotsToTimeline, type PlayTimeline } from "../live/timeline.ts";
 import {
   buildExercise,
   exerciseLabel,
@@ -35,8 +35,16 @@ import {
   type ExerciseSlot,
   type ShiftPattern,
 } from "./exercises.ts";
-import { exerciseToMusicXml } from "./scaleMusicXml.ts";
-import { exerciseMeasures } from "./scaleEngraving.ts";
+import { timedSlotsToMusicXml } from "./scaleMusicXml.ts";
+import {
+  shapeSlots,
+  shapedBeats,
+  shapingKey,
+  shapingSummary,
+  withShapingDefaults,
+  type ExerciseShaping,
+  type TimedSlot,
+} from "./shaping.ts";
 import { instrumentById, keyFifths, rootByName, scaleTypeById, type ScaleDirection } from "./scales.ts";
 
 /**
@@ -60,6 +68,15 @@ export interface SheetExercise {
   span?: number; // foundation
   pattern?: number[]; // foundation
   beats?: number; // pulse
+  /**
+   * HOW to play it — rhythm, note order, bowing, repeats (see `shaping.ts`).
+   *
+   * Everything above this line picks the notes; this picks the practice instruction
+   * laid over them. Optional, and absent means the plain one-note-per-beat drill the
+   * section generated before the layer existed — which is what keeps every sheet
+   * saved before it (and the annotations hanging off their ids) exactly where it was.
+   */
+  shaping?: ExerciseShaping;
 }
 
 /** A whole generated sheet: what to play, at what tempo, on what instrument. */
@@ -86,6 +103,9 @@ export function exerciseParams(ex: SheetExercise, instrumentId: string): Exercis
     beats: ex.beats,
     // Keep generated double stops / broken 3rds physically playable on this instrument.
     maxMidi: instrumentById(instrumentId).high,
+    // Note ORDER is a property of the run, so it belongs to the generator; every
+    // other shaping field is applied afterwards, to the notes it produces.
+    sequence: ex.shaping?.sequence,
   };
 }
 
@@ -96,12 +116,28 @@ export function exerciseParams(ex: SheetExercise, instrumentId: string): Exercis
  */
 export function exerciseTitle(ex: SheetExercise, instrumentId: string): string {
   const label = exerciseLabel(ex.family, exerciseParams(ex, instrumentId));
-  return ex.octaves > 1 ? `${label} · ${ex.octaves} oct` : label;
+  const withOctaves = ex.octaves > 1 ? `${label} · ${ex.octaves} oct` : label;
+  // The shaping is part of what the sheet IS — "G Major · 3 oct" and the same scale
+  // slurred in fours are different practice, so they must not share a name in a folder.
+  const how = shapingSummary(ex.shaping);
+  return how ? `${withOctaves} · ${how}` : withOctaves;
 }
 
-/** The sheet's exercise as beat slots — one slot per beat, chords stacked. */
+/** The sheet's exercise as note slots — one entry per note, chords stacked. */
 export function sheetSlots(sheet: FundamentalsSheet): ExerciseSlot[] {
   return buildExercise(sheet.exercise.family, exerciseParams(sheet.exercise, sheet.instrumentId));
+}
+
+/** The sheet's notes with their rhythm, bowing and articulation applied — what the
+ *  page engraves and the timeline sounds. */
+export function sheetTimedSlots(sheet: FundamentalsSheet): TimedSlot[] {
+  return shapeSlots(sheetSlots(sheet), sheet.exercise.shaping);
+}
+
+/** How many times the written music is played through. */
+function sheetRepeats(sheet: FundamentalsSheet): number {
+  const sh = withShapingDefaults(sheet.exercise.shaping);
+  return sh.ladder ? 1 : Math.max(1, Math.round(sh.repeats));
 }
 
 /**
@@ -113,27 +149,40 @@ export function sheetSlots(sheet: FundamentalsSheet): ExerciseSlot[] {
  */
 export function sheetXml(sheet: FundamentalsSheet, withTempo = true): string {
   const params = exerciseParams(sheet.exercise, sheet.instrumentId);
-  return exerciseToMusicXml(
-    sheetSlots(sheet),
+  return timedSlotsToMusicXml(
+    sheetTimedSlots(sheet),
     sheet.bpm,
     sheet.title,
     keyFifths(params.root, params.type),
     withTempo,
+    sheetRepeats(sheet),
   );
 }
 
 /** The sheet as a play timeline, for Listen and for a live graded run. */
 export function sheetToTimeline(sheet: FundamentalsSheet): PlayTimeline {
-  return exerciseToTimeline(sheet.title, sheet.bpm, sheetSlots(sheet));
+  return timedSlotsToTimeline(sheet.title, sheet.bpm, sheetTimedSlots(sheet), sheetRepeats(sheet));
 }
 
-/** How many 4/4 bars the sheet engraves to — the engraving-size input. */
+/** How many 4/4 bars the sheet engraves to — the engraving-size input.
+ *
+ *  Measured in BEATS, not notes: once a drill can be in eighths, a 15-note scale is
+ *  two bars rather than four, and sizing it off the note count would engrave it at
+ *  half the size it should be. Repeats do not lengthen the page — that is the point
+ *  of a repeat barline. */
 export function sheetMeasures(sheet: FundamentalsSheet): number {
-  return exerciseMeasures(sheetSlots(sheet).length);
+  const beats = shapedBeats(sheetTimedSlots(sheet));
+  return Math.max(1, Math.ceil(beats / 4));
 }
 
-/** Every field of an exercise that changes the MUSIC, in a fixed order. */
+/** Every field of an exercise that changes the MUSIC, in a fixed order.
+ *
+ *  The shaping is APPENDED ONLY WHEN THERE IS ONE. An empty trailing field still adds
+ *  its separator, so unconditionally joining it would change the hash of every sheet
+ *  minted before shaping existed — and a sheet id moving orphans that sheet's
+ *  annotations, which is exactly what content-addressing is here to prevent. */
 function exerciseKey(ex: SheetExercise): string {
+  const how = shapingKey(ex.shaping);
   return [
     ex.family,
     ex.rootName,
@@ -147,6 +196,7 @@ function exerciseKey(ex: SheetExercise): string {
     ex.span ?? "",
     (ex.pattern ?? []).join("-"),
     ex.beats ?? "",
+    ...(how ? [how] : []),
   ].join("|");
 }
 
