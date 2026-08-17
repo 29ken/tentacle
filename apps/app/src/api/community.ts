@@ -7,6 +7,10 @@
  */
 
 import { apiBaseUrl, isCleartextBase } from "./client.ts";
+import { useConnectivity } from "../state/useConnectivity.ts";
+
+/** Consecutive fetch rejections — see the two-strike debounce in requestOnce. */
+let consecutiveFailures = 0;
 
 export interface CommunityUser {
   username: string;
@@ -845,7 +849,14 @@ async function requestOnce<T>(
       },
       body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
     });
+    consecutiveFailures = 0;
+    useConnectivity.getState().setOnline(true); // the server answered — we're online
   } catch {
+    // Same two-strike debounce as api/client's request, and for the same reason:
+    // one blip shouldn't flash the OfflineBar. This used to be missing entirely, so
+    // a whole class screen could say "Can't reach the practice server" while the app
+    // still believed it was online and showed no offline banner at all.
+    if (++consecutiveFailures >= 2) useConnectivity.getState().setOnline(false);
     throw new Error(
       "Can't reach the practice server. Check that it's running, and the server address in Settings.",
     );
