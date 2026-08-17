@@ -18,6 +18,7 @@ import { allSelected, planSelection, toggleSelected } from "./selection.ts";
 import { applyOrder, folderIdOf, folderItemId, moveWithin, orderScope } from "./libraryOrder.ts";
 import {
   FOLDER_COLORS,
+  FUNDAMENTALS_FOLDER_ID,
   useLibraryFolders,
   type FolderColor,
   type LibraryFolder,
@@ -543,8 +544,27 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
         />
       )}
 
+      {/* Inside Fundamentals, the way to get MORE of what this folder holds is the exercise
+          search — and it is the only folder in the library whose contents the app writes.
+          Reaching it from the floating + (three taps, and only from the root) was the long
+          way round, so the shelf itself offers it. */}
+      {current?.id === FUNDAMENTALS_FOLDER_ID && !selecting && (
+        <button
+          className="tonal"
+          style={{ marginTop: 12 }}
+          onClick={() => setNewMode("fundamentals")}
+        >
+          <TargetIcon />
+          Find an exercise
+        </button>
+      )}
+
       {empty ? (
-        <LibraryEmpty inFolder={!!current} filtered={!!q} />
+        <LibraryEmpty
+          inFolder={!!current}
+          fundamentals={current?.id === FUNDAMENTALS_FOLDER_ID}
+          filtered={!!q}
+        />
       ) : (
         // One grid for both kinds, in the user's own order — a folder can sit between two
         // scores. Every tile is draggable (press and hold), and the caret classes show
@@ -1318,11 +1338,27 @@ function NewMusicChoice({
  * `EmptyState` so the shared block from ui/ can keep that name — this is the
  * chooser, that's the presentation.
  */
-function LibraryEmpty({ inFolder, filtered }: { inFolder: boolean; filtered: boolean }) {
+function LibraryEmpty({
+  inFolder,
+  fundamentals = false,
+  filtered,
+}: {
+  inFolder: boolean;
+  /** The app's own Fundamentals shelf, which is filled by generating, not by dragging. */
+  fundamentals?: boolean;
+  filtered: boolean;
+}) {
   if (filtered)
     return (
       <EmptyState className="library-empty" icon={<SearchIcon />}>
         Nothing matches that filter.
+      </EmptyState>
+    );
+  if (fundamentals)
+    return (
+      <EmptyState className="library-empty" icon={<TargetIcon />}>
+        No exercises here yet. Tap <strong>Find an exercise</strong> above to look one up — a scale,
+        an arpeggio, double stops — and save it here as sheet music.
       </EmptyState>
     );
   if (inFolder)

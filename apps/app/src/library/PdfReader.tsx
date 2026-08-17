@@ -85,6 +85,7 @@ import {
   segBtnStyle,
   segGroupStyle,
 } from "./reader/readerMenu.tsx";
+import { SheetToolButtons, SheetToolWindows, useSheetTools } from "./reader/sheetTools.tsx";
 import {
   fingerDrawLock,
   fingerGesture,
@@ -612,6 +613,9 @@ export function PdfReader({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [recordingsOpen, setRecordingsOpen] = useState(false);
   const [settingsView, setSettingsView] = useState<"main" | "display">("main");
+  /** The floating tuner / metronome windows — see `reader/sheetTools.tsx`. Unlike the menus
+   *  above, they are not a popover off the bar: they move, and they stay put over the page. */
+  const sheetTools = useSheetTools();
   /**
    * Performance mode: while it is on, a tap on the sheet no longer toggles the chrome, so the
    * top bar and filmstrip stay OUT of the way for a performance/lesson. A single floating ✕
@@ -5048,6 +5052,16 @@ export function PdfReader({
           ✎
         </button>
 
+        {/* Tune and click WITHOUT leaving the page — each opens a small window that floats over
+            the sheet and can be dragged wherever it isn't in the way. Deliberately not links to
+            the tuner/metronome screens: those close the reader, and you want both of these
+            *while* looking at the bar you're working on. See `reader/sheetTools.tsx`. */}
+        <SheetToolButtons
+          tools={sheetTools}
+          btnStyle={barBtnStyle}
+          onOpen={() => setRecordingsOpen(false)}
+        />
+
         {/* Record or play a performance against this sheet — ForScore/Newzik's audio-on-a-score.
             Shares the top-right with settings, so opening one closes the other. */}
         <button
@@ -5057,6 +5071,8 @@ export function PdfReader({
           style={barBtnStyle(recordingsOpen)}
           onClick={() => {
             setSettingsOpen(false);
+            // The tuner holds the mic too, and two mic sessions fight on iOS — recording wins.
+            sheetTools.close("tuner");
             setRecordingsOpen((v) => !v);
           }}
         >
@@ -5389,6 +5405,11 @@ export function PdfReader({
           onClose={() => setCropPage(null)}
         />
       )}
+
+      {/* The floating tuner / metronome. LAST, and deliberately NOT wrapped in `hide()`: a tool
+          you opened is not chrome, so tapping the page to read it full-bleed must not take the
+          click away mid-passage. Each window's own ✕ is the way out. */}
+      <SheetToolWindows tools={sheetTools} />
     </div>,
     document.body,
   );
@@ -5923,6 +5944,13 @@ const topBarStyle: CSSProperties = {
   paddingTop: "calc(env(safe-area-inset-top, 0px) + 8px)",
   background: "rgba(0,0,0,.62)",
   transition: "opacity .2s",
+  // Fully loaded — a bookmarked scan, both jump chevrons, write, tuner, metronome, record,
+  // settings — the bar wants more width than a phone has. The title shrinks to an ellipsis
+  // first (it is `minWidth: 0`), and past that the bar itself scrolls rather than pushing ⚙
+  // off the edge where it cannot be reached at all. Vertical stays clipped: it is one row.
+  overflowX: "auto",
+  overflowY: "hidden",
+  scrollbarWidth: "none",
 };
 
 /** The title block takes the slack, so the buttons sit at the two ends whatever the title's
