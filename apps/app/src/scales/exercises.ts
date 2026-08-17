@@ -22,6 +22,7 @@ import {
   type ScaleNote,
   type ScaleType,
 } from "./scales.ts";
+import { sequenceRun, type SequenceId } from "./shaping.ts";
 
 /** One rhythmic slot: the pitches sounding on a single beat, low→high. A single
  *  note has one; a double stop / chord has two or more. */
@@ -256,6 +257,29 @@ export interface ExerciseParams {
    *  extend past the requested range (double stops, broken thirds) truncate at the
    *  last playable note so no drill is unreachable. */
   maxMidi?: number;
+  /**
+   * Play order for the run — the "how" layer's note-order pattern (see
+   * `shaping.ts`). Read by the plain scale/arpeggio families only: the derived
+   * families already ARE a pattern over the scale (broken thirds, shift & return,
+   * bariolage), so re-ordering them a second time would not describe anything a
+   * player does. Absent / "straight" = the run in order, exactly as before.
+   */
+  sequence?: SequenceId;
+}
+
+/**
+ * A plain scale/arpeggio run, in the play order the shaping asks for.
+ *
+ * Both runs are built because a descending run is not always the ascending one
+ * reversed — melodic minor comes down through its natural form — so `sequenceRun`
+ * needs the real descending spelling to mirror a pattern over. With no sequence this
+ * is exactly `buildScale(…, direction)`.
+ */
+function scaleRun(p: ExerciseParams): ScaleNote[] {
+  const straight = buildScale(p.root, p.type, p.startOctave, p.octaves, p.direction);
+  if (!p.sequence || p.sequence === "straight") return straight;
+  const up = p.direction === "updown" ? buildScale(p.root, p.type, p.startOctave, p.octaves, "up") : straight;
+  return sequenceRun(up, straight, p.sequence);
 }
 
 /** Build the slot sequence for a family from its parameters. */
@@ -263,7 +287,7 @@ export function buildExercise(family: ExerciseFamily, p: ExerciseParams): Exerci
   switch (family) {
     case "scales":
     case "arpeggios":
-      return buildScale(p.root, p.type, p.startOctave, p.octaves, p.direction).map(single);
+      return scaleRun(p).map(single);
     case "doubleStops":
       return buildDoubleStops(p.root, p.type, p.startOctave, p.octaves, p.interval ?? "thirds", p.direction, p.maxMidi);
     case "brokenThirds":
