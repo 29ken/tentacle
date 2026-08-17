@@ -60,6 +60,10 @@ export const SCOPED_BASES = [
   // When this player last changed their strings — their instrument, not the
   // device's, so it must not follow the device to the next account.
   "tentacle.stringage.v1",
+  // assignment id → the local library import of the teacher's PDF part (see
+  // classroom/PartTurnIn). Assignment ids are global, so unscoped this handed the
+  // next student on a shared device the previous one's copy, annotations included.
+  "tentacle.classparts.v1",
   // The Deep skin's ceremony ledger (adoption date, collected honors, one-time
   // story beats) — personal progress, so it must not leak across accounts.
   "tentacle.deep.v1",
