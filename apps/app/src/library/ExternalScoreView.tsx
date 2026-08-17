@@ -1,6 +1,7 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { useMarksFullscreenReader } from "../state/useFullscreenReader.ts";
+import { SheetToolButtons, SheetToolWindows, useSheetTools } from "./reader/sheetTools.tsx";
 
 /**
  * An external score (an IMSLP scan) read INSIDE the app.
@@ -30,6 +31,11 @@ export function ExternalScoreView({ url, title, source, onClose }: ExternalScore
   // Tell the app shell it is covered, so the studio's practice clock can follow
   // you in here — the bars it normally speaks through are all underneath us.
   useMarksFullscreenReader();
+  // The same floating tuner / metronome the app's own readers carry. A scan hosted on someone
+  // else's page is still sheet music you play from, so the tools that belong beside sheet music
+  // belong here too — and this is the one reader whose page we cannot annotate or record against,
+  // so they are the only practice controls it can offer at all.
+  const tools = useSheetTools();
   const [loading, setLoading] = useState(true);
   // Bumping this re-mounts the frame, which is the only way back to the work page: the frame
   // is cross-origin, so we can't reach into its history to go back a step.
@@ -52,6 +58,7 @@ export function ExternalScoreView({ url, title, source, onClose }: ExternalScore
           ✕
         </button>
         <span style={titleStyle}>{title}</span>
+        <SheetToolButtons tools={tools} btnStyle={toolBtnStyle} />
         <button
           className="text-btn"
           onClick={() => {
@@ -83,6 +90,10 @@ export function ExternalScoreView({ url, title, source, onClose }: ExternalScore
         sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
         referrerPolicy="no-referrer-when-downgrade"
       />
+
+      {/* Outside the frame, so a cross-origin page can neither see them nor be covered by
+          anything it could reach into. */}
+      <SheetToolWindows tools={tools} />
     </div>,
     document.body,
   );
@@ -108,6 +119,21 @@ const barStyle: CSSProperties = {
   background: "#fff",
   color: "#111",
 };
+
+/** The tuner / metronome buttons, dressed for THIS bar — which is white, unlike the app's own
+ *  readers. Same idiom inverted: pressed = filled, so "on" reads the same in both. */
+const toolBtnStyle = (on: boolean): CSSProperties => ({
+  height: 36,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  borderRadius: 999,
+  border: "none",
+  background: on ? "#111" : "transparent",
+  color: on ? "#fff" : "#111",
+  cursor: "pointer",
+  flex: "0 0 auto",
+});
 
 const titleStyle: CSSProperties = {
   flex: 1,
