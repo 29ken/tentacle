@@ -1,5 +1,15 @@
-import { describe, expect, it } from "vitest";
-import { DEFAULT_TTL, dropCache, isFresh, readCache, writeCache } from "./resourceCache.ts";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { accountScope } from "./accountScope.ts";
+import { readPersisted } from "./offlineCache.ts";
+import {
+  DEFAULT_TTL,
+  clearCache,
+  dropCache,
+  isFresh,
+  persistKey,
+  readCache,
+  writeCache,
+} from "./resourceCache.ts";
 
 describe("isFresh", () => {
   const now = 1_000_000;
@@ -36,5 +46,88 @@ describe("cache store", () => {
     const ts = readCache<number>("t:ts")!.ts;
     expect(ts).toBeGreaterThanOrEqual(before);
     dropCache("t:ts");
+  });
+});
+
+/**
+ * The durable tier only matters if writes actually reach it — the in-memory Map
+ * dies with the process, which is the whole bug. These cover the wiring;
+ * offlineCache.test.ts covers the store itself.
+ */
+describe("durable write-through", () => {
+  beforeEach(() => {
+    installFakeCaches();
+    accountScope.switchTo(null);
+  });
+  afterEach(() => {
+    delete (globalThis as unknown as { caches?: unknown }).caches;
+  });
+
+  /** Minimal in-memory Cache Storage — see offlineCache.test.ts. */
+  function installFakeCaches(): void {
+    const entries = new Map<string, string>();
+    const api = {
+      put: (url: string, res: Response) =>
+        res.text().then((body) => {
+          entries.delete(url);
+          entries.set(url, body);
+        }),
+      match: (url: string) =>
+        Promise.resolve(entries.has(url) ? new Response(entries.get(url)) : undefined),
+      keys: () => Promise.resolve([...entries.keys()].map((url) => ({ url }))),
+      delete: (k: string | { url: string }) =>
+        Promise.resolve(entries.delete(typeof k === "string" ? k : k.url)),
+    };
+    (globalThis as unknown as { caches: unknown }).caches = { open: () => Promise.resolve(api) };
+  }
+
+  /** writePersisted is fire-and-forget from writeCache; let its promise settle. */
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  it("mirrors a registered key to disk, and leaves unregistered ones alone", async () => {
+    persistKey("t:durable");
+    writeCache("t:durable", { name: "Orchestra" });
+    writeCache("t:ephemeral", { name: "Feed" });
+    await settle();
+
+    expect(await readPersisted<{ name: string }>("t:durable")).toMatchObject({
+      data: { name: "Orchestra" },
+    });
+    // The feed and profile caches carry base64 avatars and churn — persisting them
+    // would burn disk for data nobody needs offline.
+    expect(await readPersisted("t:ephemeral")).toBeNull();
+
+    dropCache("t:durable");
+    dropCache("t:ephemeral");
+  });
+
+  it("keeps the durable copy in step with an optimistic local edit", async () => {
+    persistKey("t:edited");
+    writeCache("t:edited", ["first"]);
+    await settle();
+    // What setData does: replace the payload, keep the original age.
+    const age = readCache<string[]>("t:edited")!.ts;
+    writeCache("t:edited", ["first", "second"]);
+    await settle();
+
+    const stored = await readPersisted<string[]>("t:edited");
+    expect(stored?.data).toEqual(["first", "second"]);
+    expect(stored?.ts).toBeGreaterThanOrEqual(age);
+    dropCache("t:edited");
+  });
+
+  it("purges the durable copy on sign-out, not just the in-memory one", async () => {
+    accountScope.switchTo("ken");
+    persistKey("t:signout");
+    writeCache("t:signout", ["a class"]);
+    await settle();
+    expect(await readPersisted("t:signout")).not.toBeNull();
+
+    clearCache("ken"); // what useCommunityAuth.signOut calls
+    await settle();
+
+    expect(readCache("t:signout")).toBeUndefined();
+    expect(await readPersisted("t:signout")).toBeNull();
+    accountScope.switchTo(null);
   });
 });

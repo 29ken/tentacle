@@ -175,8 +175,10 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     // The in-memory resource cache is NOT account-scoped ("community:classrooms",
     // "community:leaderboard:friends", …), and useCachedResource paints from it before
     // revalidating — so without this the next account briefly saw this one's classrooms
-    // (join codes included) and friends leaderboard.
-    clearCache();
+    // (join codes included) and friends leaderboard. The username drops this account's
+    // DURABLE copy too (state/offlineCache), which otherwise outlives the process and
+    // would hand the next person a class list off disk.
+    clearCache(username);
     set({ token: null, user: null });
   },
 }));
