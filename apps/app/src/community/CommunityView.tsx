@@ -16,7 +16,7 @@ import {
   noteAuthStrike,
   useCommunityAuth,
 } from "../state/useCommunityAuth.ts";
-import { formatPractisedTime } from "../state/studioTime.ts";
+import { formatPractisedTime, weekDayKeys } from "../state/studioTime.ts";
 import { StudioRoom } from "../studio/StudioRoom.tsx";
 import { ClassroomsTab, ClassroomScreen } from "../classroom/ClassroomsView.tsx";
 import { DEFAULT_TTL, isFresh, readCache, useCachedResource, writeCache } from "../state/resourceCache.ts";
@@ -868,9 +868,14 @@ function StudiosTab({
     () => community.liveStudios(token).then((r) => r.studios),
     { ttl: 15_000, enabled: LIVE_STUDIOS_ENABLED },
   );
+  // The board covers the calendar week, so it's the viewer's own local Monday that
+  // bounds it — the same first day the home screen's "This week" counts from. It's
+  // part of the cache key too, so Monday starts a fresh board instead of showing
+  // last week's cached total until the TTL lapses.
+  const weekStart = weekDayKeys()[0];
   const board = useCachedResource<LeaderboardEntry[]>(
-    `community:leaderboard:${scope}`,
-    () => community.leaderboard(token, scope, "week").then((r) => r.entries),
+    `community:leaderboard:${scope}:${weekStart}`,
+    () => community.leaderboard(token, scope, "week", weekStart).then((r) => r.entries),
   );
   const studios = live.data ?? [];
   const entries = board.data ?? [];
@@ -942,7 +947,7 @@ function StudiosTab({
             </button>
           ))}
         </div>
-        <p className="hint leaderboard-caption">Practice time · last 7 days</p>
+        <p className="hint leaderboard-caption">Practice time · this week (resets Monday)</p>
         {board.error && (
           <p className="hint" style={{ margin: 0 }}>
             The leaderboard isn't available yet — check back soon.

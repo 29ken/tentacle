@@ -432,7 +432,7 @@ const DICT: Record<string, string> = {
  "Practice reminders": "練習リマインダー",
  "Practice server": "練習サーバー",
  "Practice server URL": "練習サーバーのURL",
- "Practice time · last 7 days": "練習時間・過去7日間",
+ "Practice time · this week (resets Monday)": "練習時間・今週（月曜リセット）",
  "Practice to earn badges — they'll show here.": "練習してバッジを獲得しましょう。ここに表示されます。",
  "Practice today to keep your streak.": "今日練習して連続記録を維持しましょう。",
  "Practised today": "本日練習済み",

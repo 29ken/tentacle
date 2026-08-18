@@ -432,7 +432,7 @@ const DICT: Record<string, string> = {
  "Practice reminders": "Rappels d'entraînement",
  "Practice server": "Serveur de pratique",
  "Practice server URL": "URL du serveur de pratique",
- "Practice time · last 7 days": "Temps de pratique · 7 derniers jours",
+ "Practice time · this week (resets Monday)": "Temps de pratique · cette semaine (remise à zéro le lundi)",
  "Practice to earn badges — they'll show here.": "Entraînez-vous pour gagner des badges — ils s'afficheront ici.",
  "Practice today to keep your streak.": "Entraînez-vous aujourd'hui pour maintenir votre série.",
  "Practised today": "Entraînement effectué aujourd'hui",

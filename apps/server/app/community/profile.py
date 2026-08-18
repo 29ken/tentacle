@@ -170,18 +170,22 @@ def read_practice_minutes(
 def leaderboard(
     scope: str = Query(default="global", pattern="^(global|friends)$"),
     window: str = Query(default="week", pattern="^(week|all)$"),
+    start: str | None = Query(default=None, max_length=10),
     limit: int = Query(default=MAX_PER_PAGE, ge=1, le=MAX_PER_PAGE),
     viewer_row: sqlite3.Row | None = Depends(viewer),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    """Practice-time leaderboard. ``window=week`` sums the last 7 days, ``all`` is
-    lifetime. ``scope=friends`` restricts to the people the viewer follows (+ self),
-    so it needs a signed-in viewer."""
+    """Practice-time leaderboard. ``window=week`` sums the calendar week so far —
+    from Monday, so it resets weekly and matches the app's own "This week" — and
+    ``all`` is lifetime. ``start`` is the viewer's local Monday (day keys are
+    device-local, so the server can't derive it); see ``cdb.week_start``.
+    ``scope=friends`` restricts to the people the viewer follows (+ self), so it
+    needs a signed-in viewer."""
     where = ["pm.minutes > 0"]
     params: list = []
     if window == "week":
         where.append("pm.day >= ?")
-        params.append(cdb.utc_day_cutoff(6))  # today + the 6 days before = 7-day window
+        params.append(cdb.week_start(start))  # Monday → today, not a rolling 7 days
     if scope == "friends":
         if viewer_row is None:
             raise HTTPException(status_code=401, detail="sign in to see the friends leaderboard")

@@ -432,7 +432,7 @@ const DICT: Record<string, string> = {
  "Practice reminders": "연습 알림",
  "Practice server": "연습 서버",
  "Practice server URL": "연습 서버 URL",
- "Practice time · last 7 days": "연습 시간 · 최근 7일",
+ "Practice time · this week (resets Monday)": "연습 시간 · 이번 주 (월요일 초기화)",
  "Practice to earn badges — they'll show here.": "연습하면 배지를 획득할 수 있으며, 이곳에 표시됩니다.",
  "Practice today to keep your streak.": "오늘 연습하여 연속 기록을 유지하세요.",
  "Practised today": "오늘 연습 완료",

@@ -563,12 +563,37 @@ def utcnow_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def utc_day_cutoff(days_back: int) -> str:
-    """The 'YYYY-MM-DD' (UTC) day that is ``days_back`` days before today — the
-    inclusive start of the practice-time leaderboard window. Device day-keys are
-    local, so this rolling window is approximate at timezone boundaries (fine for
-    a leaderboard); stored keys are fixed-width, so ``day >= cutoff`` is correct."""
-    return (datetime.now(timezone.utc).date() - timedelta(days=days_back)).isoformat()
+def utc_week_start() -> str:
+    """The Monday (UTC) that opens the current week, as 'YYYY-MM-DD'."""
+    today = datetime.now(timezone.utc).date()
+    return (today - timedelta(days=today.weekday())).isoformat()
+
+
+def week_start(client_day: str | None) -> str:
+    """The inclusive first day of "this week" for the practice-time leaderboard.
+
+    The board resets on **Monday** rather than rolling over the trailing 7 days,
+    so it agrees with the app's own "This week" figure (state/studioTime
+    ``weekDayKeys``). The rolling window carried late-*last*-week practice into
+    the total, which is exactly what made the two numbers disagree.
+
+    Day keys are the *device's* local days, so the client sends its own local
+    Monday; the server can only know a UTC one, which is a day out for players
+    far from UTC (a Monday morning in Tokyo is still Sunday in UTC, so the whole
+    of last week would have counted). Anything absent, malformed, in the future
+    or further than a week back falls back to the UTC Monday. Stored keys are
+    fixed-width, so ``day >= start`` compares correctly as text.
+    """
+    if client_day:
+        try:
+            day = datetime.strptime(client_day, "%Y-%m-%d").date()
+        except ValueError:
+            day = None
+        if day is not None:
+            today = datetime.now(timezone.utc).date()
+            if today - timedelta(days=7) <= day <= today:
+                return day.isoformat()
+    return utc_week_start()
 
 
 def seconds_ago_iso(seconds: int) -> str:

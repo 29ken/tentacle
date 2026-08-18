@@ -1390,6 +1390,20 @@ def _days_ago(n):
     return (datetime.now(timezone.utc).date() - timedelta(days=n)).isoformat()
 
 
+def _monday():
+    """The Monday that opens this week — whatever weekday the suite runs on."""
+    from datetime import datetime, timedelta, timezone
+
+    today = datetime.now(timezone.utc).date()
+    return (today - timedelta(days=today.weekday())).isoformat()
+
+
+def _day_before(day):
+    from datetime import date, timedelta
+
+    return (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+
+
 def test_practice_minutes_upsert_and_profile_total(client):
     auth, _ = register(client, "anna")
     r = client.put("/community/me/practice-minutes", json={"minutes": {_today(): 30}}, headers=auth)
@@ -1486,9 +1500,39 @@ def test_leaderboard_week_window_excludes_old_days(client):
     client.put("/community/me/practice-minutes", json={"minutes": {_days_ago(30): 99}}, headers=auth)
     client.put("/community/me/practice-minutes", json={"minutes": {_today(): 12}}, headers=auth)
     week = client.get("/community/leaderboard?window=week", headers=auth).json()["entries"]
-    assert week and week[0]["minutes"] == 12  # only the recent day is in the 7-day window
+    assert week and week[0]["minutes"] == 12  # only this week's day counts
     allt = client.get("/community/leaderboard?window=all", headers=auth).json()["entries"]
     assert allt[0]["minutes"] == 111  # lifetime sums both
+
+
+def test_leaderboard_week_starts_on_monday(client):
+    """The board resets weekly rather than rolling: the Sunday just gone is out,
+    however few days ago it was. A rolling 7-day window counted it, which is what
+    made the board disagree with the app's own "This week"."""
+    auth, _ = register(client, "anna")
+    last_sunday = _day_before(_monday())
+    client.put("/community/me/practice-minutes", json={"minutes": {last_sunday: 40}}, headers=auth)
+    client.put("/community/me/practice-minutes", json={"minutes": {_today(): 7}}, headers=auth)
+    week = client.get("/community/leaderboard?window=week", headers=auth).json()["entries"]
+    assert week and week[0]["minutes"] == 7
+
+
+def test_leaderboard_honours_the_viewers_local_week_start(client):
+    """Day keys are the device's LOCAL days, so the client sends its own Monday —
+    a UTC one is a day out for a player far from UTC. Implausible values (older
+    than a week, or in the future) fall back to the server's Monday."""
+    auth, _ = register(client, "anna")
+    client.put("/community/me/practice-minutes", json={"minutes": {_days_ago(3): 25}}, headers=auth)
+    client.put("/community/me/practice-minutes", json={"minutes": {_today(): 7}}, headers=auth)
+
+    def week(start):
+        r = client.get(f"/community/leaderboard?window=week&start={start}", headers=auth)
+        return r.json()["entries"][0]["minutes"]
+
+    assert week(_days_ago(3)) == 32  # the viewer's week opens 3 days ago
+    assert week(_today()) == 7  # …or today, if that's their Monday
+    assert week(_days_ago(30)) == week("")  # too far back → the server's own Monday
+    assert week("not-a-day") == week("")  # malformed → same fallback
 
 
 def test_leaderboard_friends_scope(client):

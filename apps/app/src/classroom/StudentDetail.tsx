@@ -84,7 +84,7 @@ export function StudentDetail({
         </p>
 
         <div style={statGrid}>
-          <Stat label="This week" value={formatMinutes(student.minutes_7d)} />
+          <Stat label="Last 7 days" value={formatMinutes(student.minutes_7d)} />
           <Stat label="All time" value={formatMinutes(student.minutes_total)} />
           <Stat
             label="Turned in"

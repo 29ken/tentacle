@@ -432,7 +432,7 @@ const DICT: Record<string, string> = {
  "Practice reminders": "练习提醒",
  "Practice server": "练习服务器",
  "Practice server URL": "练习服务器网址",
- "Practice time · last 7 days": "练习时长 · 最近 7 天",
+ "Practice time · this week (resets Monday)": "练习时长 · 本周（每周一重置）",
  "Practice to earn badges — they'll show here.": "多加练习即可获得徽章 —— 徽章会显示在这里。",
  "Practice today to keep your streak.": "今天练习以保持连续记录。",
  "Practised today": "今天已练习",
