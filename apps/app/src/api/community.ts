@@ -1154,14 +1154,20 @@ export const community = {
   },
 
   /** The practice-time leaderboard. `scope` "friends" ranks you + who you follow;
-   *  `window` "week" sums the last 7 days. Public read for the global board. */
+   *  `window` "week" sums the calendar week so far, from Monday — the same days the
+   *  home screen's "This week" counts, rather than a rolling 7. Day keys are the
+   *  device's LOCAL days, so `weekStart` carries the viewer's own Monday (without it
+   *  the server falls back to a UTC one, which is a day out far from UTC). Public
+   *  read for the global board. */
   leaderboard(
     token: string | null,
     scope: "global" | "friends" = "global",
     window: "week" | "all" = "week",
+    weekStart?: string,
   ): Promise<{ scope: string; window: string; entries: LeaderboardEntry[] }> {
+    const start = window === "week" && weekStart ? `&start=${encodeURIComponent(weekStart)}` : "";
     return request<{ scope: string; window: string; entries: LeaderboardEntry[] }>(
-      `/community/leaderboard?scope=${scope}&window=${window}`,
+      `/community/leaderboard?scope=${scope}&window=${window}${start}`,
       token,
     );
   },
