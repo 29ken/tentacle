@@ -19,20 +19,11 @@
  *
  * Decoding is via ffmpeg (any input → mono f32 PCM at the device sample rate).
  */
-import { spawnSync } from "node:child_process";
 import { readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
-import { PitchDetector } from "pitchy";
-import { YIN } from "pitchfinder";
-
-// ── Pipeline constants — keep in sync with the on-device code ───────────────────
-const WINDOW = 4096; // pitch-processor.js + detector.ts
-const HOP = 1024;
-const RMS_SILENT = 0.004; // worklet gate (== usePitch RMS_MIN)
-// detector.ts octave cross-check
-const OCTAVE_TOLERANCE_CENTS = 50;
-const YIN_JUMP_CENTS = 700;
-const YIN_EVERY_FRAMES = 16;
+// The decode + worklet-framing + detector front-end is shared with
+// bowcheck-replay.mjs so the two harnesses can never see different frames.
+import { decode, frames } from "./lib/bow-pipeline.mjs";
 
 // ── Scoring constants — mirror of src/practice/bowScore.ts ──────────────────────
 const HOP_S = 1024 / 48000;
@@ -49,7 +40,6 @@ const PITCH = { WIN: 24, SEED: 4, FOLD_CENTS: 50, CLARITY_MIN: 0.9, DEAD: 0.01, 
 const REV = { H_FRAC: 0.3, H_FLOOR: 0.005, MAX_GAP_FRAMES: 12, MIN_FRAMES: 120 };
 const ROUGHNESS_SPAN_DEFAULT = 2.6; // slider 50 of 1.4..3.8
 
-const centsBetween = (a, b) => 1200 * Math.log2(a / b);
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
 const pstdev = (xs) => {
@@ -63,71 +53,6 @@ const median = (xs) => {
   const i = s.length >> 1;
   return s.length % 2 ? s[i] : (s[i - 1] + s[i]) / 2;
 };
-
-// ── Decode any audio file to mono Float32 PCM at the target sample rate ─────────
-function decode(path, sr) {
-  const r = spawnSync(
-    "ffmpeg",
-    ["-v", "error", "-i", path, "-ac", "1", "-ar", String(sr), "-f", "f32le", "-"],
-    { maxBuffer: 1 << 30 },
-  );
-  if (r.status !== 0) {
-    throw new Error(`ffmpeg failed for ${path}: ${r.stderr?.toString() || r.status}`);
-  }
-  const buf = r.stdout;
-  return new Float32Array(buf.buffer, buf.byteOffset, Math.floor(buf.byteLength / 4));
-}
-
-// ── Faithful detector (mirrors src/pitch/detector.ts) ───────────────────────────
-function makeEngine(sr) {
-  const mpm = PitchDetector.forFloat32Array(WINDOW);
-  const yin = YIN({ sampleRate: sr });
-  let lastHz = 0;
-  let sinceYin = 0;
-  return (samples) => {
-    const [hz, clarity] = mpm.findPitch(samples, sr);
-    if (!hz || !Number.isFinite(hz) || hz <= 0) {
-      lastHz = 0;
-      return { hz: 0, clarity: 0 };
-    }
-    let best = hz;
-    const jumped = lastHz <= 0 || Math.abs(centsBetween(hz, lastHz)) > YIN_JUMP_CENTS;
-    if (jumped || ++sinceYin >= YIN_EVERY_FRAMES) {
-      sinceYin = 0;
-      const yinHz = yin(samples);
-      if (yinHz && Number.isFinite(yinHz) && yinHz > 0) {
-        const diff = centsBetween(hz, yinHz);
-        if (Math.abs(diff - 1200) < OCTAVE_TOLERANCE_CENTS) best = hz / 2;
-        else if (Math.abs(diff + 1200) < OCTAVE_TOLERANCE_CENTS) best = hz * 2;
-      }
-    }
-    lastHz = best;
-    return { hz: best, clarity };
-  };
-}
-
-// ── Frame the signal exactly like the worklet (sliding WINDOW, step HOP) ─────────
-function frames(pcm, sr) {
-  const detect = makeEngine(sr);
-  const out = [];
-  for (let start = 0; start + WINDOW <= pcm.length; start += HOP) {
-    let ss = 0;
-    for (let i = 0; i < WINDOW; i++) {
-      const v = pcm[start + i];
-      ss += v * v;
-    }
-    const rms = Math.sqrt(ss / WINDOW);
-    const t = (start + WINDOW / 2) / sr;
-    if (rms < RMS_SILENT) {
-      out.push({ t, rms, clarity: 0, hz: 0 });
-      continue;
-    }
-    const win = pcm.subarray(start, start + WINDOW);
-    const { hz, clarity } = detect(win);
-    out.push({ t, rms, clarity, hz });
-  }
-  return out;
-}
 
 // ── Strand 1: cleanliness = tone ramp × broken-sound penalty ─────────────────────
 function cleanlinessStrand(fr) {
