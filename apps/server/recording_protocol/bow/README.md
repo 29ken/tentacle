@@ -93,3 +93,77 @@ bow-change `depth`/`clarity`, pitch `cents sd`). With good-vs-single-fault pairs
 3. drop any strand that **doesn't actually discriminate** on real audio.
 
 Then the validated strands + thresholds get ported into `BowCheck.tsx`.
+
+## Two harnesses: whole-take vs live
+
+`bowcheck-analyze.mjs` feeds a take to the strands **all at once**. That is the right tool for
+setting thresholds, but it is **not the number a player sees**. On device the score comes from a
+**3.41 s rolling window** recomputed every 200 ms, and the take score sent to the student model is
+the **median of those ticks**. Two different numbers, and they disagree.
+
+`bowcheck-replay.mjs` closes that gap: it streams the take through the live loop frame by frame —
+same rolling window, same tick cadence, same aggregation gates as `BowCheck.tsx` — and it does so
+by **importing the real `bowScore.ts`**, so it runs the shipping engine rather than a mirror.
+
+```bash
+cd apps/app
+node scripts/bowcheck-replay.mjs --dir ../server/recording_protocol/bow   # table over the set
+node scripts/bowcheck-replay.mjs take.m4a --csv ticks.csv                 # per-tick trajectory
+node scripts/bowcheck-replay.mjs take.m4a --gain -12                      # replay 12 dB quieter
+```
+
+### What it measured (2026-08-18, the 18 takes in this folder)
+
+**1. The score is not slow to appear — it is slow to become *real*.** A number shows **0.2–0.4 s**
+after the bow starts sounding, and a tick starts counting toward the take at **~1.8 s**. But a
+strand that is still warming up scores a **free, neutral 100**, and the evenness strand — the one
+that grades the single most common fault, an uneven bow — does not start grading until:
+
+| take | evenness starts grading |
+|---|---|
+| `clean_A` / `warmup_A` | **20.9 s / 20.1 s** |
+| `clean_D` / `clean_E` / `clean_G` | 18.4 / 19.4 / 18.6 s |
+| `bulge_A` (the uneven-bow fault itself) | **18.2 s** |
+| fastest take in the set (`bounce_B`) | 9.5 s |
+
+It needs `DYN_WARMUP_STROKES` (3) completed strokes of ≥`DYN_MIN_DUR_S` (1.5 s), and strokes are
+segmented at envelope **dips** below `DYN_DIP_RATIO` (0.6) of the flanking peaks. A *good* legato
+bow change barely dips — so **the smoother the bowing, the longer the strand stays asleep.** For
+the first ~20 s of a clean take, the player is being graded by three strands out of four.
+
+**2. That warm-up is also the sensitivity bug.** Because the submitted score is the *median* over
+all kept ticks, the inflated warm-up ticks dominate. Re-taking the same median over **only** the
+ticks where every strand was actually grading (`warm` column) gives:
+
+| take | live (submitted today) | warm-ticks only | batch whole-take |
+|---|---|---|---|
+| `bulge_A` — classic uneven bow | **94** | **68** | 69 |
+| `scratch_A` | 19 | 3 | 18 |
+| `onescratch_A` | 70 | 57 | 61 |
+| `fade_A` | 78 | 70 | 73 |
+| `clean_A` | 100 | 98 | 95 |
+| `clean_D` / `clean_G` | 98 / 94 | 98 / 95 | 92 / 91 |
+| `warmup_A` (honest) | 99 | 99 | 95 |
+| `smoothchanges_A` | 97 | 98 | 96 |
+
+Dropping the warm-up ticks costs the **good** anchors ~0–2 points and costs `bulge_A` **26**. A
+deliberate, exaggerated swell-and-fade currently submits **94/100** — indistinguishable from clean
+bowing. That is the "it isn't sensitive" complaint, measured.
+
+**3. Mic level is *not* the latency cause (hypothesis tested and refuted).** `--gain -18` replays
+`clean_A` 18 dB down, leaving only 1.5 dB of headroom over `BOW_RMS_MIN` with 18 % of bowed frames
+under the gate — and the first number still appears at **0.3 s**. Worth noting the side effect
+though: the quiet replay scores **higher** (98 vs 95), because frames under the gate are dropped
+from grading rather than counted against it. A quiet take is graded leniently.
+
+**4. Continuity's warm-up gate counts silence.** It waits for `REV_MIN_FRAMES` (120) *samples*, and
+silent frames are pushed to the buffer too — so on a take where the player waits ~2.5 s before
+bowing, the gate is already satisfied and the strand "starts grading" a window that is entirely
+silence (the harness reports this as a negative time). It measures nothing until real bowing fills
+the window, so no score is harmed; the gate just is not gating what it intends to.
+
+### What this does *not* measure
+
+Time from tapping **Start** to the first frame arriving — `getUserMedia`, the `AudioContext`, and
+`audioWorklet.addModule` all sit in front of it. A Voice Memos recording begins after its own mic
+is already open, so **no recording can measure it**; that half needs a timing probe on the phone.
