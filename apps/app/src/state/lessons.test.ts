@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { lessonFromResult, useLessons } from "./lessons.ts";
+import { lessonFromResult, newLessonId, useLessons } from "./lessons.ts";
 import type { LessonResultOut } from "../api/lessons.ts";
 
 const RESULT: LessonResultOut = {
@@ -22,7 +22,7 @@ const RESULT: LessonResultOut = {
 };
 
 beforeEach(() => {
-  useLessons.setState({ lessons: [] });
+  useLessons.setState({ lessons: [], pending: null });
 });
 
 describe("lessons store", () => {
@@ -36,6 +36,35 @@ describe("lessons store", () => {
     expect(lessonFromResult(RESULT, "Tuesday lesson", "2026-07-06T10:00:00.000Z").title).toBe(
       "Tuesday lesson",
     );
+  });
+
+  it("adopts the id the recording was already saved under", () => {
+    // The recorder writes the audio to IndexedDB under this key BEFORE
+    // transcribing, so the finished lesson must take the same id — otherwise the
+    // saved recording orphans and the detail view has nothing to play back.
+    const id = newLessonId();
+    const l = lessonFromResult(RESULT, "", "2026-07-06T10:00:00.000Z", id);
+    expect(l.id).toBe(id);
+    // Omitting it still mints a fresh id, so existing callers are unaffected.
+    expect(lessonFromResult(RESULT, "", "2026-07-06T10:00:00.000Z").id).not.toBe(id);
+  });
+
+  it("tracks a pending recording and releases it once transcribed", () => {
+    const id = newLessonId();
+    useLessons.getState().setPending({
+      id,
+      ext: "m4a",
+      mime: "audio/mp4",
+      createdAt: "2026-07-06T10:00:00.000Z",
+      sizeBytes: 1234,
+    });
+    expect(useLessons.getState().pending?.id).toBe(id);
+
+    useLessons.getState().add(lessonFromResult(RESULT, "", "2026-07-06T10:00:00.000Z", id));
+    useLessons.getState().setPending(null);
+    expect(useLessons.getState().pending).toBeNull();
+    // The lesson kept the recording's id, so its stored audio is still reachable.
+    expect(useLessons.getState().get(id)).toBeDefined();
   });
 
   it("add prepends (newest first); rename and remove work", () => {
