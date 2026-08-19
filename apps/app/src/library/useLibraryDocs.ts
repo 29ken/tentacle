@@ -9,6 +9,9 @@ import { useImports } from "../state/useImports.ts";
 import { loadCachedServerDocs, saveCachedServerDocs } from "./libraryCache.ts";
 import { useGeneratedSheets } from "./generatedSheets.ts";
 import { mergeLibraryDocs, type LibraryDoc } from "./libraryDocs.ts";
+import type { ShelfPiece } from "./shelf/shelfDoc.ts";
+import { pieceManifest } from "./shelf/shelfPieces.ts";
+import { shelfSettled } from "./shelf/shelfSync.ts";
 
 export type { LibraryDoc, LibraryDocKind } from "./libraryDocs.ts";
 
@@ -46,8 +49,26 @@ export function useLibraryDocs(): UseLibraryDocs {
   const generated = useGeneratedSheets((s) => s.list);
   // Plant the sample sheet the first time a library is ever opened, so the built-in
   // Fundamentals folder is not an empty room. Once ever — see `seedSample`.
+  //
+  // AFTER the account has spoken, though. "Once ever" is once for the PLAYER, and the
+  // flag saying it already happened lives in their shelf; planting before the first sync
+  // settles would put the sample back on every new device they sign into, including the
+  // one they deleted it from years ago. Everything else here renders from local state
+  // immediately — this is the only thing worth waiting on.
   useEffect(() => {
-    void useGeneratedSheets.getState().seedSample();
+    void shelfSettled().then(() => useGeneratedSheets.getState().seedSample());
+  }, []);
+
+  // Pieces the account knows are on this shelf but this device may not hold — imported
+  // scans and offline pins from the player's other devices. Not a zustand store (see
+  // shelf/shelfPieces.ts for why it can't be), so it is re-read on its own event.
+  const [shelf, setShelf] = useState<ShelfPiece[]>(() => Object.values(pieceManifest().pieces));
+  useEffect(() => {
+    const reread = (): void => setShelf(Object.values(pieceManifest().pieces));
+    window.addEventListener("tentacle:shelf-piece", reread);
+    // A sync that lands while the library is open replaces the manifest wholesale, and
+    // that arrives on the same event — so one listener covers both.
+    return () => window.removeEventListener("tentacle:shelf-piece", reread);
   }, []);
   // The names the player gave pieces themselves — laid over the merged list, so a rename
   // shows the moment it's typed without any of the four sources being rewritten.
@@ -119,6 +140,6 @@ export function useLibraryDocs(): UseLibraryDocs {
     };
   }, [token, username, nonce]);
 
-  const docs = mergeLibraryDocs({ scans, imports, repertoire, downloads, generated, titles });
+  const docs = mergeLibraryDocs({ scans, imports, repertoire, downloads, generated, shelf, titles });
   return { docs, loading, refresh };
 }

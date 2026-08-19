@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { Capacitor } from "@capacitor/core";
 import { Directory, Encoding, Filesystem } from "@capacitor/filesystem";
 import { api, type LibraryScore } from "../api/client.ts";
+import { notePiece, notePieceGone } from "../library/shelf/shelfPieces.ts";
 
 /**
  * Downloaded-for-offline pieces. "Download" pins a piece's MusicXML so it renders with
@@ -197,6 +198,18 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
       const list = [meta, ...get().list.filter((d) => d.uid !== score.uid)];
       saveList(list);
       set({ list, busy: null, progress: 0 });
+      // Pinning is device-local — the XML file lives here — but the DECISION to keep this
+      // piece is the player's, so the account records that it is on their shelf. Without
+      // this, a piece downloaded and never starred exists on one phone only. See
+      // library/shelf/.
+      notePiece({
+        key: `piece:${score.source}:${score.ext_id}`,
+        kind: "score",
+        title: score.title,
+        composer: score.composer,
+        addedAt: Date.now(),
+        score,
+      });
       return true;
     } catch {
       set({ busy: null, progress: 0 });
@@ -210,6 +223,10 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
     const list = get().list.filter((x) => x.uid !== uid);
     saveList(list);
     set({ list });
+    // Un-pinning is what removes a download-only piece from the library, so the account
+    // has to hear about it or the other device would hand it straight back. A piece that
+    // is ALSO starred keeps listing from repertoire, which this doesn't touch.
+    if (d) notePieceGone(`piece:${d.source}:${d.ext_id}`);
   },
 
   pinnedXml: (url) => readPinnedXml(url),

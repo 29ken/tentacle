@@ -79,6 +79,23 @@ export const SCOPED_BASES = [
   // customised Inky; now that it syncs with the account it must be scoped like
   // the rest of their data.
   "tentacle.deep.look.v1",
+  // How the player's library is organised — folders, what is filed where, the order
+  // they dragged each shelf into, and the names they typed over the catalogue's. These
+  // were bare global keys while they never left the device; now that the shelf sync
+  // uploads them (library/shelf/), a shared device must not hand one player's library
+  // to the next. Everything here is in the account's shelf document, so the sign-out
+  // purge loses nothing — the next sign-in restores it.
+  "tentacle.library.folders",
+  "tentacle.library.titles",
+  // Generated fundamentals sheets: the specs, the graves for deleted ones, and the
+  // once-ever flag for the planted sample. Same reasoning — and the sample flag in
+  // particular is per-PLAYER, or their second device puts back the one they threw away.
+  "tentacle.generatedSheets",
+  "tentacle.generatedSheets.graves",
+  "tentacle.generatedSheets.seeded",
+  // The shelf sync's own bookkeeping: the rev it last agreed with the server, and the
+  // manifest of pieces this account holds that the server does not already know about.
+  "tentacle.library.shelf.v1",
 ] as const;
 
 /** The slice of the Storage API we use (injectable for tests). */

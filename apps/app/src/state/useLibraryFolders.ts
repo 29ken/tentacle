@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { canNest, liveParentId } from "../library/folderNest.ts";
 import { folderItemId, forgetFromOrders } from "../library/libraryOrder.ts";
+import { accountScope, scopedKey } from "./accountScope.ts";
 
 /**
  * Folders for the sheet-music library — the GoodNotes-style organisation layer.
@@ -16,8 +17,18 @@ import { folderItemId, forgetFromOrders } from "../library/libraryOrder.ts";
  * (`scan:<hash>` for a scan, `piece:<source>:<ext_id>` for anything MusicXML-backed),
  * so a re-imported file lands back in its folder instead of orphaning.
  *
- * Local-only + persisted to localStorage, mirroring useImports/useDownloads (manual
- * load/save rather than the persist middleware, to match the rest of the app).
+ * Persisted to localStorage, ACCOUNT-SCOPED, and backed up to the account: the shelf
+ * sync (library/shelf/) uploads this so the folders a player built follow them to their
+ * next device. Two consequences worth knowing:
+ *
+ *  - **Every mutator stamps what it touched.** A merge on the other device has to decide
+ *    which of two versions of one entry is newer, and it can only do that if each entry
+ *    carries when it last changed. A removal leaves a GRAVE — a stamp with nothing behind
+ *    it — because without one, merging two devices is a union and a deleted folder is
+ *    handed straight back by whichever device still has it.
+ *  - **Scoped, so a shared device keeps two players' libraries apart.** This used to be a
+ *    bare global key, which was survivable while it never left the device; it stops being
+ *    survivable the moment it is uploaded to an account.
  */
 const KEY = "tentacle.library.folders";
 
@@ -59,6 +70,18 @@ export interface LibraryFolder {
  *  the seed is idempotent and membership survives a reinstall. */
 export const FUNDAMENTALS_FOLDER_ID = "fundamentals";
 
+/** When each entry of a slice last changed (or was removed). Entry id -> epoch ms. */
+export type FolderStamps = Record<string, number>;
+
+/** The three slices this store owns, stamped in parallel with the data itself. Parallel
+ *  maps rather than a field on each entry so `membership` and `order` — which hold bare
+ *  strings and arrays — can be stamped the same way folders are. */
+export interface FolderMarks {
+  folders: FolderStamps;
+  membership: FolderStamps;
+  order: FolderStamps;
+}
+
 interface Persisted {
   folders: LibraryFolder[];
   /** docKey -> folderId. Absent = the document sits at the library root. */
@@ -69,7 +92,13 @@ interface Persisted {
    * scope with no entry has never been re-sorted and uses the natural order.
    */
   order: Record<string, string[]>;
+  /** When each entry above last changed, for the account merge. */
+  stamps: FolderMarks;
+  /** When an entry was removed, so the merge's union can't resurrect it. */
+  graves: FolderMarks;
 }
+
+const emptyMarks = (): FolderMarks => ({ folders: {}, membership: {}, order: {} });
 
 /** Keep only well-formed `scope -> string[]` entries — this comes back off localStorage,
  *  where an older build (or a half-written value) may have left something else. */
@@ -78,6 +107,20 @@ function readOrder(raw: unknown): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   for (const [scope, ids] of Object.entries(raw as Record<string, unknown>)) {
     if (Array.isArray(ids)) out[scope] = ids.filter((id): id is string => typeof id === "string");
+  }
+  return out;
+}
+
+/** Same defensiveness for the stamp maps, which an older build never wrote at all. */
+function readMarks(raw: unknown): FolderMarks {
+  const src = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const out = emptyMarks();
+  for (const slice of ["folders", "membership", "order"] as const) {
+    const map = src[slice];
+    if (!map || typeof map !== "object") continue;
+    for (const [k, v] of Object.entries(map as Record<string, unknown>)) {
+      if (typeof v === "number" && Number.isFinite(v)) out[slice][k] = v;
+    }
   }
   return out;
 }
@@ -100,22 +143,30 @@ function withFundamentals(folders: LibraryFolder[]): LibraryFolder[] {
 
 function load(): Persisted {
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) || "{}") as Partial<Persisted>;
+    const raw = JSON.parse(localStorage.getItem(scopedKey(KEY)) || "{}") as Partial<Persisted>;
     return {
       folders: withFundamentals(Array.isArray(raw.folders) ? raw.folders : []),
       membership: raw.membership && typeof raw.membership === "object" ? raw.membership : {},
       order: readOrder(raw.order),
+      stamps: readMarks(raw.stamps),
+      graves: readMarks(raw.graves),
     };
   } catch {
-    return { folders: withFundamentals([]), membership: {}, order: {} };
+    return { folders: withFundamentals([]), membership: {}, order: {}, stamps: emptyMarks(), graves: emptyMarks() };
   }
 }
 
 function save(state: Persisted): void {
   try {
     localStorage.setItem(
-      KEY,
-      JSON.stringify({ folders: state.folders, membership: state.membership, order: state.order }),
+      scopedKey(KEY),
+      JSON.stringify({
+        folders: state.folders,
+        membership: state.membership,
+        order: state.order,
+        stamps: state.stamps,
+        graves: state.graves,
+      }),
     );
   } catch {
     /* storage full / unavailable — organisation is best-effort, the files still open */
@@ -130,6 +181,30 @@ function newId(): string {
     /* fall through */
   }
   return `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
+}
+
+/** Which entries a mutation touched, by slice — folded into `stamps` (still there) or
+ *  `graves` (gone) at the moment it is persisted. */
+type Touched = Partial<Record<keyof FolderMarks, readonly string[]>>;
+
+const copyMarks = (m: FolderMarks): FolderMarks => ({
+  folders: { ...m.folders },
+  membership: { ...m.membership },
+  order: { ...m.order },
+});
+
+/** Stamp `touched` in `marks` and clear those same keys from `opposite`. A key that
+ *  reappears (re-filed after being cleared) drops its grave, and vice-versa, so an entry
+ *  is never both alive and buried — which would leave the merge's answer depending on
+ *  which of the two maps it happened to consult. Both maps are copies: nothing in the
+ *  live state is edited in place. */
+function stamp(marks: FolderMarks, opposite: FolderMarks, touched: Touched, now: number): void {
+  for (const [slice, ids] of Object.entries(touched) as [keyof FolderMarks, readonly string[]][]) {
+    for (const id of ids) {
+      marks[slice][id] = now;
+      delete opposite[slice][id];
+    }
+  }
 }
 
 interface FoldersState extends Persisted {
@@ -151,102 +226,204 @@ interface FoldersState extends Persisted {
   forget: (docKey: string) => void;
   /** Record a view's hand-sorted item order (folders and documents in one sequence). */
   reorder: (scope: string, ids: string[]) => void;
+  /** Replace everything with the account's merged copy (library/shelf). Persists as it
+   *  goes: the merge is the new truth on this device, not a view of it. */
+  hydrate: (next: Persisted) => void;
 }
 
-export const useLibraryFolders = create<FoldersState>((set, get) => ({
-  ...load(),
-
-  create: (name, color) => {
-    const folders = get().folders;
-    const folder: LibraryFolder = {
-      id: newId(),
-      name: name.trim() || "Untitled folder",
-      color: color ?? FOLDER_COLORS[folders.length % FOLDER_COLORS.length],
-      createdAt: Date.now(),
+export const useLibraryFolders = create<FoldersState>((set, get) => {
+  /**
+   * Persist a change together with the stamps it earns.
+   *
+   * Every mutator goes through here rather than calling `save` itself, so a new one
+   * cannot forget to stamp — an unstamped edit reads to the other device as having
+   * happened at the dawn of time and quietly loses every merge it takes part in.
+   */
+  const commit = (patch: Partial<Persisted>, touched: Touched, buried: Touched = {}): void => {
+    const now = Date.now();
+    const cur = get();
+    const stamps = copyMarks(cur.stamps);
+    const graves = copyMarks(cur.graves);
+    stamp(graves, stamps, buried, now);
+    stamp(stamps, graves, touched, now);
+    const next: Persisted = {
+      folders: patch.folders ?? cur.folders,
+      membership: patch.membership ?? cur.membership,
+      order: patch.order ?? cur.order,
+      stamps,
+      graves,
     };
-    const next = { folders: [...folders, folder], membership: get().membership, order: get().order };
     save(next);
     set(next);
-    return folder;
-  },
+  };
 
-  rename: (id, name) => {
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    const folders = get().folders.map((f) => (f.id === id ? { ...f, name: trimmed } : f));
-    save({ folders, membership: get().membership, order: get().order });
-    set({ folders });
-  },
+  return {
+    ...load(),
 
-  recolor: (id, color) => {
-    const folders = get().folders.map((f) => (f.id === id ? { ...f, color } : f));
-    save({ folders, membership: get().membership, order: get().order });
-    set({ folders });
-  },
+    create: (name, color) => {
+      const folders = get().folders;
+      const folder: LibraryFolder = {
+        id: newId(),
+        name: name.trim() || "Untitled folder",
+        color: color ?? FOLDER_COLORS[folders.length % FOLDER_COLORS.length],
+        createdAt: Date.now(),
+      };
+      commit({ folders: [...folders, folder] }, { folders: [folder.id] });
+      return folder;
+    },
 
-  toggleFavorite: (id) => {
-    const folders = get().folders.map((f) => (f.id === id ? { ...f, favorite: !f.favorite } : f));
-    save({ folders, membership: get().membership, order: get().order });
-    set({ folders });
-  },
+    rename: (id, name) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      commit(
+        { folders: get().folders.map((f) => (f.id === id ? { ...f, name: trimmed } : f)) },
+        { folders: [id] },
+      );
+    },
 
-  remove: (id) => {
-    const all = get().folders;
-    // A locked folder is the app's, not the player's. Refused here rather than only in
-    // the UI, so no menu, bulk action or future caller can delete it by accident.
-    if (all.find((f) => f.id === id)?.locked) return;
-    // Contents move up a level: the deleted folder's documents and subfolders land in
-    // its parent — or the root for a top-level folder — instead of vanishing.
-    const up = liveParentId(all, all.find((f) => f.id === id) ?? { id });
-    const folders = all
-      .filter((f) => f.id !== id)
-      .map((f) => (f.parentId === id ? { ...f, parentId: up ?? undefined } : f));
-    const membership: Record<string, string> = {};
-    for (const [k, v] of Object.entries(get().membership)) {
-      if (v !== id) membership[k] = v;
-      else if (up) membership[k] = up;
+    recolor: (id, color) => {
+      commit(
+        { folders: get().folders.map((f) => (f.id === id ? { ...f, color } : f)) },
+        { folders: [id] },
+      );
+    },
+
+    toggleFavorite: (id) => {
+      commit(
+        { folders: get().folders.map((f) => (f.id === id ? { ...f, favorite: !f.favorite } : f)) },
+        { folders: [id] },
+      );
+    },
+
+    remove: (id) => {
+      const all = get().folders;
+      // A locked folder is the app's, not the player's. Refused here rather than only in
+      // the UI, so no menu, bulk action or future caller can delete it by accident.
+      if (all.find((f) => f.id === id)?.locked) return;
+      // Contents move up a level: the deleted folder's documents and subfolders land in
+      // its parent — or the root for a top-level folder — instead of vanishing.
+      const up = liveParentId(all, all.find((f) => f.id === id) ?? { id });
+      const reparented: string[] = [];
+      const folders = all
+        .filter((f) => f.id !== id)
+        .map((f) => {
+          if (f.parentId !== id) return f;
+          reparented.push(f.id);
+          return { ...f, parentId: up ?? undefined };
+        });
+      const membership: Record<string, string> = {};
+      const refiled: string[] = [];
+      const unfiled: string[] = [];
+      for (const [k, v] of Object.entries(get().membership)) {
+        if (v !== id) membership[k] = v;
+        else if (up) {
+          membership[k] = up;
+          refiled.push(k);
+        } else unfiled.push(k); // to the root, which is the absence of an entry
+      }
+      // …and the folder's own hand-sorted order, plus its tile's place in every other view.
+      const rest: Record<string, string[]> = {};
+      for (const [scope, ids] of Object.entries(get().order)) if (scope !== id) rest[scope] = ids;
+      const order = forgetFromOrders(rest, folderItemId(id));
+      const touchedOrder = Object.keys(order).filter((s) => order[s] !== get().order[s]);
+      commit(
+        { folders, membership, order },
+        { folders: reparented, membership: refiled, order: touchedOrder },
+        { folders: [id], membership: unfiled, order: [id] },
+      );
+    },
+
+    assign: (docKey, folderId) => {
+      const membership = { ...get().membership };
+      const had = docKey in membership;
+      if (folderId == null) delete membership[docKey];
+      else membership[docKey] = folderId;
+      // The document keeps its slot in whichever view it came from: if it is moved back
+      // out later, applyOrder puts it straight back where the user had it.
+      //
+      // Moving a document to the ROOT is a removal from the membership map, so it needs a
+      // grave: without one the other device's "it's in Bach" would win by simply still
+      // existing, and the piece would jump back into the folder it was dragged out of.
+      commit(
+        { membership },
+        folderId == null ? {} : { membership: [docKey] },
+        folderId == null && had ? { membership: [docKey] } : {},
+      );
+    },
+
+    moveFolder: (id, parentId) => {
+      const all = get().folders;
+      const cur = all.find((f) => f.id === id);
+      if (!cur || (cur.parentId ?? null) === parentId) return;
+      if (!canNest(all, id, parentId)) return;
+      // Like assign, the folder keeps its slot in the view it came from — moved back out
+      // later, applyOrder puts it straight back where the user had it.
+      commit(
+        { folders: all.map((f) => (f.id === id ? { ...f, parentId: parentId ?? undefined } : f)) },
+        { folders: [id] },
+      );
+    },
+
+    forget: (docKey) => {
+      const membership = { ...get().membership };
+      const had = docKey in membership;
+      delete membership[docKey];
+      const order = forgetFromOrders(get().order, docKey);
+      const touchedOrder = Object.keys(order).filter((s) => order[s] !== get().order[s]);
+      commit({ membership, order }, { order: touchedOrder }, had ? { membership: [docKey] } : {});
+    },
+
+    reorder: (scope, ids) => {
+      commit({ order: { ...get().order, [scope]: ids } }, { order: [scope] });
+    },
+
+    hydrate: (next) => {
+      const merged: Persisted = { ...next, folders: withFundamentals(next.folders) };
+      save(merged);
+      set(merged);
+    },
+  };
+});
+
+/**
+ * Follow the signed-in account.
+ *
+ * `reload` re-reads this account's bucket on a scope switch. `absorbAnon` folds in what
+ * was organised before signing in — a union, account-first: someone who arranged their
+ * library and then made an account keeps the arrangement, and an account that already had
+ * folders does not have them overwritten by a stranger's device.
+ */
+accountScope.register({
+  reload: () => {
+    useLibraryFolders.setState(load());
+  },
+  absorbAnon: (readAnon) => {
+    let anon: Partial<Persisted>;
+    try {
+      anon = JSON.parse(readAnon(KEY) || "{}") as Partial<Persisted>;
+    } catch {
+      return;
     }
-    // …and the folder's own hand-sorted order, plus its tile's place in every other view.
-    const rest: Record<string, string[]> = {};
-    for (const [scope, ids] of Object.entries(get().order)) if (scope !== id) rest[scope] = ids;
-    const order = forgetFromOrders(rest, folderItemId(id));
-    save({ folders, membership, order });
-    set({ folders, membership, order });
+    const cur = useLibraryFolders.getState();
+    const byId = new Map(cur.folders.map((f) => [f.id, f] as const));
+    for (const f of Array.isArray(anon.folders) ? anon.folders : []) {
+      if (!byId.has(f.id)) byId.set(f.id, f);
+    }
+    const anonMarks = readMarks(anon.stamps);
+    const keepNew = (mine: Record<string, unknown>, theirs: Record<string, unknown> | undefined) => ({
+      ...(theirs ?? {}),
+      ...mine,
+    });
+    useLibraryFolders.getState().hydrate({
+      folders: [...byId.values()],
+      membership: keepNew(cur.membership, anon.membership) as Record<string, string>,
+      order: keepNew(cur.order, readOrder(anon.order)) as Record<string, string[]>,
+      stamps: {
+        folders: keepNew(cur.stamps.folders, anonMarks.folders) as FolderStamps,
+        membership: keepNew(cur.stamps.membership, anonMarks.membership) as FolderStamps,
+        order: keepNew(cur.stamps.order, anonMarks.order) as FolderStamps,
+      },
+      graves: cur.graves,
+    });
   },
-
-  assign: (docKey, folderId) => {
-    const membership = { ...get().membership };
-    if (folderId == null) delete membership[docKey];
-    else membership[docKey] = folderId;
-    // The document keeps its slot in whichever view it came from: if it is moved back
-    // out later, applyOrder puts it straight back where the user had it.
-    save({ folders: get().folders, membership, order: get().order });
-    set({ membership });
-  },
-
-  moveFolder: (id, parentId) => {
-    const all = get().folders;
-    const cur = all.find((f) => f.id === id);
-    if (!cur || (cur.parentId ?? null) === parentId) return;
-    if (!canNest(all, id, parentId)) return;
-    // Like assign, the folder keeps its slot in the view it came from — moved back out
-    // later, applyOrder puts it straight back where the user had it.
-    const folders = all.map((f) => (f.id === id ? { ...f, parentId: parentId ?? undefined } : f));
-    save({ folders, membership: get().membership, order: get().order });
-    set({ folders });
-  },
-
-  forget: (docKey) => {
-    const membership = { ...get().membership };
-    delete membership[docKey];
-    const order = forgetFromOrders(get().order, docKey);
-    save({ folders: get().folders, membership, order });
-    set({ membership, order });
-  },
-
-  reorder: (scope, ids) => {
-    const order = { ...get().order, [scope]: ids };
-    save({ folders: get().folders, membership: get().membership, order });
-    set({ order });
-  },
-}));
+});
