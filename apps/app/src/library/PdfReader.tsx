@@ -1905,6 +1905,9 @@ export function PdfReader({
         layer,
         host,
         axisHorizontal: axisHorizontalRef.current,
+        // An open book even on the screens that hold one page — the lone cover and the odd last
+        // page are missing leaves, not a different layout. See `spineOfSlot`.
+        twoUp: perScreenRef.current > 1,
         offsetOf: (slot) => slot * (screenSizeRef.current || 0),
         pagesIn: (slot) => {
           const screen = screensRef.current[slot];
