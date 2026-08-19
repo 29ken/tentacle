@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { App as CapApp } from "@capacitor/app";
+import { Capacitor } from "@capacitor/core";
 import { PitchEngine } from "./detector.ts";
 import { MedianSmoother, OneEuroFilter } from "./smoothing.ts";
 import { describePitch, hzFromMidi, midiFromHz, type NoteReading } from "./notes.ts";
+import { graceAfter, micAction, GRACE_MS, WATCH_MS } from "./micWatchdog.ts";
 import { getMicStream } from "../audio/mic.ts";
+import { restoreAudioSession } from "../metronome/audioSession.ts";
 import { markPlayingPitched } from "../audio/playingSignal.ts";
 import { feedStudioPitch } from "../state/studioListener.ts";
 import { useA4 } from "../state/useA4.ts";
@@ -28,6 +32,16 @@ const SILENCE_FRAMES = 4;
  */
 export function pitchPipelineDelayMs(sampleRate: number): number {
   return ((WINDOW / 2 + 2 * HOP) / sampleRate) * 1000;
+}
+
+/** Nudge a parked context back to life; refusals are the watchdog's business. */
+function resumeContext(ctx: AudioContext): void {
+  if (ctx.state === "running" || ctx.state === "closed") return;
+  try {
+    void ctx.resume().catch(() => {});
+  } catch {
+    /* a resume refused mid-interruption — the watchdog reopens the mic */
+  }
 }
 
 interface WorkletMessage {
@@ -153,6 +167,11 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   echoCancelRef.current = options.echoCancellation;
   // Guards start() against re-entry during its async warm-up (see start).
   const startingRef = useRef(false);
+  // Mic liveness (see micWatchdog.ts): when the worklet stops posting frames the
+  // mic has gone deaf without saying so, and the watchdog below revives it.
+  const lastFrameRef = useRef(0);
+  const graceUntilRef = useRef(0);
+  const attemptsRef = useRef(0);
   // Generation counter. start() awaits (mic permission, worklet load); if stop()/unmount
   // lands during those awaits it clears the refs while they're still null, and the awaits
   // then assign a live mic + AudioContext onto a dead component that nothing can ever
@@ -279,6 +298,10 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
       const source = ctx.createMediaStreamSource(stream);
       const node = new AudioWorkletNode(ctx, "pitch-processor");
       node.port.onmessage = (event: MessageEvent<WorkletMessage>) => {
+        // Proof of life, before any gating: the worklet posts every hop even in
+        // silence, so this timestamp is what tells a quiet room from a dead mic.
+        lastFrameRef.current = performance.now();
+        attemptsRef.current = 0;
         const engine = engineRef.current;
         if (!engine) return;
         const { samples, rms } = event.data;
@@ -319,6 +342,10 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
       };
       source.connect(node);
       nodeRef.current = node;
+      // Arm the watchdog: frames take a moment to start flowing, and judging the
+      // pipeline before then would restart a mic that is merely warming up.
+      lastFrameRef.current = performance.now();
+      graceUntilRef.current = performance.now() + GRACE_MS;
       setStatus("running");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -328,6 +355,93 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
       startingRef.current = false;
     }
   }, [emit, stop]);
+
+  /**
+   * One health check: is audio still reaching us, and what does it need? The
+   * cheap fixes come first — a `resume()` for a context iOS parked while we were
+   * away — and only a mic that stays deaf is torn down and reopened.
+   */
+  const checkMic = useCallback(async () => {
+    const ctx = ctxRef.current;
+    const stream = streamRef.current;
+    if (!ctx || !stream || startingRef.current) return;
+    // Off screen the pipeline is SUPPOSED to be silent, and reopening a mic there
+    // is both futile and rude (iOS refuses it; the indicator flickers). Timers are
+    // frozen on device anyway, but a hidden browser tab still ticks.
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    const track = stream.getAudioTracks()[0];
+    const action = micAction({
+      now: performance.now(),
+      lastFrameAt: lastFrameRef.current,
+      graceUntil: graceUntilRef.current,
+      ctxState: ctx.state,
+      // `muted` here is iOS taking the mic away (a call, another app), not the
+      // user muting anything — a muted track delivers silence for ever.
+      trackLive: !!track && track.readyState === "live" && !track.muted,
+      attempts: attemptsRef.current,
+    });
+    if (action === "ok" || action === "wait") return;
+    attemptsRef.current++;
+    graceUntilRef.current = performance.now() + graceAfter(attemptsRef.current);
+    if (action === "resume") {
+      resumeContext(ctx);
+      return;
+    }
+    // A take in progress is worth more than a fast recovery: reopening the mic
+    // stops the MediaRecorder, which would truncate the recording.
+    if (recorderRef.current && recorderRef.current.state === "recording") return;
+    stop();
+    // Reopening needs a session that can actually record, and the old capture has
+    // to be gone first. Leaving the metronome screen restores `.playAndRecord`,
+    // but if that never ran (or an interruption reset it) the session is still
+    // `.ambient` and captures silence however healthy everything else looks.
+    await restoreAudioSession();
+    await start();
+  }, [start, stop]);
+
+  // Watch a running mic, and pay attention whenever the app comes back on screen —
+  // leaving and returning is what breaks it. iOS parks the context or mutes the
+  // capture track and says nothing (`status` still reads "running" while the
+  // readout sits blank however hard the player bows), and a mic that was opening
+  // as the app went away just fails.
+  useEffect(() => {
+    if (status !== "running" && status !== "error") return;
+    // Only a live mic needs polling; a failed one waits for us to come back.
+    const id = status === "running" ? window.setInterval(() => void checkMic(), WATCH_MS) : null;
+    const arrived = () => {
+      // Opening the mic fails outright if the app is on its way off screen, and
+      // that failure reads to the player as "the tuner is broken" for as long as
+      // the view stays open — quick app-switching is exactly how you hit it. Now
+      // that we're back and can record again, simply try once more.
+      if (status === "error") {
+        void start();
+        return;
+      }
+      // WebKit sometimes revives the pipeline on its own, so hold the watchdog
+      // off for a beat rather than reopening a mic that was about to come back.
+      graceUntilRef.current = performance.now() + GRACE_MS;
+      attemptsRef.current = 0;
+      const ctx = ctxRef.current;
+      if (ctx) resumeContext(ctx);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") arrived();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    // On device the webview turns "visible" before iOS hands our audio session
+    // back, so a resume there can still be refused; Capacitor's appStateChange
+    // IS didBecomeActive, by which point there is a session to resume into.
+    const handle = Capacitor.isNativePlatform()
+      ? CapApp.addListener("appStateChange", ({ isActive }) => {
+          if (isActive) arrived();
+        })
+      : null;
+    return () => {
+      if (id !== null) window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisibility);
+      void handle?.then((l) => l.remove()).catch(() => {});
+    };
+  }, [status, checkMic, start]);
 
   useEffect(() => stop, [stop]);
   // Revoke the recording URL on unmount.
