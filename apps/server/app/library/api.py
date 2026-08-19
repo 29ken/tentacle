@@ -28,7 +28,7 @@ from ..scoring.score_pipeline import (
 )
 from .. import db_pg, scorefile
 from ..community.api import current_user  # imports are owner-scoped; community owns auth
-from . import catalog, difficulty, marksdb, userdb
+from . import catalog, difficulty, marksdb, shelfdb, userdb
 from .mxl import read_musicxml
 from .providers import REGISTRY, get_provider
 from .providers.user import _row as user_provider_row  # one row-shaper, not two
@@ -600,6 +600,100 @@ def delete_marks(score_id: str = Query(...), user=Depends(current_user)) -> dict
     finally:
         conn.close()
     return {"deleted": bool(rows)}
+
+
+# The library's ORGANISATION follows the ACCOUNT, not the device. See shelfdb.py for
+# why the whole shelf is one document per user rather than a row per piece.
+#
+# Registered ABOVE the `/{source}/{ext_id}` catch-all below: "shelf" is a static
+# segment, and a route declared after the catch-all would never be reached.
+
+
+class ShelfDocIn(BaseModel):
+    doc: str
+    rev: int = 0
+
+
+class ShelfDocOut(BaseModel):
+    doc: str
+    rev: int
+    updated_at: str
+
+
+@router.get("/shelf", response_model=ShelfDocOut | None)
+def get_shelf(user=Depends(current_user)) -> ShelfDocOut | None:
+    """This account's shelf, or null when it has never been synced.
+
+    Null rather than 404: an account that has only ever used one device has no
+    stored shelf yet, and that is the normal first call, not an error. The client
+    treats null as "nothing to merge in" and pushes what the device holds.
+    """
+    if not shelfdb.configured():
+        return None
+    conn = shelfdb.connect()
+    try:
+        row = conn.execute(
+            "SELECT doc, rev, updated_at FROM user_shelf WHERE user_id = ?",
+            (int(user["id"]),),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    return ShelfDocOut(doc=row["doc"], rev=int(row["rev"]), updated_at=row["updated_at"])
+
+
+@router.put("/shelf", response_model=ShelfDocOut)
+def put_shelf(body: ShelfDocIn, user=Depends(current_user)) -> ShelfDocOut:
+    """Store this account's merged shelf.
+
+    Guarded by `rev`, STRICTLY: a write is applied only when it is ahead of what is
+    stored, and the client always pushes `rev + 1`. Two devices that both edited from
+    rev N therefore cannot both land N+1 — the second is rejected with 409 carrying the
+    stored document, so it merges the winner in and retries at N+2 instead of silently
+    dropping the other device's rename. (Marks can use a looser `<=` guard because its
+    merge is a pure union; a shelf entry is last-writer-wins per key, so an unnoticed
+    overwrite would lose an edit for good. See shelfdb.py.)
+    """
+    if not shelfdb.configured():
+        raise HTTPException(503, "library sync isn't available on this server")
+    size = len(body.doc.encode("utf-8"))
+    if shelfdb.MAX_SHELF_BYTES and size > shelfdb.MAX_SHELF_BYTES:
+        raise HTTPException(413, "your library is too large to sync")
+
+    conn = shelfdb.connect()
+    try:
+        # Upsert guarded on rev, in one atomic statement: insert when absent, else
+        # overwrite only when ours is strictly ahead. A rejected write applies nothing,
+        # so RETURNING is empty and we fall through to the 409. `updated_at` repeats the
+        # column DEFAULT's expression because ON CONFLICT DO UPDATE does not re-apply
+        # defaults — without it an updated row would keep its original timestamp.
+        row = conn.execute(
+            "INSERT INTO user_shelf (user_id, doc, rev, bytes) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET "
+            "doc = excluded.doc, rev = excluded.rev, bytes = excluded.bytes, "
+            "updated_at = to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') "
+            "WHERE user_shelf.rev < excluded.rev "
+            "RETURNING doc, rev, updated_at",
+            (int(user["id"]), body.doc, int(body.rev), size),
+        ).fetchone()
+        conn.commit()  # close() rolls back anything uncommitted (db_pg)
+        if row is None:
+            stored = conn.execute(
+                "SELECT doc, rev FROM user_shelf WHERE user_id = ?",
+                (int(user["id"]),),
+            ).fetchone()
+            raise HTTPException(
+                409,
+                {
+                    "message": "your library changed on another device; merge and retry",
+                    "doc": stored["doc"] if stored else None,
+                    "rev": int(stored["rev"]) if stored else 0,
+                },
+            )
+    finally:
+        conn.close()
+    return ShelfDocOut(doc=row["doc"], rev=int(row["rev"]), updated_at=row["updated_at"])
 
 
 @router.get("/{source}/{ext_id}", response_model=LibraryScore)
