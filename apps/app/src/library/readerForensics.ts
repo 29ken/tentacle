@@ -96,11 +96,11 @@ const native = Capacitor.isNativePlatform();
  * Estimated bytes the pages currently held would cost if WebKit is holding every decode.
  *
  * This is the number the whole exercise is for. A page's decoded form is `pagePx` pixels at 4
- * bytes each, and the reader keeps up to `RASTER_CACHE_CAP` (64) of them attached as full-res
- * `<img>`s with no distance bound. The design BETS that WebKit treats those decodes as
- * purgeable and drops them under pressure; flipping fast is exactly the case that forces them
- * all to decode faster than they can be purged. Recording the estimate at the moment of death
- * turns that bet into something you can read afterwards.
+ * bytes each, and the reader keeps as many of them attached as full-res `<img>`s as `rasterCap`
+ * affords. The design BETS that WebKit treats those decodes as purgeable and drops them under
+ * pressure; flipping fast is exactly the case that forces them all to decode faster than they
+ * can be purged. Recording the estimate at the moment of death turns that bet into something
+ * you can read afterwards — and is how the 13-inch iPad's 1.28 GB was found.
  *
  * It is deliberately an upper bound, not a measurement — WebKit exposes no way to ask.
  */

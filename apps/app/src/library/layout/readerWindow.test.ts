@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  rasterCap,
+  RASTER_BUDGET_PX,
+  RASTER_CACHE_MIN,
   budgetedPages,
   canvasesAffordable,
   diskRestoreTargets,
@@ -109,6 +112,43 @@ describe("touchRaster", () => {
     const order = Array.from({ length: RASTER_CACHE_CAP }, (_, i) => i + 1);
     const { evict } = touchRaster(order, RASTER_CACHE_CAP + 1);
     expect(evict).toEqual([1]);
+  });
+});
+
+describe("rasterCap", () => {
+  // The measured cost of one fitted US-Letter page, from the reader's own sizing formula.
+  const PHONE_PORTRAIT = 820_000;
+  const PHONE_LANDSCAPE = 490_000;
+  const IPAD_13_PORTRAIT = 5_260_000;
+  const IPAD_13_LANDSCAPE = 2_360_000;
+
+  it("leaves a phone exactly where it was — both orientations still clamp to the count", () => {
+    expect(rasterCap(PHONE_PORTRAIT)).toBe(RASTER_CACHE_CAP);
+    expect(rasterCap(PHONE_LANDSCAPE)).toBe(RASTER_CACHE_CAP);
+  });
+
+  it("cuts a 13-inch iPad down from over a gigabyte of decoded image", () => {
+    const cap = rasterCap(IPAD_13_PORTRAIT);
+    expect(cap).toBeLessThan(RASTER_CACHE_CAP);
+    // The bound that matters is bytes, not pages: whatever the count works out to, the decoded
+    // pixels it admits must stay inside the budget.
+    expect(cap * IPAD_13_PORTRAIT).toBeLessThanOrEqual(RASTER_BUDGET_PX);
+    // ~1284 MB before, ~256 MB after.
+    expect((cap * IPAD_13_PORTRAIT * 4) / (1024 * 1024)).toBeLessThan(300);
+  });
+
+  it("affords a landscape spread more pages than portrait, since each leaf is smaller", () => {
+    expect(rasterCap(IPAD_13_LANDSCAPE)).toBeGreaterThan(rasterCap(IPAD_13_PORTRAIT));
+  });
+
+  it("never drops below a workable neighbourhood, however huge one page is", () => {
+    expect(rasterCap(RASTER_BUDGET_PX * 10)).toBe(RASTER_CACHE_MIN);
+  });
+
+  it("falls back to the plain count before the layout has been measured", () => {
+    // `canvasPxRef` is 0 until the build pass runs; that is "unknown", not "infinitely large".
+    expect(rasterCap(0)).toBe(RASTER_CACHE_CAP);
+    expect(rasterCap(Number.NaN)).toBe(RASTER_CACHE_CAP);
   });
 });
 

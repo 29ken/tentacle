@@ -123,7 +123,7 @@ import {
   PLACEHOLDER_WINDOW,
   placeholderPx,
   prerenderOrder,
-  RASTER_CACHE_CAP,
+  rasterCap,
   renderPlan,
   stalePages,
   sweepAction,
@@ -1935,7 +1935,10 @@ export function PdfReader({
   const bumpRaster = (n: number): void => {
     const entry = entryRef.current;
     if (!entry) return;
-    const { order, evict } = touchRaster(entry.rasterOrder, n, RASTER_CACHE_CAP);
+    // The cap is a PIXEL budget, not a page count: one page costs 6.4× more on a 13-inch iPad
+    // than on a phone, and 64 of them there is over a gigabyte of decoded image. See
+    // `RASTER_BUDGET_PX`.
+    const { order, evict } = touchRaster(entry.rasterOrder, n, rasterCap(canvasPxRef.current));
     entry.rasterOrder = order;
     for (const p of evict) {
       entry.rasters.delete(p);
@@ -2058,7 +2061,8 @@ export function PdfReader({
   /**
    * READ AHEAD FROM DISK, a few pages at a time.
    *
-   * The store holds the whole document; memory holds ~64 pages of it (`RASTER_CACHE_CAP`). This
+   * The store holds the whole document; memory holds as many pages of it as `rasterCap` affords
+   * at this page size — 64 on a phone, ~12 on a 13-inch iPad, where a page costs 6.4× more. This
    * is the bridge between them: pages near the reader that exist on disk but not in memory are
    * read back BEFORE they are needed, so a flick across them meets a full-res img already in
    * the DOM rather than waiting even the few milliseconds a read costs.
