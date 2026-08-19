@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   firstPageOfScreen,
+  lastPageOfScreen,
   pageSide,
   screenCount,
   screenOfPage,
@@ -154,6 +155,46 @@ describe("pageSide", () => {
         // …and a left leaf is one that opens a screen the next page shares.
         if (pageSide(n, 2, cover, 9) === "left") {
           expect(screenOfPage(n + 1, 2, cover)).toBe(screenOfPage(n, 2, cover));
+        }
+      }
+    }
+  });
+});
+
+describe("lastPageOfScreen", () => {
+  it("names the right leaf of an open book", () => {
+    // screens: [1,2] [3,4] [5,6] — what the counter prints as "1-2", "3-4", "5-6"
+    expect([0, 1, 2].map((s) => lastPageOfScreen(s, 2, PAIRED, 6))).toEqual([2, 4, 6]);
+  });
+
+  it("leaves the lone cover alone and pairs the rest", () => {
+    // screens: [1] [2,3] [4,5]
+    expect([0, 1, 2].map((s) => lastPageOfScreen(s, 2, COVER, 5))).toEqual([1, 3, 5]);
+  });
+
+  it("does not invent a partner for the odd last page", () => {
+    // 5 pages paired from the first: [1,2] [3,4] [5] - screen 2 ends where the document does.
+    expect(lastPageOfScreen(2, 2, PAIRED, 5)).toBe(5);
+    // ...and with a lone cover the odd count comes out even, so the phantom slot is at the back.
+    expect(lastPageOfScreen(2, 2, COVER, 4)).toBe(4);
+  });
+
+  it("repeats the page itself when one page fills the screen", () => {
+    expect([0, 1, 2].map((s) => lastPageOfScreen(s, 1, PAIRED, 3))).toEqual([1, 2, 3]);
+    expect([0, 1, 2].map((s) => lastPageOfScreen(s, 1, COVER, 3))).toEqual([1, 2, 3]);
+  });
+
+  it("agrees with the pairing the layout is built from", () => {
+    for (const cover of [PAIRED, COVER]) {
+      for (const count of [1, 2, 5, 6, 9]) {
+        for (let s = 0; s < screenCount(count, 2, cover); s++) {
+          const first = firstPageOfScreen(s, 2, cover);
+          const last = lastPageOfScreen(s, 2, cover, count);
+          expect(last).toBeGreaterThanOrEqual(first);
+          expect(last).toBeLessThanOrEqual(count);
+          // Every page from first to last really is on this screen, and the next one is not.
+          for (let n = first; n <= last; n++) expect(screenOfPage(n, 2, cover)).toBe(s);
+          if (last < count) expect(screenOfPage(last + 1, 2, cover)).toBe(s + 1);
         }
       }
     }
