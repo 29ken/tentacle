@@ -132,6 +132,15 @@ import {
 } from "./layout/readerWindow.ts";
 import { openLayout, readPage, writePage } from "./pageStore.ts";
 import {
+  closeReaderSession,
+  describeCrash,
+  markReaderCrumb,
+  markReaderVisibility,
+  openReaderSession,
+  type ReaderBreadcrumb,
+  type ReaderCrash,
+} from "./readerForensics.ts";
+import {
   firstPageOfScreen,
   pageSide,
   screenOfPage,
@@ -3075,6 +3084,58 @@ export function PdfReader({
   }, [numPages, horizontal, viewport.w, viewport.h, spreadMode, coverAlone]);
 
   /**
+   * FORENSICS — leave the evidence BEFORE the renderer is killed.
+   *
+   * WHY THIS EXISTS. "It crashed while I was flipping through the score" is, on iOS, almost never
+   * a crash of the app. WKWebView runs the page in a separate WebContent process, and when THAT
+   * process runs out of memory the system kills it alone: the app process is untouched, so iOS
+   * writes no crash report at all and Xcode/`devicectl` show nothing afterwards. Capacitor
+   * catches the death and quietly calls `bridge.reset()` + `webView.reload()`, which from the
+   * music stand looks exactly like a crash — the score vanishes, the app boots from the splash,
+   * your place is gone — and leaves not one retrievable trace of what the reader was holding.
+   *
+   * So the marker is written BEFORE the fact, synchronously (a WebContent kill arrives with no
+   * warning: no unload, no event, no chance to flush anything async), and read back on the next
+   * open. See `readerForensics.ts` for the two storage tiers and how to pull the record off a
+   * device.
+   */
+  const forensicsRef = useRef({ importId, title, numPages });
+  forensicsRef.current = { importId, title, numPages };
+  const readCrumb = (): ReaderBreadcrumb => ({
+    importId: forensicsRef.current.importId,
+    title: forensicsRef.current.title,
+    page: pageRef.current,
+    pages: forensicsRef.current.numPages,
+    // The three that actually cost memory: hosts holding pixels, of which some are sharp
+    // canvases, plus the JPEGs kept to repaint them. `pagePx` turns them into bytes.
+    painted: paintedRef.current.size,
+    rendered: renderedRef.current.size,
+    rasters: rasterRef.current.size,
+    pagePx: canvasPxRef.current,
+    perScreen: perScreenRef.current,
+    at: Date.now(),
+  });
+  const [readerCrash, setReaderCrash] = useState<ReaderCrash | null>(null);
+  useEffect(() => {
+    setReaderCrash(openReaderSession(readCrumb()));
+    // Backgrounding is how iOS reclaims an app legitimately, and it always fires before the
+    // termination that follows. Recording it is what keeps a routine reclaim from being
+    // reported as a crash the next time the reader opens.
+    const onVisibility = () => markReaderVisibility(document.visibilityState === "hidden");
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      closeReaderSession(); // the reader was left on purpose — nothing died here
+    };
+    // Mount-only: `readCrumb` reads live refs, so the closure never goes stale.
+  }, []);
+  // One write per SETTLED page turn — `page` only moves when the scroll comes to rest, so this
+  // never runs per scroll frame.
+  useEffect(() => {
+    markReaderCrumb(readCrumb());
+  }, [page, numPages]);
+
+  /**
    * Stop the native pan from sliding the page out from under a pinch (Bug B).
    *
    * The pinch handler flips `touch-action: none` on the container at the SECOND pointerdown, but
@@ -5083,6 +5144,26 @@ export function PdfReader({
             }}
           >
             Try again
+          </button>
+        </p>
+      )}
+
+      {/* THE ANSWER TO "it crashed and I cannot know why". A WebContent kill leaves nothing on
+          the device to read, so the previous session's own breadcrumb is the only account of it
+          that exists. Shown once, on the next open, and dismissible: it is history, not a
+          condition — but it names the page and the memory the reader was carrying, which is the
+          part that says WHY. */}
+      {readerCrash && (
+        <p style={hide({ ...renderErrorStyle, background: "rgba(30,30,30,.85)" })} className="mono">
+          {describeCrash(readerCrash)}{" "}
+          <button
+            style={retryBtnStyle}
+            onClick={(e) => {
+              e.stopPropagation();
+              setReaderCrash(null);
+            }}
+          >
+            Dismiss
           </button>
         </p>
       )}
