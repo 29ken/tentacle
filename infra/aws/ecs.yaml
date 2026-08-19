@@ -37,6 +37,17 @@ Parameters:
       The API emits {ScoresCdn}/pdmx/{ext_id}.musicxml so the app fetches scores from
       the CDN, not this server. Swap to https://cdn.jointentacle.com once its DNS is live.
       Empty = serve MusicXML from this server (needs the corpus on disk — local dev only).
+  LessonsAllowlist:
+    Type: String
+    Default: ''
+    Description: >
+      Account ids (comma/space separated) that may use Lessons while the feature is
+      deferred — the internal/demo accounts. Lessons calls two PAID providers per run
+      (transcription + AI summary), so it ships OFF and this is the narrow door: an
+      allowlisted account can dogfood it without exposing spend to everyone. Ids are
+      NUMERIC (the server compares str(user_id)), not usernames. Empty = nobody.
+      Deliberately NOT a `TENTACLE_LESSONS_ENABLED` switch: that opens paid spend to
+      the whole user base with no per-user cap on the total bill.
 
 Resources:
   Cluster:
@@ -135,6 +146,9 @@ Resources:
             - { Name: TENTACLE_ANALYZE_MAX_PER_HOUR, Value: '60' }
             - { Name: TENTACLE_FIREBASE_PROJECT_ID, Value: !Ref FirebaseProjectId }
             - { Name: TENTACLE_SCORES_CDN, Value: !Ref ScoresCdn }
+            # Injected at task START, so changing it needs a new deployment — a
+            # running task keeps the old value (same as the SSM secrets below).
+            - { Name: TENTACLE_LESSONS_ALLOWLIST, Value: !Ref LessonsAllowlist }
           Secrets:
             - Name: DATABASE_URL
               ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/database-url'
