@@ -14,6 +14,7 @@
 import { importScore } from "../api/imports.ts";
 import { base64FromBytes, hashBytes, useImports, type SavedImport } from "../state/useImports.ts";
 import type { LibraryScore } from "../api/client.ts";
+import { isOversampled } from "./scan/oversampled.ts";
 
 export type SniffedFormat = "pdf" | "xml" | "mxl" | "unknown";
 
@@ -79,10 +80,31 @@ export async function captureBytes(
   const format = sniffFormat(bytes);
 
   if (format === "pdf") {
-    const id = await hashBytes(bytes);
+    // A scan carrying far more detail than any screen can use is the one file that can run the
+    // reader out of memory a page at a time — a 1200-dpi bilevel plate is ~384 MB of RGBA per
+    // page decoded, from a file only megabytes on disk. Cut it down ONCE, here, so every later
+    // open is cheap; see `scan/oversampled.ts`. Loaded lazily because it is a rare document and
+    // this module is deliberately free of pdf.js. Best effort throughout: on any failure the
+    // original is kept, since a heavy score still opens and a broken one does not.
+    let source = bytes;
+    let sourceUri = srcUri;
+    if (isOversampled(bytes)) {
+      try {
+        const { resampleOversampledPdf } = await import("./scan/resamplePdf.ts");
+        const reduced = await resampleOversampledPdf(bytes);
+        if (reduced?.length) {
+          source = reduced;
+          sourceUri = undefined; // resampled bytes exist only in JS — there is no file to copy
+        }
+      } catch {
+        /* keep the original */
+      }
+    }
+
+    const id = await hashBytes(source);
     let pages: Awaited<ReturnType<PdfMetaFn>>;
     try {
-      pages = await pdfMeta(bytes);
+      pages = await pdfMeta(source);
     } catch {
       return { format, error: "That PDF couldn't be opened." };
     }
@@ -96,7 +118,7 @@ export async function captureBytes(
       workUid: meta.workUid,
       externalUrl: meta.externalUrl,
       license: meta.license,
-      byteSize: bytes.length,
+      byteSize: source.length,
       pageCount: pages.pageCount,
       intrinsicW: pages.intrinsicW,
       intrinsicH: pages.intrinsicH,
@@ -106,9 +128,9 @@ export async function captureBytes(
     // across the bridge to be decoded and written — on a 40 MB scan that alone is enough to
     // hang the app. Bytes that only ever existed in JS (a page edit) have no file to copy.
     const store = useImports.getState();
-    const saved = srcUri
-      ? await store.addFile(row, srcUri)
-      : await store.add(row, base64FromBytes(bytes));
+    const saved = sourceUri
+      ? await store.addFile(row, sourceUri)
+      : await store.add(row, base64FromBytes(source));
     return saved
       ? { format, savedImport: saved }
       : { format, error: "Couldn't save the file on this device." };
