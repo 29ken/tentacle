@@ -41,6 +41,58 @@ Any `--set key=val` (keys of `DEFAULT_ONSET_CONFIG`) also works on
 `baseline`/`shift`, so a candidate config can be A/B'd end-to-end before
 changing the defaults in `onsets.ts`.
 
+## Timing calibration — where the constants come from
+
+A detected onset is not the note's start: each cue reads a different signal and
+sits its own distance from the truth. Uncalibrated, that alone made a take played
+ON the click score 76 while the server's deep report said 99.8 for the same
+playing. `onsets.CUE_DELAY_MS` removes it, and this harness is how the numbers
+were measured and how they get re-measured:
+
+```bash
+./run.sh bundle bundles/*.json        # per-take medians; on-click takes → ~0
+```
+
+Calibrated 2026-08-19 on the eight app bundles (one violin, one mic-calibrated
+phone). Median offset of the takes played on the click:
+
+| cue        | reads                          | fires   | measured |
+|------------|--------------------------------|---------|----------|
+| `attack`   | window rms crossing RMS_SOUND  | early   | −70 ms   |
+| `pitch`    | the smoothed contour moving    | late    | +45 ms   |
+| `reattack` | the envelope's turning point   | ~on     | −25 ms   |
+
+Two things are worth knowing before touching them:
+
+- **The `attack` figure has an independent witness.** The count-in clicks are
+  events whose true time the app knows exactly, and their leading edge lands at
+  −71…−84 ms across all eight bundles — the same number Ken's staccato playing
+  gave. That agreement, from two unrelated sources, is what makes −70 a
+  measurement rather than a fit.
+- **`reattack` must fire at the DIP, not the recovery.** A bowed re-attack dips
+  to ~40% and climbs back slowly, so waiting for `riseRatio` put the onset ~490 ms
+  late on `repeated` — three quarters of a beat, read as a player dragging badly.
+
+Anything measured per take rather than per pipeline is handled separately: the
+count-in clicks give each take its own clock reading (`measureClickOffsetMs`),
+applied as a deviation from `REFERENCE_CLICK_OFFSET_MS` so a route that was never
+latency-calibrated stops costing the player rhythm points. Through headphones,
+or with echo cancellation on, the mic never hears the click and the correction is
+simply 0.
+
+Expect these after a change (whole app chain, `bundle`):
+
+| take        | rhythm | why                                    |
+|-------------|--------|----------------------------------------|
+| `ontime`    | ~95    | one genuinely late note in fifteen     |
+| `staccato`  | 100    | on the click                           |
+| `staccato2` | 100    | on the click                           |
+| `repeated`  | ~71    | played with some notes late            |
+| `rests`     | ~79    | one early entry and one late, by design|
+| `late`      | ~14    | deliberately behind                    |
+| `rush`      | ~11    | deliberately ahead                     |
+| `soft`      | withheld | pp: the detector followed 1 of 15    |
+
 ## Reading the numbers
 
 - **onset recall / median err** (`shift`): did the moved attacks get found, and

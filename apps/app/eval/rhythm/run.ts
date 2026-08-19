@@ -19,8 +19,10 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import {
+  clockCorrectionMs,
   detectOnsets,
   matchOnsetTimings,
+  measureClickOffsetMs,
   DEFAULT_ONSET_CONFIG,
   type Onset,
   type OnsetConfig,
@@ -92,7 +94,15 @@ function noteStartBeats(tl: PlayTimeline): number[] {
 function endToEnd(frames: readonly RawFrame[], tl: PlayTimeline, cfg: Partial<OnsetConfig>, verbose: boolean, a4 = 440) {
   const beatFrames = frames; // already beat-stamped by caller
   const onsets = detectOnsets(beatFrames, cfg);
-  const timings = matchOnsetTimings(tl, a4, onsets);
+  // App bundles carry their count-in, so the take's own clicks calibrate the
+  // clock exactly as they do in the app; audio-derived frames have none and the
+  // measurement returns null (correction 0).
+  const click = measureClickOffsetMs(beatFrames, tl.beatsPerMeasure, 60000 / tl.bpm);
+  const clock = clockCorrectionMs(click);
+  if (click != null) {
+    console.log(`  count-in clicks: ${Math.round(click)} ms off the clock → correction ${Math.round(clock)} ms`);
+  }
+  const timings = matchOnsetTimings(tl, a4, onsets, clock);
   const playedIdx = tl.notes.map((n, i) => (n.isRest ? -1 : i)).filter((i) => i >= 0);
   const measured = playedIdx.filter((i) => timings[i] != null);
   const abs = measured.map((i) => Math.abs(timings[i]!)).sort((a, b) => a - b);
