@@ -39,6 +39,49 @@ export const KEEP_WINDOW = 2;
  */
 export const RASTER_CACHE_CAP = 64;
 
+/**
+ * HARD CEILING on the DECODED pixels the raster tier may hold at once.
+ *
+ * WHY THIS EXISTS: `RASTER_CACHE_CAP` is a page COUNT, and it was sized against the wrong
+ * quantity. 64 × ~300KB of JPEG is the ~19MB it reasons about — correct for the blobs, and the
+ * blobs are not what costs. Since those rasters became permanent full-res `<img>`s, the same
+ * number also gates 64 DECODED bitmaps, and a decoded page is `pagePx × 4` bytes:
+ *
+ *     iPhone XS Max portrait   0.82M px/page   →   64 pages ≈  200 MB
+ *     13-inch iPad portrait    5.26M px/page   →   64 pages ≈ 1284 MB
+ *
+ * A page costs 6.4× more on the big screen, and the cap did not notice — so the tier that was
+ * bounded on a phone was holding well over a gigabyte on an iPad. Flipping through a scan is
+ * precisely what forces every one of those decodes to happen faster than WebKit can purge them,
+ * and the WebContent process is killed. From the stand that reads as "the app crashed"; see
+ * `readerForensics.ts` for why it leaves no crash report behind.
+ *
+ * This is the same bug `PLACEHOLDER_BUDGET_PX` was introduced to fix, in the tier next door, and
+ * it takes the same shape: state the bound in PIXELS, which is the unit that actually varies by
+ * device, and let the page count fall out of it. `RASTER_CACHE_CAP` stays as the ceiling so no
+ * device is ever *more* generous than the phone the number was tuned on.
+ *
+ * 64M px ≈ 256 MB admits ~12 pages on that iPad and leaves every phone case unchanged (both
+ * orientations already want more than 64, so they still clamp to the count).
+ */
+export const RASTER_BUDGET_PX = 64_000_000;
+
+/** Never fall below a workable neighbourhood, however large one page turns out to be. */
+export const RASTER_CACHE_MIN = 6;
+
+/**
+ * How many page rasters this layout may keep — the pixel budget expressed as a page count.
+ *
+ * `pagePx` is the reader's `canvasPxRef`: the backing store ONE fitted page costs right now. It
+ * is 0 until the layout has been measured, which is treated as "unknown" and falls back to the
+ * plain count rather than guessing a bound from nothing.
+ */
+export const rasterCap = (pagePx: number): number => {
+  if (!(pagePx > 0)) return RASTER_CACHE_CAP;
+  const affordable = Math.floor(RASTER_BUDGET_PX / pagePx);
+  return Math.max(RASTER_CACHE_MIN, Math.min(RASTER_CACHE_CAP, affordable));
+};
+
 /** Whether page `n` (1-based) is close enough to `current` to deserve a full canvas. */
 export const isNear = (n: number, current: number, keepWindow: number = KEEP_WINDOW): boolean =>
   Math.abs(n - current) <= keepWindow;
