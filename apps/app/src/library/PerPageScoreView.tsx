@@ -386,6 +386,9 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           layer,
           host: wrap,
           axisHorizontal: horizontalRef.current,
+          // An open book even on a row holding one page — a lone final leaf is a missing page, not
+          // a different layout. See `spineOfSlot`.
+          twoUp: spread,
           // Clamped, so a turn asked for past either cover measures a zero-length arc and never
           // arms — the covers are dead ends rather than a special case.
           offsetOf: (slot) => stops[Math.min(Math.max(slot, 0), stops.length - 1)] ?? 0,

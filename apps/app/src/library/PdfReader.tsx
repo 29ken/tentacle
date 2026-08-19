@@ -142,10 +142,12 @@ import {
 } from "./readerForensics.ts";
 import {
   firstPageOfScreen,
+  lastPageOfScreen,
   pageSide,
   screenOfPage,
   startsScreen,
 } from "./layout/screenPairing.ts";
+import { pageRangeLabel } from "./layout/pageRange.ts";
 import { pageEdgeShadow, pageSlotHeight, pageSlotWidth } from "./layout/pageFrame.ts";
 import { deadPointers, GESTURE_WATCHDOG_MS } from "./layout/gestureWatchdog.ts";
 import { livePathD } from "./layout/livePath.ts";
@@ -598,6 +600,13 @@ export function PdfReader({
   // beside `perScreenRef` because the page↔screen mapping is read from imperative scroll/gesture
   // paths, and it is only true once the layout that honours it has actually been built.
   const coverAloneRef = useRef(false);
+  /**
+   * The SAME two numbers, mirrored into state for the render pass: the top bar names the screen it
+   * is on ("2–3 / 40" for an open book), and a ref cannot tell React the arrangement just flipped.
+   * Written where the refs are, from the layout that was actually built — deriving it a second time
+   * from the window's own orientation would be the drift `screenPairing` exists to prevent.
+   */
+  const [pairing, setPairing] = useState({ perScreen: 1, coverAlone: false });
   const screenSizeRef = useRef(1);
   const axisHorizontalRef = useRef(false);
   // True while a swipe is actually moving. Heavy work (a fresh pdf.js render, JPEG
@@ -1126,6 +1135,17 @@ export function PdfReader({
   /** The bottom filmstrip is shown only when there is more than one page AND the player
    *  hasn't turned the mini preview off. One derived fact so every strip-presence check agrees. */
   const showStrip = numPages > 1 && miniPreview;
+  /**
+   * What the top bar prints as "where I am": the whole SCREEN, not just the leaf it is filed under.
+   * `page` is the screen's first page, so an open book reads "2–3 / 40" and a single page keeps the
+   * plain "2 / 40" — asking `screenPairing` for both ends rather than assuming `page + 1` is what
+   * keeps the lone cover and the odd last leaf from claiming a partner they do not have.
+   */
+  const curScreen = screenOfPage(page, pairing.perScreen, pairing.coverAlone);
+  const screenLabel = pageRangeLabel(
+    firstPageOfScreen(curScreen, pairing.perScreen, pairing.coverAlone),
+    lastPageOfScreen(curScreen, pairing.perScreen, pairing.coverAlone, numPages),
+  );
   /** Scroll behaviour for a page turn the READER performs (arrows, bookmarks, filmstrip, the
    *  settle at the end of a swipe). `instant` jumps; everything else animates. `book` only reaches
    *  this as a fallback — its turns move the scroll in one step under a leaf (see `endFlip`). */
@@ -1372,6 +1392,11 @@ export function PdfReader({
     const dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP);
     perScreenRef.current = perScreen;
     coverAloneRef.current = cover;
+    setPairing((prev) =>
+      prev.perScreen === perScreen && prev.coverAlone === cover
+        ? prev
+        : { perScreen, coverAlone: cover },
+    );
     screenSizeRef.current = horizontal ? hostW : hostH;
     axisHorizontalRef.current = horizontal;
     dprRef.current = dpr;
@@ -1880,6 +1905,9 @@ export function PdfReader({
         layer,
         host,
         axisHorizontal: axisHorizontalRef.current,
+        // An open book even on the screens that hold one page — the lone cover and the odd last
+        // page are missing leaves, not a different layout. See `spineOfSlot`.
+        twoUp: perScreenRef.current > 1,
         offsetOf: (slot) => slot * (screenSizeRef.current || 0),
         pagesIn: (slot) => {
           const screen = screensRef.current[slot];
@@ -5217,7 +5245,7 @@ export function PdfReader({
           )}
           {numPages > 1 && (
             <span style={topBarPageStyle}>
-              {page} / {numPages}
+              {screenLabel} / {numPages}
             </span>
           )}
         </div>
