@@ -327,6 +327,16 @@ const MAX_ENCODE_DEFERRALS = 8;
  */
 const PRERENDER_POLL_MS = 250;
 /**
+ * How long the background walk waits for the layout to hold still before it starts banking
+ * pages — see `startPrerender` for why banking under a layout that is about to change costs a
+ * whole second copy of the document.
+ *
+ * A second and a bit: comfortably past the shell-driven resizes that land just after a reader
+ * opens (a status bar hidden from an effect, a safe-area inset settling, a keyboard), and short
+ * enough that a reader still on page 1 has the walk under way before they turn.
+ */
+const PRERENDER_START_DELAY_MS = 1200;
+/**
  * How many cached pages may be read back from disk at once (see `pumpDiskRestores`).
  *
  * Three: enough to keep the read-ahead ahead of a fast flick, few enough that opening a fully
@@ -549,6 +559,9 @@ export function PdfReader({
    * ever — `prerenderOrder` would otherwise hand back the same uncached page every time.
    */
   const prerenderRef = useRef<{ stop: boolean } | null>(null);
+  /** The timer for a walk that has been asked for but is waiting for the layout to hold still —
+   *  see `startPrerender`. Non-zero means "scheduled, not running". */
+  const prerenderStartRef = useRef(0);
   const prerenderFailedRef = useRef<Set<number>>(new Set());
   /**
    * Pages the LIVE renderer threw on, so it stops asking for them.
@@ -2487,8 +2500,13 @@ export function PdfReader({
     });
   };
 
-  /** Stop the background walk, if one is running. Idempotent; safe to call from any teardown. */
+  /** Stop the background walk — whether it is running or still waiting to start (see
+   *  `startPrerender`). Idempotent; safe to call from any teardown. */
   const stopPrerender = (): void => {
+    if (prerenderStartRef.current) {
+      window.clearTimeout(prerenderStartRef.current);
+      prerenderStartRef.current = 0;
+    }
     if (prerenderRef.current) prerenderRef.current.stop = true;
     prerenderRef.current = null;
   };
@@ -2655,9 +2673,32 @@ export function PdfReader({
    * The order is re-derived from the reader's CURRENT page on every turn of the loop, so the
    * walk follows the reader: jump to page 300 and the pass starts filling in around page 300
    * rather than plodding on from page 4.
+   *
+   * AND IT WAITS A BEAT BEFORE IT STARTS, which is not politeness — it is what stops the
+   * document being banked TWICE. These pixels are keyed by the layout they were drawn at
+   * (`layoutSignature`: the host box, the axis, the dpr, the pages per screen), so any change to
+   * the host box is a different key and a whole second copy to render and write. A host box that
+   * changes shortly AFTER the reader opens is exactly what a native shell does — a status bar
+   * hidden from an effect, a safe-area inset settling, a keyboard resizing the web view — and
+   * the walk, started immediately, spends that window banking a layout the reader is about to
+   * stop using. Measured on a 12-page scan: a 20px change eight seconds in produced two full
+   * copies in the index. On a 200-page scan that is the whole document rendered twice, on every
+   * open — and with only `KEEP_LAYOUTS_PER_DOC` layouts kept, a third signature evicts the first,
+   * so the score never finishes caching at all.
+   *
+   * Waiting costs a second of background work and nothing else: the pages ON SCREEN are drawn by
+   * the live path, which is not delayed. Any rebuild inside the window cancels the pending start
+   * (the build effect's cleanup calls `stopPrerender`) and the fresh build schedules its own.
    */
   const startPrerender = (): void => {
     stopPrerender();
+    // Wrapped rather than passed by reference: `beginPrerender` is declared just below, and a
+    // bare reference would be read at call time rather than at fire time.
+    prerenderStartRef.current = window.setTimeout(() => beginPrerender(), PRERENDER_START_DELAY_MS);
+  };
+
+  const beginPrerender = (): void => {
+    prerenderStartRef.current = 0;
     const token = { stop: false };
     prerenderRef.current = token;
     void (async () => {
