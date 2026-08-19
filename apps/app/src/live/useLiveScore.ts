@@ -2,7 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { detectAudioRoute } from "../audio/audioRoute.ts";
 import { usePitch, type PitchFrame } from "../pitch/usePitch.ts";
 import { type NoteReading } from "../pitch/notes.ts";
-import { detectOnsets, matchOnsetTimings, type RawFrame } from "./onsets.ts";
+import {
+  clockCorrectionMs,
+  detectOnsets,
+  matchOnsetTimings,
+  measureClickOffsetMs,
+  type RawFrame,
+} from "./onsets.ts";
 import {
   centsCredit,
   centsToTarget,
@@ -23,6 +29,8 @@ import {
 } from "./accompaniment.ts";
 import { useLatency } from "./useLatency.ts";
 import {
+  CARRYOVER_LAG_MS,
+  MIN_RHYTHM_COVERAGE,
   rebaseCents,
   splitAtBoundaries,
   summarizeCents,
@@ -230,10 +238,20 @@ export function liveParts(
     : 0;
   const completeness = matched.length / playable.length;
 
+  // Rhythm is withheld — not scored 0 — when too few of the notes we heard were
+  // actually timed. The same MIN_RHYTHM_COVERAGE already withholds the WORDS
+  // (summarizeTimingCovered); leaving the NUMBER ungated let a take the detector
+  // couldn't follow be marked from a stray onset or two. Measured on the `soft`
+  // bundle: 1 of 15 notes timed, that one reading 441 ms out, rhythm 0.0 — and
+  // since overall is completeness·(½·pitch + ½·rhythm), a pianissimo take lost
+  // half its score to a verdict the app itself called untrustworthy. null falls
+  // back to pitch alone, which `overallScore` already handles.
   const timings = playable.map(({ n }) => n.timingMs).filter((t): t is number => t != null);
-  const rhythm = timings.length
-    ? round1(timings.reduce((s, t) => s + timingCredit(t), 0) / timings.length)
-    : null;
+  const covered = matched.length === 0 || timings.length / matched.length >= MIN_RHYTHM_COVERAGE;
+  const rhythm =
+    timings.length && covered
+      ? round1(timings.reduce((s, t) => s + timingCredit(t), 0) / timings.length)
+      : null;
   return {
     pitch: pitchScore,
     completeness,
@@ -575,7 +593,7 @@ export function useLiveScore(): UseLiveScore {
     // attacks and the detector's confidence gate delay first frames anyway.
     const timingMs =
       seed.length > 0 || head.length > 0
-        ? Math.round((evidence[0].beat - cur.beatStart) * beatMs)
+        ? Math.round((evidence[0].beat - cur.beatStart) * beatMs) - CARRYOVER_LAG_MS
         : null;
     notesRef.current[i] = {
       ...notesRef.current[i],
@@ -608,16 +626,31 @@ export function useLiveScore(): UseLiveScore {
           n.isRest || n.grade !== null ? n : { ...n, grade: "missing" as const },
         );
       }
-      // Boundary carryover pins timing only for legato changes between notes
-      // ≥80¢ apart. Fill every other PLAYED note from the raw-frame onset track
-      // (repeated notes, detached bows, entries after rests), so an off-beat
-      // take is measured instead of defaulting to "on time".
+      // Timing of record comes from the onset track: it reads the raw, ungated
+      // hop stream and debiases each cue (onsets.CUE_DELAY_MS), so it measures
+      // every played note — repeated notes, detached bows, entries after rests —
+      // on a clock that agrees with the metronome. Boundary carryover only fills
+      // what it couldn't see: that path reads the gated, smoothed contour and so
+      // lands ~90 ms late (CARRYOVER_LAG_MS), and letting it WIN — which it used
+      // to, being written first — put that lag straight into the rhythm score of
+      // every legato take (the `ontime` bundle: 76 instead of 95).
       if (tl) {
-        const timings = matchOnsetTimings(tl, a4Ref.current, detectOnsets(frameLogRef.current));
+        // What this take's own count-in clicks say about this device's clock —
+        // the one correction the fixed per-cue constants can't make, because it
+        // is per route (Bluetooth, headphones) and per calibration.
+        const clockMs = clockCorrectionMs(
+          measureClickOffsetMs(frameLogRef.current, countInBeatsRef.current, beatMsRef.current),
+        );
+        const timings = matchOnsetTimings(
+          tl,
+          a4Ref.current,
+          detectOnsets(frameLogRef.current),
+          clockMs,
+        );
         notesRef.current = notesRef.current.map((n, i) => {
           const played =
             !n.isRest && n.grade !== null && n.grade !== "missing" && n.grade !== "rest";
-          if (!played || n.timingMs != null || timings[i] == null) return n;
+          if (!played || timings[i] == null) return n;
           return { ...n, timingMs: timings[i] };
         });
       }
@@ -923,6 +956,13 @@ export function useLiveScore(): UseLiveScore {
       a4: a4Ref.current,
       latencyMs: latencyMsRef.current,
       pipelineMs: pipeMsRef.current,
+      // What the take's own count-in clicks said about this device's clock —
+      // null when the mic never heard them (headphones / echo cancellation).
+      clickOffsetMs: measureClickOffsetMs(
+        frameLogRef.current,
+        countInBeatsRef.current,
+        beatMsRef.current,
+      ),
       beatsPerMeasure: tl.beatsPerMeasure,
       timeline: tl.notes.map((n) => ({
         name: n.name,

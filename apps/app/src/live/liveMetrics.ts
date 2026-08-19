@@ -89,6 +89,20 @@ export const MIN_CARRY_FRAMES = 2;
  *  the trend term, which reads the offsets before any note trips this.) */
 export const TIMING_OFF_MS = 120;
 
+/**
+ * Detection lag of a timing read off the boundary split, ms. Unlike the onset
+ * detector — which reads the raw, ungated hop stream and corrects each cue for
+ * its own delay (onsets.CUE_DELAY_MS) — the carryover path can only see a note
+ * once its pitch has passed the display gate AND settled through the median +
+ * one-euro smoothers, so the first frame attributed to a note lands well after
+ * the bow did. Measured against the onset detector on the same notes of the
+ * `ontime` bundle: a consistent +43 ms on top of the pitch cue's own +45.
+ *
+ * This is a FALLBACK path — `finish` prefers the onset measurement wherever it
+ * has one — but a note only it can see must still be told the truth.
+ */
+export const CARRYOVER_LAG_MS = 90;
+
 /** Circular distance between two octave-folded cents values (the fold wraps at ±600). */
 function centsApart(a: number, b: number): number {
   const d = Math.abs(a - b) % 1200;

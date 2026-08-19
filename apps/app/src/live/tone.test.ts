@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeTone, liveOverall, type LiveNoteState } from "./useLiveScore.ts";
+import { computeTone, liveOverall, liveParts, type LiveNoteState } from "./useLiveScore.ts";
 import type { PlayTimeline, TimelineNote } from "./timeline.ts";
 
 function note(extentCents: number | null): LiveNoteState {
@@ -84,5 +84,28 @@ describe("liveOverall", () => {
     const notes = [played(0), NOT_REACHED, REST, NOT_REACHED];
     expect(liveOverall(notes, TL, 440, false, true)).toBe(100); // only the played note
     expect(liveOverall(notes, TL, 440, false, false)).toBe(33.3); // not-reached → missed
+  });
+});
+
+/** A heard note, optionally with a measured onset offset (ms, + = late). */
+function timed(timingMs: number | null): LiveNoteState {
+  return { ...played(0), timingMs };
+}
+
+describe("liveParts rhythm coverage", () => {
+  it("scores rhythm once enough of the heard notes were timed", () => {
+    // 2 of 3 heard notes timed = 67% ≥ MIN_RHYTHM_COVERAGE.
+    const parts = liveParts([timed(0), timed(0), REST, timed(null)], TL, 440, false);
+    expect(parts.rhythm).toBe(100);
+    expect(parts.overall).toBe(100);
+  });
+
+  it("withholds rhythm — not scores it 0 — when the detector followed too little", () => {
+    // A pianissimo take: one stray onset, 350 ms out, is all the detector caught.
+    // Scoring rhythm off it would halve the take (overall = c·(½·pitch + ½·rhythm));
+    // the number must go quiet exactly where summarizeTimingCovered's words do.
+    const parts = liveParts([timed(350), timed(null), REST, timed(null)], TL, 440, false);
+    expect(parts.rhythm).toBeNull();
+    expect(parts.overall).toBe(100); // pitch alone, undiluted
   });
 });
