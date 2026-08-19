@@ -12,7 +12,7 @@ import { MetronomeIcon, TuneIcon } from "../../ui/icons.tsx";
 import { usePitch } from "../../pitch/usePitch.ts";
 import type { NoteReading } from "../../pitch/notes.ts";
 import { nextDisplayReading } from "../../tuner/steady.ts";
-import { resizeAccents, useMetronome } from "../../metronome/useMetronome.ts";
+import { useMetronome, type Level } from "../../metronome/useMetronome.ts";
 import { subscribeSilent } from "../../audio/silentGate.ts";
 import { canStore } from "../../state/canStore.ts";
 import {
@@ -358,7 +358,36 @@ function MiniTuner() {
 
 const MIN_BPM = 30;
 const MAX_BPM = 300;
-const BEAT_OPTIONS = [2, 3, 4, 5, 6, 7, 8, 9, 1];
+/**
+ * The bars the mini metronome can count.
+ *
+ * `beats` is how many clicks a bar gets, `group` how often one of them is accented — so the
+ * simple metres accent the downbeat alone while the compound ones (6/8, 12/8) accent the head of
+ * each dotted-crotchet group, which is how you actually count them. The dial is always the CLICK
+ * rate, so 2/2 and 2/4 sound alike on purpose: in both you count two to the bar, and only the
+ * note you call a beat differs.
+ */
+type Signature = { id: string; beats: number; group: number };
+
+const DEFAULT_SIG: Signature = { id: "4/4", beats: 4, group: 4 };
+
+const SIGNATURES: Signature[] = [
+  { id: "1/4", beats: 1, group: 1 },
+  { id: "2/4", beats: 2, group: 2 },
+  { id: "3/4", beats: 3, group: 3 },
+  DEFAULT_SIG,
+  { id: "5/4", beats: 5, group: 5 },
+  { id: "6/4", beats: 6, group: 6 },
+  { id: "7/4", beats: 7, group: 7 },
+  { id: "8/4", beats: 8, group: 8 },
+  { id: "9/4", beats: 9, group: 9 },
+  { id: "2/2", beats: 2, group: 2 },
+  { id: "3/8", beats: 3, group: 3 },
+  { id: "6/8", beats: 6, group: 3 },
+  { id: "12/8", beats: 12, group: 3 },
+];
+
+const sigById = (id: string): Signature => SIGNATURES.find((s) => s.id === id) ?? DEFAULT_SIG;
 
 const clampBpm = (n: number): number => Math.max(MIN_BPM, Math.min(MAX_BPM, Math.round(n)));
 
@@ -384,6 +413,31 @@ function saveNum(name: string, v: number): void {
 }
 
 /**
+ * The stored signature — falling back to the bar length this window used to persist as a bare
+ * number, so a reader left counting 3 comes back as 3/4 rather than snapping to common time.
+ */
+function loadSig(): Signature {
+  if (!canStore()) return DEFAULT_SIG;
+  try {
+    const stored = localStorage.getItem(numKey("sig"));
+    const found = SIGNATURES.find((s) => s.id === stored);
+    if (found) return found;
+    return sigById(`${Number(localStorage.getItem(numKey("beats")))}/4`);
+  } catch {
+    return DEFAULT_SIG;
+  }
+}
+
+function saveSig(id: string): void {
+  if (!canStore()) return;
+  try {
+    localStorage.setItem(numKey("sig"), id);
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
  * Tempo, a bar of beats, and start — the half of the metronome you reach for mid-page.
  *
  * The engine is the shared one (`useMetronome`), so this click is the same sample-accurate,
@@ -398,21 +452,24 @@ function saveNum(name: string, v: number): void {
  */
 function MiniMetronome() {
   const [bpm, setBpm] = useState(() => loadNum("bpm", 100, MIN_BPM, MAX_BPM));
-  const [beatsPerBar, setBeatsPerBar] = useState(() => loadNum("beats", 4, 1, 9));
-  // Beat 1 accented, the rest normal — the mini window has no accent editor, and a downbeat you
+  const [sig, setSig] = useState<Signature>(loadSig);
+  // Group heads accented, the rest normal — the mini window has no accent editor, and a pulse you
   // can hear is the one thing a bar of clicks is for.
-  const accents = useMemo(() => resizeAccents([], beatsPerBar), [beatsPerBar]);
+  const accents = useMemo<Level[]>(
+    () => Array.from({ length: sig.beats }, (_, i) => (i % sig.group === 0 ? 2 : 1)),
+    [sig],
+  );
 
   const { running, beat, start, stop } = useMetronome({
     bpm,
-    beatsPerBar,
+    beatsPerBar: sig.beats,
     subdivision: 1,
     sound: "click",
     accents,
   });
 
   useEffect(() => saveNum("bpm", bpm), [bpm]);
-  useEffect(() => saveNum("beats", beatsPerBar), [beatsPerBar]);
+  useEffect(() => saveSig(sig.id), [sig]);
 
   const [onSilent, setOnSilent] = useState(false);
   useEffect(() => subscribeSilent(setOnSilent), []);
@@ -452,11 +509,6 @@ function MiniMetronome() {
       for (let i = 1; i < taps.length; i++) sum += taps[i] - taps[i - 1];
       setBpm(clampBpm(60000 / (sum / (taps.length - 1))));
     }
-  };
-
-  const cycleBeats = (): void => {
-    const i = BEAT_OPTIONS.indexOf(beatsPerBar);
-    setBeatsPerBar(BEAT_OPTIONS[(i + 1) % BEAT_OPTIONS.length]);
   };
 
   return (
@@ -507,14 +559,19 @@ function MiniMetronome() {
         >
           {running ? "■" : "▶"}
         </button>
-        <button
-          aria-label={`${beatsPerBar} beats in a bar — change`}
-          title="Beats in a bar"
-          style={pillBtnStyle}
-          onClick={cycleBeats}
+        <select
+          aria-label="Time signature"
+          title="Time signature"
+          style={sigSelectStyle}
+          value={sig.id}
+          onChange={(e) => setSig(sigById(e.target.value))}
         >
-          {beatsPerBar}/4
-        </button>
+          {SIGNATURES.map((s) => (
+            <option key={s.id} value={s.id} style={sigOptionStyle}>
+              {s.id}
+            </option>
+          ))}
+        </select>
         <button aria-label="Tap the tempo" style={pillBtnStyle} onClick={tap}>
           Tap
         </button>
@@ -738,6 +795,28 @@ const playBtnStyle = (on: boolean): CSSProperties => ({
   cursor: "pointer",
   flex: "0 0 auto",
 });
+
+/** The signature picker sits in the pill row, so it wears the pill's clothes minus the arrow. */
+const sigSelectStyle: CSSProperties = {
+  flex: "1 1 0",
+  height: 34,
+  padding: 0,
+  borderRadius: 10,
+  border: "none",
+  background: "rgba(255,255,255,.12)",
+  color: "#fff",
+  fontFamily: "inherit",
+  fontSize: 13,
+  lineHeight: 1,
+  textAlign: "center",
+  textAlignLast: "center",
+  appearance: "none",
+  WebkitAppearance: "none",
+  cursor: "pointer",
+};
+
+// A dropdown on a desktop browser draws its own list, which would otherwise be white-on-white.
+const sigOptionStyle: CSSProperties = { background: "#1b1b1f", color: "#fff" };
 
 const pillBtnStyle: CSSProperties = {
   flex: "1 1 0",
