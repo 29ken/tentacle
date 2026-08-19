@@ -1184,8 +1184,20 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
             self.downloadProgressObs = nil
             self.expectingDownload = false
             self.previewVC = nil
-            // Dismissing the webview takes the preview (presented over it) with it.
-            self.webVC?.dismiss(animated: true)
+            // Dismiss the CAPTURE, not merely whatever sits on top of it.
+            //
+            // `dismiss` sent to a controller that is itself presenting something dismisses
+            // THAT one — so with the preview up, `webVC.dismiss()` closed the preview and
+            // left the IMSLP webview exactly where it was. Every PDF save goes through that
+            // preview, so "Save to Tentacle" landed the player back on IMSLP with their
+            // score already open underneath, waiting on a ✕ they had to find themselves.
+            // Asking webVC's PRESENTER to dismiss takes webVC and everything stacked above
+            // it in one animation; the fallback covers a webVC that is somehow unpresented.
+            if let host = self.webVC?.presentingViewController {
+                host.dismiss(animated: true)
+            } else {
+                self.webVC?.dismiss(animated: true)
+            }
             if let url = self.downloadURL {
                 try? FileManager.default.removeItem(at: url)
                 self.downloadURL = nil
