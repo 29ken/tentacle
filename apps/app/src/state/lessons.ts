@@ -16,6 +16,8 @@ import { canStore } from "./canStore.ts";
 
 const KEY = "tentacle.lessons.v1";
 const LANGS_KEY = "tentacle.lessons.langs.v1";
+/** Marker for a recording that was captured but never became a Lesson. */
+const PENDING_KEY = "tentacle.lessons.pending.v1";
 const MAX_LESSONS = 300; // bound the stored blob; plenty of history
 /** A multilingual teacher's lesson realistically mixes 2–3 languages; the
  *  server enforces the same cap (MAX_LESSON_LANGS in lessons/api.py). */
@@ -37,6 +39,63 @@ export interface Lesson {
 interface Persisted {
   version: 1;
   lessons: Lesson[];
+}
+
+/**
+ * A recording that is already saved in IndexedDB but has no transcript yet.
+ *
+ * Written BEFORE transcription is attempted. A lesson is unrepeatable — you can
+ * re-record a practice take, but not Tuesday's lesson — so the audio has to
+ * outlive every step that can fail: a dropped connection, a 429, an expired key,
+ * or iOS killing the app mid-upload. Previously the recording was only saved
+ * after a successful transcript, so any of those destroyed it while the UI said
+ * "try again", with nothing left to try.
+ *
+ * `id` is both the IndexedDB key and the id the Lesson takes once it processes,
+ * so a successful run re-keys nothing.
+ */
+export interface PendingLesson {
+  id: string;
+  ext: string;
+  mime: string;
+  createdAt: string; // ISO
+  sizeBytes: number;
+}
+
+function parsePending(raw: string | null): PendingLesson | null {
+  try {
+    if (!raw) return null;
+    const p = JSON.parse(raw) as Partial<PendingLesson>;
+    if (typeof p?.id !== "string" || !p.id) return null;
+    return {
+      id: p.id,
+      ext: typeof p.ext === "string" && p.ext ? p.ext : "m4a",
+      mime: typeof p.mime === "string" ? p.mime : "",
+      createdAt: typeof p.createdAt === "string" ? p.createdAt : "",
+      sizeBytes: typeof p.sizeBytes === "number" ? p.sizeBytes : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function loadPending(): PendingLesson | null {
+  if (!canStore()) return null;
+  try {
+    return parsePending(localStorage.getItem(scopedKey(PENDING_KEY)));
+  } catch {
+    return null;
+  }
+}
+
+function savePending(p: PendingLesson | null): void {
+  if (!canStore()) return;
+  try {
+    if (p) localStorage.setItem(scopedKey(PENDING_KEY), JSON.stringify(p));
+    else localStorage.removeItem(scopedKey(PENDING_KEY));
+  } catch {
+    /* over quota / disabled — best-effort marker; the audio blob still exists */
+  }
 }
 
 function parse(raw: string | null): Lesson[] {
@@ -93,12 +152,24 @@ function newId(): string {
   return `lesson_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+/** Mint the id a recording is saved under before it has a transcript, so the
+ *  same key carries through to the finished Lesson. */
+export function newLessonId(): string {
+  return newId();
+}
+
 /** Build a Lesson from a server result + a chosen title. `now` is injected for
- *  testability (no ambient Date). */
-export function lessonFromResult(result: LessonResultOut, title: string, now: string): Lesson {
+ *  testability (no ambient Date). `id` defaults to a fresh one, but the recorder
+ *  passes the id its audio was already stored under so nothing is re-keyed. */
+export function lessonFromResult(
+  result: LessonResultOut,
+  title: string,
+  now: string,
+  id: string = newId(),
+): Lesson {
   const headline = result.summary.headline?.trim();
   return {
-    id: newId(),
+    id,
     createdAt: now,
     title: title.trim() || headline || "Lesson",
     durationS: result.duration_s,
@@ -113,17 +184,22 @@ interface LessonsState {
   /** The teacher's lesson language(s), ISO-639 codes, [] = auto-detect. Sent
    *  with each upload so transcription is constrained to them (up to 3). */
   langs: string[];
+  /** A captured recording still waiting for a transcript, or null. */
+  pending: PendingLesson | null;
   add: (lesson: Lesson) => void;
   remove: (id: string) => void;
   rename: (id: string, title: string) => void;
   toggleHomework: (id: string, index: number) => void;
   setLangs: (langs: string[]) => void;
+  /** Claim (or release) the "recording captured, transcript owed" marker. */
+  setPending: (pending: PendingLesson | null) => void;
   get: (id: string) => Lesson | undefined;
 }
 
 export const useLessons = create<LessonsState>((set, get) => ({
   lessons: load(),
   langs: loadLangs(),
+  pending: loadPending(),
 
   add: (lesson) =>
     set((s) => {
@@ -166,6 +242,11 @@ export const useLessons = create<LessonsState>((set, get) => ({
       return { lessons };
     }),
 
+  setPending: (pending) => {
+    savePending(pending);
+    set({ pending });
+  },
+
   setLangs: (langs) => {
     const clean = langs.slice(0, MAX_LESSON_LANGS);
     saveLangs(clean);
@@ -176,7 +257,7 @@ export const useLessons = create<LessonsState>((set, get) => ({
 }));
 
 accountScope.register({
-  reload: () => useLessons.setState({ lessons: load(), langs: loadLangs() }),
+  reload: () => useLessons.setState({ lessons: load(), langs: loadLangs(), pending: loadPending() }),
   // Lessons are only created while signed in, so the LIST has nothing anonymous
   // to absorb — but the language picker works signed out, so a selection made
   // before signing in carries over (unless the account already declared one).
@@ -195,6 +276,6 @@ accountScope.register({
         /* unreadable anon value — keep the account's (empty) selection */
       }
     }
-    useLessons.setState({ lessons: load(), langs });
+    useLessons.setState({ lessons: load(), langs, pending: loadPending() });
   },
 });

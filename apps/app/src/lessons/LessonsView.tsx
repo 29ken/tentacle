@@ -8,10 +8,16 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { processLesson, type LessonError, type LessonProgress } from "../api/lessons.ts";
-import { lessonFromResult, MAX_LESSON_LANGS, useLessons, type Lesson } from "../state/lessons.ts";
+import {
+  lessonFromResult,
+  MAX_LESSON_LANGS,
+  newLessonId,
+  useLessons,
+  type Lesson,
+} from "../state/lessons.ts";
 import { useStudentEvents } from "../state/useStudentEvents.ts";
 import { nextCommitment } from "../student/eventDates.ts";
-import { saveLessonAudio } from "../state/lessonAudio.ts";
+import { deleteLessonAudio, loadLessonAudio, saveLessonAudio } from "../state/lessonAudio.ts";
 import { useLessonRecorder } from "./useLessonRecorder.ts";
 import { LessonDetail } from "./LessonDetail.tsx";
 import { usePendingShare } from "../state/usePendingShare.ts";
@@ -132,6 +138,10 @@ export function LessonsView() {
   const add = useLessons((s) => s.add);
   const langs = useLessons((s) => s.langs);
   const setLangs = useLessons((s) => s.setLangs);
+  // A recording captured earlier whose transcript never arrived — survives a
+  // reload, so a lesson lost to a crash is still recoverable next launch.
+  const pending = useLessons((s) => s.pending);
+  const setPending = useLessons((s) => s.setPending);
   // The app language the student reads in — the summary is written in it, no matter
   // what language the teacher taught in (transcription still follows `langs`).
   const locale = useLocale((s) => s.locale);
@@ -152,7 +162,24 @@ export function LessonsView() {
 
   const selected = lessons.find((l) => l.id === selectedId) ?? null;
 
-  async function ingest(audio: Blob, ext: string) {
+  // "3 Aug, 16:20" — undefined for an older marker with no timestamp.
+  const pendingWhen = pending?.createdAt
+    ? new Date(pending.createdAt).toLocaleString(undefined, {
+        day: "numeric",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "";
+
+  /**
+   * Transcribe a recording that is ALREADY saved in IndexedDB under `id`.
+   *
+   * Split out from ingest() so a failed lesson can be retried from the stored
+   * blob instead of being lost: the audio is written first and only cleared once
+   * a Lesson exists, so every failure below is recoverable.
+   */
+  async function transcribeSaved(id: string, audio: Blob, ext: string) {
     setError(null);
     setProgress(null);
     setProcessing(true);
@@ -168,19 +195,63 @@ export function LessonsView() {
             ? `${ERROR_MESSAGE[outcome.error]} (${outcome.detail})`
             : ERROR_MESSAGE[outcome.error],
         );
-        return;
+        return; // the recording stays saved + pending, so Try again has something to use
       }
-      const lesson = lessonFromResult(outcome.result, "", new Date().toISOString());
+      // The audio is already stored under this id, so the Lesson adopts it —
+      // nothing is re-keyed and the detail view can replay it immediately.
+      const lesson = lessonFromResult(outcome.result, "", new Date().toISOString(), id);
       add(lesson);
-      // Keep the recording so the detail view can replay it and tap-to-jump the
-      // transcript. Best-effort: playback is a bonus, never blocks saving.
-      void saveLessonAudio(lesson.id, audio);
+      setPending(null); // it's a Lesson now; the recording is no longer owed a transcript
       setSelectedId(lesson.id);
     } catch (e) {
       setError(`${ERROR_MESSAGE.failed} (${e instanceof Error ? e.message : String(e)})`);
     } finally {
       setProcessing(false);
     }
+  }
+
+  async function ingest(audio: Blob, ext: string) {
+    // Save the recording BEFORE anything that can fail. A lesson cannot be
+    // re-recorded, so the bytes must survive a dropped connection, a quota 429,
+    // an expired key, or iOS killing the app mid-upload. Awaited on purpose:
+    // starting the upload before the write lands would reintroduce the race.
+    const id = newLessonId();
+    try {
+      await saveLessonAudio(id, audio);
+      setPending({
+        id,
+        ext,
+        mime: audio.type,
+        createdAt: new Date().toISOString(),
+        sizeBytes: audio.size,
+      });
+    } catch {
+      /* storage unavailable (private mode, quota) — still try to transcribe,
+         we just can't offer a retry afterwards. */
+    }
+    await transcribeSaved(id, audio, ext);
+  }
+
+  /** Re-run transcription for the pending recording, read back from IndexedDB. */
+  async function retryPending() {
+    if (!pending || processing) return;
+    const audio = await loadLessonAudio(pending.id);
+    if (!audio) {
+      // The blob is gone (storage cleared / different device) — drop the marker
+      // rather than leaving a Try again button that can never work.
+      setPending(null);
+      setError("That recording is no longer on this device.");
+      return;
+    }
+    await transcribeSaved(pending.id, audio, pending.ext);
+  }
+
+  /** Give up on the pending recording and reclaim its space. */
+  async function discardPending() {
+    if (!pending) return;
+    await deleteLessonAudio(pending.id);
+    setPending(null);
+    setError(null);
   }
 
   async function stopAndProcess() {
@@ -386,6 +457,35 @@ export function LessonsView() {
           <p className="hint" style={{ margin: "8px 0 0", color: "var(--danger, #e5484d)" }}>
             {error}
           </p>
+        )}
+        {/* The recording outlived a failed transcript — offer it back rather than
+            telling the user to "try again" with nothing to try. */}
+        {pending && !processing && (
+          <div
+            style={{
+              margin: "10px 0 0",
+              padding: 12,
+              borderRadius: 10,
+              border: "1px solid var(--rule, #d8d8d8)",
+              display: "grid",
+              gap: 8,
+            }}
+          >
+            <strong style={{ fontSize: 14 }}>You have an unfinished lesson</strong>
+            <span className="hint" style={{ margin: 0 }}>
+              The recording is saved on this device{pendingWhen ? ` from ${pendingWhen}` : ""}
+              {pending.sizeBytes > 0 ? ` (${(pending.sizeBytes / 1e6).toFixed(1)} MB)` : ""} — it
+              just never got a transcript.
+            </span>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button type="button" className="primary" onClick={() => void retryPending()}>
+                Finish processing
+              </button>
+              <button type="button" onClick={() => void discardPending()}>
+                Discard recording
+              </button>
+            </div>
+          </div>
         )}
       </section>
 
