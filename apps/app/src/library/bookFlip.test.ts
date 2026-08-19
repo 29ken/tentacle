@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   FLIP_MIN_MS,
+  bookSlide,
   FLIP_MS,
   FLIP_SHADE_MAX,
   flipAngle,
@@ -12,6 +13,7 @@ import {
   flipShade,
   flipTransform,
   flipTravel,
+  spineOfSlot,
 } from "./bookFlip.ts";
 
 /** One iPad screen along the turn axis. */
@@ -201,5 +203,86 @@ describe("flipBackOffset", () => {
     // back's page keeps its own left-to-right sense and is simply translated.
     expect(flipBackOffset(500, leafW, 0, true)).toBe(0 - 500 + 500);
     expect(flipBackOffset(0, leafW, 520, false)).toBe(520 - 0 - 500);
+  });
+});
+
+/**
+ * One landscape screen, the pages an open book puts on it, and the screens where a book has only
+ * one leaf to show. A page is 500 wide on a 1000-wide screen, so a spread fills it exactly and a
+ * lone page is centred with a quarter-screen of reader either side.
+ */
+const SCREEN_W = 1000;
+const PAGE_W = 500;
+const SPREAD = [
+  { left: 0, width: PAGE_W },
+  { left: PAGE_W, width: PAGE_W },
+];
+const LONE = [{ left: (SCREEN_W - PAGE_W) / 2, width: PAGE_W }];
+
+describe("spineOfSlot", () => {
+  it("folds a spread between its two leaves, wherever the pair sits", () => {
+    expect(spineOfSlot(SPREAD, true)).toBe(500);
+    // Not the middle of the window: a spread pushed off-centre folds where its pages MEET, and
+    // hinging on the window instead is what opened a gap at the gutter.
+    const off = [
+      { left: 100, width: PAGE_W },
+      { left: 600, width: PAGE_W },
+    ];
+    expect(spineOfSlot(off, true)).toBe(600);
+  });
+
+  it("folds a spread at the gutter even when the leaves do not quite abut", () => {
+    const gapped = [
+      { left: 0, width: 480 },
+      { left: 520, width: 480 },
+    ];
+    expect(spineOfSlot(gapped, true)).toBe(500);
+  });
+
+  it("hinges a LONE page on whichever edge faces the rest of the book", () => {
+    // Turning forward off a lone cover, the cover is to the RIGHT of the fold: it hinges on its
+    // left edge and swings away to the left, exactly as a real cover opens.
+    expect(spineOfSlot(LONE, true)).toBe(250);
+    // Landing ON a lone last page, that page is to the LEFT of the fold: the leaf comes down on it.
+    expect(spineOfSlot(LONE, false)).toBe(750);
+  });
+
+  it("answers 0 for a screen with no pages rather than reading off the end", () => {
+    expect(spineOfSlot([], true)).toBe(0);
+  });
+
+  it("puts an open book's fold half a page from a lone page's — that IS the shift", () => {
+    // Opening the cover: the fold travels from the cover's inner edge to the middle of the spread,
+    // half a page to the RIGHT. This is the "the book shifts" the reader now plays.
+    expect(spineOfSlot(SPREAD, true) - spineOfSlot(LONE, true)).toBe(PAGE_W / 2);
+    // Closing onto a lone last page: the same distance, the same way.
+    expect(spineOfSlot(LONE, false) - spineOfSlot(SPREAD, true)).toBe(PAGE_W / 2);
+  });
+
+  it("leaves the fold where it is between two full spreads — a mid-book turn never moves", () => {
+    expect(spineOfSlot(SPREAD, true) - spineOfSlot(SPREAD, false)).toBe(0);
+  });
+});
+
+describe("bookSlide", () => {
+  it("carries the whole distance at rest and none of it once the turn has landed", () => {
+    // Both ends are what make the scene invisible where it meets the reader: at rest it stands
+    // exactly over the screen it covers, landed it is exactly the screen it hands back to.
+    expect(bookSlide(250, 0)).toBe(250);
+    expect(bookSlide(250, 1)).toBe(0);
+  });
+
+  it("tracks the turn, so the fold arrives exactly as the leaf does", () => {
+    expect(bookSlide(250, 0.5)).toBe(125);
+    expect(bookSlide(-250, 0.25)).toBe(-187.5);
+  });
+
+  it("holds a mid-document turn perfectly still", () => {
+    for (const p of [0, 0.3, 1]) expect(bookSlide(0, p)).toBe(0);
+  });
+
+  it("clamps outside the arc rather than sliding the book off the reader", () => {
+    expect(bookSlide(250, -3)).toBe(250);
+    expect(bookSlide(250, 4)).toBe(0);
   });
 });

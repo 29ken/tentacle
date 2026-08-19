@@ -24,6 +24,14 @@
  *     revealed underneath it as it goes. Going back, the left leaf lifts instead and lands on the
  *     right. That is the animation people picture when they say "page flip".
  *
+ *     AT EITHER END OF THE BOOK one of the two halves is missing — a lone cover, an odd last page —
+ *     and the screen centres the single page it has. The fold is therefore in a different place on
+ *     the two screens a turn joins, and the turn is what carries it between them: the leaf is still
+ *     ONE page hinged on the fold (you can only ever turn one leaf), and the book SLIDES sideways
+ *     as it goes, the way a real one opens out from its cover and closes back onto its last page.
+ *     See `spineOfSlot` and `bookSlide`. Turning a whole open book by its outer corner, or showing
+ *     the two pages behind a cover the instant it is touched, is what that replaced.
+ *
  * At progress 0 the scene is pixel-identical to what the reader shows now, and at progress 1 it is
  * pixel-identical to the destination. That is the property that lets the reader park its scroll
  * container, play the turn entirely in clones on top, and jump the real scroll underneath without
@@ -86,10 +94,10 @@ const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v
  */
 export const flipPlan = (axisHorizontal: boolean, dir: FlipDir, model: FlipModel): FlipPlan => {
   if (model === "spread") {
-    // A spread always turns one leaf about the spine at the middle of the screen, and that leaf is
-    // always the half you are looking at now: forward it is the right-hand page (hinged on its left
-    // edge), back it is the left-hand page (hinged on its right edge). Both start flat at 0 and
-    // travel a half-turn onto the other half of the book.
+    // A book always turns ONE leaf about the fold — wherever that falls, which is `spineOfSlot`'s
+    // business and not this function's — and that leaf is always the half you are looking at now:
+    // forward it is the right-hand page (hinged on its left edge), back it is the left-hand page
+    // (hinged on its right edge). Both start flat at 0 and travel a half-turn onto the other side.
     return dir === "forward"
       ? { dir, model, axis: "y", origin: "left center", fromDeg: 0, toDeg: -180, frontIsOutgoing: true }
       : { dir, model, axis: "y", origin: "right center", fromDeg: 0, toDeg: 180, frontIsOutgoing: true };
@@ -104,6 +112,63 @@ export const flipPlan = (axisHorizontal: boolean, dir: FlipDir, model: FlipModel
     ? { dir, model, axis, origin, fromDeg: 0, toDeg: away, frontIsOutgoing: true }
     : { dir, model, axis, origin, fromDeg: away, toDeg: 0, frontIsOutgoing: false };
 };
+
+/**
+ * A page's extent across the turn axis, in the reader's own coordinates.
+ *
+ * The two numbers the fold arithmetic needs from a page box and no more — where a book's fold falls
+ * is a question about `x` alone, and taking a whole rectangle here would invite the answer to start
+ * depending on things (a page's height, its top) that have nothing to do with it.
+ */
+export interface PageSpan {
+  left: number;
+  width: number;
+}
+
+/**
+ * Where the FOLD is on a screen showing these pages — the hinge a book turn rotates about.
+ *
+ * TWO PAGES. The fold is between them: an open book's leaves abut at the gutter, so the seam is the
+ * midpoint of their two inner edges. Deliberately NOT the middle of the window — a spread is not
+ * always centred in its reader, and hinging on the window would open a gap at the gutter.
+ *
+ * ONE PAGE — a lone cover, an odd last page. It is still a leaf of a bound book, so it still has a
+ * fold; the fold is simply the edge of it that faces the rest of the block. Which edge that is is
+ * not a property of the page but of the TURN: the screen you are turning AWAY from lies on the near
+ * side of the fold (so a lone page there is hinged on the edge nearest the block it is leaving), and
+ * the screen you are turning ONTO lies on the far side.
+ *
+ * This is the whole reason one page and two can share one animation. Without it a turn at either
+ * end of a document had to fall back to swinging the entire SCREENFUL on its outside edge — which
+ * is what let both destination pages appear the instant a cover was grabbed, and what made the last
+ * turn pick up a whole open book by its outer corner and rotate it.
+ */
+export const spineOfSlot = (pages: readonly PageSpan[], rightOfSpine: boolean): number => {
+  const [first, second] = pages;
+  if (!first) return 0;
+  if (second) return (first.left + first.width + second.left) / 2;
+  return rightOfSpine ? first.left : first.left + first.width;
+};
+
+/**
+ * How far the BOOK itself has still to slide sideways at progress `p`, in screen px.
+ *
+ * A bound book's fold is fixed IN THE BOOK, not on the screen: what moves is the reader, which
+ * keeps what it is showing centred. While both halves are full the fold sits in the middle of the
+ * window and nothing moves — every turn in the middle of a document has a `shift` of 0 here and is
+ * pixel-for-pixel the turn that was there before. At the ENDS a half is missing and the two screens
+ * disagree about where the fold is: a lone cover is centred on its own, so its inner edge is half a
+ * page to the RIGHT of where that same fold sits once the book is open, and a lone last page is
+ * centred only once it has landed, so the fold is half a page to the LEFT of where it is now.
+ * Carrying the whole scene across that difference over the course of the turn is what makes the
+ * book OPEN and CLOSE — Ken's "the book shifts right as the page turns" — rather than jump-cut
+ * between one page and two.
+ *
+ * Measured as what is LEFT to travel, so it is 0 at `p` = 1: the scene is built in the DESTINATION's
+ * coordinates, which is what keeps the end of the arc pixel-identical to the reader it hands back
+ * to. At `p` = 0 it is the full difference, which puts the scene exactly over the reader it covers.
+ */
+export const bookSlide = (shift: number, p: number): number => shift * (1 - clamp(p, 0, 1));
 
 /**
  * How far along its turn a swipe has carried the leaf, as a signed fraction of one screen.

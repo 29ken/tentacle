@@ -24,6 +24,7 @@
 
 import type { CSSProperties } from "react";
 import {
+  bookSlide,
   flipBackOffset,
   flipDurationMs,
   flipEase,
@@ -31,6 +32,7 @@ import {
   flipPlan,
   flipShade,
   flipTransform,
+  spineOfSlot,
   type FlipDir,
   type FlipPlan,
 } from "../bookFlip.ts";
@@ -62,12 +64,22 @@ export interface LiveFlip {
   back: FlipFace;
   /** The shadow the raised sheet throws, strongest at the fold — see `flipLift`. */
   shadow: HTMLDivElement;
+  /** Everything lying UNDER the leaf, carried as one so the book can slide as a whole. */
+  under: HTMLDivElement;
   /** What the leaf uncovers as it rises — invisible until it has actually started to lift. */
   reveal: HTMLDivElement;
   /** What the leaf comes down ON — dropped once it lands, so drop shadows can't double up. */
   covered: HTMLDivElement;
   lifted: boolean;
   landed: boolean;
+  /**
+   * How far the BOOK has to slide sideways over this turn, in px — see `bookSlide`.
+   *
+   * 0 for every turn in the middle of a document, which is what keeps those turns exactly the
+   * transform they always were; non-zero only where a screen holding one page meets a screen
+   * holding two, at either end of the book.
+   */
+  shift: number;
   /** 0 = the page is where it was, 1 = the turn is complete. */
   progress: number;
   /** The slot this leaf is carrying the reader to. */
@@ -89,6 +101,18 @@ export interface FlipReader {
   /** The page elements in a slot, in reading order — one, or two for a spread. Null when there is
    *  no such slot (past either end of the document), which is what stops a turn at the covers. */
   pagesIn: (slot: number) => HTMLElement[] | null;
+  /**
+   * Is the reader laid out as an OPEN BOOK — two pages to a screen?
+   *
+   * A property of the READER, not of the slot in hand: a two-up reader is still an open book on the
+   * screens where one of its leaves is missing (a lone cover, an odd last page), and those are
+   * exactly the screens where the difference shows. Asked rather than inferred from the page count
+   * because the two are not the same question — a two-page document opened with a cover has ONE
+   * page on both of its screens and is still a book.
+   *
+   * Left out, it is inferred from the slots, which is right everywhere except that document.
+   */
+  twoUp?: boolean;
   /**
    * Put back anything drawn OVER a page that does not live INSIDE it.
    *
@@ -127,6 +151,9 @@ const LIFT_FRACTION = 0.02;
 const ARM_FRACTION = 0.015;
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), hi);
+
+/** Two decimals, so a per-frame transform string is short without being visibly quantised. */
+const round = (v: number): number => Math.round(v * 100) / 100;
 
 /** Clone a rendered page INCLUDING its pixels. */
 const cloneWithPixels = (el: HTMLElement): HTMLElement => {
@@ -290,7 +317,16 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
   /** Put a turn at progress `p` — one transform and a few opacities, no layout. */
   const draw = (live: LiveFlip, p: number): void => {
     live.progress = p;
-    live.leaf.style.transform = flipTransform(live.plan, p);
+    // The book slides and the leaf turns on the SAME transform, in that order: CSS applies the
+    // functions right to left, so the leaf hinges on the fold and the whole book is then carried
+    // sideways by however far it still has to go. Written as one string of the same SHAPE at every
+    // progress — a transform list that gains or loses a function mid-transition stops interpolating
+    // per function and falls back to decomposing matrices, which bends the arc.
+    const slide = live.shift === 0 ? "" : `translateX(${round(bookSlide(live.shift, p))}px) `;
+    live.leaf.style.transform = slide + flipTransform(live.plan, p);
+    // What lies under the leaf is part of the book and travels with it. Untouched when there is no
+    // slide, so a mid-document turn writes exactly the transforms it always did.
+    if (live.shift !== 0) live.under.style.transform = slide.trimEnd();
     // One shading value for both faces: only the one turned toward you is drawn, and it follows the
     // leaf's ANGLE — see `flipShade`.
     const shade = String(flipShade(p));
@@ -327,11 +363,13 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
 
     const dir: FlipDir = toSlot > fromSlot ? "forward" : "back";
     const axisH = r.axisHorizontal;
-    // A real book leaf needs a spine with a page either side of it. Anything else — one page per
-    // slot, a lone cover, an odd last page, up-and-down paging — turns the whole slot instead,
-    // hinged on its leading edge.
-    const spread = axisH && fromPages.length === 2 && toPages.length === 2;
-    const plan = flipPlan(axisH, dir, spread ? "spread" : "screen");
+    // A book turn needs a FOLD to hinge on, and that is a property of the reader rather than of the
+    // slot in hand: a two-up reader is an open book even on the screens where one of its leaves is
+    // missing. Only a one-page-per-screen reader — and any up-and-down paging, which has no fold at
+    // all — turns the whole screenful instead, hinged on its leading edge.
+    const twoUp = r.twoUp ?? (fromPages.length === 2 || toPages.length === 2);
+    const book = axisH && twoUp;
+    const plan = flipPlan(axisH, dir, book ? "spread" : "screen");
 
     // Where a page WILL be once its slot is the one on view. The container is somewhere now and the
     // slot rests somewhere else, so a live rect has to be shifted by the difference — that single
@@ -392,42 +430,66 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
 
     let front: FlipFace;
     let back: FlipFace;
+    // How far the book slides over this turn — see `bookSlide`. Only a book turn between screens
+    // that disagree about where the fold is ever sets it; everything else leaves the book still.
+    let shift = 0;
     // Where the sheet itself is inside the leaf, so the shadow is cast by the PAPER and not by
     // whatever rectangle happens to be hinged — for a one-up turn those are very different things.
     let shadowBox: Box;
 
-    if (spread) {
+    if (book) {
       // 1|2 → 3|4. Page 2 lifts off the right half, turns over as page 3, and lands on the left,
-      // with page 4 underneath it the whole way. Going back, the left leaf lifts instead.
+      // with page 4 revealed underneath it the whole way. Going back, the left leaf lifts instead.
+      //
+      // A screen at either END of the book holds one page, not two, and the parts simply go
+      // missing: opening a lone cover there is no page staying put on the left, and turning onto a
+      // lone last page there is nothing left underneath to reveal. What does NOT go missing is the
+      // leaf — you can only ever turn one — which is why this is the same six lines either way.
       const fwd = dir === "forward";
-      const outBox = boxIn(fromSlot, fwd ? fromPages[1] : fromPages[0]);
-      const inBox = boxIn(toSlot, fwd ? toPages[0] : toPages[1]);
-      const staysBox = boxIn(fromSlot, fwd ? fromPages[0] : fromPages[1]);
-      const revealBox = boxIn(toSlot, fwd ? toPages[1] : toPages[0]);
-      // The spine is between the two facing pages, not at the middle of the window — a spread is
-      // not always centred in its reader, and hinging on the window would open a gap at the gutter.
-      const [leftBox, rightBox] = fwd ? [staysBox, outBox] : [outBox, staysBox];
-      const spine = (leftBox.left + leftBox.width + rightBox.left) / 2;
+      /** The page you have hold of: the one on the near side of the fold. */
+      const outSrc = fwd ? fromPages[fromPages.length - 1] : fromPages[0];
+      /** Its other half, if this screen has one — it stays exactly where it is. */
+      const staysSrc = fromPages.length > 1 ? (fwd ? fromPages[0] : fromPages[1]) : null;
+      /** The page on the leaf's back: whatever it comes down ON. */
+      const inSrc = fwd ? toPages[0] : toPages[toPages.length - 1];
+      /** The other half of where you are going, if there is one — uncovered as the leaf rises. */
+      const revealSrc = toPages.length > 1 ? (fwd ? toPages[1] : toPages[0]) : null;
 
-      const staysSrc = fwd ? fromPages[0] : fromPages[1];
-      const revealSrc = fwd ? toPages[1] : toPages[0];
-      const stays = clonePage(staysSrc);
-      const revealed = clonePage(revealSrc);
-      placeFitted(stays, staysSrc, staysBox);
-      placeFitted(revealed, revealSrc, revealBox);
-      covered.appendChild(stays);
-      reveal.appendChild(revealed);
+      // Where the fold is on each of the two screens, and therefore how far the BOOK has to travel
+      // between them (see `bookSlide`). Zero in the middle of a document, half a page at the ends.
+      // Everything below is drawn in the DESTINATION's coordinates and carried back by `shift` at
+      // progress 0, which is what keeps BOTH ends of the arc identical to the reader.
+      const spineFrom = spineOfSlot(fromPages.map((pg) => boxIn(fromSlot, pg)), fwd);
+      const spineTo = spineOfSlot(toPages.map((pg) => boxIn(toSlot, pg)), !fwd);
+      shift = spineFrom - spineTo;
+      /** A box of the screen being LEFT, moved into the destination's frame. */
+      const slid = (b: Box): Box => ({ ...b, left: b.left - shift });
 
+      const outBox = slid(boxIn(fromSlot, outSrc));
+      const inBox = boxIn(toSlot, inSrc);
+      if (staysSrc) {
+        const stays = clonePage(staysSrc);
+        placeFitted(stays, staysSrc, slid(boxIn(fromSlot, staysSrc)));
+        covered.appendChild(stays);
+      }
+      if (revealSrc) {
+        const revealed = clonePage(revealSrc);
+        placeFitted(revealed, revealSrc, boxIn(toSlot, revealSrc));
+        reveal.appendChild(revealed);
+      }
+
+      // Hinged on the fold, and running from it to the edge of the screen. The leaf's box is only
+      // ever the hinge and a length for the back face to mirror about — its faces are not clipped
+      // to it (see `makeFace`), so a leaf whose page overhangs it, which is what a slid book gives
+      // you, still draws its whole sheet.
       const leafBox: Box = fwd
-        ? { left: spine, top: 0, width: Math.max(1, w - spine), height: h }
-        : { left: 0, top: 0, width: Math.max(1, spine), height: h };
+        ? { left: spineTo, top: 0, width: Math.max(1, w - spineTo), height: h }
+        : { left: 0, top: 0, width: Math.max(1, spineTo), height: h };
       place(leaf, leafBox);
 
-      const outSrc = fwd ? fromPages[1] : fromPages[0];
       const outEl = clonePage(outSrc);
       const outLocal = { ...outBox, left: outBox.left - leafBox.left };
       placeFitted(outEl, outSrc, outLocal);
-      const inSrc = fwd ? toPages[0] : toPages[1];
       const inEl = clonePage(inSrc);
       const inLocal = {
         ...inBox,
@@ -511,10 +573,12 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
       front,
       back,
       shadow,
+      under,
       reveal,
       covered,
       lifted: true,
       landed: true,
+      shift,
       progress: 0,
       toSlot,
     };
@@ -545,6 +609,10 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
     // is landing on.
     live.reveal.style.transition = `opacity ${ms}ms ${ease}`;
     live.covered.style.transition = `opacity ${ms}ms ${ease}`;
+    // The book carries on sliding under the leaf on the SAME clock and the SAME curve. Anything
+    // else and the fold the leaf is hinged on would arrive before or after the leaf does, which
+    // reads as the page tearing off the spine.
+    live.under.style.transition = `transform ${ms}ms ${ease}`;
     draw(live, commit ? 1 : 0);
     if (timer) window.clearTimeout(timer);
     timer = window.setTimeout(() => {
@@ -588,6 +656,7 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
       flip.shadow.style.transition = "";
       flip.reveal.style.transition = "";
       flip.covered.style.transition = "";
+      flip.under.style.transition = "";
       draw(flip, p);
     },
 
