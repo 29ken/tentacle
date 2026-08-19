@@ -110,6 +110,7 @@ cd apps/app
 node scripts/bowcheck-replay.mjs --dir ../server/recording_protocol/bow   # table over the set
 node scripts/bowcheck-replay.mjs take.m4a --csv ticks.csv                 # per-tick trajectory
 node scripts/bowcheck-replay.mjs take.m4a --gain -12                      # replay 12 dB quieter
+node scripts/bowcheck-replay.mjs take.m4a --sweep                         # level cliff (see 3)
 ```
 
 ### What it measured (2026-08-18, the 18 takes in this folder)
@@ -150,11 +151,33 @@ Dropping the warm-up ticks costs the **good** anchors ~0–2 points and costs `b
 deliberate, exaggerated swell-and-fade currently submits **94/100** — indistinguishable from clean
 bowing. That is the "it isn't sensitive" complaint, measured.
 
-**3. Mic level is *not* the latency cause (hypothesis tested and refuted).** `--gain -18` replays
-`clean_A` 18 dB down, leaving only 1.5 dB of headroom over `BOW_RMS_MIN` with 18 % of bowed frames
-under the gate — and the first number still appears at **0.3 s**. Worth noting the side effect
-though: the quiet replay scores **higher** (98 vs 95), because frames under the gate are dropped
-from grading rather than counted against it. A quiet take is graded leniently.
+**3. Mic level does not delay the *first* number — but below a hard cliff it kills the take.**
+`--gain -18` replays `clean_A` 18 dB down and the first number still appears at **0.3 s**, so level
+is not what makes the score slow. But `--sweep` walks the whole curve, and the cliff is only about
+**3 dB wide**:
+
+| gain | median bowed rms | headroom | frames under gate | a number on screen | kept ticks | filed |
+|---|---|---|---|---|---|---|
+| 0 dB | 0.0908 | 19.2 dB | 0 % | 99 % | 109 | 100 |
+| −12 dB | 0.0228 | 7.2 dB | 0 % | 99 % | 109 | 100 |
+| −18 dB | 0.0119 | 1.5 dB | 18 % | 99 % | 106 | 100 |
+| **−21 dB** | 0.0106 | 0.5 dB | **86 %** | **56 %** | **0** | **NOTHING** |
+| −24 dB | — | — | — | — | 0 | never detects a bow |
+
+Same bowing, only the level changes. At −21 dB the window almost never holds the 12 sounding
+frames `score()` needs, so the number **flickers on for barely half the ticks**; it never holds the
+80 frames a counted tick needs, so **nothing is ever filed**; and the detected bow onset slips 1.6 s
+late. That is exactly "loud playing works, normal playing doesn't."
+
+Two things make this worse than it looks. `BOW_RMS_MIN` is an **absolute** threshold, so it encodes
+an assumption about capture level that nothing enforces. And **these takes were recorded in Voice
+Memos, which applies its own processing/AGC, while the app opens the mic with
+`autoGainControl:false`** — so 0 dB in this table is optimistic about what BowCheck actually hears.
+Side effect worth noting: a quiet take also scores **higher** (98 vs 95), because frames under the
+gate are dropped from grading rather than counted against the player.
+
+`BowCheck` now prints a live `mic … · level … dB over gate · …% of window sounding` line while
+running, which is how to find out which side of that cliff a given phone and player sit on.
 
 **4. Continuity's warm-up gate counts silence.** It waits for `REV_MIN_FRAMES` (120) *samples*, and
 silent frames are pushed to the buffer too — so on a take where the player waits ~2.5 s before
