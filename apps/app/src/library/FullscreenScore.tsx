@@ -42,7 +42,8 @@ import { SheetToolButtons, SheetToolWindows, useSheetTools } from "./reader/shee
 import { loadScoreSize, saveScoreSize } from "./layout/scoreSize.ts";
 import { isEmptyOverrides, loadOverrides, serializeOverrides } from "./layout/breakOverrides.ts";
 import { loadReaderMode, resolveReaderMode, saveReaderMode } from "./layout/readerMode.ts";
-import { sharesSpread } from "./layout/spreadRows.ts";
+import { leftPageOfRow, rowOfPage, sharesSpread } from "./layout/spreadRows.ts";
+import { pageRangeLabel } from "./layout/pageRange.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { useReaderPrefs } from "../state/useReaderPrefs.ts";
 import { WRITER_DEFAULT_TOOL, type AnnotTool } from "./layout/penRouting.ts";
@@ -812,6 +813,17 @@ export function FullscreenScore({
    *  counts from zero — `pageInfo.current`.) */
   const pageNum = pageInfo.current + 1;
   /**
+   * What the bar prints as "where I am". With the spread on, a screen is an open BOOK and both of
+   * its leaves are being read, so it names the pair — "2–3 / 12" — rather than the left leaf the
+   * report is filed under (the same reason the filmstrip rings both tiles, see `sharesSpread`).
+   * The right leaf is asked for from the row, not assumed: a lone final page has none.
+   */
+  const spreadLeft = pageInfo.spread ? leftPageOfRow(rowOfPage(pageInfo.current)) : pageInfo.current;
+  const screenLabel = pageRangeLabel(
+    spreadLeft + 1,
+    Math.min(pageInfo.count, spreadLeft + (pageInfo.spread ? 2 : 1)),
+  );
+  /**
    * Jump to a 1-based page — a bookmark hop or a filmstrip tap. Stops playback first: the cursor's
    * auto-follow would yank the jump straight back, so without this the tap looks like it did
    * nothing. Whichever reader is mounted takes it.
@@ -1298,7 +1310,7 @@ export function FullscreenScore({
           <span style={topBarNameStyle}>{listen.title}</span>
           {pageInfo.count > 1 && (
             <span style={topBarPageStyle}>
-              {pageNum} / {pageInfo.count}
+              {screenLabel} / {pageInfo.count}
             </span>
           )}
         </div>

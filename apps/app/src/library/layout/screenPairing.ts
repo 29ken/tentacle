@@ -50,6 +50,27 @@ export function firstPageOfScreen(screen: number, perScreen: number, coverAlone:
 }
 
 /**
+ * The LAST page of screen `s` — the right leaf of an open book, or the same page `firstPageOfScreen`
+ * gave when the screen holds only one (portrait, the lone cover, the odd last page of a spread).
+ * Derived as "the page before the NEXT screen opens", clamped to the document, so it can never name
+ * a page that is not there and never disagrees with the pairing above.
+ *
+ * `pageCount` is what makes the clamp real: the final screen of an odd-length spread has a phantom
+ * slot on its right, and the counter must not print a range into it.
+ */
+export function lastPageOfScreen(
+  screen: number,
+  perScreen: number,
+  coverAlone: boolean,
+  pageCount: number,
+): number {
+  const p = per(perScreen);
+  const first = firstPageOfScreen(screen, p, coverAlone);
+  const end = firstPageOfScreen(Math.max(0, Math.floor(screen)) + 1, p, coverAlone) - 1;
+  return Math.max(first, Math.min(Math.max(1, Math.floor(pageCount)), end));
+}
+
+/**
  * Does page `n` OPEN a screen? The layout loop starts a new screen element here. Page 1 always does
  * (it opens the document, cover or not); after that a page opens a screen when it falls on a slot
  * boundary.
