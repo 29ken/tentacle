@@ -96,7 +96,12 @@ import {
   type AnnotTool,
 } from "./layout/penRouting.ts";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
-import { getReaderEntry, putReaderDoc, type ReaderCacheEntry } from "../state/useReaderSession.ts";
+import {
+  getReaderEntry,
+  putReaderDoc,
+  releaseReaderDoc,
+  type ReaderCacheEntry,
+} from "../state/useReaderSession.ts";
 import { useMarksFullscreenReader } from "../state/useFullscreenReader.ts";
 import {
   usePenPresence,
@@ -534,6 +539,18 @@ export function PdfReader({
    */
   const prerenderRef = useRef<{ stop: boolean } | null>(null);
   const prerenderFailedRef = useRef<Set<number>>(new Set());
+  /**
+   * Pages the LIVE renderer threw on, so it stops asking for them.
+   *
+   * `reconcile` re-derives the whole live window on every scroll and every settle, so a page
+   * that cannot be drawn was re-requested a few times a second for as long as it stayed on
+   * screen — and every attempt allocated a full-page canvas (~20MB at phone DPR) and a fresh
+   * pdf.js decode of the page image before it failed. That is the difference between a broken
+   * page and a dead app: a reader left sitting on a scan whose pages all fail ran out of memory
+   * within seconds. One attempt per page, then the reader waits to be asked again — a rebuild
+   * (rotate, resize, reopen) or the Retry in the error line clears this.
+   */
+  const renderFailedRef = useRef<Set<number>>(new Set());
   // The whole session-cache entry for the open scan (doc + rasters + LRU order + layout key),
   // so renderPage can bump the LRU and the build pass can decide whether the surviving rasters
   // are still valid for the current layout. Null until the load effect resolves.
@@ -598,6 +615,59 @@ export function PdfReader({
   const dprRef = useRef(1);
   const slotWRef = useRef(0);
   const [renderError, setRenderError] = useState<string | null>(null);
+  /**
+   * Re-run the load + build effects from scratch (a re-decode and a fresh set of wrappers).
+   * Bumped by the ImageBitmap fallback below and by the Retry in the error line — both mean
+   * "everything you know about this document is suspect, start again".
+   */
+  const [decodeEpoch, setDecodeEpoch] = useState(0);
+  /**
+   * The same counter, readable from a render job that was queued generations ago.
+   *
+   * A re-decode does not reach BACK into the jobs already in flight over the old document:
+   * they wake up, find a destroyed doc, and throw. Without a generation stamp those late
+   * throws land as fresh failures — recorded against pages of the NEW decode (which then never
+   * draws them) and reported as its error. So every job carries the epoch it was started
+   * under, and a job whose epoch has moved on is simply over: it draws nothing, records
+   * nothing, and says nothing.
+   */
+  const decodeEpochRef = useRef(0);
+  /** Start a new decode generation: bump the ref FIRST so in-flight jobs see it immediately. */
+  const bumpDecode = (): void => {
+    decodeEpochRef.current += 1;
+    setDecodeEpoch(decodeEpochRef.current);
+  };
+  /**
+   * The import we are decoding WITHOUT pdf.js's ImageBitmap path, or null.
+   *
+   * Holding the id rather than a boolean is what makes it self-clearing: opening a different
+   * scan is automatically back to the fast path, with no reset to forget.
+   */
+  const safeDecodeForRef = useRef<string | null>(null);
+  /**
+   * A page threw. Try the whole document ONCE more without ImageBitmaps, then give up.
+   *
+   * A scan whose pages fail is not a cosmetic problem — it is five blank sheets and a line of
+   * error text where the music should be. And there is one failure shape that a re-decode
+   * genuinely fixes: pdf.js hands a decoded image over either as raw bytes or as an
+   * `ImageBitmap` (with `data: null`), and if the bitmap does not survive the trip from the
+   * worker the draw code reads `.length` off that null — the throw the reader was reporting as
+   * `null is not an object (evaluating 'a.length')`, out of the 1-bit branch that every scanned
+   * score's images go through. `bitmaps: false` removes that shape from the decode entirely
+   * (see `loadPdf`), so the retry is not a hope: it is the same document decoded a way that
+   * cannot fail like that. Once per document, and only ever downwards — if the fallback fails
+   * too, the message stands and the pages stay as they are.
+   */
+  const noteRenderFailure = (why: string): void => {
+    if (safeDecodeForRef.current === importId) return; // already the fallback — this is the end
+    console.warn(`[PdfReader] re-decoding "${importId}" without ImageBitmaps after: ${why}`);
+    safeDecodeForRef.current = importId;
+    // The session store owns the decode; drop it (doc AND page snapshots — pixels drawn by a
+    // decode we no longer trust) so the load effect below re-reads the bytes instead of
+    // reusing what just failed.
+    releaseReaderDoc(importId);
+    bumpDecode();
+  };
   const [chrome, setChrome] = useState(true);
   /**
    * Are the annotation tools out?
@@ -1130,6 +1200,8 @@ export function PdfReader({
   useEffect(() => {
     let cancelled = false;
     setRenderError(null);
+    // A fresh decode is a fresh chance for every page (see `renderFailedRef`).
+    renderFailedRef.current.clear();
     // Retire the previous scan's disk bookkeeping HERE, in the one effect keyed on `importId`.
     // The build effect that refills it re-runs on page COUNT, so two scans of equal length
     // would otherwise share a page list — see `diskRef`.
@@ -1182,7 +1254,7 @@ export function PdfReader({
         return;
       }
       try {
-        const doc = await loadPdf(bytes);
+        const doc = await loadPdf(bytes, { bitmaps: safeDecodeForRef.current !== importId });
         if (cancelled) {
           void doc.loadingTask.destroy();
           return;
@@ -1218,7 +1290,7 @@ export function PdfReader({
       renderedRef.current.clear();
       dropAllRasterUrls();
     };
-  }, [importId]);
+  }, [importId, decodeEpoch]);
 
   // --- build page wrappers + wire lazy rendering (re-runs on size change) --------
   useEffect(() => {
@@ -1334,6 +1406,9 @@ export function PdfReader({
     diskPagesRef.current = new Set();
     diskPendingRef.current.clear();
     prerenderFailedRef.current.clear();
+    // A rebuild is a fresh chance for a page that failed: the slot is a different size, so the
+    // canvas it needs is a different size too. Cheap now that a failed attempt frees itself.
+    renderFailedRef.current.clear();
     const storedPages = openLayout(importId, diskKey)
       .then((stored) => {
         // Adopt the listing the MOMENT it lands rather than waiting for the loop below to
@@ -1549,7 +1624,7 @@ export function PdfReader({
       paintedRef.current.clear();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [numPages, viewport.w, viewport.h, horizontal, spreadMode, coverAlone]);
+  }, [numPages, viewport.w, viewport.h, horizontal, spreadMode, coverAlone, decodeEpoch]);
 
   /**
    * The page currently on screen, computed from the live scroll offset.
@@ -2017,6 +2092,9 @@ export function PdfReader({
     // holds the mark overlay, and replaceChildren on it would delete the annotations.
     const canvasHost = canvasHostsRef.current[n - 1];
     if (!wrapper || !canvasHost || !docRef.current) return;
+    // Asked once, failed once — see `renderFailedRef`. Checked BEFORE the claim so a failing
+    // page cannot be re-entered by the reconcile that runs on every scroll event.
+    if (renderFailedRef.current.has(n)) return;
     /**
      * ONCE RENDERED, NEVER RENDERED AGAIN. A page with a cached raster is displayed by its
      * persistent full-res img and must never enter the claim/queue machinery below — a claim
@@ -2053,6 +2131,7 @@ export function PdfReader({
     const dpr = dprRef.current;
     renderedRef.current.add(n);
     inFlightRef.current.add(n);
+    const epoch = decodeEpochRef.current; // this job belongs to THIS decode — see `decodeEpochRef`
     queue(n, async () => {
       const doc = docRef.current;
       // Bail ONLY if the document went away or this wrapper belongs to a superseded
@@ -2095,6 +2174,12 @@ export function PdfReader({
        *    have re-claimed it for a job that IS wanted.
        */
       const abandoned = (): boolean => {
+        // A superseded DECODE: the document this job was reading has been replaced (see
+        // `decodeEpochRef`). Nothing it holds is about the document on screen any more.
+        if (epoch !== decodeEpochRef.current) {
+          renderedRef.current.delete(n);
+          return true;
+        }
         // A superseded layout: the wrapper we were asked to fill is no longer in the document.
         if (wrappersRef.current[n - 1] !== wrapper) {
           renderedRef.current.delete(n);
@@ -2107,6 +2192,21 @@ export function PdfReader({
         return !renderedRef.current.has(n);
       };
       if (abandoned()) return;
+      /**
+       * Hoisted so the catch can hand them back.
+       *
+       * Both used to be `const`s inside the try, which meant a render that THREW left its
+       * full-page canvas (~20MB of backing store, which iOS keeps charged until a GC that may
+       * arrive after the memory killer) and pdf.js's decoded page image (~35MB) alive with
+       * nothing holding a reference that could free them. The background walk had always got
+       * this right in its `finally`; the live path leaked one page's worth of memory per
+       * failure — and, before `renderFailedRef`, it failed again on the very next scroll event.
+       * `orphan` is the canvas while it is still OURS: it is cleared the instant the DOM takes
+       * ownership, so the finally can never zero a canvas that is on screen.
+       */
+      let pg: Awaited<ReturnType<PdfDoc["getPage"]>> | null = null;
+      let orphan: HTMLCanvasElement | null = null;
+      let failed = false;
       try {
         // A raster appeared while this job waited its turn on the chain — the persistent img
         // is this page's display, and rendering it again is exactly what `renderPlan` exists
@@ -2117,7 +2217,7 @@ export function PdfReader({
           renderedRef.current.delete(n);
           return;
         }
-        const pg = await doc.getPage(n);
+        pg = await doc.getPage(n);
         // Last chance before the expensive part: getPage can itself await a network/worker fetch,
         // and a pinch that began — or a `release(n)` that landed — during it must not be answered
         // with a rasterisation. This is the await the reported repro sits in: the swipe to page 5
@@ -2135,6 +2235,7 @@ export function PdfReader({
         if (px > MAX_CANVAS_PX) scale *= Math.sqrt(MAX_CANVAS_PX / px);
         const vp = pg.getViewport({ scale });
         const canvas = document.createElement("canvas");
+        orphan = canvas; // ours until it is attached below
         canvas.width = Math.ceil(vp.width);
         canvas.height = Math.ceil(vp.height);
         Object.assign(canvas.style, { width: "100%", height: "100%", display: "block" });
@@ -2175,6 +2276,7 @@ export function PdfReader({
         // page showed an empty white rectangle for as long as the scan took to decode.
         const outgoing = canvasHost.querySelector("canvas");
         canvasHost.replaceChildren(canvas);
+        orphan = null; // on screen now — the DOM owns it, and the finally must not zero it
         // Free the placeholder we just displaced (see `discardCanvas`).
         discardCanvas(outgoing as HTMLCanvasElement | null);
         paintedRef.current.add(n); // this host now holds pixels — see the reconcile sweep
@@ -2217,11 +2319,17 @@ export function PdfReader({
         // Cancelling a render (releaseFarPages) rejects with RenderingCancelledException —
         // routine bookkeeping, not a failure worth showing anyone.
         const cancelled = e instanceof Error && e.name === "RenderingCancelledException";
-        if (!cancelled) {
+        // A throw from a superseded decode is the sound of that document being torn down, not
+        // a page that cannot be drawn — see `decodeEpochRef`.
+        if (!cancelled && epoch === decodeEpochRef.current) {
+          failed = true;
+          renderFailedRef.current.add(n); // one attempt per page — see `renderFailedRef`
           // Don't fail silently: a swallowed error here is indistinguishable from a blank
           // page, which is precisely what made the empty-scan bug so hard to place.
           console.warn(`[PdfReader] page ${n} failed to render`, e);
-          setRenderError((prev) => prev ?? (e instanceof Error ? e.message : "render failed"));
+          const why = e instanceof Error ? e.message : "render failed";
+          setRenderError((prev) => prev ?? why);
+          noteRenderFailure(why);
         }
       } finally {
         tasksRef.current.delete(n);
@@ -2229,6 +2337,20 @@ export function PdfReader({
         // checkable against the DOM, so the self-heal in `reconcile` may judge it (see
         // `stalePages` — an in-flight page is deliberately exempt).
         inFlightRef.current.delete(n);
+        // Hand back everything this job allocated but never put on screen. On the happy path
+        // `orphan` is already null (the DOM owns the canvas) and the page keeps its decoded
+        // images for the next render; on a failure BOTH are ours to free, and freeing them is
+        // what keeps a document of unrenderable pages from being an out-of-memory crash.
+        discardCanvas(orphan);
+        orphan = null;
+        if (failed) {
+          try {
+            pg?.cleanup(); // ~35MB of decoded page image, for a page that drew nothing
+          } catch {
+            /* best effort — a page we cannot reach is a page we cannot leak */
+          }
+        }
+        pg = null;
       }
     });
   };
@@ -4944,10 +5066,24 @@ export function PdfReader({
           Your marks aren’t being saved — this device is out of storage.
         </p>
       )}
-      {/* A page that fails to draw would otherwise just look like an empty sheet. */}
+      {/* A page that fails to draw would otherwise just look like an empty sheet. The reader
+          only attempts each page once (see `renderFailedRef`), so this line is also the way
+          back: without it a broken page stayed broken until the reader was closed and the
+          only alternative — retrying by itself — was what turned a blank page into a crash. */}
       {!error && renderError && (
         <p style={hide(renderErrorStyle)} className="mono">
-          Couldn’t draw a page: {renderError}
+          Couldn’t draw a page: {renderError}{" "}
+          <button
+            style={retryBtnStyle}
+            onClick={(e) => {
+              e.stopPropagation();
+              setRenderError(null);
+              renderFailedRef.current.clear();
+              bumpDecode();
+            }}
+          >
+            Try again
+          </button>
         </p>
       )}
 
@@ -5834,6 +5970,17 @@ const exportNoteStyle: CSSProperties = {
  * floating pills this replaced — a strip of controls reads as a place you can act, where two
  * unrelated circles in opposite corners did not.
  */
+/** The way back from a page that would not draw — see the error line. */
+const retryBtnStyle: CSSProperties = {
+  font: "inherit",
+  padding: "2px 8px",
+  marginLeft: 4,
+  borderRadius: 999,
+  border: "1px solid currentColor",
+  background: "transparent",
+  color: "inherit",
+  cursor: "pointer",
+};
 const renderErrorStyle: CSSProperties = {
   position: "absolute",
   bottom: "calc(env(safe-area-inset-bottom, 0px) + 16px)",

@@ -28,10 +28,26 @@ const WASM_URL = "/pdfjs/wasm/";
 export { pdfjsLib };
 export type PdfDoc = Awaited<ReturnType<typeof loadPdf>>;
 
-/** Load a PDF from raw bytes. Copies into a fresh buffer because pdf.js detaches (and
- *  transfers) the ArrayBuffer it is handed — reusing the original elsewhere would fail. */
-export function loadPdf(bytes: Uint8Array) {
-  return pdfjsLib.getDocument({ data: new Uint8Array(bytes), wasmUrl: WASM_URL }).promise;
+/**
+ * Load a PDF from raw bytes. Copies into a fresh buffer because pdf.js detaches (and
+ * transfers) the ArrayBuffer it is handed — reusing the original elsewhere would fail.
+ *
+ * `bitmaps: false` turns OFF pdf.js's ImageBitmap path, and exists for ONE reason: it is the
+ * only shape of decoded image that can arrive at the canvas as nothing at all. pdf.js hands a
+ * decoded image over as either raw pixel bytes or an `ImageBitmap`, and for the bitmap shape it
+ * sets `data: null` and puts the pixels in `bitmap`. If that bitmap is missing on arrival, the
+ * draw code takes the raw-bytes branch on a null and throws
+ * `null is not an object (evaluating 'a.length')` out of `convertBlackAndWhiteToRGBA` — the
+ * 1-bit branch, i.e. exactly the bilevel images every scanned score is made of. Without bitmaps
+ * every image comes back as bytes, so a page can be softer or slower but never that. Only the
+ * reader's failure fallback passes it (see PdfReader's `safeDecode`).
+ */
+export function loadPdf(bytes: Uint8Array, { bitmaps = true }: { bitmaps?: boolean } = {}) {
+  return pdfjsLib.getDocument({
+    data: new Uint8Array(bytes),
+    wasmUrl: WASM_URL,
+    isOffscreenCanvasSupported: bitmaps,
+  }).promise;
 }
 
 /** Page count + first-page intrinsic size (PDF points). Recorded at import time as the
