@@ -11,6 +11,7 @@
 import { create } from "zustand";
 import { accountScope, scopedKey } from "./accountScope.ts";
 import { deleteLessonAudio } from "./lessonAudio.ts";
+import { clearLessonsMirror, readLessonsMirror, writeLessonsMirror } from "./lessonsMirror.ts";
 import type { LessonResultOut, LessonSegment, LessonSummaryOut } from "../api/lessons.ts";
 import { canStore } from "./canStore.ts";
 
@@ -118,9 +119,14 @@ function load(): Lesson[] {
 }
 
 function save(lessons: Lesson[]): void {
+  const capped = lessons.slice(0, MAX_LESSONS);
+  // Durable first, and independently of localStorage: the whole point is that it
+  // outlives storage the WebView is free to drop (see lessonsMirror), so it must
+  // still be written on a device where localStorage is full or switched off.
+  writeLessonsMirror(capped);
   if (!canStore()) return;
   try {
-    const payload: Persisted = { version: 1, lessons: lessons.slice(0, MAX_LESSONS) };
+    const payload: Persisted = { version: 1, lessons: capped };
     localStorage.setItem(scopedKey(KEY), JSON.stringify(payload));
   } catch {
     /* over quota / disabled — keep in memory */
@@ -156,6 +162,34 @@ function newId(): string {
  *  same key carries through to the finished Lesson. */
 export function newLessonId(): string {
   return newId();
+}
+
+/**
+ * Fold the durable copy back in after a boot (and after a scope switch).
+ *
+ * Union by id, newest first: the mirror can only ever ADD lessons the device has
+ * lost, never overwrite one it still holds — the live record is the fresher of
+ * the two (a rename or a homework tick may not have reached the file yet).
+ *
+ * Deletions are safe because save() rewrites the mirror on every mutation,
+ * remove() included, so a deleted lesson is gone from the file before the next
+ * restore reads it. The one hazard is a delete whose mirror write failed; that
+ * resurrects a single lesson, which the student can simply delete again — a far
+ * better failure than losing the whole list.
+ */
+export async function hydrateLessonsFromMirror(): Promise<void> {
+  const mirrored = await readLessonsMirror();
+  if (!mirrored || mirrored.length === 0) return;
+  // Read state AFTER the await: a lesson may have landed while the file loaded.
+  const cur = useLessons.getState().lessons;
+  const have = new Set(cur.map((l) => l.id));
+  const missing = mirrored.filter((l) => !have.has(l.id));
+  if (missing.length === 0) return;
+  const lessons = [...cur, ...missing]
+    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0))
+    .slice(0, MAX_LESSONS);
+  save(lessons);
+  useLessons.setState({ lessons });
 }
 
 /** Build a Lesson from a server result + a chosen title. `now` is injected for
@@ -256,12 +290,26 @@ export const useLessons = create<LessonsState>((set, get) => ({
   get: (id) => get().lessons.find((l) => l.id === id),
 }));
 
+let mirrorOwner: string | null = accountScope.owner();
+
 accountScope.register({
-  reload: () => useLessons.setState({ lessons: load(), langs: loadLangs(), pending: loadPending() }),
+  reload: () => {
+    const prev = mirrorOwner;
+    mirrorOwner = accountScope.owner();
+    // Walking away from an account (sign-out) drops its durable copy too, for the
+    // same reason accountScope.clearAccount purges its localStorage buckets: a
+    // recycled username on a shared device must inherit nothing.
+    if (prev !== null && prev !== mirrorOwner) clearLessonsMirror(prev);
+    useLessons.setState({ lessons: load(), langs: loadLangs(), pending: loadPending() });
+    void hydrateLessonsFromMirror();
+  },
   // Lessons are only created while signed in, so the LIST has nothing anonymous
   // to absorb — but the language picker works signed out, so a selection made
   // before signing in carries over (unless the account already declared one).
   absorbAnon: (readAnon) => {
+    // The anonymous durable copy goes the way its localStorage twin does. Lessons
+    // can't be made signed out, so there is nothing in it to carry over.
+    clearLessonsMirror(null);
     let langs = loadLangs();
     if (langs.length === 0) {
       try {
@@ -277,5 +325,10 @@ accountScope.register({
       }
     }
     useLessons.setState({ lessons: load(), langs, pending: loadPending() });
+    void hydrateLessonsFromMirror();
   },
 });
+
+// Repair an evicted list at boot. Nothing awaits this — the view paints from
+// localStorage first and fills in the moment the file lands.
+void hydrateLessonsFromMirror();
