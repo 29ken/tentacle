@@ -123,22 +123,31 @@ const since = (ticks, firstSound, pred) => {
   return hit ? hit.t - firstSound : null;
 };
 
-function analyzeFile(path, opt) {
-  const pcm = decode(path, opt.sr);
+function analyzeFile(path, opt, pcm0) {
   // --gain simulates a quieter (or louder) capture than the recording: mic
   // distance, input gain, a softer player. BOW_RMS_MIN is an ABSOLUTE threshold,
-  // so this is how we test whether the "nothing happens for seconds" complaint is
-  // the sounding gate rather than the engine — replay the same bowing 6/12 dB down.
-  if (opt.gainDb !== 0) {
-    const g = 10 ** (opt.gainDb / 20);
-    for (let i = 0; i < pcm.length; i++) pcm[i] *= g;
-  }
+  // so this is how we test whether the "nothing happens" complaint is the sounding
+  // gate rather than the engine — replay the same bowing 6/12/21 dB down.
+  //
+  // This matters because these takes were recorded in iPhone Voice Memos, which
+  // applies its own processing/AGC, while the app opens the mic with
+  // autoGainControl:false — so the calibration audio is very likely HOTTER than
+  // what BowCheck actually captures. The sweep says how much headroom that costs.
+  const src = pcm0 ?? decode(path, opt.sr);
+  const pcm = opt.gainDb === 0 ? src : Float32Array.from(src, (v) => v * 10 ** (opt.gainDb / 20));
   const fr = frames(pcm, opt.sr);
   const tune = { roughnessSpan: spanForSensitivity(opt.sens), gradeBounce: opt.bounce };
   const { ticks, firstSound } = replay(fr, tune);
 
   const kept = ticks.filter((t) => t.kept);
   const keptScores = kept.map((t) => t.m.bow);
+  // Of the ticks from the moment the bow first sounds, how many actually put a
+  // NUMBER on screen? score() returns null whenever the rolling window holds
+  // fewer than 12 sounding frames, and the panel then shows "—". Below the
+  // sounding gate this is what the player sees as the score refusing to appear,
+  // or flickering in and out while they bow.
+  const afterBow = firstSound === null ? [] : ticks.filter((t) => t.t >= firstSound);
+  const scoredFrac = afterBow.length ? afterBow.filter((t) => !!t.m).length / afterBow.length : null;
   // What the student model actually receives (BowCheck.submitTake).
   const submitted = keptScores.length >= MIN_TAKE_TICKS ? median(keptScores) : null;
   // The same median over ONLY the ticks where every strand was actually grading.
@@ -228,6 +237,7 @@ function analyzeFile(path, opt) {
     traj,
     submitted,
     submittedWarm,
+    scoredFrac,
     warmTicks: warm.length,
     batch,
     keptTicks: kept.length,
@@ -247,6 +257,43 @@ function analyzeFile(path, opt) {
 const f1 = (x) => (x == null ? "  —  " : `${x.toFixed(1)}s`);
 const pc = (x) => (x == null ? " — " : `${Math.round(x * 100)}%`);
 
+/** Levels walked by --sweep, in dB relative to the recording as captured. */
+const SWEEP_DB = [0, -6, -12, -15, -18, -21, -24];
+
+/**
+ * Replay one take at a range of input levels.
+ *
+ * BOW_RMS_MIN is an ABSOLUTE threshold, so how loudly the player happens to be
+ * captured decides whether they are graded at all. This prints the whole curve:
+ * where the score still appears, where it starts flickering, and where the take
+ * stops being submitted. Decodes once and re-gains a copy per level.
+ */
+function sweep(path, opt) {
+  const pcm0 = decode(path, opt.sr);
+  console.log(`\n══ LEVEL SWEEP — ${basename(path)} ══`);
+  console.log(["dB", "medRms", "headroom", "under", "onScreen", "kept", "filed", "bowAt"].join("\t"));
+  for (const gainDb of SWEEP_DB) {
+    const r = analyzeFile(path, { ...opt, gainDb }, pcm0);
+    console.log(
+      [
+        gainDb,
+        r.rmsMedian ? r.rmsMedian.toFixed(4) : "—",
+        r.headroomDb == null ? "—" : `${r.headroomDb.toFixed(1)}dB`,
+        pc(r.fracUnderGate),
+        pc(r.scoredFrac),
+        r.keptTicks,
+        r.submitted ?? "NOTHING",
+        r.firstSound == null ? "never" : `${r.firstSound.toFixed(1)}s`,
+      ].join("\t"),
+    );
+  }
+  console.log(
+    "\n(under = bowed frames below BOW_RMS_MIN; onScreen = ticks showing a number rather than \"—\";" +
+      "\n filed = what reaches the student model. These takes are Voice Memos recordings, which apply" +
+      "\n their own AGC — the app captures with autoGainControl:false, so 0 dB here is optimistic.)",
+  );
+}
+
 function printOne(r) {
   console.log(`\n══ ${r.file}  (${r.durationSec.toFixed(1)}s, bow starts at ${f1(r.firstSound)}) ══`);
   console.log(
@@ -264,6 +311,7 @@ function printOne(r) {
     `  level: median bowed rms ${r.rmsMedian?.toFixed(4) ?? "—"} = ${r.headroomDb?.toFixed(1) ?? "—"} dB over the sounding gate` +
       ` (${pc(r.fracUnderGate)} of bowed frames fall under it)`,
   );
+  console.log(`  a number is on screen for ${pc(r.scoredFrac)} of the ticks after the bow starts`);
   console.log("  latency after the bow starts moving:");
   console.log(`     a number appears        ${f1(r.lat.firstNumber)}`);
   console.log(`     tick counts toward take ${f1(r.lat.firstKept)}`);
@@ -277,7 +325,7 @@ const AUDIO = new Set([".wav", ".m4a", ".flac", ".mp3", ".aac", ".aiff", ".aif",
 
 function main() {
   const args = process.argv.slice(2);
-  const opt = { sr: 48000, csv: null, dir: null, sens: 50, bounce: true, gainDb: 0, files: [] };
+  const opt = { sr: 48000, csv: null, dir: null, sens: 50, bounce: true, gainDb: 0, sweep: false, files: [] };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--sr") opt.sr = Number(args[++i]);
@@ -285,6 +333,7 @@ function main() {
     else if (a === "--dir") opt.dir = args[++i];
     else if (a === "--sens") opt.sens = Number(args[++i]);
     else if (a === "--gain") opt.gainDb = Number(args[++i]);
+    else if (a === "--sweep") opt.sweep = true;
     else if (a === "--no-bounce") opt.bounce = false;
     else opt.files.push(a);
   }
@@ -302,9 +351,22 @@ function main() {
   }
   if (!files.length) {
     console.error(
-      "usage: node scripts/bowcheck-replay.mjs <file…> | --dir <folder> [--sr N] [--csv out.csv] [--sens 0-100] [--no-bounce]",
+      "usage: node scripts/bowcheck-replay.mjs <file…> | --dir <folder> [--sr N] [--csv out.csv]\n" +
+        "       [--sens 0-100] [--no-bounce] [--gain dB] [--sweep]",
     );
     process.exit(1);
+  }
+
+  if (opt.sweep) {
+    for (const f of files) {
+      if (!statSync(f).isFile()) continue;
+      try {
+        sweep(f, opt);
+      } catch (e) {
+        console.error(`! ${basename(f)}: ${e.message}`);
+      }
+    }
+    return;
   }
 
   const reports = [];

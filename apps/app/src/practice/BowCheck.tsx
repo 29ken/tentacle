@@ -146,6 +146,18 @@ export function BowCheck({
   // AEC_WARMUP_MS). `warming` drives the on-screen "Warming up…" hint.
   const gradeFromRef = useRef(0);
   const [warming, setWarming] = useState(false);
+  // Mic diagnostic (see `level` below). `sounding` is decided by an ABSOLUTE rms
+  // threshold (BOW_RMS_MIN), so how loudly the player happens to be captured
+  // decides whether they are graded at all — and the offline level sweep
+  // (scripts/bowcheck-replay.mjs --sweep) shows the cliff is only ~3 dB wide:
+  // 18 dB down from the calibration recordings everything still works, 21 dB down
+  // the score flickers on for barely half the ticks and NOTHING is filed. These
+  // numbers say which side of that cliff this phone, this room and this player
+  // actually sit on — the recordings can't, since they were captured by Voice
+  // Memos (its own AGC) rather than by this mic with autoGainControl:false.
+  const startedAtRef = useRef(0);
+  const firstFrameMsRef = useRef<number | null>(null);
+  const [level, setLevel] = useState<{ rms: number; overGate: number; micMs: number } | null>(null);
 
   // Built-in metronome to pace the bows.
   const [bpm, setBpm] = useState(preset?.bpm ?? 60);
@@ -161,6 +173,12 @@ export function BowCheck({
     // clarity below the display gate, and onReading would silently drop exactly
     // those frames — so the score must come from onFrame to see the bad bowing.
     onFrame: ({ clarity, rms, hz }) => {
+      // Stamp when audio actually began flowing: tapping Start only *begins*
+      // getUserMedia + AudioContext + addModule, and none of that is visible to a
+      // recording, so this is the one place the mic-open delay can be measured.
+      if (firstFrameMsRef.current === null) {
+        firstFrameMsRef.current = performance.now() - startedAtRef.current;
+      }
       const sounding = rms >= BOW_RMS_MIN;
       // Live meter shows raw clarity while bowing, so it dives on a scratch.
       setLiveClarity(sounding ? clarity : 0);
@@ -212,6 +230,18 @@ export function BowCheck({
       // sounding (steady bowing), so the median isn't pulled down by rests, the
       // opening attack or the closing bow-lift. Tally the open string too.
       const sounding = samplesRef.current.reduce((n, s) => n + (s.sounding ? 1 : 0), 0);
+      // Mic diagnostic: the loudest recent frames (the bow's actual level, not the
+      // gaps between strokes) against the gate that decides whether any of this is
+      // graded, plus how much of the window clears that gate.
+      const buf = samplesRef.current;
+      if (buf.length) {
+        const loud = [...buf].sort((a, b) => b.rms - a.rms).slice(0, Math.max(1, buf.length >> 2));
+        setLevel({
+          rms: loud.reduce((a, s) => a + s.rms, 0) / loud.length,
+          overGate: sounding / buf.length,
+          micMs: firstFrameMsRef.current ?? 0,
+        });
+      }
       if (m && sounding >= MIN_SOUNDING_FRAMES) {
         takeScoresRef.current.push(m.bow);
         lastMetricsRef.current = m;
@@ -262,6 +292,9 @@ export function BowCheck({
     stringTallyRef.current = {};
     lastMetricsRef.current = null;
     setMetrics(null);
+    startedAtRef.current = performance.now();
+    firstFrameMsRef.current = null;
+    setLevel(null);
     // Hold grading through the AEC convergence window (none when AEC is off).
     gradeFromRef.current = performance.now() + (echoCancel ? AEC_WARMUP_MS : 0);
     setWarming(echoCancel);
@@ -365,6 +398,19 @@ export function BowCheck({
       </div>
 
       {warming && <p className="hint">Warming up the echo canceller… keep bowing.</p>}
+
+      {/* Mic diagnostic — is this phone/room/player loud enough to be graded at all?
+          `over` is the share of the rolling window clearing BOW_RMS_MIN; the score
+          needs 12 such frames to show a number and 80 for the tick to count toward
+          the take, so a low `over` is the score refusing to appear or flickering.
+          Headroom under ~3 dB is the cliff the offline level sweep found. */}
+      {running && level && (
+        <p className="hint mono">
+          mic {(level.micMs / 1000).toFixed(1)}s · level {level.rms.toFixed(4)} (
+          {level.rms > 0 ? (20 * Math.log10(level.rms / BOW_RMS_MIN)).toFixed(1) : "—"} dB over
+          gate) · {Math.round(level.overGate * 100)}% of window sounding
+        </p>
+      )}
 
       {/* Live tone meter (clarity, tone-mapped) — keep it high and steady. */}
       <div className="tuner-signal" aria-label="Tone cleanliness">
