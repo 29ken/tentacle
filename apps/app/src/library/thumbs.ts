@@ -81,21 +81,36 @@ export const visibleThumbRange = (
 export const inRange = (n: number, r: PageRange): boolean => n >= r.from && n <= r.to;
 
 /**
- * The pages in a range that still need generating, nearest-to-current first.
+ * The pages in a range that still need generating AND can be generated now, nearest-to-current
+ * first.
  *
  * Ordering matters more than it looks: a strip opened at page 140 of a 200-page scan asks for ~20
  * thumbnails at once, and they are produced one at a time through the reader's per-page queue. If
  * they are requested in page order the user watches the tiles they are looking at fill in last.
+ *
+ * `blocked` is why the strip could come up EMPTY AND STAY EMPTY, and it is not a refinement —
+ * it is the fix for a deadlock. A thumbnail comes from one of two places: the page's cached
+ * JPEG, or a fresh small pdf.js render — and the second is refused outright for any page the
+ * READER currently holds (rendering the same page twice concurrently makes one of them come out
+ * blank). Nearest-first means the pages this asks for first are exactly the pages the reader is
+ * displaying, i.e. exactly the refused ones; the driver only runs a couple of jobs per pass, and
+ * only a SUCCESSFUL thumbnail re-runs it. So at open — before any page's JPEG has been encoded —
+ * both slots went to guaranteed failures, nothing succeeded, nothing re-ran the driver, and the
+ * filmstrip showed page numbers and no pictures for as long as it was on screen.
+ *
+ * Passing those pages over lets the slots go to pages that CAN produce something, and the
+ * reader's own pages get their tiles the moment their JPEG lands (which re-runs the driver).
  */
 export const thumbsToRender = (
   range: PageRange,
   have: ReadonlySet<number>,
   pending: ReadonlySet<number>,
   current: number,
+  blocked: (n: number) => boolean = () => false,
 ): number[] => {
   const want: number[] = [];
   for (let n = range.from; n <= range.to; n += 1) {
-    if (!have.has(n) && !pending.has(n)) want.push(n);
+    if (!have.has(n) && !pending.has(n) && !blocked(n)) want.push(n);
   }
   return want.sort((a, b) => Math.abs(a - current) - Math.abs(b - current));
 };

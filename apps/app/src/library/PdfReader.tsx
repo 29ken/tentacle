@@ -130,7 +130,7 @@ import {
   touchRaster,
   type HostState,
 } from "./layout/readerWindow.ts";
-import { openLayout, readPage, writePage } from "./pageStore.ts";
+import { dropPage, openLayout, readPage, writePage } from "./pageStore.ts";
 import {
   closeReaderSession,
   describeCrash,
@@ -562,6 +562,19 @@ export function PdfReader({
    * (rotate, resize, reopen) or the Retry in the error line clears this.
    */
   const renderFailedRef = useRef<Set<number>>(new Set());
+  /**
+   * Pages whose cached JPEG would not decode as an `<img>`, so the reader stops caching them.
+   *
+   * The sibling of `renderFailedRef`, and it exists for the same reason: to stop a recovery
+   * being a loop. A raster that fails to decode is dropped so the page can be drawn from the
+   * PDF again (see the img `error` handler) — but the fresh render encodes a JPEG and caches it
+   * straight back, and if the encode is what is broken, the same blob fails again and the page
+   * cycles render → cache → fail → render for the life of the session. One drop per page, and
+   * from then on the page simply lives without a cached copy: it draws as a live canvas in the
+   * window and falls back to the low-res placeholder outside it, which is exactly the behaviour
+   * the reader had before the raster tier existed. Cleared by a rebuild, like its sibling.
+   */
+  const noRasterRef = useRef<Set<number>>(new Set());
   // The whole session-cache entry for the open scan (doc + rasters + LRU order + layout key),
   // so renderPage can bump the LRU and the build pass can decide whether the surviving rasters
   // are still valid for the current layout. Null until the load effect resolves.
@@ -1443,6 +1456,7 @@ export function PdfReader({
     // A rebuild is a fresh chance for a page that failed: the slot is a different size, so the
     // canvas it needs is a different size too. Cheap now that a failed attempt frees itself.
     renderFailedRef.current.clear();
+    noRasterRef.current.clear(); // …and a different size is a different JPEG (see `noRasterRef`)
     const storedPages = openLayout(importId, diskKey)
       .then((stored) => {
         // Adopt the listing the MOMENT it lands rather than waiting for the loop below to
@@ -2023,9 +2037,17 @@ export function PdfReader({
     // sit outside `rasterOrder`, invisible to the cap, for ever. A cache miss is the honest
     // outcome: the next visit re-renders once.
     if (!entryRef.current) return;
+    // This page's JPEG already proved undecodable once; caching it again would only rebuild the
+    // blank it was dropped for. See `noRasterRef`.
+    if (noRasterRef.current.has(n)) return;
     if (!hostShowsRasterImg(canvasHostsRef.current[n - 1])) dropRasterUrl(n);
     rasterRef.current.set(n, blob);
     bumpRaster(n);
+    // The filmstrip could not thumbnail this page while the reader held it (see `blocked` in
+    // `thumbsToRender`); now that its JPEG exists, it can — and only a tick re-runs the driver.
+    // Gated on the strip actually being up so a background restore does not re-render the
+    // reader for a strip nobody is looking at.
+    if (chrome) setThumbTick((t) => t + 1);
     // …and through to disk, so these pixels outlive the app process. Skipped when the store
     // already holds this page — which is exactly the case when the blob CAME from the store.
     keepOnDisk(n, blob);
@@ -2048,6 +2070,68 @@ export function PdfReader({
   };
 
   /**
+   * A source of pixels this page was relying on turned out not to exist. Forget it, and ask for
+   * one more reconcile pass.
+   *
+   * THE NUDGE IS THE WHOLE POINT, and its absence was the reported blank page. `reconcile` is
+   * driven by SCROLL — the settle watchdog, a gesture ending, a layout rebuild — so at rest it
+   * does not run again until the reader moves. Every source of pixels, on the other hand,
+   * resolves ASYNCHRONOUSLY and can resolve to nothing: a disk read that comes back empty, an
+   * `<img>` that fails to decode. Dropping the dead source without re-running the planner leaves
+   * the page exactly as the failure found it — blank, unclaimed, with nothing in flight and
+   * nothing scheduled — for as long as the reader sits still.
+   *
+   * That is the reported bug, reproduced: settle on a page the prerender walk had banked,
+   * `renderPlan` answers "restore-disk" (correctly — the index says the pixels are there), the
+   * read comes back null, the page is dropped from the index with the comment "let it
+   * re-render" — and nothing ever does. The page stayed blank until the reader scrolled away
+   * and back, and its filmstrip tile stayed empty with it.
+   *
+   * So the rule is: whoever discovers that a page has no pixels must also re-ask what to do
+   * about it. With the dead source gone, `renderPlan` now answers "fresh-render" and the page
+   * draws.
+   */
+  const forgetDiskPage = (n: number): void => {
+    const at = diskRef.current;
+    diskPagesRef.current.delete(n);
+    // …and take the file with it. Forgetting only the in-memory list would let the next open's
+    // directory listing report the same unusable page as cached all over again.
+    if (at) void dropPage(at.docId, at.key, n).catch(() => {});
+    nudgeReconcile();
+  };
+
+  /**
+   * One more reconcile pass, coalesced onto the next task.
+   *
+   * Coalesced because these failures arrive in bursts — the read-ahead has three reads in
+   * flight and a wiped cache fails all three — and one pass answers for all of them. It is a
+   * timeout rather than a microtask so it lands after the in-flight `finally` blocks have
+   * finished updating the sets it reads. `reconcile` is idempotent and returns immediately
+   * mid-scroll/mid-gesture, so a nudge that arrives at a bad moment costs nothing: the settle
+   * pass that follows does the work.
+   */
+  const nudgeRef = useRef(0);
+  const nudgeReconcile = (): void => {
+    if (nudgeRef.current) return;
+    nudgeRef.current = window.setTimeout(() => {
+      nudgeRef.current = 0;
+      // Not while the layout is being rebuilt: the scroller has been emptied, so the page
+      // number derived from it is a lie (see `rebuildingRef`) and this pass would draw the
+      // wrong window. The rebuild ends with its own reconcile, which covers whatever this
+      // nudge was for.
+      if (rebuildingRef.current) return;
+      reconcile();
+    }, 0);
+  };
+  useEffect(
+    () => () => {
+      if (nudgeRef.current) window.clearTimeout(nudgeRef.current);
+      nudgeRef.current = 0;
+    },
+    [],
+  );
+
+  /**
    * Put a page's stored pixels back into the memory cache, and on the page.
    *
    * The cheap half of "never render the same page twice": a ~300KB JPEG read costs a few
@@ -2058,27 +2142,34 @@ export function PdfReader({
    * Every guard here exists because the read is async and the reader may have moved on: the
    * (document, layout) pair may have changed, a fresh render may have claimed the page, and a
    * read that comes back empty means the file is gone — in which case the page is dropped from
-   * the index so the next pass renders it honestly instead of asking again for ever.
+   * the index AND the planner is re-run (see `forgetDiskPage`), so the page renders from the
+   * PDF instead of sitting blank waiting for a scroll that may never come.
    */
   const restoreFromDisk = (n: number): void => {
     const at = diskRef.current;
     if (!at || diskPendingRef.current.has(n) || rasterRef.current.has(n)) return;
     diskPendingRef.current.add(n);
     void (async () => {
+      /**
+       * Did this read fail to produce pixels? Then the page has NO source left — see
+       * `forgetDiskPage`, which is what turns that back into a fresh render.
+       */
+      let lost = false;
       try {
         const blob = await readPage(at.docId, at.key, n);
         if (diskRef.current !== at) return; // rotated, or a different scan, while we read
         if (!blob || blob.size === 0) {
-          diskPagesRef.current.delete(n);
+          lost = true;
           return;
         }
         if (rasterRef.current.has(n)) return; // a render beat the read to it
         putRaster(n, blob);
         attachRasterImg(n);
       } catch {
-        diskPagesRef.current.delete(n); // unreadable — let it re-render
+        lost = true; // unreadable — let it re-render
       } finally {
         diskPendingRef.current.delete(n);
+        if (lost) forgetDiskPage(n);
         // A slot just freed up — start the next page of the read-ahead rather than waiting for
         // the reader to scroll and trigger another reconcile.
         pumpDiskRestores();
@@ -2755,6 +2846,30 @@ export function PdfReader({
     // image drag — behaviours the canvas never offered, so the reader must not grow them.
     img.style.setProperty("-webkit-touch-callout", "none");
     img.style.setProperty("-webkit-user-drag", "none");
+    /**
+     * These pixels are not pixels. Throw the blob away rather than showing its emptiness.
+     *
+     * `hostShowsRasterImg` already refuses to call a failed img a display, which stops the sweep
+     * enshrining it — but on its own that only bought a re-attach of the SAME dead blob on every
+     * pass, because `renderPlan` sees a raster and never offers a fresh render. A cached page
+     * image that will not decode is therefore a permanently blank page with a permanently empty
+     * filmstrip tile (the tile decodes the same blob), which is the failure this and
+     * `forgetDiskPage` share. Dropping it — from memory AND from the store, since the stored
+     * copy is where a bad one survives the session — puts the page back on the fresh-render path.
+     */
+    img.addEventListener("error", () => {
+      imgPendingRef.current.delete(n);
+      if (rasterRef.current.get(n) !== blob) return; // already replaced; nothing of ours is left
+      if (host.contains(img)) host.replaceChildren();
+      paintedRef.current.delete(n);
+      rasterRef.current.delete(n);
+      const entry = entryRef.current;
+      // Out of the LRU order too, or the cap would go on counting a page it no longer holds.
+      if (entry) entry.rasterOrder = entry.rasterOrder.filter((p) => p !== n);
+      dropRasterUrl(n);
+      noRasterRef.current.add(n); // once — see `noRasterRef`
+      forgetDiskPage(n); // …which also nudges the planner
+    });
     img.src = rasterUrl(n, blob);
     const swap = (): void => {
       imgPendingRef.current.delete(n);
@@ -3335,6 +3450,12 @@ export function PdfReader({
       thumbCacheRef.current.keys(),
       thumbPendingRef.current,
       page,
+      // A page the reader is holding can only be thumbnailed from its cached JPEG — see
+      // `blocked` in `thumbsToRender`, and `renderThumbBitmap`, which refuses to rasterise a
+      // page that is claimed or in flight. Asking anyway is what left the strip empty.
+      (n) =>
+        !rasterRef.current.has(n) &&
+        (renderedRef.current.has(n) || inFlightRef.current.has(n)),
     );
     // Cap TOTAL jobs in flight, not new starts per pass — that distinction is what crashed the
     // reader. `want` already excludes what is pending, so slicing it alone let each pass start

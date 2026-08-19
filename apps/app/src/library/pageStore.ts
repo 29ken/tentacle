@@ -306,6 +306,36 @@ export async function writePage(
   return true;
 }
 
+/**
+ * Delete ONE stored page.
+ *
+ * For the copy that reads back as nothing: a file the index believes in but the device cannot
+ * produce, or one that produces bytes no decoder will accept. Left alone, either survives every
+ * session — the directory listing keeps reporting the page as cached, the reader keeps
+ * preferring it over the PDF, and the page is blank for ever. Removing it costs one re-render
+ * and puts the page back on the honest path.
+ *
+ * The index row is deliberately NOT adjusted: its byte/page counts are documented as
+ * approximate (see `PageIndexRow`), and the re-render that follows writes the page again.
+ */
+export async function dropPage(docId: string, layoutKey: string, n: number): Promise<void> {
+  if (native) {
+    try {
+      await Filesystem.deleteFile({ path: fileFor(docId, layoutKey, n), directory: PAGE_DIR });
+    } catch {
+      /* already gone — which is the state we wanted */
+    }
+    return;
+  }
+  const store = await bucket();
+  if (!store) return;
+  try {
+    await store.delete(webKey(docId, layoutKey, n));
+  } catch {
+    /* best effort */
+  }
+}
+
 /** Drop every cached page of a document, at every layout — for a score being deleted. */
 export async function dropDocPages(docId: string): Promise<void> {
   const index = loadIndex();

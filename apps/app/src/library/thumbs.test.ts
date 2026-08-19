@@ -55,6 +55,26 @@ describe("thumbsToRender", () => {
     expect(out.sort((a, b) => a - b)).toEqual([1, 3, 5]);
   });
 
+  it("passes over pages that cannot be thumbnailed yet, so the slots are not wasted", () => {
+    // The reader holds 4-6 and none of them has a cached JPEG yet: a fresh small render of a
+    // page the reader is drawing is refused, so asking for them produces nothing.
+    const blocked = (n: number) => n >= 4 && n <= 6;
+    expect(thumbsToRender({ from: 1, to: 9 }, new Set(), new Set(), 5, blocked)).toEqual([
+      3, 7, 2, 8, 1, 9,
+    ]);
+  });
+
+  it("THE DEADLOCK: without the block, every slot goes to a page that cannot answer", () => {
+    // At open the strip wants the pages nearest the reader — which are exactly the pages the
+    // reader has claimed. Only two jobs run per pass and only a SUCCESS re-runs the driver, so
+    // an unfiltered list spends both on refusals and the filmstrip never fills.
+    const held = new Set([4, 5, 6]);
+    const unfiltered = thumbsToRender({ from: 1, to: 9 }, new Set(), new Set(), 5);
+    expect(unfiltered.slice(0, 2).every((n) => held.has(n))).toBe(true);
+    const filtered = thumbsToRender({ from: 1, to: 9 }, new Set(), new Set(), 5, (n) => held.has(n));
+    expect(filtered.slice(0, 2).some((n) => held.has(n))).toBe(false);
+  });
+
   it("orders nearest-to-current first, so the tiles being looked at fill in first", () => {
     expect(thumbsToRender({ from: 1, to: 9 }, new Set(), new Set(), 5)).toEqual([
       5, 4, 6, 3, 7, 2, 8, 1, 9,
