@@ -46,7 +46,12 @@ export const canDuplicate = (doc: LibraryDoc): boolean => doc.origin === "scan" 
 
 /** A document can be exported when there's a real file behind it — a scan's pinned PDF
  *  bytes, or a piece's MusicXML. */
-export const canExport = (doc: LibraryDoc): boolean => (doc.kind === "pdf" ? !!doc.scan : !!doc.score);
+export const canExport = (doc: LibraryDoc): boolean =>
+  // `elsewhere` carries a scan RECORD without the bytes behind it (the file is on the
+  // player's other device), so it would otherwise be counted as exportable and then
+  // reported as skipped once the read came back empty. Rule it out where the count is
+  // taken, so the tally the bar shows is the truth.
+  doc.elsewhere ? false : doc.kind === "pdf" ? !!doc.scan : !!doc.score;
 
 /** What a tick list actually resolves to, once folders are expanded. */
 export interface SelectionPlan {

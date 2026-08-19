@@ -1,0 +1,259 @@
+import { useEffect, useRef } from "react";
+import { ShelfConflict, fetchShelf, pushShelf } from "../../api/shelf.ts";
+import { useCommunityAuth } from "../../state/useCommunityAuth.ts";
+import { useDocTitles } from "../../state/useDocTitles.ts";
+import { useDownloads } from "../../state/useDownloads.ts";
+import { useImports } from "../../state/useImports.ts";
+import { useLibraryFolders } from "../../state/useLibraryFolders.ts";
+import { useGeneratedSheets } from "../generatedSheets.ts";
+import { pieceKey } from "../libraryDocs.ts";
+import { parseShelf, pruneShelf, serializeShelf, type ShelfDoc } from "./shelfDoc.ts";
+import { applyShelf, localShelf } from "./shelfLocal.ts";
+import { mergeShelf, shelfSignature } from "./shelfMerge.ts";
+import { backfillDone, markBackfilled, notePiece, setShelfRev, shelfRev } from "./shelfPieces.ts";
+
+/**
+ * When the account's copy of the library shelf is read and written.
+ *
+ * Same lifecycle as the practice backup it sits beside (state/usePracticeSync): on sign-in
+ * PULL, MERGE with whatever this device has, apply the union locally, and push it back —
+ * so a fresh install gets the library, and a device that organised things offline before
+ * signing in keeps that work. After that, any change to folders, filing, order, names or
+ * generated sheets debounce-pushes a fresh document.
+ *
+ * PUSHES ARE GATED ON THE RESTORE. Until the pull for this token has landed, this device's
+ * shelf is "what I happen to have", which on a fresh install is nothing. Uploading that
+ * before hearing from the account would be a device with no library telling the account it
+ * has no library. `restoredFor` is what makes that impossible.
+ *
+ * THE DEBOUNCE IS LONG BECAUSE DRAGGING IS CONTINUOUS. Reordering a shelf fires a store
+ * write per drop, and a player tidying up makes a dozen in half a minute; each one would
+ * otherwise be a round trip carrying the whole document. The local write is immediate
+ * either way — the network is allowed to lag behind by a few seconds, and every exit path
+ * flushes.
+ */
+const PUSH_DEBOUNCE_MS = 4000;
+const RESTORE_RETRY_MS = 8000;
+
+/**
+ * Resolves when the first sync attempt for this session has settled — landed, given up, or
+ * concluded there is nobody signed in.
+ *
+ * It exists for one caller: the sample fundamentals sheet is planted once ever, and the
+ * flag saying it already happened lives in the account. Planting it before the account has
+ * spoken would put back, on every new device, the sample the player threw away years ago.
+ * Anything else in the library is free to render immediately from local state.
+ */
+let settle: () => void;
+let settled = false;
+const ready = new Promise<void>((resolve) => {
+  settle = () => {
+    settled = true;
+    resolve();
+  };
+});
+
+/** …and a cap on that wait. A restore that keeps failing retries forever by design, and
+ *  anything gated on it would wait just as long — so the gate gives up well before a
+ *  player would, and the worst case becomes a sample sheet planted twice rather than a
+ *  Fundamentals folder that stays empty because the network is down. */
+const SETTLE_CAP_MS = 15000;
+if (typeof window !== "undefined") window.setTimeout(() => markSettled(), SETTLE_CAP_MS);
+
+export const shelfSettled = (): Promise<void> => ready;
+
+function markSettled(): void {
+  if (!settled) settle();
+}
+
+/**
+ * Sweep pieces that predate this feature into the account's manifest, once.
+ *
+ * Everything added from now on records itself as it arrives (see shelfPieces.notePiece),
+ * but a library built before this shipped never had the chance — so on the first sync for
+ * an account, the scans and offline pins already on this device are filed under the dates
+ * they were actually added, not under today.
+ *
+ * The honest caveat: on a device two people share, this hands whatever is sitting in the
+ * local import list to whichever account syncs first. That list has never been
+ * account-scoped (it indexes files in the device's sandbox), so there is nothing here to
+ * tell them apart — and it runs exactly once, for pieces that predate the feature. Every
+ * piece added after this is attributed to whoever was actually signed in.
+ */
+function backfill(): void {
+  if (backfillDone()) return;
+  for (const scan of useImports.getState().list) {
+    notePiece(
+      {
+        key: `scan:${scan.id}`,
+        kind: "pdf",
+        title: scan.title,
+        composer: scan.composer,
+        addedAt: scan.addedAt,
+        scan,
+      },
+      scan.addedAt || Date.now(),
+    );
+  }
+  for (const d of useDownloads.getState().list) {
+    notePiece({
+      key: pieceKey(d.source, d.ext_id),
+      kind: "score",
+      title: d.title,
+      composer: d.composer,
+      addedAt: 0,
+      score: {
+        uid: d.uid,
+        source: d.source,
+        ext_id: d.ext_id,
+        title: d.title,
+        composer: d.composer,
+        instrument: d.instrument,
+        musicxml_url: d.musicxml_url,
+        kind: "musicxml",
+      },
+    });
+  }
+  markBackfilled();
+}
+
+/**
+ * Upload one document, resolving a conflict by merging rather than by choosing.
+ *
+ * A 409 means another device wrote since we last read. Its document comes back in the
+ * error, so we merge it into whatever this device now holds — the player SEES the other
+ * device's folders appear, which is the point — and push the union once more. The retry is
+ * capped at one deliberately: a second conflict means a third device is writing right now,
+ * the merged shelf is already safe on disk, and the next change reconciles it. Looping
+ * here would be an unbounded retry storm.
+ */
+async function upload(doc: ShelfDoc): Promise<void> {
+  const next = pruneShelf({ ...doc, rev: doc.rev + 1 }, Date.now());
+  try {
+    await pushShelf(serializeShelf(next), next.rev);
+    setShelfRev(next.rev);
+    return;
+  } catch (e) {
+    if (!(e instanceof ShelfConflict)) return; // soft failure — the next push retries
+    const winner = e.doc ? parseShelf(e.doc) : null;
+    // Merge against what the stores hold NOW, not against `doc`: the player may have
+    // dragged something else while this request was in flight, and re-applying a stale
+    // snapshot over it would undo that in front of them.
+    const merged = mergeShelf(localShelf(), winner ?? { ...next, rev: e.rev });
+    const retry = pruneShelf({ ...merged, rev: Math.max(merged.rev, e.rev) + 1 }, Date.now());
+    applyShelf(retry);
+    try {
+      await pushShelf(serializeShelf(retry), retry.rev);
+      setShelfRev(retry.rev);
+    } catch {
+      /* still contended — the merge is on disk; the next change reconciles it */
+    }
+  }
+}
+
+export function useShelfSync(): void {
+  const token = useCommunityAuth((s) => s.token);
+  /** The token whose pull has landed. Pushing is gated on this so an empty device never
+   *  overwrites the account's library before hearing what is in it. */
+  const restoredFor = useRef<string | null>(null);
+  const lastSig = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!token) {
+      restoredFor.current = null;
+      lastSig.current = null;
+      markSettled(); // signed out: there is no account to wait for
+      return;
+    }
+    if (restoredFor.current === token) return;
+    let cancelled = false;
+    let retry: number | undefined;
+
+    const attempt = async (): Promise<void> => {
+      backfill();
+      const remote = await fetchShelf();
+      if (cancelled || useCommunityAuth.getState().token !== token) return;
+      if (!remote) {
+        // Could be a genuinely empty shelf, or a server that can't answer. Both are
+        // survivable — this device's library is intact and it pushes what it has — but
+        // only the first should stop us retrying, and they are indistinguishable here.
+        // So: seed the account from local state now, and let the next change re-push if
+        // that upload failed too.
+        await upload(localShelf());
+        if (cancelled) return;
+        restoredFor.current = token;
+        lastSig.current = shelfSignature(localShelf());
+        markSettled();
+        return;
+      }
+      const merged = mergeShelf(localShelf(), parseShelf(remote.doc));
+      // The server's rev is authoritative about how far the conversation has got, even
+      // when this device has been away and its own copy is behind.
+      const agreed = { ...merged, rev: Math.max(merged.rev, remote.rev) };
+      applyShelf(agreed);
+      setShelfRev(agreed.rev);
+      restoredFor.current = token; // pushes may flow now
+      markSettled();
+      await upload(agreed);
+      // Read local state back rather than trusting `agreed`: the merge was applied to the
+      // stores, and the player may have organised something while the push was in flight.
+      if (!cancelled) lastSig.current = shelfSignature(localShelf());
+    };
+
+    void attempt().catch(() => {
+      if (!cancelled) retry = window.setTimeout(() => void attempt(), RESTORE_RETRY_MS);
+    });
+    return () => {
+      cancelled = true;
+      if (retry !== undefined) window.clearTimeout(retry);
+    };
+  }, [token]);
+
+  // Push: any organisation change uploads a fresh document (debounced, de-duplicated by
+  // signature), but only after the restore for this token.
+  useEffect(() => {
+    if (!token) return;
+    let timer: number | undefined;
+    const flush = (): void => {
+      if (restoredFor.current !== token) return;
+      const doc = localShelf();
+      const sig = shelfSignature(doc);
+      if (sig === lastSig.current) return;
+      // Record the LOCAL signature, not the uploaded document's. Uploading prunes expired
+      // graves and orphaned stamps, so the two differ whenever there is anything to
+      // prune — and remembering the pruned one would leave local state looking changed
+      // forever, pushing twice for every edit the player makes.
+      lastSig.current = sig;
+      void upload({ ...doc, rev: Math.max(doc.rev, shelfRev()) }).catch(() => {
+        lastSig.current = null; // upload failed — retry on the next change
+      });
+    };
+    const schedule = (): void => {
+      if (restoredFor.current !== token) return;
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(flush, PUSH_DEBOUNCE_MS);
+    };
+    const unsubFolders = useLibraryFolders.subscribe(schedule);
+    const unsubTitles = useDocTitles.subscribe(schedule);
+    const unsubSheets = useGeneratedSheets.subscribe(schedule);
+    // Importing a scan or pinning a piece writes the manifest, which is not a zustand
+    // store — so those two announce themselves on the window instead of being polled.
+    window.addEventListener("tentacle:shelf-piece", schedule);
+    // Leaving the app must not strand a pending debounce: iOS may never run that timer.
+    const onHide = (): void => {
+      if (document.visibilityState === "hidden") {
+        if (timer !== undefined) window.clearTimeout(timer);
+        flush();
+      }
+    };
+    document.addEventListener("visibilitychange", onHide);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      unsubFolders();
+      unsubTitles();
+      unsubSheets();
+      window.removeEventListener("tentacle:shelf-piece", schedule);
+      document.removeEventListener("visibilitychange", onHide);
+    };
+  }, [token]);
+}

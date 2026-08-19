@@ -55,6 +55,7 @@ import { parseNotificationRef, type NotificationTarget } from "./notifications/r
 import { useStatsSync } from "./state/useStatsSync.ts";
 import { useAnalytics } from "./analytics/useAnalytics.ts";
 import { usePracticeSync } from "./state/usePracticeSync.ts";
+import { useShelfSync } from "./library/shelf/shelfSync.ts";
 import { useStudioTicker } from "./state/useStudioTicker.ts";
 import { useSharedImport } from "./state/useSharedImport.ts";
 import { usePendingShare } from "./state/usePendingShare.ts";
@@ -206,6 +207,11 @@ export function App() {
   // Back up + restore practice history/streaks/badges to the account, so signing
   // in (after a reinstall or on a new device) brings everything back.
   usePracticeSync();
+  // …and the same for the library's shelf: which pieces are on it, the folders they
+  // are filed in, the order every view was dragged into, and the names they were
+  // given. Mounted here rather than in the Library tab so a shelf reorganised on
+  // another device is already waiting when that tab is first opened.
+  useShelfSync();
   // Read the bearer token out of secure storage once at boot (Keychain/Keystore
   // on device). Idempotent; web hydrates synchronously so this is a no-op there.
   useEffect(() => {

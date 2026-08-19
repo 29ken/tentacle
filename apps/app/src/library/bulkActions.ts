@@ -11,6 +11,7 @@ import { useLibraryFolders } from "../state/useLibraryFolders.ts";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 import { deviceStorage, parseDoc, serializeDoc } from "./annot/markDoc.ts";
 import { liveParentId } from "./folderNest.ts";
+import { notePieceGone } from "./shelf/shelfPieces.ts";
 import type { LibraryDoc } from "./libraryDocs.ts";
 import {
   canDuplicate,
@@ -310,7 +311,18 @@ export async function removeDoc(doc: LibraryDoc, refresh: () => void, ask = true
     // still asks before going.
     if (ask && !window.confirm(`Delete “${doc.title}”? This removes the sheet you generated.`)) return;
     useGeneratedSheets.getState().remove(doc.score.ext_id);
+  } else if (doc.origin === "shelf") {
+    // A piece the ACCOUNT knows about whose file lives on another device. There is
+    // nothing here to destroy, so say so rather than implying there is.
+    if (
+      ask &&
+      !window.confirm(`Remove “${doc.title}” from your library? The file stays on the device that has it.`)
+    )
+      return;
   }
   folders.forget(doc.key);
   useDocTitles.getState().forget(doc.key); // …and the name they gave it, if any
+  // …and the account's own record of the piece, so the other device drops it too
+  // instead of handing it back on the next sync (see library/shelf/).
+  notePieceGone(doc.key);
 }

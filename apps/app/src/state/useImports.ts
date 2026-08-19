@@ -4,6 +4,7 @@ import { Directory, Filesystem } from "@capacitor/filesystem";
 import { base64FromBytes, bytesFromBase64 } from "./base64.ts";
 import { deleteFileAt, readFileBytes } from "./fileBytes.ts";
 import { dropDocPages } from "../library/pageStore.ts";
+import { notePiece } from "../library/shelf/shelfPieces.ts";
 
 /**
  * Imported score files a player pulled into the app — Stage 1 is PDF scans brought
@@ -235,6 +236,14 @@ export const useImports = create<ImportsState>((set, get) => {
     saveList(list);
     set({ list });
     if (!native) void navigator.storage?.persist?.();
+    // Tell the account this piece is on its shelf. The bytes stay here — they are the
+    // device's, and far too big to ship — but the other device can now list the piece,
+    // keep it in the folder it was filed in, and recognise it instantly if the same PDF
+    // is ever imported there (the id is a hash of the file). See library/shelf/.
+    notePiece(
+      { key: `scan:${row.id}`, kind: "pdf", title: row.title, composer: row.composer, addedAt: row.addedAt, scan: row },
+      row.addedAt,
+    );
     return row;
   };
 

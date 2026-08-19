@@ -4,6 +4,7 @@ import type { DownloadedPiece } from "../state/useDownloads.ts";
 import type { SavedImport } from "../state/useImports.ts";
 import { sheetToScore, type SavedSheet } from "./generatedSheets.ts";
 import type { FundamentalsSheet } from "../scales/sheet.ts";
+import type { ShelfPiece } from "./shelf/shelfDoc.ts";
 
 /**
  * Pure model for the unified library document list (no React, no stores) so the
@@ -21,7 +22,7 @@ export interface LibraryDoc {
   kind: LibraryDocKind;
   /** For sorting newest-first; 0 when the source carries no timestamp. */
   addedAt: number;
-  origin: "scan" | "import" | "repertoire" | "download" | "generated";
+  origin: "scan" | "import" | "repertoire" | "download" | "generated" | "shelf";
   /** kind === "pdf": the scan to open in the reader. */
   scan?: SavedImport;
   /** kind === "score": a LibraryScore good enough for LibraryDetail to render/play. */
@@ -37,6 +38,18 @@ export interface LibraryDoc {
    * screen. See library/generatedSheets.ts.
    */
   sheet?: FundamentalsSheet;
+  /**
+   * The account knows this piece but THIS device does not hold its file — a PDF imported
+   * on the player's other phone. The tile is real (it has a title, a folder, a place in
+   * the order) and it is deliberately not hidden: a library that showed the folders
+   * someone built but silently dropped what was in them would read as data loss. It just
+   * cannot be opened here until the same file arrives.
+   *
+   * Only ever set on a `shelf` document, and never on one whose bytes are reachable — a
+   * synced piece that IS openable (a pinned catalogue score, with a server URL) is an
+   * ordinary document.
+   */
+  elsewhere?: boolean;
 }
 
 /** The stable identity of a MusicXML-backed piece, shared across the stores that can
@@ -91,6 +104,9 @@ export function mergeLibraryDocs(input: {
   /** Fundamentals sheets the player generated — local-only, so never deduped against
    *  the server-backed sources above (their identity is their own content hash). */
   generated?: SavedSheet[];
+  /** Pieces the ACCOUNT knows are on this shelf. Lowest priority of all: a device that
+   *  holds the real file always wins, so these only ever fill the gaps. */
+  shelf?: ShelfPiece[];
   titles?: Record<string, string>;
 }): LibraryDoc[] {
   const byKey = new Map<string, LibraryDoc>();
@@ -162,7 +178,26 @@ export function mergeLibraryDocs(input: {
     sheet: g.sheet,
   }));
 
-  return [...scans, ...generated, ...byKey.values()]
+  // Everything this device can actually open, in the priority the sources above set.
+  const held = [...scans, ...generated, ...byKey.values()];
+  const here = new Set(held.map((d) => d.key));
+  // …then whatever the account says is on the shelf that this device has no copy of. A
+  // catalogue piece comes with a server URL and opens normally; a scan's bytes are on the
+  // device that imported them, so it is marked and waits to be reunited with its file.
+  const elsewhere: LibraryDoc[] = (input.shelf ?? [])
+    .filter((p) => !here.has(p.key))
+    .map((p) => ({
+      key: p.key,
+      title: p.title,
+      composer: p.composer,
+      kind: p.kind,
+      addedAt: p.addedAt,
+      origin: "shelf" as const,
+      ...(p.score ? { score: p.score } : {}),
+      ...(p.scan ? { scan: p.scan, elsewhere: true } : {}),
+    }));
+
+  return [...held, ...elsewhere]
     .map((doc) => named(doc, input.titles?.[doc.key]))
     .sort((a, b) => b.addedAt - a.addedAt);
 }

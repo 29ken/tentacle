@@ -311,6 +311,17 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
 
   const openDoc = (doc: LibraryDoc) => {
     setMenu(null);
+    // The account knows this piece, but its file is on another device — opening it would
+    // put up a reader with no pages and no explanation. Say where it is instead. Import
+    // the same PDF here and it lands on this exact tile: the id is a hash of the file, so
+    // its folder and its annotations are already waiting for it.
+    if (doc.elsewhere) {
+      window.alert(
+        `“${doc.title}” was added on another device, so its pages aren't on this one yet.\n\n` +
+          "Import the same file here and it will pick up right where you left it.",
+      );
+      return;
+    }
     if (doc.kind === "pdf" && doc.scan) {
       openReader(doc.scan);
     } else if (doc.score) {
@@ -1065,7 +1076,11 @@ function DocTile({
   // A row's cover is too small to carry the "Scan"/"Score" and "Offline" corner tags the
   // board paints on it (the CSS hides them), so the subtitle says it in words instead.
   const sub = list
-    ? [doc.kind === "pdf" ? "Scan" : "Score", doc.composer, doc.offline ? "Offline" : null]
+    ? [
+        doc.kind === "pdf" ? "Scan" : "Score",
+        doc.composer,
+        doc.elsewhere ? "On another device" : doc.offline ? "Offline" : null,
+      ]
         .filter(Boolean)
         .join(" · ")
     : doc.composer;
@@ -1084,7 +1099,15 @@ function DocTile({
             {doc.kind === "pdf" ? <PageGlyph /> : <NoteGlyph />}
           </span>
           <span className="lib-kindtag">{doc.kind === "pdf" ? "Scan" : "Score"}</span>
-          {doc.offline && <span className="lib-badge" title="Saved offline">Offline</span>}
+          {doc.elsewhere ? (
+            // Its folder, its name and its place in the order are all here — only the
+            // file itself is on the device that imported it.
+            <span className="lib-badge" title="Added on another device">
+              Elsewhere
+            </span>
+          ) : (
+            doc.offline && <span className="lib-badge" title="Saved offline">Offline</span>
+          )}
         </button>
       </span>
       <div className="lib-cap">
