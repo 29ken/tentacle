@@ -2161,6 +2161,23 @@ def test_only_teacher_can_approve_or_deny(client):
     assert client.post(f"/community/classrooms/{cid}/members/other/approve", headers=auth_t).status_code == 404
 
 
+def test_guessing_class_codes_gets_rate_limited(client):
+    """The join code is the only secret guarding a classroom, and this is the only
+    place to test one — so a wrong code has to cost the guesser something."""
+    from app.community import api
+
+    auth, _ = register(client, "guesser")
+    seen = {_join(client, auth, f"ZZZ{i:03d}").status_code for i in range(40)}
+    assert 429 in seen, "unlimited class-code guesses"
+
+    # A correct code still works once the streak is cleared — the brake is on
+    # misses, not on joining.
+    api._reset_rate_limits()
+    t_auth, _ = register(client, "codeteacher", role="teacher")
+    cls = _make_class(client, t_auth)
+    assert _join(client, auth, cls["code"]).status_code == 200
+
+
 def test_classroom_endpoints_require_auth(client):
     assert client.get("/community/classrooms").status_code == 401
     assert client.post("/community/classrooms", json={"name": "x"}).status_code == 401

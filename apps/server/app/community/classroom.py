@@ -97,6 +97,7 @@ def create_classroom(
 @router.post("/classrooms/join")
 def join_classroom(
     body: ClassroomJoin,
+    request: Request,
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
@@ -112,11 +113,24 @@ def join_classroom(
     tells the teacher — nothing is published and nothing is graded — and the
     teacher's approval is the act that grants school consent (see approve_member).
     """
+    # A class code is a 6-character shared secret and this is the only place one can
+    # be tested, so an unthrottled endpoint is a code oracle: guess until a 404 turns
+    # into a class, and you are a pending member of a stranger's classroom — of
+    # children — with their teacher's inbox taking a join request per hit. Brake it
+    # exactly like login: record only MISSES, per account and per source IP, so a
+    # legitimate join is never charged and neither one account nor one host can grind
+    # the ~1.07e9 space.
+    ip_key = f"classjoin:ip:{_client_ip(request)}"
+    user_key = f"classjoin:user:{user['id']}"
+    _rate_check(ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S)
+    _rate_check(user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S)
     code = body.code.strip().upper()
     if not code:
         raise HTTPException(status_code=400, detail="enter a class code")
     classroom = conn.execute("SELECT * FROM classrooms WHERE code = ?", (code,)).fetchone()
     if classroom is None:
+        _rate_record(ip_key, _LOGIN_WINDOW_S)
+        _rate_record(user_key, _LOGIN_WINDOW_S)
         raise HTTPException(status_code=404, detail="no class has that code")
     existing = _membership(conn, classroom["id"], user["id"])
     if existing is not None:
