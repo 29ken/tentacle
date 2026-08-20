@@ -8,13 +8,19 @@
  * sit at the top, the bridge, tailpiece and fine tuners at the bottom, and
  * open space where the body would be.
  *
- * The body is left out on purpose. This screen serves violin, viola, cello and
- * double bass, and the body is both the part that differs most between them
- * and the part nobody adjusts — drawing a violin outline would be wrong for
- * three players in four while pushing the controls off a phone. The scroll,
- * pegs, bridge and tailpiece are the same objects on all four. Both ends, one
- * picture: a peg correction lights the top, a fine-tuner correction lights the
- * bottom, and the string being tuned stays lit the whole way between.
+ * The MIDDLE is what's left out — the long stretch of neck and upper body that
+ * carries no control. This screen serves violin, viola, cello and double bass,
+ * and that stretch is both the part that differs most between them and the
+ * part nobody adjusts, so drawing it would be wrong for three players in four
+ * while pushing the controls off a phone. What's kept is drawn whole: the
+ * lower bout really is under the bridge and tailpiece, so it's there, cut off
+ * where the picture stops rather than deleted.
+ *
+ * The strings are cropped through the gap too, fading out below the
+ * fingerboard and back in over the belly. Running them across unbroken made
+ * one implausible instrument with an impossibly short body; cropping them
+ * makes two honest crops of a real one. The string being tuned stays lit at
+ * both ends, which is what carries peg → string → fine tuner across the cut.
  *
  * Direction is drawn, not spoken, for pegs: a curved arrow beside the head —
  * up-and-over to tighten, down to loosen, mirrored per side. A fine tuner is a
@@ -209,9 +215,18 @@ const BRIDGE_X = [105, 115, 125, 135];
 /** Where each string anchors on the tailpiece (or its fine tuner). */
 const TAIL_X = [102, 114, 126, 138];
 /** Where the fingerboard stub fades out — the top half ends here. */
-const BOARD_END = 200;
-const BRIDGE_Y = 254;
-const TAIL_Y = 308;
+const BOARD_END = 184;
+/** Where the lower bout is cut, at the C-bout corners. The corners are the
+ *  violin's signature, so the cut goes ABOVE them: crop at the waist instead
+ *  and what's left is a pear, not an instrument. */
+const BODY_TOP = 212;
+/** Where each string sits on the bridge's arched top: the arc `M 103 293
+ *  Q 120 287 137 293` sampled at each BRIDGE_X. A flat line left the outer
+ *  two visibly floating over the curve. */
+const BRIDGE_TOP = [292.3, 290.3, 290.3, 292.3];
+const TAIL_TOP = 336;
+const TAIL_Y = 346;
+const BODY_BOTTOM = 436;
 
 function TuningEnds({
   instrumentName,
@@ -236,8 +251,8 @@ function TuningEnds({
   return (
     <svg
       width={250}
-      height={421}
-      viewBox="0 0 240 404"
+      height={462}
+      viewBox="0 0 240 444"
       role="img"
       aria-label={`Your ${instrumentName}: the pegs at the top, the fine tuners on the tailpiece below`}
     >
@@ -247,12 +262,24 @@ function TuningEnds({
           <stop offset="55%" stopColor={WOOD} />
           <stop offset="100%" stopColor="#6e401c" />
         </linearGradient>
+        {/* Varnish: warm across the belly, deepening toward the ribs. */}
+        <radialGradient id="bodyWood" cx="50%" cy="46%" r="78%">
+          <stop offset="0%" stopColor="#a06c37" />
+          <stop offset="62%" stopColor={WOOD} />
+          <stop offset="100%" stopColor="#74461e" />
+        </radialGradient>
+        {/* Quartered maple, lighter along the arch, deeper into the feet. */}
+        <linearGradient id="bridgeWood" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#f0e6cd" />
+          <stop offset="45%" stopColor={BRIDGE} />
+          <stop offset="100%" stopColor="#b5a47e" />
+        </linearGradient>
         {/* The fingerboard doesn't stop, it runs out of picture — so its stub
             fades rather than ending on a hard edge that would read as a cut.
             A mask, not a gradient fill, so the outline fades with the fill. */}
         <linearGradient id="boardFadeRamp" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#fff" />
-          <stop offset="45%" stopColor="#fff" />
+          <stop offset="40%" stopColor="#fff" />
           <stop offset="100%" stopColor="#000" />
         </linearGradient>
         <mask id="boardFade">
@@ -263,6 +290,19 @@ function TuningEnds({
             height={BOARD_END - 148}
             fill="url(#boardFadeRamp)"
           />
+        </mask>
+        {/* The strings are cut where the instrument is: out below the
+            fingerboard, back in as the belly appears. */}
+        <linearGradient id="stringFadeRamp" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#fff" />
+          <stop offset="10%" stopColor="#fff" />
+          <stop offset="15%" stopColor="#000" />
+          <stop offset="22%" stopColor="#000" />
+          <stop offset="27%" stopColor="#fff" />
+          <stop offset="100%" stopColor="#fff" />
+        </linearGradient>
+        <mask id="stringFade">
+          <rect x={0} y={140} width={240} height={300} fill="url(#stringFadeRamp)" />
         </mask>
       </defs>
 
@@ -323,7 +363,8 @@ function TuningEnds({
         />
       ))}
 
-      {/* Strings inside the pegbox: peg shaft → nut. */}
+      {/* Strings inside the pegbox: peg shaft → nut. Never cropped — this is
+          the half of the picture a peg instruction points at. */}
       {strings.map((s, i) => {
         const slot = PEG_SLOTS[i] ?? PEG_SLOTS[0];
         const on = s.midi === targetMidi;
@@ -352,36 +393,100 @@ function TuningEnds({
         />
       </g>
 
-      {/* ── BOTTOM: the bridge, the tailpiece, and the fine tuners. ── */}
+      {/* ── BOTTOM: the lower bout, and everything standing on it. ── */}
 
-      {/* Bridge — where the strings change angle on their way to the tailpiece,
-          which is why it stays even though the belly it stood on is gone. It
-          gets its feet and an outline here: alone on empty ground, the bare
-          trapezoid it used to be read as a smudge rather than a bridge. */}
+      {/* The belly really is under the bridge and the tailpiece, so it's drawn.
+          The cut is a clean edge across the C-bout corners rather than a fade:
+          those corners are what say "violin" instead of "gourd", and a fade
+          soft enough to hide the join swallows them. */}
       <path
-        d={`M 104 ${BRIDGE_Y}
-            L 136 ${BRIDGE_Y}
-            L 140 ${BRIDGE_Y + 22}
-            L 130 ${BRIDGE_Y + 22}
-            L 128 ${BRIDGE_Y + 13}
-            Q 120 ${BRIDGE_Y + 8} 112 ${BRIDGE_Y + 13}
-            L 110 ${BRIDGE_Y + 22}
-            L 100 ${BRIDGE_Y + 22} Z`}
-        fill={BRIDGE}
-        stroke={BRIDGE_EDGE}
-        strokeWidth={1.4}
+        d={`M 188 ${BODY_TOP}
+            C 174 224 168 234 167 248
+            C 166 262 168 274 176 284
+            C 186 292 202 300 208 320
+            C 216 342 216 374 204 398
+            C 192 422 160 ${BODY_BOTTOM} 120 ${BODY_BOTTOM}
+            C 80 ${BODY_BOTTOM} 48 422 36 398
+            C 24 374 24 342 32 320
+            C 38 300 54 292 64 284
+            C 72 274 74 262 73 248
+            C 72 234 66 224 52 ${BODY_TOP} Z`}
+        fill="url(#bodyWood)"
+        stroke={WOOD_EDGE}
+        strokeWidth={2.5}
         strokeLinejoin="round"
       />
+      {/* f-holes, BRACKETING the bridge feet — on a real violin the notches are
+          about as far apart as the bridge is wide, and that is what places the
+          bridge for a player without a word of copy. Flung out toward the ribs
+          (where they were) they read as decoration on a lute. Upper eye small,
+          lower eye larger, as they are cut. */}
+      <g stroke={CHANNEL} strokeWidth={4.5} strokeLinecap="round" fill="none">
+        <path d="M 146 260 C 140 280 141 304 148 329" />
+        <path d="M 94 260 C 100 280 99 304 92 329" />
+      </g>
+      <g fill={CHANNEL}>
+        <circle cx={145} cy={257} r={3.8} />
+        <circle cx={149} cy={332} r={5} />
+        <circle cx={95} cy={257} r={3.8} />
+        <circle cx={91} cy={332} r={5} />
+      </g>
 
-      {/* Tailpiece — and the fine tuners, whenever the player has them. */}
+      {/* The bridge, cut the way a real one is: arched top, shoulder notches,
+          and the tall narrow arch between its legs — 44 units against a
+          192-unit lower bout, near the real 1:5. Earlier this carried the
+          kidneys and the heart too; at 44px two round holes over a wide arch
+          read as eyes over a mouth, so what survives is the silhouette that
+          only a bridge has. Texture is the quartered-maple ramp plus the
+          highlight along the chamfered top edge. */}
       <path
-        d="M 96 298 L 144 298 L 134 374 Q 120 386 106 374 Z"
+        d="M 103 293
+           Q 120 287 137 293
+           L 140 299
+           L 133 305
+           L 138 313
+           L 142 324
+           L 131 324
+           C 131 316 128 309 124 306
+           C 122 305 118 305 116 306
+           C 112 309 109 316 109 324
+           L 98 324
+           L 102 313
+           L 107 305
+           L 100 299 Z"
+        fill="url(#bridgeWood)"
+        stroke={BRIDGE_EDGE}
+        strokeWidth={1.1}
+        strokeLinejoin="round"
+      />
+      <path
+        d="M 105 296 Q 120 290.5 135 296"
+        fill="none"
+        stroke="#fff6e2"
+        strokeWidth={1.2}
+        opacity={0.55}
+        strokeLinecap="round"
+      />
+
+      {/* Tailpiece, tail gut, end button — and the fine tuners, whenever the
+          player has them. */}
+      <path
+        d={`M 96 ${TAIL_TOP} L 144 ${TAIL_TOP} L 134 412 Q 120 424 106 412 Z`}
         fill={EBONY}
         stroke={EBONY_EDGE}
         strokeWidth={1.4}
         strokeLinejoin="round"
       />
-      <line x1={120} y1={382} x2={120} y2={398} stroke={EBONY_EDGE} strokeWidth={5} />
+      <line x1={120} y1={420} x2={120} y2={433} stroke={EBONY_EDGE} strokeWidth={5} />
+      <ellipse
+        cx={120}
+        cy={435}
+        rx={5}
+        ry={4}
+        fill={EBONY}
+        stroke={EBONY_EDGE}
+        strokeWidth={1.2}
+      />
       {strings.map((s, i) => {
         if (!hasScrew(i)) return null;
         const on = s.midi === targetMidi;
@@ -394,23 +499,25 @@ function TuningEnds({
         );
       })}
 
-      {/* ── Strings, full length: nut → bridge → tailpiece. They cross the gap
-             unbroken, which is what makes two separate drawings read as one
-             instrument — the string being tuned is lit the entire way, so peg
-             connects to string connects to fine tuner. ── */}
-      {strings.map((s, i) => {
-        const on = s.midi === targetMidi;
-        const anchorY = hasScrew(i) ? TAIL_Y - 5 : 300;
-        return (
-          <polyline
-            key={s.name}
-            points={`${NUT_X[i] ?? 120},150 ${BRIDGE_X[i] ?? 120},${BRIDGE_Y} ${TAIL_X[i] ?? 120},${anchorY}`}
-            fill="none"
-            stroke={on ? PRIMARY : STRING}
-            strokeWidth={on ? 2.6 : 1.3}
-          />
-        );
-      })}
+      {/* ── Strings, cropped through the middle: nut → bridge → tailpiece,
+             with the run between the fingerboard and the belly masked away.
+             The one being tuned is lit on both sides of the cut, which is what
+             ties the peg to its fine tuner. ── */}
+      <g mask="url(#stringFade)">
+        {strings.map((s, i) => {
+          const on = s.midi === targetMidi;
+          const anchorY = hasScrew(i) ? TAIL_Y - 5 : TAIL_TOP + 2;
+          return (
+            <polyline
+              key={s.name}
+              points={`${NUT_X[i] ?? 120},150 ${BRIDGE_X[i] ?? 120},${BRIDGE_TOP[i] ?? 293} ${TAIL_X[i] ?? 120},${anchorY}`}
+              fill="none"
+              stroke={on ? PRIMARY : STRING}
+              strokeWidth={on ? 2.6 : 1.3}
+            />
+          );
+        })}
+      </g>
 
       {/* A fine tuner is a centimetre of screw on a whole instrument — too
           small for its rotation arrow to read at this scale. So the screw gets
@@ -535,10 +642,11 @@ function FineTunerInset({
   letter: string;
   clockwise: boolean;
 }) {
-  // The inset sits to the LEFT of the tailpiece, in the space the body used to
-  // fill, and the tether line reaches whichever screw it magnifies.
+  // The inset sits to the LEFT of the tailpiece, overlapping the lower bout
+  // the way a real magnifier held over the instrument would, and the tether
+  // line reaches whichever screw it magnifies.
   const cx = 44;
-  const cy = 304;
+  const cy = 356;
   const r = 38;
   const sr = 13; // the magnified screw
   const ar = 24; // the rotation arc
