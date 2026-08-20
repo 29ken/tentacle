@@ -75,11 +75,14 @@ async function readShared(path: string): Promise<Uint8Array<ArrayBuffer> | null>
 async function handleSharedScore(path: string, name: string): Promise<boolean> {
   const bytes = await readShared(path);
   if (!bytes) return false;
-  const [{ captureBytes }, { pdfMeta }] = await Promise.all([
+  const [{ captureBytes }, { pdfMeta }, { askSheetName, defaultSheetName }] = await Promise.all([
     import("../library/importCapture.ts"),
     import("../library/pdfjs.ts"),
+    import("../library/nameOnSave.ts"),
   ]);
-  const title = name.replace(/\.[^.]+$/, "");
+  // Same naming step a picked file gets — a share is an import, and the name another app
+  // chose for the file ("IMSLP123456-PMLP54321-Violin_I") is the one most worth replacing.
+  const title = askSheetName(defaultSheetName(name));
   // `path` too: the shared file is already on disk, so a PDF is pinned by copying it rather
   // than re-encoding the whole thing to base64 to push back over the bridge.
   const res = await captureBytes(bytes, name, { title, source: "file" }, pdfMeta, path);

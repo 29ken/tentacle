@@ -4,6 +4,9 @@ import { community, type RepertoireItem } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useDownloads } from "../state/useDownloads.ts";
 import { useGeneratedSheets } from "./generatedSheets.ts";
+import { useDocTitles } from "../state/useDocTitles.ts";
+import { pieceKey } from "./libraryDocs.ts";
+import { askSheetName } from "./nameOnSave.ts";
 import { sheetMeasures, sheetToTimeline } from "../scales/sheet.ts";
 import { scaleEngravingUnits } from "../scales/scaleEngraving.ts";
 import { loadCachedServerDocs } from "./libraryCache.ts";
@@ -168,6 +171,10 @@ export function LibraryDetail({
   // repertoire add rides along when signed in, so the save also syncs across devices and
   // feeds the practice-set picker — the two halves the old separate buttons split apart.
   const [saveFailed, setSaveFailed] = useState(false);
+  // The name the player gave this piece, if any — so the heading says what they just typed
+  // at save time instead of the catalogue's title (the grid already lays this over the
+  // merge; here it is read directly, because this view is handed the raw score).
+  const ownTitle = useDocTitles((s) => s.titles[pieceKey(score.source, score.ext_id)]);
   const saveBusy = useDownloads((s) => s.busy === score.uid);
   /** Open the reader with the page-turns panel showing — set by a detail-page save. */
   const [reviewTurns, setReviewTurns] = useState(false);
@@ -177,6 +184,14 @@ export function LibraryDetail({
     if (!ok) {
       setSaveFailed(true);
       return false;
+    }
+    // It is on the shelf now, so it gets the same naming step every other route in gets —
+    // asked AFTER the pin, so a download that fails never asks for a name for nothing.
+    // A catalogue title is not ours to rewrite, so the name is kept the way ⋯ Rename keeps
+    // it: a local override laid over the merge (see bulkActions.renameDoc / useDocTitles).
+    const named = askSheetName(score.title);
+    if (named !== score.title) {
+      useDocTitles.getState().retitle(pieceKey(score.source, score.ext_id), named);
     }
     if (token) {
       try {
@@ -235,11 +250,15 @@ export function LibraryDetail({
           setSaveError("Couldn't read the downloaded score.");
           return;
         }
+        // Asked once the download is safely in hand — the IMSLP work's title is a far
+        // better preset than the file IMSLP hands back, and the player is picking a
+        // PART ("Violin I", "Piano reduction"), which is exactly what they'd retitle.
+        const named = askSheetName(score.title);
         const res = await captureBytes(
           bytes,
           outcome.filename ?? `${score.title}.pdf`,
           {
-            title: score.title,
+            title: named,
             composer: score.composer,
             source: "imslp",
             ext_id: score.ext_id,
@@ -317,7 +336,7 @@ export function LibraryDetail({
         {score.license && <span className="hint">{score.license}</span>}
       </div>
 
-      <h2 className="library-title">{score.title}</h2>
+      <h2 className="library-title">{ownTitle || score.title}</h2>
       {meta && <p className="hint">{meta}</p>}
       {score.difficulty != null && (
         <p className="hint">
