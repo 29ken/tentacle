@@ -15,6 +15,7 @@ client and appends them to the analytics DB. Design notes:
 """
 from __future__ import annotations
 
+import hmac
 import json
 import os
 from datetime import datetime, timezone
@@ -207,7 +208,10 @@ def _require_admin(x_analytics_admin: str | None) -> None:
     admin = os.environ.get("TENTACLE_ANALYTICS_ADMIN_TOKEN")
     if not admin:
         raise HTTPException(status_code=404, detail="not found")
-    if x_analytics_admin != admin:
+    # compare_digest, not ==: a plain string compare returns on the first differing
+    # byte, so its timing leaks the token prefix-by-prefix to anyone who can measure
+    # it. This is the only credential guarding the whole analytics read side.
+    if not hmac.compare_digest(x_analytics_admin or "", admin):
         raise HTTPException(status_code=401, detail="bad admin token")
 
 
