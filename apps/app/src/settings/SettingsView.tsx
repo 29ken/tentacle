@@ -828,6 +828,8 @@ export function SettingsView({
   const setHomeLayout = useHomeLayout((s) => s.setLayout);
   const streakOverride = useStreakOverride((s) => s.value);
   const previewOn = usePreviewStats((s) => s.on);
+  const walletOn = usePreviewStats((s) => s.walletOn);
+  const glimmers = usePreviewStats((s) => s.glimmers);
   const setPreview = usePreviewStats((s) => s.set);
   const setStreakOverride = useStreakOverride((s) => s.setValue);
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
@@ -952,6 +954,51 @@ export function SettingsView({
             </span>
           </div>
           <Toggle checked={previewOn} onChange={(on) => setPreview({ on })} label="Preview panel" />
+        </div>
+        <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+          <div className="row" style={{ gap: 12, alignItems: "flex-start" }}>
+            <div className="settings-row-text">
+              <span className="settings-row-title">Force glimmers</span>
+              <span className="settings-row-sub">
+                Set the purse by hand so Inky's shop can be tried without practising for it. Your record
+                is untouched — switch it off and the real balance comes straight back. Spending still
+                comes off the amount you set.
+              </span>
+            </div>
+            <Toggle checked={walletOn} onChange={(walletOn) => setPreview({ walletOn })} label="Force glimmers" />
+          </div>
+          {/* the amount gets its own line and the four shortcuts theirs: side by
+              side they do not fit a 390px phone, and one wrapped button reads
+              like a primary action rather than a shortcut */}
+          {walletOn && (
+            <>
+              <div className="row" style={{ gap: 10, alignItems: "center" }}>
+                <span aria-hidden="true" style={{ fontSize: 18 }}>
+                  ✦
+                </span>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  step={5}
+                  value={glimmers}
+                  // select on focus: the store clamps as you type, so replacing
+                  // the whole amount beats editing digits
+                  onFocus={(e) => e.currentTarget.select()}
+                  onChange={(e) => setPreview({ glimmers: e.target.value === "" ? 0 : Number(e.target.value) })}
+                  aria-label="Glimmers to hold"
+                  style={{ flex: 1, minWidth: 0 }}
+                />
+              </div>
+              <div className="row" style={{ gap: 8 }}>
+                {[0, 100, 500, 2000].map((n) => (
+                  <button key={n} className="tonal" onClick={() => setPreview({ glimmers: n })} style={{ flex: 1 }}>
+                    {n}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
         </div>
         <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
           <div className="settings-row-text">
