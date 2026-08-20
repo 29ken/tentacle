@@ -156,12 +156,17 @@ const scrim: CSSProperties = {
   placeItems: "center",
   padding: 16,
 };
+// --surface is defined nowhere, so this card used to paint its #1c1c22 fallback in
+// BOTH themes while --text followed the theme — near-black #241b12 ink on a dark
+// charcoal card in light mode, a contrast ratio of 1.00:1. The real tokens are
+// --md-*, and every skin redefines those in both themes; no hex fallback, so a
+// future typo shows up as an unstyled card instead of hiding until light mode.
 const card: CSSProperties = {
   width: "min(420px, 100%)",
   maxHeight: "90vh",
   overflowY: "auto",
-  background: "var(--surface, #1c1c22)",
-  color: "var(--text, #fff)",
+  background: "var(--md-surface-container-high)",
+  color: "var(--md-on-surface)",
   borderRadius: 18,
   padding: 20,
   boxShadow: "0 12px 40px rgba(0,0,0,.4)",
