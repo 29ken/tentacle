@@ -4517,6 +4517,18 @@ html.dark .score-wrap {
   gap: 16px 10px;
 }
 
+/* The profile showcase holds at most three pinned badges, so auto-fill is wrong
+   for it: on a tablet it opens six or seven 96px columns and strands the medals
+   in the left third of the card. Lay out exactly as many columns as there are
+   badges (--showcase-cols, set by ProfileBadges) so the row always spans the
+   card the way it does on a phone — and matches the 3-up slot tray in the picker. */
+.badge-showcase {
+  /* Capped at 260px a cell so a landscape tablet doesn't fling the medals to
+     opposite ends of the card; below that the columns share the row evenly. */
+  grid-template-columns: repeat(var(--showcase-cols, 3), minmax(0, 260px));
+  justify-content: center;
+}
+
 .badge {
   display: flex;
   flex-direction: column;
