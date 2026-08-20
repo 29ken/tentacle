@@ -2377,19 +2377,17 @@ html[data-skin="deep"] .ink-tryon-what {
 html[data-skin="deep"] .ink-tryon-what strong {
   font-weight: 600;
 }
+/* how it comes off, now that no button does it: press what you already own */
+html[data-skin="deep"] .ink-tryon-back {
+  display: block;
+  margin-top: 2px;
+  color: var(--md-on-surface-variant);
+  font-size: 11px;
+}
 html[data-skin="deep"] .ink-tryon-acts {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-html[data-skin="deep"] .ink-tryon-off {
-  padding: 6px 12px;
-  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
-  border-radius: var(--shape-full);
-  background: none;
-  color: inherit;
-  font-size: 12px;
-  cursor: pointer;
 }
 html[data-skin="deep"] .ink-tryon-buy {
   display: inline-flex;
