@@ -8,6 +8,7 @@ import {
   balanceOf,
   earnedGlimmers,
   earnedOnDay,
+  forcedBalance,
   partKey,
   pickerOrder,
   priceOf,
@@ -151,6 +152,15 @@ describe("spending glimmers", () => {
     const rest = order.slice(1);
     const prices = rest.map(priceOf);
     expect([...prices].sort((a, b) => a - b)).toEqual(prices);
+  });
+
+  it("spends a hand-set balance down, and never past empty", () => {
+    // a set amount stands in for what practice EARNED, so buying still visibly
+    // costs — a flat "you have N" would hide the one thing you are testing
+    expect(forcedBalance(300, [])).toBe(300);
+    expect(forcedBalance(300, ["crown"])).toBe(300 - priceOf("crown"));
+    // set less than has already been spent and the purse is empty, not in debt
+    expect(forcedBalance(10, ["crown"])).toBe(0);
   });
 
   it("leaves a row you own outright exactly as it was drawn", () => {
