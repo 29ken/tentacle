@@ -89,7 +89,7 @@ export function SheetPrefsPrompt({ onDone }: { onDone: () => void }) {
                 width: 8,
                 height: 8,
                 borderRadius: "50%",
-                background: sel === s.idx ? "var(--accent, #6a5cff)" : "rgba(128,128,128,.4)",
+                background: sel === s.idx ? "var(--accent)" : "rgba(128,128,128,.4)",
               }}
             />
           ))}
@@ -128,12 +128,17 @@ const scrim: CSSProperties = {
   placeItems: "center",
   padding: 16,
 };
+// --surface is defined nowhere, so this card used to paint its #1c1c22 fallback in
+// BOTH themes while --text followed the theme — near-black #241b12 ink on a dark
+// charcoal card in light mode, a contrast ratio of 1.00:1. The real tokens are
+// --md-*, and every skin redefines those in both themes; no hex fallback, so a
+// future typo shows up as an unstyled card instead of hiding until light mode.
 const card: CSSProperties = {
   width: "min(420px, 100%)",
   maxHeight: "90vh",
   overflowY: "auto",
-  background: "var(--surface, #1c1c22)",
-  color: "var(--text, #fff)",
+  background: "var(--md-surface-container-high)",
+  color: "var(--md-on-surface)",
   borderRadius: 18,
   padding: 20,
   boxShadow: "0 12px 40px rgba(0,0,0,.4)",
@@ -164,8 +169,12 @@ const opt: CSSProperties = {
   fontWeight: 600,
   cursor: "pointer",
 };
+// The fill was rgba(106,92,255,.12) — the #6a5cff purple the dead --accent fallback
+// came from, left over from before the brass palette. It sat inside a border that
+// DID follow --accent, so a selected option was gold-edged and purple-filled in
+// every theme and skin. Derive it from the accent instead, as --glow-hero does.
 const optSelected: CSSProperties = {
   ...opt,
-  border: "2px solid var(--accent, #6a5cff)",
-  background: "rgba(106,92,255,.12)",
+  border: "2px solid var(--accent)",
+  background: "color-mix(in srgb, var(--accent) 12%, transparent)",
 };
