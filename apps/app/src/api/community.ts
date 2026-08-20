@@ -52,6 +52,12 @@ export interface Profile extends CommunityUser {
    *  'student' accounts can only join by code. Optional so a profile cached by an
    *  older client (before roles existed) degrades gracefully. */
   role?: ClassRole;
+  /** Is the account holder an adult? PRIVATE — derived from the birth year the age
+   *  gate collected and only ever returned to the owner, so it says nothing about
+   *  anyone else and never carries the year itself. Absent on an older server and
+   *  on an account that was never age-gated: read it as "not known to be an adult"
+   *  and fail closed, which is what the support note does. */
+  is_adult?: boolean;
 }
 
 /** Everything the inbox knows how to render. The server stores the FACTS, not a

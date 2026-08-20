@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_LOOK } from "./parts.ts";
 import {
   COLORWAYS,
+  EYE_BOXES,
   colorway,
   defaultLook,
   loadLook,
@@ -24,7 +25,25 @@ describe("your Inky", () => {
     expect(new Set(swatches).size).toBe(swatches.length);
     for (const c of COLORWAYS) {
       expect(c.swatch).toMatch(/^#[0-9a-f]{6}$/);
-      expect(c.eyeKey).toBeTruthy();
+      for (const shade of c.lid) expect(shade).toMatch(/^#[0-9a-f]{6}$/);
+    }
+  });
+
+  it("gives every colourway its own lid, so a blink is never the wrong colour", () => {
+    const lids = COLORWAYS.map((c) => c.lid.join());
+    expect(new Set(lids).size).toBe(lids.length);
+  });
+
+  it("puts his eyes in one place for every colour", () => {
+    // the nine renders come off one master, so a colour change must not move
+    // them — a per-colourway table here would be a bug, not a feature
+    const [l, r] = EYE_BOXES;
+    expect(l.x).toBeLessThan(0.5);
+    expect(r.x).toBeGreaterThan(0.5);
+    for (const e of EYE_BOXES) {
+      for (const v of [e.x, e.y, e.w, e.h]) expect(v).toBeGreaterThan(0);
+      expect(e.x + e.w / 2).toBeLessThan(1);
+      expect(e.y + e.h / 2).toBeLessThan(1);
     }
   });
 
