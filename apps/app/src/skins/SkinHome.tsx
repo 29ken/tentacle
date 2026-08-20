@@ -571,9 +571,6 @@ function EmptySea({ signedIn, onSignIn }: { signedIn: boolean; onSignIn: () => v
       }}
     >
       <span className="sk-empty-sea-title">Sign in to meet Inky</span>
-      <span className="sk-empty-sea-sub">
-        He arrives as an egg and grows with everything you practice.
-      </span>
     </button>
   );
 }
