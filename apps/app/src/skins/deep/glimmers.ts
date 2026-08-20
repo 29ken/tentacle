@@ -181,6 +181,17 @@ export function balanceOf(totals: StudioTotals, unlocked: string[]): number {
   return earnedGlimmers(totals) - spentGlimmers(unlocked);
 }
 
+/**
+ * The purse under the testing override: the amount dialled in stands in for
+ * what practice EARNED, so spending still comes off it and the shop can be
+ * watched paying for things — the one behaviour a flat "you have N" would
+ * hide. Never below zero: dial in less than has already been spent and the
+ * answer is an empty purse, not a debt.
+ */
+export function forcedBalance(dialled: number, unlocked: string[]): number {
+  return Math.max(0, dialled - spentGlimmers(unlocked));
+}
+
 interface Wallet {
   unlocked: string[];
 }

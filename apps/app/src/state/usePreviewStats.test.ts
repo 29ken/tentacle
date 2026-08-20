@@ -4,6 +4,7 @@ import {
   HOUR_STOPS,
   STREAK_STOPS,
   TODAY_STOPS,
+  clampGlimmers,
   stopIndex,
   usePreviewStats,
 } from "./usePreviewStats.ts";
@@ -61,5 +62,33 @@ describe("the preview dials", () => {
     usePreviewStats.getState().reset();
     expect(usePreviewStats.getState().on).toBe(false);
     expect(usePreviewStats.getState().hours).not.toBe(250);
+  });
+});
+
+describe("the purse dial", () => {
+  it("is off until asked for, and off separately from the record", () => {
+    expect(usePreviewStats.getState().walletOn).toBe(false);
+    // the whole point of the second switch: faking the record must not quietly
+    // hand out money, or the shop can only ever be seen on a fake player
+    usePreviewStats.getState().set({ on: true });
+    expect(usePreviewStats.getState().walletOn).toBe(false);
+    usePreviewStats.getState().reset();
+    usePreviewStats.getState().set({ walletOn: true });
+    expect(usePreviewStats.getState().on).toBe(false);
+  });
+
+  it("takes any amount typed in, not just a stop", () => {
+    usePreviewStats.getState().set({ walletOn: true, glimmers: 347 });
+    expect(usePreviewStats.getState().glimmers).toBe(347);
+    expect(GLIMMER_STOPS).not.toContain(347); // i.e. this could only be typed
+  });
+
+  it("makes a hand-typed amount sane at the door", () => {
+    expect(clampGlimmers(-5)).toBe(0);
+    expect(clampGlimmers(12.6)).toBe(13);
+    expect(clampGlimmers(Number.NaN)).toBe(0);
+    expect(clampGlimmers(1e9)).toBe(999_999);
+    usePreviewStats.getState().set({ glimmers: -40 });
+    expect(usePreviewStats.getState().glimmers).toBe(0);
   });
 });

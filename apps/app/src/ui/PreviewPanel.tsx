@@ -8,6 +8,10 @@
  *
  * Testing only, and it says so. Turn it on in Settings; nothing here writes
  * practice data, and closing it puts the real record straight back.
+ *
+ * Two independent switches sit at the top — Record and Purse — and a dial is
+ * only shown while the switch that gives it teeth is on, so nothing in the
+ * panel is ever a control that does nothing.
  */
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -42,26 +46,63 @@ function hours(h: number): string {
   return `${h}h`;
 }
 
-/** One labelled slider that moves over a table of meaningful stops. */
+/**
+ * The exact-amount box. It keeps its own draft while you type, because a
+ * controlled field fed straight from a clamped store rewrites what you have
+ * half-typed — clear it to type "350" and the store says 0, which lands as
+ * "0350". The draft is dropped on blur, so what you are left looking at is
+ * always what is actually held.
+ */
+function ExactField({ label, value, onChange }: { label: string; value: number; onChange: (v: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <input
+      className="pv-num"
+      type="number"
+      inputMode="numeric"
+      min={0}
+      step={5}
+      aria-label={label}
+      value={draft ?? String(value)}
+      onFocus={(e) => e.currentTarget.select()}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const n = Number(raw);
+        if (raw !== "" && Number.isFinite(n)) onChange(n);
+      }}
+      onBlur={() => setDraft(null)}
+    />
+  );
+}
+
+/** One labelled slider that moves over a table of meaningful stops — plus, for
+ *  the purse, a box to type the amount straight in. */
 function Dial({
   label,
   stops,
   value,
   format,
   onChange,
+  exact,
 }: {
   label: string;
   stops: number[];
   value: number;
   format: (v: number) => string;
   onChange: (v: number) => void;
+  exact?: boolean;
 }) {
   const i = stopIndex(stops, value);
   return (
     <label className="pv-dial">
       <span className="pv-dial-top">
         <span className="pv-dial-label">{label}</span>
-        <span className="pv-dial-value">{format(stops[i])}</span>
+        {exact ? (
+          <ExactField label={`${label} — exact amount`} value={value} onChange={onChange} />
+        ) : (
+          <span className="pv-dial-value">{format(stops[i])}</span>
+        )}
       </span>
       <input
         type="range"
@@ -112,7 +153,8 @@ export function PreviewPanel() {
     }
   }, [pos]);
 
-  if (!p.on) return null;
+  // either switch puts the panel up: it is the only place the dials live
+  if (!p.on && !p.walletOn) return null;
 
   return createPortal(
     <div
@@ -157,34 +199,64 @@ export function PreviewPanel() {
 
       {!folded && (
         <div className="pv-body">
-          <Dial
-            label="Lifetime"
-            stops={HOUR_STOPS}
-            value={p.hours}
-            format={hours}
-            onChange={(hours) => p.set({ hours })}
-          />
-          <Dial
-            label="Streak"
-            stops={STREAK_STOPS}
-            value={p.streak}
-            format={(v) => `${v}d`}
-            onChange={(streak) => p.set({ streak })}
-          />
-          <Dial
-            label="Today"
-            stops={TODAY_STOPS}
-            value={p.todayMin}
-            format={(v) => `${v}m`}
-            onChange={(todayMin) => p.set({ todayMin })}
-          />
-          <Dial
-            label="Glimmers"
-            stops={GLIMMER_STOPS}
-            value={p.glimmers}
-            format={(v) => `✦${v}`}
-            onChange={(glimmers) => p.set({ glimmers })}
-          />
+          <div className="pv-row" role="group" aria-label="What is being faked">
+            <button
+              className={["pv-chip", p.on ? "is-on" : ""].join(" ")}
+              aria-pressed={p.on}
+              onClick={() => {
+                tapLight();
+                p.set({ on: !p.on });
+              }}
+            >
+              Record
+            </button>
+            <button
+              className={["pv-chip", p.walletOn ? "is-on" : ""].join(" ")}
+              aria-pressed={p.walletOn}
+              onClick={() => {
+                tapLight();
+                p.set({ walletOn: !p.walletOn });
+              }}
+            >
+              Purse
+            </button>
+          </div>
+
+          {p.on && (
+            <>
+              <Dial
+                label="Lifetime"
+                stops={HOUR_STOPS}
+                value={p.hours}
+                format={hours}
+                onChange={(hours) => p.set({ hours })}
+              />
+              <Dial
+                label="Streak"
+                stops={STREAK_STOPS}
+                value={p.streak}
+                format={(v) => `${v}d`}
+                onChange={(streak) => p.set({ streak })}
+              />
+              <Dial
+                label="Today"
+                stops={TODAY_STOPS}
+                value={p.todayMin}
+                format={(v) => `${v}m`}
+                onChange={(todayMin) => p.set({ todayMin })}
+              />
+            </>
+          )}
+          {p.walletOn && (
+            <Dial
+              label="Glimmers"
+              stops={GLIMMER_STOPS}
+              value={p.glimmers}
+              format={(v) => `✦${v}`}
+              onChange={(glimmers) => p.set({ glimmers })}
+              exact
+            />
+          )}
           <div className="pv-row">
             <button className="pv-btn wide" onClick={() => p.reset()}>
               Reset
@@ -193,13 +265,17 @@ export function PreviewPanel() {
               className="pv-btn wide"
               onClick={() => {
                 tapLight();
-                p.set({ on: false });
+                p.set({ on: false, walletOn: false });
               }}
             >
               Use real stats
             </button>
           </div>
-          <p className="pv-note">Display only — no practice data is written.</p>
+          <p className="pv-note">
+            {p.walletOn
+              ? "Display only — no practice data is written. The purse is the amount set here, less what has already been spent."
+              : "Display only — no practice data is written."}
+          </p>
         </div>
       )}
     </div>,
