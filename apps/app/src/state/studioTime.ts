@@ -62,8 +62,44 @@ export function todayMs(totals: StudioTotals, day: string = dayKey()): number {
   return totals.daily[day] ?? 0;
 }
 
+/**
+ * One day's practised time as the whole minutes the ACCOUNT holds.
+ *
+ * This rounding isn't a display choice — it's the resolution practice time has
+ * the moment it leaves the device: the mirror stores whole minutes per day
+ * (state/useStudioStatsSync), and the leaderboard adds those up. Round rather
+ * than floor, because that is what is already stored server-side and the mirror
+ * keeps the MAX per day, so a floored push could never bring a day back down.
+ */
+export function dayMinutes(ms: number): number {
+  return Math.round(Math.max(0, ms) / 60_000);
+}
+
+/**
+ * Whole minutes practised this week — rounded PER DAY, then added up.
+ *
+ * The order of those two steps is the whole point. The leaderboard sums the
+ * account's per-day whole minutes, so a device that instead summed raw ms and
+ * rounded once at the end read a minute low against it: 13.6 + 14.5 minutes is
+ * "28" summed-then-rounded, but 14 + 15 = "29" the way the board counts it, and
+ * the same week showed both numbers on the same phone. Round each day exactly
+ * as the mirror does, and the two are the same number by construction.
+ */
+export function weekMinutes(totals: StudioTotals, d: Date = new Date()): number {
+  return weekDayKeys(d).reduce((sum, k) => sum + dayMinutes(totals.daily[k] ?? 0), 0);
+}
+
+/**
+ * This week's practised time in ms — quantised to `weekMinutes`.
+ *
+ * Four screens show "this week" (the home widget, the skin hero, Karaoke's door
+ * and the Studio) and each formatted this its own way: two floored the total,
+ * one rounded it. That alone could print 28m on one screen and 29m on the next
+ * from one number. Handing them a value that is ALREADY a whole number of
+ * minutes makes every formatter agree — with each other, and with the board.
+ */
 export function weekMs(totals: StudioTotals, d: Date = new Date()): number {
-  return weekDayKeys(d).reduce((sum, k) => sum + (totals.daily[k] ?? 0), 0);
+  return weekMinutes(totals, d) * 60_000;
 }
 
 /**

@@ -17,6 +17,8 @@ import {
   useSavedCopy,
 } from "./shared.tsx";
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
 export function GradesTab({
   token,
   classId,
@@ -62,6 +64,15 @@ export function GradesTab({
     );
   }
 
+  // In a matrix header the date is what sets the column's width, so it goes in
+  // short ("Aug 4") and the full one stays on the header's tooltip. Elsewhere in
+  // the class there's room to print the ISO date in full.
+  const shortDue = (iso: string) => {
+    const [y, m, d] = iso.split("-").map(Number);
+    if (!y || !m || !d) return iso;
+    return `${MONTHS[m - 1]} ${d}`;
+  };
+
   const cellText = (cell: GradebookCell, requiresRecording: boolean) => {
     if (cell.score != null) return String(Math.round(cell.score));
     if (!requiresRecording) return cell.done ? "✓" : "—";
@@ -88,15 +99,22 @@ export function GradesTab({
           Export CSV
         </button>
       </div>
+      {/* Only a column or two fit on a phone, and a touch scroller shows no bar
+          until it moves — so say that the rest is off to the right. */}
+      {book.assignments.length > 1 && (
+        <p className="hint gradebook-swipe">Swipe the table sideways for the rest of the classwork.</p>
+      )}
       <div className="gradebook-scroll">
         <table className="gradebook">
           <thead>
             <tr>
-              <th className="gradebook-student" scope="col" aria-label="Student" />
+              <th className="gradebook-student" scope="col">
+                Student
+              </th>
               {book.assignments.map((a) => (
-                <th key={a.id} scope="col">
+                <th key={a.id} scope="col" title={a.due_at ? `${a.title} · due ${a.due_at}` : a.title}>
                   <span className="gradebook-assignment">{a.title}</span>
-                  {a.due_at && <span className="hint gradebook-due">Due {a.due_at}</span>}
+                  {a.due_at && <span className="hint gradebook-due">Due {shortDue(a.due_at)}</span>}
                 </th>
               ))}
             </tr>
@@ -114,11 +132,14 @@ export function GradesTab({
           <tbody>
             {book.students.map((s) => (
               <tr key={s.user.username}>
-                <th className="gradebook-student" scope="row">
+                <th className="gradebook-student" scope="row" title={s.user.display_name}>
                   <span className="gradebook-name">
                     <ClassAvatar name={s.user.display_name} size={24} url={s.user.avatar} />
                     <span className="gradebook-name-text">
-                      <span className="post-display">{s.user.display_name}</span>
+                      {/* Held inside the pinned column — a long name used to run
+                          straight across the grades beside it, and floated on
+                          top of them once the matrix was scrolled. */}
+                      <span className="post-display gradebook-name-line">{s.user.display_name}</span>
                       {s.average != null && (
                         <span className="hint gradebook-due">avg {Math.round(s.average)}</span>
                       )}
@@ -146,8 +167,16 @@ export function GradesTab({
                       {cellText(cell, col?.requires_recording ?? true)}
                       {/* A hand-marked grade never passes itself off as the
                           engine's, and late work is visible in the book. */}
-                      {cell.overridden && <span aria-label="Marked by hand"> ✎</span>}
-                      {cell.late && <span aria-label="Late"> !</span>}
+                      {cell.overridden && (
+                        <span className="gradebook-mark" aria-label="Marked by hand">
+                          ✎
+                        </span>
+                      )}
+                      {cell.late && (
+                        <span className="gradebook-mark" aria-label="Late">
+                          !
+                        </span>
+                      )}
                     </td>
                   );
                 })}

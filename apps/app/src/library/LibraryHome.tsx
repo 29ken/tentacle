@@ -4,6 +4,7 @@ import type { LibraryScore } from "../api/client.ts";
 import type { ScoreMode } from "./useActiveScore.ts";
 import { useLibraryDocs, type LibraryDoc } from "./useLibraryDocs.ts";
 import { captureFile } from "./importCapture.ts";
+import { askSheetName, defaultSheetName } from "./nameOnSave.ts";
 import { ROOT_TARGET } from "./dragToFolder.ts";
 import { liveParentId } from "./folderNest.ts";
 import { useFolderDrag, type DragItem } from "./useFolderDrag.ts";
@@ -347,12 +348,15 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   // MusicXML/.mxl goes to the server and becomes a gradeable piece in the grid.
   const onImportPick = async (file: File | undefined) => {
     if (!file) return;
+    // Named BEFORE the import runs, while the player is still standing here: the title is
+    // an INPUT to the capture, so there is nothing to write back afterwards and nothing
+    // to undo if the file turns out not to be a score at all. See library/nameOnSave.ts.
+    const title = askSheetName(defaultSheetName(file.name));
     setImporting(true);
     setImportError(null);
     setImportAdded(null);
     try {
       const { pdfMeta } = await import("./pdfjs.ts");
-      const title = file.name.replace(/\.[^.]+$/, "");
       const res = await captureFile(file, { title, source: "file" }, pdfMeta);
       if (res.error) {
         setImportError(res.error);
@@ -379,10 +383,14 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const [savingSheet, setSavingSheet] = useState(false);
   const [sheetError, setSheetError] = useState<string | null>(null);
   const onSaveSheet = async (sheet: FundamentalsSheet) => {
+    // A generated sheet is named before it is stored, like any other save. Its own
+    // systematic name ("A minor scale") is the preset; the title is a plain field of the
+    // spec and the id is content-addressed WITHOUT it, so naming it here is free.
+    const title = askSheetName(sheet.title);
     setSavingSheet(true);
     setSheetError(null);
     try {
-      const saved = await useGeneratedSheets.getState().add(sheet);
+      const saved = await useGeneratedSheets.getState().add({ ...sheet, title });
       if (!saved) {
         // Never report a save we could not make — the reader would open on nothing.
         setSheetError("Couldn't save this sheet on this device. Free up some space and try again.");

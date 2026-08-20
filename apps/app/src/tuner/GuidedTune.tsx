@@ -2,15 +2,19 @@
  * The tuner for someone who doesn't know how to tune yet.
  *
  * The meter says "−32¢", which is the right answer for a player who already
- * knows what to do with it and no answer at all for a beginner. This one shows
- * the WHOLE INSTRUMENT instead, drawn to its real shape in the player's own
- * view (their G on the left): the scroll with its volute ears, the pegbox with
- * the pegs where they actually sit, the fingerboard, the hourglass body with
- * its f-holes, the bridge, and the tailpiece — with the fine tuners on it
- * whenever the player says their instrument has them. One picture, both ends,
- * so a peg correction lights the top and a fine-tuner correction lights the
- * bottom of the same instrument they're holding, with the string highlighted
- * the whole way between.
+ * knows what to do with it and no answer at all for a beginner. This one draws
+ * the TWO ENDS THEY TOUCH instead, in the player's own view (their lowest
+ * string on the left): the scroll and pegbox with the pegs where they actually
+ * sit at the top, the bridge, tailpiece and fine tuners at the bottom, and
+ * open space where the body would be.
+ *
+ * The body is left out on purpose. This screen serves violin, viola, cello and
+ * double bass, and the body is both the part that differs most between them
+ * and the part nobody adjusts — drawing a violin outline would be wrong for
+ * three players in four while pushing the controls off a phone. The scroll,
+ * pegs, bridge and tailpiece are the same objects on all four. Both ends, one
+ * picture: a peg correction lights the top, a fine-tuner correction lights the
+ * bottom, and the string being tuned stays lit the whole way between.
  *
  * Direction is drawn, not spoken, for pegs: a curved arrow beside the head —
  * up-and-over to tighten, down to loosen, mirrored per side. A fine tuner is a
@@ -26,15 +30,26 @@ import type { CSSProperties } from "react";
 import type { StringInstrument } from "../state/useInstrument.ts";
 import { IN_TUNE_CENTS, guidance, stringLabel, type TuneGuidance } from "./guide.ts";
 
-const PRIMARY = "var(--md-sys-color-primary, #7ad0a8)";
+// The meter tuner's own status green (styles.css --grade-*), so the guided one
+// agrees with it, follows the theme, and turns blue under colour-blind mode.
+const PRIMARY = "var(--grade-green, #7ad0a8)";
+const DANGER = "var(--grade-red, #e5484d)";
+const ON_PRIMARY = "#08231a"; // ink on a filled green pill, dark either way
 const WOOD = "#8a5a28";
 const WOOD_EDGE = "#5b3618";
 const CHANNEL = "#241509";
 const EBONY = "#17110c";
+// Ebony is within a few points of the dark theme's own surface, and with the
+// body gone there is no wood behind it to read against. One mid tone does both
+// grounds: it lifts the part off black, and outlines it on paper.
+const EBONY_EDGE = "#4b4139";
 const METAL = "#94a0a9";
-const STRING = "#cbd5dc";
+// Mid steel rather than near-white: the strings have to read on the paper
+// theme too, where a pale grey line all but vanished.
+const STRING = "#a7b2ba";
 const IDLE_PEG = "#3a3430";
 const BRIDGE = "#d8c9a8";
+const BRIDGE_EDGE = "#8d7a55";
 
 export function GuidedTune({
   instrument,
@@ -118,7 +133,8 @@ export function GuidedTune({
       </div>
 
       <div style={{ display: "flex", justifyContent: "center", margin: "8px 0 4px" }}>
-        <Violin
+        <TuningEnds
+          instrumentName={instrument.name}
           strings={strings}
           targetMidi={target.midi}
           action={g == null || g.action === "in-tune" ? null : g.action}
@@ -137,7 +153,7 @@ export function GuidedTune({
               style={{
                 ...barDot,
                 left: `${50 + Math.max(-50, Math.min(50, cents))}%`,
-                background: inTune ? PRIMARY : "var(--danger, #e5484d)",
+                background: inTune ? PRIMARY : DANGER,
               }}
             />
           )}
@@ -175,7 +191,7 @@ export function GuidedTune({
   );
 }
 
-/* ── The instrument, whole, in the player's own view ──────────────────────── */
+/* ── The two ends they actually touch, in the player's own view ─────────── */
 
 /** Peg slots for strings sorted low→high: [bottom-left, top-left, top-right,
  *  bottom-right] — the real arrangement on all four instruments. */
@@ -192,10 +208,13 @@ const NUT_X = [111, 117, 123, 129];
 const BRIDGE_X = [105, 115, 125, 135];
 /** Where each string anchors on the tailpiece (or its fine tuner). */
 const TAIL_X = [102, 114, 126, 138];
-const BRIDGE_Y = 402;
-const TAIL_Y = 456;
+/** Where the fingerboard stub fades out — the top half ends here. */
+const BOARD_END = 200;
+const BRIDGE_Y = 254;
+const TAIL_Y = 308;
 
-function Violin({
+function TuningEnds({
+  instrumentName,
   strings,
   targetMidi,
   action,
@@ -203,6 +222,7 @@ function Violin({
   fineTuners,
   eAlways,
 }: {
+  instrumentName: string;
   strings: { name: string; midi: number }[];
   targetMidi: number;
   action: "tighten" | "loosen" | null;
@@ -216,29 +236,48 @@ function Violin({
   return (
     <svg
       width={250}
-      height={572}
-      viewBox="0 0 240 552"
+      height={421}
+      viewBox="0 0 240 404"
       role="img"
-      aria-label="Your instrument, front on: the pegs at the top, the fine tuners on the tailpiece"
+      aria-label={`Your ${instrumentName}: the pegs at the top, the fine tuners on the tailpiece below`}
     >
-      {/* ── Pegbox first, so the scroll's ears overhang it as they really do. ── */}
-      <path d="M 100 60 L 140 60 L 136 150 L 104 150 Z" fill={WOOD} />
-      <path d="M 108 64 L 132 64 L 129 148 L 111 148 Z" fill={CHANNEL} />
-
-      {/* ── Scroll, copied from the reference construction: two pairs of
-             angular side fins (the volute's turns seen edge-on — upper pair
-             narrower, lower pair wider), a central column with a rounded top
-             that flares downward IN FRONT of the fins, and a rounded foot
-             wider than the pegbox. ── */}
       <defs>
         <linearGradient id="scrollWood" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#9a6a33" />
           <stop offset="55%" stopColor={WOOD} />
           <stop offset="100%" stopColor="#6e401c" />
         </linearGradient>
+        {/* The fingerboard doesn't stop, it runs out of picture — so its stub
+            fades rather than ending on a hard edge that would read as a cut.
+            A mask, not a gradient fill, so the outline fades with the fill. */}
+        <linearGradient id="boardFadeRamp" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#fff" />
+          <stop offset="45%" stopColor="#fff" />
+          <stop offset="100%" stopColor="#000" />
+        </linearGradient>
+        <mask id="boardFade">
+          <rect
+            x={94}
+            y={148}
+            width={52}
+            height={BOARD_END - 148}
+            fill="url(#boardFadeRamp)"
+          />
+        </mask>
       </defs>
-      {/* The fins, behind the column — a shade darker, each with a shadowed
-          underside so the turns read as wound wood, not flat tabs. */}
+
+      {/* ── TOP: the scroll, the pegbox, and the four pegs. ── */}
+
+      {/* Pegbox first, so the scroll's ears overhang it as they really do. */}
+      <path d="M 100 60 L 140 60 L 136 150 L 104 150 Z" fill={WOOD} />
+      <path d="M 108 64 L 132 64 L 129 148 L 111 148 Z" fill={CHANNEL} />
+
+      {/* Scroll, copied from the reference construction: two pairs of angular
+          side fins (the volute's turns seen edge-on — upper pair narrower,
+          lower pair wider), a central column with a rounded top that flares
+          downward IN FRONT of the fins, and a rounded foot wider than the
+          pegbox. The fins sit behind the column — a shade darker, each with a
+          shadowed underside so the turns read as wound wood, not flat tabs. */}
       <g fill="#7c4e21">
         <path d="M 120 14 L 146 18 Q 152 19 152 24 L 152 26 Q 152 31 146 31 L 120 31 Z" />
         <path d="M 120 14 L 94 18 Q 88 19 88 24 L 88 26 Q 88 31 94 31 L 120 31 Z" />
@@ -302,55 +341,47 @@ function Violin({
         );
       })}
 
-      {/* ── Body: upper bout, waist, lower bout — the hourglass that makes it
-             read as a violin and not a lollipop. Drawn before the fingerboard
-             so the board overlays it, as on the instrument. ── */}
+      {/* Nut, and a stub of fingerboard that fades out into the gap. */}
+      <rect x={102} y={148} width={36} height={6} rx={2} fill="#d8cfc0" />
+      <g mask="url(#boardFade)">
+        <path
+          d={`M 103 154 L 137 154 L 139 ${BOARD_END} L 101 ${BOARD_END} Z`}
+          fill={EBONY}
+          stroke={EBONY_EDGE}
+          strokeWidth={1.4}
+        />
+      </g>
+
+      {/* ── BOTTOM: the bridge, the tailpiece, and the fine tuners. ── */}
+
+      {/* Bridge — where the strings change angle on their way to the tailpiece,
+          which is why it stays even though the belly it stood on is gone. It
+          gets its feet and an outline here: alone on empty ground, the bare
+          trapezoid it used to be read as a smudge rather than a bridge. */}
       <path
-        d="M 120 236
-           C 152 236 178 246 190 268
-           C 200 286 200 306 188 322
-           C 174 334 168 344 167 358
-           C 166 372 168 384 176 394
-           C 186 402 202 410 208 430
-           C 216 452 216 484 204 508
-           C 192 532 160 546 120 546
-           C 80 546 48 532 36 508
-           C 24 484 24 452 32 430
-           C 38 410 54 402 64 394
-           C 72 384 74 372 73 358
-           C 72 344 66 334 52 322
-           C 40 306 40 286 50 268
-           C 62 246 88 236 120 236 Z"
-        fill={WOOD}
-        stroke={WOOD_EDGE}
-        strokeWidth={2.5}
+        d={`M 104 ${BRIDGE_Y}
+            L 136 ${BRIDGE_Y}
+            L 140 ${BRIDGE_Y + 22}
+            L 130 ${BRIDGE_Y + 22}
+            L 128 ${BRIDGE_Y + 13}
+            Q 120 ${BRIDGE_Y + 8} 112 ${BRIDGE_Y + 13}
+            L 110 ${BRIDGE_Y + 22}
+            L 100 ${BRIDGE_Y + 22} Z`}
+        fill={BRIDGE}
+        stroke={BRIDGE_EDGE}
+        strokeWidth={1.4}
+        strokeLinejoin="round"
       />
 
-      {/* f-holes, flanking the bridge. */}
-      <g stroke={CHANNEL} strokeWidth={4.5} strokeLinecap="round" fill="none">
-        <path d="M 158 352 C 150 372 152 396 162 424" />
-        <path d="M 82 352 C 90 372 88 396 78 424" />
-      </g>
-      <g fill={CHANNEL}>
-        <circle cx={157} cy={349} r={4.5} />
-        <circle cx={163} cy={427} r={4.5} />
-        <circle cx={83} cy={349} r={4.5} />
-        <circle cx={77} cy={427} r={4.5} />
-      </g>
-
-      {/* Neck + fingerboard, widening toward the body, over the top of it. */}
-      <rect x={102} y={148} width={36} height={6} rx={2} fill="#d8cfc0" />
-      <path d="M 103 154 L 137 154 L 144 336 Q 120 346 96 336 Z" fill={EBONY} />
-
-      {/* Bridge, holding the strings off the belly. */}
-      <path d="M 100 422 L 140 422 L 136 402 L 104 402 Z" fill={BRIDGE} />
-
-      {/* Chin rest, tucked in beside the tailpiece on the lower right. */}
-      <ellipse cx={172} cy={506} rx={33} ry={24} fill={EBONY} stroke="#2c2620" strokeWidth={1.5} />
-
       {/* Tailpiece — and the fine tuners, whenever the player has them. */}
-      <path d="M 96 446 L 144 446 L 134 522 Q 120 534 106 522 Z" fill={EBONY} />
-      <line x1={120} y1={528} x2={120} y2={546} stroke={EBONY} strokeWidth={5} />
+      <path
+        d="M 96 298 L 144 298 L 134 374 Q 120 386 106 374 Z"
+        fill={EBONY}
+        stroke={EBONY_EDGE}
+        strokeWidth={1.4}
+        strokeLinejoin="round"
+      />
+      <line x1={120} y1={382} x2={120} y2={398} stroke={EBONY_EDGE} strokeWidth={5} />
       {strings.map((s, i) => {
         if (!hasScrew(i)) return null;
         const on = s.midi === targetMidi;
@@ -363,12 +394,13 @@ function Violin({
         );
       })}
 
-      {/* ── Strings, full length: nut → bridge → tailpiece. The one being tuned
-             is lit the whole way, so peg connects to string connects to fine
-             tuner on one instrument. ── */}
+      {/* ── Strings, full length: nut → bridge → tailpiece. They cross the gap
+             unbroken, which is what makes two separate drawings read as one
+             instrument — the string being tuned is lit the entire way, so peg
+             connects to string connects to fine tuner. ── */}
       {strings.map((s, i) => {
         const on = s.midi === targetMidi;
-        const anchorY = hasScrew(i) ? TAIL_Y - 5 : 448;
+        const anchorY = hasScrew(i) ? TAIL_Y - 5 : 300;
         return (
           <polyline
             key={s.name}
@@ -441,7 +473,7 @@ function PegHead({
         textAnchor="middle"
         fontSize={12.5}
         fontWeight={700}
-        fill={on ? "#08231a" : "#cfd6da"}
+        fill={on ? ON_PRIMARY : "#cfd6da"}
       >
         {stringLabel(name)}
       </text>
@@ -503,10 +535,10 @@ function FineTunerInset({
   letter: string;
   clockwise: boolean;
 }) {
-  // The inset sits bottom-LEFT — the chin rest owns the lower right — and the
-  // tether line reaches whichever screw it magnifies.
+  // The inset sits to the LEFT of the tailpiece, in the space the body used to
+  // fill, and the tether line reaches whichever screw it magnifies.
   const cx = 44;
-  const cy = 452;
+  const cy = 304;
   const r = 38;
   const sr = 13; // the magnified screw
   const ar = 24; // the rotation arc
@@ -528,7 +560,14 @@ function FineTunerInset({
         strokeDasharray="3 3"
       />
       {/* The zoom circle. */}
-      <circle cx={cx} cy={cy} r={r} fill="#101418" stroke={PRIMARY} strokeWidth={2} />
+      <circle
+        cx={cx}
+        cy={cy}
+        r={r}
+        fill="var(--md-surface-container-highest, #101418)"
+        stroke={PRIMARY}
+        strokeWidth={2}
+      />
       {/* The screw, large: barrel, prong, letter. */}
       <circle cx={cx} cy={cy} r={sr} fill={METAL} />
       <rect x={cx - 2} y={cy - sr - 7} width={4} height={9} rx={1.5} fill={METAL} />
@@ -559,15 +598,15 @@ const chip: CSSProperties = {
   width: 46,
   height: 46,
   borderRadius: "50%",
-  border: "1px solid var(--md-sys-color-outline-variant, #3a4048)",
-  background: "var(--md-sys-color-surface-container-high, #1c2126)",
+  border: "1px solid var(--md-outline-variant, #3a4048)",
+  background: "var(--md-surface-container-high, #1c2126)",
   color: "inherit",
   fontSize: "1.05rem",
   fontWeight: 700,
 };
 const chipOn: CSSProperties = {
   background: PRIMARY,
-  color: "var(--md-sys-color-on-primary, #08231a)",
+  color: ON_PRIMARY,
   borderColor: "transparent",
 };
 const barWrap: CSSProperties = { padding: "0 4px" };
@@ -576,7 +615,7 @@ const barTrack: CSSProperties = {
   display: "block",
   height: 10,
   borderRadius: 5,
-  background: "var(--md-sys-color-surface-container-high, #1c2126)",
+  background: "var(--md-surface-container-high, #1c2126)",
 };
 const barCentre: CSSProperties = {
   position: "absolute",
@@ -584,7 +623,7 @@ const barCentre: CSSProperties = {
   top: -3,
   width: 2,
   height: 16,
-  background: "var(--md-sys-color-outline-variant, #3a4048)",
+  background: "var(--md-outline-variant, #3a4048)",
 };
 const barDot: CSSProperties = {
   position: "absolute",

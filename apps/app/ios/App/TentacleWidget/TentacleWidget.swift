@@ -19,30 +19,96 @@ import WidgetKit
 let appGroupId = "group.com.tentacle.app"
 let snapshotKey = "tentacle.widget.snapshot"
 
-// MARK: - Theme (mirrors styles.css :root / [data-theme="dark"])
+// MARK: - Theme (mirrors styles.css :root and skins/<id>.css)
 
-/// One adaptive theme color that follows the system light/dark setting, so the
-/// widget wears the app's current warm "brass on cream" identity instead of the
-/// old mint-green gallery palette.
-private func themeColor(_ light: (CGFloat, CGFloat, CGFloat), _ dark: (CGFloat, CGFloat, CGFloat)) -> Color {
+let skinKey = "tentacle.widget.skin"
+
+/// The identity the app is currently wearing. Published through the App Group
+/// (see App/WidgetBridgePlugin.swift) so the widget matches the world the
+/// player sees when they open the app, instead of always wearing Classic.
+enum Skin: String {
+    case classic, deep, hall, atelier, nocturne
+}
+
+/// The six tokens every view in this file draws with.
+struct Palette {
+    let accent: Color
+    let onAccent: Color
+    let ink: Color
+    let muted: Color
+    let surface: Color
+    let faint: Color
+}
+
+/// One adaptive color that follows the system light/dark setting. Every skin
+/// ships both halves, exactly as its stylesheet does, so the mode axis keeps
+/// meaning whatever identity is on.
+private func themeColor(_ light: UInt32, _ dark: UInt32) -> Color {
     Color(uiColor: UIColor { trait in
-        let (r, g, b) = trait.userInterfaceStyle == .dark ? dark : light
-        return UIColor(red: r / 255, green: g / 255, blue: b / 255, alpha: 1)
+        let v = trait.userInterfaceStyle == .dark ? dark : light
+        return UIColor(
+            red: CGFloat((v >> 16) & 0xff) / 255,
+            green: CGFloat((v >> 8) & 0xff) / 255,
+            blue: CGFloat(v & 0xff) / 255,
+            alpha: 1
+        )
     })
 }
 
-/// Brand accent — aged brass (#8f6a22) / gold (#cda24a)  (--accent).
-let accent = themeColor((143, 106, 34), (205, 162, 74))
+/// Lifted verbatim from each skin's CSS — in order: --accent, --on-accent,
+/// --md-on-surface, --md-on-surface-variant, --md-surface, --md-outline-variant.
+/// Classic's values are the ones this widget has always used.
+private func palette(for skin: Skin) -> Palette {
+    switch skin {
+    case .classic:
+        return Palette(
+            accent: themeColor(0x8f_6a22, 0xcd_a24a), onAccent: themeColor(0xf4_ecdb, 0x22_1a0e),
+            ink: themeColor(0x24_1b12, 0xef_e6d8), muted: themeColor(0x6e_5f47, 0xa9_9c89),
+            surface: themeColor(0xe8_dbc0, 0x10_0c0a), faint: themeColor(0xcd_bf9f, 0x46_3d31))
+    case .deep:
+        return Palette(
+            accent: themeColor(0x0e_7f74, 0x3f_e0c8), onAccent: themeColor(0xea_faf7, 0x04_211c),
+            ink: themeColor(0x12_262b, 0xdc_ebf2), muted: themeColor(0x47_646a, 0x8f_a9b8),
+            surface: themeColor(0xff_ffff, 0x00_0000), faint: themeColor(0xce_cece, 0x33_3333))
+    case .hall:
+        return Palette(
+            accent: themeColor(0x8a_5e1d, 0xe0_a84e), onAccent: themeColor(0xf7_efdf, 0x24_1703),
+            ink: themeColor(0x24_1a12, 0xf2_e8dc), muted: themeColor(0x6d_5c4b, 0xb3_a293),
+            surface: themeColor(0xec_e2d5, 0x0d_0a09), faint: themeColor(0xcd_bda6, 0x3a_2f28))
+    case .atelier:
+        return Palette(
+            accent: themeColor(0xa1_611a, 0xd9_8e2b), onAccent: themeColor(0xfa_f1e2, 0x2a_1a04),
+            ink: themeColor(0x2c_1d0e, 0xf5_e9d3), muted: themeColor(0x6f_5a3f, 0xb5_a184),
+            surface: themeColor(0xf2_e7d2, 0x14_0d07), faint: themeColor(0xd3_c3a3, 0x3d_3122))
+    case .nocturne:
+        return Palette(
+            accent: themeColor(0x3d_4f86, 0x9f_b6e8), onAccent: themeColor(0xee_f1f9, 0x0a_1226),
+            ink: themeColor(0x1a_2032, 0xe6_ebf7), muted: themeColor(0x55_617e, 0x96_a3c0),
+            surface: themeColor(0xe9_ecf4, 0x06_0911), faint: themeColor(0xc3_cbde, 0x23_2d47))
+    }
+}
+
+/// Resolved per draw rather than threaded through the views: these six tokens
+/// are referenced ~50 times across this file, so passing a palette into every
+/// one of them would dwarf the recolour itself. After the first read
+/// UserDefaults is an in-memory lookup, so this stays cheap.
+private var activePalette: Palette {
+    let raw = UserDefaults(suiteName: appGroupId)?.string(forKey: skinKey)
+    return palette(for: Skin(rawValue: raw ?? "") ?? .classic)
+}
+
+/// Brand accent (--accent).
+var accent: Color { activePalette.accent }
 /// Contrast color drawn on top of `accent` (--on-accent).
-let onAccent = themeColor((244, 236, 219), (34, 26, 14))
-/// Primary text / line ink — warm ink (#241b12) / cream (#efe6d8)  (--md-on-surface).
-let ink = themeColor((36, 27, 18), (239, 230, 216))
+var onAccent: Color { activePalette.onAccent }
+/// Primary text / line ink (--md-on-surface).
+var ink: Color { activePalette.ink }
 /// Muted secondary text (--md-on-surface-variant).
-let muted = themeColor((110, 95, 71), (169, 156, 137))
+var muted: Color { activePalette.muted }
 /// Card / widget background (--md-surface).
-let surface = themeColor((232, 219, 192), (16, 12, 10))
+var surface: Color { activePalette.surface }
 /// Hairline outline for empty dots and checkboxes (--md-outline-variant).
-let faint = themeColor((205, 191, 159), (70, 61, 49))
+var faint: Color { activePalette.faint }
 
 // MARK: - Snapshot (mirrors state/widgetBridge.ts)
 

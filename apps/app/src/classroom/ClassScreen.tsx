@@ -105,11 +105,14 @@ export function ClassroomScreen({
   return (
     <>
       <div className="panel">
-        <div className="row studio-room-bar">
+        {/* Back alone: the hero right below IS the title. A second copy of the
+            name up here only ever landed somewhere odd — flung to the far right
+            by the row's space-between on a tablet, wrapped into a stranded
+            two-line block beside "Back" on a phone. */}
+        <div className="row studio-room-bar class-back-bar">
           <button className="text-btn" onClick={onBack}>
             ‹ Back
           </button>
-          <strong>{cls.name}</strong>
         </div>
         {/* Google Classroom's hero: the class name large on a colour band, with
             the one thing you can change about it parked in the far corner. */}
