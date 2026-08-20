@@ -131,6 +131,7 @@ import {
   type HostState,
 } from "./layout/readerWindow.ts";
 import { dropPage, openLayout, readPage, writePage } from "./pageStore.ts";
+import { RENDER_DEADLINE_MS, withDeadline } from "./renderDeadline.ts";
 import {
   closeReaderSession,
   describeCrash,
@@ -336,6 +337,16 @@ const PRERENDER_POLL_MS = 250;
  * enough that a reader still on page 1 has the walk under way before they turn.
  */
 const PRERENDER_START_DELAY_MS = 1200;
+/**
+ * How many times a page may finish a render having drawn nothing before the reader stops asking
+ * for another pass on its behalf (see the outer `finally` in `renderPage`).
+ *
+ * Small on purpose: the honest reasons a job gives up — a rebuild, a gesture, a release — are
+ * transient and clear within a pass or two, so a handful of retries covers every one of them.
+ * What the bound exists for is the case nobody has thought of yet: without it, one page that can
+ * never draw would ask for reconcile passes for the life of the session.
+ */
+const MAX_BLANK_RETRIES = 4;
 /**
  * How many cached pages may be read back from disk at once (see `pumpDiskRestores`).
  *
@@ -575,6 +586,9 @@ export function PdfReader({
    * (rotate, resize, reopen) or the Retry in the error line clears this.
    */
   const renderFailedRef = useRef<Set<number>>(new Set());
+  /** How many times a page has finished a render job with nothing on screen — the bound on the
+   *  retry nudge in `renderPage`'s outer finally. Cleared with the rest of the per-layout state. */
+  const retryRef = useRef<Map<number, number>>(new Map());
   /**
    * Pages whose cached JPEG would not decode as an `<img>`, so the reader stops caching them.
    *
@@ -1257,6 +1271,19 @@ export function PdfReader({
     setRenderError(null);
     // A fresh decode is a fresh chance for every page (see `renderFailedRef`).
     renderFailedRef.current.clear();
+    /**
+     * AND A FRESH SET OF WORK QUEUES. `chainRef` serialises the jobs for one page so two pdf.js
+     * renders of it can never overlap, and every chain in it belongs to the document being
+     * replaced right here. Keeping them is what stopped a re-decode healing anything: a chain
+     * whose head is a job awaiting the DEAD document never advances, so every job the new decode
+     * queues for that page waits behind a corpse — and a page is marked in flight at request
+     * time, so `renderPlan` answers "skip" for it from then on.
+     *
+     * Dropping the map cannot let two live renders collide: every job still holding the old
+     * document bails at its next `abandoned()` check (the epoch has moved), and pages are
+     * per-document objects, so an old job's `cleanup()` cannot reach the new document's pages.
+     */
+    chainRef.current.clear();
     // Retire the previous scan's disk bookkeeping HERE, in the one effect keyed on `importId`.
     // The build effect that refills it re-runs on page COUNT, so two scans of equal length
     // would otherwise share a page list — see `diskRef`.
@@ -1469,6 +1496,7 @@ export function PdfReader({
     // A rebuild is a fresh chance for a page that failed: the slot is a different size, so the
     // canvas it needs is a different size too. Cheap now that a failed attempt frees itself.
     renderFailedRef.current.clear();
+    retryRef.current.clear();
     noRasterRef.current.clear(); // …and a different size is a different JPEG (see `noRasterRef`)
     const storedPages = openLayout(importId, diskKey)
       .then((stored) => {
@@ -1502,7 +1530,10 @@ export function PdfReader({
         if (cancelled) return;
         let aspect = Math.SQRT2; // A4 fallback if a page's size can't be read
         try {
-          const base = (await doc.getPage(n)).getViewport({ scale: 1 });
+          // Deadlined: this loop runs once per page before ANY of them exist on screen, so a
+          // single await that never settles is a score that never appears at all.
+          const measured = await withDeadline(doc.getPage(n), RENDER_DEADLINE_MS, `measure(${n})`);
+          const base = measured.getViewport({ scale: 1 });
           aspect = base.height / base.width;
         } catch {
           /* keep the fallback */
@@ -1883,7 +1914,9 @@ export function PdfReader({
         if (renderedRef.current.has(n) || inFlightRef.current.has(n)) return resolve(null);
         let canvas: HTMLCanvasElement | null = null;
         try {
-          const pg = await doc.getPage(n);
+          // Deadlined like the live path: a thumbnail that never settles holds one of the
+          // strip's two job slots for the session, and two of those stop it dead.
+          const pg = await withDeadline(doc.getPage(n), RENDER_DEADLINE_MS, `thumb getPage(${n})`);
           pg.cleanup();
           const base = pg.getViewport({ scale: 1 });
           const scale = THUMB_MAX_PX / Math.max(base.width, base.height);
@@ -1893,7 +1926,10 @@ export function PdfReader({
           canvas.height = Math.max(1, Math.round(vp.height));
           const ctx = canvas.getContext("2d");
           if (!ctx) return resolve(null);
-          await pg.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
+          const thumbTask = pg.render({ canvas, canvasContext: ctx, viewport: vp });
+          await withDeadline(thumbTask.promise, RENDER_DEADLINE_MS, `thumb render(${n})`, () =>
+            thumbTask.cancel(),
+          );
           resolve(await createImageBitmap(canvas));
         } catch {
           resolve(null);
@@ -2278,224 +2314,270 @@ export function PdfReader({
     inFlightRef.current.add(n);
     const epoch = decodeEpochRef.current; // this job belongs to THIS decode — see `decodeEpochRef`
     queue(n, async () => {
-      const doc = docRef.current;
-      // Bail ONLY if the document went away or this wrapper belongs to a superseded
-      // layout. Never bail on "it looks far now": reconcile owns that decision, and a
-      // request dropped here would have nothing left to re-issue it.
-      // Un-claim on the way out: this return used to leave `n` in `renderedRef` with nothing
-      // behind it, and `renderPage` refuses to retry a claimed page — a permanent blank. The
-      // self-heal in `reconcile` would now catch it either way, but a path that can leave a
-      // false claim should not exist in the first place.
-      if (!doc || wrappersRef.current[n - 1] !== wrapper) {
-        renderedRef.current.delete(n);
-        return;
-      }
       /**
-       * Should this job stop before it spends anything more, or attaches anything at all?
+       * THE OUTER FINALLY IS LOAD-BEARING — see it at the bottom of this job.
        *
-       * TWO ways a job outlives the request that started it, and only one used to be checked:
+       * A page is marked in flight at REQUEST time, and two of the guards below return before
+       * the inner `try` is entered, so on those paths the inner `finally` never ran and the page
+       * stayed in `inFlightRef` for the life of the session. That is a permanently blank page,
+       * and a silent one: `renderPlan` answers "skip" for an in-flight page, reconcile's
+       * self-heal deliberately EXEMPTS in-flight pages, the filmstrip refuses to thumbnail one,
+       * and `prerenderQuiet` waits on `inFlightRef.size > 0` — so the background walk stops for
+       * every remaining page too.
        *
-       * 1. A GESTURE started between this job being QUEUED and it reaching the head of its chain —
-       *    or between two of its awaits (Bug B). The guard in `renderPage` is checked at request
-       *    time only, and `queue` means a job can sit behind another for a second before it runs,
-       *    so without a re-check here a pinch is still met with a fresh rasterisation. Dropping
-       *    the page from `renderedRef` is what makes this recoverable: the gesture-end reconcile
-       *    sees it as unrendered and re-requests it.
-       *
-       * 2. `release(n)` dropped this page's claim while the job was awaiting something that CANNOT
-       *    be cancelled — `doc.getPage(n)`, which is not in
-       *    `tasksRef`, which only exists once `pg.render()` has been called. That is the ordinary
-       *    non-gesture case: settle on page 1, which queues cold ~1s renders for 1-3, then swipe
-       *    to page 5 before they land. `release` cancelled nothing, and the job went on to attach
-       *    a full ~20MB canvas to a page whose claim was gone — invisible to BOTH mechanisms that
-       *    free canvases (`stalePages` and reconcile's release loop iterate `renderedRef`), so it
-       *    could never be released again. Replaying the reported case gave 122MB of live canvases
-       *    against a 64MB budget; the budget was simply not enforced over the DOM.
-       *
-       *    So the CLAIM is the job's licence to draw: if it is gone, this job was cancelled by a
-       *    mechanism that had no other way to reach it, and it must free what it allocated and
-       *    stop. It does NOT delete the claim (case 1 and the wrapper check do) — there is
-       *    nothing of ours left in the set to delete, and a later `renderPage(n)` may already
-       *    have re-claimed it for a job that IS wanted.
+       * The guard that leaks is the ordinary one, "this wrapper belongs to a superseded layout",
+       * which is what EVERY rebuild produces: a rotation, a resize, a spread toggle, or the
+       * re-decode the reader performs to recover from a failure. The recovery path was leaking
+       * the very state that made recovery impossible.
        */
-      const abandoned = (): boolean => {
-        // A superseded DECODE: the document this job was reading has been replaced (see
-        // `decodeEpochRef`). Nothing it holds is about the document on screen any more.
-        if (epoch !== decodeEpochRef.current) {
-          renderedRef.current.delete(n);
-          return true;
-        }
-        // A superseded layout: the wrapper we were asked to fill is no longer in the document.
-        if (wrappersRef.current[n - 1] !== wrapper) {
-          renderedRef.current.delete(n);
-          return true;
-        }
-        if (gestureActiveRef.current) {
-          renderedRef.current.delete(n);
-          return true;
-        }
-        return !renderedRef.current.has(n);
-      };
-      if (abandoned()) return;
-      /**
-       * Hoisted so the catch can hand them back.
-       *
-       * Both used to be `const`s inside the try, which meant a render that THREW left its
-       * full-page canvas (~20MB of backing store, which iOS keeps charged until a GC that may
-       * arrive after the memory killer) and pdf.js's decoded page image (~35MB) alive with
-       * nothing holding a reference that could free them. The background walk had always got
-       * this right in its `finally`; the live path leaked one page's worth of memory per
-       * failure — and, before `renderFailedRef`, it failed again on the very next scroll event.
-       * `orphan` is the canvas while it is still OURS: it is cleared the instant the DOM takes
-       * ownership, so the finally can never zero a canvas that is on screen.
-       */
-      let pg: Awaited<ReturnType<PdfDoc["getPage"]>> | null = null;
-      let orphan: HTMLCanvasElement | null = null;
-      let failed = false;
       try {
-        // A raster appeared while this job waited its turn on the chain — the persistent img
-        // is this page's display, and rendering it again is exactly what `renderPlan` exists
-        // to forbid. Un-claim and stop; the next reconcile pass attaches the img. (The old
-        // restore-into-a-canvas fast path lived here; the img made it obsolete — a revisited
-        // page no longer has a render job at all.)
-        if (rasterRef.current.has(n)) {
+        const doc = docRef.current;
+        // Bail ONLY if the document went away or this wrapper belongs to a superseded
+        // layout. Never bail on "it looks far now": reconcile owns that decision, and a
+        // request dropped here would have nothing left to re-issue it.
+        // Un-claim on the way out: this return used to leave `n` in `renderedRef` with nothing
+        // behind it, and `renderPage` refuses to retry a claimed page — a permanent blank. The
+        // self-heal in `reconcile` would now catch it either way, but a path that can leave a
+        // false claim should not exist in the first place.
+        if (!doc || wrappersRef.current[n - 1] !== wrapper) {
           renderedRef.current.delete(n);
-          return;
-        }
-        pg = await doc.getPage(n);
-        // Last chance before the expensive part: getPage can itself await a network/worker fetch,
-        // and a pinch that began — or a `release(n)` that landed — during it must not be answered
-        // with a rasterisation. This is the await the reported repro sits in: the swipe to page 5
-        // releases pages 1-3 while they are exactly here.
-        if (abandoned()) return;
-        // pdf.js's decoded image objects do not survive a previous render, so a FIRST
-        // render must start from a clean page state or it draws a blank white page.
-        // Sequenced inside the queue, so this can never land on top of a live render.
-        pg.cleanup();
-        const base = pg.getViewport({ scale: 1 });
-        // Fit the page to its slot, then back off if that would exceed the platform's
-        // canvas budget (see MAX_CANVAS_PX) — a softer page beats a blank one.
-        let scale = (cssW / base.width) * dpr;
-        const px = base.width * scale * (base.height * scale);
-        if (px > MAX_CANVAS_PX) scale *= Math.sqrt(MAX_CANVAS_PX / px);
-        const vp = pg.getViewport({ scale });
-        const canvas = document.createElement("canvas");
-        orphan = canvas; // ours until it is attached below
-        canvas.width = Math.ceil(vp.width);
-        canvas.height = Math.ceil(vp.height);
-        Object.assign(canvas.style, { width: "100%", height: "100%", display: "block" });
-        const ctx = canvas.getContext("2d");
-        if (!ctx) throw new Error("no 2d context");
-        const task = pg.render({ canvas, canvasContext: ctx, viewport: vp });
-        tasksRef.current.set(n, task);
-        await task.promise;
-        // Released (or superseded, or pinched) while the raster ran. `pg.render()` is cancellable
-        // and `release` does cancel it, but a task that had already FINISHED when the cancel
-        // arrived resolves normally — so the last word on whether to attach ~20MB to the DOM is
-        // taken here, after the await, not before it. Discard rather than attach: the reconcile
-        // that released this page decided it is not wanted, and attaching now would put a canvas
-        // beyond the budget onto a page nothing is tracking.
-        if (abandoned()) {
-          discardCanvas(canvas);
           return;
         }
         /**
-         * NEVER swap the canvas in while the scroller is moving. This was the one DOM write in
-         * the container that did not wait for rest (`reconcile` is gated, `attachRasterImg`'s
-         * swap declines and re-issues) — and a cold render finishing under a live page turn is a
-         * mid-momentum subtree swap, which WebKit answers by ABANDONING the snap animation: the
-         * turn froze half-way between two pages, at whatever moment the raster happened to land.
-         * Park instead: keep the finished canvas, wait for the watchdog's `done()` to wake this
-         * job at rest, then re-check the claim and attach. The page is still in `inFlightRef`
-         * while parked, so reconcile's self-heal leaves the claim alone, `renderPlan` refuses a
-         * duplicate job, and `release()` still cancels us through the claim check on wake.
+         * Should this job stop before it spends anything more, or attaches anything at all?
+         *
+         * TWO ways a job outlives the request that started it, and only one used to be checked:
+         *
+         * 1. A GESTURE started between this job being QUEUED and it reaching the head of its chain —
+         *    or between two of its awaits (Bug B). The guard in `renderPage` is checked at request
+         *    time only, and `queue` means a job can sit behind another for a second before it runs,
+         *    so without a re-check here a pinch is still met with a fresh rasterisation. Dropping
+         *    the page from `renderedRef` is what makes this recoverable: the gesture-end reconcile
+         *    sees it as unrendered and re-requests it.
+         *
+         * 2. `release(n)` dropped this page's claim while the job was awaiting something that CANNOT
+         *    be cancelled — `doc.getPage(n)`, which is not in
+         *    `tasksRef`, which only exists once `pg.render()` has been called. That is the ordinary
+         *    non-gesture case: settle on page 1, which queues cold ~1s renders for 1-3, then swipe
+         *    to page 5 before they land. `release` cancelled nothing, and the job went on to attach
+         *    a full ~20MB canvas to a page whose claim was gone — invisible to BOTH mechanisms that
+         *    free canvases (`stalePages` and reconcile's release loop iterate `renderedRef`), so it
+         *    could never be released again. Replaying the reported case gave 122MB of live canvases
+         *    against a 64MB budget; the budget was simply not enforced over the DOM.
+         *
+         *    So the CLAIM is the job's licence to draw: if it is gone, this job was cancelled by a
+         *    mechanism that had no other way to reach it, and it must free what it allocated and
+         *    stop. It does NOT delete the claim (case 1 and the wrapper check do) — there is
+         *    nothing of ours left in the set to delete, and a later `renderPage(n)` may already
+         *    have re-claimed it for a job that IS wanted.
          */
-        while (scrollingRef.current) {
-          await new Promise<void>((wake) => settleWaitersRef.current.push(wake));
+        const abandoned = (): boolean => {
+          // A superseded DECODE: the document this job was reading has been replaced (see
+          // `decodeEpochRef`). Nothing it holds is about the document on screen any more.
+          if (epoch !== decodeEpochRef.current) {
+            renderedRef.current.delete(n);
+            return true;
+          }
+          // A superseded layout: the wrapper we were asked to fill is no longer in the document.
+          if (wrappersRef.current[n - 1] !== wrapper) {
+            renderedRef.current.delete(n);
+            return true;
+          }
+          if (gestureActiveRef.current) {
+            renderedRef.current.delete(n);
+            return true;
+          }
+          return !renderedRef.current.has(n);
+        };
+        if (abandoned()) return;
+        /**
+         * Hoisted so the catch can hand them back.
+         *
+         * Both used to be `const`s inside the try, which meant a render that THREW left its
+         * full-page canvas (~20MB of backing store, which iOS keeps charged until a GC that may
+         * arrive after the memory killer) and pdf.js's decoded page image (~35MB) alive with
+         * nothing holding a reference that could free them. The background walk had always got
+         * this right in its `finally`; the live path leaked one page's worth of memory per
+         * failure — and, before `renderFailedRef`, it failed again on the very next scroll event.
+         * `orphan` is the canvas while it is still OURS: it is cleared the instant the DOM takes
+         * ownership, so the finally can never zero a canvas that is on screen.
+         */
+        let pg: Awaited<ReturnType<PdfDoc["getPage"]>> | null = null;
+        let orphan: HTMLCanvasElement | null = null;
+        let failed = false;
+        try {
+          // A raster appeared while this job waited its turn on the chain — the persistent img
+          // is this page's display, and rendering it again is exactly what `renderPlan` exists
+          // to forbid. Un-claim and stop; the next reconcile pass attaches the img. (The old
+          // restore-into-a-canvas fast path lived here; the img made it obsolete — a revisited
+          // page no longer has a render job at all.)
+          if (rasterRef.current.has(n)) {
+            renderedRef.current.delete(n);
+            return;
+          }
+          pg = await withDeadline(doc.getPage(n), RENDER_DEADLINE_MS, `getPage(${n})`);
+          // Last chance before the expensive part: getPage can itself await a network/worker fetch,
+          // and a pinch that began — or a `release(n)` that landed — during it must not be answered
+          // with a rasterisation. This is the await the reported repro sits in: the swipe to page 5
+          // releases pages 1-3 while they are exactly here.
+          if (abandoned()) return;
+          // pdf.js's decoded image objects do not survive a previous render, so a FIRST
+          // render must start from a clean page state or it draws a blank white page.
+          // Sequenced inside the queue, so this can never land on top of a live render.
+          pg.cleanup();
+          const base = pg.getViewport({ scale: 1 });
+          // Fit the page to its slot, then back off if that would exceed the platform's
+          // canvas budget (see MAX_CANVAS_PX) — a softer page beats a blank one.
+          let scale = (cssW / base.width) * dpr;
+          const px = base.width * scale * (base.height * scale);
+          if (px > MAX_CANVAS_PX) scale *= Math.sqrt(MAX_CANVAS_PX / px);
+          const vp = pg.getViewport({ scale });
+          const canvas = document.createElement("canvas");
+          orphan = canvas; // ours until it is attached below
+          canvas.width = Math.ceil(vp.width);
+          canvas.height = Math.ceil(vp.height);
+          Object.assign(canvas.style, { width: "100%", height: "100%", display: "block" });
+          const ctx = canvas.getContext("2d");
+          if (!ctx) throw new Error("no 2d context");
+          const task = pg.render({ canvas, canvasContext: ctx, viewport: vp });
+          tasksRef.current.set(n, task);
+          await withDeadline(task.promise, RENDER_DEADLINE_MS, `render(${n})`, () => task.cancel());
+          // Released (or superseded, or pinched) while the raster ran. `pg.render()` is cancellable
+          // and `release` does cancel it, but a task that had already FINISHED when the cancel
+          // arrived resolves normally — so the last word on whether to attach ~20MB to the DOM is
+          // taken here, after the await, not before it. Discard rather than attach: the reconcile
+          // that released this page decided it is not wanted, and attaching now would put a canvas
+          // beyond the budget onto a page nothing is tracking.
           if (abandoned()) {
             discardCanvas(canvas);
             return;
           }
-        }
-        // Swap in ONLY once it is fully drawn. Attaching the canvas up front meant the
-        // page showed an empty white rectangle for as long as the scan took to decode.
-        const outgoing = canvasHost.querySelector("canvas");
-        canvasHost.replaceChildren(canvas);
-        orphan = null; // on screen now — the DOM owns it, and the finally must not zero it
-        // Free the placeholder we just displaced (see `discardCanvas`).
-        discardCanvas(outgoing as HTMLCanvasElement | null);
-        paintedRef.current.add(n); // this host now holds pixels — see the reconcile sweep
-        // Keep the pixels so this page never has to be decoded again this session.
-        // Encoding a ~5MP canvas to JPEG costs real main-thread time, so wait for a
-        // quiet moment: the page is already on screen, and the cache only pays off the
-        // NEXT time this page is visited.
-        // "Idle" is not "not during a gesture": requestIdleCallback fires on its own schedule
-        // (and the Safari fallback is a flat 200ms timer, which is worse — deterministically
-        // mid-pinch), and a ~5MP toBlob is tens of ms of SYNCHRONOUS main thread. So re-check on
-        // arrival and wait for another quiet moment instead (Bug B). Bounded, because the cache
-        // is only an optimisation: after a few deferrals give up and let the page re-decode next
-        // visit rather than spin idle callbacks for the life of the session.
-        let encodeTries = 0;
-        const encode = (): void => {
-          // The page was released (or the layout rebuilt) while this encode waited for a quiet
-          // moment, so its canvas has been detached and ZEROED by `discardCanvas`. Encoding it
-          // now would cache a 0×0 blob as this page's pixels, and the next visit would restore
-          // that — a blank page, cached, for the rest of the session. Bail: the cache is only an
-          // optimisation, and losing this entry costs one re-decode. (This hazard is created by
-          // the eager zeroing; before it, the canvas merely lingered.)
-          if (!canvas.isConnected || canvas.width === 0) return;
-          if (gestureActiveRef.current) {
-            if (++encodeTries > MAX_ENCODE_DEFERRALS) return;
-            idle(encode);
-            return;
+          /**
+           * NEVER swap the canvas in while the scroller is moving. This was the one DOM write in
+           * the container that did not wait for rest (`reconcile` is gated, `attachRasterImg`'s
+           * swap declines and re-issues) — and a cold render finishing under a live page turn is a
+           * mid-momentum subtree swap, which WebKit answers by ABANDONING the snap animation: the
+           * turn froze half-way between two pages, at whatever moment the raster happened to land.
+           * Park instead: keep the finished canvas, wait for the watchdog's `done()` to wake this
+           * job at rest, then re-check the claim and attach. The page is still in `inFlightRef`
+           * while parked, so reconcile's self-heal leaves the claim alone, `renderPlan` refuses a
+           * duplicate job, and `release()` still cancels us through the claim check on wake.
+           */
+          while (scrollingRef.current) {
+            await new Promise<void>((wake) => settleWaitersRef.current.push(wake));
+            if (abandoned()) {
+              discardCanvas(canvas);
+              return;
+            }
           }
-          canvas.toBlob(
-            (blob) => {
-              if (!blob) return;
-              putRaster(n, blob); // into the LRU'd cache; the img shows these pixels from now on
-            },
-            "image/jpeg",
-            0.92,
-          );
-        };
-        idle(encode);
-      } catch (e) {
-        renderedRef.current.delete(n); // let it retry when it scrolls back into view
-        // Cancelling a render (releaseFarPages) rejects with RenderingCancelledException —
-        // routine bookkeeping, not a failure worth showing anyone.
-        const cancelled = e instanceof Error && e.name === "RenderingCancelledException";
-        // A throw from a superseded decode is the sound of that document being torn down, not
-        // a page that cannot be drawn — see `decodeEpochRef`.
-        if (!cancelled && epoch === decodeEpochRef.current) {
-          failed = true;
-          renderFailedRef.current.add(n); // one attempt per page — see `renderFailedRef`
-          // Don't fail silently: a swallowed error here is indistinguishable from a blank
-          // page, which is precisely what made the empty-scan bug so hard to place.
-          console.warn(`[PdfReader] page ${n} failed to render`, e);
-          const why = e instanceof Error ? e.message : "render failed";
-          setRenderError((prev) => prev ?? why);
-          noteRenderFailure(why);
+          // Swap in ONLY once it is fully drawn. Attaching the canvas up front meant the
+          // page showed an empty white rectangle for as long as the scan took to decode.
+          const outgoing = canvasHost.querySelector("canvas");
+          canvasHost.replaceChildren(canvas);
+          orphan = null; // on screen now — the DOM owns it, and the finally must not zero it
+          // Free the placeholder we just displaced (see `discardCanvas`).
+          discardCanvas(outgoing as HTMLCanvasElement | null);
+          paintedRef.current.add(n); // this host now holds pixels — see the reconcile sweep
+          // Keep the pixels so this page never has to be decoded again this session.
+          // Encoding a ~5MP canvas to JPEG costs real main-thread time, so wait for a
+          // quiet moment: the page is already on screen, and the cache only pays off the
+          // NEXT time this page is visited.
+          // "Idle" is not "not during a gesture": requestIdleCallback fires on its own schedule
+          // (and the Safari fallback is a flat 200ms timer, which is worse — deterministically
+          // mid-pinch), and a ~5MP toBlob is tens of ms of SYNCHRONOUS main thread. So re-check on
+          // arrival and wait for another quiet moment instead (Bug B). Bounded, because the cache
+          // is only an optimisation: after a few deferrals give up and let the page re-decode next
+          // visit rather than spin idle callbacks for the life of the session.
+          let encodeTries = 0;
+          const encode = (): void => {
+            // The page was released (or the layout rebuilt) while this encode waited for a quiet
+            // moment, so its canvas has been detached and ZEROED by `discardCanvas`. Encoding it
+            // now would cache a 0×0 blob as this page's pixels, and the next visit would restore
+            // that — a blank page, cached, for the rest of the session. Bail: the cache is only an
+            // optimisation, and losing this entry costs one re-decode. (This hazard is created by
+            // the eager zeroing; before it, the canvas merely lingered.)
+            if (!canvas.isConnected || canvas.width === 0) return;
+            if (gestureActiveRef.current) {
+              if (++encodeTries > MAX_ENCODE_DEFERRALS) return;
+              idle(encode);
+              return;
+            }
+            canvas.toBlob(
+              (blob) => {
+                if (!blob) return;
+                putRaster(n, blob); // into the LRU'd cache; the img shows these pixels from now on
+              },
+              "image/jpeg",
+              0.92,
+            );
+          };
+          idle(encode);
+        } catch (e) {
+          renderedRef.current.delete(n); // let it retry when it scrolls back into view
+          // Cancelling a render (releaseFarPages) rejects with RenderingCancelledException —
+          // routine bookkeeping, not a failure worth showing anyone.
+          const cancelled = e instanceof Error && e.name === "RenderingCancelledException";
+          // A throw from a superseded decode is the sound of that document being torn down, not
+          // a page that cannot be drawn — see `decodeEpochRef`.
+          if (!cancelled && epoch === decodeEpochRef.current) {
+            failed = true;
+            renderFailedRef.current.add(n); // one attempt per page — see `renderFailedRef`
+            // Don't fail silently: a swallowed error here is indistinguishable from a blank
+            // page, which is precisely what made the empty-scan bug so hard to place.
+            console.warn(`[PdfReader] page ${n} failed to render`, e);
+            const why = e instanceof Error ? e.message : "render failed";
+            setRenderError((prev) => prev ?? why);
+            noteRenderFailure(why);
+          }
+        } finally {
+          tasksRef.current.delete(n);
+          // The job has settled, however it ended. The page's claim in `renderedRef` becomes
+          // checkable against the DOM once the OUTER finally drops it from `inFlightRef`, and the
+          // self-heal in `reconcile` may judge it then (see `stalePages` — an in-flight page is
+          // deliberately exempt).
+          // Hand back everything this job allocated but never put on screen. On the happy path
+          // `orphan` is already null (the DOM owns the canvas) and the page keeps its decoded
+          // images for the next render; on a failure BOTH are ours to free, and freeing them is
+          // what keeps a document of unrenderable pages from being an out-of-memory crash.
+          discardCanvas(orphan);
+          orphan = null;
+          if (failed) {
+            try {
+              pg?.cleanup(); // ~35MB of decoded page image, for a page that drew nothing
+            } catch {
+              /* best effort — a page we cannot reach is a page we cannot leak */
+            }
+          }
+          pg = null;
         }
       } finally {
-        tasksRef.current.delete(n);
-        // The job has settled, however it ended. From here the page's claim in `renderedRef` is
-        // checkable against the DOM, so the self-heal in `reconcile` may judge it (see
-        // `stalePages` — an in-flight page is deliberately exempt).
+        // The release no guard above can skip — see the note where this try opens.
         inFlightRef.current.delete(n);
-        // Hand back everything this job allocated but never put on screen. On the happy path
-        // `orphan` is already null (the DOM owns the canvas) and the page keeps its decoded
-        // images for the next render; on a failure BOTH are ours to free, and freeing them is
-        // what keeps a document of unrenderable pages from being an out-of-memory crash.
-        discardCanvas(orphan);
-        orphan = null;
-        if (failed) {
-          try {
-            pg?.cleanup(); // ~35MB of decoded page image, for a page that drew nothing
-          } catch {
-            /* best effort — a page we cannot reach is a page we cannot leak */
-          }
+        /**
+         * AND IF IT DREW NOTHING, ASK FOR ANOTHER PASS.
+         *
+         * Every guard in this job can end it without pixels — a superseded wrapper, a claim
+         * released while it waited, a gesture, a superseded decode. Each is correct alone, and
+         * each was written assuming the reader would come back round, because `reconcile`
+         * re-derives the whole window and re-requests whatever is missing. But `reconcile` is
+         * driven by SCROLL: at rest there is no next pass, so a job that quietly gave up leaves
+         * its page blank until the reader moves — on the last page of a score, until they turn
+         * back; after a re-decode, for every page at once, so the recovery drew nothing at all.
+         *
+         * Bounded per page so this can never become a spin (see `MAX_BLANK_RETRIES`).
+         */
+        const drewNothing =
+          !paintedRef.current.has(n) &&
+          !renderedRef.current.has(n) &&
+          !renderFailedRef.current.has(n) &&
+          wrappersRef.current[n - 1] === wrapper;
+        if (drewNothing) {
+          const tries = (retryRef.current.get(n) ?? 0) + 1;
+          retryRef.current.set(n, tries);
+          if (tries <= MAX_BLANK_RETRIES) nudgeReconcile();
+        } else {
+          retryRef.current.delete(n);
         }
-        pg = null;
       }
     });
   };
@@ -2594,7 +2676,9 @@ export function PdfReader({
         try {
           const cssW = Number(wrapper.dataset.cssw) || slotWRef.current;
           const dpr = dprRef.current;
-          pg = await doc.getPage(n);
+          // Deadlined like the live path: the walk is strictly one page at a time, so one
+          // await that never settles ends the whole background pass for the session.
+          pg = await withDeadline(doc.getPage(n), RENDER_DEADLINE_MS, `walk getPage(${n})`);
           if (token.stop) {
             resolve("not-now");
             return;
@@ -2614,7 +2698,9 @@ export function PdfReader({
           if (!ctx) throw new Error("no 2d context");
           const task = pg.render({ canvas, canvasContext: ctx, viewport: vp });
           tasksRef.current.set(n, task);
-          await task.promise;
+          await withDeadline(task.promise, RENDER_DEADLINE_MS, `walk render(${n})`, () =>
+            task.cancel(),
+          );
           if (token.stop || diskRef.current !== at) {
             resolve("not-now");
             return;
@@ -2994,7 +3080,17 @@ export function PdfReader({
       // Re-check: the doc may have been closed while this waited its turn on the chain.
       if (docRef.current !== doc) return;
       try {
-        (await doc.getPage(n)).cleanup();
+        // DEADLINED, and this one is not housekeeping paranoia — it is the await that wedged
+        // the reader. It sits on the page's shared `queue` chain, so on a document whose worker
+        // has died it never settles and every later job for that page queues behind it FOR
+        // EVER: the page is marked in flight at request time, its render never even starts, and
+        // `renderPlan` answers "skip" from then on.
+        const stale = await withDeadline(
+          doc.getPage(n),
+          RENDER_DEADLINE_MS,
+          `cleanup getPage(${n})`,
+        );
+        stale.cleanup();
       } catch {
         /* best-effort — a page we cannot reach is a page we cannot leak */
       }
@@ -4894,7 +4990,7 @@ export function PdfReader({
         try {
           const doc = docRef.current;
           if (!doc) throw new Error("document closed");
-          const pg = await doc.getPage(n);
+          const pg = await withDeadline(doc.getPage(n), RENDER_DEADLINE_MS, `export getPage(${n})`);
           pg.cleanup();
           const base = pg.getViewport({ scale: 1 });
           const box = exportPageSize(base.width, base.height, longEdgePx);
@@ -4904,7 +5000,10 @@ export function PdfReader({
           const ctx = canvas.getContext("2d");
           if (ctx) {
             const vp = pg.getViewport({ scale: box.width / base.width });
-            await pg.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
+            const exportTask = pg.render({ canvas, canvasContext: ctx, viewport: vp });
+            await withDeadline(exportTask.promise, RENDER_DEADLINE_MS, `export render(${n})`, () =>
+              exportTask.cancel(),
+            );
           }
           resolve(canvas);
         } catch (err) {
@@ -4979,7 +5078,9 @@ export function PdfReader({
     let iw = 612;
     let ih = 792;
     if (doc && first) {
-      const vp = (await doc.getPage(first.src)).getViewport({ scale: 1 });
+      const vp = (
+        await withDeadline(doc.getPage(first.src), RENDER_DEADLINE_MS, "export measure")
+      ).getViewport({ scale: 1 });
       iw = vp.width * (first.crop?.w ?? 1);
       ih = vp.height * (first.crop?.h ?? 1);
     }
@@ -5086,12 +5187,18 @@ export function PdfReader({
         pageCount: numPages,
         pageSize: (n) =>
           queued(n, async () => {
-            const vp = (await doc.getPage(n)).getViewport({ scale: 1 });
+            const vp = (
+              await withDeadline(doc.getPage(n), RENDER_DEADLINE_MS, `export measure(${n})`)
+            ).getViewport({ scale: 1 });
             return { width: vp.width, height: vp.height };
           }),
         renderPage: (n, px) =>
           queued(n, async () => {
-            const pg = await doc.getPage(n);
+            const pg = await withDeadline(
+              doc.getPage(n),
+              RENDER_DEADLINE_MS,
+              `export getPage(${n})`,
+            );
             // Same reasoning as the reader's own path: pdf.js's decoded image objects do
             // not survive a previous render, so start from a clean page state.
             pg.cleanup();
@@ -5102,7 +5209,13 @@ export function PdfReader({
             const ctx = canvas.getContext("2d");
             if (ctx) {
               const vp = pg.getViewport({ scale: px.width / base.width });
-              await pg.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
+              const exportTask = pg.render({ canvas, canvasContext: ctx, viewport: vp });
+              await withDeadline(
+                exportTask.promise,
+                RENDER_DEADLINE_MS,
+                `export render(${n})`,
+                () => exportTask.cancel(),
+              );
             }
             return canvas as unknown as ExportCanvas;
           }),
