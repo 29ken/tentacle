@@ -28,7 +28,10 @@ export function ImprovementLine({
         display: "block",
         fontWeight: 700,
         margin: "2px 0 0",
-        color: isGain(value.kind) ? "var(--md-sys-color-primary, #7ad0a8)" : undefined,
+        // Same dead token as TuneCheckOverlay: --md-sys-color-* is not a name this
+        // app defines, so a gain was always the hardcoded #7ad0a8 mint and never
+        // followed the theme or the colourblind palette (html[data-cb]).
+        color: isGain(value.kind) ? "var(--grade-green)" : undefined,
         ...style,
       }}
     >
