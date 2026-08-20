@@ -35,7 +35,8 @@ const ATTACK_GUARD_FRAMES = 2;
 const BREAK_FREE = 0.01;
 const BREAK_MAX = 0.25;
 const BREAK_PENALTY_FLOOR = 0.05;
-const DYN = { SMOOTH: 7, ENV_MIN: 0.01, DIP_RATIO: 0.6, MIN_STROKE: 24, MIN_DUR_S: 1.5, TRIM: 0.12, DCV_FLOOR: 0.1, DCV_SPAN: 0.8, WARMUP_STROKES: 3 };
+// Mirrors src/practice/bowScore.ts — keep MAX_STROKE_S/WARMUP_STROKES in step with it.
+const DYN = { SMOOTH: 7, ENV_MIN: 0.01, DIP_RATIO: 0.6, MIN_STROKE: 24, MIN_DUR_S: 1.5, TRIM: 0.12, DCV_FLOOR: 0.1, DCV_SPAN: 0.8, WARMUP_STROKES: 1, MAX_STROKE_S: 6.0 };
 const PITCH = { WIN: 24, SEED: 4, FOLD_CENTS: 50, CLARITY_MIN: 0.9, DEAD: 0.01, SPAN: 0.25 };
 const REV = { H_FRAC: 0.3, H_FLOOR: 0.005, MAX_GAP_FRAMES: 12, MIN_FRAMES: 120 };
 const ROUGHNESS_SPAN_DEFAULT = 2.6; // slider 50 of 1.4..3.8
@@ -114,6 +115,14 @@ function splitAtDips(env, s, e) {
         last = minIdx;
         peakLeft = v;
       }
+      minVal = null;
+    }
+    // Duration ceiling — a legato drone never dips, so without this one "stroke"
+    // would swallow the whole take (mirrors StrokeTracker's DYN_MAX_STROKE_S).
+    if ((i - last) * HOP_S >= DYN.MAX_STROKE_S) {
+      bounds.push(i);
+      last = i;
+      peakLeft = v;
       minVal = null;
     }
   }
