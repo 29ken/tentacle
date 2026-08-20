@@ -21,7 +21,9 @@ import {
   type StudioSegment,
   tallyStudioActivity,
   todayMs,
+  dayMinutes,
   weekDayKeys,
+  weekMinutes,
   weekMs,
 } from "./studioTime.ts";
 
@@ -150,11 +152,51 @@ describe("studioTime — accrual + rollups", () => {
 
   it("todayMs and weekMs read the buckets", () => {
     let t = emptyTotals();
-    t = addMs(t, 1000, "2026-06-22"); // Mon
-    t = addMs(t, 2000, "2026-06-25"); // Thu
-    t = addMs(t, 9000, "2026-06-15"); // prior week
-    expect(todayMs(t, "2026-06-25")).toBe(2000);
-    expect(weekMs(t, new Date(2026, 5, 25))).toBe(3000); // Mon+Thu, not last week
+    t = addMs(t, 60_000, "2026-06-22"); // Mon — 1m
+    t = addMs(t, 120_000, "2026-06-25"); // Thu — 2m
+    t = addMs(t, 9 * 60_000, "2026-06-15"); // prior week
+    expect(todayMs(t, "2026-06-25")).toBe(120_000);
+    expect(weekMs(t, new Date(2026, 5, 25))).toBe(180_000); // Mon+Thu, not last week
+  });
+});
+
+describe("studioTime — week minutes match the leaderboard", () => {
+  const thu = new Date(2026, 5, 25);
+
+  it("rounds PER DAY then sums, the way the account is stored", () => {
+    let t = emptyTotals();
+    t = addMs(t, 13.6 * 60_000, "2026-06-23"); // mirrored as 14
+    t = addMs(t, 14.5 * 60_000, "2026-06-25"); // mirrored as 15
+    // Summing the raw ms first and rounding once reads 28 — a minute under the
+    // board, which adds the stored 14 + 15. Per-day first is the board's sum.
+    expect(weekMinutes(t, thu)).toBe(29);
+    expect(dayMinutes(13.6 * 60_000) + dayMinutes(14.5 * 60_000)).toBe(29);
+  });
+
+  it("is the same number every formatter reaches for", () => {
+    let t = emptyTotals();
+    t = addMs(t, 13.6 * 60_000, "2026-06-23");
+    t = addMs(t, 14.5 * 60_000, "2026-06-25");
+    const ms = weekMs(t, thu);
+    // Whole minutes in, so floor (home, Karaoke, the quests widget) and round
+    // (the Studio) can no longer disagree about the same week.
+    expect(Math.floor(ms / 60_000)).toBe(29);
+    expect(Math.round(ms / 60_000)).toBe(29);
+    expect(formatPractisedTime(Math.floor(ms / 60_000))).toBe("29m");
+    expect(formatSpan(ms)).toBe("29m");
+  });
+
+  it("counts only this week's days", () => {
+    let t = emptyTotals();
+    t = addMs(t, 20 * 60_000, "2026-06-21"); // the Sunday before — last week
+    t = addMs(t, 5 * 60_000, "2026-06-22"); // Mon
+    expect(weekMinutes(t, thu)).toBe(5);
+  });
+
+  it("dayMinutes rounds to the mirrored minute and clamps negatives", () => {
+    expect(dayMinutes(29_000)).toBe(0); // under half a minute
+    expect(dayMinutes(31_000)).toBe(1);
+    expect(dayMinutes(-5)).toBe(0);
   });
 });
 
