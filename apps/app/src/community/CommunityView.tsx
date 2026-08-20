@@ -1,5 +1,5 @@
 import { track } from "../analytics/track.ts";
-import { useEffect, useState } from "react";
+import { type CSSProperties, useEffect, useState } from "react";
 import {
   community,
   type LeaderboardEntry,
@@ -1976,7 +1976,12 @@ function ProfileBadges({
       {display.length > 0 ? (
         // The blurb shows (we don't sync per-badge unlock dates) and medals only
         // ever wear the earned state — these are, by definition, unlocked.
-        <ul className="badge-grid">
+        <ul
+          className="badge-grid badge-showcase"
+          // One column per pinned badge, so the row spans the card on a tablet
+          // instead of auto-filling seven columns and hugging the left edge.
+          style={{ "--showcase-cols": display.length } as CSSProperties}
+        >
           {display.map((a) => (
             <li key={a.id} className={`badge badge-${a.tier} badge-on`}>
               <BadgeMedal glyph={a.glyph} />
