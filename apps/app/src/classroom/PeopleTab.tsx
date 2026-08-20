@@ -128,8 +128,8 @@ export function PeopleTab({
               margin: "2px 0 6px",
               fontWeight: 600,
               color: summary.startsWith("Everyone")
-                ? "var(--md-sys-color-primary, #7ad0a8)"
-                : "var(--danger, #e5484d)",
+                ? "var(--status-ok)"
+                : "var(--status-bad)",
             }}
           >
             {summary}
@@ -245,10 +245,7 @@ function PersonRow({
             <span
               className="post-handle"
               style={{
-                color:
-                  state === "ok"
-                    ? undefined
-                    : "var(--danger, #e5484d)",
+                color: state === "ok" ? undefined : "var(--status-bad)",
               }}
             >
               {lastPractisedLabel(practice.days_since)}
