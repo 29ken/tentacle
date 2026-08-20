@@ -5,6 +5,7 @@ import { App } from "./App.tsx";
 import { QuestToaster } from "./quests/widgets.tsx";
 import { StreakRestorePrompt } from "./quests/StreakRestorePrompt.tsx";
 import { DiagnosticBanner } from "./onboarding/Diagnostic.tsx";
+import { SupportNote } from "./ui/SupportNote.tsx";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { apiBaseUrl } from "./api/client.ts";
 import { initTheme } from "./state/useTheme.ts";
@@ -69,6 +70,10 @@ createRoot(rootEl).render(
       {/* Cold-start skill-check notification — mounted here (not inside App) so it
           drops down on every launch, over any tab or pushed view, until it's done. */}
       <DiagnosticBanner />
+      {/* How the app is funded, said out loud roughly twice a year and only to
+          adults — armed by a finished practice session, never by a launch, and
+          it yields the slot to the skill check above. See ui/supportNote.ts. */}
+      <SupportNote />
     </ErrorBoundary>
   </StrictMode>,
 );

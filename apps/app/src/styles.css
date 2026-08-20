@@ -3516,6 +3516,54 @@ html.dark .score-wrap {
   opacity: 1;
 }
 
+/* The funding note (ui/SupportNote.tsx). Same furniture as the skill check above,
+   deliberately quieter clothes: this one is information, not a call to action, so
+   it wears a plain surface instead of the primary container and never competes
+   with a real prompt for attention. */
+.support-note {
+  background: var(--md-surface-container-highest);
+  color: var(--md-on-surface);
+  border: 1px solid var(--md-outline-variant);
+  box-shadow: var(--elev-1);
+}
+
+.support-note-open {
+  text-decoration: none;
+  color: inherit;
+  align-items: flex-start;
+}
+
+.support-note .diag-toast-icon {
+  /* Sits with the title rather than centred against three lines of text. */
+  margin-top: 1px;
+}
+
+.support-note-cta {
+  margin-top: 4px;
+  color: var(--md-primary);
+  font-weight: 600;
+  /* .diag-toast-text span dims every line; the one thing to tap shouldn't be. */
+  opacity: 1;
+}
+
+.support-note-off {
+  align-self: flex-start;
+  margin-left: 38px; /* line up under the text, clear of the icon */
+  padding: 2px 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 0.75rem;
+  opacity: 0.6;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.support-note-off:hover {
+  opacity: 0.9;
+}
+
 /* ----------------------------------------------------------------------------
    15. SETTINGS
    -------------------------------------------------------------------------- */
