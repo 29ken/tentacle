@@ -49,7 +49,9 @@ const bigScorePlaceholder: CSSProperties = {
   gap: 6,
   textAlign: "center",
   minHeight: "22vh",
-  border: "1px dashed var(--md-sys-color-outline, #8888)",
+  // --md-sys-color-* is not a name this app defines (the tokens are --md-*), so this
+  // always took the #8888 grey and never followed the theme or the skin.
+  border: "1px dashed var(--md-outline)",
   borderRadius: 12,
   background: "transparent",
   color: "inherit",
