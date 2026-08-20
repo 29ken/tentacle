@@ -41,6 +41,12 @@ import { loadSkillLevel, useSkillLevel } from "../state/useSkillLevel.ts";
 import { ScalePractice, type ScalePreset } from "../scales/ScalePractice.tsx";
 import { useFoundation } from "../practice/useFoundation.ts";
 import { BowCheck, type BowPreset } from "../practice/BowCheck.tsx";
+import {
+  beginToastSwipe,
+  endToastSwipe,
+  moveToastSwipe,
+  type ToastSwipeState,
+} from "./toastSwipe.ts";
 
 const veil: CSSProperties = {
   position: "fixed",
@@ -353,11 +359,6 @@ function StrictnessProposal({ onDone }: { onDone: () => void }) {
   );
 }
 
-/** Pull-up distance (px) past which a swipe dismisses the banner; a touch that moves
- *  less than TAP_SLOP counts as a tap that opens the check instead. */
-const DISMISS_PX = 44;
-const TAP_SLOP = 8;
-
 /**
  * The always-on skill-check notification. Mounted once at the app root (main.tsx) so
  * it shows on every launch while signed in and the diagnostic isn't done. Swipe up to
@@ -370,8 +371,9 @@ export function DiagnosticBanner() {
   const [pull, setPull] = useState(0); // px the banner has been dragged upward (>= 0)
   const [dragging, setDragging] = useState(false);
   const [dismissing, setDismissing] = useState(false);
-  const startY = useRef<number | null>(null);
-  const pullRef = useRef(0); // latest pull, read at touch-end (state may lag the last move)
+  // Latches on the first touch and never clears: see the drop-in note in bannerStyle.
+  const [grabbed, setGrabbed] = useState(false);
+  const swipe = useRef<ToastSwipeState | null>(null); // live gesture; state may lag the last move
   const moved = useRef(false);
 
   // Re-fetch whenever the signed-in user changes. The auth token restores
@@ -422,24 +424,45 @@ export function DiagnosticBanner() {
   const resuming = left > 0 && left < probes.length;
 
   const onTouchStart = (e: React.TouchEvent) => {
-    startY.current = e.touches[0]?.clientY ?? null;
+    if (e.touches.length !== 1) return; // a second finger doesn't restart the drag
+    const y = e.touches[0]?.clientY;
+    if (y == null) return;
+    swipe.current = beginToastSwipe(y, performance.now());
     moved.current = false;
     setDragging(true);
+    setGrabbed(true);
+    setPull(0);
   };
   const onTouchMove = (e: React.TouchEvent) => {
-    if (startY.current == null) return;
-    const dy = (e.touches[0]?.clientY ?? startY.current) - startY.current;
-    if (Math.abs(dy) > TAP_SLOP) moved.current = true;
-    const up = Math.max(0, -dy); // only follow an upward pull
-    pullRef.current = up;
-    setPull(up);
+    const s = swipe.current;
+    const y = e.touches[0]?.clientY;
+    if (!s || y == null) return;
+    const next = moveToastSwipe(s, y, performance.now());
+    swipe.current = next;
+    moved.current = next.moved;
+    setPull(next.pull);
   };
-  const onTouchEnd = () => {
+  /**
+   * Both ends of the gesture land here. On a banner pinned to the top of the
+   * screen a `touchcancel` is NOT a gesture to throw away: the swipe runs out
+   * of glass and the finger crosses the top edge, and a touch that leaves the
+   * view — or that the system takes over — comes back as a cancel rather than
+   * a lift. With only `onTouchEnd` wired, that left the banner hanging
+   * mid-pull and un-dismissed, with `dragging` stuck on. That is exactly the
+   * swipe that "didn't take" and had to be made two or three times.
+   */
+  const onTouchEnd = (e: React.TouchEvent) => {
+    const s = swipe.current;
+    swipe.current = null;
     setDragging(false);
-    startY.current = null;
-    if (pullRef.current >= DISMISS_PX) beginDismiss();
+    if (!s) return;
+    // Fold in where the finger actually left, which the last touchmove may
+    // never have reported — a fast flick outruns the move samples.
+    const y = e.changedTouches[0]?.clientY;
+    const final = y == null ? s : moveToastSwipe(s, y, performance.now());
+    moved.current = final.moved;
+    if (endToastSwipe(final) === "dismiss") beginDismiss();
     else setPull(0); // snap back
-    pullRef.current = 0;
   };
 
   const open = () => {
@@ -455,6 +478,13 @@ export function DiagnosticBanner() {
     opacity: dismissing ? 0 : pull ? Math.max(0.4, 1 - pull / 140) : undefined,
     transition: dragging ? "none" : "transform 240ms ease, opacity 240ms ease",
     touchAction: "none", // we own the vertical gesture; don't let the page scroll
+    // The drop-in keyframes animate `transform` too, and a RUNNING ANIMATION
+    // OUTRANKS AN INLINE STYLE — so for the banner's first 420ms a drag moved
+    // nothing at all on screen and it sat dead under the finger. That is
+    // precisely when people reach for it, on a banner that lands every launch.
+    // Drop the animation on first touch, and latch it off: letting the name
+    // back into the style would replay the drop from the top.
+    animation: grabbed ? "none" : undefined,
   };
 
   return (
@@ -466,6 +496,7 @@ export function DiagnosticBanner() {
           onTouchStart={onTouchStart}
           onTouchMove={onTouchMove}
           onTouchEnd={onTouchEnd}
+          onTouchCancel={onTouchEnd}
         >
           <span className="diag-toast-grab" aria-hidden="true" />
           <div className="diag-toast-row">
