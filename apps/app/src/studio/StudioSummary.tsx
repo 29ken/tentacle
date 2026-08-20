@@ -1,7 +1,12 @@
 import { useMemo } from "react";
 import { ScoreIcon } from "../ui/icons.tsx";
 import { activityLabel, toolIcon } from "./studioTools.tsx";
+import { GlimmerPresent } from "./GlimmerPresent.tsx";
+import { sessionGlimmers } from "./sessionGlimmers.ts";
 import { useStudioSession } from "../state/useStudioSession.ts";
+import { useTheme } from "../state/useTheme.ts";
+import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useDeepState } from "../skins/deep/deepState.ts";
 import {
   buildStudioTimeline,
   formatDuration,
@@ -30,6 +35,15 @@ import {
 export function StudioSummary() {
   const summary = useStudioSession((s) => s.summary);
   const dismiss = useStudioSession((s) => s.dismissSummary);
+  // The present, on exactly the terms the purse itself appears on (SkinHome):
+  // The Deep, signed in, with an Inky adopted. Glimmers accrue for everyone —
+  // the balance is derived from studio minutes whatever skin is on — but they
+  // are only visible and only spendable here, and a reward you cannot see or
+  // spend is a puzzle rather than a prize. A player who arrives in The Deep
+  // later finds every one of those glimmers waiting, unannounced but intact.
+  const skin = useTheme((s) => s.skin);
+  const signedIn = useCommunityAuth((s) => s.token != null && s.user != null);
+  const adopted = useDeepState((s) => s.adopted);
   // Folded here rather than in the store: hooks must run before the guard below,
   // and this keeps the re-fold to once per finished session.
   const activities = useMemo(
@@ -46,6 +60,10 @@ export function StudioSummary() {
   if (!summary) return null;
 
   const { sessionMs, todayMs, breakMs, endedBy } = summary;
+  const glimmers =
+    skin === "deep" && signedIn && adopted != null
+      ? sessionGlimmers(todayMs, sessionMs)
+      : 0;
 
   return (
     <div
@@ -63,6 +81,11 @@ export function StudioSummary() {
             ? "Your break ran out, so we wrapped this session up. Here's how it went."
             : "Here's how that studio visit went."}
         </p>
+
+        {/* Above the stats, not below: the tiles are the account of the visit,
+            and the present is what the visit was worth. A reward buried under
+            a timeline is a reward half the players never scroll to. */}
+        {glimmers > 0 && <GlimmerPresent amount={glimmers} />}
 
         <div className="summary-stats">
           <Stat label="This session" value={formatDuration(sessionMs)} accent />

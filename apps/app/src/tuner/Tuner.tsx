@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { setAppTone } from "../audio/playingSignal.ts";
 import { gatedDestination, subscribeSilent } from "../audio/silentGate.ts";
 import { usePitch } from "../pitch/usePitch.ts";
@@ -9,7 +9,13 @@ import { setStudioReferenceTone } from "../state/studioListener.ts";
 import type { NoteReading } from "../pitch/notes.ts";
 import { hzFromMidi, NOTE_NAMES } from "../pitch/notes.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
-import { instrumentSpec, useInstrument, type StringInstrument } from "../state/useInstrument.ts";
+import {
+  instrumentSpec,
+  STRING_INSTRUMENTS,
+  useInstrument,
+  type InstrumentId,
+  type StringInstrument,
+} from "../state/useInstrument.ts";
 import { Select } from "../ui/Select.tsx";
 import { GuidedTune } from "./GuidedTune.tsx";
 import { nearestString } from "./guide.ts";
@@ -195,6 +201,7 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
   // Guided or meter. Guessed once from what we know about the player, then
   // their own choice wins for good (see useTunerLayout).
   const instrument = useInstrument((s) => instrumentSpec(s.id));
+  const setInstrument = useInstrument((s) => s.setInstrument);
   const onLadder = useFoundation((s) => s.active);
   const chosenLayout = useTunerLayout((s) => s.chosen);
   const chooseLayout = useTunerLayout((s) => s.choose);
@@ -204,6 +211,11 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
   // The string the guided view is working on. Null = follow what's being heard;
   // a tap pins it, which is what rescues an instrument too far out to guess.
   const [pinnedMidi, setPinnedMidi] = useState<number | null>(null);
+  // Switching instrument invalidates the pin — a cellist's C2 is not on a
+  // viola, and a stale pin would silently outrank the string being heard.
+  useEffect(() => {
+    setPinnedMidi(null);
+  }, [instrument.id]);
 
   // Hold the displayed reading steady through sub-threshold jitter (deadband).
   const shownRef = useRef<NoteReading | null>(null);
@@ -326,14 +338,28 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
                 ? "Mic unavailable — allow microphone access in Settings"
                 : "Starting the mic…"}
         </span>
-        <label className="a-ref">
-          A4
+        {/* The two references this screen tunes against: the pitch standard,
+            and which instrument it is. The instrument picker is the same
+            app-wide setting as Settings → Instrument — the tuner is simply
+            where a player is most likely to notice it is wrong, and making
+            them leave to fix it is the wrong trade. */}
+        <div style={refControls}>
+          <label className="a-ref">
+            A4
+            <Select
+              value={a4}
+              onChange={(v) => setA4(Number(v))}
+              options={A4_OPTIONS.map((hz) => ({ value: String(hz), label: `${hz} Hz` }))}
+            />
+          </label>
           <Select
-            value={a4}
-            onChange={(v) => setA4(Number(v))}
-            options={A4_OPTIONS.map((hz) => ({ value: String(hz), label: `${hz} Hz` }))}
+            value={instrument.id}
+            onChange={(v) => setInstrument(v as InstrumentId)}
+            options={STRING_INSTRUMENTS.map((i) => ({ value: i.id, label: i.name }))}
+            aria-label="Your instrument"
+            title="Your instrument"
           />
-        </label>
+        </div>
       </div>
 
       {error && <p className="status-bad mono">{error}</p>}
@@ -657,6 +683,15 @@ function DroneView({ onStarted }: { onStarted?: () => void }) {
     </div>
   );
 }
+
+/** A4 + instrument, side by side, wrapping onto two lines on a narrow phone. */
+const refControls: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "flex-end",
+  flexWrap: "wrap",
+  gap: 10,
+};
 
 export function Tuner({ onStarted }: { onStarted?: () => void }) {
   const [mode, setMode] = useState<"tune" | "tone" | "drone">("tune");

@@ -8,6 +8,7 @@
  */
 import { create } from "zustand";
 import { canStore } from "./canStore.ts";
+import { syncAppIcon } from "../skins/appIcon.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
 
@@ -180,6 +181,9 @@ export const useTheme = create<ThemeState>((set, get) => ({
     }
     apply(get().mode, skin);
     set({ skin });
+    // The home-screen tile follows the identity you picked (iOS only, fire and
+    // forget — the skin has already changed either way).
+    void syncAppIcon(skin);
   },
   colorblind: loadColorblind(),
   setColorblind: (on) => {

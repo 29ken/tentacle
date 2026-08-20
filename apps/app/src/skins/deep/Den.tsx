@@ -47,8 +47,8 @@ import {
 } from "./denWander.ts";
 import { Den3D } from "./three/Den3D.tsx";
 import { treasureImg } from "./treasureImg.ts";
-import { pendingCeremonies, useDeepState } from "./deepState.ts";
-import { inkyScale, inkyStage } from "./inkyStages.ts";
+import { pendingCeremonies, useDeepState, useInkyGrowth } from "./deepState.ts";
+import { inkyStage } from "./inkyStages.ts";
 import { Ceremony, EncounterVignette, HatchVignette, type CeremonyItem } from "./Ceremony.tsx";
 import { InkyBlink, InkyImage, useBlink, useInkyLooks, usePokeGesture } from "./InkyHero.tsx";
 import { TreasureViewer3D } from "./three/CeremonyStage3D.tsx";
@@ -73,6 +73,7 @@ export function Den({
   onClose: () => void;
 }) {
   const deep = useDeepState();
+  const growth = useInkyGrowth(stats);
   const look = useInkyLooks();
   const awards = useDeepAwards();
   const [vignette, setVignette] = useState<"hatch" | "encounter" | null>(null);
@@ -283,7 +284,9 @@ export function Den({
           // …and his edition, so he is the same Inky here as on the home
           // screen. This cameo used to be a flat clamp, which meant a
           // hatchling and a 300-hour Inky were the same size on the ledge.
-          "--inky-scale": inkyScale(stats),
+          // the WITNESSED size (useInkyGrowth), so a growth still waiting on
+          // the home screen isn't given away by the cameo down here
+          "--inky-scale": growth.scale,
         } as CSSProperties
       }
     >

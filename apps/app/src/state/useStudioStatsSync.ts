@@ -19,6 +19,7 @@
 import { useEffect, useRef } from "react";
 import { community } from "../api/community.ts";
 import { registerRestoreChannel, useSyncStatus } from "./syncStatus.ts";
+import { dayMinutes } from "./studioTime.ts";
 import { useCommunityAuth } from "./useCommunityAuth.ts";
 import { useStudioSession } from "./useStudioSession.ts";
 
@@ -32,14 +33,28 @@ const RESTORE_RETRY_MS = 8000;
 const CHANNEL = "studio-minutes";
 registerRestoreChannel(CHANNEL);
 
-/** The recent per-day totals as whole minutes (dropping empty days). */
+/** The recent per-day totals as whole minutes (dropping empty days). The
+ *  rounding lives in `dayMinutes` because it is also what the app has to SHOW:
+ *  the board adds these per-day minutes up, so "this week" on the device has to
+ *  add up the very same ones (see studioTime.weekMinutes). */
 function recentMinutes(daily: Record<string, number>): Record<string, number> {
   const out: Record<string, number> = {};
   for (const day of Object.keys(daily).sort().slice(-SYNC_DAYS)) {
-    const m = Math.round((daily[day] ?? 0) / 60_000);
+    const m = dayMinutes(daily[day] ?? 0);
     if (m > 0) out[day] = m;
   }
   return out;
+}
+
+/** The sum of the minutes a push would carry — a cheap scalar that moves
+ *  exactly when a MIRRORED value does, so the PUT fires on the same tick the
+ *  account's number changes. (A lifetime-minute counter moved at the right rate
+ *  but on its own phase: a day bucket crossing the half-minute could leave the
+ *  board a minute behind the phone until the next whole minute of practice.) */
+function mirroredMinutes(daily: Record<string, number>): number {
+  let total = 0;
+  for (const day in daily) total += dayMinutes(daily[day] ?? 0);
+  return total;
 }
 
 function signature(minutes: Record<string, number>): string {
@@ -54,7 +69,7 @@ export function useStudioStatsSync(): void {
   // Subscribe to a minute-resolution NUMBER, not `totals.daily`: the clock accrues every
   // second and `addMs` spreads a fresh object each time, so selecting the object gave a
   // new reference every tick — re-rendering the whole app (and the open tool) at 1 Hz.
-  const minuteTick = useStudioSession((s) => Math.floor(s.totals.lifetimeMs / 60_000));
+  const minuteTick = useStudioSession((s) => mirroredMinutes(s.totals.daily));
 
   // The last signature we pushed (or that already matched) — guards re-PUTs.
   const syncedRef = useRef<string | null>(null);

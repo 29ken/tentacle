@@ -4,6 +4,9 @@
  *   idle   a slow swim, and he blinks so he never sits there staring
  *   poke   tap him and he answers with one of five swims — a lap, two circles,
  *          a somersault, a jet, a shimmy — drawn at random, trailing notes
+ *   grow   when practice has earned him a size he has not been shown, he wears
+ *          a cue and the next poke spends it: he gathers, bursts, and comes
+ *          back BIGGER. The one gesture that changes him — see useInkyGrowth
  *
  * He faces you, always. There is no turnaround: cross-fading two stills of a
  * FACE draws two faces at once, and no amount of extra frames fixes that — a
@@ -13,7 +16,8 @@
  * Tapping HIM is playing with him; tapping the water around him opens the den.
  *
  * Data contract unchanged: hours → size, today's minutes → glow, streak →
- * bioluminescence. Scores never reach here.
+ * bioluminescence. Scores never reach here. The one wrinkle is WHEN size
+ * lands: hours earn it, a poke shows it (deepState.grownTo).
  */
 import {
   useEffect,
@@ -24,8 +28,9 @@ import {
   type ReactNode,
 } from "react";
 import type { HeroProps } from "../index.ts";
-import { impactMedium } from "../../ui/haptics.ts";
-import { freckleCount, glowCharge, inkyScale, inkyStage, isResting } from "./inkyStages.ts";
+import { impactMedium, notifySuccess } from "../../ui/haptics.ts";
+import { freckleCount, glowCharge, inkyStage, isResting } from "./inkyStages.ts";
+import { useDeepState, useInkyGrowth } from "./deepState.ts";
 import { EYES, colorway, useInkyLook } from "./useInkyLook.ts";
 import {
   eyeBoxes,
@@ -38,6 +43,7 @@ import {
 import {
   NOTE_MS,
   CHEER_MOVE,
+  GROW_MOVE,
   POKE_MOVES,
   nextPokeMove,
   pushBurst,
@@ -264,6 +270,20 @@ export function InkySprite({
   const [move, setMove] = useState(-1);
   // the run celebration, distinct from the poke pool — see CHEER_MOVE
   const [cheering, setCheering] = useState(false);
+  // How big he is versus how big he has earned. Every render site reads the
+  // WITNESSED size, so a cameo elsewhere can't spoil a growth the home screen
+  // is still holding for him.
+  const growth = useInkyGrowth(stats);
+  // The reveal, mid-flight: his old size as a fraction of his new one. The new
+  // size is applied the instant the poke lands (so nothing can strand him
+  // half-grown), and this is what the animation starts him at and inflates
+  // away — a scale, so no layout moves while he is growing.
+  const [growFrom, setGrowFrom] = useState(0);
+  const growing = growFrom > 0;
+  // A growth is only ever offered where he can actually be played with, and
+  // never over an egg or mid-arrival: the cue is an invitation to poke, so it
+  // must not appear anywhere a poke does nothing.
+  const growthDue = interactive && !arriving && stage !== "egg" ? growth.dueNotch : null;
   // he blinks while he is standing there — never mid-gesture, and never as an egg
   const blink = useBlink(interactive && !swimming && stage !== "egg");
   // every poke's notes, each living out its own drift
@@ -330,6 +350,24 @@ export function InkySprite({
     // a poke mid-celebration takes over — the timers above are already dead
     setCheering(false);
     if (stage === "egg") return;
+    // A growth is waiting: this poke spends it, and nothing else happens. The
+    // ledger is stamped NOW rather than at the end of the animation — leaving
+    // the screen mid-reveal must not owe it to him all over again, and a second
+    // poke on the way through has to find him already grown.
+    if (growthDue != null && !growing) {
+      setGrowFrom(growth.scale / growth.earnedScale);
+      useDeepState.getState().witnessGrowth(growthDue);
+      setSwimming(true);
+      // the payoff lands with the burst, not with the gather before it
+      timers.current.push(window.setTimeout(() => notifySuccess(), 900));
+      timers.current.push(
+        window.setTimeout(() => {
+          setSwimming(false);
+          setGrowFrom(0);
+        }, GROW_MOVE.ms),
+      );
+      return;
+    }
     // a different gesture each time — and never the one he just did
     const next = nextPokeMove(move);
     setMove(next);
@@ -339,9 +377,12 @@ export function InkySprite({
   };
   const pokeGesture = usePokeGesture(onPoke);
 
-  const doing = cheering ? CHEER_MOVE : (POKE_MOVES[move] ?? POKE_MOVES[0]);
+  const doing = growing ? GROW_MOVE : cheering ? CHEER_MOVE : (POKE_MOVES[move] ?? POKE_MOVES[0]);
   const style: CSSProperties = {
-    ["--inky-scale" as string]: inkyScale(stats),
+    // the size he has been SHOWN — which, once a reveal starts, is already the
+    // new one; the animation is what makes it look like it happened
+    ["--inky-scale" as string]: growth.scale,
+    ["--inky-grow-from" as string]: growFrom || 1,
     ["--inky-glow" as string]: glowCharge(stats),
     // the streak, as bioluminescence rather than painted-on freckles
     ["--inky-lume" as string]: freckleCount(stats) / 14,
@@ -357,6 +398,7 @@ export function InkySprite({
         resting ? "is-resting" : "",
         arriving ? "is-arriving" : "",
         interactive ? "is-interactive" : "",
+        growthDue != null && !growing ? "is-growth-due" : "",
         swimming ? "is-swimming" : "",
         swimming ? `poke-${doing.id}` : "",
         // a tall hat needs headroom, so he gives a little back
@@ -381,6 +423,11 @@ export function InkySprite({
           <img className="inky-egg" src={eggShell} alt="" aria-hidden="true" />
         </>
       )}
+      {/* The light he lets go of when he comes out the other side bigger.
+          BEFORE him in the DOM, and with no z-index of its own, so it paints
+          behind him: drawn over the top it just tints an opaque black octopus
+          teal, which reads as a rendering fault rather than as a burst. */}
+      {growing && <span className="inky-burst" aria-hidden="true" />}
       <span
         className="inky-swim"
         // remounting restarts the swim, so a second poke replays it from the top
@@ -394,6 +441,31 @@ export function InkySprite({
         {/* he blinks — the lids sit on his own eyes, measured or placed */}
         {!swimming && <InkyBlink look={look} blink={blink} />}
       </span>
+      {/* THE HEADS-UP. Practice has earned him a size he has not been shown, and
+          this is the whole announcement: a mark over his head that says come
+          and see. Deliberately a cue and not a popup — nothing is interrupted,
+          nothing has to be dismissed, and it waits as long as it takes. */}
+      {growthDue != null && !growing && (
+        <button
+          type="button"
+          className="inky-cue"
+          aria-label="Inky has grown — poke him"
+          // The badge is the thing the finger goes for, and it floats over open
+          // water: left inert it would fall through to the sea and open the den
+          // instead — the cue pointing at the one gesture it does not perform.
+          // Same pointerup rule as his body, and a keyboard path, which the
+          // sprite itself has never had.
+          {...pokeGesture}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" && e.key !== " ") return;
+            e.preventDefault();
+            onPoke();
+          }}
+        >
+          <i aria-hidden="true">!</i>
+        </button>
+      )}
       {notes.map((burst) => (
         <span
           className="inky-notes"
