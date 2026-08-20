@@ -84,7 +84,8 @@ function replay(fr, tune) {
   let nextTick = TICK_MS / 1000;
 
   const doTick = (t) => {
-    const m = score(buf, strokes.cvs, tune);
+    const cvs = strokes.liveCvs();
+    const m = score(buf, cvs, tune);
     const sounding = buf.reduce((n, s) => n + (s.sounding ? 1 : 0), 0);
     ticks.push({
       t,
@@ -93,9 +94,9 @@ function replay(fr, tune) {
       // Does this tick count toward the score sent to the student model?
       kept: !!m && sounding >= MIN_SOUNDING_FRAMES,
       // Which strands are past their warm-up and actually grading right now?
-      evenLive: strokes.cvs.length >= DYN_WARMUP_STROKES,
+      evenLive: cvs.length >= DYN_WARMUP_STROKES,
       contLive: buf.length >= REV_MIN_FRAMES,
-      strokeCount: strokes.cvs.length,
+      strokeCount: cvs.length,
     });
   };
 
@@ -148,13 +149,15 @@ function analyzeFile(path, opt, pcm0) {
   // or flickering in and out while they bow.
   const afterBow = firstSound === null ? [] : ticks.filter((t) => t.t >= firstSound);
   const scoredFrac = afterBow.length ? afterBow.filter((t) => !!t.m).length / afterBow.length : null;
-  // What the student model actually receives (BowCheck.submitTake).
-  const submitted = keptScores.length >= MIN_TAKE_TICKS ? median(keptScores) : null;
-  // The same median over ONLY the ticks where every strand was actually grading.
-  // A neutral (warming-up) strand scores a free 100, so the gap between this and
-  // `submitted` is exactly how much the warm-up inflates the take's verdict.
-  const warm = kept.filter((t) => t.evenLive && t.contLive).map((t) => t.m.bow);
+  // What the student model actually receives (BowCheck.submitTake): only the ticks
+  // where every strand was really grading. A warming-up strand scores a neutral 1.0
+  // = a free 100, so a cold tick is an inflated one and must not reach the verdict.
+  const warm = kept.filter((t) => t.m.warm).map((t) => t.m.bow);
+  const submitted = warm.length >= MIN_TAKE_TICKS ? median(warm) : null;
   const submittedWarm = warm.length ? median(warm) : null;
+  // The pre-fix number: the median over EVERY kept tick, warm-up inflation included.
+  // The gap between this and `submitted` is what the warm-up used to be worth.
+  const submittedCold = keptScores.length >= MIN_TAKE_TICKS ? median(keptScores) : null;
 
   // Latency milestones, all measured from the first sounding frame so the
   // player's own "tap Start, then raise the bow" delay is excluded.
@@ -192,7 +195,7 @@ function analyzeFile(path, opt, pcm0) {
       st.push(f.rms);
       all.push({ clarity: f.clarity, rms: f.rms, sounding, brk, defect });
     }
-    return score(all, st.cvs, tune);
+    return score(all, st.liveCvs(), tune);
   })();
 
   if (opt.csv) {
@@ -237,6 +240,7 @@ function analyzeFile(path, opt, pcm0) {
     traj,
     submitted,
     submittedWarm,
+    submittedCold,
     scoredFrac,
     warmTicks: warm.length,
     batch,
@@ -297,12 +301,12 @@ function sweep(path, opt) {
 function printOne(r) {
   console.log(`\n══ ${r.file}  (${r.durationSec.toFixed(1)}s, bow starts at ${f1(r.firstSound)}) ══`);
   console.log(
-    `  submitted (live median of ${r.keptTicks} kept ticks) = ${r.submitted ?? "— (too short)"}` +
+    `  submitted (median of ${r.warmTicks} fully-graded ticks) = ${r.submitted ?? "— (too short)"}` +
       `   |   batch whole-take = ${r.batch ? r.batch.bow : "—"}`,
   );
   console.log(
-    `  same median over the ${r.warmTicks} ticks with ALL strands grading = ${r.submittedWarm ?? "—"}` +
-      `  <- the warm-up's cost to the verdict`,
+    `  pre-fix median over all ${r.keptTicks} kept ticks = ${r.submittedCold ?? "—"}` +
+      `  <- what the warm-up used to be worth`,
   );
   console.log(
     `  live range ${r.minKept ?? "—"}..${r.maxKept ?? "—"}   ticks below 80: ${pc(r.fracBelow80)}   below 55: ${pc(r.fracBelow55)}`,
@@ -384,7 +388,7 @@ function main() {
   if (reports.length > 1) {
     console.log("\n══ LIVE vs BATCH ══");
     console.log(
-      ["file", "live", "warm", "batch", "gap", "1s", "2s", "3s", "5s", "8s", "allStrands", "even@", "<80"].join("\t"),
+      ["file", "filed", "cold", "batch", "gap", "1s", "2s", "3s", "5s", "8s", "allStrands", "even@", "<80"].join("\t"),
     );
     for (const r of reports) {
       const b = r.batch ? r.batch.bow : null;
@@ -393,7 +397,7 @@ function main() {
         [
           r.file.slice(0, 20),
           r.submitted ?? "—",
-          r.submittedWarm ?? "—",
+          r.submittedCold ?? "—",
           b ?? "—",
           r.submitted != null && b != null ? r.submitted - b : "—",
           at(1),

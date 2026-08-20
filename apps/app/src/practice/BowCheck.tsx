@@ -224,7 +224,7 @@ export function BowCheck({
     if (!running) return;
     const id = window.setInterval(() => {
       if (warming && performance.now() >= gradeFromRef.current) setWarming(false);
-      const m = score(samplesRef.current, strokesRef.current.cvs, tuneRef.current);
+      const m = score(samplesRef.current, strokesRef.current.liveCvs(), tuneRef.current);
       setMetrics(m);
       // Aggregate the take: keep this tick's score only when the window is mostly
       // sounding (steady bowing), so the median isn't pulled down by rests, the
@@ -242,7 +242,11 @@ export function BowCheck({
           micMs: firstFrameMsRef.current ?? 0,
         });
       }
-      if (m && sounding >= MIN_SOUNDING_FRAMES) {
+      // `m.warm` matters as much as the sounding gate: a strand that hasn't warmed
+      // up scores a neutral 1.0, which reads as PERFECT, so a cold tick is an
+      // inflated one. Folding those into the median is what let a deliberate
+      // swell-and-fade submit 94 when its graded ticks were worth 68.
+      if (m && m.warm && sounding >= MIN_SOUNDING_FRAMES) {
         takeScoresRef.current.push(m.bow);
         lastMetricsRef.current = m;
         const name = readingRef.current?.name;
@@ -398,6 +402,9 @@ export function BowCheck({
       </div>
 
       {warming && <p className="hint">Warming up the echo canceller… keep bowing.</p>}
+      {running && !warming && metrics && !metrics.warm && (
+        <p className="hint">Listening… this number isn't a verdict yet.</p>
+      )}
 
       {/* Mic diagnostic — is this phone/room/player loud enough to be graded at all?
           `over` is the share of the rolling window clearing BOW_RMS_MIN; the score

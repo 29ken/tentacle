@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   AttackGuard,
+  DYN_MAX_STROKE_S,
+  HOP_S,
   PITCH_SEED,
   PitchDefectTracker,
   REV_MIN_FRAMES,
@@ -95,6 +97,31 @@ describe("StrokeTracker", () => {
     for (const r of [...steady(30, 0.05), 0, 0]) t.push(r); // ~0.6s ≪ 1.5s
     expect(t.cvs.length).toBe(0);
   });
+
+  it("grades the stroke still in progress once it is long enough", () => {
+    const t = new StrokeTracker();
+    for (const r of steady(30, 0.05)) t.push(r); // ~0.6s — nothing to say yet
+    expect(t.liveCvs()).toEqual([]);
+    for (const r of steady(60, 0.05)) t.push(r); // now past DYN_MIN_DUR_S, still open
+    expect(t.cvs.length).toBe(0); // no dip, so nothing has COMPLETED…
+    expect(t.liveCvs().length).toBe(1); // …but the strand can already grade it
+    expect(t.liveCvs()[0]).toBeLessThan(0.15); // steady
+  });
+
+  it("sees a swell in the open stroke without waiting for a bow change", () => {
+    const t = new StrokeTracker();
+    const n = 140;
+    for (let i = 0; i < n; i++) t.push(0.01 + 0.07 * Math.sin((Math.PI * i) / n));
+    expect(t.cvs.length).toBe(0); // the stroke never ended
+    expect(t.liveCvs()[0]).toBeGreaterThan(0.15); // and the bulge is caught anyway
+  });
+
+  it("closes a dipless stroke at the duration ceiling", () => {
+    const t = new StrokeTracker();
+    // A legato drone: no dip ever, so only the ceiling can close a stroke.
+    for (const r of steady(Math.ceil((DYN_MAX_STROKE_S / HOP_S) * 2.2), 0.05)) t.push(r);
+    expect(t.cvs.length).toBeGreaterThanOrEqual(2);
+  });
 });
 
 describe("fastRevRate", () => {
@@ -145,9 +172,26 @@ describe("score", () => {
     expect(uneven.bow).toBeLessThan(even.bow - 20);
   });
 
-  it("stays neutral on evenness until enough strokes completed", () => {
-    const m = score(window(150), [0.9], TUNE)!;
-    expect(m.evenness).toBe(1);
+  it("stays neutral on evenness only while there is nothing to measure", () => {
+    const cold = score(window(150), [], TUNE)!;
+    expect(cold.evenness).toBe(1);
+    expect(cold.warm).toBe(false); // and says so, so the tick isn't filed
+    // One stroke's worth of envelope IS a measurement — it must be graded, not
+    // handed a free 100. Waiting for three completed strokes is what let a smooth
+    // bow coast for up to 20s.
+    const warm = score(window(150), [0.9], TUNE)!;
+    expect(warm.evenness).toBeLessThan(0.1);
+    expect(warm.warm).toBe(true);
+  });
+
+  it("reports warm only once the bounce strand has enough window too", () => {
+    const short = score(window(REV_MIN_FRAMES - 1), [0.12], TUNE)!;
+    expect(short.continuity).toBe(1); // neutral = a free 100
+    expect(short.warm).toBe(false);
+    expect(score(window(REV_MIN_FRAMES), [0.12], TUNE)!.warm).toBe(true);
+    // …unless bounce grading is off, in which case it never had to warm up.
+    const noBounce = { roughnessSpan: spanForSensitivity(50), gradeBounce: false };
+    expect(score(window(REV_MIN_FRAMES - 1), [0.12], noBounce)!.warm).toBe(true);
   });
 
   it("punishes pitch defects", () => {

@@ -13,11 +13,14 @@
  *     scratches a whole-window mean barely notices (onescratch_A: 2-3 short
  *     scratches → breakFrac 0.074 vs ≤0.0007 on every clean take).
  *   • evenness — steady VOLUME within each bow stroke (the classic "even bow").
- *     Strokes are segmented at envelope dips (bow changes); each completed
- *     stroke's trimmed-core rms coefficient of variation feeds a running
- *     median. Swell-and-fade bowing (bulge_A DCV 0.58, fade_A 0.48) separates
- *     from every anchor (≤0.18) at 2.7×. Replaces the old clarity-sd term,
- *     whose physics (clarity breaks) the cleanliness strand now owns.
+ *     Strokes are segmented at envelope dips (bow changes); each stroke's
+ *     trimmed-core rms coefficient of variation feeds a running median.
+ *     Swell-and-fade bowing (bulge_A DCV 0.58, fade_A 0.48) separates from
+ *     every anchor (≤0.18) at 2.7×. Replaces the old clarity-sd term, whose
+ *     physics (clarity breaks) the cleanliness strand now owns. The stroke in
+ *     PROGRESS is graded too (liveCvs) — waiting for a dip to close it meant a
+ *     smooth legato bow, the very thing this rewards, left the strand neutral
+ *     (= a free 100) for 9.5-20.9 s. See the warm-up note below.
  *   • pitch steadiness — octave-fold defect rate. On an open string the pitch
  *     can only move if bow pressure moves it, so a rolling-median fold that
  *     flags octave flips or >50¢ excursions is a pure bow-pressure signal:
@@ -37,6 +40,16 @@
  *   bow = 100 · cleanliness · (0.5+0.5·evenness) · (0.4+0.6·pitch) · (0.5+0.5·continuity)
  * Calibrated whole-take scores: cleans 90-98, honest warm-up 99, swell-fade 70,
  * frog-to-tip fade 76, brief scratches 65, bounce 41, full scratch 19, growl ~1.
+ *
+ * WARM-UP. A strand that isn't measuring yet returns a neutral 1.0, and a neutral
+ * strand scores as PERFECT — so an un-warm tick is an INFLATED tick, never a
+ * verdict. `warm` reports whether every strand is really grading; BowCheck shows
+ * the number but keeps a cold tick out of the median it files. Measured with
+ * scripts/bowcheck-replay.mjs over the 18 labeled takes: every strand now grades
+ * 1.5-3.3 s after the bow moves (was 9.5-20.9 s), and the filed score tracks the
+ * bowing instead of the warm-up — bulge_A 94 -> 69, fade_A 78 -> 73,
+ * onescratch_A 70 -> 69, while the good anchors hold (clean_A 100 -> 98,
+ * smoothchanges_A 97 -> 96, warmup_A 99 -> 97).
  */
 
 export const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
@@ -82,8 +95,17 @@ export const DYN_ENV_MIN = 0.01; // envelope below this = not sounding, ends the
 export const DYN_DIP_RATIO = 0.6; // env min < 60% of flanking peaks = bow-change dip
 export const DYN_MIN_STROKE = 24; // frames (~0.5 s) minimum between dip boundaries
 export const DYN_MIN_DUR_S = 1.5; // strokes shorter than this don't contribute a CV
+// Ceiling on one stroke: a legato drone never dips, so without this the open stroke
+// would grow for the whole take and its CV would answer for bowing from a minute ago.
+// Generous on purpose — cutting a stroke short flattens the very swell the strand is
+// looking for (a 2 s cap measured bulge_A at 83 instead of 68).
+export const DYN_MAX_STROKE_S = 6.0;
 export const DYN_TRIM = 0.12; // fraction trimmed from each stroke end (attack/release)
-export const DYN_WARMUP_STROKES = 3; // neutral until this many long strokes completed
+// Neutral until this many stroke CVs exist. The OPEN stroke contributes one as soon
+// as it passes DYN_MIN_DUR_S (see liveCvs), so one is a real ~1.5 s measurement, not
+// a guess — and waiting for three COMPLETED strokes is what used to stall the strand
+// for 9.5-20.9 s on a smooth bow.
+export const DYN_WARMUP_STROKES = 1;
 export const DCV_FLOOR = 0.1;
 export const DCV_SPAN = 0.8;
 
@@ -132,6 +154,10 @@ export interface BowMetrics {
   evenness: number;
   pitch: number;
   continuity: number;
+  /** Every strand is actually measuring. While false, at least one strand is still
+   *  warming up and scores a neutral 1.0 — which reads as PERFECT and inflates the
+   *  number, so a cold tick must not be shown as a verdict or folded into the take. */
+  warm: boolean;
 }
 
 /**
@@ -229,16 +255,44 @@ export class StrokeTracker {
       }
       this.minVal = null;
     }
+    // No dip in sight — a smooth bow change doesn't make one. Close the stroke on
+    // duration so the strand keeps grading instead of waiting for a dip that a
+    // legato player never gives it.
+    if (this.stroke.length * HOP_S >= DYN_MAX_STROKE_S) {
+      this.complete(this.stroke);
+      this.stroke = [env];
+      this.peakLeft = env;
+      this.minVal = null;
+    }
+  }
+
+  /**
+   * Completed CVs plus the OPEN stroke's, once it is long enough to mean something.
+   * Grading the stroke in progress is what lets the strand start ~DYN_MIN_DUR_S after
+   * the bow moves instead of waiting for a dip: the CV of a growing stroke rises as a
+   * swell develops, so a fault is caught while it is happening rather than one bow
+   * change later. Callers should pass THIS to score(), not `cvs`.
+   */
+  liveCvs(): number[] {
+    const open = this.stroke ? coreCv(this.stroke) : null;
+    return open === null ? this.cvs : [...this.cvs, open];
   }
 
   private complete(env: number[]): void {
-    if (env.length * HOP_S < DYN_MIN_DUR_S) return;
-    const k = Math.round(DYN_TRIM * env.length);
-    const core = env.slice(k, env.length - k);
-    if (core.length < 4) return;
-    const m = mean(core);
-    if (m > 0) this.cvs.push(pstdev(core) / m);
+    const cv = coreCv(env);
+    if (cv !== null) this.cvs.push(cv);
   }
+}
+
+/** Trimmed-core coefficient of variation of one stroke's envelope, or null when the
+ *  stroke is too short to judge. */
+function coreCv(env: number[]): number | null {
+  if (env.length * HOP_S < DYN_MIN_DUR_S) return null;
+  const k = Math.round(DYN_TRIM * env.length);
+  const core = env.slice(k, env.length - k);
+  if (core.length < 4) return null;
+  const m = mean(core);
+  return m > 0 ? pstdev(core) / m : null;
 }
 
 /**
@@ -320,14 +374,18 @@ export function score(samples: Sample[], strokeCvs: number[], tune: Tune): BowMe
 
   // continuity — neutral until the window is long enough that one reversal
   // can't dominate the rate
-  const continuity =
-    samples.length >= REV_MIN_FRAMES
-      ? clamp01(1 - fastRevRate(samples.map((s) => s.rms)) / tune.roughnessSpan)
-      : 1;
+  const continuityWarm = samples.length >= REV_MIN_FRAMES;
+  const continuity = continuityWarm
+    ? clamp01(1 - fastRevRate(samples.map((s) => s.rms)) / tune.roughnessSpan)
+    : 1;
 
   const bounceFactor = tune.gradeBounce ? 0.5 + 0.5 * continuity : 1;
   const bow = Math.round(
     100 * cleanliness * (0.5 + 0.5 * evenness) * (0.4 + 0.6 * pitch) * bounceFactor,
   );
-  return { bow, cleanliness, evenness, pitch, continuity };
+  // Cleanliness and pitch grade from the first frames; the two that warm up are the
+  // ones that can hand out a free 100 (bounce grading is optional, so it only counts
+  // when it's on).
+  const warm = long && (!tune.gradeBounce || continuityWarm);
+  return { bow, cleanliness, evenness, pitch, continuity, warm };
 }
