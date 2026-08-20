@@ -3554,3 +3554,24 @@ def test_a_student_can_read_their_own_record(client):
     assert client.get(
         f"/community/classrooms/{cid}/me/grades", headers=auth_out
     ).status_code == 403
+
+
+def test_is_adult_is_private_and_fails_closed(client):
+    """`is_adult` gates grown-up-only surfaces (the funding note), so it has to be
+    owner-only and wrong in the safe direction at every edge."""
+    from app.community import db as cdb
+
+    yr = int(cdb.utcnow_iso()[:4])
+
+    grown, _ = register(client, "anna", birth_year=1995)
+    assert client.get("/community/me", headers=grown).json()["is_adult"] is True
+
+    # A teenager, and the ambiguous year either side of 18: a birth year alone
+    # cannot rule out a 17-year-old, so neither may claim adulthood.
+    for name, born in (("kid", yr - 9), ("teen", yr - 15), ("edge", yr - 18)):
+        auth, _ = register(client, name, birth_year=born)
+        assert client.get("/community/me", headers=auth).json()["is_adult"] is False, born
+
+    # Never leaks off your own profile — nobody else's age is anyone's business.
+    seen_by_someone_else = client.get("/community/users/teen", headers=grown).json()
+    assert "is_adult" not in seen_by_someone_else
