@@ -22,8 +22,10 @@ scaling past one instance.
 """
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
+from collections import OrderedDict
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, Response
@@ -33,11 +35,30 @@ _TTL_S = 24 * 3600.0
 # Don't hold giant bodies in memory; a larger response just isn't cached (a retry
 # re-runs, and the DB constraint still guards the row). Write responses here are small JSON.
 _MAX_BODY = 1 << 20  # 1 MiB
-_MAX_KEYS = 10_000  # bound the map; prune expired entries once it grows past this
+_MAX_KEYS = 10_000  # hard bound on the map (oldest claim evicted past it)
 
-# key -> {"fp", "ts", "done", and once done: "status", "headers", "body"}
-_store: dict[str, dict] = {}
+# (caller, key) -> {"fp", "ts", "done", and once done: "status", "headers", "body"}
+_store: "OrderedDict[str, dict]" = OrderedDict()
 _lock = threading.Lock()
+
+
+def _caller(request) -> str:
+    """The identity the cache entry belongs to.
+
+    The Idempotency-Key is a header the CLIENT picks, so a single shared namespace
+    means whoever presents someone else's key gets that response replayed verbatim
+    — session token, profile and all — without ever authenticating as them. Scope
+    every entry to the credential that created it: the bearer token for a signed-in
+    caller, the edge-supplied IP for an anonymous one (``CF-Connecting-IP`` is the
+    one address in the chain a caller can't forge; see community._client_ip).
+    """
+    auth = request.headers.get("authorization")
+    if auth:
+        return hashlib.sha256(auth.encode("utf-8")).hexdigest()
+    ip = request.headers.get("cf-connecting-ip")
+    if not ip:
+        ip = request.client.host if request.client else "?"
+    return "anon:" + ip.strip()
 
 
 def _reset() -> None:
@@ -49,6 +70,21 @@ def _reset() -> None:
 def _prune_expired(now: float) -> None:
     for k in [k for k, r in _store.items() if now - r["ts"] >= _TTL_S]:
         del _store[k]
+
+
+def _make_room(now: float) -> None:
+    """Hold the map to _MAX_KEYS. Caller must hold _lock.
+
+    Pruning expired entries alone is NOT a bound: the keys are attacker-chosen and
+    live 24h, so an unauthenticated flood of distinct keys grew the map without
+    limit (12k entries against a 10k "cap"), each holding a response body — an easy
+    OOM on the 2 GB task. Evict oldest-first once pruning isn't enough; losing a
+    claim only means a retry re-runs the handler, which the DB constraints already
+    cover.
+    """
+    _prune_expired(now)
+    while len(_store) >= _MAX_KEYS:
+        _store.popitem(last=False)
 
 
 def _replay(rec: dict) -> Response:
@@ -72,6 +108,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
         if not key or request.method not in _METHODS:
             return await call_next(request)
 
+        key = f"{_caller(request)} {key}"
         fp = f"{request.method} {request.url.path}"
         now = time.monotonic()
         with _lock:
@@ -81,7 +118,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 rec = None
             if rec is None:
                 if len(_store) >= _MAX_KEYS:
-                    _prune_expired(now)
+                    _make_room(now)
                 _store[key] = {"fp": fp, "ts": now, "done": False}
             elif rec["fp"] != fp:
                 return JSONResponse(
