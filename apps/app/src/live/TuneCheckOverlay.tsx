@@ -118,7 +118,12 @@ export function TuneCheckOverlay({ gate }: { gate: TuneGate }) {
             display: "flex",
             alignItems: "center",
             fontWeight: 600,
-            color: inTune ? "var(--md-sys-color-primary, #7ad0a8)" : undefined,
+            // --md-sys-color-primary is not a name this app defines, so this always
+            // took the #7ad0a8 mint — 1.57:1 on the light card, and, worse, it sat
+            // OUTSIDE the colourblind palette: html[data-cb] remaps --grade-green
+            // (and its --tune-green alias) to blue precisely so a deuteran player
+            // can read a tuning verdict, and a hardcoded green ignored that.
+            color: inTune ? "var(--tune-green)" : undefined,
           }}
         >
           {pitch.error
