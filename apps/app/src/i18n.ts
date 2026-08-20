@@ -66,6 +66,12 @@ const en = {
   "uistyle.classic.sub": "The original Tentacle look.",
   "uistyle.hint":
     "Choose the app's whole look. Each identity is a complete second design — its own colors, home screen and collection — in light and dark.",
+  "widgetstyle.title": "Home-screen widget",
+  "widgetstyle.auto": "Match app",
+  "widgetstyle.classic": "Original",
+  "widgetstyle.deep": "Deep",
+  "widgetstyle.hint":
+    "The look of the Tentacle widgets on your Home Screen. Match app follows the UI style above; Original is the brass-on-cream widget; Deep is the octopus world's teal.",
   "home.title": "Home layout",
   "home.classic": "Classic",
   "home.spotlight": "Spotlight",
@@ -101,6 +107,12 @@ const es: Record<MsgKey, string> = {
   "uistyle.classic.sub": "El aspecto original de Tentacle.",
   "uistyle.hint":
     "Elige el aspecto completo de la aplicación. Cada identidad es un segundo diseño completo — con sus propios colores, inicio y colección — en claro y oscuro.",
+  "widgetstyle.title": "Widget de la pantalla de inicio",
+  "widgetstyle.auto": "Igual que la app",
+  "widgetstyle.classic": "Original",
+  "widgetstyle.deep": "Deep",
+  "widgetstyle.hint":
+    "El aspecto de los widgets de Tentacle en tu pantalla de inicio. «Igual que la app» sigue el estilo de arriba; «Original» es el widget en latón sobre crema; «Deep» usa el turquesa del mundo del pulpo.",
   "home.title": "Diseño de inicio",
   "home.classic": "Clásico",
   "home.spotlight": "Destacado",
@@ -134,6 +146,12 @@ const fr: Record<MsgKey, string> = {
   "uistyle.classic.sub": "L'apparence d'origine de Tentacle.",
   "uistyle.hint":
     "Choisissez l'apparence complète de l'application. Chaque identité est un second design complet — ses couleurs, son accueil et sa collection — en clair et en sombre.",
+  "widgetstyle.title": "Widget de l'écran d'accueil",
+  "widgetstyle.auto": "Comme l'app",
+  "widgetstyle.classic": "Original",
+  "widgetstyle.deep": "Deep",
+  "widgetstyle.hint":
+    "L'apparence des widgets Tentacle sur votre écran d'accueil. « Comme l'app » suit le style ci-dessus ; « Original » est le widget laiton sur crème ; « Deep » adopte le turquoise du monde de la pieuvre.",
   "home.title": "Disposition de l'accueil",
   "home.classic": "Classique",
   "home.spotlight": "En vedette",
@@ -167,6 +185,12 @@ const de: Record<MsgKey, string> = {
   "uistyle.classic.sub": "Das ursprüngliche Tentacle-Design.",
   "uistyle.hint":
     "Wähle das gesamte Erscheinungsbild der App. Jede Identität ist ein komplettes zweites Design — mit eigenen Farben, Startseite und Sammlung — in Hell und Dunkel.",
+  "widgetstyle.title": "Widget auf dem Home-Bildschirm",
+  "widgetstyle.auto": "Wie die App",
+  "widgetstyle.classic": "Original",
+  "widgetstyle.deep": "Deep",
+  "widgetstyle.hint":
+    "Das Aussehen der Tentacle-Widgets auf deinem Home-Bildschirm. „Wie die App“ folgt dem Stil oben; „Original“ ist das Widget in Messing auf Creme; „Deep“ trägt das Türkis der Oktopus-Welt.",
   "home.title": "Startseiten-Layout",
   "home.classic": "Klassisch",
   "home.spotlight": "Spotlight",
@@ -200,6 +224,12 @@ const it: Record<MsgKey, string> = {
   "uistyle.classic.sub": "L'aspetto originale di Tentacle.",
   "uistyle.hint":
     "Scegli l'aspetto completo dell'app. Ogni identità è un secondo design completo — con colori, home e collezione propri — in chiaro e scuro.",
+  "widgetstyle.title": "Widget della schermata Home",
+  "widgetstyle.auto": "Come l'app",
+  "widgetstyle.classic": "Originale",
+  "widgetstyle.deep": "Deep",
+  "widgetstyle.hint":
+    "L'aspetto dei widget Tentacle sulla schermata Home. «Come l'app» segue lo stile qui sopra; «Originale» è il widget ottone su crema; «Deep» indossa il turchese del mondo del polpo.",
   "home.title": "Layout della home",
   "home.classic": "Classico",
   "home.spotlight": "In evidenza",
@@ -233,6 +263,12 @@ const ru: Record<MsgKey, string> = {
   "uistyle.classic.sub": "Исходный облик Tentacle.",
   "uistyle.hint":
     "Выберите общий облик приложения. Каждая тема — полноценный второй дизайн со своими цветами, главным экраном и коллекцией — в светлом и тёмном вариантах.",
+  "widgetstyle.title": "Виджет на экране «Домой»",
+  "widgetstyle.auto": "Как в приложении",
+  "widgetstyle.classic": "Оригинальный",
+  "widgetstyle.deep": "Deep",
+  "widgetstyle.hint":
+    "Облик виджетов Tentacle на экране «Домой». «Как в приложении» следует стилю выше; «Оригинальный» — латунь по кремовому; «Deep» — бирюза мира осьминога.",
   "home.title": "Макет главной",
   "home.classic": "Классический",
   "home.spotlight": "Акцент",
@@ -266,6 +302,12 @@ const zh: Record<MsgKey, string> = {
   "uistyle.classic.sub": "Tentacle 的原始外观。",
   "uistyle.hint":
     "选择应用的整体外观。每个主题都是一套完整的第二设计——拥有自己的配色、主页和收藏——支持浅色与深色。",
+  "widgetstyle.title": "主屏幕小组件",
+  "widgetstyle.auto": "跟随应用",
+  "widgetstyle.classic": "原始",
+  "widgetstyle.deep": "Deep",
+  "widgetstyle.hint":
+    "主屏幕上 Tentacle 小组件的外观。“跟随应用”沿用上方的界面风格；“原始”是奶油底黄铜色的小组件；“Deep”采用章鱼世界的青绿色。",
   "home.title": "首页布局",
   "home.classic": "经典",
   "home.spotlight": "聚焦",
@@ -299,6 +341,12 @@ const ja: Record<MsgKey, string> = {
   "uistyle.classic.sub": "Tentacle 本来のデザイン。",
   "uistyle.hint":
     "アプリ全体の見た目を選びます。各アイデンティティは独自の配色・ホーム画面・コレクションを備えた完全な第二のデザインで、ライトとダークの両方に対応します。",
+  "widgetstyle.title": "ホーム画面のウィジェット",
+  "widgetstyle.auto": "アプリに合わせる",
+  "widgetstyle.classic": "オリジナル",
+  "widgetstyle.deep": "Deep",
+  "widgetstyle.hint":
+    "ホーム画面に置く Tentacle ウィジェットの見た目です。「アプリに合わせる」は上のUIスタイルに従い、「オリジナル」はクリーム地に真鍮色、「Deep」はタコの世界のターコイズになります。",
   "home.title": "ホームのレイアウト",
   "home.classic": "クラシック",
   "home.spotlight": "スポットライト",
@@ -332,6 +380,12 @@ const ko: Record<MsgKey, string> = {
   "uistyle.classic.sub": "Tentacle의 원래 모습.",
   "uistyle.hint":
     "앱의 전체적인 모습을 선택하세요. 각 아이덴티티는 고유한 색상, 홈 화면, 컬렉션을 갖춘 완전한 두 번째 디자인이며 라이트와 다크를 모두 지원합니다.",
+  "widgetstyle.title": "홈 화면 위젯",
+  "widgetstyle.auto": "앱과 동일",
+  "widgetstyle.classic": "오리지널",
+  "widgetstyle.deep": "Deep",
+  "widgetstyle.hint":
+    "홈 화면에 놓인 Tentacle 위젯의 모습입니다. '앱과 동일'은 위의 UI 스타일을 따르고, '오리지널'은 크림 바탕에 황동색 위젯, 'Deep'은 문어 세계의 청록색입니다.",
   "home.title": "홈 레이아웃",
   "home.classic": "클래식",
   "home.spotlight": "스포트라이트",

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { apiBaseUrl, defaultApiBaseUrl, setApiBaseUrl } from "../api/client.ts";
 import { community } from "../api/community.ts";
 import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
-import { useTheme, type ThemeMode } from "../state/useTheme.ts";
+import { useTheme, type ThemeMode, type WidgetStyle } from "../state/useTheme.ts";
 import { SKINS } from "../skins/index.ts";
 import { useHomeLayout, type HomeLayout } from "../state/useHomeLayout.ts";
 import { usePreviewStats } from "../state/usePreviewStats.ts";
@@ -40,6 +40,13 @@ const MODES: { id: ThemeMode; key: MsgKey }[] = [
 const HOME_LAYOUTS: { id: HomeLayout; key: MsgKey }[] = [
   { id: "classic", key: "home.classic" },
   { id: "spotlight", key: "home.spotlight" },
+];
+
+// The two looks the home-screen widget can wear, plus "follow the app".
+const WIDGET_STYLE_OPTIONS: { id: WidgetStyle; key: MsgKey }[] = [
+  { id: "auto", key: "widgetstyle.auto" },
+  { id: "classic", key: "widgetstyle.classic" },
+  { id: "deep", key: "widgetstyle.deep" },
 ];
 
 // Discrete text-size steps (scales the root font size via useTheme.textScale).
@@ -815,6 +822,8 @@ export function SettingsView({
   const setMode = useTheme((s) => s.setMode);
   const skin = useTheme((s) => s.skin);
   const setSkin = useTheme((s) => s.setSkin);
+  const widgetStyle = useTheme((s) => s.widgetStyle);
+  const setWidgetStyle = useTheme((s) => s.setWidgetStyle);
   const homeLayout = useHomeLayout((s) => s.layout);
   const setHomeLayout = useHomeLayout((s) => s.setLayout);
   const streakOverride = useStreakOverride((s) => s.value);
@@ -891,6 +900,28 @@ export function SettingsView({
           ))}
         </div>
         <p className="hint">{t("uistyle.hint")}</p>
+        <div className="row" style={{ marginTop: 18 }}>
+          <strong>{t("widgetstyle.title")}</strong>
+        </div>
+        <div
+          className="segmented"
+          role="radiogroup"
+          aria-label={t("widgetstyle.title")}
+          style={{ marginTop: 12 }}
+        >
+          {WIDGET_STYLE_OPTIONS.map((w) => (
+            <button
+              key={w.id}
+              role="radio"
+              aria-checked={widgetStyle === w.id}
+              className={`segment ${widgetStyle === w.id ? "segment-active" : ""}`}
+              onClick={() => setWidgetStyle(w.id)}
+            >
+              {t(w.key)}
+            </button>
+          ))}
+        </div>
+        <p className="hint">{t("widgetstyle.hint")}</p>
         <div className="row" style={{ marginTop: 18 }}>
           <strong>{t("home.title")}</strong>
         </div>
