@@ -9706,6 +9706,12 @@ html.dark {
 /* Google Classroom's hero: a tall colour band with the class name large in the
    top-left corner, its themed artwork bled off the right edge, and the one
    thing you can change about the class (here: its name) in the far corner. */
+/* Back on its own — the hero directly below IS the class's title. Pinned to the
+   start so anything added here later can't get flung to the far edge by .row's
+   space-between, which is how the name ended up stranded in the corner. */
+.class-back-bar {
+  justify-content: flex-start;
+}
 .class-hero {
   position: relative;
   display: flex;
@@ -10081,9 +10087,14 @@ html.dark {
 
 /* --- Gradebook (teacher's Grades tab) -------------------------------------- */
 /* The matrix scrolls sideways inside the panel; the student column stays put. */
+.gradebook-swipe {
+  margin: 4px 0 0;
+}
 .gradebook-scroll {
+  margin-top: 10px;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
 }
 .gradebook {
   border-collapse: collapse;
@@ -10097,20 +10108,54 @@ html.dark {
   font-weight: 400;
   border-bottom: 1px solid var(--md-outline-variant, color-mix(in srgb, var(--md-on-surface) 14%, transparent));
 }
+/* Titles on one line, due dates hanging under them — bottom-aligning instead
+   dropped an undated assignment's title to the dates' line, so the header read
+   as two ragged rows. */
 .gradebook thead th {
+  vertical-align: top;
+}
+.gradebook thead .gradebook-student {
   vertical-align: bottom;
 }
+/* The pinned column is a FIXED width that clips: `max-width` alone left a long
+   name (nowrap, nothing hidden) running straight across the grades beside it,
+   and once the matrix was scrolled the overflow floated on top of the numbers. */
 .gradebook .gradebook-student {
   position: sticky;
   left: 0;
   z-index: 1;
+  width: 168px;
+  min-width: 168px;
+  max-width: 168px;
+  padding-right: 12px;
   background: var(--md-surface-container-high);
+  /* The edge that says "this column is pinned" — otherwise the scrolled matrix
+     just looks like it has a mismatched stripe down the left. */
+  border-right: 1px solid var(--md-outline-variant, color-mix(in srgb, var(--md-on-surface) 14%, transparent));
+  box-shadow: 6px 0 8px -8px color-mix(in srgb, var(--md-on-surface) 45%, transparent);
   text-align: left;
-  max-width: 190px;
+  overflow: hidden;
+}
+@media (max-width: 400px) {
+  .gradebook .gradebook-student {
+    width: 140px;
+    min-width: 140px;
+    max-width: 140px;
+  }
+}
+/* The header over the pinned column — quiet, since the names below say what it
+   is; it's here so the column isn't the one with no heading at all. Only the
+   top row: the one under it is "Class average", a label and not a heading. */
+.gradebook thead tr:first-child .gradebook-student {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
 }
 .gradebook-assignment {
   display: block;
-  max-width: 140px;
+  max-width: 132px;
   overflow: hidden;
   text-overflow: ellipsis;
   font-weight: 600;
@@ -10130,14 +10175,36 @@ html.dark {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+}
+.gradebook-name > .avatar {
+  flex: none;
 }
 .gradebook-name-text {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   line-height: 1.2;
+}
+/* Two lines, then an ellipsis — a gradebook is for telling students apart, so
+   "Chidinma Okonkwo" wrapping beats "Chidinma…" on one line. */
+.gradebook-name-line {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .gradebook-graded {
   font-weight: 600;
+}
+/* Every mark sits in its own centred column, so the "hand-marked"/"late" glyphs
+   ride beside the number rather than widening the cell. */
+.gradebook-mark {
+  margin-left: 4px;
+  opacity: 0.75;
 }
 
 /* --- Assignment composer (teacher) ---------------------------------------- */
