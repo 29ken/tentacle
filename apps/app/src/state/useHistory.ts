@@ -209,4 +209,10 @@ accountScope.register({
     // hydrate() persists the union under the account's scoped keys.
     s.hydrate(mergeRuns(s.runs, runs), mergeSheets(s.sheets, sheets));
   },
+  // Graded takes are the concrete half of the claim question — "3 recordings"
+  // is something the player can actually recognise as theirs or not.
+  anonClaim: (readAnon) => {
+    const takes = parseRuns(readAnon(KEY)).length;
+    return takes > 0 ? { takes } : null;
+  },
 });
