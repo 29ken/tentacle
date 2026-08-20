@@ -35,6 +35,7 @@ import {
 } from "./ui/icons.tsx";
 import { CommunityView } from "./community/CommunityView.tsx";
 import { AgeGatePrompt } from "./community/AgeGatePrompt.tsx";
+import { ClaimAnonPrompt } from "./account/ClaimAnonPrompt.tsx";
 import { HomeView } from "./home/HomeView.tsx";
 import { SkinHome } from "./skins/SkinHome.tsx";
 import { useTheme } from "./state/useTheme.ts";
@@ -996,6 +997,10 @@ export function App() {
       <StudioSummary />
       {welcomeOpen && <Welcome onClose={closeWelcome} />}
       {greetName && <WelcomeBack name={greetName} onDone={() => setGreetName(null)} />}
+      {/* Asks whether the practice done signed out on this device belongs to the
+          account that just signed in — held back until the join/greeting flow that
+          provoked it has cleared, so it doesn't stack on top of it. */}
+      {!welcomeOpen && !greetName && <ClaimAnonPrompt />}
       {tourOpen && tab === "home" && <Tour onClose={() => setTourOpen(false)} />}
     </>
   );
