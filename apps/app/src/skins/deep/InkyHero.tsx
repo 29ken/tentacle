@@ -31,7 +31,7 @@ import type { HeroProps } from "../index.ts";
 import { impactMedium, notifySuccess } from "../../ui/haptics.ts";
 import { freckleCount, glowCharge, inkyStage, isResting } from "./inkyStages.ts";
 import { useDeepState, useInkyGrowth } from "./deepState.ts";
-import { EYES, colorway, useInkyLook } from "./useInkyLook.ts";
+import { EYE_BOXES, colorway, useInkyLook } from "./useInkyLook.ts";
 import {
   eyeBoxes,
   faceLayers,
@@ -127,14 +127,12 @@ export interface InkyLook {
  */
 export function looksFor(face: Face, colorwayId: string): InkyLook {
   const way = colorway(colorwayId);
-  const measured = EYES[way.eyeKey];
-  const lid = measured?.lid ?? EYES["blk-0"].lid;
   if (!isCustomised(face)) {
-    return { src: way.sprite, eyes: measured?.eyes ?? null, lid };
+    return { src: way.sprite, eyes: EYE_BOXES, lid: way.lid };
   }
   // his own body with the face erased, so the colour survives being customised;
-  // a built face puts the eyes where WE put them, so the blink needs no table
-  return { src: facelessBase(way.id), parts: faceLayers(face, way.id), eyes: eyeBoxes(way.id), lid };
+  // a built face puts the eyes where WE put them, so the blink follows those
+  return { src: facelessBase(way.id), parts: faceLayers(face), eyes: eyeBoxes(), lid: way.lid };
 }
 
 /** What to draw him with right now, as the app has him. */

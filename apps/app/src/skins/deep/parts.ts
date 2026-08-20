@@ -5,16 +5,19 @@
  * eyes, a mouth, cheeks, a hat and an extra — instead of choosing a whole
  * pre-drawn expression.
  *
- * The body a built face sits on is Ken's OWN render with its painted face
- * erased (a diffusion fill over the features — the vinyl is a smooth gradient,
- * so it closes seamlessly). That matters three ways: every colourway keeps its
- * real photographed lighting, the silhouette never changes when you customise,
- * and the anchors below are measured on the very body the parts land on.
+ * The body a built face sits on is his own render with its painted face erased
+ * (a harmonic fill over the features — the vinyl is a smooth gradient, so it
+ * closes seamlessly). That matters three ways: every colourway keeps its real
+ * photographed lighting, the silhouette never changes when you customise, and
+ * the anchors below are measured on the very body the parts land on.
  *
- * Those anchors come from diffing each render against its faceless twin, which
- * isolates exactly what was painted — eyes, mouth, cheeks — regardless of body
- * colour. Hence a table per colourway: the renders are the same pose but not
- * pixel-identical, and his eyes sit ~7% further apart on the coloured ones.
+ * Those anchors come from diffing a render against its faceless twin, which
+ * isolates exactly what was painted — eyes, mouth, cheeks. There is ONE set of
+ * them, not one per colourway: every colourway is now derived from a single
+ * master render, so all nine share an identical alpha channel and therefore an
+ * identical face. This used to be a nine-row table, because the renders were
+ * nine separate generations of the same pose and his eyes landed ~7% further
+ * apart on some of them than others.
  *
  * Nothing here is timed or randomised, and nothing costs money. What it costs
  * in GLIMMERS lives in glimmers.ts: the look he arrives in (round eyes, his own
@@ -115,7 +118,7 @@ export interface Face {
 
 export const DEFAULT_LOOK: Face = { ...DEFAULT_FACE, hat: null, cosmetic: null };
 
-/** Where one render's painted features sat, as fractions of its 512² canvas. */
+/** Where the painted features sit, as fractions of the 512² canvas. */
 interface Anchors {
   /** Horizontal axis of the face — not always dead centre in the art. */
   mid: number;
@@ -127,29 +130,27 @@ interface Anchors {
   mouthW: number;
 }
 
-const ANCHORS: Record<string, Anchors> = {
-  ink: { mid: 0.4902, eyeDx: 0.125, eyeY: 0.4189, eyeW: 0.1367, mouthX: 0.4893, mouthY: 0.5391, mouthW: 0.1738 },
-  abyss: { mid: 0.5068, eyeDx: 0.1338, eyeY: 0.396, eyeW: 0.1484, mouthX: 0.5059, mouthY: 0.5186, mouthW: 0.1836 },
-  lume: { mid: 0.5034, eyeDx: 0.1333, eyeY: 0.4014, eyeW: 0.1475, mouthX: 0.5039, mouthY: 0.5244, mouthW: 0.1836 },
-  jelly: { mid: 0.5034, eyeDx: 0.1353, eyeY: 0.4019, eyeW: 0.1494, mouthX: 0.5029, mouthY: 0.5264, mouthW: 0.1855 },
-  coral: { mid: 0.5059, eyeDx: 0.1338, eyeY: 0.4019, eyeW: 0.1484, mouthX: 0.5059, mouthY: 0.5254, mouthW: 0.1836 },
-  sunset: { mid: 0.5068, eyeDx: 0.1357, eyeY: 0.4038, eyeW: 0.1504, mouthX: 0.5068, mouthY: 0.5273, mouthW: 0.1855 },
-  kelp: { mid: 0.5054, eyeDx: 0.1343, eyeY: 0.4048, eyeW: 0.1475, mouthX: 0.5049, mouthY: 0.5293, mouthW: 0.1855 },
-  rose: { mid: 0.5034, eyeDx: 0.1343, eyeY: 0.4043, eyeW: 0.1475, mouthX: 0.5039, mouthY: 0.5283, mouthW: 0.1836 },
-  pebble: { mid: 0.5068, eyeDx: 0.1338, eyeY: 0.4048, eyeW: 0.1465, mouthX: 0.5068, mouthY: 0.5293, mouthW: 0.1816 },
+const ANCHORS: Anchors = {
+  mid: 0.5034,
+  eyeDx: 0.147,
+  eyeY: 0.4399,
+  eyeW: 0.1787,
+  mouthX: 0.4961,
+  mouthY: 0.5449,
+  mouthW: 0.1855,
 };
 
-/* The cheeks sit outside the eyes; these ratios come from the black render,
-   where the gold dots isolate cleanly, and hold on every other colour. */
-const CHEEK_DX = 1.692;
-const CHEEK_DY = 0.093;
-const CHEEK_W = 0.533;
+/** His eyes are a shade taller than they are wide. */
+const EYE_ASPECT = 1.06;
+
+/* The cheeks sit outside the eyes, as ratios of the eye itself so they travel
+   with it. Measured off the master, where the gold dots are the only chroma
+   on him and so isolate cleanly. */
+const CHEEK_DX = 1.567;
+const CHEEK_DY = 0.0794;
+const CHEEK_W = 0.437;
 /** A few marks need more room than a single dot — freckles are a cluster. */
 const CHEEK_SCALE: Record<string, number> = { freckles: 1.45, sparkle: 1.15, swirl: 1.15 };
-
-function anchors(colorway: string): Anchors {
-  return ANCHORS[colorway] ?? ANCHORS.ink;
-}
 
 /** His body with the painted face erased, ready to be given a new one. */
 export function facelessBase(colorway: string): string {
@@ -157,11 +158,11 @@ export function facelessBase(colorway: string): string {
 }
 
 /** Where the eyes land, so the blink can sit on them. */
-export function eyeBoxes(colorway: string): { x: number; y: number; w: number; h: number }[] {
-  const a = anchors(colorway);
+export function eyeBoxes(): { x: number; y: number; w: number; h: number }[] {
+  const a = ANCHORS;
   return [
-    { x: a.mid - a.eyeDx, y: a.eyeY, w: a.eyeW, h: a.eyeW * 1.09 },
-    { x: a.mid + a.eyeDx, y: a.eyeY, w: a.eyeW, h: a.eyeW * 1.09 },
+    { x: a.mid - a.eyeDx, y: a.eyeY, w: a.eyeW, h: a.eyeW * EYE_ASPECT },
+    { x: a.mid + a.eyeDx, y: a.eyeY, w: a.eyeW, h: a.eyeW * EYE_ASPECT },
   ];
 }
 
@@ -206,7 +207,7 @@ export function isCustomised(f: Face): boolean {
   );
 }
 
-/** Extras are sized off the face they land on, so they travel across colours. */
+/** Extras are sized off the face they land on, so a part never hardcodes a size. */
 function cosmeticLayer(id: string, a: Anchors): PartLayer {
   const src = sprite(`pt-cos-${id}`);
   switch (id) {
@@ -222,8 +223,8 @@ function cosmeticLayer(id: string, a: Anchors): PartLayer {
 }
 
 /** The layers to draw over the faceless base, back to front. */
-export function faceLayers(f: Face, colorway = "ink"): PartLayer[] {
-  const a = anchors(colorway);
+export function faceLayers(f: Face): PartLayer[] {
+  const a = ANCHORS;
   const cheekW = a.eyeW * CHEEK_W * (CHEEK_SCALE[f.cheeks] ?? 1);
   const out: PartLayer[] = [
     {

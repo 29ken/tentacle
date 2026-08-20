@@ -14,8 +14,13 @@
  * crown with a top hat is not a hat. So the whole look moves as one artefact,
  * stamped when the player changes it, and the newer stamp wins (see mergeLook).
  *
- * Colourways are REAL RENDERS, one photograph per colour, so the vinyl
- * responds to the light instead of wearing a wash.
+ * Colourways all come off ONE master render, so the nine are identical to the
+ * pixel in silhouette — change colour and nothing about him moves. The colour
+ * itself is not a wash over that master: each one is a luminance curve learned
+ * from the real photograph that colour used to have, so red vinyl still reddens
+ * its own way as it falls into shadow, because the mapping was measured on red
+ * vinyl. Nine separate renders could never agree this well; the pose came out
+ * ~3% different every generation, and the black one ~13%.
  *
  * The FACE is separate: leave it alone and you get his own photograph; change
  * any part of it and he is rebuilt from cut-outs on the blank base (see
@@ -50,19 +55,17 @@ export interface Feature {
   h: number;
 }
 
-/** Where a render's eyes actually are — measured off the art itself, so the
- *  blink lands on his eyes rather than floating over them. Keyed by sprite. */
-export const EYES: Record<string, { eyes: [Feature, Feature]; lid: [string, string] }> = {
-  "blk-0": { eyes: [{ x: 0.3691, y: 0.4111, w: 0.125, h: 0.123 }, { x: 0.6162, y: 0.418, w: 0.1348, h: 0.1406 }], lid: ["#1b1b1b", "#4d4d4d"] },
-  "cw-0": { eyes: [{ x: 0.373, y: 0.3906, w: 0.1445, h: 0.1328 }, { x: 0.6406, y: 0.3789, w: 0.1406, h: 0.1211 }], lid: ["#28458d", "#4860a0"] },
-  "cw-1": { eyes: [{ x: 0.3701, y: 0.3906, w: 0.1426, h: 0.125 }, { x: 0.6377, y: 0.3867, w: 0.1426, h: 0.1289 }], lid: ["#2d969f", "#49aab2"] },
-  "cw-2": { eyes: [{ x: 0.3691, y: 0.3896, w: 0.1445, h: 0.1191 }, { x: 0.6387, y: 0.3887, w: 0.1445, h: 0.1289 }], lid: ["#85499d", "#985fb5"] },
-  "cw-3": { eyes: [{ x: 0.3711, y: 0.3887, w: 0.1445, h: 0.1172 }, { x: 0.6396, y: 0.3936, w: 0.1426, h: 0.1387 }], lid: ["#d43d40", "#e56e71"] },
-  "cw-4": { eyes: [{ x: 0.3701, y: 0.3945, w: 0.1465, h: 0.125 }, { x: 0.6416, y: 0.3877, w: 0.1426, h: 0.127 }], lid: ["#f57d23", "#f88e42"] },
-  "cw-5": { eyes: [{ x: 0.3711, y: 0.3945, w: 0.1445, h: 0.125 }, { x: 0.6396, y: 0.3906, w: 0.1426, h: 0.1289 }], lid: ["#4c9e55", "#6cb375"] },
-  "cw-6": { eyes: [{ x: 0.3691, y: 0.3926, w: 0.1445, h: 0.1211 }, { x: 0.6377, y: 0.3896, w: 0.1426, h: 0.127 }], lid: ["#f583a1", "#f997b4"] },
-  "cw-7": { eyes: [{ x: 0.3721, y: 0.3926, w: 0.1465, h: 0.125 }, { x: 0.6406, y: 0.3906, w: 0.1445, h: 0.1328 }], lid: ["#9ca1a4", "#bcc0c3"] },
-};
+/** Where his eyes actually are — measured off the art itself, so the blink
+ *  lands on his eyes rather than floating over them.
+ *
+ *  ONE pair, shared by every colourway. All nine renders are derived from a
+ *  single master, so they carry the same alpha channel to the pixel and his
+ *  eyes cannot drift between colours. This was a table keyed by sprite back
+ *  when each colour was its own generation of the pose. */
+export const EYE_BOXES: [Feature, Feature] = [
+  { x: 0.3564, y: 0.4395, w: 0.1719, h: 0.1895 },
+  { x: 0.6504, y: 0.4404, w: 0.1855, h: 0.1875 },
+];
 
 export interface Colorway {
   id: string;
@@ -71,21 +74,22 @@ export interface Colorway {
   sprite: string;
   /** Swatch colour in the picker. */
   swatch: string;
-  /** Key into EYES for this render, so the blink lands on his own eyes. */
-  eyeKey: string;
+  /** His lid as it closes, top and bottom — this colour's own vinyl, sampled
+   *  from the ring of body right beside the eye. */
+  lid: [string, string];
 }
 
 /** Deep-sea colourways — each named for what it is down there. */
 export const COLORWAYS: Colorway[] = [
-  { id: "ink", name: "Ink", sprite: black, swatch: "#23272d", eyeKey: "blk-0" },
-  { id: "abyss", name: "Abyss", sprite: cw0, swatch: "#2f4f9e", eyeKey: "cw-0" },
-  { id: "lume", name: "Lume", sprite: cw1, swatch: "#1f9e93", eyeKey: "cw-1" },
-  { id: "jelly", name: "Jelly", sprite: cw2, swatch: "#7a49b5", eyeKey: "cw-2" },
-  { id: "coral", name: "Coral", sprite: cw3, swatch: "#d0453f", eyeKey: "cw-3" },
-  { id: "sunset", name: "Sunset", sprite: cw4, swatch: "#e0801e", eyeKey: "cw-4" },
-  { id: "kelp", name: "Kelp", sprite: cw5, swatch: "#3f8a3c", eyeKey: "cw-5" },
-  { id: "rose", name: "Rose", sprite: cw6, swatch: "#e0759c", eyeKey: "cw-6" },
-  { id: "pebble", name: "Pebble", sprite: cw7, swatch: "#9aa2a8", eyeKey: "cw-7" },
+  { id: "ink", name: "Ink", sprite: black, swatch: "#23272d", lid: ["#1c1c1b", "#313131"] },
+  { id: "abyss", name: "Abyss", sprite: cw0, swatch: "#2f4f9e", lid: ["#1b346c", "#39569c"] },
+  { id: "lume", name: "Lume", sprite: cw1, swatch: "#1f9e93", lid: ["#11747c", "#36a5ac"] },
+  { id: "jelly", name: "Jelly", sprite: cw2, swatch: "#7a49b5", lid: ["#6a3582", "#9456b0"] },
+  { id: "coral", name: "Coral", sprite: cw3, swatch: "#d0453f", lid: ["#bc3331", "#e25857"] },
+  { id: "sunset", name: "Sunset", sprite: cw4, swatch: "#e0801e", lid: ["#d16514", "#f88a33"] },
+  { id: "kelp", name: "Kelp", sprite: cw5, swatch: "#3f8a3c", lid: ["#3c7f45", "#5bab63"] },
+  { id: "rose", name: "Rose", sprite: cw6, swatch: "#e0759c", lid: ["#dd6f85", "#f893ae"] },
+  { id: "pebble", name: "Pebble", sprite: cw7, swatch: "#9aa2a8", lid: ["#84888b", "#afb3b7"] },
 ];
 
 /** A look as it is stored and synced: what he wears, and when that was last
