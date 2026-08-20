@@ -26,8 +26,9 @@ import {
   tapLight,
 } from "../../ui/haptics.ts";
 import { useHeroStats } from "../useHeroStats.ts";
+import { useInkyGrowth } from "./deepState.ts";
 import { InkyImage, useInkyLooks } from "./InkyHero.tsx";
-import { inkyScale } from "./inkyStages.ts";
+
 import { CeremonyStage3D } from "./three/CeremonyStage3D.tsx";
 import { Concretion, TreasureArt, TreasureDefs } from "./treasures.tsx";
 import { treasureImg } from "./treasureImg.ts";
@@ -39,7 +40,9 @@ import { treasureImg } from "./treasureImg.ts";
  * the ceremony exactly the same size.
  */
 function useInkyScaleVar(): CSSProperties {
-  return { ["--inky-scale" as string]: inkyScale(useHeroStats()) } as CSSProperties;
+  // the size he has been SHOWN, not the one he has earned — a ceremony must
+  // never be where a player first sees him bigger (see useInkyGrowth)
+  return { ["--inky-scale" as string]: useInkyGrowth(useHeroStats()).scale } as CSSProperties;
 }
 
 /** One honor on the ceremony stage — a milestone rung or an award. */

@@ -50,6 +50,13 @@ function earliest(a: string | null, b: string | null): string | null {
   return a < b ? a : b;
 }
 
+/** The further of two growth notches — null being "not recorded here". */
+function maxNotch(a: number | null, b: number | null): number | null {
+  if (a == null) return b;
+  if (b == null) return a;
+  return Math.max(a, b);
+}
+
 /** Order-preserving set union. */
 function union(a: string[], b: string[]): string[] {
   return [...new Set([...a, ...b])];
@@ -88,6 +95,10 @@ export function normalizeDeepBackup(data: unknown): DeepBackup {
       // Absent from a blob written before the egg's arrival was a beat — an
       // account adopted back then has had its egg, so it is not owed again.
       eggArrived: l.eggArrived === undefined ? str(l.adopted) != null : l.eggArrived === true,
+      // Absent from a blob written before growth was a beat: unknown, not -1.
+      // The device baselines it against the player's own hours instead, so
+      // signing in on a fresh phone can't queue up a life's worth of growths.
+      grownTo: Number.isInteger(l.grownTo) ? (l.grownTo as number) : null,
     },
     awards: {
       initialized: str(a.initialized),
@@ -139,6 +150,10 @@ export function mergeDeepBackups(a: DeepBackup, b: DeepBackup): DeepBackup {
       hatchSeen: a.ledger.hatchSeen || b.ledger.hatchSeen,
       encounterSeen: a.ledger.encounterSeen || b.ledger.encounterSeen,
       eggArrived: a.ledger.eggArrived || b.ledger.eggArrived,
+      // Seen is seen: a growth watched on the phone is not owed again on the
+      // iPad, so the pair takes the further of the two. Null is "this device
+      // never recorded one" and simply loses to any real notch.
+      grownTo: maxNotch(a.ledger.grownTo, b.ledger.grownTo),
     },
     awards: {
       initialized: earliest(a.awards.initialized, b.awards.initialized),
