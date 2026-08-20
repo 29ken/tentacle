@@ -74,10 +74,7 @@ export function StudentDetail({
           style={{
             margin: "10px 0 0",
             fontWeight: 600,
-            color:
-              state === "ok"
-                ? "var(--md-sys-color-primary, #7ad0a8)"
-                : "var(--danger, #e5484d)",
+            color: state === "ok" ? "var(--status-ok)" : "var(--status-bad)",
           }}
         >
           {lastPractisedLabel(student.days_since)}
@@ -119,8 +116,8 @@ export function StudentDetail({
                   height: `${Math.max(6, Math.round(h * 100))}%`,
                   background:
                     student.minutes_by_day[i] > 0
-                      ? "var(--md-sys-color-primary, #7ad0a8)"
-                      : "var(--md-sys-color-outline-variant, #3a4048)",
+                      ? "var(--status-ok)"
+                      : "var(--md-outline-variant)",
                 }}
               />
             ))}
@@ -164,8 +161,13 @@ const card: CSSProperties = {
   overflowY: "auto",
   // Explicit: `.panel` is translucent where it normally sits on a page
   // background, and over a scrim that leaves the roster legible through it.
-  background: "var(--md-sys-color-surface-container-high, #1c2126)",
-  boxShadow: "0 12px 40px rgba(0,0,0,.45)",
+  // Surface AND ink both come from the theme: an opaque surface painted from a
+  // token the app doesn't define falls back to a fixed dark hex while the text
+  // keeps the theme's ink — black on black in the light theme.
+  background: "var(--md-surface-container-high)",
+  color: "var(--md-on-surface)",
+  border: "1px solid var(--md-outline-variant)",
+  boxShadow: "var(--elev-2)",
 };
 const statGrid: CSSProperties = {
   display: "grid",
@@ -181,7 +183,7 @@ const statCell: CSSProperties = {
   borderRadius: 12,
   // Outlined rather than filled: the card behind it is already the raised
   // surface, so a matching fill would make the four tiles disappear into it.
-  border: "1px solid var(--md-sys-color-outline-variant, #3a4048)",
+  border: "1px solid var(--md-outline-variant)",
 };
 const statValue: CSSProperties = { fontSize: "1.15rem", fontWeight: 700 };
 const spark: CSSProperties = {
