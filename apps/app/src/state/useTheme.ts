@@ -24,10 +24,28 @@ export type ThemeMode = "system" | "light" | "dark";
 export type Skin = "classic" | "deep" | "hall" | "atelier" | "nocturne";
 export const SKIN_IDS: Skin[] = ["classic", "deep", "hall", "atelier", "nocturne"];
 
+/**
+ * Which look the home-screen widgets wear — deliberately its own axis, because
+ * the widget is a different surface from the app: the identity you want on your
+ * Home Screen next to everyone else's icons isn't always the one you want inside
+ * Tentacle.
+ *  - "auto":    follow the app's skin (what the widgets have always done).
+ *  - "classic": the original brass-on-cream widget.
+ *  - "deep":    the octopus world's teal-on-abyss widget.
+ */
+export type WidgetStyle = "auto" | "classic" | "deep";
+export const WIDGET_STYLES: WidgetStyle[] = ["auto", "classic", "deep"];
+
+/** The skin the widgets are told to wear (pure — unit-tested). */
+export function widgetSkinFor(style: WidgetStyle, skin: Skin): Skin {
+  return style === "auto" ? skin : style;
+}
+
 const KEY = "tentacle.theme";
 const SKIN_KEY = "tentacle.skin";
 const CB_KEY = "tentacle.colorblind";
 const SCALE_KEY = "tentacle.textScale";
+const WIDGET_KEY = "tentacle.widgetStyle";
 const LIGHT_BG = "#e8dbc0";
 const DARK_BG = "#100c0a";
 
@@ -74,6 +92,16 @@ function loadSkin(): Skin {
     return v && v !== "classic" && (SKIN_IDS as string[]).includes(v) ? (v as Skin) : "classic";
   } catch {
     return "classic";
+  }
+}
+
+function loadWidgetStyle(): WidgetStyle {
+  if (!canStore()) return "auto";
+  try {
+    const v = localStorage.getItem(WIDGET_KEY);
+    return (WIDGET_STYLES as string[]).includes(v ?? "") ? (v as WidgetStyle) : "auto";
+  } catch {
+    return "auto";
   }
 }
 
@@ -150,6 +178,9 @@ interface ThemeState {
   /** Active UI style — "classic" or one of the skin identities (drives html[data-skin]). */
   skin: Skin;
   setSkin: (skin: Skin) => void;
+  /** Look the home-screen widgets wear — "auto" follows `skin`. */
+  widgetStyle: WidgetStyle;
+  setWidgetStyle: (style: WidgetStyle) => void;
   /** Opt-in colorblind-safe grade palette (drives html[data-cb]). */
   colorblind: boolean;
   setColorblind: (on: boolean) => void;
@@ -182,11 +213,27 @@ export const useTheme = create<ThemeState>((set, get) => ({
     }
     apply(get().mode, skin);
     set({ skin });
-    // The home screen follows the identity you picked — the app's tile and the
-    // widgets both. iOS only, fire and forget: the skin has already changed
-    // either way, and decoration must never hold up the app.
+    // The home screen follows the identity you picked — the app's tile always,
+    // the widgets unless they've been pinned to a look of their own. iOS only,
+    // fire and forget: the skin has already changed either way, and decoration
+    // must never hold up the app.
     void syncAppIcon(skin);
-    void publishWidgetSkin(skin);
+    void publishWidgetSkin(widgetSkinFor(get().widgetStyle, skin));
+  },
+  widgetStyle: loadWidgetStyle(),
+  setWidgetStyle: (widgetStyle) => {
+    if (canStore()) {
+      try {
+        localStorage.setItem(WIDGET_KEY, widgetStyle);
+      } catch {
+        /* ignore */
+      }
+    }
+    set({ widgetStyle });
+    // Publish straight away: the widget has no other reason to redraw, so
+    // waiting for the next skin change or launch would leave the old look on
+    // the Home Screen for hours.
+    void publishWidgetSkin(widgetSkinFor(widgetStyle, get().skin));
   },
   colorblind: loadColorblind(),
   setColorblind: (on) => {
@@ -222,7 +269,9 @@ export function initTheme(): void {
   applyTextScale(useTheme.getState().textScale);
   // Re-publish on launch so a widget added *after* the skin was chosen doesn't
   // sit in Classic colours until the next time the player changes skins.
-  void publishWidgetSkin(useTheme.getState().skin);
+  void publishWidgetSkin(
+    widgetSkinFor(useTheme.getState().widgetStyle, useTheme.getState().skin),
+  );
   if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const onChange = () => {
