@@ -2161,6 +2161,23 @@ def test_only_teacher_can_approve_or_deny(client):
     assert client.post(f"/community/classrooms/{cid}/members/other/approve", headers=auth_t).status_code == 404
 
 
+def test_guessing_class_codes_gets_rate_limited(client):
+    """The join code is the only secret guarding a classroom, and this is the only
+    place to test one — so a wrong code has to cost the guesser something."""
+    from app.community import api
+
+    auth, _ = register(client, "guesser")
+    seen = {_join(client, auth, f"ZZZ{i:03d}").status_code for i in range(40)}
+    assert 429 in seen, "unlimited class-code guesses"
+
+    # A correct code still works once the streak is cleared — the brake is on
+    # misses, not on joining.
+    api._reset_rate_limits()
+    t_auth, _ = register(client, "codeteacher", role="teacher")
+    cls = _make_class(client, t_auth)
+    assert _join(client, auth, cls["code"]).status_code == 200
+
+
 def test_classroom_endpoints_require_auth(client):
     assert client.get("/community/classrooms").status_code == 401
     assert client.post("/community/classrooms", json={"name": "x"}).status_code == 401
@@ -3537,3 +3554,24 @@ def test_a_student_can_read_their_own_record(client):
     assert client.get(
         f"/community/classrooms/{cid}/me/grades", headers=auth_out
     ).status_code == 403
+
+
+def test_is_adult_is_private_and_fails_closed(client):
+    """`is_adult` gates grown-up-only surfaces (the funding note), so it has to be
+    owner-only and wrong in the safe direction at every edge."""
+    from app.community import db as cdb
+
+    yr = int(cdb.utcnow_iso()[:4])
+
+    grown, _ = register(client, "anna", birth_year=1995)
+    assert client.get("/community/me", headers=grown).json()["is_adult"] is True
+
+    # A teenager, and the ambiguous year either side of 18: a birth year alone
+    # cannot rule out a 17-year-old, so neither may claim adulthood.
+    for name, born in (("kid", yr - 9), ("teen", yr - 15), ("edge", yr - 18)):
+        auth, _ = register(client, name, birth_year=born)
+        assert client.get("/community/me", headers=auth).json()["is_adult"] is False, born
+
+    # Never leaks off your own profile — nobody else's age is anyone's business.
+    seen_by_someone_else = client.get("/community/users/teen", headers=grown).json()
+    assert "is_adult" not in seen_by_someone_else

@@ -80,3 +80,30 @@ def test_safe_method_passthrough():
     c.get("/read", headers={"Idempotency-Key": "g"})
     c.get("/read", headers={"Idempotency-Key": "g"})
     assert calls["n"] == 2                             # GET never deduped
+
+
+def test_another_caller_cannot_replay_your_response():
+    """The key is a CLIENT-chosen header: without per-caller scoping, presenting
+    someone else's key replayed their response body verbatim — an unauthenticated
+    read of whatever that write returned."""
+    c, calls = _app()
+    victim = c.post("/write", headers={"Idempotency-Key": "k", "Authorization": "Bearer V"})
+    attacker = c.post("/write", headers={"Idempotency-Key": "k", "Authorization": "Bearer A"})
+    assert attacker.json() != victim.json()
+    assert "Idempotency-Replayed" not in attacker.headers
+    # The real owner's retry still replays its own response.
+    again = c.post("/write", headers={"Idempotency-Key": "k", "Authorization": "Bearer V"})
+    assert again.json() == victim.json()
+    assert again.headers.get("Idempotency-Replayed") == "true"
+
+
+def test_store_stays_bounded_under_a_flood_of_fresh_keys():
+    """_MAX_KEYS has to be a real bound: pruning only EXPIRED entries left an
+    unauthenticated caller free to grow the map (and its cached bodies) without
+    limit for the full 24h TTL."""
+    from app.idempotency import _MAX_KEYS, _store
+
+    c, _ = _app()
+    for i in range(_MAX_KEYS + 200):
+        c.post("/write", headers={"Idempotency-Key": f"k{i}"})
+    assert len(_store) <= _MAX_KEYS

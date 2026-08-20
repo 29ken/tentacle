@@ -794,6 +794,9 @@ def _profile(
         private["email_verified"] = (
             bool(user["email_verified"]) if "email_verified" in user.keys() else True
         )
+        # Owner-only, and a BOOLEAN rather than the year: the app needs to know
+        # whether it may say something meant for a grown-up, not how old anyone is.
+        private["is_adult"] = _is_adult(user)
     return {
         **_mini_user(user),
         **private,
@@ -822,6 +825,31 @@ def _profile(
         "follows_you": follows_you,
         "is_me": viewer_row is not None and viewer_row["id"] == uid,
     }
+
+
+def _is_adult(user: sqlite3.Row) -> bool:
+    """Is this account holder CERTAINLY 18 or over?
+
+    Only ever reported to the account owner, and only as a yes/no. It exists so the
+    app can keep grown-up subjects — the funding note today — away from children,
+    which makes it a question that has to fail closed in every uncertain case: an
+    account with no birth year (a provider sign-in that predates the age gate) is
+    not an adult, it is an unknown.
+
+    The stored birth YEAR can't distinguish an 18-year-old from a 17-year-old whose
+    birthday hasn't come round yet, so this asks for the difference that makes 18+
+    true either way. That's a year late for a genuine 18-year-old; being early for
+    a 17-year-old is the error that would actually matter, and this can't make it.
+    (``_check_age_and_terms`` uses the looser year difference for its 13 boundary,
+    where the consequence of the edge is the opposite way round: it hands a child
+    MORE protection, not less.)
+    """
+    if "birth_year" not in user.keys():
+        return False
+    by = user["birth_year"]
+    if not isinstance(by, int):
+        return False
+    return (int(cdb.utcnow_iso()[:4]) - by) >= 19
 
 
 def _parse_badges(raw: str | None) -> list[str]:
