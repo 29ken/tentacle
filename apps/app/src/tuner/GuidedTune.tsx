@@ -32,8 +32,8 @@ import { IN_TUNE_CENTS, guidance, stringLabel, type TuneGuidance } from "./guide
 
 // The meter tuner's own status green (styles.css --grade-*), so the guided one
 // agrees with it, follows the theme, and turns blue under colour-blind mode.
-const PRIMARY = "var(--grade-green, #7ad0a8)";
-const DANGER = "var(--grade-red, #e5484d)";
+const PRIMARY = "var(--grade-green)";
+const DANGER = "var(--grade-red)";
 const ON_PRIMARY = "#08231a"; // ink on a filled green pill, dark either way
 const WOOD = "#8a5a28";
 const WOOD_EDGE = "#5b3618";
@@ -564,7 +564,7 @@ function FineTunerInset({
         cx={cx}
         cy={cy}
         r={r}
-        fill="var(--md-surface-container-highest, #101418)"
+        fill="var(--md-surface-container-highest)"
         stroke={PRIMARY}
         strokeWidth={2}
       />
@@ -598,8 +598,8 @@ const chip: CSSProperties = {
   width: 46,
   height: 46,
   borderRadius: "50%",
-  border: "1px solid var(--md-outline-variant, #3a4048)",
-  background: "var(--md-surface-container-high, #1c2126)",
+  border: "1px solid var(--md-outline-variant)",
+  background: "var(--md-surface-container-high)",
   color: "inherit",
   fontSize: "1.05rem",
   fontWeight: 700,
@@ -615,7 +615,7 @@ const barTrack: CSSProperties = {
   display: "block",
   height: 10,
   borderRadius: 5,
-  background: "var(--md-surface-container-high, #1c2126)",
+  background: "var(--md-surface-container-high)",
 };
 const barCentre: CSSProperties = {
   position: "absolute",
@@ -623,7 +623,7 @@ const barCentre: CSSProperties = {
   top: -3,
   width: 2,
   height: 16,
-  background: "var(--md-outline-variant, #3a4048)",
+  background: "var(--md-outline-variant)",
 };
 const barDot: CSSProperties = {
   position: "absolute",
