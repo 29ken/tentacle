@@ -57,13 +57,14 @@ export function buildWidgetSnapshot(
 }
 
 interface WidgetBridgePlugin {
-  update(options: { snapshot: string }): Promise<void>;
+  /** Either half may be sent alone — see WidgetBridgePlugin.swift. */
+  update(options: { snapshot?: string; skin?: string }): Promise<void>;
 }
 
 /** Resolved once: the plugin on iOS, null elsewhere (undefined = not yet). */
 let bridge: WidgetBridgePlugin | null | undefined;
 
-export async function publishWidgetSnapshot(snapshot: WidgetSnapshot): Promise<void> {
+async function send(options: { snapshot?: string; skin?: string }): Promise<void> {
   try {
     if (bridge === undefined) {
       const { Capacitor, registerPlugin } = await import("@capacitor/core");
@@ -72,8 +73,22 @@ export async function publishWidgetSnapshot(snapshot: WidgetSnapshot): Promise<v
           ? registerPlugin<WidgetBridgePlugin>("WidgetBridge")
           : null;
     }
-    await bridge?.update({ snapshot: JSON.stringify(snapshot) });
+    await bridge?.update(options);
   } catch {
     /* older shell without the plugin, or no widgets — never surface this */
   }
+}
+
+export async function publishWidgetSnapshot(snapshot: WidgetSnapshot): Promise<void> {
+  await send({ snapshot: JSON.stringify(snapshot) });
+}
+
+/**
+ * Tell the widgets which identity to wear. Sent on its own rather than folded
+ * into the snapshot: the skin changes when the player picks one, which is
+ * nowhere near when practice history changes, and waiting for the next run to
+ * publish would leave the widget in the old colours until then.
+ */
+export async function publishWidgetSkin(skin: string): Promise<void> {
+  await send({ skin });
 }

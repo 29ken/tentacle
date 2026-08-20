@@ -9,6 +9,7 @@
 import { create } from "zustand";
 import { canStore } from "./canStore.ts";
 import { syncAppIcon } from "../skins/appIcon.ts";
+import { publishWidgetSkin } from "./widgetBridge.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
 
@@ -181,9 +182,11 @@ export const useTheme = create<ThemeState>((set, get) => ({
     }
     apply(get().mode, skin);
     set({ skin });
-    // The home-screen tile follows the identity you picked (iOS only, fire and
-    // forget — the skin has already changed either way).
+    // The home screen follows the identity you picked — the app's tile and the
+    // widgets both. iOS only, fire and forget: the skin has already changed
+    // either way, and decoration must never hold up the app.
     void syncAppIcon(skin);
+    void publishWidgetSkin(skin);
   },
   colorblind: loadColorblind(),
   setColorblind: (on) => {
@@ -217,6 +220,9 @@ export function initTheme(): void {
   apply(useTheme.getState().mode, useTheme.getState().skin);
   applyColorblind(useTheme.getState().colorblind);
   applyTextScale(useTheme.getState().textScale);
+  // Re-publish on launch so a widget added *after* the skin was chosen doesn't
+  // sit in Classic colours until the next time the player changes skins.
+  void publishWidgetSkin(useTheme.getState().skin);
   if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const onChange = () => {

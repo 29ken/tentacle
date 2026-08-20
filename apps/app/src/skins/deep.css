@@ -1822,23 +1822,34 @@ html[data-skin="deep"] .inky-cue {
      stage, and the badge sits a little above that. Placing it at a fixed 4%
      instead would leave it hanging in open water above an Inklet, which is the
      one thing a cue must never do: it has to point at the creature.
-     `max()` keeps a grown Inky's badge on the stage rather than off the top. */
+     `max()` keeps a grown Inky's badge on the stage rather than off the top —
+     8px, not 0, because the bob lifts it another 6 and at 0 the top of the disc
+     was being cut off by the banner's edge. At the very top of the ladder he
+     fills the hero and there is no clear water above his dome at all (a 42px
+     badge, ~34px of headroom), so up there it rests ON his crown. That reads as
+     a light sitting on his head; a clipped disc reads as a bug. */
   left: 50%;
-  top: max(0px, calc(50% - var(--inky-scale, 1) * 37% - 34px));
+  top: max(8px, calc(50% - var(--inky-scale, 1) * 37% - 62px));
   z-index: 3;
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 42px;
+  height: 42px;
   border-radius: var(--shape-full);
+  /* Gold, not the water's teal. Everything down here that means "the app is
+     talking to you" is teal — the den dot, his own bioluminescence, the burst —
+     so the one badge that means "come and look" needs to not be another teal
+     dot on a teal-lit plate. --sk-deep-lure is the skin's own warm colour (the
+     anglerfish's lure) and it is already theme-aware, so this stays in palette
+     rather than being a hex nobody else uses. */
   background: radial-gradient(
     circle at 50% 38%,
-    color-mix(in srgb, var(--sk-hero-glow) 92%, #fff) 0%,
-    var(--sk-hero-glow) 58%,
-    color-mix(in srgb, var(--sk-hero-glow) 55%, transparent) 100%
+    color-mix(in srgb, var(--sk-deep-lure) 92%, #fff) 0%,
+    var(--sk-deep-lure) 58%,
+    color-mix(in srgb, var(--sk-deep-lure) 55%, transparent) 100%
   );
   box-shadow:
-    0 0 14px 3px color-mix(in srgb, var(--sk-hero-glow) 70%, transparent),
+    0 0 18px 4px color-mix(in srgb, var(--sk-deep-lure) 70%, transparent),
     0 2px 8px rgba(0, 0, 0, 0.35);
   /* it is a real button now (it has to be — see InkyHero), so it needs the
      usual reset: no chrome of its own, only the disc */
@@ -1849,18 +1860,19 @@ html[data-skin="deep"] .inky-cue {
   translate: -50% 0;
   animation: inky-cue-in 420ms var(--emph-decel) both, inky-cue-bob 1900ms ease-in-out 420ms infinite;
 }
-/* the disc is 30px because that is the size it should LOOK; the thing a thumb
-   has to hit is 46 */
+/* the disc carries its own 42px now, so the hit area only needs a little
+   padding to clear 48 — any more and it starts eating the water around him,
+   which is the tap that opens the den */
 html[data-skin="deep"] .inky-cue::before {
   content: "";
   position: absolute;
-  inset: -8px;
+  inset: -3px;
   border-radius: inherit;
 }
 /* `translate` rather than a transform, so the bob's transform cannot silently
    drop the centring (the animation would replace it outright) */
 html[data-skin="deep"] .inky-cue > i {
-  font-size: 19px;
+  font-size: 26px;
   font-style: normal;
   font-weight: 800;
   line-height: 1;
@@ -1887,7 +1899,7 @@ html[data-skin="deep"] .inky-cue > i {
     transform: translateY(0) scale(1);
   }
   50% {
-    transform: translateY(-5px) scale(1.06);
+    transform: translateY(-6px) scale(1.05);
   }
 }
 /* and he answers it himself — a slow swell of his own light, so the eye lands
