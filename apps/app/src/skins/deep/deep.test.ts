@@ -2,7 +2,17 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { HeroStats } from "../milestones.ts";
 import { MILESTONES } from "../milestones.ts";
-import { freckleCount, glowCharge, inkyScale, inkyStage, isResting } from "./inkyStages.ts";
+import {
+  GROWTH,
+  STAGES,
+  freckleCount,
+  glowCharge,
+  growthNotch,
+  inkyScale,
+  inkyStage,
+  isResting,
+  notchScale,
+} from "./inkyStages.ts";
 import { pendingCeremonies } from "./deepState.ts";
 
 function stats(over: Partial<HeroStats>): HeroStats {
@@ -30,12 +40,13 @@ describe("inky stages", () => {
     expect(inkyStage(stats({ lifetimeMin: 15 * 60 }))).toBe("juvenile");
     expect(inkyStage(stats({ lifetimeMin: 60 * 60 }))).toBe("grown");
     expect(inkyStage(stats({ lifetimeMin: 200 * 60 }))).toBe("deep");
-    // deep is the glow colourway: it completes grown's creep and then holds,
-    // rather than being a size of its own
+    // deep is the glow colourway, not an edition of its own: it takes the last
+    // small notch and then holds for ever
     const deep = inkyScale(stats({ lifetimeMin: 500 * 60 }));
-    expect(deep).toBeCloseTo(inkyScale(stats({ lifetimeMin: 199 * 60 })), 2);
     expect(deep).toBe(inkyScale(stats({ lifetimeMin: 5000 * 60 })));
     expect(deep).toBeLessThanOrEqual(inkyScale(stats({ lifetimeMin: 60 * 60 })) * 1.08 + 1e-9);
+    // …and the art's ceiling is real — his arms reach the honorific pill by 1.11
+    expect(deep).toBeLessThanOrEqual(1.08);
   });
 
   it("never shrinks him — growth is one-way across every threshold", () => {
@@ -49,11 +60,43 @@ describe("inky stages", () => {
     }
   });
 
-  it("grows continuously inside a stage, never past the next edition's base", () => {
-    const early = inkyScale(stats({ lifetimeMin: 3 * 60 }));
-    const late = inkyScale(stats({ lifetimeMin: 14 * 60 }));
-    expect(late).toBeGreaterThan(early);
-    expect(late).toBeLessThan(inkyScale(stats({ lifetimeMin: 15 * 60 })) + 0.08);
+  it("grows in NOTCHES — never a pixel at a time", () => {
+    // The whole point of the ladder: he is only ever standing on one of these
+    // sizes. Hours between two notches change nothing, so growth is always an
+    // event rather than a drift nobody notices.
+    const sizes = new Set<number>();
+    // runCount:1 so hour zero is a hatched Inklet rather than the egg, whose
+    // shell is its own size and is not on the ladder
+    for (let h = 0; h <= 260; h += 0.25) {
+      sizes.add(inkyScale(stats({ lifetimeMin: h * 60, runCount: 1 })));
+    }
+    expect(sizes.size).toBe(GROWTH.length);
+    expect(inkyScale(stats({ lifetimeMin: 3 * 60 }))).toBe(inkyScale(stats({ lifetimeMin: 6.9 * 60 })));
+  });
+
+  it("every notch is a jump you can see", () => {
+    // +8% is the floor and it is only the last one; anything smaller is the
+    // invisible creep this ladder replaced.
+    for (let i = 1; i < GROWTH.length; i++) {
+      const step = GROWTH[i].scale / GROWTH[i - 1].scale;
+      expect(step, `${GROWTH[i - 1].hours}h → ${GROWTH[i].hours}h is invisible`).toBeGreaterThanOrEqual(1.08);
+    }
+    // and there are few enough of them that each one is an occasion
+    expect(GROWTH.length).toBeLessThanOrEqual(10);
+  });
+
+  it("the stage floors are notches too, so an edition change IS a growth", () => {
+    for (const st of STAGES) {
+      if (st.id === "egg") continue;
+      const at = stats({ lifetimeMin: st.hours * 60, runCount: 1 });
+      expect(GROWTH[growthNotch(at)].hours, `${st.id} has no notch`).toBe(st.hours);
+    }
+  });
+
+  it("notchScale clamps rather than drawing him at nothing", () => {
+    // a ledger synced back from a build with a longer ladder must not blank him
+    expect(notchScale(99)).toBe(GROWTH[GROWTH.length - 1].scale);
+    expect(notchScale(-1)).toBeGreaterThan(0);
   });
 
   it("freckles cap and glow charges on today's minutes", () => {

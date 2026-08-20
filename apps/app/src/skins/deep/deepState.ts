@@ -17,6 +17,7 @@
  * ledger that only ever existed on one device made "once ever" mean "once per
  * phone": the second one re-adopted and hatched Inky all over again.
  */
+import { useEffect } from "react";
 import { create } from "zustand";
 import { accountScope, scopedKey } from "../../state/accountScope.ts";
 import { canStore } from "../../state/canStore.ts";
@@ -30,7 +31,7 @@ import {
   type HeroStats,
   type Milestone,
 } from "../milestones.ts";
-import { inkyStage } from "./inkyStages.ts";
+import { growthNotch, inkyStage, notchScale } from "./inkyStages.ts";
 
 // Base key — suffixed per signed-in account (accountScope), and listed in
 // SCOPED_BASES so sign-out purges it: the ledger must not leak across accounts.
@@ -47,11 +48,31 @@ export interface DeepLedger {
   /** The egg's arrival on the home screen has played (or was never owed —
    *  anyone who has already practised meets Inky hatched). */
   eggArrived: boolean;
+  /**
+   * The growth notch he has actually been SHOWN (index into inkyStages.GROWTH;
+   * -1 = still an egg). His hours earn notches on their own; this one only
+   * moves when the player pokes him and watches him grow, and it is what every
+   * render reads for his size. Earned > shown is growth waiting to be
+   * witnessed — that is what puts the cue over his head.
+   *
+   * `null` means a ledger that predates growth being a beat at all: there is no
+   * honest answer to "what has he been shown", and guessing -1 would greet a
+   * 200-hour player with eight queued growths. It is baselined to whatever they
+   * have already earned on the next home render (see baselineGrowth).
+   */
+  grownTo: number | null;
 }
 type Persisted = DeepLedger;
 
 export function emptyLedger(): DeepLedger {
-  return { adopted: null, collected: [], hatchSeen: false, encounterSeen: false, eggArrived: false };
+  return {
+    adopted: null,
+    collected: [],
+    hatchSeen: false,
+    encounterSeen: false,
+    eggArrived: false,
+    grownTo: null,
+  };
 }
 
 function parse(raw: string | null): Persisted {
@@ -69,6 +90,9 @@ function parse(raw: string | null): Persisted {
       // was already adopted their egg is long since in the water (or hatched),
       // so it must not play at them now.
       eggArrived: p.eggArrived === undefined ? adopted != null : p.eggArrived === true,
+      // Only a real number counts; anything else is "never recorded" and gets
+      // baselined against the player's actual hours rather than replayed.
+      grownTo: Number.isInteger(p.grownTo) ? (p.grownTo as number) : null,
     };
   } catch {
     return empty;
@@ -98,6 +122,14 @@ interface DeepState extends Persisted {
   ensureAdopted: (stats: HeroStats) => void;
   /** The egg's arrival has played — never again on any device. */
   markEggArrived: () => void;
+  /** Stamp the notch he has already been shown, for a ledger that never
+   *  recorded one. Idempotent, and only ever writes when `grownTo` is null. */
+  baselineGrowth: (stats: HeroStats) => void;
+  /** The same, by notch — what the hook has in hand already. */
+  baselineGrowthAt: (notch: number) => void;
+  /** He has just been watched growing into `notch`. One-way: a stale device
+   *  syncing back an older notch must never un-grow him. */
+  witnessGrowth: (notch: number) => void;
   markCollected: (id: string) => void;
   markHatchSeen: () => void;
   markEncounterSeen: () => void;
@@ -135,6 +167,10 @@ export const useDeepState = create<DeepState>((set, get) => ({
       // Only a player who actually has an egg is owed its arrival — anyone
       // already past the first minute of practice meets him hatched.
       eggArrived: inkyStage(stats) !== "egg",
+      // Same rule as `collected`: everything already earned is marked as
+      // already seen. An existing player meets Inky at his full size, not with
+      // a backlog of growths to poke out of him one at a time.
+      grownTo: growthNotch(stats),
     };
     save(next);
     set(next);
@@ -145,6 +181,21 @@ export const useDeepState = create<DeepState>((set, get) => ({
       const next = { ...s, eggArrived: true };
       save(next);
       return { eggArrived: true };
+    }),
+  baselineGrowth: (stats) => get().baselineGrowthAt(growthNotch(stats)),
+  baselineGrowthAt: (notch) =>
+    set((s) => {
+      if (s.grownTo != null) return s;
+      const next = { ...s, grownTo: notch };
+      save(next);
+      return { grownTo: notch };
+    }),
+  witnessGrowth: (notch) =>
+    set((s) => {
+      if (s.grownTo != null && notch <= s.grownTo) return s;
+      const next = { ...s, grownTo: notch };
+      save(next);
+      return { grownTo: notch };
     }),
   markCollected: (id) =>
     set((s) => {
@@ -201,4 +252,57 @@ export function pendingCeremonies(stats: HeroStats, collected: string[]): Milest
   const ranked = [...due].sort((a, b) => ladderRank(a) - ladderRank(b));
   const rarest = ranked[ranked.length - 1];
   return [rarest, ...ranked.filter((m) => m.id !== rarest.id)];
+}
+
+/** How big he is, how big he has earned, and whether the difference is owed. */
+export interface InkyGrowth {
+  /** The size to DRAW him at — the notch he has actually been shown. */
+  scale: number;
+  /** The size the reveal grows him TO. Equal to `scale` when nothing is owed. */
+  earnedScale: number;
+  /** The notch waiting to be witnessed, or null when he is up to date. */
+  dueNotch: number | null;
+}
+
+/**
+ * His size, gated on having been SHOWN it.
+ *
+ * The hours earn notches whenever they earn them — asleep, mid-lesson, on
+ * another device. Being shown is a beat the player triggers, so until they poke
+ * him he keeps the size they last saw and wears a cue instead (InkyHero).
+ *
+ * Two things are deliberately NOT gated:
+ *
+ *  - The hatch. Egg → Inklet is a whole different body (and, since the shell is
+ *    wider than the hatchling, a shrink) with a ceremony of its own; holding it
+ *    behind a poke would strand an egg wearing a cue. It is stamped as seen the
+ *    moment it happens so the FIRST real growth after it is properly gated.
+ *  - A ledger with no record at all (`grownTo: null`) — an existing player, or
+ *    a fresh device. Nobody is owed a backlog for time already served, so it is
+ *    baselined to whatever they have earned and the gate starts from there.
+ *
+ * A reveal always catches him all the way up rather than stepping notch by
+ * notch: the moment means "you grew", not "count the rungs", and a player back
+ * from two weeks away should not have to poke four times to collect it.
+ */
+export function useInkyGrowth(stats: HeroStats): InkyGrowth {
+  const earned = growthNotch(stats);
+  const shown = useDeepState((s) => s.grownTo);
+
+  useEffect(() => {
+    const st = useDeepState.getState();
+    if (st.grownTo == null) st.baselineGrowthAt(earned);
+    // the hatch, banked so the next notch is the first one that has to be earned
+    else if (st.grownTo < 0 && earned >= 0) st.witnessGrowth(0);
+  }, [earned, shown]);
+
+  if (shown == null || shown < 0 || earned <= 0) {
+    return { scale: notchScale(earned), earnedScale: notchScale(earned), dueNotch: null };
+  }
+  const drawn = Math.min(shown, earned);
+  return {
+    scale: notchScale(drawn),
+    earnedScale: notchScale(earned),
+    dueNotch: earned > drawn ? earned : null,
+  };
 }

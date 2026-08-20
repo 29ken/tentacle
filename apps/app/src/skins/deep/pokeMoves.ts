@@ -36,6 +36,14 @@ export const POKE_MOVES: PokeMove[] = [
  */
 export const CHEER_MOVE: PokeMove = { id: "cheer", ms: 2600 };
 
+/**
+ * The growth reveal. Also NOT in the poke pool, and for a stronger reason than
+ * the cheer: it is the ONE gesture that changes him. He gathers, holds, and
+ * comes out the other side bigger — so the poke that spends a waiting growth
+ * has to be unmistakably not one of the five, or the change reads as a glitch.
+ */
+export const GROW_MOVE: PokeMove = { id: "grow", ms: 3000 };
+
 export function nextPokeMove(prev: number, roll: number = Math.random()): number {
   const n = POKE_MOVES.length;
   const clamp = (i: number, max: number) => Math.max(0, Math.min(i, max));

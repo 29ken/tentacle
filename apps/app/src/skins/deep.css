@@ -1514,6 +1514,14 @@ html[data-skin="deep"] .tr-ember {
   html[data-skin="deep"] .inky.is-arriving img.inky-egg,
   html[data-skin="deep"] .inky-egg-land,
   html[data-skin="deep"] .sk-den-waiting,
+  /* the growth cue is still THERE — it has something to say — it just stops
+     moving; and the reveal is over the moment it starts, since the new size is
+     already applied and only the animation was ever pretending otherwise */
+  html[data-skin="deep"] .inky-cue,
+  html[data-skin="deep"] .inky.is-growth-due,
+  html[data-skin="deep"] .inky.is-swimming.poke-grow .inky-swim,
+  html[data-skin="deep"] .inky.is-swimming.poke-grow .inky-floor,
+  html[data-skin="deep"] .inky-burst,
   html[data-skin="deep"] .cer,
   html[data-skin="deep"] .cer *,
   html[data-skin="deep"] .den-inky,
@@ -1799,6 +1807,225 @@ html[data-skin="deep"] .inky.is-swimming.poke-wiggle .inky-swim {
   }
   100% {
     transform: translate(0, 0) rotate(0deg) scale(1, 1);
+  }
+}
+
+/* ---- growth: the cue, and the reveal it buys -----------------------------
+   Practice earns him a size; being SHOWN it is a separate beat the player
+   triggers (see deepState.useInkyGrowth). Between the two he wears a mark and
+   glows a little harder than usual — an invitation, never a popup. */
+html[data-skin="deep"] .inky-cue {
+  position: absolute;
+  /* Over HIS head, at every edition. His box is centred and is 88% of the
+     stage tall times his scale, and the render leaves ~8% clear above the
+     figure inside it — so the top of his head is 50% − 37% × scale down the
+     stage, and the badge sits a little above that. Placing it at a fixed 4%
+     instead would leave it hanging in open water above an Inklet, which is the
+     one thing a cue must never do: it has to point at the creature.
+     `max()` keeps a grown Inky's badge on the stage rather than off the top. */
+  left: 50%;
+  top: max(0px, calc(50% - var(--inky-scale, 1) * 37% - 34px));
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--shape-full);
+  background: radial-gradient(
+    circle at 50% 38%,
+    color-mix(in srgb, var(--sk-hero-glow) 92%, #fff) 0%,
+    var(--sk-hero-glow) 58%,
+    color-mix(in srgb, var(--sk-hero-glow) 55%, transparent) 100%
+  );
+  box-shadow:
+    0 0 14px 3px color-mix(in srgb, var(--sk-hero-glow) 70%, transparent),
+    0 2px 8px rgba(0, 0, 0, 0.35);
+  /* it is a real button now (it has to be — see InkyHero), so it needs the
+     usual reset: no chrome of its own, only the disc */
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  translate: -50% 0;
+  animation: inky-cue-in 420ms var(--emph-decel) both, inky-cue-bob 1900ms ease-in-out 420ms infinite;
+}
+/* the disc is 30px because that is the size it should LOOK; the thing a thumb
+   has to hit is 46 */
+html[data-skin="deep"] .inky-cue::before {
+  content: "";
+  position: absolute;
+  inset: -8px;
+  border-radius: inherit;
+}
+/* `translate` rather than a transform, so the bob's transform cannot silently
+   drop the centring (the animation would replace it outright) */
+html[data-skin="deep"] .inky-cue > i {
+  font-size: 19px;
+  font-style: normal;
+  font-weight: 800;
+  line-height: 1;
+  color: #04121d;
+  text-shadow: 0 1px 0 color-mix(in srgb, #fff 45%, transparent);
+}
+@keyframes inky-cue-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.3) rotate(-18deg);
+  }
+  62% {
+    opacity: 1;
+    transform: scale(1.18) rotate(6deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+@keyframes inky-cue-bob {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-5px) scale(1.06);
+  }
+}
+/* and he answers it himself — a slow swell of his own light, so the eye lands
+   on the creature rather than only on the badge.
+   Through --inky-aura, NOT through `filter`: his filter is a hand-tuned stack
+   of three drop-shadows (the aura, the streak's bioluminescence and his cast
+   shadow), and any keyframe that names `filter` replaces the lot of them. The
+   aura is a registered property feeding the first of those shadows, so
+   breathing it swells his own light and leaves the rest standing. */
+html[data-skin="deep"] .inky.is-growth-due {
+  animation: inky-due-aura 2400ms ease-in-out infinite;
+}
+@keyframes inky-due-aura {
+  0%,
+  100% {
+    --inky-aura: 0.1;
+  }
+  50% {
+    --inky-aura: 0.5;
+  }
+}
+
+/* THE REVEAL. `--inky-scale` is already the NEW size by the time this runs —
+   the ledger is stamped the instant the poke lands — so the growth is drawn by
+   starting him at `--inky-grow-from` (old ÷ new) and inflating that away. Doing
+   it in `scale` rather than in his height means nothing on the page reflows
+   mid-grow, and he cannot be stranded part-grown if the screen is left.
+   He gathers, holds, then bursts up through his old size and overshoots. */
+html[data-skin="deep"] .inky.is-swimming.poke-grow .inky-swim {
+  animation: inky-grow var(--inky-swim-ms, 3s) cubic-bezier(0.28, 0.1, 0.24, 1) 1;
+}
+@keyframes inky-grow {
+  0% {
+    transform: translate(0, 0) rotate(0deg) scale(var(--inky-grow-from, 1));
+  }
+  /* a look around — what was that? */
+  10% {
+    transform: translate(0, -3%) rotate(-7deg) scale(calc(var(--inky-grow-from, 1) * 1.03));
+  }
+  20% {
+    transform: translate(0, -3%) rotate(7deg) scale(calc(var(--inky-grow-from, 1) * 1.03));
+  }
+  /* the gather: he squashes down and wrings himself small */
+  32% {
+    transform: translate(0, 5%) rotate(0deg) scale(calc(var(--inky-grow-from, 1) * 0.82));
+  }
+  38% {
+    transform: translate(0, 5%) rotate(0deg) scale(calc(var(--inky-grow-from, 1) * 0.8));
+  }
+  /* and lets go — straight through his old size, past his new one */
+  52% {
+    transform: translate(0, -12%) rotate(0deg) scale(1.14);
+  }
+  64% {
+    transform: translate(0, -4%) rotate(0deg) scale(0.97);
+  }
+  74% {
+    transform: translate(0, 0) rotate(0deg) scale(1.05);
+  }
+  /* two pleased little wags at the new size, so the last thing you see is him
+     being bigger rather than him settling */
+  84% {
+    transform: translate(0, 0) rotate(6deg) scale(1);
+  }
+  92% {
+    transform: translate(0, 0) rotate(-5deg) scale(1);
+  }
+  100% {
+    transform: translate(0, 0) rotate(0deg) scale(1);
+  }
+}
+/* His contact shadow is sized off --inky-scale, which is ALREADY the new size
+   the moment the poke lands — so without this the ground gives the growth away
+   a beat before he does. It rides the same curve his body does. */
+html[data-skin="deep"] .inky.is-swimming.poke-grow .inky-floor {
+  animation: inky-grow-floor var(--inky-swim-ms, 3s) cubic-bezier(0.28, 0.1, 0.24, 1) 1;
+}
+@keyframes inky-grow-floor {
+  0% {
+    opacity: 1;
+    transform: scaleX(var(--inky-grow-from, 1));
+  }
+  38% {
+    opacity: 1;
+    transform: scaleX(calc(var(--inky-grow-from, 1) * 1.1));
+  }
+  /* he is off the floor at the peak, so the shadow lets go with him */
+  52% {
+    opacity: 0.4;
+    transform: scaleX(1.1);
+  }
+  74% {
+    opacity: 1;
+    transform: scaleX(1.04);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+/* the light he lets go of, timed to land on the 52% burst above */
+html[data-skin="deep"] .inky-burst {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  /* his size, not the stage's — a burst measured off the stage swallows an
+     Inklet whole and barely shows around a grown Inky. Starting a little wider
+     than he is means the light is visible AROUND his silhouette from the first
+     frame; anything smaller is entirely hidden behind him. */
+  width: calc(var(--inky-scale, 1) * 105%);
+  aspect-ratio: 1;
+  border-radius: var(--shape-full);
+  /* A RING, and a near-white one. The water behind him already carries a wide
+     teal bloom (the streak's light), so a soft teal blob dropped on top of it
+     reads as the water brightening rather than as anything happening — measured
+     at 0.84 opacity against the plate and it was all but invisible. A thin
+     bright edge travelling outwards is the one shape the bloom can't swallow. */
+  border: 2px solid color-mix(in srgb, #eafffb 88%, var(--sk-hero-glow));
+  box-shadow:
+    0 0 18px 2px color-mix(in srgb, var(--sk-hero-glow) 75%, transparent),
+    inset 0 0 18px 2px color-mix(in srgb, var(--sk-hero-glow) 45%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  translate: -50% -50%;
+  animation: inky-burst 1100ms ease-out 1200ms 1;
+}
+@keyframes inky-burst {
+  0% {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+  18% {
+    opacity: 1;
+    transform: scale(0.95);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.3);
   }
 }
 
