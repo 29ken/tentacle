@@ -5,9 +5,11 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  CLAIM_KEY,
   createScopeManager,
   SCOPE_KEY,
   SCOPED_BASES,
+  type AnonClaim,
   type ScopedStore,
 } from "./accountScope.ts";
 
@@ -183,6 +185,189 @@ describe("rename", () => {
     storage.setItem(`${HISTORY}::u:new`, "[news]");
     scope.rename("old", "new");
     expect(storage.getItem(`${HISTORY}::u:new`)).toBe("[news]");
+  });
+});
+
+/**
+ * The claim question. Absorption is silent when the anonymous bucket holds nothing
+ * worth asking about (the ordinary phone sign-in), and pauses for an answer when it
+ * does — because on a shared device that bucket is one undivided pile and the first
+ * student to sign in would otherwise inherit the whole class's practice.
+ */
+describe("anonymous claim", () => {
+  /** A store that reports practice sitting in the anonymous bucket. */
+  function claimingStore(claim: Partial<AnonClaim> | null) {
+    const calls: string[] = [];
+    const store: ScopedStore = {
+      reload: () => void calls.push("reload"),
+      absorbAnon: () => void calls.push("absorb"),
+      anonClaim: () => claim,
+      discardAnon: () => void calls.push("discard"),
+    };
+    return { store, calls };
+  }
+
+  const anonBucket = () => memStorage({ [SCOPE_KEY]: "", [HISTORY]: "[anon]" });
+
+  it("holds the merge and raises a claim when the bucket has practice", () => {
+    const storage = anonBucket();
+    const scope = createScopeManager(storage);
+    const { store, calls } = claimingStore({ minutes: 42, takes: 3 });
+    scope.register(store);
+
+    scope.switchTo("ken");
+    expect(calls).toEqual(["reload"]); // reloaded, but NOT absorbed
+    expect(scope.pendingClaim()).toEqual({ minutes: 42, takes: 3 });
+    expect(storage.getItem(HISTORY)).toBe("[anon]"); // bucket left intact
+    expect(storage.getItem(CLAIM_KEY)).toBe("ken"); // so a kill re-asks
+    expect(scope.owner()).toBe("ken"); // the account is live regardless
+  });
+
+  it("absorbs silently when there is nothing worth claiming", () => {
+    const storage = anonBucket();
+    const scope = createScopeManager(storage);
+    const { store, calls } = claimingStore(null);
+    scope.register(store);
+
+    scope.switchTo("ken");
+    expect(calls).toEqual(["reload", "absorb"]);
+    expect(scope.pendingClaim()).toBeNull();
+    expect(storage.getItem(CLAIM_KEY)).toBeNull();
+  });
+
+  it("a bucket of empty counts is not worth asking about", () => {
+    const storage = anonBucket();
+    const scope = createScopeManager(storage);
+    const { store, calls } = claimingStore({ minutes: 0, takes: 0 });
+    scope.register(store);
+
+    scope.switchTo("ken");
+    expect(calls).toEqual(["reload", "absorb"]);
+    expect(scope.pendingClaim()).toBeNull();
+  });
+
+  it("keeping the claim absorbs the bucket, then clears it", () => {
+    const storage = anonBucket();
+    const scope = createScopeManager(storage);
+    const { store, calls } = claimingStore({ minutes: 42, takes: 3 });
+    scope.register(store);
+
+    scope.switchTo("ken");
+    scope.resolveClaim(true);
+    expect(calls).toEqual(["reload", "absorb"]);
+    for (const base of SCOPED_BASES) expect(storage.getItem(base)).toBeNull();
+    expect(scope.pendingClaim()).toBeNull();
+    expect(storage.getItem(CLAIM_KEY)).toBeNull();
+  });
+
+  it("discarding the claim drops the bucket without absorbing it", () => {
+    const storage = anonBucket();
+    const scope = createScopeManager(storage);
+    const { store, calls } = claimingStore({ minutes: 42, takes: 3 });
+    scope.register(store);
+
+    scope.switchTo("ken");
+    scope.resolveClaim(false);
+    // discardAnon, never absorbAnon — the durable twin goes with the raw keys.
+    expect(calls).toEqual(["reload", "discard"]);
+    expect(storage.getItem(HISTORY)).toBeNull();
+    expect(scope.pendingClaim()).toBeNull();
+    expect(storage.getItem(CLAIM_KEY)).toBeNull();
+  });
+
+  it("asks exactly once — a resolved claim does not come back", () => {
+    const storage = anonBucket();
+    const scope = createScopeManager(storage);
+    const { store, calls } = claimingStore({ minutes: 42, takes: 3 });
+    scope.register(store);
+
+    scope.switchTo("ken");
+    scope.resolveClaim(true);
+    scope.resolveClaim(true); // a double-tap must not absorb twice
+    expect(calls).toEqual(["reload", "absorb"]);
+  });
+
+  it("re-asks a claim a previous launch never answered", () => {
+    const storage = memStorage({
+      ...signedInAs("ken"),
+      [SCOPE_KEY]: "ken",
+      [CLAIM_KEY]: "ken",
+      [HISTORY]: "[anon]",
+    });
+    const scope = createScopeManager(storage);
+    scope.register(claimingStore({ minutes: 42 }).store);
+
+    // Not computed at construction: no store had registered yet.
+    expect(scope.pendingClaim()).toBeNull();
+    scope.refreshClaim();
+    expect(scope.pendingClaim()).toEqual({ minutes: 42, takes: 0 });
+  });
+
+  it("ignores a claim marker left behind by a different account", () => {
+    const storage = memStorage({
+      ...signedInAs("sam"),
+      [SCOPE_KEY]: "sam",
+      [CLAIM_KEY]: "ken",
+      [HISTORY]: "[anon]",
+    });
+    const scope = createScopeManager(storage);
+    scope.register(claimingStore({ minutes: 42 }).store);
+
+    scope.refreshClaim();
+    expect(scope.pendingClaim()).toBeNull();
+  });
+
+  it("retires a stale marker when the bucket no longer holds anything", () => {
+    const storage = memStorage({
+      ...signedInAs("ken"),
+      [SCOPE_KEY]: "ken",
+      [CLAIM_KEY]: "ken",
+    });
+    const scope = createScopeManager(storage);
+    scope.register(claimingStore(null).store);
+
+    scope.refreshClaim();
+    expect(scope.pendingClaim()).toBeNull();
+    expect(storage.getItem(CLAIM_KEY)).toBeNull();
+  });
+
+  it("signing out lapses an open claim and leaves the bucket anonymous", () => {
+    const storage = anonBucket();
+    const scope = createScopeManager(storage);
+    const { store, calls } = claimingStore({ minutes: 42, takes: 3 });
+    scope.register(store);
+
+    scope.switchTo("ken");
+    scope.switchTo(null);
+    expect(scope.pendingClaim()).toBeNull();
+    expect(storage.getItem(CLAIM_KEY)).toBeNull();
+    // The data was never theirs to take OR to delete — it stays anonymous, and
+    // the next sign-in on this device asks again.
+    expect(storage.getItem(HISTORY)).toBe("[anon]");
+    expect(calls).toEqual(["reload", "reload"]);
+  });
+
+  it("notifies subscribers until they unsubscribe", () => {
+    const storage = anonBucket();
+    const scope = createScopeManager(storage);
+    scope.register(claimingStore({ minutes: 42, takes: 3 }).store);
+
+    let n = 0;
+    const off = scope.onClaimChange(() => void n++);
+    scope.switchTo("ken");
+    expect(n).toBe(1);
+    off();
+    scope.resolveClaim(true);
+    expect(n).toBe(1);
+  });
+
+  it("resolveClaim is a no-op when nothing is pending", () => {
+    const scope = createScopeManager(anonBucket());
+    const { store, calls } = claimingStore(null);
+    scope.register(store);
+
+    scope.resolveClaim(true);
+    expect(calls).toEqual([]);
   });
 });
 

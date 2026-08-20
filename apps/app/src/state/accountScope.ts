@@ -16,9 +16,18 @@
  *   • An account's scope suffixes the key with the username
  *     ("tentacle.history.v1::u:ken").
  *   • Sign-in switches the active scope and ABSORBS the anonymous bucket into
- *     the account once (runs practiced signed out on this device belong to
- *     whoever then signs in), then clears it. Another account's bucket is
- *     never read or merged.
+ *     the account once, then clears it. Another account's bucket is never read
+ *     or merged. Absorption used to be silent, on the premise that runs
+ *     practiced signed out on this device belong to whoever then signs in —
+ *     true of a personal phone, false of a shared one. On a class iPad where
+ *     four students practise signed out the anonymous bucket is ONE pile with
+ *     no separation in it, and the first of them to sign in took the lot:
+ *     studio minutes SUMMED, history unioned, streak/XP at the pile's maximum,
+ *     and then synced up to the server as theirs. So when the bucket holds real
+ *     practice, absorption now PAUSES and asks — pendingClaim() surfaces the
+ *     question and resolveClaim() merges or drops it (account/ClaimAnonPrompt).
+ *     A bucket with nothing worth claiming still absorbs silently, so the
+ *     ordinary phone sign-in is unchanged.
  *   • Sign-out switches back to the (now empty) anonymous scope AND purges the
  *     account's on-device buckets (useCommunityAuth.signOut calls clearAccount).
  *     The server backup (usePracticeSync) is the source of truth and restores
@@ -35,6 +44,12 @@
 
 /** Where the active scope's owner is persisted: "" = anonymous, else username. */
 export const SCOPE_KEY = "tentacle.scope.v1";
+
+/** Set to the username that owes an answer while a claim is unresolved. Persisted
+ *  so a kill mid-prompt re-asks on the next launch instead of stranding the
+ *  anonymous bucket for ever: absorption only ever fires on an anon→account
+ *  switch, so without this marker the question could never come back. */
+export const CLAIM_KEY = "tentacle.scope.claim.v1";
 
 /** Mirrors useCommunityAuth's USER_KEY (read-only peek; no import to stay a leaf). */
 const AUTH_USER_KEY = "tentacle.community.v1";
@@ -101,6 +116,15 @@ export const SCOPED_BASES = [
 /** The slice of the Storage API we use (injectable for tests). */
 export type ScopedStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
+/** What the anonymous bucket holds that a signing-in account could claim —
+ *  totalled across every store, in the terms the prompt asks in. */
+export interface AnonClaim {
+  /** Whole minutes of practice accrued on this device while signed out. */
+  minutes: number;
+  /** Recorded takes graded while signed out. */
+  takes: number;
+}
+
 /** What each personal-data store plugs into the scope manager. */
 export interface ScopedStore {
   /** Re-read persisted state for the (new) active scope into the live store. */
@@ -110,6 +134,16 @@ export interface ScopedStore {
    *  for a base key. Called once per anon→account sign-in, after reload() and
    *  before the anonymous keys are cleared. */
   absorbAnon(readAnon: (base: string) => string | null): void;
+  /** Summarise this store's anonymous bucket so the claim prompt can say what is
+   *  being claimed. Optional: a store with nothing to show returns null and does
+   *  not, on its own, make the app stop and ask — but it still absorbs along with
+   *  everything else when the claim is kept. */
+  anonClaim?(readAnon: (base: string) => string | null): Partial<AnonClaim> | null;
+  /** Drop this store's anonymous bucket WITHOUT merging it (the player said the
+   *  signed-out practice was not theirs). Only a store holding a durable copy
+   *  outside localStorage needs this: the raw keys are cleared for every store,
+   *  but a Filesystem/IndexedDB twin survives that and would rehydrate later. */
+  discardAnon?(): void;
 }
 
 function detectStorage(): ScopedStorage | null {
@@ -132,6 +166,19 @@ export interface ScopeManager {
   switchTo(username: string | null): void;
   /** Follow a username change — moves the account's bucket to the new name. */
   rename(from: string, to: string): void;
+  /** A claim awaiting the player's keep/discard answer, or null. While one is
+   *  pending, absorption is held and the anonymous keys are left intact. */
+  pendingClaim(): AnonClaim | null;
+  /** Recompute a claim a previous launch never got an answer to. Deferred because
+   *  the manager is built at module load, before any store has registered; the
+   *  prompt calls this once on mount. No-op when nothing is outstanding. */
+  refreshClaim(): void;
+  /** Answer the pending claim. `keep` merges the anonymous bucket into the
+   *  account, otherwise it is dropped. Either way the bucket is cleared, so the
+   *  question is asked exactly once. */
+  resolveClaim(keep: boolean): void;
+  /** Subscribe to pendingClaim() changes. Returns an unsubscribe. */
+  onClaimChange(fn: () => void): () => void;
   /** Erase an account's on-device buckets (called on sign-out). The server
    *  backup (usePracticeSync) restores real data on the next sign-in, so this
    *  loses nothing — while ensuring a signed-out account leaves no cached bucket
@@ -143,6 +190,12 @@ const suffixFor = (username: string): string => `::u:${encodeURIComponent(userna
 
 export function createScopeManager(storage: ScopedStorage | null): ScopeManager {
   const stores: ScopedStore[] = [];
+  /** The unanswered keep/discard question, once computed. */
+  let claim: AnonClaim | null = null;
+  /** A claim is outstanding but not yet computed — set at startup from CLAIM_KEY,
+   *  cleared by the first refreshClaim() (stores register after we are built). */
+  let unresolved = false;
+  const listeners = new Set<() => void>();
 
   const get = (k: string): string | null => {
     try {
@@ -198,9 +251,53 @@ export function createScopeManager(storage: ScopedStorage | null): ScopeManager 
       owner = authUser; // trust auth; matches `saved` in every normal boot
     }
     set(SCOPE_KEY, owner ?? "");
+    // A claim this account was asked about but never answered — the app was
+    // killed with the prompt up. The anonymous keys are still here (absorption
+    // never ran), so the question can be put again; recomputing it waits for
+    // refreshClaim(), since no store has registered at module-load time.
+    unresolved = owner !== null && get(CLAIM_KEY) === owner;
   }
 
   const scopedKey = (base: string): string => (owner ? base + suffixFor(owner) : base);
+
+  const notify = (): void => {
+    for (const fn of listeners) fn();
+  };
+
+  /** Merge the anonymous bucket into the account, then clear it. */
+  const absorbNow = (): void => {
+    for (const s of stores) s.absorbAnon(get);
+    for (const base of SCOPED_BASES) del(base);
+  };
+
+  /** Drop the anonymous bucket unmerged, including any durable copy a store keeps
+   *  outside localStorage — deleting the raw keys alone would leave that to
+   *  rehydrate the very data the player just disowned. */
+  const discardNow = (): void => {
+    for (const s of stores) s.discardAnon?.();
+    for (const base of SCOPED_BASES) del(base);
+  };
+
+  /** What the anonymous bucket holds, in the terms the prompt asks in. Null when
+   *  there is nothing worth stopping to ask about, which is the common case on a
+   *  personal phone (sign in at the Welcome screen, bucket empty). */
+  const readClaim = (): AnonClaim | null => {
+    let minutes = 0;
+    let takes = 0;
+    for (const s of stores) {
+      const part = s.anonClaim?.(get);
+      if (!part) continue;
+      minutes += part.minutes ?? 0;
+      takes += part.takes ?? 0;
+    }
+    return minutes > 0 || takes > 0 ? { minutes, takes } : null;
+  };
+
+  const dropClaim = (): void => {
+    claim = null;
+    unresolved = false;
+    del(CLAIM_KEY);
+  };
 
   return {
     scopedKey,
@@ -217,8 +314,24 @@ export function createScopeManager(storage: ScopedStorage | null): ScopeManager 
       for (const s of stores) s.reload();
       if (absorb) {
         // Anonymous data lives under the bare base keys, still intact here.
-        for (const s of stores) s.absorbAnon(get);
-        for (const base of SCOPED_BASES) del(base);
+        // Whose is it? On a personal phone, this account's. On a shared device it
+        // can be the last four people who picked it up — so when there is real
+        // practice in there, hold the merge and ask rather than assume.
+        const found = readClaim();
+        if (found) {
+          claim = found;
+          set(CLAIM_KEY, next as string);
+          notify();
+          return; // the anonymous keys stay put until resolveClaim()
+        }
+        absorbNow();
+      } else if (claim !== null || unresolved) {
+        // Signing out (or straight into another account) with the question still
+        // open: the bucket goes back to being anonymous device data, which is
+        // exactly what it is, so the question simply lapses. Nothing is deleted —
+        // the next sign-in on this device will ask again.
+        dropClaim();
+        notify();
       }
     },
     rename: (from, to) => {
@@ -233,6 +346,27 @@ export function createScopeManager(storage: ScopedStorage | null): ScopeManager 
     clearAccount: (username) => {
       if (!username) return;
       for (const base of SCOPED_BASES) del(base + suffixFor(username));
+    },
+    pendingClaim: () => claim,
+    refreshClaim: () => {
+      if (!unresolved) return;
+      unresolved = false;
+      claim = readClaim();
+      // The bucket emptied out under us (a store cleared it for its own reasons):
+      // there is nothing left to claim, so retire the marker rather than re-ask.
+      if (claim === null) del(CLAIM_KEY);
+      notify();
+    },
+    resolveClaim: (keep) => {
+      if (claim === null && !unresolved) return;
+      dropClaim();
+      if (keep) absorbNow();
+      else discardNow();
+      notify();
+    },
+    onClaimChange: (fn) => {
+      listeners.add(fn);
+      return () => void listeners.delete(fn);
     },
   };
 }

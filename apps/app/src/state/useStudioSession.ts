@@ -650,6 +650,16 @@ accountScope.register({
     persistTotals(stored, true);
     useStudioSession.setState(stored);
   },
+  // Minutes are the headline of the claim question, and the reason it exists:
+  // this is the one bucket absorption SUMS, so a shared device inflated the
+  // signing-in account's practice time by everyone else's.
+  anonClaim: (readAnon) => {
+    const minutes = Math.floor(parseStored(readAnon(KEY)).totals.lifetimeMs / 60_000);
+    return minutes > 0 ? { minutes } : null;
+  },
+  // Disowned: drop the durable copy as well. clearStudioMirror(null) is the anon
+  // mirror — without it hydrateFromMirror() would put the minutes straight back.
+  discardAnon: () => clearStudioMirror(null),
 });
 
 // Boot: paint from localStorage (already done, synchronously, above), then fold
