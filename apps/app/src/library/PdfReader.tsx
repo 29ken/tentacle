@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type Po
 import { createPortal } from "react-dom";
 import { base64FromBytes, hashBytes, useImports } from "../state/useImports.ts";
 import { loadPdf, type PdfDoc } from "./pdfjs.ts";
+import { askSheetName } from "./nameOnSave.ts";
 import { jpegPagesToPdf, type JpegPage } from "./scan/pdfEncode.ts";
 import { PageOrganizer, type PageOp } from "./reader/PageOrganizer.tsx";
 import { CropEditor } from "./reader/CropEditor.tsx";
@@ -4984,11 +4985,14 @@ export function PdfReader({
       ih = vp.height * (first.crop?.h ?? 1);
     }
     const id = await hashBytes(bytes);
+    // A copy is a new document in the grid, so it is named like every other save — with
+    // "<name> (edited)" preset, which is what it would otherwise be called for good.
+    const title = askSheetName(`${docName} (edited)`);
     const row = await useImports.getState().add(
       {
         id,
         kind: "pdf",
-        title: `${docName} (edited)`,
+        title,
         source: "edit",
         byteSize: bytes.length,
         pageCount: ops.length,
