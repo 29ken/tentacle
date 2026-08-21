@@ -29,6 +29,12 @@ Parameters:
     Type: String
     Default: ''
     Description: Firebase project id (token audience). Empty = classic auth; set it to turn Firebase on.
+  UserScansBucket:
+    Type: String
+    Default: jointentacle-user-scans
+    Description: >
+      S3 bucket holding players' imported PDF scans (created by the tentacle-storage
+      stack). Private and API-only — never served through the CDN.
   ScoresCdn:
     Type: String
     Default: 'https://d2bdevvyzkelj9.cloudfront.net'
@@ -112,7 +118,8 @@ Resources:
                   StringEquals:
                     kms:ViaService: !Sub 'ssm.${AWS::Region}.amazonaws.com'
 
-  # The app makes no AWS API calls at runtime, so this stays empty.
+  # What the running app may do in AWS. Was empty until scan sync — the API now writes
+  # players' imported PDFs to S3, and that one bucket is the whole of its access.
   TaskRole:
     Type: AWS::IAM::Role
     Properties:
@@ -122,6 +129,22 @@ Resources:
           - Effect: Allow
             Principal: { Service: ecs-tasks.amazonaws.com }
             Action: sts:AssumeRole
+      # The API stores players' imported PDF scans (app/library/scanstore.py). Scoped as
+      # tightly as the feature allows: three object actions, one bucket, and no
+      # s3:ListBucket — the task can put, fetch and delete a scan whose key it already
+      # knows, and cannot enumerate what anyone else has. It has no access at all to the
+      # corpus bucket, which is a different bucket read only by CloudFront.
+      Policies:
+        - PolicyName: user-scans
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                  - s3:DeleteObject
+                Resource: !Sub 'arn:aws:s3:::${UserScansBucket}/*'
 
   TaskDefinition:
     Type: AWS::ECS::TaskDefinition
@@ -146,6 +169,9 @@ Resources:
             - { Name: TENTACLE_ANALYZE_MAX_PER_HOUR, Value: '60' }
             - { Name: TENTACLE_FIREBASE_PROJECT_ID, Value: !Ref FirebaseProjectId }
             - { Name: TENTACLE_SCORES_CDN, Value: !Ref ScoresCdn }
+            # Unset = no scan storage, and /library/scans answers 503 rather than
+            # erroring, so the app falls back to today's device-local behaviour.
+            - { Name: TENTACLE_SCAN_BUCKET, Value: !Ref UserScansBucket }
             # Injected at task START, so changing it needs a new deployment — a
             # running task keeps the old value (same as the SSM secrets below).
             - { Name: TENTACLE_LESSONS_ALLOWLIST, Value: !Ref LessonsAllowlist }
