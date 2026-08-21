@@ -29,9 +29,12 @@ import { base64FromBytes, bytesFromBase64 } from "../state/base64.ts";
 import {
   forgetRows,
   overBudget,
+  reconcileIndex,
   recordPage,
+  safeSeg,
   staleLayouts,
   touchLayout,
+  type DiskLayout,
   type PageIndex,
   type PageIndexRow,
 } from "./pageStoreIndex.ts";
@@ -61,11 +64,10 @@ const native = Capacitor.isNativePlatform();
 /**
  * A layout signature contains `:` and `x` (`1024x1298:v:2`), and a document id is a hex hash.
  * Only the signature needs taming: `:` is legal in an APFS filename but travels badly through
- * path handling on the way to the native layer, so it is folded to `_` here. The mapping only
- * has to be consistent, not reversible — nothing ever parses a layout back out of a path.
+ * path handling on the way to the native layer, so it is folded to `_` (`safeSeg`, kept in
+ * pageStoreIndex so the reconcile arithmetic shares it). The mapping only has to be
+ * consistent, not reversible — nothing ever parses a layout back out of a path.
  */
-const safeSeg = (s: string): string => s.replace(/[^a-zA-Z0-9]+/g, "_");
-
 const dirFor = (docId: string, layoutKey: string): string =>
   `${FS_FOLDER}/${safeSeg(docId)}/${safeSeg(layoutKey)}`;
 const fileFor = (docId: string, layoutKey: string, n: number): string =>
@@ -242,6 +244,61 @@ async function removeLayout(docId: string, layoutKey: string): Promise<void> {
 // --- the API the reader uses -------------------------------------------------
 
 /**
+ * Walk the cache's real directories and sum the page files inside each — the ground truth
+ * `reconcileIndex` corrects the localStorage index against. Null means "could not look"
+ * (web tier, where Cache Storage has no cheap size listing): reconciling is skipped rather
+ * than guessed. A missing root is a real answer — the cache holds nothing.
+ */
+async function diskLayouts(): Promise<DiskLayout[] | null> {
+  if (!native) return null;
+  let docs;
+  try {
+    docs = (await Filesystem.readdir({ path: FS_FOLDER, directory: PAGE_DIR })).files;
+  } catch {
+    return []; // never written — nothing on disk
+  }
+  const out: DiskLayout[] = [];
+  for (const doc of docs) {
+    if (doc.type !== "directory") continue;
+    let layouts;
+    try {
+      layouts = (await Filesystem.readdir({ path: `${FS_FOLDER}/${doc.name}`, directory: PAGE_DIR }))
+        .files;
+    } catch {
+      continue; // raced by a delete — the next reconcile sees the truth
+    }
+    for (const lay of layouts) {
+      if (lay.type !== "directory") continue;
+      try {
+        const files = (
+          await Filesystem.readdir({
+            path: `${FS_FOLDER}/${doc.name}/${lay.name}`,
+            directory: PAGE_DIR,
+          })
+        ).files;
+        let bytes = 0;
+        let pages = 0;
+        let mtime = 0;
+        for (const f of files) {
+          if (!/^\d+\.jpg$/.test(f.name)) continue;
+          bytes += f.size ?? 0;
+          pages += 1;
+          mtime = Math.max(mtime, f.mtime ?? 0);
+        }
+        out.push({ docDir: doc.name, layoutDir: lay.name, bytes, pages, mtime });
+      } catch {
+        /* raced by a delete */
+      }
+    }
+  }
+  return out;
+}
+
+/** Set once the on-disk walk has corrected the index this session. One walk is enough: from
+ *  there the in-session arithmetic tracks every write, and the next session walks again. */
+let diskReconciled = false;
+
+/**
  * Retire what opening this pair makes stale: the document's older layouts, and — if the cache
  * has outgrown its budget — the least-recently-opened documents.
  *
@@ -252,7 +309,13 @@ async function removeLayout(docId: string, layoutKey: string): Promise<void> {
  * and the pair being opened is protected from eviction.
  */
 async function prune(docId: string, layoutKey: string): Promise<void> {
-  let index: PageIndexRow[] = touchLayout(loadIndex(), docId, layoutKey, Date.now());
+  let index: PageIndexRow[] = loadIndex();
+  if (!diskReconciled) {
+    diskReconciled = true;
+    const disk = await diskLayouts();
+    if (disk) index = reconcileIndex(index, disk);
+  }
+  index = touchLayout(index, docId, layoutKey, Date.now());
   const drop = [
     ...staleLayouts(index, docId, layoutKey),
     ...overBudget(index, undefined, { docId, layoutKey }),

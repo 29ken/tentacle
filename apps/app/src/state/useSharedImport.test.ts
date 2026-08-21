@@ -14,7 +14,11 @@ const PDF_B64 = btoa("%PDF-1.4 fake");
 
 /** Mock every module the router reaches, returning the spies a case wants to assert on. */
 function mockAll(
-  opts: { captureResult?: Record<string, unknown>; consumeFiles?: string[] } = {},
+  opts: {
+    captureResult?: Record<string, unknown>;
+    consumeFiles?: string[];
+    inboxFiles?: { name: string; type?: string; mtime?: number }[];
+  } = {},
 ) {
   const setPending = vi.fn();
   const openReader = vi.fn();
@@ -22,6 +26,10 @@ function mockAll(
     .fn()
     .mockResolvedValue(opts.captureResult ?? { format: "pdf", savedImport: { id: "abc" } });
   const consume = vi.fn().mockResolvedValue({ files: opts.consumeFiles ?? [] });
+  const deleteFile = vi.fn().mockResolvedValue(undefined);
+  const readdir = vi
+    .fn()
+    .mockResolvedValue({ files: (opts.inboxFiles ?? []).map((f) => ({ type: "file", ...f })) });
 
   vi.doMock("@capacitor/core", () => ({
     Capacitor: { isNativePlatform: () => true, isPluginAvailable: () => true },
@@ -29,9 +37,12 @@ function mockAll(
   }));
   vi.doMock("@capacitor/app", () => ({ App: { getLaunchUrl: vi.fn(), addListener: vi.fn() } }));
   vi.doMock("@capacitor/filesystem", () => ({
+    Directory: { Data: "DATA" },
     Filesystem: {
       readFile: vi.fn().mockResolvedValue({ data: PDF_B64 }),
       stat: vi.fn().mockResolvedValue({ size: 1 }),
+      deleteFile,
+      readdir,
     },
   }));
   vi.doMock("./usePendingShare.ts", () => ({
@@ -45,7 +56,7 @@ function mockAll(
   vi.doMock("../lessons/videoImport.ts", () => ({ extractSharedVideo: vi.fn() }));
   vi.doMock("../api/lessons.ts", () => ({ MAX_UPLOAD_MB: 100 }));
 
-  return { setPending, openReader, captureBytes, consume };
+  return { setPending, openReader, captureBytes, consume, deleteFile, readdir };
 }
 
 describe("handleSharedUrl — a shared PDF", () => {
@@ -161,5 +172,84 @@ describe("drainSharedImports — the top-row Share Extension path", () => {
 
     expect(consume).toHaveBeenCalledTimes(1);
     expect(captureBytes).not.toHaveBeenCalled();
+  });
+});
+
+describe("Inbox cleanup — a share must not leave a permanent copy behind", () => {
+  it("deletes the Inbox file once a shared PDF has been imported", async () => {
+    const { deleteFile } = mockAll();
+    const { handleSharedUrl } = await import("./useSharedImport.ts");
+
+    await handleSharedUrl("file:///Inbox/Bach%20Partita.pdf", vi.fn());
+
+    expect(deleteFile).toHaveBeenCalledWith({ path: "file:///Inbox/Bach%20Partita.pdf" });
+  });
+
+  it("deletes the Inbox file even when the capture failed — nothing ever retries it", async () => {
+    const { deleteFile } = mockAll({ captureResult: { format: "pdf", error: "bad pdf" } });
+    const { handleSharedUrl } = await import("./useSharedImport.ts");
+
+    await handleSharedUrl("file:///Inbox/broken.pdf", vi.fn());
+
+    expect(deleteFile).toHaveBeenCalledWith({ path: "file:///Inbox/broken.pdf" });
+  });
+
+  it("deletes the Inbox copy of shared audio once it became an in-memory File", async () => {
+    const { deleteFile, setPending } = mockAll();
+    const { handleSharedUrl } = await import("./useSharedImport.ts");
+
+    await handleSharedUrl("file:///Inbox/lesson.m4a");
+
+    expect(setPending).toHaveBeenCalled();
+    expect(deleteFile).toHaveBeenCalledWith({ path: "file:///Inbox/lesson.m4a" });
+  });
+
+  it("never deletes a handled file that is not in the Inbox — those are not ours", async () => {
+    const { deleteFile, captureBytes } = mockAll();
+    const { handleSharedUrl } = await import("./useSharedImport.ts");
+
+    await handleSharedUrl("file:///private/downloads/score.pdf", vi.fn());
+
+    expect(captureBytes).toHaveBeenCalled();
+    expect(deleteFile).not.toHaveBeenCalled();
+  });
+});
+
+describe("sweepInbox — strays of past sessions", () => {
+  const HOUR = 60 * 60 * 1000;
+
+  it("deletes files old enough that no live handler can still want them, keeping fresh ones", async () => {
+    const { deleteFile } = mockAll({
+      inboxFiles: [
+        { name: "old-share.pdf", mtime: 0 },
+        { name: "just-arrived.pdf", mtime: 10 * HOUR - 1000 },
+      ],
+    });
+    const { sweepInbox } = await import("./useSharedImport.ts");
+
+    await sweepInbox(10 * HOUR);
+
+    expect(deleteFile).toHaveBeenCalledTimes(1);
+    expect(deleteFile).toHaveBeenCalledWith({ path: "Inbox/old-share.pdf", directory: "DATA" });
+  });
+
+  it("leaves directories alone", async () => {
+    const { deleteFile } = mockAll({
+      inboxFiles: [{ name: "nested", type: "directory", mtime: 0 }],
+    });
+    const { sweepInbox } = await import("./useSharedImport.ts");
+
+    await sweepInbox(10 * HOUR);
+
+    expect(deleteFile).not.toHaveBeenCalled();
+  });
+
+  it("survives an Inbox that does not exist yet", async () => {
+    const { deleteFile, readdir } = mockAll();
+    readdir.mockRejectedValue(new Error("no Inbox"));
+    const { sweepInbox } = await import("./useSharedImport.ts");
+
+    await expect(sweepInbox()).resolves.toBeUndefined();
+    expect(deleteFile).not.toHaveBeenCalled();
   });
 });
