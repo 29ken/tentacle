@@ -11,6 +11,7 @@ import { parseShelf, pruneShelf, serializeShelf, type ShelfDoc } from "./shelfDo
 import { applyShelf, localShelf } from "./shelfLocal.ts";
 import { mergeShelf, shelfSignature } from "./shelfMerge.ts";
 import { backfillDone, markBackfilled, notePiece, setShelfRev, shelfRev } from "./shelfPieces.ts";
+import { sweepScans } from "./scanSync.ts";
 
 /**
  * When the account's copy of the library shelf is read and written.
@@ -194,6 +195,11 @@ export function useShelfSync(): void {
       setShelfRev(agreed.rev);
       restoredFor.current = token; // pushes may flow now
       markSettled();
+      // …and now the pages. Deliberately after the shelf has landed and settled: the sweep
+      // moves megabytes, and the folders and order must be right long before it finishes.
+      // Fire-and-forget, because nothing in the library waits on it — a scan that hasn't
+      // arrived yet is a tile that says so.
+      void sweepScans();
       await upload(agreed);
       // Read local state back rather than trusting `agreed`: the merge was applied to the
       // stores, and the player may have organised something while the push was in flight.

@@ -12,6 +12,7 @@ import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 import { deviceStorage, parseDoc, serializeDoc } from "./annot/markDoc.ts";
 import { liveParentId } from "./folderNest.ts";
 import { notePieceGone } from "./shelf/shelfPieces.ts";
+import { forgetScan } from "./shelf/scanSync.ts";
 import type { LibraryDoc } from "./libraryDocs.ts";
 import {
   canDuplicate,
@@ -325,4 +326,8 @@ export async function removeDoc(doc: LibraryDoc, refresh: () => void, ask = true
   // …and the account's own record of the piece, so the other device drops it too
   // instead of handing it back on the next sync (see library/shelf/).
   notePieceGone(doc.key);
+  // A scan also has BYTES stored against the account. The grave above stops the piece
+  // coming back; this stops paying to keep pages nobody can reach any more.
+  const scanId = doc.scan?.id ?? (doc.key.startsWith("scan:") ? doc.key.slice(5) : null);
+  if (scanId) void forgetScan(scanId);
 }
