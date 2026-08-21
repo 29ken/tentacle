@@ -2,5 +2,18 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- The ONLY channel the widget has to the app. WidgetKit extensions run in
+	     their own sandbox, so the practice snapshot and the chosen skin reach
+	     this target through the App Group's UserDefaults and nothing else (see
+	     App/WidgetBridgePlugin.swift → TentacleWidget.swift). Without this key
+	     UserDefaults(suiteName:) hands the two processes separate storage: the
+	     widget reads nothing, falls back to `.classic`, and renders beige with
+	     an empty streak no matter what the app publishes. It was missing here
+	     from the day the widget shipped, which is why the skin never followed
+	     to the Home Screen. The App target declares the same group. -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.tentacle.app</string>
+	</array>
 </dict>
 </plist>

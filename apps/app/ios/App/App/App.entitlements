@@ -8,8 +8,21 @@
 	     signed build wants — it registers against the APNs SANDBOX, which is why
 	     the server's TENTACLE_APNS_ENV must be `sandbox` to reach this build.
 	     Xcode rewrites it to "production" when archiving for TestFlight/the App
-	     Store, and the same .p8 key serves both hosts. -->
+	     Store, and the same .p8 key serves both hosts.
+	     NOTE: a free personal team cannot sign this — strip it before a local
+	     device build (see docs and the deploy routine) and restore it after. -->
 	<key>aps-environment</key>
 	<string>development</string>
+	<!-- Shared container with the home-screen widget (and, once its target is
+	     added, the share extension). The widget lives in its own sandbox and can
+	     only be reached through this group's UserDefaults — WidgetBridgePlugin
+	     writes the practice snapshot and the chosen skin there, TentacleWidget
+	     reads them. Both sides must declare the SAME group or each gets its own
+	     private store: the widget then renders the `.classic` fallback with an
+	     empty streak, which is exactly what shipped until now. -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.tentacle.app</string>
+	</array>
 </dict>
 </plist>
