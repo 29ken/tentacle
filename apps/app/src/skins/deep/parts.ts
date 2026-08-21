@@ -131,24 +131,24 @@ interface Anchors {
 }
 
 const ANCHORS: Anchors = {
-  mid: 0.5034,
-  eyeDx: 0.147,
-  eyeY: 0.4399,
+  mid: 0.5044,
+  eyeDx: 0.146,
+  eyeY: 0.4385,
   eyeW: 0.1787,
   mouthX: 0.4961,
-  mouthY: 0.5449,
-  mouthW: 0.1855,
+  mouthY: 0.542,
+  mouthW: 0.1816,
 };
 
 /** His eyes are a shade taller than they are wide. */
-const EYE_ASPECT = 1.06;
+const EYE_ASPECT = 1.05;
 
 /* The cheeks sit outside the eyes, as ratios of the eye itself so they travel
    with it. Measured off the master, where the gold dots are the only chroma
    on him and so isolate cleanly. */
-const CHEEK_DX = 1.567;
-const CHEEK_DY = 0.0794;
-const CHEEK_W = 0.437;
+const CHEEK_DX = 1.559;
+const CHEEK_DY = 0.0783;
+const CHEEK_W = 0.432;
 /** A few marks need more room than a single dot — freckles are a cluster. */
 const CHEEK_SCALE: Record<string, number> = { freckles: 1.45, sparkle: 1.15, swirl: 1.15 };
 

@@ -63,8 +63,8 @@ export interface Feature {
  *  eyes cannot drift between colours. This was a table keyed by sprite back
  *  when each colour was its own generation of the pose. */
 export const EYE_BOXES: [Feature, Feature] = [
-  { x: 0.3564, y: 0.4395, w: 0.1719, h: 0.1895 },
-  { x: 0.6504, y: 0.4404, w: 0.1855, h: 0.1875 },
+  { x: 0.3584, y: 0.4385, w: 0.1719, h: 0.1875 },
+  { x: 0.6504, y: 0.4385, w: 0.1855, h: 0.1875 },
 ];
 
 export interface Colorway {
@@ -81,15 +81,15 @@ export interface Colorway {
 
 /** Deep-sea colourways — each named for what it is down there. */
 export const COLORWAYS: Colorway[] = [
-  { id: "ink", name: "Ink", sprite: black, swatch: "#23272d", lid: ["#1c1c1b", "#313131"] },
-  { id: "abyss", name: "Abyss", sprite: cw0, swatch: "#2f4f9e", lid: ["#1b346c", "#39569c"] },
-  { id: "lume", name: "Lume", sprite: cw1, swatch: "#1f9e93", lid: ["#11747c", "#36a5ac"] },
-  { id: "jelly", name: "Jelly", sprite: cw2, swatch: "#7a49b5", lid: ["#6a3582", "#9456b0"] },
-  { id: "coral", name: "Coral", sprite: cw3, swatch: "#d0453f", lid: ["#bc3331", "#e25857"] },
-  { id: "sunset", name: "Sunset", sprite: cw4, swatch: "#e0801e", lid: ["#d16514", "#f88a33"] },
-  { id: "kelp", name: "Kelp", sprite: cw5, swatch: "#3f8a3c", lid: ["#3c7f45", "#5bab63"] },
+  { id: "ink", name: "Ink", sprite: black, swatch: "#23272d", lid: ["#1c1c1c", "#323231"] },
+  { id: "abyss", name: "Abyss", sprite: cw0, swatch: "#2f4f9e", lid: ["#1b346d", "#3a569d"] },
+  { id: "lume", name: "Lume", sprite: cw1, swatch: "#1f9e93", lid: ["#12757d", "#36a5ad"] },
+  { id: "jelly", name: "Jelly", sprite: cw2, swatch: "#7a49b5", lid: ["#6b3683", "#9557b1"] },
+  { id: "coral", name: "Coral", sprite: cw3, swatch: "#d0453f", lid: ["#bc3332", "#e25957"] },
+  { id: "sunset", name: "Sunset", sprite: cw4, swatch: "#e0801e", lid: ["#d26514", "#f88a33"] },
+  { id: "kelp", name: "Kelp", sprite: cw5, swatch: "#3f8a3c", lid: ["#3d7f46", "#5cac63"] },
   { id: "rose", name: "Rose", sprite: cw6, swatch: "#e0759c", lid: ["#dd6f85", "#f893ae"] },
-  { id: "pebble", name: "Pebble", sprite: cw7, swatch: "#9aa2a8", lid: ["#84888b", "#afb3b7"] },
+  { id: "pebble", name: "Pebble", sprite: cw7, swatch: "#9aa2a8", lid: ["#85898c", "#b0b4b7"] },
 ];
 
 /** A look as it is stored and synced: what he wears, and when that was last
