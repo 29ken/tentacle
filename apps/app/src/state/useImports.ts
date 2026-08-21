@@ -4,6 +4,8 @@ import { Directory, Filesystem } from "@capacitor/filesystem";
 import { base64FromBytes, bytesFromBase64 } from "./base64.ts";
 import { deleteFileAt, readFileBytes } from "./fileBytes.ts";
 import { dropDocPages } from "../library/pageStore.ts";
+import { deleteRecordingAudio } from "../library/recordingAudio.ts";
+import { parseRecordings, recordingsKey } from "../library/recordings.ts";
 import { notePiece } from "../library/shelf/shelfPieces.ts";
 
 /**
@@ -279,6 +281,19 @@ export const useImports = create<ImportsState>((set, get) => {
       // by this same content hash. Deleting the score has to take them with it, or the pixels
       // of a document nobody can open any more sit there until the cache's budget evicts them.
       await dropDocPages(id);
+      // Its practice takes hang off the same content hash: the audio blobs sit in IndexedDB
+      // keyed by take id, reachable only through the take list stored under this score. A
+      // deleted score has to take them along — otherwise every take's audio is stranded for
+      // ever: invisible, unplayable, and unbounded.
+      try {
+        const key = recordingsKey(id);
+        for (const take of parseRecordings(localStorage.getItem(key))) {
+          await deleteRecordingAudio(take.id);
+        }
+        localStorage.removeItem(key);
+      } catch {
+        /* storage unavailable — nothing to clean */
+      }
       const list = get().list.filter((d) => d.id !== id);
       saveList(list);
       set({ list });
