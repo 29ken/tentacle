@@ -4,7 +4,9 @@ import {
   KEEP_LAYOUTS_PER_DOC,
   overBudget,
   PAGE_STORE_BUDGET_BYTES,
+  reconcileIndex,
   recordPage,
+  safeSeg,
   staleLayouts,
   totalBytes,
   touchLayout,
@@ -146,5 +148,63 @@ describe("overBudget", () => {
   it("has a budget big enough for a fully cached 200-page scan in both orientations", () => {
     const scan = 200 * 300 * 1024; // ~300KB a page, the raster cache's own figure
     expect(PAGE_STORE_BUDGET_BYTES).toBeGreaterThan(scan * KEEP_LAYOUTS_PER_DOC);
+  });
+});
+
+describe("reconcileIndex", () => {
+  const disk = (docDir: string, layoutDir: string, bytes: number, pages = 1, mtime = 0) => ({
+    docDir,
+    layoutDir,
+    bytes,
+    pages,
+    mtime,
+  });
+
+  it("replaces a row's guessed size with what the files actually measure", () => {
+    // The reopened-after-a-localStorage-reap shape: the row exists but stayed at 0 bytes
+    // because its pages were restored from disk, never written. Left alone, the budget
+    // compares its cap against 0 and the cache grows for ever.
+    const out = reconcileIndex([row("doc", "1024x1298:v:2", 0, 7, 0)], [
+      disk("doc", "1024x1298_v_2", 5_000_000, 17),
+    ]);
+    expect(out).toEqual([
+      { docId: "doc", layoutKey: "1024x1298:v:2", bytes: 5_000_000, pages: 17, lastUsed: 7 },
+    ]);
+  });
+
+  it("adopts a directory no row remembers, aged by its newest file", () => {
+    const out = reconcileIndex([], [disk("doc", "1024x1298_v_2", 900, 3, 42)]);
+    expect(out).toEqual([
+      { docId: "doc", layoutKey: "1024x1298_v_2", bytes: 900, pages: 3, lastUsed: 42 },
+    ]);
+  });
+
+  it("an adopted orphan's folded names still resolve to the same directory (safeSeg is idempotent)", () => {
+    expect(safeSeg(safeSeg("1024x1298:v:2"))).toBe(safeSeg("1024x1298:v:2"));
+  });
+
+  it("drops a row whose directory is gone", () => {
+    expect(reconcileIndex([row("doc", "L", 900, 1)], [])).toEqual([]);
+  });
+
+  it("merges a real row with the adopted orphan of the same directory, keeping the newer identity", () => {
+    // A directory adopted under folded names in one session, then opened for real in a
+    // later one: both rows fold to the same directory and must not double-count it —
+    // evicting one would delete the files the other still believes in.
+    const index = [
+      row("doc", "1024x1298_v_2", 800, 1), // the adopted orphan
+      row("doc", "1024x1298:v:2", 0, 9), // the real key, touched more recently
+    ];
+    const out = reconcileIndex(index, [disk("doc", "1024x1298_v_2", 800, 2)]);
+    expect(out).toEqual([
+      { docId: "doc", layoutKey: "1024x1298:v:2", bytes: 800, pages: 2, lastUsed: 9 },
+    ]);
+  });
+
+  it("feeds overBudget real totals: a cache the index under-counted evicts after reconciling", () => {
+    const index = [row("a", "L", 0, 1), row("b", "L", 0, 2)]; // says 0 bytes — never evicts
+    expect(overBudget(index, 100)).toEqual([]);
+    const out = reconcileIndex(index, [disk("a", "L", 90), disk("b", "L", 90)]);
+    expect(pairs(overBudget(out, 100))).toEqual(["a/L"]);
   });
 });

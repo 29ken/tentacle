@@ -36,6 +36,13 @@ export const PAGE_STORE_BUDGET_BYTES = 400 * 1024 * 1024;
  */
 export const KEEP_LAYOUTS_PER_DOC = 2;
 
+/**
+ * Fold an id / layout key into the directory segment the store writes it as. Idempotent —
+ * a folded name folds to itself — which is what lets a directory found on disk stand in as
+ * its own key when the original was lost (see `reconcileIndex`).
+ */
+export const safeSeg = (s: string): string => s.replace(/[^a-zA-Z0-9]+/g, "_");
+
 /** One document's pages at one layout — the unit the store writes, lists and deletes. */
 export interface PageIndexRow {
   /** The import's content hash (`SavedImport.id`). */
@@ -121,6 +128,64 @@ export const staleLayouts = (
   const allowance = Math.max(0, keepPerDoc - 1);
   return others.slice(allowance).map((r) => ({ ...r }));
 };
+
+/**
+ * One (document, layout) directory as it actually exists on disk. Directory names are the
+ * `safeSeg`-folded keys — the store's own path scheme — and the sizes are summed from the
+ * page files themselves.
+ */
+export interface DiskLayout {
+  /** The document directory's name: `safeSeg(docId)`. */
+  docDir: string;
+  /** The layout directory's name: `safeSeg(layoutKey)`. */
+  layoutDir: string;
+  /** Real bytes of the page files inside. */
+  bytes: number;
+  /** How many page files inside. */
+  pages: number;
+  /** Newest page file's mtime, ms — stands in for lastUsed when no row remembers the pair. */
+  mtime: number;
+}
+
+/**
+ * Replace the index's bookkeeping with what the filesystem actually holds.
+ *
+ * WHY: the index lives in localStorage and the pixels live on the filesystem, and iOS reaps
+ * the former without touching the latter. After a reap every stored directory is invisible
+ * to the budget — reopened documents get fresh rows that stay at 0 bytes (already-cached
+ * pages are never re-recorded), never-reopened ones get no row at all — so `overBudget`
+ * compares the cap against a number that only shrinks, and the cache grows without bound.
+ * This walk is the correction: sizes come from the files, so the budget is enforced against
+ * ground truth no matter what happened to localStorage.
+ *
+ * - A row whose directory exists keeps its identity and recency; bytes/pages are replaced
+ *   with the real sums.
+ * - A directory no row remembers is adopted under its FOLDED names (safeSeg is idempotent,
+ *   so every delete path still resolves to the right files), aged by its newest file — old
+ *   orphans sort to the front of the eviction queue.
+ * - A row whose directory is gone is dropped. Reconciling never deletes files — eviction
+ *   stays the only thing that does.
+ * - Two rows folding to the same directory (a real key and an adopted orphan of it) merge,
+ *   the most recently used one keeping the name.
+ */
+export function reconcileIndex(index: PageIndex, disk: readonly DiskLayout[]): PageIndexRow[] {
+  const byDir = new Map<string, PageIndexRow>();
+  for (const r of index) {
+    const key = `${safeSeg(r.docId)}/${safeSeg(r.layoutKey)}`;
+    const cur = byDir.get(key);
+    if (!cur || r.lastUsed > cur.lastUsed) byDir.set(key, r);
+  }
+  return disk.map((d) => {
+    const match = byDir.get(`${d.docDir}/${d.layoutDir}`);
+    return {
+      docId: match?.docId ?? d.docDir,
+      layoutKey: match?.layoutKey ?? d.layoutDir,
+      bytes: d.bytes,
+      pages: d.pages,
+      lastUsed: match?.lastUsed ?? d.mtime,
+    };
+  });
+}
 
 /**
  * The rows to evict so the cache fits its budget, least-recently-used first.
