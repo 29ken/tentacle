@@ -197,6 +197,19 @@ def test_unconfigured_server_says_so(client, monkeypatch):
     assert client.get("/library/scans", headers=auth).json()["scans"] == []
 
 
+def test_storage_failure_degrades_to_unavailable(client, monkeypatch):
+    """The two stacks deploy separately, so between them the task can be configured for a
+    bucket that does not exist yet. That has to read as "no remote half" — which the client
+    already handles by staying device-local — rather than as a bug in the app."""
+
+    def boom(key, data):
+        raise RuntimeError("NoSuchBucket")
+
+    monkeypatch.setattr(scanstore, "put_object", boom)
+    auth = register(client)
+    assert _put(client, auth).status_code == 503
+
+
 def test_scan_routes_are_not_shadowed_by_the_score_catch_all(client):
     """`/library/scans/{id}` is two segments, exactly like `/library/{source}/{ext_id}` —
     declaration order is what keeps an upload from being read as a catalogue lookup."""

@@ -808,7 +808,16 @@ async def put_scan(scan_id: str, request: Request, user=Depends(current_user)) -
         # Bytes first, row second: a row with no object behind it would be a tile that
         # fails to open, while an object with no row is invisible and costs pennies until
         # the next upload overwrites it.
-        scanstore.put_object(key, data)
+        #
+        # A storage failure is 503, not 500. The commonest cause by far is a bucket named
+        # in the environment that does not exist yet — the two stacks deploy separately,
+        # and between them the task is configured for storage it cannot reach. The client
+        # reads 503 as "no remote half", which is device-local behaviour and correct;
+        # a 500 would look like a bug in the app.
+        try:
+            scanstore.put_object(key, data)
+        except Exception as exc:  # noqa: BLE001 - any storage failure degrades the same way
+            raise HTTPException(503, "scan sync isn't available on this server") from exc
         conn.execute(
             "INSERT INTO user_scan_files (user_id, scan_id, storage_key, bytes) "
             "VALUES (?, ?, ?, ?) "
