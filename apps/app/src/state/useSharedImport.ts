@@ -27,8 +27,8 @@
 import { useEffect, useRef } from "react";
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { App as CapApp } from "@capacitor/app";
-import { Filesystem } from "@capacitor/filesystem";
-import { readFileBytes } from "./fileBytes.ts";
+import { Directory, Filesystem } from "@capacitor/filesystem";
+import { deleteFileAt, readFileBytes } from "./fileBytes.ts";
 import { usePendingShare } from "./usePendingShare.ts";
 import { extractSharedVideo } from "../lessons/videoImport.ts";
 import { MAX_UPLOAD_MB } from "../api/lessons.ts";
@@ -136,6 +136,40 @@ export async function handleSharedUrl(
     usePendingShare.getState().set(file);
   } catch (e) {
     console.warn("[tentacle] shared-file import failed", e);
+  } finally {
+    // The Inbox copy is spent either way: a score was pinned into the import store, media
+    // became an in-memory File, and a failure has nothing that will ever retry this path.
+    // Leaving it made every share a PERMANENT duplicate in Documents (iCloud-backed) —
+    // nothing ever read the Inbox again. Only Inbox files: a doc-types launch can hand us
+    // other URLs, and those are not ours to delete.
+    if (/^file:.*\/Inbox\//.test(clean)) void deleteFileAt(clean);
+  }
+}
+
+/** Age at which an Inbox file counts as abandoned. Live shares are handled (and deleted)
+ *  within seconds of landing, so an hour comfortably clears any handler still in flight. */
+const INBOX_SWEEP_AGE_MS = 60 * 60 * 1000;
+
+/**
+ * Delete Inbox leftovers no share will come back for — the strays this file's own bug made:
+ * every share route copies into Documents/Inbox, and until `handleSharedUrl` cleaned up
+ * after itself nothing ever deleted the copies, so each score ever shared in sat there for
+ * good next to the import store's own pinned copy. Runs once per cold start, after the
+ * launch-time share handling has had its turn (see useSharedImport), and only touches files
+ * old enough that no live handler can still want them. Exported for tests.
+ */
+export async function sweepInbox(now: number = Date.now()): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    // Directory.Data is Documents on iOS — Inbox is where both share routes land files.
+    const { files } = await Filesystem.readdir({ path: "Inbox", directory: Directory.Data });
+    for (const f of files) {
+      if (f.type !== "file") continue;
+      if (now - (f.mtime ?? 0) < INBOX_SWEEP_AGE_MS) continue;
+      await deleteFileAt(`Inbox/${f.name}`, Directory.Data);
+    }
+  } catch {
+    /* no Inbox yet — nothing was ever shared in */
   }
 }
 
@@ -177,9 +211,12 @@ export function useSharedImport(handlers: SharedImportHandlers = {}): void {
     if (!Capacitor.isNativePlatform()) return;
     const fire = () => onScore.current?.();
     // Cold start: the app may have been launched by a "Copy to Tentacle" (appUrlOpen)
-    // or by a top-row share (a PDF waiting in the extension's drop-box).
-    void CapApp.getLaunchUrl().then((r) => handleSharedUrl(r?.url, fire));
-    void drainSharedImports(fire);
+    // or by a top-row share (a PDF waiting in the extension's drop-box). Once both have
+    // had their turn, sweep the Inbox strays of past sessions — sequenced so the sweep
+    // can never race a launch file that is still being read.
+    const launch = CapApp.getLaunchUrl().then((r) => handleSharedUrl(r?.url, fire));
+    const drained = drainSharedImports(fire);
+    void Promise.allSettled([launch, drained]).then(() => sweepInbox());
     // Warm: shared while the app was already open. The extension can't reliably foreground
     // us, so a PDF shared into the background app is picked up on resume; drain then too.
     const onOpen = CapApp.addListener("appUrlOpen", (e) => {
