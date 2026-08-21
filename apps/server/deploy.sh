@@ -45,7 +45,11 @@ fi
 cp -f _library/library_curated.db seed_catalog.db
 
 echo "==> building image (linux/arm64, matches the Fargate task)…"
-docker build --platform linux/arm64 -t tentacle-api .
+# Stamp the image with the commit it was built from — /health reports it, and
+# PENDING_DEPLOYS.md derives "what's not live yet" from it. Mark dirty builds so
+# a deploy from an unclean tree can't masquerade as exactly that commit.
+GIT_SHA="$(git rev-parse HEAD)$(git diff --quiet HEAD -- . || echo '-dirty')"
+docker build --platform linux/arm64 --build-arg GIT_SHA="$GIT_SHA" -t tentacle-api .
 
 echo "==> logging in to ECR…"
 aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$REGISTRY"
@@ -63,4 +67,7 @@ aws ecs wait services-stable --cluster tentacle --services tentacle-api --region
 
 echo "==> live:"
 curl -s -o /dev/null -w "    https://api.jointentacle.com/health -> HTTP %{http_code}\n" https://api.jointentacle.com/health
-echo "==> done."
+curl -s -m 8 https://api.jointentacle.com/v1/health | grep -o "$GIT_SHA" >/dev/null \
+  && echo "    running sha $GIT_SHA — matches this deploy" \
+  || echo "    WARNING: /v1/health does not report sha $GIT_SHA yet (old task still draining, or an older image)"
+echo "==> done. Now tick off what this shipped in PENDING_DEPLOYS.md (and run any pending migrations listed there)."

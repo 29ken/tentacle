@@ -307,11 +307,20 @@ class HealthResponse(BaseModel):
     status: str
     service: str
     version: str
+    # Git commit the running image was built from (deploy.sh → Dockerfile ARG).
+    # "unknown" outside a deployed image. PENDING_DEPLOYS.md diffs main against
+    # this to list what's merged but not yet live.
+    sha: str
 
 
 @api.get("/health", response_model=HealthResponse)
 async def health() -> HealthResponse:
-    return HealthResponse(status="ok", service="tentacle-api", version=__version__)
+    return HealthResponse(
+        status="ok",
+        service="tentacle-api",
+        version=__version__,
+        sha=os.environ.get("TENTACLE_GIT_SHA", "unknown"),
+    )
 
 
 # --- Score-based scoring (Phase 4) -----------------------------------------

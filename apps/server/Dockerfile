@@ -43,6 +43,12 @@ ENV OMP_NUM_THREADS=1 \
 # TENTACLE_COMMUNITY_DB / TENTACLE_ANALYTICS_DB / TENTACLE_STUDENT_DB. No DB is
 # baked into the image.
 
+# The commit this image was built from (deploy.sh passes it). /health reports it
+# so anyone can diff the live server against main — see PENDING_DEPLOYS.md. Last
+# instruction before CMD so changing it never busts the heavy layers above.
+ARG GIT_SHA=unknown
+ENV TENTACLE_GIT_SHA=$GIT_SHA
+
 EXPOSE 8000
 # --proxy-headers: honour X-Forwarded-Proto/For from the upstream TLS terminator
 #   (so the app knows requests arrived over https).
