@@ -32,6 +32,7 @@ import { useLibrarySession } from "./useLibrarySession.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { BookIcon, SearchIcon, TargetIcon } from "../ui/icons.tsx";
 import { track } from "../analytics/track.ts";
+import { accountHasScan, pullScan } from "./shelf/scanSync.ts";
 
 // The search / import screen is now reached from "+ New" — lazy so the grid is the
 // light default and the search bundle only loads when someone goes to add music.
@@ -128,6 +129,9 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const [query, setQuery] = useState("");
   // The floating + at the bottom right is open, showing "New folder" / "New music".
   const [addOpen, setAddOpen] = useState(false);
+  // A piece whose pages are being pulled down from the account right now (its doc key).
+  // A scan is megabytes, so the tap has to say something is happening or it reads as dead.
+  const [fetching, setFetching] = useState<string | null>(null);
 
   // --- Multi-select ("Select" in the header) -----------------------------------------
   // The tick list holds the same grid item ids as the order and drag layers (a doc key, or
@@ -312,15 +316,27 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
 
   const openDoc = (doc: LibraryDoc) => {
     setMenu(null);
-    // The account knows this piece, but its file is on another device — opening it would
-    // put up a reader with no pages and no explanation. Say where it is instead. Import
-    // the same PDF here and it lands on this exact tile: the id is a hash of the file, so
-    // its folder and its annotations are already waiting for it.
+    // The account knows this piece, but this device does not hold its pages. If the
+    // account has them stored, fetch them and open — the id is a hash of the file, so what
+    // arrives lands on this exact tile with its folder, its name and its annotations
+    // already waiting. If it doesn't, the file is still only on the device that imported
+    // it, and saying so is better than a reader with no pages in it.
     if (doc.elsewhere) {
-      window.alert(
-        `“${doc.title}” was added on another device, so its pages aren't on this one yet.\n\n` +
-          "Import the same file here and it will pick up right where you left it.",
-      );
+      const scanId = doc.scan?.id;
+      if (!scanId || !accountHasScan(scanId)) {
+        window.alert(
+          `“${doc.title}” was added on another device and its pages haven't been sent to your ` +
+            "account yet.\n\nOpen it on that device to send it, or import the same file here.",
+        );
+        return;
+      }
+      setFetching(doc.key);
+      void pullScan(scanId)
+        .then((ok) => {
+          if (ok) refresh();
+          else window.alert(`“${doc.title}” couldn't be downloaded. Check your connection and try again.`);
+        })
+        .finally(() => setFetching(null));
       return;
     }
     if (doc.kind === "pdf" && doc.scan) {
@@ -625,6 +641,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
                 key={item.id}
                 chrome={chrome}
                 doc={item.doc}
+                busy={fetching === item.id}
                 menuOpen={menu === item.id}
                 onLift={drag.startPress}
                 onOpen={() => openDoc(item.doc)}
@@ -1061,6 +1078,7 @@ function FolderTile({
 function DocTile({
   chrome,
   doc,
+  busy,
   menuOpen,
   onLift,
   onOpen,
@@ -1071,6 +1089,8 @@ function DocTile({
 }: {
   chrome: TileChrome;
   doc: LibraryDoc;
+  /** Its pages are being pulled down from the account right now. */
+  busy: boolean;
   menuOpen: boolean;
   onLift: (e: ReactPointerEvent, item: DragItem) => void;
   onOpen: () => void;
@@ -1108,10 +1128,20 @@ function DocTile({
           </span>
           <span className="lib-kindtag">{doc.kind === "pdf" ? "Scan" : "Score"}</span>
           {doc.elsewhere ? (
-            // Its folder, its name and its place in the order are all here — only the
-            // file itself is on the device that imported it.
-            <span className="lib-badge" title="Added on another device">
-              Elsewhere
+            // Three states, and the difference matters to the player: its pages are on
+            // their way, they are on the account and one tap away, or they never left the
+            // device that imported them and this tap cannot help.
+            <span
+              className="lib-badge"
+              title={
+                busy
+                  ? "Downloading its pages"
+                  : doc.scan && accountHasScan(doc.scan.id)
+                    ? "On another device — tap to download"
+                    : "On another device, not sent to your account yet"
+              }
+            >
+              {busy ? "Getting…" : doc.scan && accountHasScan(doc.scan.id) ? "Tap to get" : "Elsewhere"}
             </span>
           ) : (
             doc.offline && <span className="lib-badge" title="Saved offline">Offline</span>

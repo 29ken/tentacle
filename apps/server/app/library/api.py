@@ -28,7 +28,7 @@ from ..scoring.score_pipeline import (
 )
 from .. import db_pg, scorefile
 from ..community.api import current_user  # imports are owner-scoped; community owns auth
-from . import catalog, difficulty, marksdb, shelfdb, userdb
+from . import catalog, difficulty, marksdb, scanstore, shelfdb, userdb
 from .mxl import read_musicxml
 from .providers import REGISTRY, get_provider
 from .providers.user import _row as user_provider_row  # one row-shaper, not two
@@ -694,6 +694,199 @@ def put_shelf(body: ShelfDocIn, user=Depends(current_user)) -> ShelfDocOut:
     finally:
         conn.close()
     return ShelfDocOut(doc=row["doc"], rev=int(row["rev"]), updated_at=row["updated_at"])
+
+
+# The PAGES of an imported scan, so a second device can open the piece rather than only
+# list it. See scanstore.py for why the bytes are in S3 and only the index is in Postgres.
+#
+# Registered ABOVE the `/{source}/{ext_id}` catch-all: `/scans/{scan_id}` is also two
+# segments, so declared after it every upload would be read as a catalogue lookup.
+
+
+class ScanRow(BaseModel):
+    scan_id: str
+    bytes: int
+    created_at: str
+
+
+class ScanIndex(BaseModel):
+    scans: list[ScanRow]
+    used_bytes: int
+    quota_bytes: int
+
+
+# A scan id is a content hash — SHA-256 hex, or the 8-char FNV fallback on a device
+# without WebCrypto. Validated as strictly as that, because it is interpolated into the
+# storage key: anything with a slash or a dot in it could otherwise walk out of the prefix.
+_SCAN_ID = re.compile(r"^[0-9a-f]{8,64}$")
+
+
+def _clean_scan_id(scan_id: str) -> str:
+    sid = (scan_id or "").strip().lower()
+    if not _SCAN_ID.match(sid):
+        raise HTTPException(400, "bad scan id")
+    return sid
+
+
+@router.get("/scans", response_model=ScanIndex)
+def list_scans(user=Depends(current_user)) -> ScanIndex:
+    """Which scans this account has stored, and how much room is left.
+
+    The cheap half of the sync: a device asks what is already up there before uploading
+    anything, so re-syncing a library it just restored costs one request rather than a
+    re-upload of every file.
+    """
+    if not scanstore.configured():
+        return ScanIndex(scans=[], used_bytes=0, quota_bytes=0)
+    conn = scanstore.connect()
+    try:
+        rows = conn.execute(
+            "SELECT scan_id, bytes, created_at FROM user_scan_files WHERE user_id = ? "
+            "ORDER BY created_at DESC",
+            (int(user["id"]),),
+        ).fetchall()
+        used = scanstore.usage(conn, int(user["id"]))
+    finally:
+        conn.close()
+    return ScanIndex(
+        scans=[
+            ScanRow(scan_id=r["scan_id"], bytes=int(r["bytes"]), created_at=r["created_at"])
+            for r in rows
+        ],
+        used_bytes=used,
+        quota_bytes=scanstore.MAX_SCAN_TOTAL_BYTES,
+    )
+
+
+async def _read_capped(request: Request, cap: int) -> bytes:
+    """Read the request body, refusing anything over `cap` WITHOUT buffering it all.
+
+    A plain `await request.body()` would hold the whole upload in the task's memory before
+    the size check could reject it, which is the one way a per-file limit can still be
+    used to exhaust the server. Streaming means an oversized body costs one chunk.
+    """
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if cap and total > cap:
+            raise HTTPException(413, "that scan is too large to store")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+@router.put("/scans/{scan_id}")
+async def put_scan(scan_id: str, request: Request, user=Depends(current_user)) -> dict:
+    """Store this account's copy of one scan's PDF bytes.
+
+    The body is the raw PDF, not multipart: the client already holds the file as bytes and
+    wrapping them in a form part would mean another full copy of a multi-megabyte buffer on
+    a device that is careful about exactly that (see state/fileBytes.ts).
+
+    Re-uploading a scan already stored replaces it and is measured as a delta, so a device
+    that re-syncs after a restore is never told it is out of room for a file it already has.
+    """
+    sid = _clean_scan_id(scan_id)
+    if not scanstore.configured():
+        raise HTTPException(503, "scan sync isn't available on this server")
+    data = await _read_capped(request, scanstore.MAX_SCAN_BYTES)
+    if not data:
+        raise HTTPException(400, "no bytes")
+    # A PDF and nothing else. The reader on the other device will try to parse whatever
+    # comes back, so refusing here is how it never opens on something that isn't a score.
+    if not data.startswith(b"%PDF"):
+        raise HTTPException(400, "that file is not a PDF")
+
+    uid = int(user["id"])
+    conn = scanstore.connect()
+    try:
+        if scanstore.MAX_SCAN_TOTAL_BYTES:
+            other = scanstore.usage(conn, uid, exclude_scan_id=sid)
+            if other + len(data) > scanstore.MAX_SCAN_TOTAL_BYTES:
+                raise HTTPException(413, "your scans are using too much space")
+        key = scanstore.storage_key(uid, sid)
+        # Bytes first, row second: a row with no object behind it would be a tile that
+        # fails to open, while an object with no row is invisible and costs pennies until
+        # the next upload overwrites it.
+        #
+        # A storage failure is 503, not 500. The commonest cause by far is a bucket named
+        # in the environment that does not exist yet — the two stacks deploy separately,
+        # and between them the task is configured for storage it cannot reach. The client
+        # reads 503 as "no remote half", which is device-local behaviour and correct;
+        # a 500 would look like a bug in the app.
+        try:
+            scanstore.put_object(key, data)
+        except Exception as exc:  # noqa: BLE001 - any storage failure degrades the same way
+            raise HTTPException(503, "scan sync isn't available on this server") from exc
+        conn.execute(
+            "INSERT INTO user_scan_files (user_id, scan_id, storage_key, bytes) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(user_id, scan_id) DO UPDATE SET "
+            "storage_key = excluded.storage_key, bytes = excluded.bytes",
+            (uid, sid, key, len(data)),
+        )
+        conn.commit()  # close() rolls back anything uncommitted (db_pg)
+    finally:
+        conn.close()
+    return {"scan_id": sid, "bytes": len(data)}
+
+
+@router.get("/scans/{scan_id}")
+def get_scan(scan_id: str, user=Depends(current_user)) -> Response:
+    """This account's copy of one scan, as the PDF itself.
+
+    Owner-scoped by the row lookup — unlike a catalogue score, whose unguessable ext_id is
+    deliberately a capability so a teacher can share a piece with a class. A scan is
+    somebody's own imported file and is never shared, so it is authorised properly.
+    """
+    sid = _clean_scan_id(scan_id)
+    if not scanstore.configured():
+        raise HTTPException(503, "scan sync isn't available on this server")
+    conn = scanstore.connect()
+    try:
+        row = conn.execute(
+            "SELECT storage_key, bytes FROM user_scan_files WHERE user_id = ? AND scan_id = ?",
+            (int(user["id"]), sid),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise HTTPException(404, "not stored")
+    try:
+        data = scanstore.get_object(row["storage_key"])
+    except Exception as exc:  # noqa: BLE001 - any storage failure is the same 502 here
+        raise HTTPException(502, "the stored scan could not be read") from exc
+    # Content-addressed: the id IS the hash of these bytes, so the file behind it can
+    # never change and the client may cache it for ever.
+    return Response(
+        content=data,
+        media_type="application/pdf",
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
+
+
+@router.delete("/scans/{scan_id}")
+def delete_scan(scan_id: str, user=Depends(current_user)) -> dict:
+    """Drop this account's stored copy. The file on whichever device holds it is
+    untouched — this only withdraws it from the account."""
+    sid = _clean_scan_id(scan_id)
+    if not scanstore.configured():
+        raise HTTPException(503, "scan sync isn't available on this server")
+    conn = scanstore.connect()
+    try:
+        rows = conn.execute(
+            "DELETE FROM user_scan_files WHERE user_id = ? AND scan_id = ? RETURNING storage_key",
+            (int(user["id"]), sid),
+        ).fetchall()
+        conn.commit()
+    finally:
+        conn.close()
+    for r in rows:
+        try:
+            scanstore.delete_object(r["storage_key"])
+        except Exception:  # noqa: BLE001 - the row is gone; a stray object is pennies
+            pass
+    return {"deleted": bool(rows)}
 
 
 @router.get("/{source}/{ext_id}", response_model=LibraryScore)
