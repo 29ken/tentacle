@@ -1,5 +1,9 @@
 # Deploying the Tentacle API (AWS)
 
+> **Before any redeploy, open [`PENDING_DEPLOYS.md`](PENDING_DEPLOYS.md)** — the
+> queue of everything merged to `main` but not yet live (stack updates, DB
+> migrations, image rolls), with a verify probe per item. Tick off what you ship.
+
 The tuner / live pitch / practice run **on-device**; this server handles the
 post-take report (`/analyze`), the pro-recording **compare**, the **library**
 (search + note timelines), and **community / classroom / lessons**. All durable

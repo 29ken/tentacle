@@ -18,6 +18,20 @@ action (`aws` CLI, CloudFormation deploys, SDK calls, console instructions):
 - Infra is code: changes go through `infra/aws/*.yaml` (CloudFormation) on the `infra` branch,
   not ad-hoc console/CLI edits. Local CLI auth: `aws sso login --profile tentacle`.
 
+## Server redeploys — the pending queue
+
+Merging a server/infra PR does **not** make it live — the hosted API + AWS stacks are
+redeployed by Ken's collaborator, on their machine. The handoff is
+**[`apps/server/PENDING_DEPLOYS.md`](apps/server/PENDING_DEPLOYS.md)**:
+
+- **Redeploying (collaborator side):** work through that file — it lists every stack update,
+  DB migration, and image roll that's merged but not yet live, each with a read-only verify
+  probe. Tick off what you ship. `GET /v1/health` reports the `sha` the live server was built
+  from, so `git log <sha>..origin/main -- apps/server infra/aws` is always the true pending list.
+- **Merging a PR that touches `apps/server/` or `infra/aws/` (Ken's side):** add a one-line
+  entry to that file's Queue (what, commit/PR, verify probe) as part of the change — that's how
+  the collaborator finds out it exists.
+
 ## How work reaches `main`
 
 - Each section has its own branch (see map). Do feature work **on that branch** — never commit

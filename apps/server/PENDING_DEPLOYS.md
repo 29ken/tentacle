@@ -1,0 +1,93 @@
+# Pending deploys — what's merged but not live
+
+This file is the queue between "merged to `main`" and "running in production".
+Ken doesn't operate AWS; **the collaborator deploys**. If you (or your Claude)
+are about to redeploy anything, work through this file top to bottom — and tick
+off / delete what you shipped afterwards so the queue stays truthful.
+
+How things go live, in the order they usually need to happen:
+
+| Surface | Command | When it's needed |
+|---------|---------|------------------|
+| CloudFormation stacks | `aws cloudformation deploy --template-file infra/aws/<x>.yaml --stack-name <existing> --parameter-overrides …` | anything under `infra/aws/` changed (buckets, task env, params) |
+| DB migrations | `DATABASE_URL=<prod, from SSM /tentacle/database-url> python -m app.migrate status` then `… up` | a new `migrations/NNNN_*.sql` landed |
+| API image | `cd apps/server && ./deploy.sh` | anything under `apps/server/` changed |
+
+Notes that save you a bad afternoon:
+
+- **ECS env vars inject at task START.** Changing a stack parameter (e.g.
+  `LessonsAllowlist`) does nothing to the running task — after the stack update,
+  roll the service (`./deploy.sh`, or `aws ecs update-service --force-new-deployment`).
+- **Deploy stacks/migrations before (or with) the image** that needs them — new
+  code pointed at a bucket or table that doesn't exist yet degrades or 500s.
+- On a DB that predates the migration runner, `migrate status` may list early
+  migrations as pending even though the schema exists — see
+  `migrations/README.md` ("Adopting on the live DB"): `stamp` once, then `up`.
+
+## Seeing what's pending (don't trust this file blindly)
+
+The live server reports the commit it was built from:
+
+```bash
+curl -s https://api.jointentacle.com/v1/health   # → {"status":"ok", …, "sha":"<commit>"}
+git fetch origin
+git log --oneline <sha>..origin/main -- apps/server infra/aws
+```
+
+That log **is** the pending list — plus any stack-parameter values (like the
+lessons allowlist) that never show up as commits. If `sha` reads `"unknown"`,
+the server predates the stamp (added 2026-08-21) and the checklist below is the
+best record; the first stamped deploy fixes that permanently.
+
+## Queue (as of 2026-08-21)
+
+Last verified live deploy: between `9668bd31` (First Songs — confirmed live) and
+`c0953338` (shelf — confirmed dark). Everything below is confirmed-or-likely dark.
+
+- [ ] **CFN `storage.yaml` — private user-scans bucket** (`4d9f7815`, PR #764).
+      Creates `jointentacle-user-scans` (private, API-only — deliberately NOT on
+      the CDN). Deploy **before** the image roll; scan sync stores into it.
+- [ ] **CFN `ecs.yaml` — scans-bucket wiring + `LessonsAllowlist` param**
+      (`4d9f7815`, `70a57930`). Set `LessonsAllowlist` to **Ken's account id**
+      (ask Ken for it — it's not written down anywhere public) so Lessons stays
+      usable for him while the feature is deferred; leaving it empty keeps
+      Lessons off for everyone including him. Then roll the service (env injects
+      at task start).
+      *Verify:* Ken's phone shows the Lessons tile in Studio (client asks
+      `GET /v1/lessons/enabled` per account).
+- [ ] **DB migrations `0006_user_shelf.sql` + `0007_user_scan_files.sql`** —
+      `migrate status`, then `up` (advisory lock makes it safe alongside a roll).
+- [ ] **API image redeploy** (`./deploy.sh`) — ships everything on `main` since
+      the last roll. Confirmed dark right now, newest first:
+      - library **scan pages against the account** (`65b9afb7`, `8ad1d1bf`, PR #761) — needs the bucket + `0007` above
+      - community: owner adult flag (`eef334b8`)
+      - analytics: constant-time admin token compare (`e4348910`)
+      - community: rate-limit class-code joins (`6a0ebc8e`)
+      - community: per-caller idempotency cache (`0214886b`)
+      - library **shelf sync — folders/names/order follow the account** (`c0953338`, PR #725) — needs `0006` above
+      - analytics PR #765 (merged 2026-08-21)
+      - *possibly also* (deploy point ambiguous — the sha stamp ends this class of guesswork):
+        leaderboard Monday reset (`78fcfccd`), library scoring fixes (`7a383bde`),
+        calibration harness (`a6975588`)
+      *Verify:* `curl -s -o /dev/null -w '%{http_code}' https://api.jointentacle.com/v1/library/shelf`
+      → **401** (live, auth-gated) not **404** (old image); `/v1/health` sha matches your HEAD.
+- [ ] **APNs push delivery — config, not code** (`TENTACLE_APNS_*`, see
+      DEPLOY.md § Push notifications). Until the key/ids are in SSM and on the
+      task, the notification *inbox* works but lock-screen push is a silent
+      no-op. Needs a paid Apple developer membership. Unverified whether prod
+      has this — check before assuming.
+- [ ] **CFN `db-analytics.yaml`** (`53d9176a`) — dedicated analytics Aurora,
+      explicitly "not yet deployed"; until then analytics rides the shared DSN
+      (a no-op fallback, not broken). Deploy when analytics volume warrants it,
+      then repoint `/tentacle/analytics-database-url` in `ecs.yaml`.
+
+## Keeping this file honest (both Claudes, both humans)
+
+- **Merging a PR that touches `apps/server/` or `infra/aws/`?** Add one line to
+  the Queue: what it is, its commit/PR, and a one-line *Verify* probe. (Ken's
+  side does this at PR time — it's part of shipping the change.)
+- **Just deployed?** Tick off / delete what went live, run its *Verify* line,
+  and update the "Last verified live deploy" line with the `sha` from
+  `/v1/health`. If you deployed only part of the queue (e.g. image but not a
+  stack), say so on the item rather than deleting it.
+- Probes above are read-only `curl`s against prod — always safe to run.
