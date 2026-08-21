@@ -1,0 +1,205 @@
+"""Scan PDF sync: /library/scans.
+
+The shelf (0006) made a second device list an imported scan in the right folder and still
+be unable to open it, because the PDF was on the device that imported it. These cover the
+half that fixes that: the bytes survive a round trip, one account can neither read nor
+overwrite another's, and the quota holds.
+
+S3 is stubbed to a dict. What is worth testing here is the ownership, authorisation and
+quota logic around the object store, not boto3 — and a test that needed real credentials
+would simply never run.
+"""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import main
+from app.library import scanstore
+
+GOOD_PW = "violin-sunrise-meadow-7"
+
+# 64 hex chars, like a real SHA-256 of a file's bytes.
+SCAN_A = "a" * 64
+SCAN_B = "b" * 64
+PDF = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n%%EOF\n"
+PDF2 = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Other true >>\nendobj\ntrailer\n%%EOF\n"
+
+
+@pytest.fixture()
+def store(monkeypatch):
+    """An in-memory stand-in for the bucket, so the routes run without AWS."""
+    objects: dict[str, bytes] = {}
+    monkeypatch.setattr(scanstore, "BUCKET", "test-bucket")
+    monkeypatch.setattr(scanstore, "put_object", lambda key, data: objects.__setitem__(key, data))
+    monkeypatch.setattr(scanstore, "get_object", lambda key: objects[key])
+    monkeypatch.setattr(scanstore, "delete_object", lambda key: objects.pop(key, None))
+    return objects
+
+
+@pytest.fixture()
+def client(pg_db, store, monkeypatch):
+    monkeypatch.setenv("TENTACLE_LIBRARY_USER_DB", pg_db)
+    monkeypatch.setenv("TENTACLE_EMAIL_DEV_ECHO", "1")
+    with TestClient(main.app) as c:
+        yield c
+
+
+def register(client, username="anna"):
+    r = client.post(
+        "/community/register",
+        json={
+            "username": username,
+            "email": f"{username}@example.com",
+            "password": GOOD_PW,
+            "birth_year": 1995,
+            "accepted_terms": True,
+        },
+    )
+    assert r.status_code == 200, r.text
+    v = client.post(
+        "/community/verify-email", json={"username": username, "code": r.json()["dev_code"]}
+    )
+    assert v.status_code == 200, v.text
+    return {"Authorization": f"Bearer {v.json()['token']}"}
+
+
+def _put(client, auth, scan_id=SCAN_A, data=PDF):
+    return client.put(f"/library/scans/{scan_id}", headers=auth, content=data)
+
+
+def _get(client, auth, scan_id=SCAN_A):
+    return client.get(f"/library/scans/{scan_id}", headers=auth)
+
+
+def test_round_trip(client, store):
+    auth = register(client)
+    r = _put(client, auth)
+    assert r.status_code == 200, r.text
+    assert r.json()["bytes"] == len(PDF)
+
+    got = _get(client, auth)
+    assert got.status_code == 200
+    assert got.content == PDF
+    assert got.headers["content-type"] == "application/pdf"
+    # Content-addressed: the id is the hash of these bytes, so they can never change.
+    assert "immutable" in got.headers.get("cache-control", "")
+
+
+def test_second_device_downloads_what_the_first_uploaded(client):
+    auth = register(client)
+    _put(client, auth)
+    with TestClient(main.app) as other:
+        r = other.get(f"/library/scans/{SCAN_A}", headers=auth)
+    assert r.status_code == 200
+    assert r.content == PDF
+
+
+def test_index_reports_what_is_stored_and_room_left(client):
+    auth = register(client)
+    _put(client, auth, SCAN_A, PDF)
+    _put(client, auth, SCAN_B, PDF2)
+    body = client.get("/library/scans", headers=auth).json()
+    assert {s["scan_id"] for s in body["scans"]} == {SCAN_A, SCAN_B}
+    assert body["used_bytes"] == len(PDF) + len(PDF2)
+    assert body["quota_bytes"] == scanstore.MAX_SCAN_TOTAL_BYTES
+
+
+def test_reupload_replaces_and_is_measured_as_a_delta(client, monkeypatch):
+    """A device re-syncing after a restore must not be told it is out of room for a file
+    it already has."""
+    auth = register(client)
+    _put(client, auth, SCAN_A, PDF)
+    monkeypatch.setattr(scanstore, "MAX_SCAN_TOTAL_BYTES", len(PDF2) + 10)
+    assert _put(client, auth, SCAN_A, PDF2).status_code == 200
+    assert _get(client, auth).content == PDF2
+    assert client.get("/library/scans", headers=auth).json()["used_bytes"] == len(PDF2)
+
+
+def test_missing_scan_is_404(client):
+    auth = register(client)
+    assert _get(client, auth).status_code == 404
+
+
+def test_scans_are_per_account(client):
+    anna = register(client, "anna")
+    ben = register(client, "ben")
+    _put(client, anna, SCAN_A, PDF)
+    # Ben cannot read Anna's scan…
+    assert _get(client, ben, SCAN_A).status_code == 404
+    # …and storing his own under the same id (same file, different person) leaves hers
+    # untouched — copies are per-user, not shared by hash.
+    assert _put(client, ben, SCAN_A, PDF2).status_code == 200
+    assert _get(client, anna, SCAN_A).content == PDF
+    assert _get(client, ben, SCAN_A).content == PDF2
+
+
+def test_delete_is_owner_scoped(client):
+    anna = register(client, "anna")
+    ben = register(client, "ben")
+    _put(client, anna, SCAN_A, PDF)
+    _put(client, ben, SCAN_A, PDF2)
+    assert client.delete(f"/library/scans/{SCAN_A}", headers=ben).json()["deleted"] is True
+    assert _get(client, ben, SCAN_A).status_code == 404
+    assert _get(client, anna, SCAN_A).status_code == 200  # hers survives
+
+
+def test_oversized_scan_is_refused(client, monkeypatch):
+    monkeypatch.setattr(scanstore, "MAX_SCAN_BYTES", 10)
+    auth = register(client)
+    assert _put(client, auth, SCAN_A, PDF).status_code == 413
+
+
+def test_quota_is_enforced(client, monkeypatch):
+    auth = register(client)
+    _put(client, auth, SCAN_A, PDF)
+    monkeypatch.setattr(scanstore, "MAX_SCAN_TOTAL_BYTES", len(PDF) + 1)
+    r = _put(client, auth, SCAN_B, PDF2)
+    assert r.status_code == 413
+    assert "space" in r.json()["detail"]
+
+
+def test_non_pdf_is_refused(client):
+    """The reader on the other device parses whatever comes back, so this is where it is
+    stopped from ever opening on something that is not a score."""
+    auth = register(client)
+    assert _put(client, auth, SCAN_A, b"GIF89a not a score").status_code == 400
+
+
+def test_empty_body_is_refused(client):
+    auth = register(client)
+    assert _put(client, auth, SCAN_A, b"").status_code == 400
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["../../etc/passwd", "abc", "ZZZ" * 4, "a" * 65, "a/b", f"{'a' * 63}."],
+)
+def test_bad_scan_ids_are_refused(client, bad):
+    """The id is interpolated into the storage key, so anything that is not a plain
+    content hash has to be rejected before it can walk out of the prefix."""
+    auth = register(client)
+    r = client.put(f"/library/scans/{bad}", headers=auth, content=PDF)
+    assert r.status_code in (400, 404, 405)
+
+
+def test_requires_an_account(client):
+    assert client.get("/library/scans").status_code in (401, 403)
+    assert client.get(f"/library/scans/{SCAN_A}").status_code in (401, 403)
+    assert client.put(f"/library/scans/{SCAN_A}", content=PDF).status_code in (401, 403)
+
+
+def test_unconfigured_server_says_so(client, monkeypatch):
+    """No bucket set = no scan storage. The client treats 503 as 'no remote half' and
+    carries on with the device's own copy, which is today's behaviour exactly."""
+    monkeypatch.setattr(scanstore, "BUCKET", "")
+    auth = register(client)
+    assert _put(client, auth).status_code == 503
+    assert client.get("/library/scans", headers=auth).json()["scans"] == []
+
+
+def test_scan_routes_are_not_shadowed_by_the_score_catch_all(client):
+    """`/library/scans/{id}` is two segments, exactly like `/library/{source}/{ext_id}` —
+    declaration order is what keeps an upload from being read as a catalogue lookup."""
+    auth = register(client)
+    _put(client, auth)
+    assert _get(client, auth).content == PDF
