@@ -10,6 +10,12 @@ Parameters:
     Type: String
     Default: jointentacle-scores
     Description: Globally-unique S3 bucket name for the rendered SVGs.
+  UserScansBucketName:
+    Type: String
+    Default: jointentacle-user-scans
+    Description: >
+      Globally-unique S3 bucket for players' imported PDF scans. Private, API-only, and
+      deliberately NOT fronted by the CDN — see UserScansBucket below for why.
   CdnDomain:
     Type: String
     Default: cdn.jointentacle.com
@@ -30,6 +36,35 @@ Resources:
     UpdateReplacePolicy: Retain
     Properties:
       BucketName: !Ref BucketName
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  # Players' own imported PDF scans — a SEPARATE bucket, and deliberately NOT behind the
+  # CDN above.
+  #
+  # The distribution's DefaultCacheBehavior has no path pattern, so it fronts its whole
+  # origin, and the bucket policy grants it GetObject on `/*` with permissive CORS. That
+  # is right for a public-domain corpus and wrong for someone's own sheet music: a scan
+  # placed in that bucket would be fetchable by URL from anywhere, bypassing the per-owner
+  # check in /library/scans entirely. Keeping the two apart means no future change to a
+  # cache behaviour can quietly expose one by widening the other.
+  #
+  # Nothing reads this bucket but the API task (see ecs.yaml's TaskRole), which serves each
+  # scan only to the account whose row in user_scan_files points at it.
+  UserScansBucket:
+    Type: AWS::S3::Bucket
+    # People's own imported music. Replacing the stack must never delete it.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Ref UserScansBucketName
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         BlockPublicPolicy: true
