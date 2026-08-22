@@ -1,7 +1,7 @@
 # Deploying the Tentacle marketing site (jointentacle.com)
 
 This is a **static** site — plain HTML, no build step, no framework. The whole folder
-(`index.html`, `privacy.html`, `terms.html`, `support.html`, `favicon.svg`) is the
+(`index.html`, `privacy.html`, `terms.html`, `support.html`, `favicon.png`) is the
 deployable artifact. Host: **Cloudflare Pages** (the domain is already on Cloudflare).
 
 ## 1. Publish to Cloudflare Pages
