@@ -5,6 +5,7 @@ import { loadPdf, type PdfDoc } from "./pdfjs.ts";
 import { askSheetName } from "./nameOnSave.ts";
 import { jpegPagesToPdf, type JpegPage } from "./scan/pdfEncode.ts";
 import { PageOrganizer, type PageOp } from "./reader/PageOrganizer.tsx";
+import { ExportPagePicker } from "./reader/ExportPagePicker.tsx";
 import { CropEditor } from "./reader/CropEditor.tsx";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { useReaderPrefs } from "../state/useReaderPrefs.ts";
@@ -21,6 +22,7 @@ import {
 import { simplify, sweepDiscs, toPath } from "./annot/inkGeom.ts";
 import { PRECISE_ERASE_SCALE, isCuttable, precisionErase } from "./annot/erasePrecise.ts";
 import {
+  drawMarksOnPage,
   ERASE_RADIUS_FRACTION,
   exportAnnotatedPdf,
   exportPageSize,
@@ -779,6 +781,8 @@ export function PdfReader({
   const [cropPage, setCropPage] = useState<number | null>(null);
   /** Whether the page organizer (reorder / duplicate / delete / export selected) is open. */
   const [organizeOpen, setOrganizeOpen] = useState(false);
+  /** Whether the export page picker is open — the "which pages?" step in front of Export PDF. */
+  const [exportPickOpen, setExportPickOpen] = useState(false);
   /**
    * The "book" page-turn stage: the layer of cloned pages, on top of the reader, in which a turn
    * actually happens. The turn itself is `reader/pageFlip.ts`'s — this reader only owns the node it
@@ -1125,6 +1129,15 @@ export function PdfReader({
   }, [markDoc]);
   /** Stable empty array, so a page with no marks does not get a fresh `[]` on every render. */
   const noMarks = useRef<Mark[]>([]).current;
+  /**
+   * The 1-BASED pages carrying at least one mark, for the export picker's ✎ badge and its
+   * "Marked" shortcut. Derived from `marksByPage` (0-based, as anchors are) rather than
+   * re-scanning the document, so it costs a walk of the key list and nothing more.
+   */
+  const markedPages = useMemo(
+    () => new Set(Array.from(marksByPage.keys(), (p) => p + 1)),
+    [marksByPage],
+  );
   const openScore = useAnnot((s) => s.open);
   const applyMarks = useAnnot((s) => s.apply);
   const undoMarks = useAnnot((s) => s.undo);
@@ -5231,6 +5244,31 @@ export function PdfReader({
     }
   };
 
+  /**
+   * A thumbnail of page `n` WITH its marks burned in, for the export picker.
+   *
+   * Separate from `renderThumb` because the two galleries are pictures of different things.
+   * The organizer composes a copy of the ORIGINAL pages (`composeCopy` draws no marks), so a
+   * marked-up thumbnail there would promise ink the output does not contain. The export
+   * picker is choosing pages of the FLATTENED file, so its tiles must show exactly what
+   * `exportAnnotatedPdf` will write — which is why it goes through the same `drawMarksOnPage`
+   * the flattener uses rather than a second, drifting implementation.
+   */
+  const renderMarkedThumb = async (n: number): Promise<string | null> => {
+    try {
+      const c = await renderPageCanvas(n, 260);
+      const ctx = c.getContext("2d");
+      // `marksOnPage` is 0-based (it matches `Anchor.page`); pdf.js pages are 1-based.
+      if (ctx) drawMarksOnPage(ctx, marksOnPage(markDoc, n - 1), { width: c.width, height: c.height });
+      const u = c.toDataURL("image/jpeg", 0.6);
+      c.width = 0;
+      c.height = 0;
+      return u;
+    } catch {
+      return null;
+    }
+  };
+
   /** A larger preview of page `n` as a data URL, for the crop editor. */
   const renderPreview = async (n: number): Promise<string | null> => {
     try {
@@ -5274,19 +5312,25 @@ export function PdfReader({
   };
 
   /**
-   * Rasterise + flatten this document and hand it to the OS share sheet.
+   * Rasterise + flatten the chosen pages and hand the file to the OS share sheet.
    *
    * The renders go through the SAME per-page queue the reader uses (see `queue`). That is
    * not caution: pdf.js hands out one PDFPageProxy per page, and rendering it concurrently
    * with the reader's own render makes one of the two silently lose its decoded image
    * objects and come out BLANK — which in an export means a blank page in the file the
    * student emails their teacher, discovered by the teacher.
+   *
+   * `pages` is the picker's selection (1-based, ascending); omitted means the whole document.
+   *
+   * IT THROWS RATHER THAN SWALLOWING A FAILURE. The picker is the surface the user is looking
+   * at when this runs, and it covers the reader's own note strip — so a failure has to reach
+   * the caller to be shown at all. The note is still set on success, for after it closes.
    */
-  const runExport = async (): Promise<void> => {
+  const runExport = async (pages?: number[]): Promise<string> => {
     const doc = docRef.current;
-    if (!doc || exporting || numPages === 0) return;
+    if (!doc || numPages === 0) throw new Error("nothing to export");
     setExportNote(null);
-    setExporting({ done: 0, total: numPages });
+    setExporting({ done: 0, total: pages?.length ?? numPages });
     try {
       /** Run a job in a page's queue and get its result back. */
       const queued = <T,>(n: number, job: () => Promise<T>): Promise<T> =>
@@ -5354,15 +5398,16 @@ export function PdfReader({
 
       const bytes = await exportAnnotatedPdf(markDoc, source, {
         quality: EXPORT_JPEG_QUALITY,
+        pages,
         onProgress: (done, total) => setExporting({ done, total }),
       });
       const file = new File([new Uint8Array(bytes)], `${fileStem(docName, "score")}-marked.pdf`, {
         type: "application/pdf",
       });
       const how = await shareOrSaveFile(file);
-      setExportNote(how === "shared" ? "Shared marked PDF" : "Saved marked PDF");
-    } catch (e) {
-      setExportNote(e instanceof Error ? `Export failed: ${e.message}` : "Export failed");
+      const note = how === "shared" ? "Shared marked PDF" : "Saved marked PDF";
+      setExportNote(note);
+      return note;
     } finally {
       setExporting(null);
       // The export left a clean page state behind it, so let the reader redraw what is on
@@ -5806,11 +5851,11 @@ export function PdfReader({
             disabled={exporting !== null || numPages === 0}
             onClick={() => {
               setSettingsOpen(false);
-              void runExport();
+              setExportPickOpen(true);
             }}
           >
-            <span style={menuActionLabelStyle}>Export PDF</span>
-            <span style={menuChevronStyle}>{exporting ? `${exporting.done}/${exporting.total}` : "↗"}</span>
+            <span style={menuActionLabelStyle}>Export PDF…</span>
+            <span style={menuChevronStyle}>{exporting ? `${exporting.done}/${exporting.total}` : "›"}</span>
           </button>
 
           <button style={menuActionRowStyle} onClick={() => setSettingsView("display")}>
@@ -5988,7 +6033,10 @@ export function PdfReader({
               title="Send marked PDF"
               style={exportBtnStyle}
               disabled={exporting !== null}
-              onClick={() => void runExport()}
+              // The dock's ↗ and the menu's "Export PDF…" are the same action and go to the same
+              // place: the page picker. Sending one straight to the exporter would make the
+              // choice depend on which button you happened to reach for.
+              onClick={() => setExportPickOpen(true)}
             >
               {exporting ? `${exporting.done}/${exporting.total}` : "↗"}
             </button>
@@ -6044,6 +6092,18 @@ export function PdfReader({
           renderPreview={renderPreview}
           onExport={exportCrop}
           onClose={() => setCropPage(null)}
+        />
+      )}
+      {/* "Which pages?" in front of the flattened export. Same portal treatment as the two
+          editors above, and for the same reason: it must not sit over a live gesture surface. */}
+      {exportPickOpen && numPages > 0 && (
+        <ExportPagePicker
+          pageCount={numPages}
+          markedPages={markedPages}
+          renderThumb={renderMarkedThumb}
+          progress={exporting}
+          onConfirm={runExport}
+          onClose={() => setExportPickOpen(false)}
         />
       )}
 
