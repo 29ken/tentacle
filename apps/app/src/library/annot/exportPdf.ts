@@ -694,10 +694,44 @@ export interface ExportOptions {
   quality?: number;
   /** Called after each page is encoded, for a progress indicator on a slow document. */
   onProgress?: (done: number, total: number) => void;
+  /**
+   * Which SOURCE pages to export, 1-BASED, in output order. Omitted means every page.
+   *
+   * This is the page picker's channel. The job this export exists for — "email my teacher
+   * the bowings" — is usually about two pages of a forty-page part, and exporting all forty
+   * is both a long rasterise on a phone and a file too big to send. A subset is a SELECTION,
+   * not an edit: marks stay keyed to the page they were drawn on (`marksOnPage` reads the
+   * SOURCE page number), so leaving a page out never shifts another page's ink.
+   */
+  pages?: number[];
 }
 
 /**
- * Render every page, burn `doc`'s marks into it, and return finished PDF bytes.
+ * Resolve `ExportOptions.pages` into the concrete 1-based list of pages to write.
+ *
+ * AN OUT-OF-RANGE PAGE THROWS RATHER THAN BEING FILTERED OUT. Dropping it silently is the
+ * same failure this module refuses everywhere else: the file still opens, still looks
+ * plausible, and every page after the gap is renumbered — so "the fingering on page 4"
+ * points at the wrong music and nobody finds out until the teacher does. A caller holding a
+ * bad page number has a bug, and an error is how it gets to hear about it.
+ *
+ * ORDER AND REPEATS ARE THE CALLER'S. The list is used verbatim, so pages may be reordered
+ * or repeated. The picker hands over an ascending set, which needs nothing special here.
+ */
+export function resolveExportPages(pages: number[] | undefined, total: number): number[] {
+  if (!pages) return Array.from({ length: total }, (_, i) => i + 1);
+  if (pages.length === 0) throw new Error("exportAnnotatedPdf: no pages selected");
+  for (const n of pages) {
+    if (!Number.isInteger(n) || n < 1 || n > total) {
+      throw new Error(`exportAnnotatedPdf: page ${n} is outside 1..${total}`);
+    }
+  }
+  return pages.slice();
+}
+
+/**
+ * Render every page — or just the ones `opts.pages` names — burn `doc`'s marks into each,
+ * and return finished PDF bytes.
  *
  * PAGES ARE PROCESSED SEQUENTIALLY, never with `Promise.all`. Each in-flight page holds a
  * full-size canvas backing store (a 2200x1700 page is ~15MB of RGBA) plus whatever pdf.js
@@ -724,9 +758,14 @@ export async function exportAnnotatedPdf(
   }
   const longEdge = opts.longEdgePx ?? EXPORT_LONG_EDGE_PX;
   const quality = opts.quality ?? EXPORT_JPEG_QUALITY;
+  // The pages actually being written — every page, unless the picker narrowed it. Progress is
+  // reported against THIS length, not the document's: exporting four pages of forty counts
+  // 1/4 … 4/4, because that is the work the user is waiting on.
+  const chosen = resolveExportPages(opts.pages, total);
 
   const encoded: JpegPage[] = [];
-  for (let n = 1; n <= total; n++) {
+  for (let i = 0; i < chosen.length; i++) {
+    const n = chosen[i];
     const intrinsic = await src.pageSize(n);
     const box = exportPageSize(intrinsic.width, intrinsic.height, longEdge);
     const canvas = await src.renderPage(n, box);
@@ -753,7 +792,7 @@ export async function exportAnnotatedPdf(
     // after this point; the loop's next iteration allocates a fresh one.
     canvas.width = 0;
     canvas.height = 0;
-    opts.onProgress?.(n, total);
+    opts.onProgress?.(i + 1, chosen.length);
   }
 
   return jpegPagesToPdf(encoded);
