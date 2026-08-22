@@ -53,7 +53,7 @@ export function loadPdf(
       isOffscreenCanvasSupported: bitmaps,
     })
     .promise.then((doc) =>
-      import.meta.env.DEV ? withHangInjection(doc) : doc,
+      import.meta.env.DEV ? withBlankInjection(withHangInjection(doc)) : doc,
     );
 }
 
@@ -94,6 +94,62 @@ function withHangInjection<T>(realDoc: T): T {
     const pg = await realGetPage(n);
     if (n < from) return pg;
     pg.render = () => ({ promise: new Promise(() => {}), cancel: () => {} });
+    return pg;
+  };
+  return doc as T;
+}
+
+/**
+ * DEV ONLY — make this document's renders come back WHITE, on purpose.
+ *
+ * The failure this models is the one documented at `WASM_URL` above, and it is NOT a throw: when
+ * pdf.js cannot get an image ready in time it logs "Dependent image isn't ready yet", paints the
+ * page background — white — and RESOLVES the render promise. From the reader's side a page that
+ * decoded nothing is indistinguishable from a page that is genuinely blank, which is why the
+ * pixels were being banked to the durable page cache as if they were the score.
+ *
+ * Set `window.__blankFrom = 3` before the document loads and every render from page 3 on paints
+ * white instead of the page. `window.__blankRenders = 40` makes it TRANSIENT — the first 40
+ * renders come back white and the rest are real — which is the honest model of a memory-pressure
+ * window: the document is fine, the moment was not. That distinction is the whole bug, because a
+ * page banked white during the window stays white long after the window closes.
+ *
+ * Eliminated from production builds by the same `import.meta.env.DEV` fold as `withHangInjection`.
+ *
+ * See `src/dev/probeBlankCache.mjs`.
+ */
+function withBlankInjection<T>(realDoc: T): T {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const doc = realDoc as any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const w = window as any;
+  const from = Number(w.__blankFrom ?? 0);
+  if (!from) return realDoc;
+  console.warn(`[blank-injection] renders from page ${from} will paint white`);
+  const realGetPage = doc.getPage.bind(doc);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  doc.getPage = async (n: number): Promise<any> => {
+    const pg = await realGetPage(n);
+    // pdf.js hands back the SAME page proxy for a page it has already built, so re-wrapping on
+    // every call would nest the wrapper inside itself.
+    if (n < from || pg.__blankWrapped) return pg;
+    pg.__blankWrapped = true;
+    const realRender = pg.render.bind(pg);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    pg.render = (opts: any) => {
+      const left = Number(w.__blankRenders ?? Number.POSITIVE_INFINITY);
+      if (left <= 0) return realRender(opts);
+      w.__blankRenders = left - 1;
+      const canvas = opts?.canvas ?? opts?.canvasContext?.canvas;
+      const ctx = opts?.canvasContext ?? canvas?.getContext("2d");
+      // Paint the background and nothing else — exactly what pdf.js leaves behind when the
+      // image never became ready.
+      if (ctx && canvas) {
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      return { promise: Promise.resolve(), cancel: () => {} };
+    };
     return pg;
   };
   return doc as T;
