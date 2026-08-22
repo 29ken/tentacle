@@ -14,6 +14,7 @@ import {
   pageAspect,
   PEN_WIDTH_FRACTION,
   PIXEL_INK_SIMPLIFY_TOLERANCE,
+  resolveExportPages,
   TEXT_SIZE_FRACTION,
   STAMP_ART,
   STAMP_HEIGHT_FRACTION,
@@ -633,5 +634,69 @@ describe("exportAnnotatedPdf", () => {
   it("throws on a zero-page document instead of writing a file nothing can open", async () => {
     const { src } = fakeSource(0);
     await expect(exportAnnotatedPdf(doc([]), src)).rejects.toThrow(/no pages/i);
+  });
+});
+
+describe("resolveExportPages", () => {
+  it("means every page when the option is omitted", () => {
+    expect(resolveExportPages(undefined, 3)).toEqual([1, 2, 3]);
+  });
+
+  it("keeps the caller's order and repeats verbatim", () => {
+    expect(resolveExportPages([3, 1, 1], 3)).toEqual([3, 1, 1]);
+  });
+
+  it("throws on a page outside the document rather than silently renumbering", () => {
+    expect(() => resolveExportPages([1, 4], 3)).toThrow(/outside 1\.\.3/);
+    expect(() => resolveExportPages([0], 3)).toThrow(/outside/);
+    expect(() => resolveExportPages([1.5], 3)).toThrow(/outside/);
+  });
+
+  it("throws on an empty selection instead of writing a zero-page file", () => {
+    expect(() => resolveExportPages([], 3)).toThrow(/no pages selected/i);
+  });
+});
+
+describe("exportAnnotatedPdf — page selection", () => {
+  it("renders only the chosen pages, in the order given", async () => {
+    const { src, rendered } = fakeSource(5);
+    await exportAnnotatedPdf(doc([]), src, { pages: [2, 4] });
+    expect(rendered.map((r) => r.page)).toEqual([2, 4]);
+  });
+
+  it("writes a document of exactly the chosen length", async () => {
+    const { src } = fakeSource(5);
+    const bytes = await exportAnnotatedPdf(doc([]), src, { pages: [1, 3, 5] });
+    const text = latin1(bytes);
+    expect(text).toContain("/Type /Pages /Count 3");
+    expect((text.match(/\/Subtype \/Image/g) ?? []).length).toBe(3);
+  });
+
+  it("keeps each page's own marks when earlier pages are left out", async () => {
+    // Page 3 (0-based anchor 2) must still get ITS stamp even though it is now page 1 of the
+    // output — marks are keyed to the SOURCE page, so a selection can never shift them.
+    const { src, drawn } = fakeSource(4);
+    await exportAnnotatedPdf(
+      doc([stamp(0, 0.5, 0.5, "finger1"), stamp(2, 0.5, 0.5, "finger3")]),
+      src,
+      { pages: [3, 4] },
+    );
+    expect(opsOf(drawn[0]?.ctx.calls ?? [], "fillText").map((a) => a[0])).toEqual(["3"]);
+    expect(drawn[1]?.ctx.calls.length).toBe(0);
+  });
+
+  it("counts progress against the selection, not the document", async () => {
+    const { src } = fakeSource(10);
+    const seen: [number, number][] = [];
+    await exportAnnotatedPdf(doc([]), src, { pages: [2, 7], onProgress: (d, t) => seen.push([d, t]) });
+    expect(seen).toEqual([
+      [1, 2],
+      [2, 2],
+    ]);
+  });
+
+  it("rejects a selection naming a page the document does not have", async () => {
+    const { src } = fakeSource(2);
+    await expect(exportAnnotatedPdf(doc([]), src, { pages: [3] })).rejects.toThrow(/outside/);
   });
 });
