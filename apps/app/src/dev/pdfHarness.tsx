@@ -10,6 +10,7 @@ import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 
 import { PdfReader } from "../library/PdfReader.tsx";
+import { releaseReaderDoc } from "../state/useReaderSession.ts";
 import { useImports } from "../state/useImports.ts";
 import { makeScanPdf } from "./scanPdf.ts";
 import "../styles.css";
@@ -22,12 +23,34 @@ const IMPORT_ID = params.get("id") ?? "harness-scan";
 declare global {
   interface Window {
     __harness?: { ready: boolean; bytes: number; log: string[] };
+    /**
+     * Open the score again the way a fresh launch does — WITHOUT reloading the page.
+     *
+     * The distinction matters for anything about the durable page cache. A reload in a
+     * playwright context throws Cache Storage away, so "open it a second time" through the
+     * browser is really a first open with an empty cache and proves nothing about what was
+     * stored. This instead drops the in-memory session (the decoded document and every page
+     * blob it is holding) and remounts the reader over the SAME storage — which is exactly
+     * what the app comes back to after the web content process has been killed.
+     */
+    __coldOpen?: () => void;
   }
 }
 window.__harness = { ready: false, bytes: 0, log: [] };
 
 function Harness() {
   const [ready, setReady] = useState(false);
+  // Bumped by `__coldOpen`; keying the reader on it forces a real unmount/remount.
+  const [open, setOpen] = useState(0);
+  useEffect(() => {
+    window.__coldOpen = () => {
+      releaseReaderDoc(IMPORT_ID);
+      setOpen((o) => o + 1);
+    };
+    return () => {
+      delete window.__coldOpen;
+    };
+  }, []);
   useEffect(() => {
     let alive = true;
     void (async () => {
@@ -54,7 +77,9 @@ function Harness() {
     };
   }, []);
   if (!ready) return <div style={{ color: "#fff", padding: 24 }}>building scan…</div>;
-  return <PdfReader importId={IMPORT_ID} title="Harness Scan" onClose={() => {}} />;
+  return (
+    <PdfReader key={open} importId={IMPORT_ID} title="Harness Scan" onClose={() => {}} />
+  );
 }
 
 createRoot(document.getElementById("root")!).render(
