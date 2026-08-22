@@ -131,6 +131,7 @@ import {
   touchRaster,
   type HostState,
 } from "./layout/readerWindow.ts";
+import { INK_SCREEN_MAX_BYTES, blobHasInk, canvasHasInk } from "./pageInk.ts";
 import { dropPage, openLayout, readPage, writePage } from "./pageStore.ts";
 import { RENDER_DEADLINE_MS, withDeadline } from "./renderDeadline.ts";
 import {
@@ -348,6 +349,21 @@ const PRERENDER_START_DELAY_MS = 1200;
  * never draw would ask for reconcile passes for the life of the session.
  */
 const MAX_BLANK_RETRIES = 4;
+/**
+ * How many times a page that RENDERED WHITE is thrown away and rendered again.
+ *
+ * Different failure from `MAX_BLANK_RETRIES` above, which counts jobs that ended with no pixels
+ * at all. This one counts jobs that finished, reported success, and drew nothing but the page
+ * background — pdf.js's answer to an image it could not get ready (see `pageInk`). That is
+ * usually a moment rather than a fact: the decoder was starved of memory, and a second attempt a
+ * beat later draws the page in full. So the render is discarded and re-asked for.
+ *
+ * Deliberately small, because the case it CANNOT distinguish is a page that is genuinely blank —
+ * a rest page, an empty verso — and those must not be re-rendered for ever. Two retries then the
+ * white render is accepted and shown; it is never cached either way, so the next visit is a
+ * fresh chance rather than an inherited failure.
+ */
+const MAX_BLANK_RENDER_RETRIES = 2;
 /**
  * How many cached pages may be read back from disk at once (see `pumpDiskRestores`).
  *
@@ -590,6 +606,9 @@ export function PdfReader({
   /** How many times a page has finished a render job with nothing on screen — the bound on the
    *  retry nudge in `renderPage`'s outer finally. Cleared with the rest of the per-layout state. */
   const retryRef = useRef<Map<number, number>>(new Map());
+  /** How many times a page has come back from a SUCCESSFUL render with nothing drawn on it —
+   *  the bound on the re-render in `renderPage`. See `MAX_BLANK_RENDER_RETRIES`. */
+  const blankRendersRef = useRef<Map<number, number>>(new Map());
   /**
    * Pages whose cached JPEG would not decode as an `<img>`, so the reader stops caching them.
    *
@@ -1498,6 +1517,7 @@ export function PdfReader({
     // canvas it needs is a different size too. Cheap now that a failed attempt frees itself.
     renderFailedRef.current.clear();
     retryRef.current.clear();
+    blankRendersRef.current.clear();
     noRasterRef.current.clear(); // …and a different size is a different JPEG (see `noRasterRef`)
     const storedPages = openLayout(importId, diskKey)
       .then((stored) => {
@@ -2079,6 +2099,13 @@ export function PdfReader({
    * THE one way pixels enter the raster cache. Bumps the LRU, and drops any display URL made
    * for a PREVIOUS blob under the same page — an img attached later must show these pixels,
    * not whatever the page held the last time it was encoded.
+   *
+   * It is also the way pixels reach the DURABLE store, through `keepOnDisk` below — WHICH MEANS
+   * THEY MUST ALREADY HAVE BEEN JUDGED. A blob is too late to ask whether the page was actually
+   * drawn (that costs a decode, on the reader's hot path), so the three places that turn a page
+   * canvas into a blob each check it first: the live idle `encode`, the background walk's
+   * `prerenderPage`, and `cacheRasterThenDiscard` on demotion. Anything new that encodes a page
+   * canvas belongs in that list — see `pageInk` for what banking an undrawn page costs.
    */
   const putRaster = (n: number, blob: Blob): void => {
     // A demotion encode can land AFTER unmount (its canvas is already detached, so no
@@ -2212,6 +2239,31 @@ export function PdfReader({
           lost = true;
           return;
         }
+        /**
+         * …AND THE COPY THAT READS BACK WHITE.
+         *
+         * The guards above only catch a page that is missing or unreadable. The one that
+         * actually stranded a score was neither: builds before `pageInk` banked pages whose
+         * images never decoded, so devices are carrying pristine, perfectly readable JPEGs of
+         * nothing, for pages that render fine today. Nothing else can tell — which is why the
+         * piece stayed blank across relaunches with no error to show for it.
+         *
+         * Screened on SIZE first so this repair is free on an ordinary score: a uniformly white
+         * page compresses to a few KB, a page of music to hundreds, so only a page already
+         * suspicious pays the decode. Dropping it puts the page back on the honest path —
+         * `forgetDiskPage` deletes the file and re-asks the planner — and the re-render is
+         * banked only if it draws something, so a page that really is blank settles rather
+         * than cycling.
+         */
+        if (blob.size <= INK_SCREEN_MAX_BYTES && !(await blobHasInk(blob))) {
+          // The read-back is asynchronous, so the reader may have rotated or moved on while it
+          // ran; dropping now would delete a page of whatever layout is current instead.
+          if (diskRef.current !== at) return;
+          console.warn(`[PdfReader] cached page ${n} is blank — dropping it to re-render`);
+          lost = true;
+          return;
+        }
+        if (diskRef.current !== at) return;
         if (rasterRef.current.has(n)) return; // a render beat the read to it
         putRaster(n, blob);
         attachRasterImg(n);
@@ -2454,6 +2506,35 @@ export function PdfReader({
             return;
           }
           /**
+           * IT SAID IT DREW THE PAGE. DID IT?
+           *
+           * A pdf.js render whose images never became ready resolves exactly like one that drew
+           * the whole page, leaving nothing but the painted background (see `pageInk`). The
+           * cache gates below stop that white copy becoming this page's stored pixels, but on
+           * screen it is still a blank sheet where the music should be — and because the page
+           * then counts as painted, no self-heal ever looks at it again: it stays white until
+           * the reader is rebuilt or reopened.
+           *
+           * The cause is almost always a moment (a decoder starved of memory while several
+           * pages were in flight), so throw the render away and ask again. Un-claiming with no
+           * pixels attached is precisely the state the outer `finally` calls `drewNothing`, so
+           * the existing recovery does the work — no new retry path to keep in step.
+           *
+           * Bounded, because a page that is genuinely blank looks identical from here: after
+           * `MAX_BLANK_RENDER_RETRIES` the white render is accepted and shown like any other.
+           */
+          if (!canvasHasInk(canvas)) {
+            const blankTries = (blankRendersRef.current.get(n) ?? 0) + 1;
+            blankRendersRef.current.set(n, blankTries);
+            if (blankTries <= MAX_BLANK_RENDER_RETRIES) {
+              console.warn(`[PdfReader] page ${n} drew blank — rendering it again`);
+              discardCanvas(canvas);
+              orphan = null; // handed back here, so the finally must not zero it twice
+              renderedRef.current.delete(n); // un-claimed: the outer finally re-asks for a pass
+              return;
+            }
+          }
+          /**
            * NEVER swap the canvas in while the scroller is moving. This was the one DOM write in
            * the container that did not wait for rest (`reconcile` is gated, `attachRasterImg`'s
            * swap declines and re-issues) — and a cold render finishing under a live page turn is a
@@ -2498,6 +2579,15 @@ export function PdfReader({
             // optimisation, and losing this entry costs one re-decode. (This hazard is created by
             // the eager zeroing; before it, the canvas merely lingered.)
             if (!canvas.isConnected || canvas.width === 0) return;
+            // And the same gate the walk applies (see `prerenderPage`): `putRaster` writes
+            // through to the durable store, so caching a page that painted nothing but its
+            // background is what turns one bad moment into a permanently blank page. The page
+            // stays on screen exactly as it was drawn — a genuinely empty leaf must look
+            // empty — it is simply never banked, so the next visit draws it again.
+            if (!canvasHasInk(canvas)) {
+              console.warn(`[PdfReader] page ${n} rendered blank — not caching it`);
+              return;
+            }
             if (gestureActiveRef.current) {
               if (++encodeTries > MAX_ENCODE_DEFERRALS) return;
               idle(encode);
@@ -2706,6 +2796,19 @@ export function PdfReader({
             resolve("not-now");
             return;
           }
+          // THE RENDER RESOLVED — WHICH IS NOT THE SAME AS THE PAGE HAVING BEEN DRAWN.
+          // pdf.js resolves a page whose images never became ready exactly like one it drew in
+          // full, having painted nothing but the background (see `pageInk`). Banking that is
+          // what makes a page blank FOR EVER: a white JPEG is a valid JPEG, so the store keeps
+          // reporting the page as cached and the reader keeps preferring the white copy over
+          // the PDF that could still draw it — on this open and on every open after it. Treat
+          // it as unstorable: the walk moves on, and the page renders live when someone turns
+          // to it.
+          if (!canvasHasInk(canvas)) {
+            console.warn(`[PdfReader] page ${n} rendered blank — not banking it`);
+            resolve("failed");
+            return;
+          }
           const blob = await new Promise<Blob | null>((done) =>
             canvas!.toBlob((b) => done(b), "image/jpeg", 0.92),
           );
@@ -2876,6 +2979,16 @@ export function PdfReader({
   const cacheRasterThenDiscard = (n: number, full: HTMLCanvasElement): void => {
     if (rasterRef.current.has(n) || full.width === 0) {
       discardCanvas(full); // already cached (or already gone) — nothing to save
+      return;
+    }
+    // A page that rendered WHITE must never become its own cached copy (see `pageInk`). This is
+    // the last of the three places pixels can be banked, and the easiest to overlook: it fires
+    // when a page leaves the window, long after — and far from — the render that failed. Losing
+    // the entry costs one re-decode on the way back, which is the honest price for a page nobody
+    // has successfully drawn yet.
+    if (!canvasHasInk(full)) {
+      console.warn(`[PdfReader] page ${n} is blank — not caching it on demotion`);
+      discardCanvas(full);
       return;
     }
     try {
