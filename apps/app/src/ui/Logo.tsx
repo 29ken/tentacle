@@ -1,29 +1,27 @@
 /**
- * The Tentacle mark — a clean geometric spiral of nested semicircle arcs that
- * curls inward to a dot: a tentacle's curl, a fermata's arc, a clef's eye. Drawn
- * stroke-first so the boot sequence can ink it in (stroke-dashoffset); pathLength
- * is normalised to 230 so the existing dash animations ink the whole curl.
+ * The Tentacle mark — Inky himself, carrying a thin white rim.
+ *
+ * The rim is the whole trick: Inky is near-black, so on a dark surface an
+ * un-outlined mark disappears. The rim only asserts itself against dark, and
+ * reads as a sticker edge on the light surfaces — so ONE asset serves both
+ * themes and there is no light/dark pair to keep in sync.
+ *
+ * It's a raster, so the stroke-dash "ink-in" the old spiral used is gone; the
+ * boot and welcome entrances now fade/scale the image on the same timing
+ * variables, which is what keeps them in step with BOOT_TIMING in App.tsx.
  */
+import octopus from "./octopus.png";
+
 export function Logo({ size = 64, className }: { size?: number; className?: string }) {
   return (
-    <svg
+    <img
+      src={octopus}
       width={size}
       height={size}
-      viewBox="0 0 64 64"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
       className={className}
+      alt=""
       aria-hidden="true"
-    >
-      <path
-        className="logo-curl"
-        pathLength={230}
-        d="M56 32 A24 24 0 0 1 8 32 A18 18 0 0 1 44 32 A12 12 0 0 1 20 32 A8 8 0 0 1 36 32 A3 3 0 0 1 32 32"
-        stroke="currentColor"
-        strokeWidth="5"
-        strokeLinecap="round"
-      />
-      <circle className="logo-eye" cx="32" cy="32" r="3.6" fill="currentColor" />
-    </svg>
+      draggable={false}
+    />
   );
 }
