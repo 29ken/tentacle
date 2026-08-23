@@ -147,8 +147,10 @@ interface RenderedPage {
 
 /** What the shell drives imperatively — the subset of `ScoreViewHandle` a pure reader needs. */
 export interface PerPageScoreHandle {
-  /** Scroll so page `index` (0-based) tops the viewport — the filmstrip's tap-to-jump. */
-  scrollToPage(index: number): void;
+  /** Scroll so page `index` (0-based) tops the viewport — the filmstrip's tap-to-jump.
+   *  `instant` teleports instead of gliding: the strip is a scrubber, so its jumps skip the
+   *  page-turn animation entirely. */
+  scrollToPage(index: number, instant?: boolean): void;
   /** Double-tap zoom: 2× about the given client point, or back to fit if already zoomed in. */
   toggleZoomAt(clientX: number, clientY: number): void;
   /**
@@ -1040,7 +1042,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     useImperativeHandle(
       ref,
       () => ({
-        scrollToPage(index: number) {
+        scrollToPage(index: number, instant = false) {
           const wrap = wrapRef.current;
           const origins = originsYRef.current;
           if (!wrap || origins.length === 0) return;
@@ -1050,9 +1052,8 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           const stop = spreadActiveRef.current ? rowOfPage(page) : page;
           const i = Math.max(0, Math.min(origins.length - 1, stop));
           const to = origins[i] * viewRef.current;
-          wrap.scrollTo(
-            horizontal ? { left: to, behavior: "smooth" } : { top: to, behavior: "smooth" },
-          );
+          const behavior: ScrollBehavior = instant ? "auto" : "smooth";
+          wrap.scrollTo(horizontal ? { left: to, behavior } : { top: to, behavior });
         },
         toggleZoomAt(clientX: number, clientY: number) {
           const wrap = wrapRef.current;

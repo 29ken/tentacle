@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { base64FromBytes, hashBytes, useImports } from "../state/useImports.ts";
 import { loadPdf, type PdfDoc } from "./pdfjs.ts";
@@ -630,16 +630,6 @@ export function PdfReader({
   const entryRef = useRef<ReaderCacheEntry | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [page, setPage] = useState(1);
-  /**
-   * The page as of the last SETTLED rest — updated by the scroll watchdog's `done()`, never
-   * mid-turn. The annotation-overlay portals window on THIS, not on `page`: `page` flips at the
-   * exact MIDDLE of a turn, and windowing the portals on it mounted/unmounted React subtrees
-   * inside the scroll-snap container mid-momentum — a DOM commit at the precise moment WebKit is
-   * animating the snap, which it is known to answer by abandoning the snap and parking the
-   * scroller half on each page. Everything else in the container already waits for rest (see
-   * `reconcile`, `attachRasterImg`'s swap guard); this makes the portals do the same.
-   */
-  const [overlayPage, setOverlayPage] = useState(1);
   // Last known page. Only a fallback for before the layout has been measured —
   // everything that matters reads currentPage(), which is derived from live scroll.
   const pageRef = useRef(1);
@@ -1031,8 +1021,9 @@ export function PdfReader({
     tool: Tool;
   } | null>(null);
   /**
-   * The live-stroke `<path>` element for each near page, registered by its `MarkOverlay`. The
-   * pointer handlers look up the active page's path and mutate its `d` imperatively.
+   * The live-stroke `<path>` element for each page, registered by its `MarkOverlay` (every page
+   * keeps one mounted — see the portal render). The pointer handlers look up the active page's
+   * path and mutate its `d` imperatively.
    */
   const livePathsRef = useRef<Map<number, SVGPathElement>>(new Map());
   /**
@@ -1106,6 +1097,9 @@ export function PdfReader({
   const annotLoading = useAnnot((s) => s.loading);
   const saveFailed = useAnnot((s) => s.saveFailed);
   const markDoc = history.present;
+  /** The last grouping handed out, so `marksByPage` can return untouched pages' arrays by
+   *  the SAME identity — the memoised overlays' bail-out test. */
+  const prevMarksByPageRef = useRef(new Map<number, Mark[]>());
   /**
    * Every mark grouped by page, computed once per document change.
    *
@@ -1125,6 +1119,21 @@ export function PdfReader({
     // CHRONOLOGICAL order (the array order), so a later mark paints over an earlier one. That is
     // exactly the tape rule: laying tape covers whatever was already there (pen, highlighter),
     // while a pen stroke drawn AFTER the tape lands on top of it. No per-kind sorting.
+    //
+    // Keep the previous ARRAY for any page whose marks did not change. An edit lands on one
+    // page, but this memo rebuilds every page's array from scratch — and every page's overlay is
+    // permanently mounted (see the portal render), so a fresh identity per page would re-render
+    // the whole document's overlays on each pointerup commit. Mark objects are preserved by
+    // `markDoc`'s operations (new arrays, the same members), so member-wise identity is an
+    // honest "unchanged" test, and with it a commit re-renders exactly the page it touched.
+    const prev = prevMarksByPageRef.current;
+    for (const [pg, list] of byPage) {
+      const old = prev.get(pg);
+      if (old && old.length === list.length && old.every((m, k) => m === list[k])) {
+        byPage.set(pg, old);
+      }
+    }
+    prevMarksByPageRef.current = byPage;
     return byPage;
   }, [markDoc]);
   /** Stable empty array, so a page with no marks does not get a fresh `[]` on every render. */
@@ -1709,7 +1718,6 @@ export function PdfReader({
       const landed = Math.min(doc.numPages, currentPage());
       pageRef.current = landed;
       setPage((prev) => (prev === landed ? prev : landed));
-      if (!scrollingRef.current) setOverlayPage(landed);
       // Draw what belongs on screen now; every scroll re-runs the same pass.
       reconcile();
       // Then fill in everything nobody has looked at yet, in the background.
@@ -2021,7 +2029,10 @@ export function PdfReader({
     return step > 0 ? Math.round(offset / step) : 0;
   };
 
-  const goToPage = (n: number): void => {
+  // `warp` is the filmstrip's tap-to-jump: the strip is a scrubber, so it teleports — no flip
+  // leaf, no glide — whatever the page-turn animation is set to. The setting governs page TURNS;
+  // a scrub through the strip is navigation, not a turn.
+  const goToPage = (n: number, warp = false): void => {
     const host = hostRef.current;
     if (!host) return;
     settleTargetRef.current = null;
@@ -2032,13 +2043,12 @@ export function PdfReader({
     const at = axisHorizontalRef.current ? host.scrollLeft : host.scrollTop;
     // A jump that lands where we already are (tapping the current page's thumbnail) is not a turn:
     // a leaf sweeping over a page that never changed reads as a glitch.
-    if (pageAnim === "book" && Math.abs(target - at) > 1) {
+    if (!warp && pageAnim === "book" && Math.abs(target - at) > 1) {
       if (flipRef.jump(slotAt(at), screen, target)) return;
     }
+    const behavior: ScrollBehavior = warp ? "auto" : turnBehavior;
     host.scrollTo(
-      axisHorizontalRef.current
-        ? { left: target, behavior: turnBehavior }
-        : { top: target, behavior: turnBehavior },
+      axisHorizontalRef.current ? { left: target, behavior } : { top: target, behavior },
     );
   };
 
@@ -3402,9 +3412,6 @@ export function PdfReader({
       const n = Math.min(numPages, currentPage());
       pageRef.current = n;
       setPage((prev) => (prev === n ? prev : n));
-      // The portal window may follow immediately ONLY at rest (the mount-time call below, a
-      // rebuild): mid-scroll it waits for `done()`, so no portal mounts under a live turn.
-      if (!scrollingRef.current) setOverlayPage(n);
       // Re-derive what should be sharp on EVERY scroll. It is cheap when nothing
       // changed (renderPage returns at once for pages already rendered), and it is what
       // guarantees a page can never be left blank or stuck blurry: whatever state the
@@ -3435,9 +3442,6 @@ export function PdfReader({
       // before `reconcile` so the attaches land as the very next microtasks; parked pages are
       // still in `inFlightRef`, so reconcile's self-heal cannot mistake them for stale claims.
       for (const wake of settleWaitersRef.current.splice(0)) wake();
-      // The overlay-portal window follows the SETTLED page, never the mid-turn one — see the
-      // portal render. This is the rest that publishes it.
-      setOverlayPage(pageRef.current);
       reconcile();
       // Re-decide the resting layer promotion here rather than mid-turn — see `syncPromotion`'s
       // scrolling guard. Its own effect fired at the page flip, i.e. mid-scroll, and declined.
@@ -5422,6 +5426,35 @@ export function PdfReader({
     }
   };
 
+  /**
+   * Identity-STABLE plumbing for the mark overlays, so `memo(MarkOverlay)` can actually bail.
+   *
+   * Every page's overlay is mounted for the life of the document (see the portal render), so a
+   * prop whose identity changed per render — the old inline `(e) => onPageDown(i, e, box)`
+   * wrappers — would put the whole document's subtrees behind every re-render of this
+   * component, including the synchronous pointerup commit (see `MarkShape` for why that path
+   * matters). The handlers themselves must stay fresh closures (they read live state), so the
+   * overlays get these never-changing trampolines and the latest closures are swapped in
+   * behind them at commit — `useLayoutEffect`, not `useEffect`, so no pointer event can land
+   * between paint and the swap and run a stale closure.
+   */
+  const overlayLatestRef = useRef({ onPageDown, onPageMove, onPageUp, hideHoverCursor });
+  useLayoutEffect(() => {
+    overlayLatestRef.current = { onPageDown, onPageMove, onPageUp, hideHoverCursor };
+  });
+  const overlayCbs = useRef({
+    registerLivePath: (pageIndex: number, el: SVGPathElement | null) => {
+      if (el) livePathsRef.current.set(pageIndex, el);
+      else livePathsRef.current.delete(pageIndex);
+    },
+    down: (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>, box: PageBox) =>
+      overlayLatestRef.current.onPageDown(pageIndex, e, box),
+    move: (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>, box: PageBox) =>
+      overlayLatestRef.current.onPageMove(pageIndex, e, box),
+    up: (e: ReactPointerEvent<SVGSVGElement>) => overlayLatestRef.current.onPageUp(e),
+    leave: () => overlayLatestRef.current.hideHoverCursor(),
+  }).current;
+
   const hide = (base: CSSProperties): CSSProperties =>
     chrome ? base : { ...base, opacity: 0, pointerEvents: "none" };
 
@@ -5469,7 +5502,7 @@ export function PdfReader({
               aria-label={`Page ${n}`}
               aria-current={onScreen}
               style={thumbTileStyle(onScreen, pageGeom[0])}
-              onClick={() => goToPage(n)}
+              onClick={() => goToPage(n, true)}
             >
               {url ? (
                 <img src={url} alt="" style={thumbImgStyle} draggable={false} />
@@ -5539,20 +5572,29 @@ export function PdfReader({
       )}
 
       {/*
-        One SVG of marks per nearby page, portaled into that page's overlay host.
-        Bounded to the same window the rasteriser keeps sharp: pages outside it are not on
-        screen, and mounting an overlay for all of a 200-page IMSLP scan would put hundreds
-        of subscribed React subtrees behind every edit for no visible benefit.
+        One SVG of marks per page, portaled into that page's overlay host — for EVERY page of
+        the document, not a window around the current one.
 
-        Windowed on `overlayPage` — the page at the last SETTLED rest — never on `page`, which
-        flips at the exact middle of a turn: committing portal mounts/unmounts inside the
-        scroll-snap container mid-momentum makes WebKit abandon the snap animation and park the
-        turn half-way (see `overlayPage`). The overlays for a newly-reached page therefore mount
-        at the turn's rest, which is also when its sharp pixels arrive.
+        The overlays used to window on the settled page (±KEEP_WINDOW), and that is why marks
+        TRAILED the page: warp from page 15 back to an annotated page 1 (filmstrip, a long
+        flick) and its overlay did not even MOUNT until the scroll had settled — the page
+        landed, then a beat later the fingerings appeared. Mounting every page also deletes the
+        hazard that windowing was built around: portal mounts/unmounts inside the scroll-snap
+        container mid-momentum make WebKit abandon the snap and park the turn half-way — a
+        permanent overlay commits NOTHING at scroll time, which is stricter than the old
+        wait-for-rest ever was. And the pen works the instant a page is reached, instead of
+        after the window catches up.
+
+        What bounds the cost (the old comment feared "hundreds of subtrees behind every edit"
+        on a 200-page scan): `MarkOverlay` is memoised and every prop is identity-stable across
+        renders — `marksByPage` hands untouched pages their previous arrays, the pointer
+        plumbing is the `overlayCbs` trampolines — so a re-render of this component costs one
+        shallow prop-compare per page, and an edit re-renders exactly the page it landed on.
+        The DOM cost is one empty <svg> inside wrappers that already exist per page.
       */}
       {pageGeom.map((box, i) => {
         const host = overlayHostsRef.current[i];
-        if (!host || !isNear(i + 1, overlayPage)) return null;
+        if (!host) return null;
         return createPortal(
           <MarkOverlay
             key={i}
@@ -5563,14 +5605,11 @@ export function PdfReader({
             inkColor={inkColor}
             inkWidthScale={inkWidthScale}
             tapeColor={tapeColor}
-            registerLivePath={(el) => {
-              if (el) livePathsRef.current.set(i, el);
-              else livePathsRef.current.delete(i);
-            }}
-            onDown={(e) => onPageDown(i, e, box)}
-            onMove={(e) => onPageMove(i, e, box)}
-            onUp={onPageUp}
-            onLeave={hideHoverCursor}
+            registerLivePath={overlayCbs.registerLivePath}
+            onDown={overlayCbs.down}
+            onMove={overlayCbs.move}
+            onUp={overlayCbs.up}
+            onLeave={overlayCbs.leave}
           />,
           host,
         );
@@ -6131,7 +6170,16 @@ export function PdfReader({
  * what was on screen — the two surfaces cannot drift, because there is only one
  * implementation of where a mark goes.
  */
-function MarkOverlay({
+/**
+ * MEMOISED, with a contract on the caller: every prop must be identity-stable across the
+ * parent's renders unless this page genuinely changed. One of these is mounted for EVERY page
+ * of the document (see the portal render), so this memo is what turns a reader re-render from
+ * "render 200 overlays" into "compare 200 prop sets" — and a stroke commit (flushed
+ * synchronously inside pointerup) into a render of just the page it landed on. The handlers
+ * therefore take `pageIndex`/`box` as ARGUMENTS (bound in fresh closures here, where only this
+ * page re-renders) rather than being per-page closures built in the parent.
+ */
+const MarkOverlay = memo(function MarkOverlay({
   pageIndex,
   box,
   marks,
@@ -6153,9 +6201,9 @@ function MarkOverlay({
   inkWidthScale: number;
   tapeColor: string;
   /** Hand the parent this page's live-stroke `<path>` so it can mutate `d` imperatively. */
-  registerLivePath: (el: SVGPathElement | null) => void;
-  onDown: (e: ReactPointerEvent<SVGSVGElement>) => void;
-  onMove: (e: ReactPointerEvent<SVGSVGElement>) => void;
+  registerLivePath: (pageIndex: number, el: SVGPathElement | null) => void;
+  onDown: (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>, box: PageBox) => void;
+  onMove: (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>, box: PageBox) => void;
   onUp: (e: ReactPointerEvent<SVGSVGElement>) => void;
   onLeave: () => void;
 }) {
@@ -6181,8 +6229,8 @@ function MarkOverlay({
         // hand (see `overlayNav*`) — the GoodNotes split: pen writes, finger navigates.
         touchAction: active ? "none" : "auto",
       }}
-      onPointerDown={onDown}
-      onPointerMove={onMove}
+      onPointerDown={(e) => onDown(pageIndex, e, box)}
+      onPointerMove={(e) => onMove(pageIndex, e, box)}
       onPointerUp={onUp}
       onPointerCancel={onUp}
       onPointerLeave={onLeave}
@@ -6203,7 +6251,7 @@ function MarkOverlay({
           everything else. `d` is written imperatively (see `paintLive`); these attributes are the
           per-tool style, React-controlled because they change only between strokes. */}
       <path
-        ref={registerLivePath}
+        ref={(el) => registerLivePath(pageIndex, el)}
         fill={tool === "fountain" ? inkColor : "none"}
         stroke={
           tool === "fountain"
@@ -6230,7 +6278,7 @@ function MarkOverlay({
       />
     </svg>
   );
-}
+});
 
 /** One mark, in the page's pixel space. Placement comes entirely from `exportPdf`. */
 /**
