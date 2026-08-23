@@ -23,6 +23,8 @@
  * Concurrency would buy nothing anyway: the warp is CPU-bound on the same thread.
  */
 import type { Quad, RgbaImage } from "./geom.ts";
+import { deskewedQuad, estimateSkewRad } from "./deskew.ts";
+import { enhancePage, type EnhanceMode } from "./enhance.ts";
 import { outputSizeFor, recoverAspect } from "./perspective.ts";
 import { warpToRect } from "./warp.ts";
 import { jpegPagesToPdf, pdfPageBox, type JpegPage } from "./pdfEncode.ts";
@@ -68,6 +70,67 @@ export interface ScanPage {
 
 /** Compress an RGBA image to JPEG bytes. Supplied by the caller — see the module note. */
 export type JpegEncoder = (img: RgbaImage) => Promise<Uint8Array>;
+
+/**
+ * What happens to a page BETWEEN the warp and the encoder.
+ *
+ * Both default OFF at this layer, deliberately: this module's callers include tests
+ * and any future headless path whose expectations are "the warp, encoded", and a
+ * processing step that silently turned itself on underneath them would be a change
+ * of meaning, not a feature. The UI opts in explicitly — and it does, for both.
+ */
+export interface ScanProcessing {
+  /** Post-warp enhancement — see enhance.ts. Default "original" (none). */
+  enhance?: EnhanceMode;
+  /** Level the PRINT (staff lines), not just the paper — see deskew.ts. */
+  deskew?: boolean;
+}
+
+/**
+ * Long edge of the throwaway warp the deskew estimate reads. The estimator
+ * downsamples to ~560 internally anyway, so warping more pixels than this buys
+ * angle precision nothing and costs a full extra resample of the page.
+ */
+const DESKEW_PROBE_EDGE = 560;
+
+/**
+ * Flatten ONE page: measure the residual print skew (optional), fold it into the
+ * quad, warp once, enhance (optional).
+ *
+ * This is the single definition of "what Save does to pixels", and the capture UI's
+ * flattened preview calls it too — with its own smaller output size but the SAME
+ * processing options — which is what keeps the preview honest. The pattern has
+ * history here: the preview once computed its own aspect and looked right while
+ * Save was wrong (see ScanCapture's module comment). A preview that warped but
+ * didn't deskew, or enhanced with different constants, would be that bug reborn
+ * with better production values.
+ *
+ * ORDER: the skew is estimated on a small warp of the RAW page, not the enhanced
+ * one — the estimator reads luma gradients and is shadow-immune by construction
+ * (see deskew.ts), so enhancing first would cost a full-size enhance of pixels that
+ * are about to be re-warped. The probe warp is cheap by budget: ~0.3MP against the
+ * final warp's ~3.7MP.
+ */
+export function processedPage(
+  image: RgbaImage,
+  quad: Quad,
+  width: number,
+  height: number,
+  processing: ScanProcessing = {},
+): RgbaImage {
+  let q = quad;
+  if (processing.deskew) {
+    const scale = Math.min(1, DESKEW_PROBE_EDGE / Math.max(width, height));
+    const pw = Math.max(1, Math.round(width * scale));
+    const ph = Math.max(1, Math.round(height * scale));
+    const theta = estimateSkewRad(warpToRect(image, quad, pw, ph));
+    // theta === 0 is the estimator saying "no confident correction" — skip the
+    // quad rewrite entirely so an undecided page is bit-identical to deskew:false.
+    if (theta !== 0) q = deskewedQuad(quad, theta, width, height);
+  }
+  const flat = warpToRect(image, q, width, height);
+  return enhancePage(flat, processing.enhance ?? "original");
+}
 
 /**
  * The output size for a page: the page's TRUE proportions, at roughly the resolution the
@@ -156,6 +219,7 @@ export interface ScanResult {
 export async function scanPagesToPdf(
   pages: ScanPage[],
   encodeJpeg: JpegEncoder,
+  processing: ScanProcessing = {},
 ): Promise<ScanResult> {
   if (pages.length === 0) throw new Error("scanPagesToPdf: needs at least one page");
 
@@ -167,7 +231,7 @@ export async function scanPagesToPdf(
     // avoid.
     const image = typeof page.image === "function" ? await page.image() : page.image;
     const { width, height } = cappedOutputSize(page.quad, image.width, image.height);
-    const flat = warpToRect(image, page.quad, width, height);
+    const flat = processedPage(image, page.quad, width, height, processing);
     encoded.push({ jpeg: await encodeJpeg(flat), width, height });
   }
 
