@@ -58,12 +58,15 @@ for (const { name, dataUrl } of result.images) {
 }
 writeFileSync(join(outDir, "report.json"), JSON.stringify(result.report, null, 2));
 
-// The calibration table the blur gate's threshold is read off of.
-console.log("\nname                          sharp   b1     b2     b3     b4   detected");
+// The calibration table the blur/glare gates' thresholds are read off of.
+console.log(
+  "\nname                          sharp   b1     b2     b3     b4   glare%  fold   detected",
+);
 for (const r of result.report) {
   const f = (s) => (s === null ? " null" : s.toFixed(3));
+  const fold = r.gutterX === null ? "  —  " : `@${(r.gutterX / r.outW).toFixed(2)}`;
   console.log(
-    `${r.name.padEnd(28)}${f(r.sharp[0])}  ${f(r.sharp[1])} ${f(r.sharp[2])} ${f(r.sharp[3])} ${f(r.sharp[4])}   ${r.detected ? "yes" : "NO"}`,
+    `${r.name.padEnd(28)}${f(r.sharp[0])}  ${f(r.sharp[1])} ${f(r.sharp[2])} ${f(r.sharp[3])} ${f(r.sharp[4])}  ${(r.glare * 100).toFixed(1).padStart(5)}  ${fold}  ${r.detected ? "yes" : "NO"}`,
   );
 }
 

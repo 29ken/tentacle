@@ -25,6 +25,7 @@
 import type { Quad, RgbaImage } from "./geom.ts";
 import { deskewedQuad, estimateSkewRad } from "./deskew.ts";
 import { enhancePage, type EnhanceMode } from "./enhance.ts";
+import { detectGutter, splitAt } from "./spread.ts";
 import { outputSizeFor, recoverAspect } from "./perspective.ts";
 import { warpToRect } from "./warp.ts";
 import { jpegPagesToPdf, pdfPageBox, type JpegPage } from "./pdfEncode.ts";
@@ -84,6 +85,8 @@ export interface ScanProcessing {
   enhance?: EnhanceMode;
   /** Level the PRINT (staff lines), not just the paper — see deskew.ts. */
   deskew?: boolean;
+  /** Save a photographed open book as its TWO pages — see spread.ts. */
+  splitSpreads?: boolean;
 }
 
 /**
@@ -118,6 +121,30 @@ export function processedPage(
   height: number,
   processing: ScanProcessing = {},
 ): RgbaImage {
+  return flattenScanPage(image, quad, width, height, processing).page;
+}
+
+/** A flattened page plus what the pipeline learned about it on the way. */
+export interface FlattenedScan {
+  page: RgbaImage;
+  /** The x pixel of a detected book fold in `page`, when spread-splitting was
+   *  asked for and the page confidently reads as an open book — else null. */
+  gutterX: number | null;
+}
+
+/**
+ * `processedPage`, keeping the by-products. The gutter is measured on the RAW
+ * warp, before enhancement — ordering that matters, because half the fold's
+ * evidence is its shadow and enhance.ts exists to delete shading (see
+ * spread.ts). The x maps 1:1 onto the enhanced page: same geometry, same size.
+ */
+export function flattenScanPage(
+  image: RgbaImage,
+  quad: Quad,
+  width: number,
+  height: number,
+  processing: ScanProcessing = {},
+): FlattenedScan {
   let q = quad;
   if (processing.deskew) {
     const scale = Math.min(1, DESKEW_PROBE_EDGE / Math.max(width, height));
@@ -129,7 +156,8 @@ export function processedPage(
     if (theta !== 0) q = deskewedQuad(quad, theta, width, height);
   }
   const flat = warpToRect(image, q, width, height);
-  return enhancePage(flat, processing.enhance ?? "original");
+  const gutterX = processing.splitSpreads ? detectGutter(flat) : null;
+  return { page: enhancePage(flat, processing.enhance ?? "original"), gutterX };
 }
 
 /**
@@ -231,8 +259,17 @@ export async function scanPagesToPdf(
     // avoid.
     const image = typeof page.image === "function" ? await page.image() : page.image;
     const { width, height } = cappedOutputSize(page.quad, image.width, image.height);
-    const flat = processedPage(image, page.quad, width, height, processing);
-    encoded.push({ jpeg: await encodeJpeg(flat), width, height });
+    const { page: flat, gutterX } = flattenScanPage(image, page.quad, width, height, processing);
+    if (gutterX !== null) {
+      // An open book saves as the two pages it always was, left then right —
+      // reading order. Sizes diverge from the pre-split `width` here on purpose;
+      // pageSizes reports what was actually written.
+      const { left, right } = splitAt(flat, gutterX);
+      encoded.push({ jpeg: await encodeJpeg(left), width: left.width, height: left.height });
+      encoded.push({ jpeg: await encodeJpeg(right), width: right.width, height: right.height });
+    } else {
+      encoded.push({ jpeg: await encodeJpeg(flat), width, height });
+    }
   }
 
   return {

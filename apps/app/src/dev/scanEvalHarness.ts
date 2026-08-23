@@ -21,7 +21,8 @@
  */
 import type { Pt, Quad, RgbaImage } from "../library/scan/geom.ts";
 import { detectPageQuad } from "../library/scan/detectPage.ts";
-import { cappedOutputSize, processedPage } from "../library/scan/pipeline.ts";
+import { cappedOutputSize, flattenScanPage, processedPage } from "../library/scan/pipeline.ts";
+import { glareFraction } from "../library/scan/glare.ts";
 import { sharpnessScore } from "../library/scan/sharpness.ts";
 
 /** Mirrors ScanCapture's working scales — the calibration contract. */
@@ -36,6 +37,10 @@ interface PhotoReport {
   ms: { detect: number; document: number; color: number };
   /** sharpness of the original and of re-blurred variants (radius 1..4). */
   sharp: (number | null)[];
+  /** clipped-highlight fraction of the page region (glare gate input). */
+  glare: number;
+  /** fold x (px in the flattened page) when the spread detector fired. */
+  gutterX: number | null;
 }
 
 interface EvalResult {
@@ -150,9 +155,10 @@ async function evalPhoto(url: string, name: string): Promise<{ panel: HTMLCanvas
 
   const size = cappedOutputSize(quad, capture.width, capture.height);
   const t1 = performance.now();
-  const doc = processedPage(capture, quad, size.width, size.height, {
+  const { page: doc, gutterX } = flattenScanPage(capture, quad, size.width, size.height, {
     deskew: true,
     enhance: "document",
+    splitSpreads: true,
   });
   const tDoc = performance.now() - t1;
   const t2 = performance.now();
@@ -170,6 +176,7 @@ async function evalPhoto(url: string, name: string): Promise<{ panel: HTMLCanvas
     : undefined;
   const sharp: (number | null)[] = [sharpnessScore(prev, prevQuad)];
   for (const r of [1, 2, 3, 4]) sharp.push(sharpnessScore(blurRgba(prev, r), prevQuad));
+  const glare = glareFraction(prev, prevQuad);
 
   // Compose: photo+quad | original warp | document finish | color finish.
   const H = 460;
@@ -190,7 +197,9 @@ async function evalPhoto(url: string, name: string): Promise<{ panel: HTMLCanvas
     `${name} — detected: ${workQuad ? "yes" : "NO (full frame)"} · sharp ${s0} (blur1..4: ${sharp
       .slice(1)
       .map((s) => (s === null ? "null" : s!.toFixed(2)))
-      .join(" ")}) · detect ${tDetect.toFixed(0)}ms doc ${tDoc.toFixed(0)}ms`,
+      .join(" ")}) · glare ${(glare * 100).toFixed(1)}% · ${
+      gutterX !== null ? `FOLD @ ${(gutterX / size.width).toFixed(2)}` : "no fold"
+    } · detect ${tDetect.toFixed(0)}ms doc ${tDoc.toFixed(0)}ms`,
     pad,
     17,
   );
@@ -202,6 +211,20 @@ async function evalPhoto(url: string, name: string): Promise<{ panel: HTMLCanvas
     ctx.fillText(label, x, cap + pad + H + 16);
     ctx.fillStyle = "#eee";
   };
+
+  if (gutterX !== null) {
+    // Mark the fold on the document panel the way the capture preview does.
+    const xi = Math.max(1, Math.min(doc.width - 2, Math.round(gutterX)));
+    for (let y = 0; y < doc.height; y++) {
+      if (y % 16 >= 10) continue;
+      for (let dx = -1; dx <= 1; dx++) {
+        const i = (y * doc.width + xi + dx) * 4;
+        doc.data[i] = 64;
+        doc.data[i + 1] = 140;
+        doc.data[i + 2] = 255;
+      }
+    }
+  }
 
   const photoCanvas = toCanvas(capture);
   {
@@ -227,6 +250,8 @@ async function evalPhoto(url: string, name: string): Promise<{ panel: HTMLCanvas
       outH: size.height,
       ms: { detect: Math.round(tDetect), document: Math.round(tDoc), color: Math.round(tColor) },
       sharp,
+      glare,
+      gutterX,
     },
   };
 }

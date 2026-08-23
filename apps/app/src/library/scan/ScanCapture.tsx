@@ -92,6 +92,7 @@ import { orderCorners } from "./perspective.ts";
 import { detectPageQuad } from "./detectPage.ts";
 import type { EnhanceMode } from "./enhance.ts";
 import { BLURRY_BELOW, sharpnessScore } from "./sharpness.ts";
+import { GLARY_ABOVE, glareFraction } from "./glare.ts";
 import {
   containRect,
   dragToNorm,
@@ -101,7 +102,7 @@ import {
 } from "./stageLayout.ts";
 import { CameraStage } from "./CameraStage.tsx";
 import {
-  processedPage,
+  flattenScanPage,
   scanPagesToPdf,
   scannedPdfMeta,
   type ScanPage,
@@ -309,6 +310,26 @@ interface FlatPreview {
   dataUrl: string;
   width: number;
   height: number;
+  /** Fraction of the width where a book fold was found, or null — drives the
+   *  split chip and the dashed fold line drawn into the preview. */
+  gutterFrac: number | null;
+}
+
+/** Draw the dashed fold indicator into preview pixels — drawn INTO the bitmap
+ *  rather than overlaid in CSS, because the preview letterboxes with
+ *  object-fit and a CSS overlay would need the letterbox geometry to agree;
+ *  pixels can't disagree with themselves. */
+function drawFoldLine(img: RgbaImage, x: number): void {
+  const xi = Math.max(1, Math.min(img.width - 2, Math.round(x)));
+  for (let y = 0; y < img.height; y++) {
+    if (y % 16 >= 10) continue;
+    for (let dx = -1; dx <= 1; dx++) {
+      const i = (y * img.width + xi + dx) * 4;
+      img.data[i] = 64;
+      img.data[i + 1] = 140;
+      img.data[i + 2] = 255;
+    }
+  }
 }
 
 /**
@@ -599,22 +620,34 @@ export function ScanCapture({
    */
   const [enhanceMode, setEnhanceMode] = useState<EnhanceMode>("document");
   /**
-   * The blur verdict for the CURRENT photo, keyed by its data URL so a retake
-   * re-judges and an unrelated re-render doesn't. `dismissed` is per-photo too:
-   * "Keep" means "keep THIS shot", not "stop warning me about blur".
+   * The capture-quality verdict for the CURRENT photo — blur (sharpness.ts) and
+   * glare (glare.ts), the two defects that are cheap to fix while the paper is
+   * still on the desk and expensive-to-impossible after. Keyed by the photo's
+   * data URL so a retake re-judges and an unrelated re-render doesn't;
+   * `dismissed` is per-photo too: "Keep" means "keep THIS shot", not "stop
+   * warning me".
    *
    * Judged once per photo, on the preview-scale decode the flattened preview
-   * already pays for — that scale is part of `sharpnessScore`'s calibration
-   * contract (see sharpness.ts), which is why this does not score the full-res
-   * photo or the detector's 256px copy.
+   * already pays for — that scale is part of both metrics' calibration contract
+   * (see sharpness.ts), which is why this does not score the full-res photo or
+   * the detector's 256px copy.
    */
-  const [blurWarn, setBlurWarn] = useState<{ url: string; score: number; dismissed: boolean } | null>(
-    null,
-  );
-  const blurJudgedRef = useRef<string | null>(null);
+  const [shotWarn, setShotWarn] = useState<{
+    url: string;
+    blurry: boolean;
+    glary: boolean;
+    dismissed: boolean;
+  } | null>(null);
+  const shotJudgedRef = useRef<string | null>(null);
+  /**
+   * Save an open book as its two pages, when the fold is confidently found.
+   * On by default — the split is the thing the user almost always wants, the
+   * chip (shown only when a fold IS found) is the veto.
+   */
+  const [splitSpreads, setSplitSpreads] = useState(true);
   /** The SAME processing Save applies, given to the preview — see `processedPage`'s
    *  contract: the preview that computes its own finishing is the historical bug. */
-  const processing: ScanProcessing = { enhance: enhanceMode, deskew: true };
+  const processing: ScanProcessing = { enhance: enhanceMode, deskew: true, splitSpreads };
   /** The decoded, downscaled source for the preview warp, cached per photo so that a
    *  corner drag re-warps (cheap) without re-decoding (not cheap). */
   const flatSrcRef = useRef<{ dataUrl: string; pixels: RgbaImage } | null>(null);
@@ -652,22 +685,29 @@ export function ScanCapture({
           // quad with a downscaled image would move the principal point and quietly
           // produce a different shape from the one Save will produce.
           const srcQuad = toSourceQuad(quad, src.width, src.height);
-          if (blurJudgedRef.current !== shotUrl) {
-            blurJudgedRef.current = shotUrl;
+          if (shotJudgedRef.current !== shotUrl) {
+            shotJudgedRef.current = shotUrl;
             const score = sharpnessScore(src, srcQuad);
-            setBlurWarn(
-              score !== null && score < BLURRY_BELOW
-                ? { url: shotUrl, score, dismissed: false }
-                : null,
-            );
+            const glare = glareFraction(src, srcQuad);
+            const blurry = score !== null && score < BLURRY_BELOW;
+            const glary = glare > GLARY_ABOVE;
+            setShotWarn(blurry || glary ? { url: shotUrl, blurry, glary, dismissed: false } : null);
           }
           const size = previewOutputSize(srcQuad, src.width, src.height);
-          const warped = processedPage(src, srcQuad, size.width, size.height, processing);
+          // Detection always runs (splitSpreads: true) so the chip can offer the
+          // split even while it is toggled off; the TOGGLE decides only whether
+          // the fold line is drawn here and whether Save actually splits.
+          const { page: warped, gutterX } = flattenScanPage(src, srcQuad, size.width, size.height, {
+            ...processing,
+            splitSpreads: true,
+          });
           if (cancelled) return;
+          if (gutterX !== null && splitSpreads) drawFoldLine(warped, gutterX);
           setFlat({
             dataUrl: pixelsToDataUrl(warped, 0.8),
             width: size.width,
             height: size.height,
+            gutterFrac: gutterX !== null ? gutterX / size.width : null,
           });
           setFlatError(false);
         } catch {
@@ -685,9 +725,9 @@ export function ScanCapture({
       cancelled = true;
       window.clearTimeout(timer);
     };
-    // `enhanceMode` and not `processing`: the object is rebuilt every render, and
-    // depending on it would re-warp the preview on every unrelated state change.
-  }, [phase, shotUrl, shot, quad, enhanceMode]);
+    // `enhanceMode`/`splitSpreads` and not `processing`: the object is rebuilt
+    // every render, and depending on it would re-warp on every unrelated change.
+  }, [phase, shotUrl, shot, quad, enhanceMode, splitSpreads]);
 
   const onHandleDown = (i: number) => (e: ReactPointerEvent<SVGCircleElement>) => {
     const el = stageRef.current;
@@ -988,9 +1028,9 @@ export function ScanCapture({
       */}
       {phase === "editing" &&
         shot &&
-        blurWarn &&
-        !blurWarn.dismissed &&
-        blurWarn.url === shot.dataUrl && (
+        shotWarn &&
+        !shotWarn.dismissed &&
+        shotWarn.url === shot.dataUrl && (
           <div
             role="alert"
             style={{
@@ -1007,7 +1047,11 @@ export function ScanCapture({
             }}
           >
             <span style={{ flex: 1 }}>
-              This shot looks blurry — it may be hard to read once saved.
+              {shotWarn.blurry && shotWarn.glary
+                ? "This shot looks blurry, and light is reflecting off the page — a retake will read much better."
+                : shotWarn.blurry
+                  ? "This shot looks blurry — it may be hard to read once saved."
+                  : "Light is reflecting off the page and washing it out — tilt the phone or turn from the light."}
             </span>
             <button type="button" className="tonal" style={pill} onClick={discardShot}>
               Retake
@@ -1016,7 +1060,7 @@ export function ScanCapture({
               type="button"
               className="tonal"
               style={pill}
-              onClick={() => setBlurWarn((b) => (b ? { ...b, dismissed: true } : b))}
+              onClick={() => setShotWarn((b) => (b ? { ...b, dismissed: true } : b))}
             >
               Keep
             </button>
@@ -1175,6 +1219,28 @@ export function ScanCapture({
                   {label}
                 </button>
               ))}
+              {/* Only offered when a fold was actually found — a page that isn't
+                  an open book never shows it. Save splits along the dashed line. */}
+              {flat?.gutterFrac != null && (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={splitSpreads}
+                  disabled={phase !== "editing"}
+                  onClick={() => setSplitSpreads((v) => !v)}
+                  style={{
+                    padding: "6px 14px",
+                    borderRadius: 999,
+                    border: splitSpreads ? "1px solid #8fc1ff" : "1px solid rgba(255,255,255,0.35)",
+                    background: splitSpreads ? "rgba(64,140,255,0.28)" : "rgba(0,0,0,0.55)",
+                    color: splitSpreads ? "#cfe4ff" : "#eee",
+                    font: "inherit",
+                    fontSize: 13,
+                  }}
+                >
+                  {splitSpreads ? "Splits into 2 pages" : "Keep as 1 page"}
+                </button>
+              )}
             </div>
           </div>
         )}
