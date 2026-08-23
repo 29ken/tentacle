@@ -152,6 +152,52 @@ describe("enhancePage color mode", () => {
   });
 });
 
+describe("enhancePage color mode — cast removal", () => {
+  it("takes the lamp's cast out: warm-lit paper comes back neutral white", () => {
+    // Paper (240,215,185 — a tungsten-warm rendering of white) under a lamp
+    // falloff, with staff lines. Verified against the eval harness finding that
+    // luma-only division left the paper cream.
+    const img = makeImage(W, H, (x, y) => {
+      const ink = y % 24 < 2;
+      const light = 1 - (0.45 * x) / (W - 1);
+      const [r, g, b] = ink ? [50, 45, 40] : [240, 215, 185];
+      return [Math.round(r * light), Math.round(g * light), Math.round(b * light)];
+    });
+    const out = enhancePage(img, "color");
+    for (const x of [30, 290]) {
+      const i = (paperRow(120) * W + x) * 4;
+      const [r, g, b] = [out.data[i], out.data[i + 1], out.data[i + 2]];
+      expect(Math.min(r, g, b), `paper at ${x}`).toBeGreaterThanOrEqual(235);
+      expect(Math.abs(r - b), `neutrality at ${x}`).toBeLessThanOrEqual(14);
+    }
+  });
+});
+
+describe("enhancePage document mode — paperless guard", () => {
+  it("does not stretch a pageless dark scene into bold fake texture", () => {
+    // A dark book cover with sensor noise — the eval's himnos-hymnal case. The
+    // flatbed stretch must NOT fire: output stays recognisably dark.
+    const img = makeImage(W, H, (x, y) => {
+      const noise = (((x * 73856093) ^ (y * 19349663)) % 25) - 12;
+      const v = Math.max(0, Math.min(255, 38 + noise));
+      return [v, v, v];
+    });
+    const out = enhancePage(img, "document");
+    let bright = 0;
+    for (let i = 0; i < W * H; i++) if (out.data[i * 4] > 210) bright++;
+    // Under the old behaviour the p2→black + white stretch pushed a large share
+    // of the noise to near-white; the guard keeps that population marginal.
+    expect(bright / (W * H)).toBeLessThanOrEqual(0.02);
+  });
+
+  it("still gives a genuinely shadowed PAGE the full flatbed treatment", () => {
+    // The guard must key on paper presence, not overall dimness: this page's lit
+    // side proves there is paper, so the stretch still runs.
+    const out = enhancePage(shadowedPage(), "document");
+    expect(grayAt(out, W - 12, paperRow(60))).toBeGreaterThanOrEqual(245);
+  });
+});
+
 describe("enhancePage original mode", () => {
   it("returns the input untouched", () => {
     const img = shadowedPage();
