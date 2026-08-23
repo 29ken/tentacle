@@ -10,6 +10,12 @@ build/
 *.log
 .DS_Store
 
+# Patch residue — failed hunks and backups from git apply/patch (see CLAUDE.md:
+# "Don't commit runtime/generated artifacts")
+*.rej
+*.orig
+*.patch
+
 # Local env files (Vite) — keep .env.example, never commit real DSNs/keys
 .env
 .env.local

@@ -28,11 +28,17 @@ export default defineConfig({
         // parse on every cold launch. Given its own chunk it drops out of the boot
         // preload entirely and loads on the first sign-in/up/out instead, which is
         // already waiting on a network token exchange.
+        // three.js is the same case as Firebase: reached only through SkinHome's
+        // lazy den/ceremony import (~360 kB minified of 3D engine for a screen
+        // most launches never open), so it must not ride "vendor" into the boot
+        // preload. The trailing-slash match keeps a future three-* package
+        // (three-stdlib and friends) from being swept in by name.
         manualChunks(id) {
           if (!id.includes("node_modules")) return undefined;
           if (id.includes("opensheetmusicdisplay")) return "osmd";
           if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return "react";
           if (/[\\/]node_modules[\\/](@firebase|firebase)[\\/]/.test(id)) return "firebase";
+          if (/[\\/]node_modules[\\/]three[\\/]/.test(id)) return "three";
           return "vendor";
         },
       },
