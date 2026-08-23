@@ -337,8 +337,10 @@ export interface DerivedSizeInfo {
 
 /** What a shell can ask of the reader imperatively. */
 export interface ScoreViewHandle {
-  /** Scroll so page `index` (0-based) tops the viewport — the filmstrip's tap-to-jump. */
-  scrollToPage(index: number): void;
+  /** Scroll so page `index` (0-based) tops the viewport — the filmstrip's tap-to-jump.
+   *  `instant` teleports instead of gliding: the strip is a scrubber, so its jumps skip the
+   *  page-turn animation entirely. */
+  scrollToPage(index: number, instant?: boolean): void;
   /**
    * Open the page-turns editor (the immersive shell has no inline toolbar to reach it).
    * Safe to call before pagination has settled — the panel appears once the layout's
@@ -1367,7 +1369,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   useImperativeHandle(
     ref,
     () => ({
-      scrollToPage(index: number) {
+      scrollToPage(index: number, instant = false) {
         const wrap = wrapRef.current;
         const origins = frozenRef.current?.pageOrigins;
         if (!wrap || !origins || origins.length === 0) return;
@@ -1386,7 +1388,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
             ? pageTopFor(i, ph, origins.length)
             : readScroll(wrap);
         dbg({ jump: { i, top: Math.round(to), n: origins.length, st: Math.round(readScroll(wrap)) } });
-        wrap.scrollTo(horiz ? { left: to, behavior: "smooth" } : { top: to, behavior: "smooth" });
+        const behavior: ScrollBehavior = instant ? "auto" : "smooth";
+        wrap.scrollTo(horiz ? { left: to, behavior } : { top: to, behavior });
       },
       openPageTurns() {
         setShowBreaks(true);

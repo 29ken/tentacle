@@ -826,11 +826,12 @@ export function FullscreenScore({
   /**
    * Jump to a 1-based page — a bookmark hop or a filmstrip tap. Stops playback first: the cursor's
    * auto-follow would yank the jump straight back, so without this the tap looks like it did
-   * nothing. Whichever reader is mounted takes it.
+   * nothing. Whichever reader is mounted takes it. `warp` (the filmstrip) teleports instead of
+   * gliding — the strip is a scrubber, whatever the page-turn animation is set to.
    */
-  const goToPage = (n: number): void => {
+  const goToPage = (n: number, warp = false): void => {
     if (playingRef.current) listenRef.current?.stop();
-    (perPage ? perPageRef.current : scoreRef.current)?.scrollToPage(n - 1);
+    (perPage ? perPageRef.current : scoreRef.current)?.scrollToPage(n - 1, warp);
   };
 
   // --- filmstrip thumbnails ------------------------------------------------------------
@@ -1748,7 +1749,7 @@ export function FullscreenScore({
                     style={thumbTileStyle(onScreen)}
                     // `goToPage` stops playback first: a jump mid-playback would be yanked straight
                     // back by the cursor follow, so the tap would look like it did nothing.
-                    onClick={() => goToPage(i + 1)}
+                    onClick={() => goToPage(i + 1, true)}
                   >
                     {thumbs[i] ? (
                       <img src={thumbs[i]} alt="" style={thumbImgStyle} draggable={false} />

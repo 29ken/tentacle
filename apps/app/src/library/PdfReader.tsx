@@ -2021,7 +2021,10 @@ export function PdfReader({
     return step > 0 ? Math.round(offset / step) : 0;
   };
 
-  const goToPage = (n: number): void => {
+  // `warp` is the filmstrip's tap-to-jump: the strip is a scrubber, so it teleports — no flip
+  // leaf, no glide — whatever the page-turn animation is set to. The setting governs page TURNS;
+  // a scrub through the strip is navigation, not a turn.
+  const goToPage = (n: number, warp = false): void => {
     const host = hostRef.current;
     if (!host) return;
     settleTargetRef.current = null;
@@ -2032,13 +2035,12 @@ export function PdfReader({
     const at = axisHorizontalRef.current ? host.scrollLeft : host.scrollTop;
     // A jump that lands where we already are (tapping the current page's thumbnail) is not a turn:
     // a leaf sweeping over a page that never changed reads as a glitch.
-    if (pageAnim === "book" && Math.abs(target - at) > 1) {
+    if (!warp && pageAnim === "book" && Math.abs(target - at) > 1) {
       if (flipRef.jump(slotAt(at), screen, target)) return;
     }
+    const behavior: ScrollBehavior = warp ? "auto" : turnBehavior;
     host.scrollTo(
-      axisHorizontalRef.current
-        ? { left: target, behavior: turnBehavior }
-        : { top: target, behavior: turnBehavior },
+      axisHorizontalRef.current ? { left: target, behavior } : { top: target, behavior },
     );
   };
 
@@ -5469,7 +5471,7 @@ export function PdfReader({
               aria-label={`Page ${n}`}
               aria-current={onScreen}
               style={thumbTileStyle(onScreen, pageGeom[0])}
-              onClick={() => goToPage(n)}
+              onClick={() => goToPage(n, true)}
             >
               {url ? (
                 <img src={url} alt="" style={thumbImgStyle} draggable={false} />
