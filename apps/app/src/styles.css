@@ -1852,6 +1852,182 @@ input[type="file"]::file-selector-button {
   flex: 1;
 }
 
+/* --- Fundamentals: find an exercise (scales/FundamentalsBuilder.tsx) --------
+   The find screen is a lookup, so it borrows the library search's shapes — a
+   full-width box, chip filters, a quiet list — instead of a stack of buttons. */
+/* One finger-scrollable line, never a wall of wrapped pills: the row bleeds to
+   the panel edge (the panel pads 18px inline) so a cut-off chip says "more". */
+.fnd-groups {
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+  overflow-x: auto;
+  margin-inline: -18px;
+  padding-inline: 18px;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.fnd-groups::-webkit-scrollbar {
+  display: none;
+}
+
+.fnd-groups .chip {
+  flex: none;
+}
+
+.fnd-suggested {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+/* A suggestion is a nudge, not a hero card: one pill, one line, the reason
+   compressed to a kind-word ("Next up") instead of a paragraph. */
+.fnd-reco {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 5px 12px;
+  border: none;
+  border-radius: var(--shape-full);
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    transform 240ms var(--spring),
+    border-radius 240ms var(--spring),
+    background 140ms;
+}
+
+.fnd-reco:active {
+  transform: scale(0.96);
+  border-radius: var(--shape-l);
+}
+
+/* Same rescue as button.tonal: the dark secondary-container fill is
+   near-invisible on the dark surface without an edge. */
+html.dark .fnd-reco {
+  border: 1px solid var(--md-outline-variant);
+}
+
+.fnd-reco-kind {
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  opacity: 0.7;
+}
+
+.fnd-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* One exercise, one line: name left, its heading right — the same quiet card
+   surface as .library-card, packed for a forty-row list. */
+.fnd-row {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--md-surface-container-low);
+  border: none;
+  border-radius: var(--shape-m);
+  color: var(--md-on-surface);
+  text-align: left;
+  font-size: 0.92rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    transform 240ms var(--spring),
+    border-radius 240ms var(--spring),
+    box-shadow 200ms var(--emph),
+    background 140ms;
+}
+
+@media (hover: hover) {
+  .fnd-row:hover {
+    background: var(--md-surface-container);
+    box-shadow: var(--elev-1);
+  }
+}
+
+.fnd-row:active {
+  transform: scale(0.985);
+  border-radius: var(--shape-l);
+}
+
+.fnd-row-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.fnd-row-group {
+  flex: none;
+  font-size: 0.72rem;
+  color: var(--md-on-surface-variant);
+}
+
+/* Coming back from a sheet shows which row (or pill) made it. */
+.fnd-reco.selected,
+.fnd-row.selected {
+  outline: 2px solid var(--md-primary);
+  outline-offset: -2px;
+}
+
+/* The escape hatch reads as "make a new one": dashed edge, no fill. It lights
+   up when a search comes back empty — the moment it stops being advanced. */
+.fnd-build {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  background: none;
+  border: 1.5px dashed var(--md-outline-variant);
+  border-radius: var(--shape-m);
+  color: var(--md-on-surface);
+  text-align: left;
+  font-size: 0.92rem;
+  cursor: pointer;
+  transition:
+    transform 240ms var(--spring),
+    background 140ms,
+    border-color 140ms;
+}
+
+@media (hover: hover) {
+  .fnd-build:hover {
+    background: var(--md-surface-container-low);
+  }
+}
+
+.fnd-build:active {
+  transform: scale(0.985);
+}
+
+.fnd-build .hint {
+  margin: 0;
+}
+
+.fnd-build.selected {
+  border-style: solid;
+  border-color: var(--md-primary);
+}
+
 /* ----------------------------------------------------------------------------
    8. TUNER
    -------------------------------------------------------------------------- */
