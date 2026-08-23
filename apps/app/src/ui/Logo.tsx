@@ -6,9 +6,9 @@
  * reads as a sticker edge on the light surfaces — so ONE asset serves both
  * themes and there is no light/dark pair to keep in sync.
  *
- * It's a raster, so the stroke-dash "ink-in" the old spiral used is gone; the
- * boot and welcome entrances now fade/scale the image on the same timing
- * variables, which is what keeps them in step with BOOT_TIMING in App.tsx.
+ * It's a raster, so the stroke-dash "ink-in" the old spiral used cannot apply —
+ * there is no stroke to draw. The boot and welcome logos simply appear; the rest
+ * of the boot ceremony (the word, the veil) still runs on BOOT_TIMING in App.tsx.
  */
 import octopus from "./octopus.png";
 
