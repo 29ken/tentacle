@@ -3,6 +3,7 @@ import type { Pt, Quad, RgbaImage } from "./geom.ts";
 import {
   MAX_EDGE,
   cappedOutputSize,
+  processedPage,
   scanPagesToPdf,
   scannedPdfMeta,
   type JpegEncoder,
@@ -483,5 +484,97 @@ describe("scannedPdfMeta", () => {
       expect(box.width).toBeCloseTo(Number(m![1]), 2);
       expect(box.height).toBeCloseTo(Number(m![2]), 2);
     }
+  });
+});
+
+describe("processedPage / ScanProcessing", () => {
+  /** A page under a lamp: bright paper on the left, shadowed on the right, staff
+   *  lines throughout, drawn skewed by `skewDeg` — the photo this feature exists for. */
+  function musicPhoto(width: number, height: number, skewDeg: number): RgbaImage {
+    const t = Math.tan((skewDeg * Math.PI) / 180);
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const phase = ((((y - x * t) % 26) + 26) % 26);
+        const reflect = phase < 2 ? 40 : 240;
+        const light = 1 - (0.5 * x) / (width - 1);
+        const v = Math.round(reflect * light);
+        const i = (y * width + x) * 4;
+        data[i] = v;
+        data[i + 1] = v;
+        data[i + 2] = v;
+        data[i + 3] = 255;
+      }
+    }
+    return { width, height, data };
+  }
+
+  const gray = (img: RgbaImage, x: number, y: number) => img.data[(y * img.width + x) * 4];
+
+  it("is exactly the plain warp when no processing is asked for", () => {
+    const img = musicPhoto(320, 240, 1.2);
+    const a = processedPage(img, rectQuad(320, 240), 320, 240);
+    const b = processedPage(img, rectQuad(320, 240), 320, 240, { enhance: "original" });
+    expect(a.data).toEqual(b.data);
+  });
+
+  it("deskew leaves an undecided page bit-identical to deskew:false", () => {
+    // Flat grey offers the estimator nothing; theta must come back 0 and the quad
+    // rewrite must be skipped entirely, not applied at some tiny angle.
+    const img = image(320, 240);
+    const off = processedPage(img, rectQuad(320, 240), 320, 240, {});
+    const on = processedPage(img, rectQuad(320, 240), 320, 240, { deskew: true });
+    expect(on.data).toEqual(off.data);
+  });
+
+  it("deskew + document enhance turns the lamp-lit skewed photo into a level white scan", () => {
+    const img = musicPhoto(640, 480, 1.6);
+    const out = processedPage(img, rectQuad(640, 480), 640, 480, {
+      deskew: true,
+      enhance: "document",
+    });
+
+    // Shadow deleted: paper near-white on BOTH sides (sampled between lines).
+    const paperY = (y: number) => {
+      for (let yy = y; ; yy++) {
+        let paper = true;
+        for (const x of [40, 600]) if (gray(out, x, yy) < 200) paper = false;
+        if (paper) return yy;
+      }
+    };
+    const py = paperY(100);
+    expect(gray(out, 40, py)).toBeGreaterThanOrEqual(240);
+    expect(gray(out, 600, py)).toBeGreaterThanOrEqual(240);
+
+    // Levelled: a line's darkest row on the left matches the right within ~2px
+    // (uncorrected 1.6° across 420px would drift ~12px).
+    const darkRow = (x: number) => {
+      let best = -1;
+      let bestV = 256;
+      for (let y = 200; y < 260; y++) {
+        if (gray(out, x, y) < bestV) {
+          bestV = gray(out, x, y);
+          best = y;
+        }
+      }
+      return best;
+    };
+    expect(Math.abs(darkRow(110) - darkRow(530))).toBeLessThanOrEqual(2);
+  });
+
+  it("scanPagesToPdf hands the ENCODER the processed pixels but keeps the geometry", async () => {
+    const { encode, sizes } = fakeEncoder();
+    const img = musicPhoto(320, 240, 0);
+    const pages = [{ image: img, quad: rectQuad(320, 240) }];
+
+    const plain = await scanPagesToPdf(pages, encode);
+    const enhanced = await scanPagesToPdf(pages, encode, { enhance: "document", deskew: true });
+
+    // Processing must never change the page's size or the PDF's shape…
+    expect(enhanced.pageSizes).toEqual(plain.pageSizes);
+    expect(sizes[0]).toEqual(sizes[1]);
+    // …only its pixels; both results still carry the encoder's bytes.
+    expect(containsBytes(plain.bytes, [0xab, 0xcd, 1])).toBe(true);
+    expect(containsBytes(enhanced.bytes, [0xab, 0xcd, 2])).toBe(true);
   });
 });

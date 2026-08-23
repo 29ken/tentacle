@@ -760,15 +760,6 @@ export function CameraStage({
   const safeLeft = "env(safe-area-inset-left, 0px)";
   const safeRight = "env(safe-area-inset-right, 0px)";
 
-  const chip = {
-    padding: "3px 8px",
-    borderRadius: 999,
-    background: "rgba(0,0,0,0.55)",
-    color: "#fff",
-    fontSize: "0.7rem",
-    lineHeight: 1.3,
-  } as const;
-
   return (
     <div
       ref={rootRef}
@@ -791,8 +782,16 @@ export function CameraStage({
         // context from above and competes with the app chrome directly — at a lower
         // value the nav paints over the shutter and Cancel buttons.
         zIndex: 1100,
+        // The camera app is a black instrument panel, not a themed surface: it never
+        // inherits the app's light mode, so the controls below can hard-code white text
+        // and know it is legible.
+        colorScheme: "dark",
       }}
     >
+      {/* The two things inline styles cannot express and the camera idiom depends on:
+          the shutter's press-down, and the hairline that separates the mode strip. */}
+      <style>{CONTROL_CSS}</style>
+
       <video
         ref={videoRef}
         // All three are required for iOS to play inline instead of taking over the
@@ -825,167 +824,316 @@ export function CameraStage({
             width: fit.width,
             height: fit.height,
             pointerEvents: "none",
+            // An SVG root clips to its own box by default, and this box is exactly the
+            // video rect — so a page detected right up against the frame edge would have
+            // the outline's glow sliced off in a straight line against the letterbox
+            // black, which reads as a rendering fault rather than a page at the edge.
+            overflow: "visible",
           }}
           aria-hidden="true"
         >
           <polygon
             points={quad.map((p) => `${p.x},${p.y}`).join(" ")}
-            fill={locked ? "rgba(56,132,255,0.34)" : "rgba(56,132,255,0.20)"}
-            stroke="#3884ff"
+            // iOS's own document scanner fills the page it has found with system blue
+            // rather than merely outlining it, and the fill is what makes the detection
+            // readable at a glance from arm's length — a 2px outline on a busy sheet of
+            // music is easy to lose among the staff lines. It deepens on lock so the
+            // moment the shutter is about to fire is visible in the subject, not only in
+            // the status text nobody is looking at while aiming.
+            //
+            // KEPT DELIBERATELY FAINT. The page under it is the thing being framed, and
+            // the user is checking that the whole sheet is in shot and the print is sharp
+            // — both judgements made THROUGH this fill. At the ~0.26 first tried here a
+            // white page reads as a solid blue rectangle with the staves barely visible,
+            // which hides the very thing the outline exists to help them get right.
+            fill={locked ? "rgba(10,132,255,0.24)" : "rgba(10,132,255,0.13)"}
+            stroke={IOS_BLUE}
             // The viewBox is a unit square stretched to a non-square rect, so any
             // geometric stroke width would be scaled unevenly. vectorEffect takes the
             // stroke out of that transform entirely and gives a constant on-screen weight.
             strokeWidth={locked ? 3 : 2}
             vectorEffect="non-scaling-stroke"
             strokeLinejoin="round"
+            // No drop-shadow glow here, deliberately: a shadow cast by a TRANSLUCENT shape
+            // is painted behind the shape and then shows through it, so a glow tuned to
+            // look right at the border also darkens the whole fill — which is how the
+            // first version ended up hiding the page it was outlining.
             style={{ transition: "fill 120ms linear" }}
           />
         </svg>
       )}
 
-      {/* Top chips: which page is being shot, and what the camera is actually delivering.
-          The resolution is deliberately on screen — the user is judging sharpness by eye,
-          and it is the one number that separates "soft photo" from "720p stream". */}
+      {/* TOP BAR — the black strip iOS's camera puts above the frame. Cancel sits at the
+          leading edge (where a modal camera's dismiss lives), and the frame size stays on
+          screen but demoted to a dim caption: it is diagnostic, not a control, and at
+          chip weight it competed with the page counter for attention. */}
       <div
         style={{
           position: "absolute",
           top: 0,
           left: 0,
           right: 0,
-          padding: `calc(${safeTop} + 8px) calc(${safeRight} + 10px) 8px calc(${safeLeft} + 10px)`,
-          display: "flex",
-          gap: 6,
-          flexWrap: "wrap",
-          alignItems: "flex-start",
-          pointerEvents: "none",
+          padding: `calc(${safeTop} + 6px) calc(${safeRight} + 14px) 8px calc(${safeLeft} + 14px)`,
+          background: "linear-gradient(to bottom, rgba(0,0,0,0.75), rgba(0,0,0,0))",
+          display: "grid",
+          gridTemplateColumns: "1fr auto 1fr",
+          alignItems: "center",
+          gap: 8,
         }}
       >
-        {pageCount > 0 && <span style={chip}>Page {pageCount + 1}</span>}
-        {frame.w > 0 && (
-          <span style={chip}>
-            {frame.w}×{frame.h}
-            {stillCapture ? " · full still" : ""}
-          </span>
-        )}
+        <button
+          type="button"
+          className="scan-cam-plain"
+          onClick={onCancel}
+          style={{ justifySelf: "start", fontSize: "1rem", padding: "6px 2px" }}
+        >
+          {/* "Back" once pages exist: with a session in hand this returns to the page
+              list, and calling it Cancel next to the scanner's real (destructive) Cancel
+              is how a user taps away five captured pages meaning only to stop shooting. */}
+          {pageCount > 0 ? "Back" : "Cancel"}
+        </button>
+
+        <span
+          style={{
+            display: "grid",
+            justifyItems: "center",
+            gap: 1,
+            lineHeight: 1.25,
+            textAlign: "center",
+          }}
+        >
+          {pageCount > 0 && (
+            <span style={{ color: "#fff", fontSize: "0.82rem", fontWeight: 600 }}>
+              Page {pageCount + 1}
+            </span>
+          )}
+          {/* Kept on screen deliberately (see the module note): the user is judging
+              sharpness by eye, and this is the one number that separates "soft photo"
+              from "720p stream". */}
+          {frame.w > 0 && (
+            <span
+              style={{
+                color: "rgba(255,255,255,0.55)",
+                fontSize: "0.62rem",
+                letterSpacing: "0.02em",
+                fontVariantNumeric: "tabular-nums",
+              }}
+            >
+              {frame.w}×{frame.h}
+              {stillCapture ? " · full still" : ""}
+            </span>
+          )}
+        </span>
+
+        {/* Balances the grid so the caption sits on the true centre line rather than
+            being pushed off it by Cancel's width. */}
+        <span aria-hidden="true" />
       </div>
 
-      {/* Everything interactive lives in one bottom bar, inside the safe area. */}
+      {/* BOTTOM PANEL — solid black, the way iOS's camera separates its controls from the
+          frame instead of floating them over it. A gradient here would leave the shutter
+          sitting on live video, and a white shutter over a white sheet of music is a
+          button you cannot find. */}
       <div
         style={{
           position: "absolute",
           left: 0,
           right: 0,
           bottom: 0,
-          padding: `10px calc(${safeRight} + 12px) calc(${safeBottom} + 12px) calc(${safeLeft} + 12px)`,
-          background: "linear-gradient(to top, rgba(0,0,0,0.78), rgba(0,0,0,0))",
+          padding: `12px calc(${safeRight} + 12px) calc(${safeBottom} + 10px) calc(${safeLeft} + 12px)`,
+          background: "#000",
           display: "grid",
-          gap: 10,
+          gap: 12,
           justifyItems: "center",
         }}
       >
-        {/* Status line, plus the hold timer filling. The bar is the "brief visible moment"
-            that stops an automatic shutter feeling random. */}
-        <span
+        {/* The aiming hint, floated ABOVE the panel and over the frame — iOS puts its
+            scanner's instruction on the picture, where the eye already is while framing,
+            not down in the chrome. `bottom: 100%` pins it to the panel's top edge, so it
+            follows the panel when the footer grows instead of being positioned against a
+            height guessed here. */}
+        <div
           aria-live="polite"
           style={{
-            color: "#fff",
-            fontSize: "0.8rem",
-            textAlign: "center",
-            textShadow: "0 1px 2px rgba(0,0,0,0.8)",
+            position: "absolute",
+            bottom: "100%",
+            left: 0,
+            right: 0,
+            display: "flex",
+            justifyContent: "center",
+            paddingBottom: 14,
+            pointerEvents: "none",
           }}
         >
-          {!ready
-            ? "Starting the camera…"
-            : autoCapture
-              ? STATUS_TEXT[status]
-              : status === "searching"
-                ? STATUS_TEXT.searching
-                : "Page found — tap the shutter"}
-        </span>
-        {autoCapture && (
-          <div
+          <span
             style={{
-              width: "min(320px, 70%)",
-              height: 3,
-              borderRadius: 2,
-              background: "rgba(255,255,255,0.25)",
-              overflow: "hidden",
-            }}
-          >
-            <div
-              style={{
-                height: "100%",
-                width: `${Math.round(overlay.progress * 100)}%`,
-                background: locked ? "#7ee787" : "#3884ff",
-                transition: "width 120ms linear",
-              }}
-            />
-          </div>
-        )}
-
-        {/* The manual shutter is never the fallback — it is the primary control, and
-            auto-capture is an accelerator on top of it. */}
-        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-          <button
-            type="button"
-            className="primary"
-            onClick={() => takeShot(false)}
-            disabled={!ready}
-            aria-label="Take photo"
-            style={{ borderRadius: 999, padding: "12px 26px" }}
-          >
-            Shutter
-          </button>
-          <label
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 6,
-              fontSize: "0.78rem",
+              padding: "5px 12px",
+              borderRadius: 999,
+              background: "rgba(0,0,0,0.5)",
+              backdropFilter: "blur(8px)",
+              WebkitBackdropFilter: "blur(8px)",
               color: "#fff",
-              textShadow: "0 1px 2px rgba(0,0,0,0.8)",
+              fontSize: "0.78rem",
+              textAlign: "center",
+              maxWidth: "min(360px, 88vw)",
             }}
           >
-            <input
-              type="checkbox"
-              checked={autoCapture}
-              onChange={(e) => onAutoCaptureChange(e.target.checked)}
-            />
-            Auto
-          </label>
+            {!ready
+              ? "Starting the camera…"
+              : autoCapture
+                ? STATUS_TEXT[status]
+                : status === "searching"
+                  ? STATUS_TEXT.searching
+                  : "Page found — tap the shutter"}
+          </span>
         </div>
 
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center" }}>
-          {/* Kept prominent and LABELLED with what it buys: for dense or dim music the OS
-              sheet's still genuinely beats a preview frame (see the module note), and the
-              trade — losing the live outline — is worth stating rather than discovering. */}
-          <button
-            type="button"
-            className="tonal"
-            style={{ padding: "6px 12px" }}
+        {/* MODE STRIP — the AUTO/MANUAL pair rendered as iOS renders PHOTO/VIDEO: two
+            words, the live one in the camera's yellow. Auto-capture used to be a
+            checkbox labelled "Auto", which said nothing about what the alternative was;
+            as a mode strip both states are named and the current one is unmissable. */}
+        <div
+          role="radiogroup"
+          aria-label="Shutter mode"
+          style={{ display: "flex", alignItems: "center", gap: 22 }}
+        >
+          {(
+            [
+              ["AUTO", true],
+              ["MANUAL", false],
+            ] as const
+          ).map(([label, on]) => (
+            <button
+              key={label}
+              type="button"
+              role="radio"
+              aria-checked={autoCapture === on}
+              className="scan-cam-plain"
+              onClick={() => onAutoCaptureChange(on)}
+              style={{
+                fontSize: "0.66rem",
+                fontWeight: 600,
+                letterSpacing: "0.12em",
+                padding: "4px 2px",
+                color: autoCapture === on ? IOS_YELLOW : "rgba(255,255,255,0.55)",
+                transition: "color 140ms linear",
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {/* CONTROL ROW — the camera's three slots. `1fr auto 1fr` puts the shutter on the
+            screen's true centre line whatever the side buttons weigh, which is the
+            detail that makes a camera feel like the camera. */}
+        <div
+          style={{
+            width: "min(520px, 100%)",
+            display: "grid",
+            gridTemplateColumns: "1fr auto 1fr",
+            alignItems: "center",
+            justifyItems: "center",
+          }}
+        >
+          {/* Leading slot — iOS's photo-library thumbnail, and the same destination. */}
+          <SlotButton
+            caption="Photos"
+            ariaLabel="Choose from photos"
+            onClick={onUsePhotos}
+            square
+          >
+            <PhotosGlyph />
+          </SlotButton>
+
+          {/* THE SHUTTER: a white ring with a white disc inside it, the one control on
+              this screen that should need no label. The hold timer is now the ring that
+              closes around it rather than a progress bar parked elsewhere — the feedback
+              belongs on the thing that is about to fire. */}
+          <div
+            style={{
+              position: "relative",
+              width: SHUTTER_BOX,
+              height: SHUTTER_BOX,
+              display: "grid",
+              placeItems: "center",
+            }}
+          >
+            {autoCapture && (
+              <svg
+                width={SHUTTER_BOX}
+                height={SHUTTER_BOX}
+                viewBox={`0 0 ${SHUTTER_BOX} ${SHUTTER_BOX}`}
+                style={{ position: "absolute", inset: 0, pointerEvents: "none" }}
+                aria-hidden="true"
+              >
+                <circle
+                  cx={SHUTTER_BOX / 2}
+                  cy={SHUTTER_BOX / 2}
+                  r={RING_R}
+                  fill="none"
+                  stroke={IOS_BLUE}
+                  strokeWidth={3}
+                  strokeLinecap="round"
+                  strokeDasharray={RING_C}
+                  strokeDashoffset={RING_C * (1 - overlay.progress)}
+                  // Dash offset starts the arc at 3 o'clock; the rotation puts it at 12,
+                  // so the ring closes the way a clock hand sweeps.
+                  transform={`rotate(-90 ${SHUTTER_BOX / 2} ${SHUTTER_BOX / 2})`}
+                  style={{ transition: "stroke-dashoffset 120ms linear" }}
+                />
+              </svg>
+            )}
+            <button
+              type="button"
+              className="scan-shutter"
+              onClick={() => takeShot(false)}
+              disabled={!ready}
+              aria-label="Take photo"
+              style={{
+                width: SHUTTER_OUTER,
+                height: SHUTTER_OUTER,
+                borderRadius: 999,
+                border: "3px solid #fff",
+                background: "transparent",
+                padding: 0,
+                display: "grid",
+                placeItems: "center",
+                cursor: "pointer",
+                opacity: ready ? 1 : 0.4,
+              }}
+            >
+              <span
+                aria-hidden="true"
+                style={{
+                  display: "block",
+                  width: SHUTTER_INNER,
+                  height: SHUTTER_INNER,
+                  borderRadius: 999,
+                  // Blue at the instant of an automatic capture, so the shutter itself
+                  // shows the shot being taken — otherwise an auto-fire looks like the
+                  // app did something on its own. Gated on AUTO as well as the lock:
+                  // detection still reaches "locked" in manual mode (it simply does not
+                  // fire), so keying on the lock alone left the shutter sitting blue
+                  // whenever a page was in view, promising a capture that never came.
+                  background: autoCapture && locked ? IOS_BLUE : "#fff",
+                  transition: "background 120ms linear",
+                }}
+              />
+            </button>
+          </div>
+
+          {/* Trailing slot — where iOS puts the camera flip. There is nothing to flip on
+              a page scanner, so it holds the handoff to the OS camera sheet, captioned
+              with what that buys (see the module note): for dense or dim music its ~12MP
+              still genuinely beats anything reachable from a preview stream. */}
+          <SlotButton
+            caption="Sharper"
+            ariaLabel="System camera — sharper, no live outline"
             onClick={onUseSystemCamera}
           >
-            System camera (sharper)
-          </button>
-          <button
-            type="button"
-            className="tonal"
-            style={{ padding: "6px 12px" }}
-            onClick={onUsePhotos}
-          >
-            Choose from photos
-          </button>
-          {/* "Back" once pages exist: with a session in hand this returns to the page list,
-              and calling it Cancel next to the scanner's real (destructive) Cancel is how a
-              user taps away five captured pages meaning only to stop shooting. */}
-          <button
-            type="button"
-            className="tonal"
-            style={{ padding: "6px 12px" }}
-            onClick={onCancel}
-          >
-            {pageCount > 0 ? "Back" : "Cancel"}
-          </button>
+            <CameraGlyph />
+          </SlotButton>
         </div>
 
         {footer}
@@ -998,5 +1146,137 @@ export function CameraStage({
         />
       )}
     </div>
+  );
+}
+
+/** iOS system blue (dark appearance) — the colour the OS itself outlines a detected
+ *  document in, which is why the scanner reads as native rather than merely blue. */
+const IOS_BLUE = "#0a84ff";
+
+/** The camera app's yellow, used for the live entry in the mode strip and nowhere else. */
+const IOS_YELLOW = "#ffd60a";
+
+/** Shutter geometry. The ring box is larger than the button so the auto-capture arc has
+ *  clear air around the white ring instead of sitting on it. */
+const SHUTTER_OUTER = 68;
+const SHUTTER_INNER = 54;
+const SHUTTER_BOX = 84;
+const RING_R = (SHUTTER_BOX - 6) / 2;
+const RING_C = 2 * Math.PI * RING_R;
+
+/**
+ * The two behaviours inline styles cannot express.
+ *
+ * `:active` has no inline equivalent, and a press with no give is the single clearest
+ * tell that a camera UI is a web page: the system shutter shrinks under the thumb. Done
+ * with a stylesheet rather than React state because a pointerdown that re-renders the
+ * whole stage — mid-detection, at 60Hz — pays for the animation with the preview.
+ */
+const CONTROL_CSS = `
+.scan-shutter { transition: transform 90ms ease-out; }
+.scan-shutter:active:not(:disabled) { transform: scale(0.92); }
+.scan-cam-btn { transition: opacity 90ms linear; }
+.scan-cam-btn:active { opacity: 0.5; }
+.scan-cam-plain {
+  background: none; border: 0; padding: 0; margin: 0;
+  color: #fff; font: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.scan-cam-plain:active { opacity: 0.5; }
+`;
+
+/**
+ * One of the two flanking controls: a dark glass button with a small caption under it.
+ *
+ * iOS leaves these two uncaptioned because everyone already knows what its thumbnail and
+ * its flip arrows do. Ours do not have that head start — "photo library" and "hand off to
+ * the system camera" are not guessable from a glyph — so each keeps a 10px label. It is
+ * the one deliberate departure from the reference, and it is cheaper than a user never
+ * finding the sharper capture path at all.
+ */
+function SlotButton({
+  caption,
+  ariaLabel,
+  onClick,
+  square = false,
+  children,
+}: {
+  caption: string;
+  ariaLabel: string;
+  onClick: () => void;
+  square?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <span style={{ display: "grid", justifyItems: "center", gap: 4 }}>
+      <button
+        type="button"
+        className="scan-cam-btn"
+        onClick={onClick}
+        aria-label={ariaLabel}
+        style={{
+          width: 44,
+          height: 44,
+          // A rounded square for the library slot (it stands in for a photo thumbnail),
+          // a circle for the hardware one — the same shape language iOS uses.
+          borderRadius: square ? 10 : 999,
+          border: square ? "1px solid rgba(255,255,255,0.35)" : "0",
+          background: "rgba(255,255,255,0.16)",
+          color: "#fff",
+          display: "grid",
+          placeItems: "center",
+          padding: 0,
+          cursor: "pointer",
+        }}
+      >
+        {children}
+      </button>
+      <span
+        aria-hidden="true"
+        style={{ color: "rgba(255,255,255,0.6)", fontSize: "0.6rem", letterSpacing: "0.03em" }}
+      >
+        {caption}
+      </span>
+    </span>
+  );
+}
+
+/** Photo-library glyph: a framed picture with a sun and a hill, drawn rather than
+ *  imported so the stage carries no icon-font or asset dependency. */
+function PhotosGlyph() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect
+        x="3.5"
+        y="5.5"
+        width="17"
+        height="13"
+        rx="2.5"
+        stroke="currentColor"
+        strokeWidth="1.6"
+      />
+      <circle cx="9" cy="10" r="1.7" fill="currentColor" />
+      <path
+        d="M5 16.5l4.2-4.2a1.5 1.5 0 012.1 0L15 16m0 0l1.6-1.6a1.5 1.5 0 012.1 0L19 15"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/** Camera glyph for the handoff to the OS capture sheet. */
+function CameraGlyph() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M4 8.5h3l1.4-2.2h7.2L17 8.5h3a1.5 1.5 0 011.5 1.5v7a1.5 1.5 0 01-1.5 1.5H4A1.5 1.5 0 012.5 17v-7A1.5 1.5 0 014 8.5z"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      <circle cx="12" cy="13.3" r="3.3" stroke="currentColor" strokeWidth="1.6" />
+    </svg>
   );
 }

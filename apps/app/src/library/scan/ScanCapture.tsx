@@ -90,7 +90,7 @@ import type { SavedImport } from "../../state/useImports.ts";
 import type { Pt, Quad, RgbaImage } from "./geom.ts";
 import { orderCorners } from "./perspective.ts";
 import { detectPageQuad } from "./detectPage.ts";
-import { warpToRect } from "./warp.ts";
+import type { EnhanceMode } from "./enhance.ts";
 import {
   containRect,
   dragToNorm,
@@ -99,7 +99,13 @@ import {
   type DragGrab,
 } from "./stageLayout.ts";
 import { CameraStage } from "./CameraStage.tsx";
-import { scanPagesToPdf, scannedPdfMeta, type ScanPage } from "./pipeline.ts";
+import {
+  processedPage,
+  scanPagesToPdf,
+  scannedPdfMeta,
+  type ScanPage,
+  type ScanProcessing,
+} from "./pipeline.ts";
 import {
   beginPage,
   collectPages,
@@ -582,6 +588,18 @@ export function ScanCapture({
   const [flat, setFlat] = useState<FlatPreview | null>(null);
   const [flatError, setFlatError] = useState(false);
   const [showFlat, setShowFlat] = useState(false);
+  /**
+   * How the saved page is finished — "document" (the flatbed look: shadows removed,
+   * grayscale, paper white), "color" (shadows removed, colour kept), or "original"
+   * (the warped photo as shot). One choice for the whole scan, because a multi-page
+   * scan is one document and pages that flip between looks read as a mistake.
+   * "document" is the default: sheet music is ink on paper, and the whole point of
+   * this scanner is beating a phone photo, not reproducing one.
+   */
+  const [enhanceMode, setEnhanceMode] = useState<EnhanceMode>("document");
+  /** The SAME processing Save applies, given to the preview — see `processedPage`'s
+   *  contract: the preview that computes its own finishing is the historical bug. */
+  const processing: ScanProcessing = { enhance: enhanceMode, deskew: true };
   /** The decoded, downscaled source for the preview warp, cached per photo so that a
    *  corner drag re-warps (cheap) without re-decoding (not cheap). */
   const flatSrcRef = useRef<{ dataUrl: string; pixels: RgbaImage } | null>(null);
@@ -620,7 +638,7 @@ export function ScanCapture({
           // produce a different shape from the one Save will produce.
           const srcQuad = toSourceQuad(quad, src.width, src.height);
           const size = previewOutputSize(srcQuad, src.width, src.height);
-          const warped = warpToRect(src, srcQuad, size.width, size.height);
+          const warped = processedPage(src, srcQuad, size.width, size.height, processing);
           if (cancelled) return;
           setFlat({
             dataUrl: pixelsToDataUrl(warped, 0.8),
@@ -643,7 +661,9 @@ export function ScanCapture({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [phase, shotUrl, shot, quad]);
+    // `enhanceMode` and not `processing`: the object is rebuilt every render, and
+    // depending on it would re-warp the preview on every unrelated state change.
+  }, [phase, shotUrl, shot, quad, enhanceMode]);
 
   const onHandleDown = (i: number) => (e: ReactPointerEvent<SVGCircleElement>) => {
     const el = stageRef.current;
@@ -727,7 +747,7 @@ export function ScanCapture({
         image: () => fullPixels(p.shot.dataUrl),
         quad: toSourceQuad(p.quad, p.shot.width, p.shot.height),
       }));
-      const { bytes, pageSizes } = await scanPagesToPdf(scanPages, encodeJpeg);
+      const { bytes, pageSizes } = await scanPagesToPdf(scanPages, encodeJpeg, processing);
       const res = await captureBytes(
         bytes,
         "scan.pdf",
@@ -1028,16 +1048,19 @@ export function ScanCapture({
             style={{
               position: "absolute",
               inset: 0,
-              display: "grid",
-              placeItems: "center",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 10,
               padding: 8,
             }}
           >
             {flat ? (
               <img
                 src={flat.dataUrl}
-                alt="The page as it will be saved, with the perspective corrected"
-                style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }}
+                alt="The page as it will be saved: perspective corrected, straightened, and cleaned up"
+                style={{ minHeight: 0, maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }}
               />
             ) : (
               <span className="hint" style={{ color: "#bbb" }}>
@@ -1046,6 +1069,46 @@ export function ScanCapture({
                   : "Flattening a preview…"}
               </span>
             )}
+            {/*
+              The finish picker lives HERE, on the flattened view, because this is the
+              only place the choice can be seen doing anything — the preview above
+              re-renders with the chosen finish, exactly as Save will produce it.
+              "Scan" is the flatbed look and the default; "Color" for covers and
+              coloured markings; "Photo" is the untouched warp, the escape hatch every
+              automatic judgement owes the user.
+            */}
+            <div role="radiogroup" aria-label="Page finish" style={{ display: "flex", gap: 8 }}>
+              {(
+                [
+                  ["document", "Scan"],
+                  ["color", "Color"],
+                  ["original", "Photo"],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  role="radio"
+                  aria-checked={enhanceMode === mode}
+                  disabled={phase !== "editing"}
+                  onClick={() => setEnhanceMode(mode)}
+                  style={{
+                    padding: "6px 14px",
+                    borderRadius: 999,
+                    border:
+                      enhanceMode === mode
+                        ? "1px solid #fff"
+                        : "1px solid rgba(255,255,255,0.35)",
+                    background: enhanceMode === mode ? "rgba(255,255,255,0.92)" : "rgba(0,0,0,0.55)",
+                    color: enhanceMode === mode ? "#000" : "#eee",
+                    font: "inherit",
+                    fontSize: 13,
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
