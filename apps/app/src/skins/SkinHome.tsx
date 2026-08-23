@@ -18,7 +18,7 @@
  * it and each skins/<id>.css colors it. Data comes from the same stores the
  * classic home reads — nothing new is persisted.
  */
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { type LibraryScore } from "../api/client.ts";
 import { community, type Post } from "../api/community.ts";
 import { fetchPracticePlan, type StudentPlanOut } from "../api/student.ts";
@@ -60,8 +60,7 @@ import {
 } from "./milestones.ts";
 import { useHeroStats } from "./useHeroStats.ts";
 import { SkinCollection } from "./SkinCollection.tsx";
-import { Den } from "./deep/Den.tsx";
-import { reducedMotion } from "./deep/Ceremony.tsx";
+import { reducedMotion } from "./deep/reducedMotion.ts";
 import { inkyStage } from "./deep/inkyStages.ts";
 import { InkyCustomize } from "./deep/InkyCustomize.tsx";
 import { pendingAwards, useDeepAwards } from "./deep/awards.ts";
@@ -69,6 +68,13 @@ import { pendingCeremonies, useDeepState } from "./deep/deepState.ts";
 import { useGlimmerBalance } from "./deep/useGlimmerBalance.ts";
 import { dayKey } from "../state/studioTime.ts";
 import { useStudioSession } from "../state/useStudioSession.ts";
+
+// The den (and through it the whole three.js stage) stays OUT of the boot path:
+// SkinHome renders on every launch, the den only when the player opens the
+// collection. Lazy here is half the split — the other half is vite.config.ts's
+// manualChunks carving three.js out of the preloaded "vendor" chunk, without
+// which this dynamic import is silently undone at bundle time (the Firebase trap).
+const Den = lazy(() => import("./deep/Den.tsx").then((m) => ({ default: m.Den })));
 
 interface SkinHomeProps {
   onOpenTuner: () => void;
@@ -533,7 +539,9 @@ export function SkinHome(props: SkinHomeProps) {
 
       {collectionOpen &&
         (skin === "deep" ? (
-          <Den stats={stats} onClose={() => setCollectionOpen(false)} />
+          <Suspense fallback={null}>
+            <Den stats={stats} onClose={() => setCollectionOpen(false)} />
+          </Suspense>
         ) : (
           <SkinCollection skin={skin} stats={stats} onClose={() => setCollectionOpen(false)} />
         ))}
