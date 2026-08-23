@@ -135,42 +135,59 @@ export interface Field {
   data: Float32Array;
 }
 
-/** Estimate the illumination field of `img` — see the module comment for the why of
- *  each stage (block max → grey close → double box blur → floor). */
+/** Estimate the LUMA illumination field of `img` — see the module comment for the
+ *  why of each stage (block max → grey close → double box blur → floor). */
 export function estimateField(img: RgbaImage): Field {
+  return estimateFields(img, [null])[0];
+}
+
+/**
+ * Estimate one field per requested channel in a single pass over the pixels.
+ * `null` means luma; 0/1/2 mean R/G/B. Per-channel fields are what make the
+ * "color" mode actually neutral: under a warm lamp the R field is brighter than
+ * the B field by exactly the lamp's cast, so dividing each channel by ITS OWN
+ * paper reading takes the cast out with the shadows — paper comes back white,
+ * not cream — while anything printed keeps its ratio to the paper around it.
+ */
+export function estimateFields(img: RgbaImage, channels: (0 | 1 | 2 | null)[]): Field[] {
   const { width: w, height: h, data: d } = img;
   const cell = Math.max(2, Math.ceil(Math.max(w, h) / FIELD_LONG_EDGE));
   const gw = Math.max(1, Math.ceil(w / cell));
   const gh = Math.max(1, Math.ceil(h / cell));
 
-  // Block max: the brightest pixel in each cell is our "bare paper" reading.
-  const grid = new Float32Array(gw * gh);
+  // Block max: the brightest pixel in each cell is our "bare paper" reading —
+  // taken per channel in the same sweep, since the pixel scan is the entire cost.
+  const grids = channels.map(() => new Float32Array(gw * gh));
   for (let gy = 0; gy < gh; gy++) {
     const y0 = gy * cell;
     const y1 = Math.min(h, y0 + cell);
     for (let gx = 0; gx < gw; gx++) {
       const x0 = gx * cell;
       const x1 = Math.min(w, x0 + cell);
-      let m = 0;
+      const maxes = channels.map(() => 0);
       for (let y = y0; y < y1; y++) {
         let i = (y * w + x0) * 4;
         for (let x = x0; x < x1; x++, i += 4) {
-          const l = lumaAt(d, i);
-          if (l > m) m = l;
+          for (let c = 0; c < channels.length; c++) {
+            const ch = channels[c];
+            const v = ch === null ? lumaAt(d, i) : d[i + ch];
+            if (v > maxes[c]) maxes[c] = v;
+          }
         }
       }
-      grid[gy * gw + gx] = m;
+      for (let c = 0; c < channels.length; c++) grids[c][gy * gw + gx] = maxes[c];
     }
   }
 
-  // Grey close: a separable max filter (horizontal, then vertical).
-  const closed = greyMax(grid, gw, gh, CLOSE_R);
-  // Two box blurs ≈ a triangular kernel: enough to melt the max-filter plateaus.
-  let field = boxBlurGrid(closed, gw, gh, BLUR_R);
-  field = boxBlurGrid(field, gw, gh, BLUR_R);
-
-  for (let i = 0; i < field.length; i++) if (field[i] < BG_FLOOR) field[i] = BG_FLOOR;
-  return { gw, gh, cell, data: field };
+  return grids.map((grid) => {
+    // Grey close: a separable max filter (horizontal, then vertical).
+    const closed = greyMax(grid, gw, gh, CLOSE_R);
+    // Two box blurs ≈ a triangular kernel: enough to melt the max-filter plateaus.
+    let field = boxBlurGrid(closed, gw, gh, BLUR_R);
+    field = boxBlurGrid(field, gw, gh, BLUR_R);
+    for (let i = 0; i < field.length; i++) if (field[i] < BG_FLOOR) field[i] = BG_FLOOR;
+    return { gw, gh, cell, data: field };
+  });
 }
 
 /** Separable max filter over a small grid. */
@@ -327,34 +344,55 @@ export function enhancePage(img: RgbaImage, mode: EnhanceMode): RgbaImage {
   // Degenerate sizes (test fixtures, a 1px preview mid-layout) have no field to
   // estimate; enhancement would be all edge case, so pass them through.
   if (w < 8 || h < 8) return img;
-
-  const field = estimateField(img);
   const n = w * h;
 
-  // Divide out the illumination; histogram the corrected values as we go.
-  const flat = new Uint8ClampedArray(n);
-  const hist = new Uint32Array(256);
-  let i4 = 0;
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++, i4 += 4) {
-      const v = (lumaAt(d, i4) * 255) / fieldAt(field, x, y);
-      const q = v > 255 ? 255 : v | 0;
-      flat[y * w + x] = q;
-      hist[q]++;
-    }
-  }
-
-  const white = Math.max(WHITE_MIN, percentile(hist, n, WHITE_PCT));
-  const black = percentile(hist, n, BLACK_PCT);
-
   if (mode === "document") {
-    const lut = toneLut(black, white, DOC_GAMMA);
-    for (let i = 0; i < n; i++) flat[i] = lut[flat[i]];
-    unsharp(flat, w, h);
+    const field = estimateField(img);
+    const lum = new Uint8ClampedArray(n);
+    const flat = new Uint8ClampedArray(n);
+    const hist = new Uint32Array(256);
+    let i4 = 0;
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      for (let x = 0; x < w; x++, i4 += 4) {
+        const raw = lumaAt(d, i4);
+        lum[row + x] = raw;
+        const v = (raw * 255) / fieldAt(field, x, y);
+        const q = v > 255 ? 255 : v | 0;
+        flat[row + x] = q;
+        hist[q]++;
+      }
+    }
+
+    // THE PAPERLESS GUARD, measured into existence by the eval harness. The whole
+    // illumination model rests on "dark and smooth means SHADOW ON PAPER"; point
+    // the scanner at a scene with no paper in it — a dark book cover, a stage —
+    // and the division reads the entire frame as one deep shadow, lifts it by the
+    // full capped gain, and the tone stretch renders sensor noise as bold fake
+    // texture. Raw brightness cannot tell those scenes from a real page in dim
+    // light (measured: the dark-cover photo and a dim manuscript photo both sit
+    // at p80 luma ≈ 120), but the CORRECTED image can: on anything that is
+    // actually a page, the paper — the majority of the crop — divides to white,
+    // so the corrected histogram carries a large population at the top. When that
+    // population is missing, the model has nothing anchoring it: declare it
+    // inapplicable and ship the UNPROCESSED grayscale — no lift, no stretch, no
+    // sharpening of noise. Under-processing is the correct failure direction.
+    let nearWhite = 0;
+    for (let v = 235; v < 256; v++) nearWhite += hist[v];
+    const paperless = nearWhite < n * 0.18;
+
+    const g8 = paperless ? lum : flat;
+    if (!paperless) {
+      const white = Math.max(WHITE_MIN, percentile(hist, n, WHITE_PCT));
+      const black = percentile(hist, n, BLACK_PCT);
+      const lut = toneLut(black, white, DOC_GAMMA);
+      for (let i = 0; i < n; i++) flat[i] = lut[flat[i]];
+      unsharp(flat, w, h);
+    }
     const out = new Uint8ClampedArray(n * 4);
     let o = 0;
     for (let i = 0; i < n; i++, o += 4) {
-      const g = flat[i];
+      const g = g8[i];
       out[o] = g;
       out[o + 1] = g;
       out[o + 2] = g;
@@ -363,21 +401,66 @@ export function enhancePage(img: RgbaImage, mode: EnhanceMode): RgbaImage {
     return { width: w, height: h, data: out };
   }
 
-  // "color": scale each channel by the same illumination gain — a shadow dims R, G
-  // and B together, so the multiplicative fix preserves hue by construction. The
-  // white point still applies (paper should be paper in colour too); the document
-  // black/gamma does not, because on a coloured page "deepen the ink" is wrong.
-  const wpGain = 255 / Math.max(1, white);
-  const out = new Uint8ClampedArray(n * 4);
-  i4 = 0;
+  // "color": remove the shadows AND the lamp.
+  //
+  // The luma field carries the shading, so dividing by it removes shadows while
+  // preserving hue — but it preserves ALL hue, including the light's own: paper
+  // under a tungsten bulb divides to cream, under stage light to purple (both
+  // observed in the eval panels). The per-channel fields know better: the R
+  // field is brighter than the B field by exactly the illuminant's cast. Taking
+  // the MEDIAN ratio of each channel's field to the luma field over the whole
+  // grid yields one constant per channel — the global cast — and dividing it out
+  // turns the paper white while leaving LOCAL colour (a red stamp, a coloured
+  // cover, wood beside the page) exactly as printed. A full per-channel local
+  // division would neutralise those too, which is the wrong side of the line:
+  // this mode's promise is "the colours, evenly lit", not "everything beige".
+  const [fieldL, fR, fG, fB] = estimateFields(img, [null, 0, 1, 2]);
+  const cast = [medianRatio(fR, fieldL), medianRatio(fG, fieldL), medianRatio(fB, fieldL)];
+
+  const hist = new Uint32Array(256);
+  const corrected = new Float32Array(n * 3);
+  let i4 = 0;
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++, i4 += 4) {
-      const gain = (255 / fieldAt(field, x, y)) * wpGain;
-      out[i4] = d[i4] * gain;
-      out[i4 + 1] = d[i4 + 1] * gain;
-      out[i4 + 2] = d[i4 + 2] * gain;
-      out[i4 + 3] = 255;
+      const lum = fieldAt(fieldL, x, y);
+      const i3 = (y * w + x) * 3;
+      const r = (d[i4] * 255) / (lum * cast[0]);
+      const g = (d[i4 + 1] * 255) / (lum * cast[1]);
+      const b = (d[i4 + 2] * 255) / (lum * cast[2]);
+      corrected[i3] = r;
+      corrected[i3 + 1] = g;
+      corrected[i3 + 2] = b;
+      const v = (r * 77 + g * 150 + b * 29) / 256;
+      hist[v >= 255 ? 255 : v < 0 ? 0 : v | 0]++;
     }
   }
+  // The same paperless guard as document mode (see there): if the corrected
+  // image has no white-paper population, the model is anchorless — hand back the
+  // photo untouched rather than a noise-amplified guess.
+  let nearWhite = 0;
+  for (let v = 235; v < 256; v++) nearWhite += hist[v];
+  if (nearWhite < n * 0.18) return img;
+
+  const wpGain = 255 / Math.max(1, Math.max(WHITE_MIN, percentile(hist, n, WHITE_PCT)));
+  const out = new Uint8ClampedArray(n * 4);
+  for (let i = 0; i < n; i++) {
+    const i3 = i * 3;
+    const o = i * 4;
+    out[o] = corrected[i3] * wpGain;
+    out[o + 1] = corrected[i3 + 1] * wpGain;
+    out[o + 2] = corrected[i3 + 2] * wpGain;
+    out[o + 3] = 255;
+  }
   return { width: w, height: h, data: out };
+}
+
+/** Median of field `a` / field `b` over the grid, clamped to a plausible cast —
+ *  the guard keeps a pathological frame (all one saturated colour) from being
+ *  "corrected" into something wilder than any real illuminant. */
+function medianRatio(a: Field, b: Field): number {
+  const ratios: number[] = [];
+  for (let i = 0; i < a.data.length; i++) ratios.push(a.data[i] / Math.max(1, b.data[i]));
+  ratios.sort((x, y) => x - y);
+  const m = ratios[ratios.length >> 1] || 1;
+  return Math.min(1.6, Math.max(0.6, m));
 }

@@ -52,3 +52,7 @@ apps/app/android/capacitor-cordova-android-plugins/
 
 # Staged from node_modules by apps/app/scripts/copy-pdfjs-wasm.mjs (pdf.js WASM decoders)
 apps/app/public/pdfjs/
+
+# Scan eval harness inputs/outputs (real photos + rendered panels) — local only
+apps/app/eval/scan/photos/
+apps/app/eval/scan/out/
