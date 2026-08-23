@@ -32,6 +32,7 @@ import { InkyImage, useInkyLooks } from "./InkyHero.tsx";
 import { CeremonyStage3D } from "./three/CeremonyStage3D.tsx";
 import { Concretion, TreasureArt, TreasureDefs } from "./treasures.tsx";
 import { treasureImg } from "./treasureImg.ts";
+import { reducedMotion } from "./reducedMotion.ts";
 
 /**
  * His edition, handed to the ceremony's own root. Like the den, these overlays
@@ -61,14 +62,6 @@ export interface CeremonyItem {
 const PRY_MS = 2400;
 /** Crack thresholds — each fires one selectionChanged and one crack stage. */
 const CRACKS = [0.33, 0.66, 0.9];
-
-export function reducedMotion(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  );
-}
 
 type Phase = "approach" | "ready" | "prying" | "risen";
 
