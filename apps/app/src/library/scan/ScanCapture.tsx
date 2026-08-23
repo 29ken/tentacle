@@ -91,6 +91,7 @@ import type { Pt, Quad, RgbaImage } from "./geom.ts";
 import { orderCorners } from "./perspective.ts";
 import { detectPageQuad } from "./detectPage.ts";
 import type { EnhanceMode } from "./enhance.ts";
+import { BLURRY_BELOW, sharpnessScore } from "./sharpness.ts";
 import {
   containRect,
   dragToNorm,
@@ -597,6 +598,20 @@ export function ScanCapture({
    * this scanner is beating a phone photo, not reproducing one.
    */
   const [enhanceMode, setEnhanceMode] = useState<EnhanceMode>("document");
+  /**
+   * The blur verdict for the CURRENT photo, keyed by its data URL so a retake
+   * re-judges and an unrelated re-render doesn't. `dismissed` is per-photo too:
+   * "Keep" means "keep THIS shot", not "stop warning me about blur".
+   *
+   * Judged once per photo, on the preview-scale decode the flattened preview
+   * already pays for — that scale is part of `sharpnessScore`'s calibration
+   * contract (see sharpness.ts), which is why this does not score the full-res
+   * photo or the detector's 256px copy.
+   */
+  const [blurWarn, setBlurWarn] = useState<{ url: string; score: number; dismissed: boolean } | null>(
+    null,
+  );
+  const blurJudgedRef = useRef<string | null>(null);
   /** The SAME processing Save applies, given to the preview — see `processedPage`'s
    *  contract: the preview that computes its own finishing is the historical bug. */
   const processing: ScanProcessing = { enhance: enhanceMode, deskew: true };
@@ -637,6 +652,15 @@ export function ScanCapture({
           // quad with a downscaled image would move the principal point and quietly
           // produce a different shape from the one Save will produce.
           const srcQuad = toSourceQuad(quad, src.width, src.height);
+          if (blurJudgedRef.current !== shotUrl) {
+            blurJudgedRef.current = shotUrl;
+            const score = sharpnessScore(src, srcQuad);
+            setBlurWarn(
+              score !== null && score < BLURRY_BELOW
+                ? { url: shotUrl, score, dismissed: false }
+                : null,
+            );
+          }
           const size = previewOutputSize(srcQuad, src.width, src.height);
           const warped = processedPage(src, srcQuad, size.width, size.height, processing);
           if (cancelled) return;
@@ -955,6 +979,49 @@ export function ScanCapture({
           </button>
         )}
       </header>
+
+      {/*
+        The blur warning: one line, at capture time, while the paper is still on the
+        desk — the only moment a retake is cheap. Amber, not red: the shot may still
+        be usable (large print survives blur that kills ossia staves), so the user
+        keeps the veto both ways. "Keep" dismisses for THIS photo only.
+      */}
+      {phase === "editing" &&
+        shot &&
+        blurWarn &&
+        !blurWarn.dismissed &&
+        blurWarn.url === shot.dataUrl && (
+          <div
+            role="alert"
+            style={{
+              margin: `0 calc(${safeRight} + 14px) 8px calc(${safeLeft} + 14px)`,
+              padding: "8px 12px",
+              borderRadius: 10,
+              background: "rgba(255,180,40,0.16)",
+              border: "1px solid rgba(255,180,40,0.55)",
+              color: "#ffd48a",
+              display: "flex",
+              alignItems: "center",
+              gap: 10,
+              fontSize: 13,
+            }}
+          >
+            <span style={{ flex: 1 }}>
+              This shot looks blurry — it may be hard to read once saved.
+            </span>
+            <button type="button" className="tonal" style={pill} onClick={discardShot}>
+              Retake
+            </button>
+            <button
+              type="button"
+              className="tonal"
+              style={pill}
+              onClick={() => setBlurWarn((b) => (b ? { ...b, dismissed: true } : b))}
+            >
+              Keep
+            </button>
+          </div>
+        )}
 
       {/*
         The image area: everything left over after the header and the action bar, and
