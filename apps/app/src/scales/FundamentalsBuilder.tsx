@@ -98,10 +98,11 @@ function composerDefaults(instrumentId: string): SheetExercise {
  *    exercise search bar kind of place"). Fundamentals is a thing you come here to LOOK
  *    UP, so the box you type into is the first thing on screen rather than a disclosure
  *    you have to notice and open. It still never opens as a *form*: an empty search box
- *    is the emptiest possible first screen, so while nothing has been typed the results
- *    are preceded by at most three ready-made rows (see `recommend.ts`, which reads the
- *    foundation ladder, the routines and the student model) and followed by the corpus
- *    itself, so there is always something to tap.
+ *    is the emptiest possible first screen, so while nothing has been typed a strip of
+ *    at most three suggestion pills (see `recommend.ts`, which reads the foundation
+ *    ladder, the routines and the student model) sits above the corpus itself, so there
+ *    is always something to tap — but only a strip: the corpus, not the suggestions,
+ *    is the screen.
  *
  * 2. FIND AND SHEET ARE TWO STEPS, not one long page. Picking swaps the list for the
  *    sheet it made — preview, tempo, shaping, Save — so the save button is never forty
@@ -409,10 +410,17 @@ export function FundamentalsBuilder({
  * browser" to "someone opened Fundamentals" when the search became the landing screen;
  * it is ~500 arithmetic-only entries, no notation, so it is a frame at most.
  *
- * While the box is empty the list is not: the recommendations come first (an empty search
- * box is a terrible first screen, and a beginner who does not know what a Dorian mode is
- * still has three rows to tap), then the corpus in its own musically-sensible order. So
- * nothing here requires you to know the name of the thing you want.
+ * While the box is empty the list is not: a strip of suggestion pills sits under the
+ * filters (an empty search box is a terrible first screen, and a beginner who does not
+ * know what a Dorian mode is still has something to tap), then the corpus in its own
+ * musically-sensible order. The pills are deliberately one line each — they are a nudge
+ * toward the list, not a hero card in front of it, and the corpus stays on the first
+ * screen. So nothing here requires you to know the name of the thing you want.
+ *
+ * The screen wears the library search's shapes on purpose — full-width box, chip
+ * filters, a quiet card list (`.fnd-*` in styles.css) — because it IS that screen's
+ * sibling: both are "type a name, tap the row", one over the world's scores and one
+ * over the exercise corpus.
  */
 function FindExercise({
   instrumentId,
@@ -441,29 +449,36 @@ function FindExercise({
   const entries = useMemo(() => catalogueFor(instrumentId), [instrumentId]);
   const hits = useMemo(() => searchCatalogue(entries, { text, group }), [entries, text, group]);
   const pickedId = picked?.startsWith("cat:") ? picked.slice(4) : null;
-  // Nothing asked for yet — so the recommendations are worth the space above the corpus.
+  // Nothing asked for yet — only then are the suggestions worth a line above the corpus.
   const browsing = text.trim() === "" && group == null;
 
   return (
     <>
-      {/* A COLUMN `.a-ref`, not the default row: the row keeps `white-space: nowrap`, so a
-          label longer than a word ("Find an exercise") cannot break before the box and the
-          two collide. Stacked, the box is also full width, which is what a search field
-          this central should be. */}
-      <label className="a-ref" style={{ flexDirection: "column", alignItems: "stretch", gap: 4 }}>
-        Find an exercise
+      {/* The panel's title row carries the count, like the library search's does — so
+          the list below needs no counter line of its own. */}
+      <div className="row">
+        <strong>Find an exercise</strong>
+        <span className="hint" style={{ margin: 0 }}>
+          {hits.length === 0
+            ? "No matches"
+            : `${hits.length} exercise${hits.length === 1 ? "" : "s"}`}
+        </span>
+      </div>
+      <div className="library-search">
         <input
           type="search"
           value={text}
+          aria-label="Find an exercise"
           placeholder="g harmonic minor 2 oct"
           onChange={(e) => onText(e.target.value)}
         />
-      </label>
-      <div className="row" style={{ gap: 6, marginTop: 8, flexWrap: "wrap" }}>
+      </div>
+
+      {/* The headings as filter chips, directly over the list they scope. */}
+      <div className="fnd-groups">
         <button
           type="button"
-          className="tonal"
-          style={{ fontSize: 12, outline: group == null ? "2px solid var(--md-primary)" : undefined }}
+          className={`chip ${group == null ? "chip-active" : ""}`}
           onClick={() => onGroup(null)}
         >
           All
@@ -472,8 +487,7 @@ function FindExercise({
           <button
             key={g}
             type="button"
-            className="tonal"
-            style={{ fontSize: 12, outline: group === g ? "2px solid var(--md-primary)" : undefined }}
+            className={`chip ${group === g ? "chip-active" : ""}`}
             onClick={() => onGroup(group === g ? null : g)}
           >
             {g}
@@ -481,90 +495,62 @@ function FindExercise({
         ))}
       </div>
 
-      {/* Short names, one compact line of substance under each. A beginner reads three
-          rows and taps one; nobody has to know a mode's name to start. */}
+      {/* One pill per suggestion: the kind-word says why, the rest says what. The
+          long reason (`reco.why`) survives as the tooltip — the strip must stay one
+          quiet line, not three cards in front of the corpus. */}
       {browsing && recos.length > 0 && (
-        <>
-          <p className="hint" style={{ marginTop: 10, marginBottom: 6 }}>
-            Suggested for you
-          </p>
-          <div className="row" style={{ flexDirection: "column", alignItems: "stretch", gap: 6 }}>
-            {recos.map((reco) => (
-              <button
-                key={reco.kind}
-                type="button"
-                className="tonal"
-                // `display: block` on purpose: `.tonal` is a flex button, so without it
-                // the name, the exercise and the reason lay out as three COLUMNS and the
-                // short labels wrapped mid-word ("Warm-" / "up") — reading as long names.
-                style={{
-                  display: "block",
-                  textAlign: "left",
-                  padding: "10px 12px",
-                  outline: picked === reco.kind ? "2px solid var(--md-primary)" : undefined,
-                }}
-                onClick={() => onPickReco(reco)}
-              >
-                <strong style={{ display: "block" }}>{reco.label}</strong>
-                <span style={{ display: "block" }}>{reco.detail}</span>
-                <span className="hint" style={{ display: "block", margin: 0 }}>
-                  {reco.why}
-                </span>
-              </button>
-            ))}
-          </div>
-        </>
+        <div className="fnd-suggested">
+          {recos.map((reco) => (
+            <button
+              key={reco.kind}
+              type="button"
+              className={`fnd-reco ${picked === reco.kind ? "selected" : ""}`}
+              title={reco.why}
+              onClick={() => onPickReco(reco)}
+            >
+              <span className="fnd-reco-kind">{reco.label}</span>
+              {reco.detail}
+            </button>
+          ))}
+        </div>
       )}
 
-      <p className="hint" style={{ marginTop: 10 }}>
-        {hits.length === 0
-          ? "Nothing matches — try a key, a quality, or a technique."
-          : hits.length > MAX_HITS
-            ? `${browsing ? "All " : ""}${hits.length} exercises · showing the first ${MAX_HITS}`
-            : `${hits.length} exercise${hits.length === 1 ? "" : "s"}`}
-      </p>
-      <div
-        className="row"
-        style={{ flexDirection: "column", alignItems: "stretch", gap: 4, marginTop: 4 }}
-      >
-        {hits.slice(0, MAX_HITS).map((entry) => (
-          <button
-            key={entry.id}
-            type="button"
-            className="tonal"
-            style={{
-              display: "block",
-              textAlign: "left",
-              padding: "8px 12px",
-              outline: pickedId === entry.id ? "2px solid var(--md-primary)" : undefined,
-            }}
-            onClick={() => onPickEntry(entry)}
-          >
-            <strong style={{ display: "block" }}>{entry.name}</strong>
-            <span className="hint" style={{ display: "block", margin: 0 }}>
-              {entry.group}
-            </span>
-          </button>
-        ))}
-      </div>
+      {hits.length === 0 ? (
+        <p className="hint">Nothing matches — try a key, a quality, or a technique.</p>
+      ) : (
+        <ul className="fnd-list">
+          {hits.slice(0, MAX_HITS).map((entry) => (
+            <li key={entry.id}>
+              <button
+                type="button"
+                className={`fnd-row ${pickedId === entry.id ? "selected" : ""}`}
+                onClick={() => onPickEntry(entry)}
+              >
+                <span className="fnd-row-name">{entry.name}</span>
+                {/* The heading tag earns its width only while headings are mixed —
+                    with a group chip lit, forty copies of its own name is noise. */}
+                {group == null && <span className="fnd-row-group">{entry.group}</span>}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {hits.length > MAX_HITS && (
+        <p className="hint" style={{ marginTop: 8 }}>
+          Showing the first {MAX_HITS} — keep typing to narrow it down.
+        </p>
+      )}
 
       {/* The escape hatch, at the one moment anyone wants it: under the results, phrased
           as the question you are asking by then. It marks itself when nothing matched —
           a failed search is exactly when the dials stop being an advanced option. */}
       <button
         type="button"
-        className="tonal"
-        style={{
-          display: "block",
-          textAlign: "left",
-          padding: "10px 12px",
-          marginTop: 12,
-          outline: hits.length === 0 ? "2px solid var(--md-primary)" : undefined,
-        }}
+        className={`fnd-build ${hits.length === 0 ? "selected" : ""}`}
         onClick={onBuildYourOwn}
       >
-        <strong style={{ display: "block" }}>Can't find what you're looking for?</strong>
-        <span style={{ display: "block" }}>
+        <strong>Can't find what you're looking for?</strong>
+        <span className="hint">
           Build your own — any root, type, register, direction and pattern.
         </span>
       </button>
