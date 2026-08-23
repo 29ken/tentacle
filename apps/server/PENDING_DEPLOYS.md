@@ -71,6 +71,15 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
         calibration harness (`a6975588`)
       *Verify:* `curl -s -o /dev/null -w '%{http_code}' https://api.jointentacle.com/v1/library/shelf`
       → **401** (live, auth-gated) not **404** (old image); `/v1/health` sha matches your HEAD.
+- [ ] **Migration file renamed: `0002_user_scores_dedup.sql` → `0008_`** (two
+      branches had both taken `0002`; the runner keys on the full stem, so the
+      number never collided — this just makes the numbering honest). If the DB
+      already ran it as `0002_…`, the next `migrate up` re-runs it under the new
+      stem — a no-op (`IF NOT EXISTS` throughout) — and the old `0002_user_scores_dedup`
+      row in `schema_migrations` simply stays behind as history. Nothing to do
+      beyond a normal `migrate up`; do NOT stamp by number.
+      *Verify:* `migrate status` lists `0008_user_scores_dedup.sql` (as pending
+      until the next `up`).
 - [ ] **APNs push delivery — config, not code** (`TENTACLE_APNS_*`, see
       DEPLOY.md § Push notifications). Until the key/ids are in SSM and on the
       task, the notification *inbox* works but lock-screen push is a silent
