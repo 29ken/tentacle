@@ -11,6 +11,7 @@ import PDFKit
 import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
+import VisionKit
 import WebKit
 
 class TentacleViewController: CAPBridgeViewController {
@@ -28,6 +29,7 @@ class TentacleViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(ImslpCapturePlugin())
         bridge?.registerPluginInstance(PencilInteractionPlugin())
         bridge?.registerPluginInstance(SharedImportPlugin())
+        bridge?.registerPluginInstance(DocScanPlugin())
     }
 
     /**
@@ -1322,5 +1324,110 @@ public class SharedImportPlugin: CAPPlugin, CAPBridgedPlugin {
             n += 1
         } while fm.fileExists(atPath: dest.path)
         return dest
+    }
+}
+
+// MARK: - Document scan (VisionKit)
+
+/**
+ * Apple's document camera — the same capture Newzik rides — presented as a plugin so
+ * the scanner can prefer it on iOS while the in-web camera remains the path everywhere
+ * it doesn't exist (Android, simulator, unsupported devices). Capture is Apple's:
+ * exposure, edge detection, auto-shutter, multi-page. Finishing stays OURS: the JS side
+ * runs the returned pages through the same deskew / enhance / spread-split / PDF stack
+ * as any other shot, which is the half VisionKit doesn't do.
+ *
+ * Pages come back as FILES, not base64: a multi-page scan is tens of MB, and base64
+ * through the bridge's JSON is the documented wall (see fileBytes.ts). Each page is
+ * written as a JPEG in the temporary directory and its file URL returned; the JS side
+ * streams them over the asset scheme and deletes them.
+ */
+@objc(DocScanPlugin)
+public class DocScanPlugin: CAPPlugin, CAPBridgedPlugin, VNDocumentCameraViewControllerDelegate {
+    public let identifier = "DocScanPlugin"
+    public let jsName = "DocScan"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "isAvailable", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "scan", returnType: CAPPluginReturnPromise),
+    ]
+
+    private var pendingCall: CAPPluginCall?  // single-slot, like the other presenters here
+
+    @objc func isAvailable(_ call: CAPPluginCall) {
+        call.resolve(["available": VNDocumentCameraViewController.isSupported])
+    }
+
+    /// Present the document camera. Resolves once with { status }: "done" (carries
+    /// `pages`, file URLs in scan order), "cancelled", "unavailable", or "error".
+    @objc func scan(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            guard VNDocumentCameraViewController.isSupported else {
+                call.resolve(["status": "unavailable"])
+                return
+            }
+            guard self.pendingCall == nil else {
+                call.reject("a scan is already in progress")
+                return
+            }
+            guard let presenter = self.bridge?.viewController else {
+                call.reject("no view controller to present from")
+                return
+            }
+            call.keepAlive = true
+            self.pendingCall = call
+            let vc = VNDocumentCameraViewController()
+            vc.delegate = self
+            presenter.present(vc, animated: true)
+        }
+    }
+
+    private func finish(_ result: [String: Any]) {
+        pendingCall?.resolve(result)
+        pendingCall = nil
+    }
+
+    public func documentCameraViewController(
+        _ controller: VNDocumentCameraViewController,
+        didFinishWith scan: VNDocumentCameraScan
+    ) {
+        controller.dismiss(animated: true)
+        // Encode off the main thread: several full-resolution UIImages → JPEG is real
+        // work, and the dismissal animation should not stutter behind it.
+        DispatchQueue.global(qos: .userInitiated).async {
+            var paths: [String] = []
+            let dir = FileManager.default.temporaryDirectory
+            let stamp = UUID().uuidString
+            for i in 0..<scan.pageCount {
+                guard let jpeg = scan.imageOfPage(at: i).jpegData(compressionQuality: 0.9) else {
+                    continue
+                }
+                let url = dir.appendingPathComponent("docscan-\(stamp)-\(i).jpg")
+                do {
+                    try jpeg.write(to: url)
+                    paths.append(url.absoluteString)
+                } catch {
+                    // A page that cannot be written is dropped rather than failing the
+                    // whole scan — the remaining pages are still worth delivering.
+                }
+            }
+            DispatchQueue.main.async {
+                self.finish(["status": paths.isEmpty ? "error" : "done", "pages": paths])
+            }
+        }
+    }
+
+    public func documentCameraViewControllerDidCancel(
+        _ controller: VNDocumentCameraViewController
+    ) {
+        controller.dismiss(animated: true)
+        finish(["status": "cancelled"])
+    }
+
+    public func documentCameraViewController(
+        _ controller: VNDocumentCameraViewController,
+        didFailWithError error: Error
+    ) {
+        controller.dismiss(animated: true)
+        finish(["status": "error", "message": error.localizedDescription])
     }
 }
