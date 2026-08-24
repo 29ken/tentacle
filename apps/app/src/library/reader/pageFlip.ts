@@ -32,6 +32,7 @@ import {
   flipPlan,
   flipShade,
   flipTransform,
+  frontFaces,
   spineOfSlot,
   type FlipDir,
   type FlipPlan,
@@ -72,6 +73,11 @@ export interface LiveFlip {
   covered: HTMLDivElement;
   lifted: boolean;
   landed: boolean;
+  /** Which face is currently allowed to paint — see `setFacing`. `null` until the first draw has
+   *  written it, so that draw cannot be mistaken for a no-op on a turn that starts turned over. */
+  facing: boolean | null;
+  /** The rAF watching an in-flight transition, so the face swap happens mid-arc. 0 when idle. */
+  raf: number;
   /**
    * How far the BOOK has to slide sideways over this turn, in px — see `bookSlide`.
    *
@@ -297,6 +303,65 @@ export interface PageTurn {
   clear: () => void;
 }
 
+/**
+ * Let exactly one face paint, and hide the other outright.
+ *
+ * `backface-visibility: hidden` is supposed to do this on its own, and when the leaf is composited
+ * it does. It is not enough by itself: both faces lie in the SAME plane (see `frontFaces`), so an
+ * engine that flattens the leaf instead of honouring its 3D context paints them in tree order and
+ * the back one — appended last — wins at every angle. What the reader then sees is the page it is
+ * turning TO, mirrored, sitting where the page it is turning FROM should be, until the leaf lands
+ * and its half-turn cancels the face's own. Hiding the far face makes that impossible.
+ *
+ * Written only when it changes, like `lifted` and `landed`: this is called from the drag path.
+ */
+const setFacing = (live: LiveFlip, facing: boolean): void => {
+  if (facing === live.facing) return;
+  live.facing = facing;
+  live.front.el.style.visibility = facing ? "visible" : "hidden";
+  live.back.el.style.visibility = facing ? "hidden" : "visible";
+};
+
+/** The leaf's cosine along its own axis, read back from whatever the compositor has it at. */
+const leafCosine = (live: LiveFlip): number => {
+  const t = getComputedStyle(live.leaf).transform;
+  if (!t || t === "none") return 1;
+  try {
+    const m = new DOMMatrix(t);
+    // `translateX` (the book's slide) lives in the matrix's translation, so the linear part is the
+    // rotation alone: m11 is cos for a turn about y, m22 for one about x.
+    return live.plan.axis === "y" ? m.m11 : m.m22;
+  } catch {
+    return live.facing === false ? -1 : 1; // unparseable: leave the faces as they are
+  }
+};
+
+/**
+ * Follow an animating leaf and swap its faces as it passes edge-on.
+ *
+ * The release plays as a CSS transition, so between its two ends no JS runs and nothing knows
+ * where the leaf actually is. Reading the transform back each frame is exact whatever the easing
+ * curve does, and it costs one style read per frame on ONE element, for the few hundred ms a turn
+ * is in the air. Inverting the bezier instead would have to be kept in step with `flipEase` for
+ * ever, to arrive at the same answer.
+ */
+const watchFaces = (live: LiveFlip): void => {
+  if (typeof requestAnimationFrame !== "function") return;
+  const step = (): void => {
+    if (live.raf === 0) return; // cancelled with the scene
+    setFacing(live, leafCosine(live) >= 0);
+    live.raf = requestAnimationFrame(step);
+  };
+  live.raf = requestAnimationFrame(step);
+};
+
+/** Stop the watcher, if one is running. Safe at any point in a scene's life. */
+const unwatchFaces = (live: LiveFlip | null): void => {
+  if (!live || live.raf === 0) return;
+  cancelAnimationFrame(live.raf);
+  live.raf = 0;
+};
+
 export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
   let flip: LiveFlip | null = null;
   let timer = 0;
@@ -306,6 +371,7 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
       window.clearTimeout(timer);
       timer = 0;
     }
+    unwatchFaces(flip);
     flip = null;
     const r = read();
     if (r) {
@@ -314,9 +380,18 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
     }
   };
 
-  /** Put a turn at progress `p` — one transform and a few opacities, no layout. */
-  const draw = (live: LiveFlip, p: number): void => {
+  /**
+   * Put a turn at progress `p` — one transform and a few opacities, no layout.
+   *
+   * `face` is false only when a transition is about to take the leaf somewhere this call is not
+   * describing: `end` writes the arc's DESTINATION here and the leaf then travels to it over a few
+   * hundred ms, so deciding the faces from `p` would swap them at the START of the arc instead of
+   * half way through it. `watchFaces` owns the decision from there. Everywhere else `p` IS where
+   * the leaf is, and the analytic answer avoids a style read on the drag path.
+   */
+  const draw = (live: LiveFlip, p: number, face = true): void => {
     live.progress = p;
+    if (face) setFacing(live, frontFaces(live.plan, p));
     // The book slides and the leaf turns on the SAME transform, in that order: CSS applies the
     // functions right to left, so the leaf hinges on the fold and the whole book is then carried
     // sideways by however far it still has to go. Written as one string of the same SHAPE at every
@@ -578,6 +653,11 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
       covered,
       lifted: true,
       landed: true,
+      // Seeded as "not written yet" rather than as a side: a one-up BACK turn starts at a half
+      // turn, so seeding it `false` would match the first draw and skip the write, leaving both
+      // faces at their default `visible` — exactly the state this is here to prevent.
+      facing: null,
+      raf: 0,
       shift,
       progress: 0,
       toSlot,
@@ -613,7 +693,11 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
     // else and the fold the leaf is hinged on would arrive before or after the leaf does, which
     // reads as the page tearing off the spine.
     live.under.style.transition = `transform ${ms}ms ${ease}`;
-    draw(live, commit ? 1 : 0);
+    draw(live, commit ? 1 : 0, false);
+    // The leaf is now travelling under CSS. Follow it, so the faces swap as it passes edge-on
+    // rather than at either end of the arc.
+    unwatchFaces(live);
+    watchFaces(live);
     if (timer) window.clearTimeout(timer);
     timer = window.setTimeout(() => {
       timer = 0;
@@ -649,7 +733,9 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
         flip = build(r, fromSlot, toSlot);
         if (!flip) return; // nothing to turn to — the first or last page
       }
-      // Direct manipulation: no transition, or every frame would chase the last one.
+      // Direct manipulation: no transition, or every frame would chase the last one — and no
+      // watcher either, because `draw` now knows exactly where the leaf is.
+      unwatchFaces(flip);
       flip.leaf.style.transition = "";
       flip.front.shade.style.transition = "";
       flip.back.shade.style.transition = "";

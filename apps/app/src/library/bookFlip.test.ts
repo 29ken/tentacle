@@ -8,6 +8,7 @@ import {
   flipBackOffset,
   flipDurationMs,
   flipEase,
+  frontFaces,
   flipLift,
   flipPlan,
   flipShade,
@@ -284,5 +285,52 @@ describe("bookSlide", () => {
   it("clamps outside the arc rather than sliding the book off the reader", () => {
     expect(bookSlide(250, -3)).toBe(250);
     expect(bookSlide(250, 4)).toBe(0);
+  });
+});
+
+describe("frontFaces — which side of the leaf the reader is looking at", () => {
+  const fwdSpread = flipPlan(true, "forward", "spread"); // 0 -> -180
+  const backSpread = flipPlan(true, "back", "spread"); // 0 -> 180
+  const fwdUpDown = flipPlan(false, "forward", "screen"); // 0 -> 180
+  const backUpDown = flipPlan(false, "back", "screen"); // 180 -> 0
+
+  it("shows the FRONT for the first half of a turn that starts flat", () => {
+    for (const plan of [fwdSpread, backSpread, fwdUpDown]) {
+      expect(frontFaces(plan, 0)).toBe(true);
+      expect(frontFaces(plan, 0.25)).toBe(true);
+      expect(frontFaces(plan, 0.49)).toBe(true);
+    }
+  });
+
+  it("shows the BACK once it is past edge-on", () => {
+    for (const plan of [fwdSpread, backSpread, fwdUpDown]) {
+      expect(frontFaces(plan, 0.51)).toBe(false);
+      expect(frontFaces(plan, 1)).toBe(false);
+    }
+  });
+
+  it("starts on the BACK for a turn that begins already turned over", () => {
+    // The one-up back turn: the leaf comes IN from behind the hinge, so its front — the page
+    // being turned to — is the side that arrives, and it must not be the side showing at rest.
+    expect(frontFaces(backUpDown, 0)).toBe(false);
+    expect(frontFaces(backUpDown, 0.49)).toBe(false);
+    expect(frontFaces(backUpDown, 0.51)).toBe(true);
+    expect(frontFaces(backUpDown, 1)).toBe(true);
+  });
+
+  it("agrees with the angle it is derived from, at every sampled point", () => {
+    // The property that matters: the face turned toward the reader is the one whose content
+    // ends up the right way round, and that is exactly the sign of the angle's cosine.
+    for (const plan of [fwdSpread, backSpread, fwdUpDown, backUpDown]) {
+      for (let i = 0; i <= 20; i++) {
+        const p = i / 20;
+        expect(frontFaces(plan, p)).toBe(Math.abs(flipAngle(plan, p)) <= 90);
+      }
+    }
+  });
+
+  it("clamps with the arc, so a drag past either end cannot flip the faces back", () => {
+    expect(frontFaces(fwdSpread, 2)).toBe(frontFaces(fwdSpread, 1));
+    expect(frontFaces(fwdSpread, -1)).toBe(frontFaces(fwdSpread, 0));
   });
 });

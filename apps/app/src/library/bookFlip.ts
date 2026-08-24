@@ -190,6 +190,25 @@ export const flipTransform = (plan: FlipPlan, p: number): string =>
   `rotate${plan.axis === "y" ? "Y" : "X"}(${Math.round(flipAngle(plan, p) * 100) / 100}deg)`;
 
 /**
+ * Is the leaf's FRONT face the one turned toward the reader at progress `p`?
+ *
+ * The face's plane points at the viewer while the turn is within a quarter turn of flat and away
+ * from them past that, so the answer is the sign of the angle's cosine. The crossing is the
+ * edge-on frame, where neither face has any area on screen and a swap is invisible.
+ *
+ * THIS EXISTS BECAUSE `backface-visibility` CANNOT BE THE ONLY THING THAT DECIDES IT. The two
+ * faces sit in the SAME plane — the back's own half-turn is about its own centre, which does not
+ * move it in z — so they are separated by nothing but the engine agreeing to cull the one facing
+ * away. The moment it stops (a leaf that failed to promote to a composited layer, and the whole
+ * 3D context is flattened and painted in tree order instead) the back face wins at EVERY angle,
+ * and the reader watches a MIRRORED copy of the page being turned to, which then swings the right
+ * way round as the leaf lands. Deciding it here as well makes the scene correct whether or not
+ * the compositor cooperates, and costs one style write per turn per face.
+ */
+export const frontFaces = (plan: FlipPlan, p: number): boolean =>
+  Math.cos((flipAngle(plan, p) * Math.PI) / 180) >= 0;
+
+/**
  * How far OFF THE BOOK the leaf is standing at progress `p`, 0–1.
  *
  * `sin` of the turn: zero at both ends, full at the fold. A leaf lying flat at either end of its
