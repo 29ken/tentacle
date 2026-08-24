@@ -34,7 +34,7 @@
 import { create } from "zustand";
 import { accountScope, scopedKey, type ScopedStorage } from "../../state/accountScope.ts";
 import { canStore } from "../../state/canStore.ts";
-import { DEFAULT_LOOK, resolveFace, type Face } from "./parts.ts";
+import { DEFAULT_LOOK, clampSize, resolveFace, type Face, type PartSlot } from "./parts.ts";
 import black from "./img/blk-0.webp";
 import cw0 from "./img/cw-0.webp";
 import cw1 from "./img/cw-1.webp";
@@ -61,10 +61,16 @@ export interface Feature {
  *  ONE pair, shared by every colourway. All nine renders are derived from a
  *  single master, so they carry the same alpha channel to the pixel and his
  *  eyes cannot drift between colours. This was a table keyed by sprite back
- *  when each colour was its own generation of the pose. */
+ *  when each colour was its own generation of the pose.
+ *
+ *  RE-MEASURED 2026-08-24, off the same diff that fixed the built face's
+ *  anchors (see parts.ts): the painted eyes are 0.152 × 0.154 centred on
+ *  (0.3633, 0.4219) and (0.6338, 0.4219). The old row here had drifted with the
+ *  master and closed a lid low and wide of the eye it was meant to shut. A
+ *  hair of overhang, because a lid that stops short of the white shows it. */
 export const EYE_BOXES: [Feature, Feature] = [
-  { x: 0.3584, y: 0.4385, w: 0.1719, h: 0.1875 },
-  { x: 0.6504, y: 0.4385, w: 0.1855, h: 0.1875 },
+  { x: 0.3633, y: 0.4224, w: 0.157, h: 0.161 },
+  { x: 0.6338, y: 0.4224, w: 0.159, h: 0.161 },
 ];
 
 export interface Colorway {
@@ -205,7 +211,10 @@ function save(p: SavedLook): void {
 interface LookState extends SavedLook {
   setColorway: (id: string) => void;
   /** Change one facial part; `null` on a hat or extra takes it off. */
-  setPart: (part: keyof Face, id: string | null) => void;
+  setPart: (part: PartSlot, id: string | null) => void;
+  /** Wear one slot bigger or smaller. Free — it buys nothing, it fits what you
+   *  already have, and 1 is always the size we measured off his own face. */
+  setSize: (part: PartSlot, size: number) => void;
   resetFace: () => void;
   /** Apply the account's merged look. Takes the stamp AS GIVEN — restoring is
    *  not choosing, and re-stamping it here would make every sign-in look like
@@ -229,6 +238,12 @@ export const useInkyLook = create<LookState>((set, get) => {
     },
     setPart: (part, id) => {
       commit({ colorway: get().colorway, face: resolveFace({ ...get().face, [part]: id }) });
+    },
+    setSize: (part, size) => {
+      const face = get().face;
+      const next = { ...face.sizes, [part]: clampSize(size) };
+      if (next[part] === face.sizes[part]) return; // a drag that landed where it was
+      commit({ colorway: get().colorway, face: resolveFace({ ...face, sizes: next }) });
     },
     resetFace: () => {
       commit({ colorway: get().colorway, face: { ...DEFAULT_LOOK } });

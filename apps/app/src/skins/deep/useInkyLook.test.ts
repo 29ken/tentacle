@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_LOOK } from "./parts.ts";
+import { DEFAULT_LOOK, SIZE_MAX } from "./parts.ts";
 import {
   COLORWAYS,
   EYE_BOXES,
@@ -47,6 +47,23 @@ describe("your Inky", () => {
     }
   });
 
+  it("closes a lid on the eye it is meant to shut", () => {
+    // Diffing each render against its faceless twin puts the painted eyes at
+    // x 0.3633 / 0.6338, y 0.4219, ~0.152 × 0.154. This row had drifted with
+    // the master and was closing low and wide of them.
+    const [l, r] = EYE_BOXES;
+    expect(l.x).toBeCloseTo(0.3633, 2);
+    expect(r.x).toBeCloseTo(0.6338, 2);
+    for (const e of EYE_BOXES) {
+      expect(e.y).toBeCloseTo(0.4219, 2);
+      // a lid that stops short of the white shows it, so it overhangs a hair
+      expect(e.w).toBeGreaterThanOrEqual(0.152);
+      expect(e.w).toBeLessThan(0.175);
+      expect(e.h).toBeGreaterThanOrEqual(0.154);
+      expect(e.h).toBeLessThan(0.18);
+    }
+  });
+
   it("keeps a valid choice when handed nonsense", () => {
     useInkyLook.getState().setColorway("lume");
     expect(useInkyLook.getState().colorway).toBe("lume");
@@ -71,6 +88,30 @@ describe("your Inky", () => {
  */
 describe("your Inky, across devices", () => {
   const reset = (): void => useInkyLook.getState().hydrate(defaultLook());
+
+  it("wears a slot at the size the player dragged it to", () => {
+    reset();
+    useInkyLook.getState().setSize("hat", 1.3);
+    expect(useInkyLook.getState().face.sizes.hat).toBe(1.3);
+    // the other slots are untouched, and the drag is a choice like any other
+    expect(useInkyLook.getState().face.sizes.eyes).toBe(1);
+    expect(useInkyLook.getState().updatedAt).not.toBeNull();
+    // out of range is pinned rather than obeyed, and junk leaves him alone
+    useInkyLook.getState().setSize("hat", 99);
+    expect(useInkyLook.getState().face.sizes.hat).toBe(SIZE_MAX);
+    useInkyLook.getState().setSize("hat", Number.NaN);
+    expect(useInkyLook.getState().face.sizes.hat).toBe(1);
+    reset();
+  });
+
+  it("puts the dials back with the rest of the face", () => {
+    reset();
+    useInkyLook.getState().setSize("cheeks", 1.4);
+    useInkyLook.getState().setPart("hat", "crown");
+    useInkyLook.getState().resetFace();
+    expect(useInkyLook.getState().face).toEqual(DEFAULT_LOOK);
+    reset();
+  });
 
   it("starts unstamped — nobody has dressed him yet", () => {
     reset();
@@ -103,7 +144,7 @@ describe("your Inky, across devices", () => {
     reset();
     const fromAccount: SavedLook = {
       colorway: "rose",
-      face: { eyes: "wink", mouth: "grin", cheeks: "blush", hat: "beanie", cosmetic: null },
+      face: { ...DEFAULT_LOOK, eyes: "wink", mouth: "grin", cheeks: "blush", hat: "beanie" },
       updatedAt: "2026-08-01T10:00:00.000Z",
     };
     useInkyLook.getState().hydrate(fromAccount);
