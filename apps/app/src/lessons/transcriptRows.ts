@@ -52,8 +52,34 @@ function speakerLabel(index: number): string {
  * playing row (0 / unknown ⇒ no trailing row). Segments are assumed to be in
  * time order (Gladia returns them that way and they're stored untouched).
  */
+/**
+ * Heal transcripts saved before the server's speaker-0 fix. Gladia numbers
+ * speakers from 0, but the old parser collapsed the falsy `0` to "" — so every
+ * pre-fix two-person lesson has its FIRST speaker stored as "" forever (the
+ * transcript is persisted; the server never re-processes). The tell is precise:
+ * a post-fix diarized transcript always contains id "0", so ids-without-"0"
+ * alongside ""-speakered segments can only be the legacy shape. Mapping "" back
+ * to "0" is safe there because "0" is exactly the id that's missing.
+ * Undiarized transcripts (every speaker "") are left alone.
+ */
+function legacySpeakerZero(segments: LessonSegment[]): boolean {
+  let sawEmpty = false;
+  let sawZero = false;
+  let sawId = false;
+  for (const seg of segments) {
+    const raw = (seg.speaker ?? "").trim();
+    if (raw === "") sawEmpty = true;
+    else {
+      sawId = true;
+      if (raw === "0") sawZero = true;
+    }
+  }
+  return sawEmpty && sawId && !sawZero;
+}
+
 export function buildRows(segments: LessonSegment[], durationS: number): TranscriptRow[] {
   const rows: TranscriptRow[] = [];
+  const healEmpty = legacySpeakerZero(segments);
   const speakerIndexOf = new Map<string, number>();
   let cursor = 0; // end of the last thing we've accounted for
   // The paragraph currently being built up, plus the raw diarization id it
@@ -77,7 +103,8 @@ export function buildRows(segments: LessonSegment[], durationS: number): Transcr
 
   for (const seg of segments) {
     pushPlayingUpTo(seg.start_s);
-    const raw = (seg.speaker ?? "").trim();
+    let raw = (seg.speaker ?? "").trim();
+    if (raw === "" && healEmpty) raw = "0";
     let index = -1;
     if (raw) {
       const known = speakerIndexOf.get(raw);

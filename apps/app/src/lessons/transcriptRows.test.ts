@@ -71,6 +71,28 @@ describe("buildRows", () => {
     expect(second.kind === "speech" && second.text).toBe("Now you");
   });
 
+  it("heals a pre-fix transcript where speaker 0 was collapsed to empty", () => {
+    // Saved before the server kept Gladia's speaker 0: ids are {"", "1"} — ""
+    // IS speaker 0, so both people get a label (order of first appearance).
+    const rows = buildRows([seg(0, 2, ""), seg(2, 4, "1"), seg(4, 6, "")], 6);
+    expect(rows.map((r) => (r.kind === "speech" ? r.speakerLabel : r.kind))).toEqual([
+      "Person A",
+      "Person B",
+      "Person A",
+    ]);
+  });
+
+  it("does NOT relabel unattributed utterances in a post-fix transcript", () => {
+    // Id "0" present ⇒ the transcript is post-fix, so "" really means
+    // "not attributed to anyone" and must stay unlabeled.
+    const rows = buildRows([seg(0, 2, "0"), seg(2, 4, ""), seg(4, 6, "1")], 6);
+    expect(rows.map((r) => (r.kind === "speech" ? r.speakerLabel : r.kind))).toEqual([
+      "Person A",
+      "",
+      "Person B",
+    ]);
+  });
+
   it("survives out-of-order end times without a negative-length playing row", () => {
     // Second segment nested inside the first (bad provider data): cursor keeps
     // the furthest end, so no playing row is fabricated inside covered time.
