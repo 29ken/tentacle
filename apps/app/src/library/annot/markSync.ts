@@ -12,6 +12,13 @@
  * coalesces at `PUSH_DEBOUNCE_MS`, with a guaranteed push on every exit path (leaving the
  * reader, backgrounding the app) so nothing waits on a timer that may never fire.
  *
+ * PULLING HAPPENS ON OPEN AND ON EVERY FOREGROUND, and the second of those is what makes this
+ * sync visible at all. `markDoc`'s `open` returns early for the score already open, so a reader
+ * left sitting on one piece — an iPad on a stand — would otherwise never hear from the account
+ * again after the first fetch: marks drawn on the phone would appear only once that score was
+ * closed and re-opened. Coming back to the app is exactly the moment the other device's work is
+ * waiting, and it costs one request. See `useAnnot.refresh`.
+ *
  * PULLING IS MERGED INTO THE LIVE DOCUMENT, never assigned over it. The fetch resolves
  * some hundreds of ms after the score opens, by which time the player may already be
  * mid-stroke; replacing the document then would throw that stroke away. Merging into
@@ -25,7 +32,9 @@ import { mergeDocs } from "./markMerge.ts";
 import type { MarkDoc } from "./types.ts";
 
 export interface MarkSync {
-  /** Fetch the account's copy of `scoreId` and merge it into the open document. */
+  /** Fetch the account's copy of `scoreId` and merge it into the open document. Calls that
+   *  land while one is already running for that same score share it rather than issuing a
+   *  second request — see `running`. */
   pull(scoreId: string): Promise<void>;
   /** Note that `doc` should reach the account; resets the debounce window. */
   queue(doc: MarkDoc): void;
@@ -96,21 +105,45 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
 
   const pusher: Saver = createSaver(upload, deps.delayMs);
 
+  /**
+   * The pull already running, if any, with the score it is for.
+   *
+   * COMING BACK TO THE APP IS NOT ONE EVENT. iOS can deliver `visibilitychange` more than once
+   * as the WKWebView is restored, and the reader may re-open the same score in the same tick, so
+   * a refresh on foreground arrives in bursts. Each would otherwise be its own request merging
+   * the identical document. Handing every caller in a burst the SAME in-flight promise makes the
+   * burst cost one round trip; the merge being a union is what makes that safe rather than merely
+   * cheaper — a repeat could never have corrupted anything, it was just waste.
+   *
+   * Cleared only by the pull that set it, so a pull for a DIFFERENT score (the reader moved on
+   * mid-flight) starts its own and the older one's completion cannot clear it.
+   */
+  let running: { scoreId: string; done: Promise<void> } | null = null;
+
+  const runPull = async (scoreId: string): Promise<void> => {
+    const remote = await fetchMarks(scoreId);
+    if (!remote) return;
+    // The reader may have moved on while this was in flight.
+    if (openScoreId() !== scoreId) return;
+    const doc = parseDoc(scoreId, remote.doc);
+    if (!doc.marks.length && !doc.deleted?.length) return; // nothing to fold in
+    const before = current();
+    merge((d) => mergeDocs(d, doc));
+    const after = current();
+    // The merge is a no-op when the account had nothing this device lacks. When it
+    // DID change things, the union may also contain marks the account has never seen
+    // (drawn here while offline), so push it back rather than waiting for an edit.
+    if (after !== before) pusher.queue(after);
+  };
+
   return {
-    pull: async (scoreId) => {
-      const remote = await fetchMarks(scoreId);
-      if (!remote) return;
-      // The reader may have moved on while this was in flight.
-      if (openScoreId() !== scoreId) return;
-      const doc = parseDoc(scoreId, remote.doc);
-      if (!doc.marks.length && !doc.deleted?.length) return; // nothing to fold in
-      const before = current();
-      merge((d) => mergeDocs(d, doc));
-      const after = current();
-      // The merge is a no-op when the account had nothing this device lacks. When it
-      // DID change things, the union may also contain marks the account has never seen
-      // (drawn here while offline), so push it back rather than waiting for an edit.
-      if (after !== before) pusher.queue(after);
+    pull: (scoreId) => {
+      if (running?.scoreId === scoreId) return running.done;
+      const done = runPull(scoreId).finally(() => {
+        if (running?.done === done) running = null;
+      });
+      running = { scoreId, done };
+      return done;
     },
     queue: (doc) => pusher.queue(doc),
     flush: () => pusher.flush(),

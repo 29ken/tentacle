@@ -671,6 +671,18 @@ interface AnnotState {
   /** Write pending changes now. Call on unmount and on backgrounding. */
   flush: () => Promise<void>;
   /**
+   * Re-read the account's copy of the score that is ALREADY open.
+   *
+   * `open` pulls once and then returns early when asked for the score it is already showing, so
+   * without this a reader that stays open never hears from the account again — marks drawn on
+   * another device appear only after the piece is closed and re-opened. Called on every
+   * foreground, which is the moment the other device's work is sitting there waiting.
+   *
+   * A no-op when nothing is open, and merged rather than assigned (see markSync), so it can
+   * never cost the player a stroke.
+   */
+  refresh: () => Promise<void>;
+  /**
    * True once a save has failed outright — no storage tier accepted the document.
    *
    * Sticky for the session on purpose: the condition that caused it (a full disk, a full
@@ -772,14 +784,28 @@ export const useAnnot = create<AnnotState>((set, get) => {
       await saver.flush();
       await sync.flush();
     },
+
+    refresh: async () => {
+      const scoreId = get().scoreId;
+      if (!scoreId) return;
+      await sync.pull(scoreId);
+    },
   };
 });
 
 /**
- * Flush on the paths where the app stops running without unmounting anything.
+ * The two edges of leaving and coming back.
  *
+ * OUT — flush on the paths where the app stops running without unmounting anything.
  * `visibilitychange` is what fires when iOS backgrounds the WKWebView, and `pagehide`
  * covers a web tab closing; both are registered because neither alone covers both hosts.
+ *
+ * IN — refresh, because the account is the only place the OTHER device's marks exist and this
+ * is the one moment they are certain to be waiting. It is deliberately the same event: the
+ * device that just wrote flushed on its way out, so by the time this one comes back the
+ * account already holds it. Nothing else re-reads while a score stays open, which is what
+ * made a reader left on the stand show yesterday's markings for as long as it was left there.
+ *
  * Guarded on `document` so importing this module in node (tests) is inert.
  */
 if (typeof document !== "undefined") {
@@ -788,6 +814,7 @@ if (typeof document !== "undefined") {
   };
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") flush();
+    else void useAnnot.getState().refresh();
   });
   window.addEventListener("pagehide", flush);
 }
