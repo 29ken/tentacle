@@ -1,0 +1,77 @@
+/**
+ * The bridge to Apple's document camera (DocScanPlugin, VisionKit) — the capture
+ * half of the scanner's iOS pivot.
+ *
+ * WHY PREFER IT: the system scanner is Apple's own exposure, edge detection,
+ * auto-shutter and multi-page flow — the parts of scanning that live below what
+ * a WebView can reach (the in-web camera cannot even set exposure bias, which is
+ * how "the viewfinder looked fine, the photo came out dark" happened). It is
+ * also exactly what Newzik ships as its entire scanner. The difference here is
+ * that we take its pages as INPUT: everything after capture — staff-line
+ * deskew, the Scan/Color/Photo finish, spread splitting, the PDF encode — stays
+ * this app's own pipeline, which is the half VisionKit doesn't do.
+ *
+ * WHY THIS FILE STAYS THIN: availability is a genuine tri-state (Android and
+ * the web have no plugin; a simulator has the plugin but no camera), and every
+ * caller decision — fall back to the in-web viewfinder, show a notice — belongs
+ * to the UI. So this exposes exactly two things: "is the native scanner real
+ * here", and "run it, give me the pages as bytes". Pages cross the bridge as
+ * FILES and are read over the asset scheme (see fileBytes.ts for why base64
+ * through the bridge is a wall), then deleted — they are tmp-dir copies whose
+ * only purpose was the crossing.
+ */
+import { Capacitor, registerPlugin } from "@capacitor/core";
+import { Filesystem } from "@capacitor/filesystem";
+import { readFileBytes } from "../../state/fileBytes.ts";
+
+interface DocScanNative {
+  isAvailable(): Promise<{ available?: boolean }>;
+  scan(): Promise<{ status?: string; pages?: string[]; message?: string }>;
+}
+
+const DocScan = registerPlugin<DocScanNative>("DocScan");
+
+/** Whether the native document scanner can actually present here. False on the
+ *  web, on Android, on an old shell without the plugin, and on hardware without
+ *  a camera — every failure mode collapses to "use the fallback". */
+export async function docScanAvailable(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false;
+  try {
+    return (await DocScan.isAvailable()).available === true;
+  } catch {
+    return false;
+  }
+}
+
+export type DocScanResult =
+  | { status: "done"; pages: Uint8Array<ArrayBuffer>[] }
+  | { status: "cancelled" }
+  | { status: "error"; message?: string };
+
+/**
+ * Present the document camera and return the captured pages as JPEG bytes, in
+ * scan order. Every non-success collapses to "cancelled" or "error" — callers
+ * never see file paths, statuses they'd have to interpret, or a rejection.
+ */
+export async function presentDocScan(): Promise<DocScanResult> {
+  let res: Awaited<ReturnType<DocScanNative["scan"]>>;
+  try {
+    res = await DocScan.scan();
+  } catch (e) {
+    return { status: "error", message: e instanceof Error ? e.message : undefined };
+  }
+  if (res.status === "cancelled") return { status: "cancelled" };
+  if (res.status !== "done" || !res.pages || res.pages.length === 0) {
+    return { status: "error", message: res.message };
+  }
+
+  const pages: Uint8Array<ArrayBuffer>[] = [];
+  for (const path of res.pages) {
+    const bytes = await readFileBytes(path);
+    if (bytes && bytes.length > 0) pages.push(bytes);
+    // The tmp file's job is done either way. Best-effort: a leftover in the OS
+    // temp dir is reclaimed by the system eventually; a failed scan is not.
+    void Filesystem.deleteFile({ path }).catch(() => {});
+  }
+  return pages.length > 0 ? { status: "done", pages } : { status: "error" };
+}

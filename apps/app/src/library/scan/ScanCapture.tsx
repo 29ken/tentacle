@@ -90,6 +90,7 @@ import type { SavedImport } from "../../state/useImports.ts";
 import type { Pt, Quad, RgbaImage } from "./geom.ts";
 import { orderCorners } from "./perspective.ts";
 import { detectPageQuad } from "./detectPage.ts";
+import { docScanAvailable, presentDocScan } from "./docScan.ts";
 import type { EnhanceMode } from "./enhance.ts";
 import { BLURRY_BELOW, sharpnessScore } from "./sharpness.ts";
 import { GLARY_ABOVE, glareFraction } from "./glare.ts";
@@ -171,7 +172,26 @@ const DEFAULT_QUAD: NormQuad = [
   { x: DEFAULT_INSET, y: 1 - DEFAULT_INSET },
 ];
 
+/** The whole image. The right starting quad for a page the SYSTEM scanner already
+ *  cropped and perspective-corrected — an inset box would trim real content. */
+const FULL_QUAD: NormQuad = [
+  { x: 0, y: 0 },
+  { x: 1, y: 0 },
+  { x: 1, y: 1 },
+  { x: 0, y: 1 },
+];
+
 const clamp01 = (n: number): number => (n < 0 ? 0 : n > 1 ? 1 : n);
+
+/** JPEG bytes → a data URL, the same storage form every other captured page uses. */
+function bytesToDataUrl(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(new Error("couldn't read a scanned page"));
+    reader.readAsDataURL(new Blob([bytes], { type: "image/jpeg" }));
+  });
+}
 
 function decodeImage(dataUrl: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -473,6 +493,90 @@ export function ScanCapture({
    *  "take a photo" goes straight to the OS sheet instead of re-failing at the camera. */
   const [liveUnavailable, setLiveUnavailable] = useState(false);
 
+  /**
+   * Whether Apple's document scanner is real on this device — null until probed.
+   * When it is, EVERY capture goes through it instead of the in-web viewfinder:
+   * its capture stack (exposure, edge detection, auto-shutter, multi-page) is
+   * the part of scanning a WebView cannot match, and its pages then flow through
+   * the same finishing pipeline (deskew, finish picker, spread split) as any
+   * other shot. The in-web camera remains the whole story on Android and
+   * anywhere the plugin doesn't answer.
+   */
+  const [nativeScan, setNativeScan] = useState<boolean | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void docScanAvailable()
+      .then((ok) => {
+        if (!cancelled) setNativeScan(ok);
+      })
+      .catch(() => {
+        if (!cancelled) setNativeScan(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  /** The system sheet is up — never present it twice. */
+  const presentingRef = useRef(false);
+
+  /** Present the system scanner and ingest every page it returns as a committed,
+   *  full-quad page (the system already cropped and corrected them). */
+  const runNativeScan = useCallback(
+    (replaceDraft: boolean, onCancelled: () => void) => {
+      if (presentingRef.current) return;
+      presentingRef.current = true;
+      // The sheet covers the app entirely; park the UI on review so there is
+      // something sane behind it and when it dismisses.
+      setPhase("review");
+      void (async () => {
+        try {
+          const res = await presentDocScan();
+          if (!mountedForNativeRef.current) return;
+          if (res.status === "cancelled") {
+            onCancelled();
+            return;
+          }
+          if (res.status === "error") {
+            // Fall back to the in-web viewfinder for this session rather than
+            // dead-ending — and say so, per the standing rule about silent mode
+            // switches.
+            setNativeScan(false);
+            setNotice("The document scanner couldn't run — using the camera instead.");
+            setPhase("camera");
+            return;
+          }
+          if (replaceDraft) setSession((s) => discardDraft(s));
+          for (const bytes of res.pages) {
+            const dataUrl = await bytesToDataUrl(bytes);
+            const im = await decodeImage(dataUrl);
+            const shot: CapturedShot = {
+              dataUrl,
+              width: im.naturalWidth,
+              height: im.naturalHeight,
+            };
+            setSession((s) => commitDraft(beginPage(s, { shot, quad: FULL_QUAD })));
+          }
+          setPhase("review");
+        } catch (e) {
+          if (!mountedForNativeRef.current) return;
+          setError(readableError(e));
+          setPhase("review");
+        } finally {
+          presentingRef.current = false;
+        }
+      })();
+    },
+    [],
+  );
+  /** Unmount guard for the async native flow (the sheet outlives fast unmounts). */
+  const mountedForNativeRef = useRef(true);
+  useEffect(() => {
+    mountedForNativeRef.current = true;
+    return () => {
+      mountedForNativeRef.current = false;
+    };
+  }, []);
+
   /** Auto-capture is a per-session choice: turning it off for page 1 means page 6 too. */
   const [autoCapture, setAutoCapture] = useState(true);
 
@@ -482,14 +586,32 @@ export function ScanCapture({
       setError(null);
       setConfirmCancel(false);
       replaceOnCapture.current = replaceDraft;
+      if (nativeScan === true) {
+        runNativeScan(replaceDraft, onCancelled);
+        return;
+      }
       if (liveUnavailable) {
         void runCapture("camera", onCancelled, replaceDraft);
         return;
       }
       setPhase("camera");
     },
-    [liveUnavailable, runCapture],
+    [nativeScan, runNativeScan, liveUnavailable, runCapture],
   );
+
+  /**
+   * The component MOUNTS in the camera phase, before the availability probe has
+   * answered — so the first presentation of the system scanner happens here, the
+   * moment the probe says yes. Backing out of that first sheet with nothing
+   * captured is backing out of the scanner itself.
+   */
+  useEffect(() => {
+    if (phase !== "camera" || nativeScan !== true) return;
+    runNativeScan(false, () => {
+      if (pageCount(sessionRef.current) === 0 && !sessionRef.current.draft) onCancel();
+      else setPhase("review");
+    });
+  }, [phase, nativeScan, runNativeScan, onCancel]);
 
   const onLiveCapture = useCallback(
     (captured: CapturedShot, liveQuad: NormQuad | null) => {
@@ -879,6 +1001,21 @@ export function ScanCapture({
    * <video> keeps its MediaStream, and with it the camera indicator, very much alive.
    */
   if (phase === "camera") {
+    // Until the availability probe answers, and while the SYSTEM scanner is the
+    // capture path, there is nothing of ours to show: mounting CameraStage would
+    // grab the camera hardware the system sheet is about to need. A black surface
+    // for the probe's few milliseconds beats a viewfinder that flashes and dies.
+    if (nativeScan !== false) {
+      return (
+        <AtRoot>
+          <div
+            role="dialog"
+            aria-label="Scan a page"
+            style={{ position: "fixed", inset: 0, zIndex: 60, background: "#000" }}
+          />
+        </AtRoot>
+      );
+    }
     return (
       <AtRoot>
       <div role="dialog" aria-label="Scan a page">
