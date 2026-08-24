@@ -6,6 +6,8 @@ import { Select } from "../ui/Select.tsx";
 import { resizeAccents, useMetronome, type Level } from "../metronome/useMetronome.ts";
 import {
   AttackGuard,
+  CAL_FRAMES,
+  noiseGate,
   BOW_RMS_MIN,
   CLARITY_CLEAN,
   CLARITY_FLOOR,
@@ -158,6 +160,12 @@ export function BowCheck({
   const startedAtRef = useRef(0);
   const firstFrameMsRef = useRef<number | null>(null);
   const [level, setLevel] = useState<{ rms: number; overGate: number; micMs: number } | null>(null);
+  // The take listens to the room before it grades, then locks one gate for the whole
+  // take. Locked, not adaptive: a gate that kept chasing the level would be AGC by
+  // another name and would flatten the swell-and-fade evenness exists to catch.
+  const calRef = useRef<number[]>([]);
+  const gateRef = useRef<number>(BOW_RMS_MIN);
+  const [gate, setGateState] = useState<number | null>(null);
 
   // Built-in metronome to pace the bows.
   const [bpm, setBpm] = useState(preset?.bpm ?? 60);
@@ -179,7 +187,24 @@ export function BowCheck({
       if (firstFrameMsRef.current === null) {
         firstFrameMsRef.current = performance.now() - startedAtRef.current;
       }
-      const sounding = rms >= BOW_RMS_MIN;
+      // Listen to the room first. Until CAL_FRAMES have gone by there is no gate to
+      // judge against, so nothing is graded and nothing is filed — the frames are
+      // the room-tone sample. Then the gate is derived once and held.
+      if (calRef.current.length < CAL_FRAMES) {
+        calRef.current.push(rms);
+        if (calRef.current.length === CAL_FRAMES) {
+          gateRef.current = noiseGate(calRef.current);
+          setGateState(gateRef.current);
+          // Trackers carry absolute rms thresholds, so they only become meaningful
+          // once the gate is known — build them against it, not against the default.
+          guardRef.current = new AttackGuard();
+          pitchRef.current = new PitchDefectTracker(gateRef.current);
+          strokesRef.current = new StrokeTracker(gateRef.current);
+        }
+        setLiveClarity(0);
+        return;
+      }
+      const sounding = rms >= gateRef.current;
       // Live meter shows raw clarity while bowing, so it dives on a scratch.
       setLiveClarity(sounding ? clarity : 0);
       // Drop frames while AEC is still converging — they'd drag the score down.
@@ -224,7 +249,10 @@ export function BowCheck({
     if (!running) return;
     const id = window.setInterval(() => {
       if (warming && performance.now() >= gradeFromRef.current) setWarming(false);
-      const m = score(samplesRef.current, strokesRef.current.liveCvs(), tuneRef.current);
+      const m = score(samplesRef.current, strokesRef.current.liveCvs(), {
+        ...tuneRef.current,
+        gate: gateRef.current,
+      });
       setMetrics(m);
       // Aggregate the take: keep this tick's score only when the window is mostly
       // sounding (steady bowing), so the median isn't pulled down by rests, the
@@ -289,6 +317,9 @@ export function BowCheck({
 
   const begin = () => {
     samplesRef.current = [];
+    calRef.current = [];
+    gateRef.current = BOW_RMS_MIN;
+    setGateState(null);
     guardRef.current = new AttackGuard();
     pitchRef.current = new PitchDefectTracker();
     strokesRef.current = new StrokeTracker();
@@ -402,6 +433,7 @@ export function BowCheck({
       </div>
 
       {warming && <p className="hint">Warming up the echo canceller… keep bowing.</p>}
+      {running && gate === null && <p className="hint">Listening to the room… don't bow yet.</p>}
       {running && !warming && metrics && !metrics.warm && (
         <p className="hint">Listening… this number isn't a verdict yet.</p>
       )}
@@ -414,8 +446,12 @@ export function BowCheck({
       {running && level && (
         <p className="hint mono">
           mic {(level.micMs / 1000).toFixed(1)}s · level {level.rms.toFixed(4)} (
-          {level.rms > 0 ? (20 * Math.log10(level.rms / BOW_RMS_MIN)).toFixed(1) : "—"} dB over
-          gate) · {Math.round(level.overGate * 100)}% of window sounding
+          {level.rms > 0 && gate ? (20 * Math.log10(level.rms / gate)).toFixed(1) : "—"} dB over
+          gate {gate ? gate.toFixed(4) : "—"}
+          {gate && gate < BOW_RMS_MIN
+            ? ` = room −${(20 * Math.log10(BOW_RMS_MIN / gate)).toFixed(0)}dB`
+            : ""}
+          ) · {Math.round(level.overGate * 100)}% of window sounding
         </p>
       )}
 
