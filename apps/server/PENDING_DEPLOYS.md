@@ -47,14 +47,19 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
 - [ ] **CFN `storage.yaml` — private user-scans bucket** (`4d9f7815`, PR #764).
       Creates `jointentacle-user-scans` (private, API-only — deliberately NOT on
       the CDN). Deploy **before** the image roll; scan sync stores into it.
-- [ ] **CFN `ecs.yaml` — scans-bucket wiring + `LessonsAllowlist` param**
-      (`4d9f7815`, `70a57930`). Set `LessonsAllowlist` to **Ken's account id**
-      (ask Ken for it — it's not written down anywhere public) so Lessons stays
-      usable for him while the feature is deferred; leaving it empty keeps
-      Lessons off for everyone including him. Then roll the service (env injects
-      at task start).
-      *Verify:* Ken's phone shows the Lessons tile in Studio (client asks
-      `GET /v1/lessons/enabled` per account).
+- [ ] **CFN `ecs.yaml` — scans-bucket wiring + `LessonsAllowlist` / `LessonsEnabled`**
+      (`4d9f7815`, `70a57930`, + the new `LessonsEnabled` param). Ken decided Lessons
+      goes on for **everyone**, not just an allowlist, so deploy with
+      `LessonsEnabled=1` and leave `LessonsAllowlist` empty — the global switch makes
+      the allowlist irrelevant. Then roll the service; env injects at task start, so
+      the stack update on its own changes nothing.
+      **Spend:** every run calls two PAID providers (transcription + AI summary), and
+      `TENTACLE_LESSON_DAILY_MAX` (12/day) + `TENTACLE_LESSON_MONTHLY_MINUTES`
+      (600/month) are enforced **per account** — nothing caps the total bill, so cost
+      now scales with the number of active accounts. Roll back by redeploying with
+      `LessonsEnabled=''` and rolling the service again.
+      *Verify:* `GET /v1/lessons/enabled` returns `{"enabled":true}` for any signed-in
+      account, and the Lessons tile appears in Studio.
 - [ ] **DB migrations `0006_user_shelf.sql` + `0007_user_scan_files.sql`** —
       `migrate status`, then `up` (advisory lock makes it safe alongside a roll).
 - [ ] **API image redeploy** (`./deploy.sh`) — ships everything on `main` since

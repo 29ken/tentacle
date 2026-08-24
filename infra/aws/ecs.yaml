@@ -52,8 +52,20 @@ Parameters:
       (transcription + AI summary), so it ships OFF and this is the narrow door: an
       allowlisted account can dogfood it without exposing spend to everyone. Ids are
       NUMERIC (the server compares str(user_id)), not usernames. Empty = nobody.
-      Deliberately NOT a `TENTACLE_LESSONS_ENABLED` switch: that opens paid spend to
-      the whole user base with no per-user cap on the total bill.
+      Ignored while LessonsEnabled is on — that opens Lessons to everyone.
+  LessonsEnabled:
+    Type: String
+    Default: ''
+    AllowedValues: ['', '0', '1', 'true', 'false']
+    Description: >
+      Global Lessons switch. '1'/'true' opens Lessons to EVERY account and makes
+      LessonsAllowlist irrelevant; empty (the default) leaves the allowlist in charge.
+      SPEND: each run calls two PAID providers (transcription + AI summary), and the
+      quotas in app/lessons/api.py (TENTACLE_LESSON_DAILY_MAX,
+      TENTACLE_LESSON_MONTHLY_MINUTES) are enforced PER ACCOUNT — nothing caps the
+      total bill, so cost scales with the number of active accounts. Constrained to a
+      known vocabulary so a typo fails the deploy rather than silently leaving Lessons
+      off. Turn back off by redeploying with '' and rolling the service.
 
 Resources:
   Cluster:
@@ -175,6 +187,7 @@ Resources:
             # Injected at task START, so changing it needs a new deployment — a
             # running task keeps the old value (same as the SSM secrets below).
             - { Name: TENTACLE_LESSONS_ALLOWLIST, Value: !Ref LessonsAllowlist }
+            - { Name: TENTACLE_LESSONS_ENABLED, Value: !Ref LessonsEnabled }
           Secrets:
             - Name: DATABASE_URL
               ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/database-url'
