@@ -37,6 +37,7 @@ const ERROR_MESSAGE: Record<LessonError, string> = {
     "That file is too big to upload — video files usually are, because the video track counts too. Import the audio by itself (a voice memo works), or record the lesson in the app.",
   "timed-out":
     "This lesson took too long to process and timed out. It may be very long, or the server's transcription service may be unreachable — try a shorter clip, or check the server.",
+  busy: "The server can't take this lesson right now — your recording is kept on this device, so you can finish it later.",
   failed: "Couldn't process that lesson. Check your connection and try again.",
 };
 
