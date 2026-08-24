@@ -101,6 +101,7 @@ import {
   type DragGrab,
 } from "./stageLayout.ts";
 import { CameraStage } from "./CameraStage.tsx";
+import { encodeJpeg, releaseCanvas } from "./encodeJpeg.ts";
 import {
   flattenScanPage,
   scanPagesToPdf,
@@ -154,18 +155,6 @@ const PREVIEW_SRC_EDGE = 1200;
  */
 const PREVIEW_DEBOUNCE_MS = 200;
 
-/**
- * JPEG quality for the flattened page. 0.82 sits just above the knee where JPEG starts
- * ringing around high-contrast thin strokes — and a staff line is exactly that, so the
- * artefacts would land on the one thing the page is for. Below ~0.75 stems and ledger
- * lines visibly fringe; above ~0.9 the file grows fast for detail that is camera noise
- * on paper texture, and these are stored on the device.
- */
-const JPEG_QUALITY = 0.82;
-
-/** How long to wait for `canvas.toBlob` before treating silence as failure — see `encodeJpeg`. */
-const JPEG_ENCODE_TIMEOUT_MS = 20_000;
-
 /** Fraction inset from each edge for the fallback quad when detection declines. */
 const DEFAULT_INSET = 0.08;
 
@@ -200,8 +189,12 @@ function pixelsAt(im: HTMLImageElement, w: number, h: number): RgbaImage {
   canvas.height = h;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) throw new Error("This device can't process images.");
-  ctx.drawImage(im, 0, 0, w, h);
-  return ctx.getImageData(0, 0, w, h);
+  try {
+    ctx.drawImage(im, 0, 0, w, h);
+    return ctx.getImageData(0, 0, w, h);
+  } finally {
+    releaseCanvas(canvas);
+  }
 }
 
 /** A copy of `im` whose long edge is at most `maxEdge` — never enlarged. */
@@ -233,43 +226,14 @@ function pixelsToDataUrl(img: RgbaImage, quality: number): string {
   canvas.height = img.height;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("This device can't process images.");
-  const bitmap = ctx.createImageData(img.width, img.height);
-  bitmap.data.set(img.data);
-  ctx.putImageData(bitmap, 0, 0);
-  return canvas.toDataURL("image/jpeg", quality);
-}
-
-/** The canvas-backed JPEG encoder injected into the (DOM-free) pipeline. */
-async function encodeJpeg(img: RgbaImage): Promise<Uint8Array> {
-  const canvas = document.createElement("canvas");
-  canvas.width = img.width;
-  canvas.height = img.height;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("This device can't process images.");
-  const bitmap = ctx.createImageData(img.width, img.height);
-  bitmap.data.set(img.data);
-  ctx.putImageData(bitmap, 0, 0);
-  // Bounded, because `toBlob`'s contract is a CALLBACK and a callback that is never invoked
-  // is indistinguishable from one that is slow. Under memory pressure on a multi-page scan
-  // that is a real outcome, and it lands in the one phase where the UI has disabled both
-  // Cancel and Save — so an un-timed wait here is not a slow save, it is a session the user
-  // can only escape by force-quitting, losing every page they photographed. Resolving null
-  // instead routes into the throw below, and `save`'s catch puts the editor back with the
-  // pages intact. Generous enough (20s) that no honest encode can trip it: a 2200px page is
-  // a few hundred milliseconds even on old hardware.
-  const blob = await new Promise<Blob | null>((resolve) => {
-    const timer = window.setTimeout(() => resolve(null), JPEG_ENCODE_TIMEOUT_MS);
-    canvas.toBlob(
-      (b) => {
-        window.clearTimeout(timer);
-        resolve(b);
-      },
-      "image/jpeg",
-      JPEG_QUALITY,
-    );
-  });
-  if (!blob) throw new Error("Couldn't compress the scanned page.");
-  return new Uint8Array(await blob.arrayBuffer());
+  try {
+    const bitmap = ctx.createImageData(img.width, img.height);
+    bitmap.data.set(img.data);
+    ctx.putImageData(bitmap, 0, 0);
+    return canvas.toDataURL("image/jpeg", quality);
+  } finally {
+    releaseCanvas(canvas);
+  }
 }
 
 /** NORM -> SOURCE, then back into the canonical corner order. Re-ordering matters: the
