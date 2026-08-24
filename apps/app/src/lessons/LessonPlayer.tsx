@@ -166,6 +166,10 @@ export function LessonPlayer({
               onTime(t);
             }}
             onPointerUp={() => (scrubbing.current = false)}
+            // iOS fires pointercancel (not pointerup) when a scroll gesture takes
+            // the pointer — without this the flag sticks and the playing-line
+            // highlight never follows the audio again.
+            onPointerCancel={() => (scrubbing.current = false)}
             aria-label="Seek recording"
             style={{ width: "100%", accentColor: "var(--accent)" }}
           />
