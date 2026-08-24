@@ -393,19 +393,28 @@ export function CameraStage({
     canvas.height = h;
     const ctx = canvas.getContext("2d");
     if (!ctx) return null;
-    ctx.drawImage(video, 0, 0, w, h);
-    // Undo auto-exposure's white-page miss BEFORE the frame is encoded or shown:
-    // AE meters a paper-filled frame down toward mid-grey ("the viewfinder looked
-    // fine, the photo came out dark" — reported off the device), and this is the
-    // only path with that problem: the system camera's stills carry Apple's own
-    // exposure processing. See expose.ts for the guards that make it safe here.
     try {
-      const frame = ctx.getImageData(0, 0, w, h);
-      if (exposeForPaper(frame) !== 1) ctx.putImageData(frame, 0, 0);
-    } catch {
-      // A frame we cannot read back is still a frame we can deliver un-lifted.
+      ctx.drawImage(video, 0, 0, w, h);
+      // Undo auto-exposure's white-page miss BEFORE the frame is encoded or shown:
+      // AE meters a paper-filled frame down toward mid-grey ("the viewfinder looked
+      // fine, the photo came out dark" — reported off the device), and this is the
+      // only path with that problem: the system camera's stills carry Apple's own
+      // exposure processing. See expose.ts for the guards that make it safe here.
+      try {
+        const frame = ctx.getImageData(0, 0, w, h);
+        if (exposeForPaper(frame) !== 1) ctx.putImageData(frame, 0, 0);
+      } catch {
+        // A frame we cannot read back is still a frame we can deliver un-lifted.
+      }
+      return { dataUrl: canvas.toDataURL("image/jpeg", CAPTURE_QUALITY), width: w, height: h };
+    } finally {
+      // The shot travels on as a data URL; the surface it was drawn on is finished with.
+      // Left to the collector, one of these is charged to the process per photo taken, and
+      // the editor and the save that follow are the heaviest canvas work in the app — see
+      // `releaseCanvas` in encodeJpeg.ts.
+      canvas.width = 0;
+      canvas.height = 0;
     }
-    return { dataUrl: canvas.toDataURL("image/jpeg", CAPTURE_QUALITY), width: w, height: h };
   }, []);
 
   const takeShot = useCallback(
