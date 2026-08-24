@@ -49,10 +49,13 @@ import {
   EYE_PARTS,
   HAT_PARTS,
   MOUTH_PARTS,
+  SIZE_MAX,
+  SIZE_MIN,
   isCustomised,
   partThumb,
-  type Face,
+  sizeOf,
   type PartOption,
+  type PartSlot,
 } from "./parts.ts";
 
 type Kind = "eye" | "mouth" | "cheek" | "hat" | "cos";
@@ -63,7 +66,7 @@ type Tab = Kind | "color";
  *  bar at the bottom is never ambiguous about what "keep it" would buy. */
 interface TryOn {
   /** the face slot it fills, or the colourway */
-  slot: keyof Face | "colorway";
+  slot: PartSlot | "colorway";
   id: string;
   /** its price key (see partKey) */
   key: string;
@@ -74,7 +77,7 @@ interface TryOn {
 interface PartCat {
   tab: Kind;
   label: string;
-  slot: keyof Face;
+  slot: PartSlot;
   options: PartOption[];
   /** adds a "None" tile — a hat can be taken off, and taking it off is free */
   optional?: boolean;
@@ -89,6 +92,65 @@ const PART_CATS: PartCat[] = [
   { tab: "hat", label: "Hat", slot: "hat", options: HAT_PARTS, optional: true, bare: "crown" },
   { tab: "cos", label: "Extras", slot: "cosmetic", options: COSMETIC_PARTS, optional: true, bare: "glasses" },
 ];
+
+/**
+ * How big this slot is worn — the one control here that changes a part you
+ * already have rather than swapping it for another.
+ *
+ * KEN'S BRIEF (2026-08-24): the sizes below are measured off his own face, but
+ * a bigger hat or smaller eyes is a matter of taste, so let the player drag it.
+ * It is a `range`, which means it drags with a finger, nudges with the arrow
+ * keys and reads out to a screen reader without any of that being rebuilt here.
+ *
+ * The middle of the dial is sticky: anything within a couple of per cent of
+ * the measured fit snaps to it, so 100% is somewhere a thumb can actually land
+ * — and the read-out doubles as the way back, since a number you have dragged
+ * away from is the obvious thing to press to undo that.
+ *
+ * Resizing is FREE and never a purchase. It only ever fits what is already on
+ * him, so it is deliberately outside the try-on and the wallet: dragging spends
+ * nothing, and the slot's own size travels with the look to the account.
+ */
+function SizeDial({ cat }: { cat: PartCat }) {
+  const face = useInkyLook((s) => s.face);
+  const setSize = useInkyLook((s) => s.setSize);
+  const size = sizeOf(face, cat.slot);
+  const bare = face[cat.slot] === null; // nothing on: nothing to resize
+  const pct = Math.round(size * 100);
+  return (
+    <div className="ink-size">
+      <span className="ink-size-label" id={`sz-${cat.tab}`}>
+        Size
+      </span>
+      <input
+        className="ink-size-range"
+        type="range"
+        min={SIZE_MIN}
+        max={SIZE_MAX}
+        step={0.01}
+        value={size}
+        disabled={bare}
+        aria-labelledby={`sz-${cat.tab}`}
+        aria-valuetext={`${pct} per cent${pct === 100 ? ", his own fit" : ""}`}
+        onChange={(e) => {
+          const n = Number(e.target.value);
+          setSize(cat.slot, Math.abs(n - 1) < 0.03 ? 1 : n);
+        }}
+      />
+      <button
+        className="ink-size-val"
+        disabled={bare || pct === 100}
+        aria-label={pct === 100 ? `${cat.label} at his own fit` : `Put ${cat.label} back to his own fit`}
+        onClick={() => {
+          selectionChanged();
+          setSize(cat.slot, 1);
+        }}
+      >
+        {pct}%
+      </button>
+    </div>
+  );
+}
 
 /**
  * The options for one category: every tile is the art, ordered yours-first.
@@ -440,7 +502,10 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
       {/* the rail's own caption names the slot, so the panel doesn't repeat it */}
       <section className="ink-cust-section" role="tabpanel" aria-label={cat?.label ?? "Colour"}>
         {cat ? (
-          <PartGrid cat={cat} balance={balance} tryOn={tryOn} onTryOn={setTryOn} />
+          <>
+            <SizeDial cat={cat} />
+            <PartGrid cat={cat} balance={balance} tryOn={tryOn} onTryOn={setTryOn} />
+          </>
         ) : (
           <ColorGrid balance={balance} tryOn={tryOn} onTryOn={setTryOn} />
         )}

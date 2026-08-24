@@ -85,16 +85,26 @@ export const CHEEK_PARTS: PartOption[] = [
   { id: "swirl", name: "Swirl" },
 ];
 
-/** Hats carry their own size: a crown is wide and shallow, a party hat tall. */
+/**
+ * Hats carry their own size and seat: a crown is wide and shallow, a party hat
+ * tall, and headphones have to straddle the head rather than perch on it.
+ *
+ * Both numbers are measured against HIS DOME, not guessed. His silhouette is
+ * 0.33 of the canvas wide at y=0.23, 0.57 at y=0.27 and 0.61 at y=0.31, so a
+ * hat that seats at y wants a brim near the dome's width THERE — anything
+ * narrower perches like a prop balanced on top, which is how every one of
+ * these read before this table was re-measured.
+ */
 const HATS: Record<string, { name: string; w: number; bottom: number }> = {
-  beanie: { name: "Beanie", w: 0.4, bottom: 0.255 },
-  tophat: { name: "Top hat", w: 0.37, bottom: 0.225 },
-  crown: { name: "Crown", w: 0.37, bottom: 0.205 },
-  headphones: { name: "Headphones", w: 0.5, bottom: 0.335 },
-  party: { name: "Party hat", w: 0.23, bottom: 0.245 },
-  captain: { name: "Captain", w: 0.42, bottom: 0.245 },
-  flower: { name: "Flower", w: 0.21, bottom: 0.235 },
-  straw: { name: "Sun hat", w: 0.5, bottom: 0.255 },
+  beanie: { name: "Beanie", w: 0.52, bottom: 0.3 },
+  tophat: { name: "Top hat", w: 0.46, bottom: 0.25 },
+  crown: { name: "Crown", w: 0.4, bottom: 0.225 },
+  // the cups have to reach his sides, so this one is deliberately wider than he is
+  headphones: { name: "Headphones", w: 0.7, bottom: 0.4 },
+  party: { name: "Party hat", w: 0.28, bottom: 0.245 },
+  captain: { name: "Captain", w: 0.5, bottom: 0.265 },
+  flower: { name: "Flower", w: 0.24, bottom: 0.255 },
+  straw: { name: "Sun hat", w: 0.66, bottom: 0.3 },
 };
 
 export const HAT_PARTS: PartOption[] = Object.entries(HATS).map(([id, h]) => ({ id, name: h.name }));
@@ -108,15 +118,43 @@ export const COSMETIC_PARTS: PartOption[] = [
 /** The face he was drawn with — picking exactly this is "not customised". */
 export const DEFAULT_FACE = { eyes: "round", mouth: "smile", cheeks: "gold" } as const;
 
+/** The five things a look is built from. Not `keyof Face`: that would sweep in
+ *  the sizes alongside the parts, and the two are set by different controls. */
+export type PartSlot = "eyes" | "mouth" | "cheeks" | "hat" | "cosmetic";
+
+export const PART_SLOTS: PartSlot[] = ["eyes", "mouth", "cheeks", "hat", "cosmetic"];
+
+/**
+ * How big each slot is worn, as a multiple of the calibrated fit.
+ *
+ * KEN'S DIAL (2026-08-24): the table below is measured off his own face and is
+ * the size a part SHOULD be, but "should" is a matter of taste — a bigger hat
+ * or smaller eyes is a look, not a bug. So every slot carries a multiplier the
+ * player drags, and 1 is always the measured fit. Nothing here is bought: it
+ * costs no glimmers to resize what you already own.
+ */
+export type Sizes = Record<PartSlot, number>;
+
+export const SIZE_MIN = 0.6;
+export const SIZE_MAX = 1.6;
+
+export const DEFAULT_SIZES: Sizes = { eyes: 1, mouth: 1, cheeks: 1, hat: 1, cosmetic: 1 };
+
 export interface Face {
   eyes: string;
   mouth: string;
   cheeks: string;
   hat: string | null;
   cosmetic: string | null;
+  sizes: Sizes;
 }
 
-export const DEFAULT_LOOK: Face = { ...DEFAULT_FACE, hat: null, cosmetic: null };
+export const DEFAULT_LOOK: Face = {
+  ...DEFAULT_FACE,
+  hat: null,
+  cosmetic: null,
+  sizes: { ...DEFAULT_SIZES },
+};
 
 /** Where the painted features sit, as fractions of the 512² canvas. */
 interface Anchors {
@@ -130,39 +168,100 @@ interface Anchors {
   mouthW: number;
 }
 
+/**
+ * RE-MEASURED 2026-08-24. These had drifted off the art: the master render was
+ * re-derived (the colourway welding work) and this table was not re-derived
+ * with it, so a built face wore eyes 17% too wide, 8px too low and 5px too far
+ * apart — the whole reason customising him made him look like he was wearing
+ * somebody else's face.
+ *
+ * They are not typed in by eye. Diffing each of the nine renders against its
+ * faceless twin isolates the painted features, and all nine agree to a pixel:
+ * eyes centred at x 0.3633 / 0.6338, y 0.4219, 0.152 wide; mouth 0.1836 wide at
+ * (0.4971, 0.5410); cheeks at x 0.2722 / 0.7273, y 0.5166. The widths below are
+ * then the width to draw the SPRITE at so its ink lands on that painted box —
+ * fitted by maximising overlap, which is why they are a shade under the painted
+ * numbers (the art carries a little soft edge the paint does not).
+ */
 const ANCHORS: Anchors = {
-  mid: 0.5044,
-  eyeDx: 0.146,
-  eyeY: 0.4385,
-  eyeW: 0.1787,
-  mouthX: 0.4961,
+  mid: 0.499,
+  eyeDx: 0.1357,
+  eyeY: 0.4238,
+  eyeW: 0.1461,
+  mouthX: 0.498,
   mouthY: 0.542,
-  mouthW: 0.1816,
+  mouthW: 0.1827,
 };
 
-/** His eyes are a shade taller than they are wide. */
-const EYE_ASPECT = 1.05;
+/** His eye art is a shade taller than it is wide (143×154 in the sprite). */
+const EYE_ASPECT = 1.077;
 
 /* The cheeks sit outside the eyes, as ratios of the eye itself so they travel
    with it. Measured off the master, where the gold dots are the only chroma
    on him and so isolate cleanly. */
-const CHEEK_DX = 1.559;
-const CHEEK_DY = 0.0783;
-const CHEEK_W = 0.432;
-/** A few marks need more room than a single dot — freckles are a cluster. */
-const CHEEK_SCALE: Record<string, number> = { freckles: 1.45, sparkle: 1.15, swirl: 1.15 };
+const CHEEK_DX = 1.6735;
+const CHEEK_DY = 0.0938;
+const CHEEK_W = 0.6194;
+
+/**
+ * A part is drawn at the width that makes IT look right, not at one width per
+ * category.
+ *
+ * A single width per category is only correct while every option in it has the
+ * same proportions. The eyes do — they are one shape in eight expressions, so
+ * they share ANCHORS.eyeW. The mouths emphatically do not: "Oh!" is a narrow
+ * tall ring and "Straight" a wide flat bar, and drawing both at the smile's
+ * width blew the first up into a doughnut that reached his eyes while leaving
+ * the second stubby. The seed for these is his own smile's measured width
+ * carried across by equal INK AREA — a mouth that is half as wide and twice as
+ * tall reads as the same size mouth — then nudged by eye.
+ */
+const MOUTH_W: Record<string, number> = {
+  smile: 0.1827, // measured — his own
+  open: 0.15,
+  oh: 0.115,
+  neutral: 0.21,
+  grin: 0.168,
+  smirk: 0.167,
+  tongue: 0.162,
+  wavy: 0.2,
+};
+
+/** Same again for the cheeks, seeded off his own gold dot. Freckles get extra:
+ *  a cluster needs room to read as more than one mark. */
+const CHEEK_W_BY_ID: Record<string, number> = {
+  gold: 0.0905, // measured — his own
+  blush: 0.09,
+  freckles: 0.115,
+  lume: 0.0905,
+  sparkle: 0.085,
+  swirl: 0.093,
+};
 
 /** His body with the painted face erased, ready to be given a new one. */
 export function facelessBase(colorway: string): string {
   return BASES[`./img/base-${colorway}.webp`] ?? BASES["./img/base-ink.webp"];
 }
 
-/** Where the eyes land, so the blink can sit on them. */
-export function eyeBoxes(): { x: number; y: number; w: number; h: number }[] {
+/** One slot's size, safe against a look stored before sizes existed. */
+export function sizeOf(f: Face, slot: PartSlot): number {
+  return clampSize(f.sizes?.[slot]);
+}
+
+/** Out of range, missing or not a number all mean "the fit we measured". */
+export function clampSize(n: unknown): number {
+  if (typeof n !== "number" || !Number.isFinite(n)) return 1;
+  return Math.min(SIZE_MAX, Math.max(SIZE_MIN, n));
+}
+
+/** Where the eyes land, so the blink can sit on them — at the size they are
+ *  actually worn, or the lid would miss an eye the player has resized. */
+export function eyeBoxes(f: Face = DEFAULT_LOOK): { x: number; y: number; w: number; h: number }[] {
   const a = ANCHORS;
+  const w = a.eyeW * sizeOf(f, "eyes");
   return [
-    { x: a.mid - a.eyeDx, y: a.eyeY, w: a.eyeW, h: a.eyeW * EYE_ASPECT },
-    { x: a.mid + a.eyeDx, y: a.eyeY, w: a.eyeW, h: a.eyeW * EYE_ASPECT },
+    { x: a.mid - a.eyeDx, y: a.eyeY, w, h: w * EYE_ASPECT },
+    { x: a.mid + a.eyeDx, y: a.eyeY, w, h: w * EYE_ASPECT },
   ];
 }
 
@@ -184,18 +283,27 @@ function has(list: PartOption[], id: string | null | undefined): boolean {
 
 /** A look with every field checked — anything unrecognised falls back. */
 export function resolveFace(raw: Partial<Face> | null | undefined): Face {
+  const sizes = { ...DEFAULT_SIZES };
+  // a look saved before the dial existed simply has no sizes, and every one of
+  // them is read independently, so a single bad entry cannot flatten the rest
+  for (const slot of PART_SLOTS) sizes[slot] = clampSize(raw?.sizes?.[slot]);
   return {
     eyes: has(EYE_PARTS, raw?.eyes) ? raw!.eyes! : DEFAULT_FACE.eyes,
     mouth: has(MOUTH_PARTS, raw?.mouth) ? raw!.mouth! : DEFAULT_FACE.mouth,
     cheeks: has(CHEEK_PARTS, raw?.cheeks) ? raw!.cheeks! : DEFAULT_FACE.cheeks,
     hat: has(HAT_PARTS, raw?.hat) ? raw!.hat! : null,
     cosmetic: has(COSMETIC_PARTS, raw?.cosmetic) ? raw!.cosmetic! : null,
+    sizes,
   };
 }
 
 /**
  * Has the player actually changed anything? While the answer is no we keep
  * showing his own photograph — the real picture beats any rebuild of it.
+ *
+ * Resizing counts. A dial left at 1 is the photograph's own fit and changes
+ * nothing, but the moment it moves the photograph can no longer show it, so he
+ * has to be rebuilt to answer the drag.
  */
 export function isCustomised(f: Face): boolean {
   return (
@@ -203,29 +311,49 @@ export function isCustomised(f: Face): boolean {
     f.mouth !== DEFAULT_FACE.mouth ||
     f.cheeks !== DEFAULT_FACE.cheeks ||
     f.hat !== null ||
-    f.cosmetic !== null
+    f.cosmetic !== null ||
+    PART_SLOTS.some((slot) => sizeOf(f, slot) !== 1)
   );
 }
 
-/** Extras are sized off the face they land on, so a part never hardcodes a size. */
-function cosmeticLayer(id: string, a: Anchors): PartLayer {
+/** The width his mouth is actually being worn at, dial included. */
+function mouthWidth(f: Face): number {
+  return (MOUTH_W[f.mouth] ?? ANCHORS.mouthW) * sizeOf(f, "mouth");
+}
+
+/**
+ * Extras are sized off the face they land on, so a part never hardcodes a size.
+ *
+ * The eyepatch is nudged off its eye: the strap runs out to one side, so the
+ * art's centre is not the PATCH's centre, and centring the file left an eye
+ * looking out from under it.
+ *
+ * Lipstick is the one extra measured against another part rather than the face
+ * — it has to cover whatever mouth is on, and the mouths are no longer all one
+ * width, so a fixed size either failed to cover "Straight" or swallowed "Oh!".
+ */
+function cosmeticLayer(id: string, a: Anchors, f: Face): PartLayer {
   const src = sprite(`pt-cos-${id}`);
+  const k = sizeOf(f, "cosmetic");
   switch (id) {
     case "glasses":
-      return { key: "cosmetic", src, x: a.mid, y: a.eyeY, w: 2 * a.eyeDx + a.eyeW * 1.15, anchor: "center" };
-    case "eyepatch":
-      return { key: "cosmetic", src, x: a.mid + a.eyeDx, y: a.eyeY, w: a.eyeW * 1.45, anchor: "center" };
+      return { key: "cosmetic", src, x: a.mid, y: a.eyeY, w: (2 * a.eyeDx + a.eyeW * 1.1) * k, anchor: "center" };
+    case "eyepatch": {
+      const w = a.eyeW * 1.6 * k;
+      return { key: "cosmetic", src, x: a.mid + a.eyeDx - w * 0.094, y: a.eyeY, w, anchor: "center" };
+    }
     case "moustache":
-      return { key: "cosmetic", src, x: a.mouthX, y: a.mouthY - 0.042, w: a.mouthW * 1.4, anchor: "center" };
-    default: // lipstick sits where the mouth is
-      return { key: "cosmetic", src, x: a.mouthX, y: a.mouthY, w: a.mouthW * 0.95, anchor: "center" };
+      return { key: "cosmetic", src, x: a.mouthX, y: a.mouthY - 0.038, w: a.mouthW * 1.15 * k, anchor: "center" };
+    default: // lipstick sits on the mouth, and is sized to cover it
+      return { key: "cosmetic", src, x: a.mouthX, y: a.mouthY, w: mouthWidth(f) * 1.08 * k, anchor: "center" };
   }
 }
 
 /** The layers to draw over the faceless base, back to front. */
 export function faceLayers(f: Face): PartLayer[] {
   const a = ANCHORS;
-  const cheekW = a.eyeW * CHEEK_W * (CHEEK_SCALE[f.cheeks] ?? 1);
+  const cheekW = (CHEEK_W_BY_ID[f.cheeks] ?? a.eyeW * CHEEK_W) * sizeOf(f, "cheeks");
+  const eyeW = a.eyeW * sizeOf(f, "eyes");
   const out: PartLayer[] = [
     {
       key: "cheek-l",
@@ -243,14 +371,29 @@ export function faceLayers(f: Face): PartLayer[] {
       w: cheekW,
       anchor: "center",
     },
-    { key: "eye-l", src: sprite(`pt-eye-${f.eyes}-l`), x: a.mid - a.eyeDx, y: a.eyeY, w: a.eyeW, anchor: "center" },
-    { key: "eye-r", src: sprite(`pt-eye-${f.eyes}-r`), x: a.mid + a.eyeDx, y: a.eyeY, w: a.eyeW, anchor: "center" },
-    { key: "mouth", src: sprite(`pt-mouth-${f.mouth}`), x: a.mouthX, y: a.mouthY, w: a.mouthW, anchor: "center" },
+    { key: "eye-l", src: sprite(`pt-eye-${f.eyes}-l`), x: a.mid - a.eyeDx, y: a.eyeY, w: eyeW, anchor: "center" },
+    { key: "eye-r", src: sprite(`pt-eye-${f.eyes}-r`), x: a.mid + a.eyeDx, y: a.eyeY, w: eyeW, anchor: "center" },
+    {
+      key: "mouth",
+      src: sprite(`pt-mouth-${f.mouth}`),
+      x: a.mouthX,
+      y: a.mouthY,
+      w: mouthWidth(f),
+      anchor: "center",
+    },
   ];
-  if (f.cosmetic) out.push(cosmeticLayer(f.cosmetic, a));
+  if (f.cosmetic) out.push(cosmeticLayer(f.cosmetic, a, f));
   if (f.hat) {
     const h = HATS[f.hat];
-    out.push({ key: "hat", src: sprite(`pt-hat-${f.hat}`), x: a.mid, y: h.bottom, w: h.w, anchor: "bottom" });
+    // a resized hat keeps its seat and grows upward — it is hung off its brim
+    out.push({
+      key: "hat",
+      src: sprite(`pt-hat-${f.hat}`),
+      x: a.mid,
+      y: h.bottom,
+      w: h.w * sizeOf(f, "hat"),
+      anchor: "bottom",
+    });
   }
   return out;
 }

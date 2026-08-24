@@ -132,7 +132,7 @@ export function looksFor(face: Face, colorwayId: string): InkyLook {
   }
   // his own body with the face erased, so the colour survives being customised;
   // a built face puts the eyes where WE put them, so the blink follows those
-  return { src: facelessBase(way.id), parts: faceLayers(face), eyes: eyeBoxes(), lid: way.lid };
+  return { src: facelessBase(way.id), parts: faceLayers(face), eyes: eyeBoxes(face), lid: way.lid };
 }
 
 /** What to draw him with right now, as the app has him. */

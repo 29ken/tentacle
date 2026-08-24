@@ -4,6 +4,11 @@ import {
   COSMETIC_PARTS,
   DEFAULT_FACE,
   DEFAULT_LOOK,
+  DEFAULT_SIZES,
+  PART_SLOTS,
+  SIZE_MAX,
+  SIZE_MIN,
+  clampSize,
   eyeBoxes,
   EYE_PARTS,
   HAT_PARTS,
@@ -40,7 +45,7 @@ describe("Inky's face, as parts", () => {
   });
 
   it("starts as the face he was drawn with", () => {
-    expect(DEFAULT_LOOK).toEqual({ ...DEFAULT_FACE, hat: null, cosmetic: null });
+    expect(DEFAULT_LOOK).toEqual({ ...DEFAULT_FACE, hat: null, cosmetic: null, sizes: DEFAULT_SIZES });
     expect(isCustomised(DEFAULT_LOOK)).toBe(false);
   });
 
@@ -62,7 +67,14 @@ describe("Inky's face, as parts", () => {
 
   it("keeps what it recognises", () => {
     const f = resolveFace({ eyes: "wink", mouth: "grin", cheeks: "lume", hat: "crown", cosmetic: "lips" });
-    expect(f).toEqual({ eyes: "wink", mouth: "grin", cheeks: "lume", hat: "crown", cosmetic: "lips" });
+    expect(f).toEqual({
+      eyes: "wink",
+      mouth: "grin",
+      cheeks: "lume",
+      hat: "crown",
+      cosmetic: "lips",
+      sizes: DEFAULT_SIZES,
+    });
   });
 
   it("stacks the layers so nothing hides the wrong thing", () => {
@@ -117,5 +129,141 @@ describe("Inky's face, as parts", () => {
       expect(new Set(ids).size).toBe(ids.length);
       for (const o of list) expect(o.name.length).toBeGreaterThan(0);
     }
+  });
+});
+
+/**
+ * The built face against the painted one.
+ *
+ * THE BUG (2026-08-24): customising him made him look like he was wearing
+ * somebody else's face — the anchors had drifted off the re-derived master and
+ * nothing noticed, because nothing here compared them to the art.
+ *
+ * These numbers are not opinions. Diffing each of the nine colourway renders
+ * against its faceless twin isolates exactly what was painted on, and all nine
+ * agree: eyes centred at x 0.3633 / 0.6338, y 0.4219, ~0.152 wide; mouth 0.1836
+ * wide at (0.4971, 0.5410); cheeks at x 0.2722 / 0.7273, y 0.5166. A rebuild
+ * that lands on those is his own face; one that does not is the bug, whatever
+ * it looks like on the day it is typed in.
+ */
+describe("a built face lands on the face he was painted with", () => {
+  const layer = (f = DEFAULT_LOOK) => {
+    const ls = faceLayers(f);
+    return (key: string) => ls.find((l) => l.key === key)!;
+  };
+
+  it("puts the eyes where the paint is, at the size the paint is", () => {
+    const at = layer();
+    expect(at("eye-l").x).toBeCloseTo(0.3633, 2);
+    expect(at("eye-r").x).toBeCloseTo(0.6338, 2);
+    for (const k of ["eye-l", "eye-r"]) {
+      expect(at(k).y).toBeCloseTo(0.4219, 2);
+      // the sprite carries a little soft edge the paint does not, so it is
+      // drawn a hair under the painted box rather than over it
+      expect(at(k).w).toBeGreaterThan(0.14);
+      expect(at(k).w).toBeLessThan(0.153);
+    }
+  });
+
+  it("puts the mouth and the cheeks where the paint is", () => {
+    const at = layer();
+    expect(at("mouth").x).toBeCloseTo(0.4971, 2);
+    expect(at("mouth").y).toBeCloseTo(0.541, 2);
+    expect(at("mouth").w).toBeCloseTo(0.1836, 2);
+    expect(at("cheek-l").x).toBeCloseTo(0.2722, 2);
+    expect(at("cheek-r").x).toBeCloseTo(0.7273, 2);
+    for (const k of ["cheek-l", "cheek-r"]) expect(at(k).y).toBeCloseTo(0.5166, 2);
+  });
+
+  it("sizes each mouth for its own art, not for the smile's width", () => {
+    // ONE width per category is only right while the category is one shape.
+    // "Oh!" is a narrow tall ring and "Straight" a wide flat bar: drawn at the
+    // smile's width the first became a doughnut that reached his eyes.
+    const w = (id: string) => layer({ ...DEFAULT_LOOK, mouth: id })("mouth").w;
+    expect(w("oh")).toBeLessThan(w("smile") * 0.75);
+    expect(w("neutral")).toBeGreaterThan(w("smile"));
+    // and no mouth is ever wider than his head or thinner than a hair
+    for (const m of MOUTH_PARTS) {
+      expect(w(m.id)).toBeGreaterThan(0.08);
+      expect(w(m.id)).toBeLessThan(0.3);
+    }
+  });
+
+  it("keeps lipstick big enough to cover whatever mouth is on", () => {
+    for (const m of MOUTH_PARTS) {
+      const at = layer({ ...DEFAULT_LOOK, mouth: m.id, cosmetic: "lips" });
+      expect(at("cosmetic").w).toBeGreaterThanOrEqual(at("mouth").w);
+      expect(at("cosmetic").x).toBeCloseTo(at("mouth").x, 6);
+    }
+  });
+
+  it("seats every hat on the dome rather than perching it above", () => {
+    // his silhouette is ~0.52 of the canvas wide at y 0.23 and ~0.61 at y 0.31,
+    // so a hat seated down there needs a brim in that neighbourhood — the old
+    // table's 0.21–0.5 left them all balanced on top like props
+    for (const h of HAT_PARTS) {
+      const hat = layer({ ...DEFAULT_LOOK, hat: h.id })("hat");
+      expect(hat.anchor).toBe("bottom");
+      expect(hat.y).toBeGreaterThan(0.2);
+      expect(hat.y).toBeLessThan(0.42);
+    }
+  });
+});
+
+/**
+ * KEN'S DIAL: the sizes above are measured, but "right" is a matter of taste,
+ * so every slot is draggable and 1 is always the measured fit.
+ */
+describe("wearing a slot bigger or smaller", () => {
+  it("treats junk, gaps and out-of-range as the fit we measured", () => {
+    expect(clampSize(undefined)).toBe(1);
+    expect(clampSize("big")).toBe(1);
+    expect(clampSize(Number.NaN)).toBe(1);
+    expect(clampSize(Infinity)).toBe(1);
+    expect(clampSize(99)).toBe(SIZE_MAX);
+    expect(clampSize(0)).toBe(SIZE_MIN);
+    expect(clampSize(1.25)).toBe(1.25);
+  });
+
+  it("fills in sizes for a look saved before the dial existed", () => {
+    expect(resolveFace({ eyes: "star" }).sizes).toEqual(DEFAULT_SIZES);
+    // one bad entry cannot flatten the rest — they are read independently
+    const f = resolveFace({ sizes: { eyes: 9, mouth: 1.2 } as never });
+    expect(f.sizes.eyes).toBe(SIZE_MAX);
+    expect(f.sizes.mouth).toBe(1.2);
+    expect(f.sizes.hat).toBe(1);
+  });
+
+  it("scales the slot it names and leaves the others alone", () => {
+    const big = { ...DEFAULT_LOOK, sizes: { ...DEFAULT_SIZES, eyes: 1.5 } };
+    const at = (f: typeof DEFAULT_LOOK, k: string) => faceLayers(f).find((l) => l.key === k)!;
+    expect(at(big, "eye-l").w).toBeCloseTo(at(DEFAULT_LOOK, "eye-l").w * 1.5, 6);
+    expect(at(big, "mouth").w).toBeCloseTo(at(DEFAULT_LOOK, "mouth").w, 6);
+    // resized or not, an eye stays on its own axis — only its size moved
+    expect(at(big, "eye-l").x).toBeCloseTo(at(DEFAULT_LOOK, "eye-l").x, 6);
+  });
+
+  it("takes the blink with the eyes, so a lid never misses a resized eye", () => {
+    const big = { ...DEFAULT_LOOK, sizes: { ...DEFAULT_SIZES, eyes: 1.4 } };
+    const [l] = eyeBoxes(big);
+    const eye = faceLayers(big).find((x) => x.key === "eye-l")!;
+    expect(l.w).toBeCloseTo(eye.w, 6);
+    expect(l.x).toBeCloseTo(eye.x, 6);
+  });
+
+  it("keeps a resized hat on its seat, growing upward off the brim", () => {
+    const seat = (k: number) =>
+      faceLayers({ ...DEFAULT_LOOK, hat: "tophat", sizes: { ...DEFAULT_SIZES, hat: k } }).find(
+        (l) => l.key === "hat",
+      )!;
+    expect(seat(1.5).y).toBeCloseTo(seat(1).y, 6);
+    expect(seat(1.5).w).toBeCloseTo(seat(1).w * 1.5, 6);
+  });
+
+  it("counts a moved dial as customised — the photograph cannot show it", () => {
+    for (const slot of PART_SLOTS) {
+      expect(isCustomised({ ...DEFAULT_LOOK, sizes: { ...DEFAULT_SIZES, [slot]: 1.2 } })).toBe(true);
+    }
+    expect(isCustomised({ ...DEFAULT_LOOK, sizes: { ...DEFAULT_SIZES } })).toBe(false);
   });
 });

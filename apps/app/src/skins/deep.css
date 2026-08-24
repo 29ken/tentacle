@@ -2097,6 +2097,102 @@ html[data-skin="deep"] .sk-customize:active {
   transform: scale(0.96);
 }
 
+/* ---- how big a slot is worn ---------------------------------------------
+   One slim row above the tiles: the parts below say WHAT he wears, this says
+   how big. It sits outside the grid on purpose — it acts on the part already
+   on him rather than offering another one, and it is free where they are not.
+   The read-out on the right is a button: press the number to go back to the
+   size measured off his own face. */
+html[data-skin="deep"] .ink-size {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 2px 0;
+  color: var(--md-on-surface-variant);
+  font-size: 12px;
+}
+html[data-skin="deep"] .ink-size-label {
+  flex: none;
+  letter-spacing: 0.02em;
+}
+html[data-skin="deep"] .ink-size-range {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  margin: 0;
+  background: none;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+  /* a thumb is dragged, so it must not double as a page scroll */
+  touch-action: none;
+}
+html[data-skin="deep"] .ink-size-range:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+/* The track carries a notch at the measured fit, so the middle of the drag is
+   somewhere you can SEE as well as feel — 40% along, which is where 1 sits on a
+   0.6–1.6 range.
+   It is a LIGHT translucent rail, not one of the dark plates the tiles use: he
+   stands in deep water, and a dark track on dark water left the thumb looking
+   like a dot floating on nothing. */
+html[data-skin="deep"] .ink-size-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background:
+    linear-gradient(var(--sk-hero-glow, #3fe0c8), var(--sk-hero-glow, #3fe0c8)) 40% 50% / 2px 12px no-repeat,
+    rgba(255, 255, 255, 0.22);
+}
+html[data-skin="deep"] .ink-size-range::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background:
+    linear-gradient(var(--sk-hero-glow, #3fe0c8), var(--sk-hero-glow, #3fe0c8)) 40% 50% / 2px 12px no-repeat,
+    rgba(255, 255, 255, 0.22);
+}
+html[data-skin="deep"] .ink-size-range::-webkit-slider-thumb {
+  width: 18px;
+  height: 18px;
+  margin-top: -7px;
+  border: none;
+  border-radius: 50%;
+  background: var(--sk-hero-glow, #3fe0c8);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+  -webkit-appearance: none;
+  appearance: none;
+}
+html[data-skin="deep"] .ink-size-range::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 50%;
+  background: var(--sk-hero-glow, #3fe0c8);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+}
+html[data-skin="deep"] .ink-size-val {
+  flex: none;
+  min-width: 52px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb, #04101c 55%, transparent);
+  color: var(--md-on-surface);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  cursor: pointer;
+}
+/* at his own fit there is nowhere to go back to, so it stops looking pressable */
+html[data-skin="deep"] .ink-size-val:disabled {
+  background: none;
+  color: var(--md-on-surface-variant);
+  cursor: default;
+}
+html[data-skin="deep"] .ink-size-val:not(:disabled) {
+  border-color: color-mix(in srgb, var(--sk-hero-glow, #3fe0c8) 45%, transparent);
+}
+
 /* ---- the parts picker ---------------------------------------------------- */
 /* ONE category at a time, filling the width and wrapping onto as many rows as
    it needs — a sideways strip per slot hid most of what you owned behind a

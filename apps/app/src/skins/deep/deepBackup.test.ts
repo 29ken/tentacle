@@ -7,6 +7,7 @@
  * must be a union that only ever ADDS, in either direction.
  */
 import { describe, expect, it } from "vitest";
+import { DEFAULT_LOOK } from "./parts.ts";
 import {
   emptyDeepBackup,
   mergeDeepBackups,
@@ -108,10 +109,10 @@ describe("mergeDeepBackups", () => {
 
   it("takes the newer look whole — a look is a choice, not a pile", () => {
     const older = backup({
-      look: { colorway: "coral", face: { eyes: "star", mouth: "grin", cheeks: "gold", hat: "crown", cosmetic: null }, updatedAt: "2026-08-01T10:00:00.000Z" },
+      look: { colorway: "coral", face: { ...DEFAULT_LOOK, eyes: "star", mouth: "grin", cheeks: "gold", hat: "crown" }, updatedAt: "2026-08-01T10:00:00.000Z" },
     });
     const newer = backup({
-      look: { colorway: "kelp", face: { eyes: "wink", mouth: "smile", cheeks: "blush", hat: null, cosmetic: "glasses" }, updatedAt: "2026-08-02T09:00:00.000Z" },
+      look: { colorway: "kelp", face: { ...DEFAULT_LOOK, eyes: "wink", cheeks: "blush", cosmetic: "glasses" }, updatedAt: "2026-08-02T09:00:00.000Z" },
     });
     for (const m of [mergeDeepBackups(older, newer), mergeDeepBackups(newer, older)]) {
       // no blending: the crown does not survive onto the newer look
