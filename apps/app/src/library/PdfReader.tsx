@@ -979,9 +979,10 @@ export function PdfReader({
    * Pixels of the reader the software keyboard is covering, while a text mark is being typed.
    *
    * Drives ONLY the text panel's offset — deliberately not the page layout. Feeding it into
-   * `viewport` would re-run the rebuild effect and re-rasterise every page the moment the keyboard
-   * animated in, which is both a visible stall and pointless: the sheet itself does not move. See
-   * `keyboardInset.ts` for why the panel has to move at all.
+   * `layoutTick` would re-run the rebuild effect and re-rasterise every page the moment the
+   * keyboard animated in, which is both a visible stall and pointless: the sheet itself does not
+   * move. (The host-box watcher cannot fire for the keyboard either — the WebView's layout box is
+   * not resized for it.) See `keyboardInset.ts` for why the panel has to move at all.
    */
   const [kbInset, setKbInset] = useState(0);
   /**
@@ -1264,18 +1265,54 @@ export function PdfReader({
    *    committed (see `buildFlip`), which is what lets a cancelled turn cost nothing.
    */
   const noPeekTurn = handTurn;
-  const [viewport, setViewport] = useState(() => ({
-    w: typeof window === "undefined" ? 0 : window.innerWidth,
-    h: typeof window === "undefined" ? 0 : window.innerHeight,
-  }));
+  /**
+   * Forces the layout rebuild whenever the host's LIVE box no longer matches the box the current
+   * layout was BUILT for (`builtForRef`, recorded at the moment the rebuild effect measures).
+   *
+   * Why an invariant and not window-resize events: the layout is fixed pixels — every screen is
+   * `width: hostWpx; height: hostHpx` — sized from `host.clientWidth/Height` read once, whenever
+   * the rebuild effect happens to run. A rapid rotation animates the WKWebView's box over several
+   * frames, and the resize event, React's render and the effect run are all asynchronous with
+   * respect to that box. So the effect could run and measure the PREVIOUS orientation's box after
+   * the final orientation's resize event had already been consumed into state — final state, stale
+   * layout, and no dep left to ever fire again. That was the rapid-rotate bug: portrait showing a
+   * shrunken two-page spread (a landscape-built layout), landscape showing a page shifted down
+   * with its bottom half off-glass (a portrait-built layout), both permanent until reopen.
+   *
+   * The ResizeObserver closes it structurally: it is guaranteed to deliver whenever the observed
+   * box actually changes, and `checkHostBox` compares that live box against what the layout was
+   * built from — not against React state, which is exactly the thing that goes stale. Any
+   * divergence bumps `layoutTick`; the rebuild re-measures and re-records, so the check converges
+   * no matter how the rotation events raced. The window listeners stay on as a redundant signal
+   * (the check is idempotent and costs two layout reads).
+   *
+   * The software keyboard never fires this: the WebView is not resized for it (no keyboard resize
+   * mode is configured — `keyboardInset.ts` works off the visual viewport for the same reason), so
+   * the host's layout box holds still and the guarantee at `kbInset` — typing a text mark must not
+   * re-rasterise the document — is preserved.
+   */
+  const [layoutTick, setLayoutTick] = useState(0);
+  /** The host box the CURRENT layout was built from — 0×0 until the first build measures. */
+  const builtForRef = useRef({ w: 0, h: 0 });
 
   useEffect(() => {
-    const onResize = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
-    window.addEventListener("resize", onResize);
-    window.addEventListener("orientationchange", onResize);
+    const host = hostRef.current;
+    if (!host) return;
+    const checkHostBox = () => {
+      const { w, h } = builtForRef.current;
+      if (host.clientWidth === w && host.clientHeight === h) return;
+      setLayoutTick((t) => t + 1);
+    };
+    // Observe the HOST, not the window: the box the layout is actually built from includes the
+    // overlay's safe-area padding, which can settle a frame after the window's own resize.
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(checkHostBox);
+    ro?.observe(host);
+    window.addEventListener("resize", checkHostBox);
+    window.addEventListener("orientationchange", checkHostBox);
     return () => {
-      window.removeEventListener("resize", onResize);
-      window.removeEventListener("orientationchange", onResize);
+      ro?.disconnect();
+      window.removeEventListener("resize", checkHostBox);
+      window.removeEventListener("orientationchange", checkHostBox);
     };
   }, []);
 
@@ -1474,8 +1511,13 @@ export function PdfReader({
     // left holding a container that is no longer in the document.
     setPageGeom([]);
 
-    const hostW = host.clientWidth || viewport.w;
-    const hostH = host.clientHeight || viewport.h;
+    // Record what this layout is being built from BEFORE deriving anything: `checkHostBox`
+    // compares the live box against exactly these numbers, so a box that moves after this line —
+    // a rotation still animating, a safe-area inset settling — is guaranteed to re-trigger the
+    // rebuild rather than leave a layout sized for a box that no longer exists.
+    builtForRef.current = { w: host.clientWidth, h: host.clientHeight };
+    const hostW = host.clientWidth || window.innerWidth;
+    const hostH = host.clientHeight || window.innerHeight;
     // `single` forces one page even in landscape; otherwise a sideways screen is a spread.
     const perScreen = spreadMode === "single" ? 1 : pagesPerScreen(hostW > hostH);
     // Only a real spread can hold a lone cover: one page per screen already stands alone.
@@ -1758,7 +1800,7 @@ export function PdfReader({
       paintedRef.current.clear();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [numPages, viewport.w, viewport.h, horizontal, spreadMode, coverAlone, decodeEpoch]);
+  }, [numPages, layoutTick, horizontal, spreadMode, coverAlone, decodeEpoch]);
 
   /**
    * The page currently on screen, computed from the live scroll offset.
@@ -3496,7 +3538,7 @@ export function PdfReader({
       host.removeEventListener("scroll", onScroll);
       if (hasScrollEnd) host.removeEventListener("scrollend", done);
     };
-  }, [numPages, horizontal, viewport.w, viewport.h, spreadMode, coverAlone]);
+  }, [numPages, horizontal, layoutTick, spreadMode, coverAlone]);
 
   /**
    * FORENSICS — leave the evidence BEFORE the renderer is killed.
