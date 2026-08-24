@@ -13,12 +13,15 @@ import { PdfReader } from "../library/PdfReader.tsx";
 import { releaseReaderDoc } from "../state/useReaderSession.ts";
 import { useImports } from "../state/useImports.ts";
 import { makeScanPdf } from "./scanPdf.ts";
+import { makeRealScanPdf } from "./realScanPdf.ts";
 import "../styles.css";
 
 const params = new URLSearchParams(location.search);
 const PAGES = Number(params.get("pages") ?? 12);
 const PX = Number(params.get("px") ?? 1700);
 const IMPORT_ID = params.get("id") ?? "harness-scan";
+/** ?real=1 builds the PDF through the production save path instead of the fake. */
+const REAL = params.get("real") === "1";
 
 declare global {
   interface Window {
@@ -54,7 +57,7 @@ function Harness() {
   useEffect(() => {
     let alive = true;
     void (async () => {
-      const bytes = await makeScanPdf(PAGES, PX);
+      const bytes = REAL ? (await makeRealScanPdf(PAGES)).bytes : await makeScanPdf(PAGES, PX);
       if (!alive) return;
       // Stand in for the pinned file: the reader only ever asks the store for raw bytes.
       useImports.setState({
