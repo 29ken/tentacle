@@ -136,3 +136,62 @@ export const blobHasInk = async (blob: Blob): Promise<boolean> => {
  * page that happens to compress small is examined rather than trusted.
  */
 export const INK_SCREEN_MAX_BYTES = 64 * 1024;
+
+/**
+ * The same question asked of RAW PIXELS, with no canvas involved.
+ *
+ * `sourceHasInk` needs something drawable, which means a canvas, which is exactly what the
+ * scanner cannot spend when it is deciding whether a canvas just failed it. The scan pipeline
+ * holds its page as a plain RGBA buffer it computed itself, so the reading can be taken
+ * directly — and must be, because this is the KNOWN-GOOD side of the comparison: it says what
+ * the page contains before an encoder is asked to reproduce it.
+ *
+ * Box-filtered onto the same `SAMPLE_EDGE` grid as the canvas path so the two answers mean the
+ * same thing, but with the per-cell average taken over a bounded subsample (at most
+ * `MAX_CELL_TAPS` points a cell). A full average of a 3.6-megapixel page would be an extra pass
+ * over every pixel on the save path for a question that a scattering of taps answers just as
+ * well: a page of music lights up hundreds of cells, a blank one lights up none.
+ */
+const MAX_CELL_TAPS = 4;
+
+export const rgbaHasInk = (
+  data: Uint8ClampedArray | number[],
+  width: number,
+  height: number,
+): boolean => {
+  if (!(width > 0) || !(height > 0) || data.length < width * height * 4) return true;
+  const cells = new Uint8ClampedArray(SAMPLE_EDGE * SAMPLE_EDGE * 4);
+  const cw = width / SAMPLE_EDGE;
+  const ch = height / SAMPLE_EDGE;
+  const stepX = Math.max(1, Math.floor(cw / MAX_CELL_TAPS));
+  const stepY = Math.max(1, Math.floor(ch / MAX_CELL_TAPS));
+  for (let gy = 0; gy < SAMPLE_EDGE; gy++) {
+    const y0 = Math.floor(gy * ch);
+    const y1 = Math.min(height, Math.max(y0 + 1, Math.floor((gy + 1) * ch)));
+    for (let gx = 0; gx < SAMPLE_EDGE; gx++) {
+      const x0 = Math.floor(gx * cw);
+      const x1 = Math.min(width, Math.max(x0 + 1, Math.floor((gx + 1) * cw)));
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let a = 0;
+      let n = 0;
+      for (let y = y0; y < y1; y += stepY) {
+        for (let x = x0; x < x1; x += stepX, n++) {
+          const i = (y * width + x) * 4;
+          r += data[i];
+          g += data[i + 1];
+          b += data[i + 2];
+          a += data[i + 3];
+        }
+      }
+      if (n === 0) continue;
+      const o = (gy * SAMPLE_EDGE + gx) * 4;
+      cells[o] = r / n;
+      cells[o + 1] = g / n;
+      cells[o + 2] = b / n;
+      cells[o + 3] = a / n;
+    }
+  }
+  return sampleHasInk(cells);
+};

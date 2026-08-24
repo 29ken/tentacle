@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { INK_LUMA, INK_MIN_CELLS, sampleHasInk } from "./pageInk.ts";
+import { INK_LUMA, INK_MIN_CELLS, rgbaHasInk, sampleHasInk } from "./pageInk.ts";
 
 /** Build a sampled RGBA buffer of `cells` cells, all white unless painted. */
 const white = (cells: number): Uint8ClampedArray => {
@@ -62,5 +62,48 @@ describe("sampleHasInk", () => {
   it("ignores a trailing partial pixel rather than reading past the buffer", () => {
     const d = new Uint8ClampedArray([255, 255, 255, 255, 0, 0]);
     expect(sampleHasInk(d)).toBe(false);
+  });
+});
+
+/** A full-size RGBA page: white paper, optionally with `lines` staff lines ruled across it. */
+const page = (w: number, h: number, lines: number): Uint8ClampedArray => {
+  const d = new Uint8ClampedArray(w * h * 4);
+  d.fill(255);
+  for (let k = 1; k <= lines; k++) {
+    const y = Math.floor((k * h) / (lines + 1));
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      d[i] = 20;
+      d[i + 1] = 20;
+      d[i + 2] = 20;
+    }
+  }
+  return d;
+};
+
+describe("rgbaHasInk", () => {
+  it("calls a full-size white page blank — what a failed canvas encode leaves behind", () => {
+    expect(rgbaHasInk(page(660, 880, 0), 660, 880)).toBe(false);
+  });
+
+  it("finds ruled lines far thinner than one sample cell", () => {
+    // 50 one-pixel lines on an 880px page: every line is a fraction of a cell's height,
+    // which is the whole reason the canvas path box-filters rather than testing pixels.
+    expect(rgbaHasInk(page(660, 880, 50), 660, 880)).toBe(true);
+  });
+
+  it("reads a page smaller than the sample grid", () => {
+    expect(rgbaHasInk(page(40, 60, 8), 40, 60)).toBe(true);
+    expect(rgbaHasInk(page(40, 60, 0), 40, 60)).toBe(false);
+  });
+
+  it("errs towards ink when the buffer cannot be trusted", () => {
+    expect(rgbaHasInk(new Uint8ClampedArray(8), 100, 100)).toBe(true);
+    expect(rgbaHasInk(new Uint8ClampedArray(0), 0, 0)).toBe(true);
+  });
+
+  it("calls a fully transparent buffer blank, not ink", () => {
+    // `putImageData` of an unallocated surface: zeroed RGBA. Alpha 0 is nothing, not black.
+    expect(rgbaHasInk(new Uint8ClampedArray(200 * 200 * 4), 200, 200)).toBe(false);
   });
 });
