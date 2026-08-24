@@ -1,0 +1,118 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../../api/marks.ts", () => ({
+  MarksConflict: class MarksConflict extends Error {
+    constructor(
+      readonly doc: string | null,
+      readonly rev: number,
+    ) {
+      super("marks changed on another device");
+      this.name = "MarksConflict";
+    }
+  },
+  fetchMarks: vi.fn(),
+  pushMarks: vi.fn(async () => true),
+}));
+
+import { fetchMarks } from "../../api/marks.ts";
+import { serializeDoc } from "./markDoc.ts";
+import { createMarkSync } from "./markSync.ts";
+import type { Mark, MarkDoc, StampMark } from "./types.ts";
+
+const stamp = (id: string, at: number): StampMark => ({
+  kind: "stamp",
+  symbol: "bowDown",
+  id,
+  at,
+  layer: "student",
+  anchor: { kind: "note", measure: 1, staff: 0, noteIndex: 0, dx: 0, dy: 0 },
+});
+
+const doc = (scoreId: string, marks: Mark[], rev = 0): MarkDoc => ({ scoreId, marks, rev });
+
+/** A sync wired to a plain variable instead of the store — the deps are the whole seam. */
+const harness = (initial: MarkDoc) => {
+  let live = initial;
+  let openId: string | null = initial.scoreId;
+  const sync = createMarkSync({
+    merge: (fn) => {
+      live = fn(live);
+    },
+    current: () => live,
+    openScoreId: () => openId,
+    // Long enough that no upload timer fires inside a test: these are about the READ lane.
+    delayMs: 10 * 60 * 1000,
+  });
+  return { sync, current: () => live, moveTo: (id: string | null) => (openId = id) };
+};
+
+const remoteBody = (d: MarkDoc) => ({
+  score_id: d.scoreId,
+  doc: serializeDoc(d),
+  rev: d.rev,
+  updated_at: "2026-08-24T00:00:00Z",
+});
+
+const ids = (d: MarkDoc): string[] => d.marks.map((m) => m.id).sort();
+/** What a `fetchMarks` call resolves to — so a deferred mock is typed, not cast. */
+type Remote = Awaited<ReturnType<typeof fetchMarks>>;
+const mocked = vi.mocked(fetchMarks);
+
+beforeEach(() => {
+  mocked.mockReset();
+});
+
+describe("pull", () => {
+  it("folds the account's marks into the open document", async () => {
+    mocked.mockResolvedValue(remoteBody(doc("s1", [stamp("b", 200)])));
+    const h = harness(doc("s1", [stamp("a", 100)]));
+    await h.sync.pull("s1");
+    expect(ids(h.current())).toEqual(["a", "b"]);
+  });
+
+  it("discards a response that lands after the reader moved on", async () => {
+    mocked.mockResolvedValue(remoteBody(doc("s1", [stamp("b", 200)])));
+    const h = harness(doc("s1", [stamp("a", 100)]));
+    h.moveTo("s2");
+    await h.sync.pull("s1");
+    expect(ids(h.current())).toEqual(["a"]);
+  });
+});
+
+describe("pull de-duplication", () => {
+  it("serves a burst for the SAME score from one request", async () => {
+    // A foreground can deliver `visibilitychange` more than once; every one of them refreshes.
+    let release!: (v: Remote) => void;
+    mocked.mockImplementation(() => new Promise<Remote>((res) => (release = res)));
+    const h = harness(doc("s1", [stamp("a", 100)]));
+    const all = Promise.all([h.sync.pull("s1"), h.sync.pull("s1"), h.sync.pull("s1")]);
+    expect(mocked).toHaveBeenCalledTimes(1);
+    release(remoteBody(doc("s1", [stamp("b", 200)])));
+    await all;
+    expect(ids(h.current())).toEqual(["a", "b"]);
+  });
+
+  it("does not fold a DIFFERENT score into the one in flight", async () => {
+    mocked.mockResolvedValue(null);
+    const h = harness(doc("s1", []));
+    await Promise.all([h.sync.pull("s1"), h.sync.pull("s2")]);
+    expect(mocked).toHaveBeenCalledTimes(2);
+  });
+
+  it("fetches again on the next refresh once the first has settled", async () => {
+    mocked.mockResolvedValue(null);
+    const h = harness(doc("s1", []));
+    await h.sync.pull("s1");
+    await h.sync.pull("s1");
+    expect(mocked).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears the guard even when the request rejects", async () => {
+    mocked.mockRejectedValueOnce(new Error("offline"));
+    const h = harness(doc("s1", []));
+    await expect(h.sync.pull("s1")).rejects.toThrow("offline");
+    mocked.mockResolvedValue(null);
+    await h.sync.pull("s1");
+    expect(mocked).toHaveBeenCalledTimes(2);
+  });
+});

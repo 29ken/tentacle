@@ -3596,9 +3596,47 @@ export function prepareFrozen(osmd: OpenSheetMusicDisplay): void {
     if (rules && typeof rules.UnitInPixels === "number") rules.UnitInPixels = OSMD_UNIT_PX;
     osmd.setPageFormat(FROZEN_PAGE_FORMAT);
     applyPageMargins(osmd);
+    applyMeasureNumbering(osmd);
     applyCursorStyle(osmd);
   } catch {
     /* an older OSMD without one of these — the reader still works, just unpaginated */
+  }
+}
+
+/**
+ * One measure number per LINE, on that line's first bar — the numbering a player navigates by.
+ *
+ * WHY IT MATTERS HERE AND NOT IN A GENERIC VIEWER. Page turns in this app are named by measure
+ * number: `BreakEditor` asks the user to type the bar to turn at, and `pageBreaks.injectBreaks`
+ * writes that number into the MusicXML. So the sheet has to answer the question the editor asks.
+ * OSMD's default answers a different one — it labels each system's first bar AND then every
+ * `MeasureNumberLabelOffset` bars (default 2), so a four-bar line reads `4, 6` and the page is
+ * peppered with numbers nobody types. Worse, the reader RE-PAGINATES after every edit (a break
+ * added, a size preset, a rotation), so the lines those numbers sit on are not the lines they sat
+ * on a moment ago; a dense sprinkle makes the bar you mean harder to find, not easier. Exactly
+ * one number where each line begins is the engraver's own convention, and it is the only
+ * labelling that stays useful across a reflow.
+ *
+ * WHAT OSMD WILL NOT DO, said out loud rather than worked around: it never labels bar 1 when bar
+ * 1 begins a line (`calculateMeasureNumberPlacement` skips `MeasureNumber === 1` at the head of a
+ * system, unless the file PRINTS some other number there). That is the printed convention too —
+ * a first bar is implied — so the opening line reads unnumbered, and nothing short of reaching
+ * into the calculator changes it.
+ *
+ * Set on EngravingRules rather than passed as the `drawMeasureNumbersOnlyAtSystemStart` construct
+ * option, so both readers share one definition and the slice-renderer gets it too. Unlike the
+ * page margins next door it does NOT need re-asserting after every `setOptions`: that call
+ * re-runs the compact preset, which touches CompactMode, credits and hidden notes only (verified
+ * against 1.9.9, whole and sliced renders alike).
+ */
+export function applyMeasureNumbering(osmd: OpenSheetMusicDisplay): void {
+  try {
+    const rules = (osmd as unknown as { EngravingRules?: Record<string, unknown> }).EngravingRules;
+    if (!rules) return;
+    rules.RenderMeasureNumbers = true;
+    rules.RenderMeasureNumbersOnlyAtSystemStart = true;
+  } catch {
+    /* an older OSMD without the rule — numbers just stay at OSMD's own interval */
   }
 }
 
