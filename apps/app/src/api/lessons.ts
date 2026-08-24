@@ -41,7 +41,7 @@ export interface LessonResultOut {
   duration_s: number;
 }
 
-export type LessonError = "signed-out" | "unconfigured" | "too-large" | "failed" | "timed-out";
+export type LessonError = "signed-out" | "unconfigured" | "too-large" | "busy" | "failed" | "timed-out";
 
 /** Give up after this long — a real transcription takes a while, but a genuine
  *  hang (dropped connection, stuck job) must not spin forever. */
@@ -147,6 +147,9 @@ export async function processLesson(
   if (!submit.ok) {
     if (submit.status === 503) return { ok: false, error: "unconfigured", detail: await detailOf(submit) };
     if (submit.status === 413) return { ok: false, error: "too-large", detail: await detailOf(submit) };
+    // 429 carries a precise server sentence (daily cap / monthly minutes / too
+    // many lessons processing) — "check your connection" would be wrong advice.
+    if (submit.status === 429) return { ok: false, error: "busy", detail: await detailOf(submit) };
     return { ok: false, error: "failed", detail: (await detailOf(submit)) ?? `HTTP ${submit.status}` };
   }
 
