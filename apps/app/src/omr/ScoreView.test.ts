@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
-import { pinEngravingWidth } from "./ScoreView.tsx";
+import { applyMeasureNumbering, pinEngravingWidth } from "./ScoreView.tsx";
 
 /**
  * The engraving-width pin. OSMD reads `container.offsetWidth` at the top of every render to
@@ -71,5 +71,40 @@ describe("pinEngravingWidth", () => {
     osmd.render();
 
     expect(measured).toBe(""); // no width invented from a zero measurement
+  });
+});
+
+/**
+ * Measure numbering. Page turns are NAMED by measure number (`BreakEditor` asks for one,
+ * `pageBreaks.injectBreaks` writes it into the XML), so the sheet must show the number the editor
+ * asks for — one per line, on the line it starts, surviving every re-pagination. OSMD's own
+ * default sprinkles them every `MeasureNumberLabelOffset` bars instead.
+ */
+describe("applyMeasureNumbering", () => {
+  const rulesStub = (rules: Record<string, unknown>): OpenSheetMusicDisplay =>
+    ({ EngravingRules: rules }) as unknown as OpenSheetMusicDisplay;
+
+  it("labels the first bar of each line, and nothing between", () => {
+    // OSMD's shipped defaults: numbers on, plus one every 2 bars inside the line.
+    const rules = { RenderMeasureNumbers: true, RenderMeasureNumbersOnlyAtSystemStart: false };
+
+    applyMeasureNumbering(rulesStub(rules));
+
+    expect(rules.RenderMeasureNumbersOnlyAtSystemStart).toBe(true);
+  });
+
+  it("keeps the numbers drawn at all", () => {
+    // A number only at the line start is worthless if nothing is drawn — both rules are ours.
+    const rules = { RenderMeasureNumbers: false, RenderMeasureNumbersOnlyAtSystemStart: false };
+
+    applyMeasureNumbering(rulesStub(rules));
+
+    expect(rules.RenderMeasureNumbers).toBe(true);
+  });
+
+  it("leaves an OSMD without EngravingRules alone rather than throwing", () => {
+    // Same tolerance as `prepareFrozen`, which calls this: an older engine still reads, just at
+    // OSMD's own numbering interval.
+    expect(() => applyMeasureNumbering({} as unknown as OpenSheetMusicDisplay)).not.toThrow();
   });
 });
