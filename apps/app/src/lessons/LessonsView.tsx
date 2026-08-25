@@ -276,8 +276,20 @@ export function LessonsView() {
 
   async function stopAndProcess() {
     const blob = await recorder.stop();
-    if (blob) await ingest(blob, recorder.ext);
-    else setError("Nothing was recorded — check microphone access.");
+    if (blob) {
+      await ingest(blob, recorder.ext);
+      return;
+    }
+    // Nothing came back — but that is two different situations. If the take was
+    // interrupted (a phone call took the audio session), `onCaptured` already saved
+    // it and this Stop is just tidying up: telling the player nothing was recorded
+    // would be a lie about a lesson that is sitting right below them. Read the store
+    // rather than the subscribed value, which may not have re-rendered yet.
+    if (useLessons.getState().pending) {
+      setError("That recording was interrupted — it's saved below, ready to finish.");
+      return;
+    }
+    setError("Nothing was recorded — check microphone access.");
   }
 
   // Toggle a declared lesson language. Auto = empty selection; at the cap the
