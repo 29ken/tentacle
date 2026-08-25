@@ -1997,10 +1997,11 @@ export function PdfReader({
         // Re-check inside the queue: the reader may have claimed this page while we waited.
         if (renderedRef.current.has(n) || inFlightRef.current.has(n)) return resolve(null);
         let canvas: HTMLCanvasElement | null = null;
+        let pg: Awaited<ReturnType<PdfDoc["getPage"]>> | null = null;
         try {
           // Deadlined like the live path: a thumbnail that never settles holds one of the
           // strip's two job slots for the session, and two of those stop it dead.
-          const pg = await withDeadline(doc.getPage(n), RENDER_DEADLINE_MS, `thumb getPage(${n})`);
+          pg = await withDeadline(doc.getPage(n), RENDER_DEADLINE_MS, `thumb getPage(${n})`);
           pg.cleanup();
           const base = pg.getViewport({ scale: 1 });
           const scale = THUMB_MAX_PX / Math.max(base.width, base.height);
@@ -2019,6 +2020,14 @@ export function PdfReader({
           resolve(null);
         } finally {
           discardCanvas(canvas);
+          // The bitmap is made; the page's full-resolution decode is dead weight from
+          // here. Scrubbing the filmstrip of a long scan otherwise banked one of those
+          // (~35MB) per page visited, for the life of the session.
+          try {
+            pg?.cleanup();
+          } catch {
+            /* best effort */
+          }
         }
       });
     });
@@ -5160,10 +5169,11 @@ export function PdfReader({
   const renderPageCanvas = (n: number, longEdgePx: number): Promise<HTMLCanvasElement> =>
     new Promise((resolve, reject) => {
       queue(n, async () => {
+        let pg: Awaited<ReturnType<PdfDoc["getPage"]>> | null = null;
         try {
           const doc = docRef.current;
           if (!doc) throw new Error("document closed");
-          const pg = await withDeadline(doc.getPage(n), RENDER_DEADLINE_MS, `export getPage(${n})`);
+          pg = await withDeadline(doc.getPage(n), RENDER_DEADLINE_MS, `export getPage(${n})`);
           pg.cleanup();
           const base = pg.getViewport({ scale: 1 });
           const box = exportPageSize(base.width, base.height, longEdgePx);
@@ -5181,6 +5191,19 @@ export function PdfReader({
           resolve(canvas);
         } catch (err) {
           reject(err);
+        } finally {
+          // The pixels are in the canvas by now, so pdf.js's ~35MB decode of this page
+          // has done its job — hand it back. Cleaning up only BEFORE the render (as this
+          // used to) frees the PREVIOUS page and keeps this one for the rest of the
+          // session, so composing a whole document accumulated the entire document's
+          // decodes and the WKWebView tab was OOM-killed mid-export. Safe here for the
+          // same reason as prerenderPage's: this IS the page's queue slot, so no render
+          // of the same page can be in flight to be blanked by it.
+          try {
+            pg?.cleanup();
+          } catch {
+            /* best effort — a page we cannot reach is a page we cannot free */
+          }
         }
       });
     });
@@ -5198,32 +5221,41 @@ export function PdfReader({
   ): Promise<Uint8Array> => {
     if (ops.length === 0) throw new Error("no pages to export");
     const pages: JpegPage[] = [];
-    for (let i = 0; i < ops.length; i++) {
-      const op = ops[i];
-      const full = await renderPageCanvas(op.src, EXPORT_LONG_EDGE_PX);
-      let out = full;
-      const c = op.crop;
-      if (c && (c.w < 1 || c.h < 1 || c.x > 0 || c.y > 0)) {
-        const sx = Math.round(c.x * full.width);
-        const sy = Math.round(c.y * full.height);
-        const sw = Math.max(1, Math.round(c.w * full.width));
-        const sh = Math.max(1, Math.round(c.h * full.height));
-        const cropped = document.createElement("canvas");
-        cropped.width = sw;
-        cropped.height = sh;
-        const cctx = cropped.getContext("2d");
-        if (cctx) cctx.drawImage(full, sx, sy, sw, sh, 0, 0, sw, sh);
-        full.width = 0; // release the full-page surface (iOS keeps it charged until GC)
-        full.height = 0;
-        out = cropped;
+    try {
+      for (let i = 0; i < ops.length; i++) {
+        const op = ops[i];
+        const full = await renderPageCanvas(op.src, EXPORT_LONG_EDGE_PX);
+        let out = full;
+        const c = op.crop;
+        if (c && (c.w < 1 || c.h < 1 || c.x > 0 || c.y > 0)) {
+          const sx = Math.round(c.x * full.width);
+          const sy = Math.round(c.y * full.height);
+          const sw = Math.max(1, Math.round(c.w * full.width));
+          const sh = Math.max(1, Math.round(c.h * full.height));
+          const cropped = document.createElement("canvas");
+          cropped.width = sw;
+          cropped.height = sh;
+          const cctx = cropped.getContext("2d");
+          if (cctx) cctx.drawImage(full, sx, sy, sw, sh, 0, 0, sw, sh);
+          full.width = 0; // release the full-page surface (iOS keeps it charged until GC)
+          full.height = 0;
+          out = cropped;
+        }
+        const jpeg = await canvasToJpeg(out, EXPORT_JPEG_QUALITY);
+        pages.push({ jpeg, width: out.width, height: out.height });
+        out.width = 0;
+        out.height = 0;
+        onProgress?.(i + 1, ops.length);
       }
-      const jpeg = await canvasToJpeg(out, EXPORT_JPEG_QUALITY);
-      pages.push({ jpeg, width: out.width, height: out.height });
-      out.width = 0;
-      out.height = 0;
-      onProgress?.(i + 1, ops.length);
+      return jpegPagesToPdf(pages);
+    } finally {
+      // Same reconcile `runExport` ends with, and for the same reason: composing walks
+      // pages with pdf.js cleanups around each render, so any on-screen canvas rendered
+      // beside it is no longer trustworthy. Dropping the claims makes the reader redraw
+      // (or swap in the page's known-good JPEG) instead of leaving a page white.
+      renderedRef.current.clear();
+      reconcile();
     }
-    return jpegPagesToPdf(pages);
   };
 
   /**
@@ -5415,22 +5447,34 @@ export function PdfReader({
             // Same reasoning as the reader's own path: pdf.js's decoded image objects do
             // not survive a previous render, so start from a clean page state.
             pg.cleanup();
-            const base = pg.getViewport({ scale: 1 });
-            const canvas = document.createElement("canvas");
-            canvas.width = px.width;
-            canvas.height = px.height;
-            const ctx = canvas.getContext("2d");
-            if (ctx) {
-              const vp = pg.getViewport({ scale: px.width / base.width });
-              const exportTask = pg.render({ canvas, canvasContext: ctx, viewport: vp });
-              await withDeadline(
-                exportTask.promise,
-                RENDER_DEADLINE_MS,
-                `export render(${n})`,
-                () => exportTask.cancel(),
-              );
+            try {
+              const base = pg.getViewport({ scale: 1 });
+              const canvas = document.createElement("canvas");
+              canvas.width = px.width;
+              canvas.height = px.height;
+              const ctx = canvas.getContext("2d");
+              if (ctx) {
+                const vp = pg.getViewport({ scale: px.width / base.width });
+                const exportTask = pg.render({ canvas, canvasContext: ctx, viewport: vp });
+                await withDeadline(
+                  exportTask.promise,
+                  RENDER_DEADLINE_MS,
+                  `export render(${n})`,
+                  () => exportTask.cancel(),
+                );
+              }
+              return canvas as unknown as ExportCanvas;
+            } finally {
+              // …and give it back AFTER, or exporting an N-page document holds N pages'
+              // worth of full-resolution decodes (~35MB each) at once and the tab is
+              // OOM-killed partway through — taking the export and any unsaved
+              // annotations with it.
+              try {
+                pg.cleanup();
+              } catch {
+                /* best effort */
+              }
             }
-            return canvas as unknown as ExportCanvas;
           }),
         encodeJpeg: (canvas, quality) =>
           new Promise<Uint8Array>((resolve, reject) => {
