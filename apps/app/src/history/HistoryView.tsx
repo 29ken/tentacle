@@ -9,6 +9,7 @@ import {
 } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { countArchivedRuns, listArchivedRuns } from "../state/runArchive.ts";
+import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { RunDetail } from "./RunDetail.tsx";
 
 /** Cap a long "a → b → c" chain to its recent tail so the row never runs off screen. */
@@ -43,6 +44,15 @@ export function HistoryView() {
   const [older, setOlder] = useState<PracticeRun[]>([]);
   const [archived, setArchived] = useState(0);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  // Whose runs these are. The store reloads itself when the scope changes, but rows
+  // paged in from the archive sit in component state, which nothing reloads — so if
+  // this screen is still mounted across a sign-out (tab screens are), the previous
+  // account's takes stayed on it, notes and all, over the next person's empty cache.
+  const owner = useCommunityAuth((s) => s.user?.username ?? "");
+
+  useEffect(() => {
+    setOlder([]);
+  }, [owner]);
 
   useEffect(() => {
     let live = true;
@@ -50,7 +60,7 @@ export function HistoryView() {
     return () => {
       live = false;
     };
-  }, [cached.length]);
+  }, [cached.length, owner]);
 
   const runs = older.length > 0 ? [...cached, ...older] : cached;
   // How many runs exist only in the archive — what "load older" can still reach.
