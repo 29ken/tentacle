@@ -115,6 +115,12 @@ jobs:
         run: npm ci
       - name: Typecheck
         run: npm run typecheck
+      # ONE rule: react-hooks/rules-of-hooks (see eslint.config.mjs). A hook after an
+      # early return is a crash the root ErrorBoundary escalates to the whole app, and
+      # neither tsc nor vitest can see it — one shipped in the onboarding banner and
+      # took the app down on its primary button.
+      - name: Lint (React hooks rules)
+        run: npm run lint
       - name: Unit tests
         run: npm run test
       # The eval benches ride the test jobs. This one runs the production pitch
