@@ -18,10 +18,12 @@ import { accountScope, scopedKey } from "./accountScope.ts";
 import { canStore } from "./canStore.ts";
 import {
   annotateArchivedRun,
+  ANON_OWNER,
   archiveRuns,
   clearArchive,
   deleteArchivedRun,
   refineArchivedRun,
+  renameArchiveOwner,
 } from "./runArchive.ts";
 import {
   addRun,
@@ -202,6 +204,13 @@ export const useHistory = create<HistoryState>((set) => ({
 accountScope.register({
   reload: () => useHistory.setState({ runs: load(), sheets: loadSheets() }),
   absorbAnon: (readAnon) => {
+    // Re-key the signed-out ARCHIVE first, and unconditionally: the localStorage
+    // bucket below is capped at MAX_RUNS, so merging through it would strand every
+    // run past the cap under the anonymous owner — invisible to the player who just
+    // claimed it, and still there for the next signed-out person to page in. This
+    // also leaves the anonymous scope empty, which is what stops the pile being
+    // inherited twice.
+    void renameArchiveOwner(ANON_OWNER, accountScope.owner() ?? ANON_OWNER);
     const runs = parseRuns(readAnon(KEY));
     const sheets = parseSheets(readAnon(SHEETS_KEY));
     if (runs.length === 0 && Object.keys(sheets).length === 0) return;
@@ -215,4 +224,19 @@ accountScope.register({
     const takes = parseRuns(readAnon(KEY)).length;
     return takes > 0 ? { takes } : null;
   },
+  // "That practice isn't mine." Clearing the raw keys cannot reach the archive —
+  // it is an uncapped IndexedDB store — so without this the disowned takes stay on
+  // the device, and the next signed-out player pages in the previous one's titles,
+  // scores, per-note detail and free-text notes. Named explicitly: the scope has
+  // already switched to the signing-in account by the time this runs.
+  discardAnon: () => void clearArchive(ANON_OWNER),
+  // Sign-out. Same reasoning, the other way round: the scope is anonymous again by
+  // now, so the account whose archive must go is passed by name. The server backup
+  // restores it on the next sign-in, so nothing is lost — while a shared device is
+  // left with none of it.
+  clearAccount: (username) => void clearArchive(username),
+  // A username change. The rows are keyed by owner NAME, so without this they are
+  // orphaned under the old one: unreadable, and unerasable by both the sign-out
+  // purge and account deletion, which only ever ask about the current name.
+  rename: (from, to) => void renameArchiveOwner(from, to),
 });

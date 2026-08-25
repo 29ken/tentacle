@@ -94,6 +94,19 @@ export function setPushOpenHandler(fn: ((ref: string) => void) | null): void {
 }
 
 /**
+ * This device's push token, as the server has it on file — for the sign-out call,
+ * which hands it over so the session and the registration die together.
+ *
+ * Un-registering as a separate step afterwards cannot work: it needs the session it
+ * has just revoked, so it 401s, and the row stays enabled. Empty when push never
+ * registered here (a web build, permission declined), which the server reads as
+ * "nothing to silence".
+ */
+export function currentDeviceToken(): string {
+  return currentToken ?? loadToken() ?? "";
+}
+
+/**
  * Ask for permission, get a device token, and file it against the account.
  *
  * Safe to call repeatedly (every sign-in, every foreground): the listeners are
