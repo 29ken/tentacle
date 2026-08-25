@@ -1141,3 +1141,36 @@ def test_dtw_warp_recovers_a_ritardando():
     # The DTW pitch-warp follows the tempo change and grades the (in-tune) notes well.
     assert new.pitch_score > 80, "the warp should follow the rit. and grade well"
     assert new.pitch_score > leg.pitch_score + 30
+
+
+# --- crafted-score DoS guards ------------------------------------------------
+
+_BOMB_XML = b"""<?xml version="1.0"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>V</part-name></score-part></part-list>
+  <part id="P1"><measure number="1">
+    <attributes><divisions>1</divisions></attributes>
+    <note><pitch><step>A</step><octave>4</octave></pitch><duration>400000000</duration></note>
+  </measure></part>
+</score-partwise>"""
+
+
+def test_parse_score_rejects_absurd_beat_span(tmp_path):
+    """A few hundred bytes of MusicXML claiming one 4e8-beat note must die in the
+    parser (-> the route's 400), not size a multi-GB beat grid downstream."""
+    p = tmp_path / "bomb.musicxml"
+    p.write_bytes(_BOMB_XML)
+    with pytest.raises(ValueError, match="beats"):
+        parse_score(str(p))
+
+
+def test_pitch_warp_refuses_absurd_beat_span():
+    """Defense in depth behind the parser cap: the warp's reference grid is sized by
+    total_beats, so an unvalidated span must fall back (None), never allocate."""
+    from app.scoring.scoring import _pitch_warp
+
+    notes = [ExpectedNote(index=0, pitch_name="A4", target_hz=440.0,
+                          beat_start=0.0, duration_beats=1e8)]
+    points = [PitchPoint(timestamp_ms=i * 50, detected_hz=440.0, confidence=1.0)
+              for i in range(50)]
+    assert _pitch_warp(notes, 120.0, points) is None

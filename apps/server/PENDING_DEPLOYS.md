@@ -76,6 +76,12 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
         calibration harness (`a6975588`)
       *Verify:* `curl -s -o /dev/null -w '%{http_code}' https://api.jointentacle.com/v1/library/shelf`
       → **401** (live, auth-gated) not **404** (old image); `/v1/health` sha matches your HEAD.
+- [ ] **API image — /analyze DoS guards** (karaoke branch, merged 2026-08-26):
+      caps the soundfile decode at the source (audio decompression bomb) and
+      rejects crafted MusicXML beat spans (`MAX_SCORE_BEATS`) before anything
+      sizes an array off them. Image roll only — no stack, no migration.
+      *Verify:* POST a 1-note MusicXML with `<duration>400000000</duration>` to
+      `/score/notes` → 400 "too long to analyze" (was: worker OOM).
 - [ ] **Migration file renamed: `0002_user_scores_dedup.sql` → `0008_`** (two
       branches had both taken `0002`; the runner keys on the full stem, so the
       number never collided — this just makes the numbering honest). If the DB
