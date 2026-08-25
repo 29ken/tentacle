@@ -85,6 +85,13 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
       beyond a normal `migrate up`; do NOT stamp by number.
       *Verify:* `migrate status` lists `0008_user_scores_dedup.sql` (as pending
       until the next `up`).
+- [ ] **Student-model timestamp validation** (`f86c8255`, PR #798) — API image
+      roll only. Rejects a non-ISO `started_at` (422) instead of storing it and
+      500ing on every later read; already-stored bad stamps now drop out of the
+      date arithmetic instead of raising.
+      *Verify:* a signed-in `POST /v1/student/sessions` with
+      `{"started_at":"yesterday"}` returns **422**, not 201.
+
 - [ ] **APNs push delivery — config, not code** (`TENTACLE_APNS_*`, see
       DEPLOY.md § Push notifications). Until the key/ids are in SSM and on the
       task, the notification *inbox* works but lock-screen push is a silent
