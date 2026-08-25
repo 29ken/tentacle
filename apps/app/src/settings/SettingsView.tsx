@@ -3,6 +3,7 @@ import { track } from "../analytics/track.ts";
 import { useEffect, useState } from "react";
 import { apiBaseUrl, defaultApiBaseUrl, setApiBaseUrl } from "../api/client.ts";
 import { community } from "../api/community.ts";
+import { currentDeviceToken } from "../notifications/push.ts";
 import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
 import { useTheme, type ThemeMode, type WidgetStyle } from "../state/useTheme.ts";
 import { SKINS } from "../skins/index.ts";
@@ -725,7 +726,13 @@ function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
   const handleSignOut = async () => {
     setBusy(true);
     try {
-      await community.logout(token);
+      // The device's push registration goes WITH the session, in the same call.
+      // Un-registering afterwards could never work: that request authenticates with
+      // the session this one just revoked, so it 401'd, the client swallowed it, and
+      // the token stayed enabled — the signed-out account's homework, comments and
+      // announcements kept arriving on the phone, which on a shared iPad or a resold
+      // device is someone else's phone.
+      await community.logout(token, currentDeviceToken());
     } catch {
       /* the local session goes regardless */
     }
