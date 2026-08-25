@@ -36,12 +36,17 @@ export interface ArchivedRun extends PracticeRun {
   _owner: string;
 }
 
+/** The signed-out scope's owner. Rows are keyed by [owner, id], and "" is a key
+ *  like any other — so the anonymous pile has to be erased and re-keyed by NAME,
+ *  never by "whatever scope is active", which by then is the account. */
+export const ANON_OWNER = "";
+
 /** Rows are keyed by [owner, id] so two accounts can hold the same run id. */
 function ownerKey(): string {
   try {
-    return accountScope.owner() ?? "";
+    return accountScope.owner() ?? ANON_OWNER;
   } catch {
-    return "";
+    return ANON_OWNER;
   }
 }
 
@@ -303,11 +308,19 @@ export async function deleteArchivedRun(id: string): Promise<void> {
   db.close();
 }
 
-/** Erase the active account's archive ("clear all history", sign-out purge). */
-export async function clearArchive(): Promise<void> {
+/**
+ * Erase one scope's archive — "clear all history" for the active account, the
+ * sign-out purge, and dropping the signed-out pile the player just disowned.
+ *
+ * `owner` is explicit for the last two: both run AFTER the scope has switched, so
+ * "the active account" is the wrong answer at exactly the moments this matters.
+ * Sign-out asks for the account it just left (the scope is anonymous by then);
+ * a discarded claim asks for ANON_OWNER (the scope is already the account).
+ */
+export async function clearArchive(who: string = ownerKey()): Promise<void> {
   const db = await openDb();
   if (!db) return;
-  const owner = ownerKey();
+  const owner = who;
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(STORE, "readwrite");
@@ -316,6 +329,58 @@ export async function clearArchive(): Promise<void> {
       req.onsuccess = () => {
         const cursor = req.result;
         if (!cursor) return;
+        cursor.delete();
+        cursor.continue();
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+  db.close();
+}
+
+/**
+ * Move a scope's rows to another owner — a username change, and claiming the
+ * signed-out pile at sign-in.
+ *
+ * Re-keying rather than copying-then-clearing is what makes this lossless: the
+ * working set is capped at MAX_RUNS, so anything that merged the two lists through
+ * the display cache would silently drop run 201 and beyond — the exact loss this
+ * archive exists to prevent. It also leaves `from` EMPTY, which is the invariant
+ * the anonymous scope depends on: a pile that is claimed must stop being anonymous,
+ * or the next signed-out player pages the last one's takes back in.
+ *
+ * A run id already present under `to` (the same device, both names) keeps the richer
+ * of the two copies — the archive's usual rule (see preferRicher).
+ */
+export async function renameArchiveOwner(from: string, to: string): Promise<void> {
+  if (from === to) return;
+  const db = await openDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE, "readwrite");
+      const store = tx.objectStore(STORE);
+      const req = store.index(OWNER_DATE_INDEX).openCursor(IDBKeyRange.bound([from, ""], [from, "￿"]));
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        const { _owner: _drop, ...run } = cursor.value as ArchivedRun;
+        // The rows written here carry a different owner, so they fall outside this
+        // cursor's range and cannot be re-visited by the same walk.
+        const existing = store.get([to, run.id]);
+        existing.onsuccess = () => {
+          const stored = existing.result as ArchivedRun | undefined;
+          const merged = stored ? preferRicher(stored, run as PracticeRun) : (run as PracticeRun);
+          try {
+            store.put({ ...merged, _owner: to });
+          } catch {
+            /* one bad row must not abort the rest */
+          }
+        };
         cursor.delete();
         cursor.continue();
       };

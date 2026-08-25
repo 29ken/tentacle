@@ -395,6 +395,20 @@ export function DiagnosticBanner() {
   // reachable from Settings, which runs the full list (see coreProbes).
   const probes = coreProbes(info);
 
+  // Read BEFORE the phase branches below, not after. A hook after an early return
+  // is a hook React counts on one render and not the next: tapping "Begin skill
+  // check" moved this component to phase 'run', the run branch returned before this
+  // line, and React threw "Rendered fewer hooks than expected" — which the root
+  // ErrorBoundary turns into the whole app being replaced by the crash screen. The
+  // banner's primary call to action took the app down every time; only the Settings
+  // launch path (which mounts the runner directly) escaped it, which is why manual
+  // testing kept missing it.
+  //
+  // Silent while they're on the foundation ladder: they've already told us they
+  // are brand new, and the check's first probe is the very scale they can't
+  // play yet. It returns of its own accord once the ladder is finished.
+  const onLadder = useFoundation((s) => s.active);
+
   if (phase === "run" && info) {
     return (
       <DiagnosticRunner
@@ -411,10 +425,6 @@ export function DiagnosticBanner() {
     return <StrictnessProposal onDone={() => setPhase("idle")} />;
   }
 
-  // Silent while they're on the foundation ladder: they've already told us they
-  // are brand new, and the check's first probe is the very scale they can't
-  // play yet. It returns of its own accord once the ladder is finished.
-  const onLadder = useFoundation((s) => s.active);
   const show =
     phase === "idle" && !onLadder && !!info && shouldShowDiagnostic({ info, dismissed, localDone });
 
