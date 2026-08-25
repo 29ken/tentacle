@@ -3306,6 +3306,32 @@ def test_owner_promotes_a_co_teacher(client):
     ).status_code == 400
 
 
+def test_only_the_owner_can_delete_a_class(client):
+    """Deleting cascades the roster, every assignment, every grade and every turned-in
+    recording — irreversibly. A co-teacher is a promoted student, so that decision
+    belongs to whoever's class it is. They can leave instead."""
+    auth_t, cid, (auth_a, auth_b) = _class_with_students(client, "anna", "ben")
+    client.post(
+        f"/community/classrooms/{cid}/members/anna/role", json={"role": "teacher"}, headers=auth_t
+    )
+
+    # A co-teacher has teacher powers over the class…
+    assert client.get(f"/community/classrooms/{cid}/grades", headers=auth_a).status_code == 200
+    # …but not this one.
+    refused = client.delete(f"/community/classrooms/{cid}", headers=auth_a)
+    assert refused.status_code == 403, refused.text
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_t).status_code == 200
+
+    # A co-teacher is not stuck in the class: they can leave (the owner cannot —
+    # they delete instead).
+    assert client.post(f"/community/classrooms/{cid}/leave", headers=auth_a).status_code == 200
+    assert client.post(f"/community/classrooms/{cid}/leave", headers=auth_t).status_code == 400
+
+    # The owner still can.
+    assert client.delete(f"/community/classrooms/{cid}", headers=auth_t).status_code == 200
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_t).status_code == 404
+
+
 def test_turning_in_after_the_due_day_is_late(client):
     """Late is judged on the day, and on the FIRST turn-in — re-recording to
     improve a mark doesn't retroactively make on-time work late."""
