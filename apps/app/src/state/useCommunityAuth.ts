@@ -12,6 +12,7 @@ import { create } from "zustand";
 import { Capacitor } from "@capacitor/core";
 import type { Profile } from "../api/community.ts";
 import { accountScope } from "./accountScope.ts";
+import { renamePersisted } from "./offlineCache.ts";
 import { clearCache } from "./resourceCache.ts";
 import { canStore } from "./canStore.ts";
 import {
@@ -173,9 +174,17 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     set({ token, user, hydrated: true });
   },
   setUser: (user) => {
-    // A username change moves the account's on-device data with it.
+    // A username change moves the account's on-device data with it — the scoped
+    // localStorage keys and every durable twin registered with the scope (the practice
+    // archive), plus the offline resource cache, whose folder is named after the
+    // account rather than registered as a scoped store. Anything not moved here is
+    // orphaned under the old name: invisible to the app, and missed by both the
+    // sign-out purge and account deletion, which only ever ask for the current name.
     const prev = get().user;
-    if (prev && prev.username !== user.username) accountScope.rename(prev.username, user.username);
+    if (prev && prev.username !== user.username) {
+      accountScope.rename(prev.username, user.username);
+      void renamePersisted(prev.username, user.username);
+    }
     saveUser(user);
     set({ user });
   },
