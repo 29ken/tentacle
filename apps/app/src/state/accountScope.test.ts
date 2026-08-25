@@ -162,6 +162,23 @@ describe("clearAccount", () => {
     scope.clearAccount("");
     expect(storage.getItem(`${HISTORY}::u:ken`)).toBe("[kens]");
   });
+
+  it("tells registered stores to erase their durable copy of that account", () => {
+    // The whole point of the purge is that a signed-out account leaves nothing on a
+    // shared device. Deleting the localStorage keys alone doesn't do that: the practice
+    // archive is an uncapped IndexedDB store, so without this fan-out it survives the
+    // sign-out AND rehydrates the moment that username signs back in.
+    const storage = memStorage({ [SCOPE_KEY]: "" });
+    const scope = createScopeManager(storage);
+    const cleared: string[] = [];
+    scope.register({ reload: () => {}, absorbAnon: () => {}, clearAccount: (u) => void cleared.push(u) });
+
+    scope.clearAccount("ken");
+    expect(cleared).toEqual(["ken"]); // by NAME: the active scope is already anonymous here
+
+    scope.clearAccount(null);
+    expect(cleared).toEqual(["ken"]); // …and nothing is erased for nobody
+  });
 });
 
 describe("rename", () => {
@@ -185,6 +202,24 @@ describe("rename", () => {
     storage.setItem(`${HISTORY}::u:new`, "[news]");
     scope.rename("old", "new");
     expect(storage.getItem(`${HISTORY}::u:new`)).toBe("[news]");
+  });
+
+  it("tells registered stores to re-key their durable copy too", () => {
+    // Moving the localStorage keys is only half the move. A store keyed by the owner
+    // NAME (the IndexedDB practice archive) is otherwise orphaned under the old one:
+    // invisible to the app, and unerasable — clear-all and the sign-out purge both
+    // scope to the CURRENT name.
+    const storage = memStorage({ [SCOPE_KEY]: "ken", ...signedInAs("ken") });
+    const scope = createScopeManager(storage);
+    const moves: string[] = [];
+    scope.register({ reload: () => {}, absorbAnon: () => {}, rename: (f, t) => void moves.push(`${f}->${t}`) });
+
+    scope.rename("ken", "kenji");
+    expect(moves).toEqual(["ken->kenji"]);
+
+    scope.rename("kenji", "kenji"); // same name, and…
+    scope.rename("", "kenji"); // …a nameless move are both no-ops
+    expect(moves).toEqual(["ken->kenji"]);
   });
 });
 

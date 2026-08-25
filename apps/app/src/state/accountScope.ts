@@ -142,8 +142,22 @@ export interface ScopedStore {
   /** Drop this store's anonymous bucket WITHOUT merging it (the player said the
    *  signed-out practice was not theirs). Only a store holding a durable copy
    *  outside localStorage needs this: the raw keys are cleared for every store,
-   *  but a Filesystem/IndexedDB twin survives that and would rehydrate later. */
+   *  but a Filesystem/IndexedDB twin survives that and would rehydrate later.
+   *  The scope has ALREADY switched to the account when this runs, so a store
+   *  must erase the anonymous owner ("") explicitly rather than "the active one". */
   discardAnon?(): void;
+  /** Erase this store's durable copy of one account's data (the sign-out purge).
+   *  Same reason discardAnon exists: clearAccount() deletes the account's raw
+   *  localStorage keys, and an IndexedDB/Filesystem twin outlives that — so a
+   *  signed-out account's takes would still be there for the next person, and
+   *  would rehydrate on re-login. `username` is passed because the active scope
+   *  is already anonymous by the time this runs. */
+  clearAccount?(username: string): void;
+  /** Follow a username change for durable data keyed by the owner NAME outside
+   *  localStorage. Without it a rename orphans that data under the old name:
+   *  invisible to the app, and missed by both the sign-out purge and account
+   *  deletion — i.e. unerasable. */
+  rename?(from: string, to: string): void;
 }
 
 function detectStorage(): ScopedStorage | null {
@@ -337,6 +351,11 @@ export function createScopeManager(storage: ScopedStorage | null): ScopeManager 
     rename: (from, to) => {
       if (!from || !to || from === to) return;
       for (const base of SCOPED_BASES) move(base + suffixFor(from), base + suffixFor(to));
+      // Durable stores key their rows by the owner NAME, not by a localStorage key,
+      // so moving the keys above is only half the move. A store that skips this
+      // strands its rows under the old name: the practice archive past the display
+      // cap goes invisible AND unerasable (clear/delete both scope to the new name).
+      for (const s of stores) s.rename?.(from, to);
       if (owner === from) {
         // Same person, same data (already in memory) — just track the new keys.
         owner = to;
@@ -346,6 +365,11 @@ export function createScopeManager(storage: ScopedStorage | null): ScopeManager 
     clearAccount: (username) => {
       if (!username) return;
       for (const base of SCOPED_BASES) del(base + suffixFor(username));
+      // …and the copies that outlive localStorage. The point of the purge is that a
+      // signed-out account leaves nothing on a shared device; an IndexedDB archive
+      // or a cache folder that survives it defeats that entirely, and rehydrates the
+      // moment the same username signs back in.
+      for (const s of stores) s.clearAccount?.(username);
     },
     pendingClaim: () => claim,
     refreshClaim: () => {
