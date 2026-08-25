@@ -15,7 +15,17 @@ import datetime as _dt
 
 from test_community import GOOD_PW, client, register  # noqa: F401 - fixtures
 
-ADULT = _dt.date.today().year - 30
+
+def _today() -> _dt.date:
+    """Today in UTC, which is the clock the SERVER dates practice days by
+    (community.classroom._today_iso). Building day keys from the machine's local date
+    instead makes this file fail for the whole window where the two disagree — on a
+    UTC+9 runner that is 00:00-09:00, every day: the roster then reports days_since
+    = -1 for practice logged "today"."""
+    return _dt.datetime.now(_dt.timezone.utc).date()
+
+
+ADULT = _today().year - 30
 
 
 def _class(client, auth, name="Orchestra 6"):
@@ -70,7 +80,7 @@ def test_roster_lists_active_students_with_zeroed_practice(client):
 
 def test_minutes_and_last_practised_come_through(client):
     teacher, cls, amy, ben = _setup(client)
-    today = _dt.date.today()
+    today = _today()
     _log_minutes(client, amy, {
         today.isoformat(): 30,
         (today - _dt.timedelta(days=2)).isoformat(): 20,
@@ -92,7 +102,7 @@ def test_the_quiet_student_is_visible_as_quiet(client):
     """The Monday question. A student who stopped ten days ago must show a
     last-practised date and a day count, even though it's outside the sparkline."""
     teacher, cls, amy, ben = _setup(client)
-    long_ago = _dt.date.today() - _dt.timedelta(days=10)
+    long_ago = _today() - _dt.timedelta(days=10)
     _log_minutes(client, ben, {long_ago.isoformat(): 45})
 
     row = next(
@@ -107,7 +117,7 @@ def test_the_quiet_student_is_visible_as_quiet(client):
 
 def test_practice_outside_the_window_still_counts_toward_the_total(client):
     teacher, cls, amy, ben = _setup(client)
-    old = _dt.date.today() - _dt.timedelta(days=40)
+    old = _today() - _dt.timedelta(days=40)
     _log_minutes(client, amy, {old.isoformat(): 60})
 
     row = next(
@@ -147,7 +157,7 @@ def test_a_student_who_only_REQUESTED_to_join_is_not_listed(client):
     teacher, cls, amy, ben = _setup(client)
     cara = register(client, "cara", birth_year=ADULT)[0]
     client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=cara)
-    _log_minutes(client, cara, {_dt.date.today().isoformat(): 99})
+    _log_minutes(client, cara, {_today().isoformat(): 99})
 
     names = [s["user"]["username"] for s in _roster(client, teacher, cls["id"])["students"]]
     assert "cara" not in names
@@ -155,7 +165,7 @@ def test_a_student_who_only_REQUESTED_to_join_is_not_listed(client):
 
 def test_a_removed_student_drops_off_the_roster(client):
     teacher, cls, amy, ben = _setup(client)
-    _log_minutes(client, amy, {_dt.date.today().isoformat(): 25})
+    _log_minutes(client, amy, {_today().isoformat(): 25})
     assert client.post(
         f"/community/classrooms/{cls['id']}/members/amy/deny", headers=teacher
     ).status_code == 200
@@ -168,7 +178,7 @@ def test_the_roster_carries_no_recording_or_repertoire(client):
     """Aggregate only. If this ever starts leaking what a child played, or a
     pointer to audio of them, the scope has drifted."""
     teacher, cls, amy, ben = _setup(client)
-    _log_minutes(client, amy, {_dt.date.today().isoformat(): 25})
+    _log_minutes(client, amy, {_today().isoformat(): 25})
     body = _roster(client, teacher, cls["id"])
     blob = repr(body)
     for leak in ("audio", "recording", "musicxml", "piece_ext_id", "piece_source"):
