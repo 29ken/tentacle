@@ -1031,3 +1031,61 @@ def test_ingest_resolves_piece_difficulty_from_the_library(client, monkeypatch):
     assert skills["intonation"]["level"] == pytest.approx(81.33, abs=0.05)
     stored = client.get("/student/sessions", headers=auth).json()["sessions"][0]
     assert "difficulty" not in stored["piece"]   # event log = what the client sent
+
+
+def test_a_non_iso_started_at_is_refused_at_the_door(client):
+    """A timestamp is only written once and read for ever after.
+
+    ``started_at`` was a free string, so a client bug could store something no
+    later read could parse — and every later read is where it blew up: the streak
+    fold, the trend fit, the cadence hypothesis. That's a permanent 500 on ingest,
+    progress and hypotheses for that account, with a rebuild re-reading the same
+    row and crashing again, i.e. no way out short of DELETE /student/data.
+    """
+    auth = register(client, "clockless")
+    for bad in ("yesterday", "2026-13-45T99:99:99Z", "10:30", "not a date"):
+        r = client.post("/student/sessions", headers=auth, json=session_body(started_at=bad))
+        assert r.status_code == 422, f"{bad} was accepted: {r.text}"
+    # …and nothing was written.
+    assert client.get("/student/sessions", headers=auth).json()["sessions"] == []
+
+    # The shapes a client legitimately sends still pass, and are stored in the one
+    # format the model itself writes — a naive stamp is read as UTC rather than left
+    # to blow up later against a timezone-aware server one.
+    for good, stored in (
+        ("2026-06-01T10:00:00.000Z", "2026-06-01T10:00:00.000Z"),
+        ("2026-06-01T12:00:00+02:00", "2026-06-01T10:00:00.000Z"),
+        ("2026-06-01T10:00:00", "2026-06-01T10:00:00.000Z"),
+        ("2026-06-01", "2026-06-01T00:00:00.000Z"),
+    ):
+        r = client.post("/student/sessions", headers=auth, json=session_body(started_at=good))
+        assert r.status_code == 201, f"{good} was refused: {r.text}"
+        assert r.json()["session"]["started_at"] == stored
+    # …and omitting it still means "now".
+    assert client.post("/student/sessions", headers=auth,
+                       json=session_body(started_at=None)).status_code == 201
+
+
+def test_a_stored_bad_timestamp_does_not_wedge_the_account(client):
+    """The other half: rows written BEFORE the validator existed must not keep
+    crashing every read. An unreadable day drops out of the arithmetic instead."""
+    from app.student import store
+
+    auth = register(client, "wedged")
+    # Ingest normally, then corrupt the stored row the way an old client could have.
+    assert client.post("/student/sessions", headers=auth,
+                       json=session_body(started_at="2026-06-01T10:00:00.000Z")).status_code == 201
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE student_sessions SET started_at = ?", ("yesterday",))
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Every read that parses a timestamp still answers…
+    assert client.get("/student/model", headers=auth).status_code == 200
+    assert client.get("/student/progress", headers=auth).status_code == 200
+    assert client.get("/student/plan", headers=auth).status_code == 200
+    # …and a fresh ingest still lands, so the account is not stuck.
+    assert client.post("/student/sessions", headers=auth,
+                       json=session_body(started_at="2026-06-02T10:00:00.000Z")).status_code == 201

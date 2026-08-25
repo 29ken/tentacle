@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import date, datetime
 from statistics import pstdev
 
 from . import diagnostic
@@ -245,7 +245,19 @@ def _piece_difficulty(session: PracticeSession) -> float | None:
 
 
 def _day(iso: str) -> str:
-    return (iso or "")[:10]
+    """The calendar day of a stored timestamp — or "" when it isn't one.
+
+    Stored rows are only as good as whatever wrote them, and the date arithmetic
+    below (streaks, trend spans) calls fromisoformat on this. Returning "" for an
+    unreadable stamp lets each caller skip that row instead of raising, so one bad
+    value costs a single session's contribution rather than every read of the
+    account's model for ever after."""
+    day = (iso or "")[:10]
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        return ""
+    return day
 
 
 _TREND_WINDOW_DAYS = 56.0  # velocity reflects the last ~8 weeks, not all time
@@ -619,12 +631,13 @@ class BaselineUpdater(StudentModelUpdater):
         stats.sources[session.source] = stats.sources.get(session.source, 0) + 1
 
         today, last = _day(session.started_at), _day(prev.last_session_at or "")
-        if today != last:
-            gap = None
-            if last:
-                gap = (datetime.fromisoformat(today) - datetime.fromisoformat(last)).days
+        # An unreadable day (a legacy row written before timestamps were validated)
+        # contributes nothing rather than raising: the streak simply doesn't advance,
+        # and the next good session overwrites last_session_at, so the account heals.
+        if today and today != last:
+            gap = (date.fromisoformat(today) - date.fromisoformat(last)).days if last else None
             stats.current_streak_days = stats.current_streak_days + 1 if gap == 1 else 1
-        if not last or today >= last:
+        if today and (not last or today >= last):
             stats.last_session_at = session.started_at
 
         for rec in session.analyses:
@@ -1211,7 +1224,10 @@ class BaselineProgressAnalyzer(ProgressAnalyzer):
         milestones: list[str] = []
 
         for skill_id, points in sorted(history.items()):
-            pts = [p for p in points if p.get("level") is not None]
+            # A point with an unreadable timestamp is dropped, not parsed: the span
+            # arithmetic below would otherwise raise and take the whole progress
+            # report with it.
+            pts = [p for p in points if p.get("level") is not None and _day(p.get("at") or "")]
             slope = None
             plateau = False
             if len(pts) >= 3:
