@@ -608,6 +608,35 @@ describe("exportAnnotatedPdf", () => {
     expect(latin1(bytes)).toContain("/Type /Pages /Count 3");
   });
 
+  it("writes the pages CLEAN when marks are switched off, touching nothing else", async () => {
+    const marked = doc([stamp(0, 0.5, 0.5, "finger1"), stamp(1, 0.5, 0.5, "finger4")]);
+    const { src, drawn, rendered } = fakeSource(2);
+    const bytes = await exportAnnotatedPdf(marked, src, { marks: false });
+    // Same pages, same order, same resolution, same structurally valid file…
+    expect(rendered.map((r) => r.page)).toEqual([1, 2]);
+    expect(rendered[0]?.px).toEqual(exportPageSize(612, 792));
+    expect(latin1(bytes)).toContain("/Type /Pages /Count 2");
+    expect(latin1(bytes).endsWith("%%EOF")).toBe(true);
+    // …and not one drawing call on either page: the ink is left out, not drawn faintly.
+    expect(drawn.every((d) => d.ctx.calls.length === 0)).toBe(true);
+    // The document itself is untouched — this is an output choice, not an erase.
+    expect(marked.marks).toHaveLength(2);
+  });
+
+  it("burns the marks in by default and when asked to explicitly", async () => {
+    for (const opts of [{}, { marks: true }]) {
+      const { src, drawn } = fakeSource(1);
+      await exportAnnotatedPdf(doc([stamp(0, 0.5, 0.5, "finger2")]), src, opts);
+      expect(opsOf(drawn[0]?.ctx.calls ?? [], "fillText").map((a) => a[0])).toEqual(["2"]);
+    }
+  });
+
+  it("still honours the page selection on a clean export", async () => {
+    const { src, rendered } = fakeSource(5);
+    await exportAnnotatedPdf(doc([stamp(0, 0.5, 0.5)]), src, { marks: false, pages: [2, 5] });
+    expect(rendered.map((r) => r.page)).toEqual([2, 5]);
+  });
+
   it("passes the quality through to the encoder", async () => {
     const encodeJpeg = vi.fn<ExportPageSource["encodeJpeg"]>(async () => fakeJpeg(0x66));
     const src: ExportPageSource = {
