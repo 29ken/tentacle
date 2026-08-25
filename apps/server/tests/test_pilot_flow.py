@@ -22,8 +22,17 @@ import datetime as _dt
 
 from test_community import GOOD_PW, client, register  # noqa: F401 - fixtures
 
-ADULT = _dt.date.today().year - 35
-SIXTH_GRADER = _dt.date.today().year - 11   # under 13 → consent_status 'pending'
+
+def _today() -> _dt.date:
+    """Today in UTC — the clock the SERVER dates practice days by (see
+    community.classroom._today_iso). Local dates make this chain fail for the whole
+    window where the two disagree (00:00-09:00 on a UTC+9 runner): the roster reports
+    days_since = -1 for minutes logged "today"."""
+    return _dt.datetime.now(_dt.timezone.utc).date()
+
+
+ADULT = _today().year - 35
+SIXTH_GRADER = _today().year - 11   # under 13 → consent_status 'pending'
 
 PIECE = {
     "source": "pdmx",
@@ -69,7 +78,7 @@ def test_the_whole_pilot_chain(client):
     assert ok.status_code == 200, ok.text
 
     # 4 ─ She posts an assignment with a piece and a due date.
-    due = (_dt.date.today() + _dt.timedelta(days=3)).isoformat()
+    due = (_today() + _dt.timedelta(days=3)).isoformat()
     posted = client.post(
         f"/community/classrooms/{cls['id']}/assignments",
         json={"title": "Week 3 — Twinkle A", "body": "Slowly, watch the bow.",
@@ -109,7 +118,7 @@ def test_the_whole_pilot_chain(client):
     assert run.status_code == 200, (
         f"a school-consented child's graded run must be accepted: {run.text}"
     )
-    today = _dt.date.today().isoformat()
+    today = _today().isoformat()
     mins = client.put(
         "/community/me/practice-minutes", json={"minutes": {today: 18}}, headers=kid
     )
@@ -169,7 +178,7 @@ def test_a_13_plus_student_walks_the_same_chain(client):
     cls = client.post(
         "/community/classrooms", json={"name": "Orchestra 9"}, headers=teacher
     ).json()
-    teen, _ = register(client, "sam", birth_year=_dt.date.today().year - 16)
+    teen, _ = register(client, "sam", birth_year=_today().year - 16)
 
     assert client.post(
         "/community/classrooms/join", json={"code": cls["code"]}, headers=teen
