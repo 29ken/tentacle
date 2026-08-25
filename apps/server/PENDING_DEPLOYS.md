@@ -94,6 +94,12 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
       *Verify:* `curl -s -o /dev/null -w '%{http_code}' -X POST https://api.jointentacle.com/v1/community/logout`
       → **200** (the route accepts a bodyless call; it no-ops without a token), and
       `/v1/health` sha matches this commit or later.
+- [ ] **Student-model timestamp validation** (`f86c8255`, PR #798) — API image
+      roll only. Rejects a non-ISO `started_at` (422) instead of storing it and
+      500ing on every later read; already-stored bad stamps now drop out of the
+      date arithmetic instead of raising.
+      *Verify:* a signed-in `POST /v1/student/sessions` with
+      `{"started_at":"yesterday"}` returns **422**, not 201.
 
 - [ ] **APNs push delivery — config, not code** (`TENTACLE_APNS_*`, see
       DEPLOY.md § Push notifications). Until the key/ids are in SSM and on the

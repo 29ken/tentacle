@@ -13,10 +13,11 @@ usable signed-out and makes session ingestion an explicit, consented act.
 from __future__ import annotations
 
 import threading
+from datetime import datetime, timezone
 from typing import Iterator
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 # `classroom_user`, not `consented_user`, on the writes below: the student model
 # is a child's own practice record, used to teach them. A school that admitted
@@ -70,9 +71,39 @@ class AnalysisIn(BaseModel):
     engine_version: str = ""
 
 
+def _iso_timestamp(value: str | None) -> str | None:
+    """Refuse a timestamp we could never read back.
+
+    ``started_at`` is stored verbatim and then parsed on every LATER read — the
+    streak fold, the trend fit, the cadence hypothesis, the daily snapshot. So a
+    non-ISO value didn't fail the request that wrote it; it failed every request
+    after it, permanently, and a rebuild re-read the same row and crashed again.
+    One bad string wedged an account's ingest until its data was deleted. The
+    boundary is the only place this can be caught before it becomes durable.
+    """
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError("timestamps must be ISO-8601, e.g. 2026-08-25T10:30:00Z") from None
+    # Normalised, not just checked. A bare "2026-06-01" parses fine and is then a
+    # NAIVE datetime, which raises "can't subtract offset-naive and offset-aware
+    # datetimes" the moment the staleness/velocity maths meets a server stamp —
+    # the same permanent wedge by another route. Everything is stored in the one
+    # format the model itself writes (model.now_iso).
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
 class SessionIn(BaseModel):
     started_at: str | None = None                 # ISO-8601 UTC; default = now
     ended_at: str | None = None
+
     duration_minutes: float | None = Field(default=None, ge=0, le=24 * 60)
     source: str = "practice"
     piece: dict = Field(default_factory=dict)
@@ -81,6 +112,11 @@ class SessionIn(BaseModel):
     # report) meant a single request could ask a 2 GB box to parse a 100 MB JSON body.
     # The community state blob is capped the same way (MAX_STATE_BYTES).
     analyses: list[AnalysisIn] = Field(default_factory=list, max_length=MAX_ANALYSES)
+
+    @field_validator("started_at", "ended_at")
+    @classmethod
+    def _timestamps_are_iso(cls, value: str | None) -> str | None:
+        return _iso_timestamp(value)
 
 
 class LearningProfileIn(BaseModel):
