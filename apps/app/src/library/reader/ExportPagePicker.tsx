@@ -17,9 +17,16 @@ import { createPortal } from "react-dom";
  * the bare scan. That is the whole point of choosing: you pick the pages you wrote on, and
  * you can see which those are without leaving the sheet.
  *
- * EVERYTHING STARTS SELECTED. The button used to export the whole document, so the default
- * has to stay the whole document — confirming without touching anything must land where the
- * old one-tap flow landed, or the change would quietly break an existing habit.
+ * ...OR THEY DON'T. "Include annotations" is the other thing this file can be: the same pages
+ * CLEAN — for a stand partner, or a teacher who wants to mark it up themselves. The switch
+ * drives the tiles as well as the export, so flipping it visibly strips the ink off the
+ * gallery: the tile stays a picture of the exported page either way, which is the only way
+ * to be sure of what is going into the file. It is shown only when there is ink to leave
+ * out; on a clean document the two outputs are identical and the choice would be noise.
+ *
+ * EVERYTHING STARTS SELECTED, MARKS ON. The button used to export the whole marked document,
+ * so the default has to stay exactly that — confirming without touching anything must land
+ * where the old one-tap flow landed, or the change would quietly break an existing habit.
  */
 export function ExportPagePicker({
   pageCount,
@@ -32,18 +39,24 @@ export function ExportPagePicker({
   pageCount: number;
   /** 1-based pages that carry at least one mark — badged, and the target of "Marked". */
   markedPages: ReadonlySet<number>;
-  /** A page's thumbnail as a data URL, marks already burned in. */
-  renderThumb: (n: number) => Promise<string | null>;
+  /** A page's thumbnail as a data URL — with its marks burned in when `marks` is true, the
+   *  bare page when it is false. Whichever the switch says, so a tile shows the export. */
+  renderThumb: (n: number, marks: boolean) => Promise<string | null>;
   /** Live page count while the export runs, straight from the exporter's own progress. */
   progress: { done: number; total: number } | null;
-  /** Run the export for these 1-based pages. Resolves with a status line, throws on failure. */
-  onConfirm: (pages: number[]) => Promise<string>;
+  /** Run the export for these 1-based pages, with or without the marks. Resolves with a
+   *  status line, throws on failure. */
+  onConfirm: (pages: number[], marks: boolean) => Promise<string>;
   onClose: () => void;
 }) {
   const [selected, setSelected] = useState<Set<number>>(
     () => new Set(Array.from({ length: pageCount }, (_, i) => i + 1)),
   );
-  const [thumbs, setThumbs] = useState<Map<number, string>>(new Map());
+  /** Whether the file gets the marks. Starts ON — see the header. */
+  const [withMarks, setWithMarks] = useState(true);
+  // Keyed by page AND mode (`thumbKey`): a clean tile and a marked tile are different
+  // pictures, and flipping the switch back must not re-render forty pages a second time.
+  const [thumbs, setThumbs] = useState<Map<string, string>>(new Map());
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -52,8 +65,8 @@ export function ExportPagePicker({
     [pageCount],
   );
 
-  /** Pages already attempted, so a paused sweep resumes instead of starting over. */
-  const attempted = useRef<Set<number>>(new Set());
+  /** Tiles already attempted (page + mode), so a paused sweep resumes instead of starting over. */
+  const attempted = useRef<Set<string>>(new Set());
 
   /**
    * One thumbnail per page, in order, one at a time — the render fn already serialises through
@@ -65,6 +78,12 @@ export function ExportPagePicker({
    * the wait rasterising thumbnails for pages that were already chosen. Depending on `busy`
    * cancels the sweep on the way in and resumes it — from where it stopped — if the export
    * fails and the picker stays up.
+   *
+   * IT FOLLOWS THE SWITCH. Flipping "Include annotations" cancels the sweep the same way and
+   * restarts it for the other mode; tiles that mode already has are skipped, tiles it lacks
+   * are rendered, and a tile whose picture has not landed yet shows its page number rather
+   * than the OTHER mode's picture — a stale marked tile under a clean export is exactly the
+   * lie this gallery exists to prevent.
    */
   useEffect(() => {
     if (busy) return;
@@ -72,20 +91,21 @@ export function ExportPagePicker({
     void (async () => {
       for (const n of pages) {
         if (cancelled) return;
-        if (attempted.current.has(n)) continue;
-        const url = await renderThumb(n);
+        const key = thumbKey(n, withMarks);
+        if (attempted.current.has(key)) continue;
+        const url = await renderThumb(n, withMarks);
         // Marked attempted only once the answer is in hand: a page cancelled mid-render has
         // nothing to show, and must be retried by the resume rather than skipped for good.
         if (cancelled) return;
-        attempted.current.add(n);
-        if (url) setThumbs((prev) => new Map(prev).set(n, url));
+        attempted.current.add(key);
+        if (url) setThumbs((prev) => new Map(prev).set(key, url));
       }
     })();
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageCount, busy]);
+  }, [pageCount, busy, withMarks]);
 
   const toggle = (n: number): void => {
     if (busy) return;
@@ -109,7 +129,7 @@ export function ExportPagePicker({
     setError(null);
     setBusy(true);
     try {
-      await onConfirm(chosen);
+      await onConfirm(chosen, withMarks);
       onClose(); // the file has been handed to the share sheet; the picker's work is done
     } catch (err) {
       // Stay open on failure: the selection took effort to make, and the likeliest next move
@@ -159,7 +179,7 @@ export function ExportPagePicker({
 
       <div style={gridStyle}>
         {pages.map((n) => {
-          const url = thumbs.get(n);
+          const url = thumbs.get(thumbKey(n, withMarks));
           const isSel = selected.has(n);
           return (
             <button
@@ -187,6 +207,32 @@ export function ExportPagePicker({
         })}
       </div>
 
+      {/* The one output choice, kept next to the button that acts on it and only offered
+          when there is ink to leave out. Flipping it re-renders the tiles above. */}
+      {markedPages.size > 0 && (
+        <div style={optionRowStyle}>
+          <div style={optionTextStyle}>
+            <span style={optionLabelStyle}>Include annotations</span>
+            <span style={optionHintStyle}>
+              {withMarks
+                ? "Your pen, highlighter, stamps and text are burned into the pages."
+                : "Pages only — the clean scan, nothing drawn on it."}
+            </span>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={withMarks}
+            aria-label="Include annotations"
+            disabled={busy}
+            style={switchStyle(withMarks)}
+            onClick={() => setWithMarks((v) => !v)}
+          >
+            <span style={switchKnobStyle(withMarks)} />
+          </button>
+        </div>
+      )}
+
       {error && <p style={errorStyle}>{error}</p>}
 
       <div style={actionsStyle}>
@@ -201,6 +247,11 @@ export function ExportPagePicker({
     </div>,
     document.body,
   );
+}
+
+/** Cache key for one tile: the same page is a different picture with and without its marks. */
+function thumbKey(n: number, marks: boolean): string {
+  return `${marks ? "marked" : "clean"}:${n}`;
 }
 
 // --- styles ------------------------------------------------------------------
@@ -348,6 +399,54 @@ const tileCheckStyle = (selected: boolean): CSSProperties => ({
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
+});
+
+const optionRowStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 12,
+  padding: "10px 14px",
+  borderTop: "1px solid rgba(255,255,255,.1)",
+};
+
+const optionTextStyle: CSSProperties = {
+  flex: "1 1 auto",
+  display: "flex",
+  flexDirection: "column",
+  gap: 2,
+  minWidth: 0,
+};
+
+const optionLabelStyle: CSSProperties = { fontSize: 15, fontWeight: 600 };
+
+const optionHintStyle: CSSProperties = { fontSize: 12, color: "rgba(255,255,255,.45)" };
+
+// An iOS-shaped switch, in the sheet's own accent: the row reads as a setting, and the
+// system control is the one every user already knows how to flip.
+const switchStyle = (on: boolean): CSSProperties => ({
+  flex: "0 0 auto",
+  position: "relative",
+  width: 51,
+  height: 31,
+  padding: 0,
+  borderRadius: 16,
+  border: "none",
+  background: on ? "#4c9aff" : "rgba(255,255,255,.22)",
+  cursor: "pointer",
+  transition: "background .18s",
+});
+
+const switchKnobStyle = (on: boolean): CSSProperties => ({
+  position: "absolute",
+  top: 2,
+  left: 2,
+  width: 27,
+  height: 27,
+  borderRadius: "50%",
+  background: "#fff",
+  boxShadow: "0 2px 4px rgba(0,0,0,.35)",
+  translate: on ? "20px 0" : "0 0",
+  transition: "translate .18s",
 });
 
 const actionsStyle: CSSProperties = {

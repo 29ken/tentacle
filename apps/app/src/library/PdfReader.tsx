@@ -5291,7 +5291,8 @@ export function PdfReader({
   };
 
   /**
-   * A thumbnail of page `n` WITH its marks burned in, for the export picker.
+   * A thumbnail of page `n` for the export picker — WITH its marks burned in when `marks` is
+   * true, the bare page (plain `renderThumb`) when the picker's switch has turned them off.
    *
    * Separate from `renderThumb` because the two galleries are pictures of different things.
    * The organizer composes a copy of the ORIGINAL pages (`composeCopy` draws no marks), so a
@@ -5300,7 +5301,8 @@ export function PdfReader({
    * `exportAnnotatedPdf` will write — which is why it goes through the same `drawMarksOnPage`
    * the flattener uses rather than a second, drifting implementation.
    */
-  const renderMarkedThumb = async (n: number): Promise<string | null> => {
+  const renderExportThumb = async (n: number, marks: boolean): Promise<string | null> => {
+    if (!marks) return renderThumb(n);
     try {
       const c = await renderPageCanvas(n, 260);
       const ctx = c.getContext("2d");
@@ -5367,12 +5369,16 @@ export function PdfReader({
    * student emails their teacher, discovered by the teacher.
    *
    * `pages` is the picker's selection (1-based, ascending); omitted means the whole document.
+   * `marks` is its "Include annotations" switch: true flattens the ink in (the marked PDF the
+   * button has always produced), false writes the same pages clean. The file is named for
+   * which it is — `-marked` or `-pages` — so the two are telling apart in a share sheet or a
+   * Files folder, and the clean one lines up with the organizer's own `-pages` copies.
    *
    * IT THROWS RATHER THAN SWALLOWING A FAILURE. The picker is the surface the user is looking
    * at when this runs, and it covers the reader's own note strip — so a failure has to reach
    * the caller to be shown at all. The note is still set on success, for after it closes.
    */
-  const runExport = async (pages?: number[]): Promise<string> => {
+  const runExport = async (pages?: number[], marks = true): Promise<string> => {
     const doc = docRef.current;
     if (!doc || numPages === 0) throw new Error("nothing to export");
     setExportNote(null);
@@ -5445,13 +5451,16 @@ export function PdfReader({
       const bytes = await exportAnnotatedPdf(markDoc, source, {
         quality: EXPORT_JPEG_QUALITY,
         pages,
+        marks,
         onProgress: (done, total) => setExporting({ done, total }),
       });
-      const file = new File([new Uint8Array(bytes)], `${fileStem(docName, "score")}-marked.pdf`, {
+      const suffix = marks ? "marked" : "pages";
+      const file = new File([new Uint8Array(bytes)], `${fileStem(docName, "score")}-${suffix}.pdf`, {
         type: "application/pdf",
       });
       const how = await shareOrSaveFile(file);
-      const note = how === "shared" ? "Shared marked PDF" : "Saved marked PDF";
+      const what = marks ? "marked PDF" : "PDF";
+      const note = how === "shared" ? `Shared ${what}` : `Saved ${what}`;
       setExportNote(note);
       return note;
     } finally {
@@ -6181,7 +6190,7 @@ export function PdfReader({
         <ExportPagePicker
           pageCount={numPages}
           markedPages={markedPages}
-          renderThumb={renderMarkedThumb}
+          renderThumb={renderExportThumb}
           progress={exporting}
           onConfirm={runExport}
           onClose={() => setExportPickOpen(false)}

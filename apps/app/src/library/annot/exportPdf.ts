@@ -704,6 +704,18 @@ export interface ExportOptions {
    * SOURCE page number), so leaving a page out never shifts another page's ink.
    */
   pages?: number[];
+  /**
+   * Whether to burn the marks into the pages. Defaults to TRUE — this is the "marked PDF"
+   * export, and the default has to be the thing it is named for.
+   *
+   * `false` writes the same pages CLEAN: the scan as it came in, at the same resolution,
+   * in the same order, with none of the pen, highlighter, stamps or text. That is the other
+   * file a student needs — the part to hand to a stand partner, or to a teacher who wants to
+   * mark it up themselves — and until this switch existed the only way to get it was to
+   * erase everything, export, and undo. The marks themselves are never touched: this is an
+   * output choice, not an edit of the document.
+   */
+  marks?: boolean;
 }
 
 /**
@@ -730,8 +742,8 @@ export function resolveExportPages(pages: number[] | undefined, total: number): 
 }
 
 /**
- * Render every page — or just the ones `opts.pages` names — burn `doc`'s marks into each,
- * and return finished PDF bytes.
+ * Render every page — or just the ones `opts.pages` names — burn `doc`'s marks into each
+ * (unless `opts.marks` is false), and return finished PDF bytes.
  *
  * PAGES ARE PROCESSED SEQUENTIALLY, never with `Promise.all`. Each in-flight page holds a
  * full-size canvas backing store (a 2200x1700 page is ~15MB of RGBA) plus whatever pdf.js
@@ -762,6 +774,7 @@ export async function exportAnnotatedPdf(
   // reported against THIS length, not the document's: exporting four pages of forty counts
   // 1/4 … 4/4, because that is the work the user is waiting on.
   const chosen = resolveExportPages(opts.pages, total);
+  const withMarks = opts.marks ?? true;
 
   const encoded: JpegPage[] = [];
   for (let i = 0; i < chosen.length; i++) {
@@ -769,7 +782,9 @@ export async function exportAnnotatedPdf(
     const intrinsic = await src.pageSize(n);
     const box = exportPageSize(intrinsic.width, intrinsic.height, longEdge);
     const canvas = await src.renderPage(n, box);
-    const ctx = canvas.getContext("2d");
+    // A clean export never asks for the context at all: the rendered page is the whole
+    // output, and there is nothing to draw on it.
+    const ctx = withMarks ? canvas.getContext("2d") : null;
     if (ctx) {
       // `marksOnPage` is 0-BASED (it matches `Anchor.page`), pdf.js is 1-based. The
       // conversion happens here, once, rather than at each call site.
