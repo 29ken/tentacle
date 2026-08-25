@@ -184,7 +184,7 @@ export function PeopleTab({
       </div>
 
       <div className="panel">
-        <LeaveOrDelete token={token} classId={cls.id} isTeacher={isTeacher} onDone={onLeft} />
+        <LeaveOrDelete token={token} classId={cls.id} isOwner={cls.is_owner} onDone={onLeft} />
       </div>
 
       {shown && meta && (
@@ -432,16 +432,22 @@ function JoinRequests({
   );
 }
 
-/** Students leave; teachers delete (with a confirm). */
+/**
+ * The owner deletes (with a confirm); everyone else leaves.
+ *
+ * Keyed on `is_owner`, not on being a teacher: a co-teacher is a promoted student,
+ * and deleting cascades the roster, every assignment, every grade and every turned-in
+ * recording. Whoever's class it is decides that. A co-teacher can still leave.
+ */
 function LeaveOrDelete({
   token,
   classId,
-  isTeacher,
+  isOwner,
   onDone,
 }: {
   token: string;
   classId: number;
-  isTeacher: boolean;
+  isOwner: boolean;
   onDone: () => void;
 }) {
   const [confirming, setConfirming] = useState(false);
@@ -453,7 +459,7 @@ function LeaveOrDelete({
   const act = async () => {
     setBusy(true);
     try {
-      if (isTeacher) await community.deleteClassroom(token, classId);
+      if (isOwner) await community.deleteClassroom(token, classId);
       else await community.leaveClassroom(token, classId);
       onDone();
     } catch {
@@ -465,7 +471,7 @@ function LeaveOrDelete({
   if (!confirming) {
     return (
       <button className="text-btn danger" onClick={() => setConfirming(true)}>
-        {isTeacher ? "Delete this class" : "Leave this class"}
+        {isOwner ? "Delete this class" : "Leave this class"}
       </button>
     );
   }
@@ -474,7 +480,7 @@ function LeaveOrDelete({
       <span className="hint" style={{ margin: 0, flex: 1 }}>
         {!online
           ? "You're offline — this needs a connection."
-          : isTeacher
+          : isOwner
             ? "Delete for everyone? This can't be undone."
             : "Leave this class?"}
       </span>
@@ -482,7 +488,7 @@ function LeaveOrDelete({
         Cancel
       </button>
       <button className="text-btn danger" onClick={act} disabled={busy || !online}>
-        {busy ? "…" : isTeacher ? "Delete" : "Leave"}
+        {busy ? "…" : isOwner ? "Delete" : "Leave"}
       </button>
     </div>
   );

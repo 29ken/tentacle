@@ -215,8 +215,18 @@ def delete_classroom(
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    """Delete a class (teacher only) — removes its members + assignments (cascade)."""
-    _require_teacher(conn, class_id, user)
+    """Delete a class — the OWNER only. Removes its members + assignments (cascade).
+
+    Not any teacher, for the same reason set_member_role is owner-gated: a co-teacher
+    is a promoted student, and this is the single most destructive call in the API —
+    ON DELETE CASCADE takes the roster, every assignment, every grade and every piece
+    of feedback with it, plus every student's turned-in recording. None of it is
+    recoverable, so it belongs to whoever's class it is. A co-teacher who wants out
+    leaves (see leave_classroom) instead.
+    """
+    classroom = _require_teacher(conn, class_id, user)
+    if classroom["owner_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="only the class owner can delete this class")
     conn.execute("DELETE FROM classrooms WHERE id = ?", (class_id,))
     return {"ok": True}
 
@@ -227,15 +237,19 @@ def leave_classroom(
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    """Leave a class — or withdraw a still-pending join request. The teacher can't
+    """Leave a class — or withdraw a still-pending join request. The owner can't
     leave their own class (delete it instead). Works for a pending member too, so a
     student can cancel a request they're waiting on (hence not _require_member,
-    which rejects pending)."""
-    _classroom_or_404(conn, class_id)
+    which rejects pending).
+
+    Only the OWNER is held here, not every teacher: a co-teacher cannot delete the
+    class (that is the owner's call — see delete_classroom), so refusing them the
+    leave as well would strand them in it with no way out."""
+    classroom = _classroom_or_404(conn, class_id)
     member = _membership(conn, class_id, user["id"])
     if member is None:
         raise HTTPException(status_code=403, detail="you're not in this class")
-    if member["role"] == "teacher":
+    if classroom["owner_id"] == user["id"]:
         raise HTTPException(status_code=400, detail="delete the class instead of leaving it")
     conn.execute(
         "DELETE FROM classroom_members WHERE classroom_id = ? AND user_id = ?",

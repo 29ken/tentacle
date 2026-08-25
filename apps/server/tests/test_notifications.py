@@ -327,6 +327,73 @@ def test_paging_walks_backwards(client):
     assert rest[0]["id"] < page[-1]["id"]
 
 
+def _enabled(token: str):
+    """The stored enabled flag for a device token (None when there is no row)."""
+    from app.community import db as cdb
+
+    conn = cdb.connect()
+    try:
+        row = conn.execute(
+            "SELECT enabled FROM device_tokens WHERE token = ?", (token,)
+        ).fetchone()
+        return None if row is None else row["enabled"]
+    finally:
+        conn.close()
+
+
+def test_signing_out_silences_that_device(client):
+    """Sign-out has to take the push registration with it.
+
+    The app used to revoke the session first and un-register afterwards, which meant
+    the DELETE arrived with a token the server had just deleted: it 401'd, the client
+    swallowed it, and the row stayed enabled — so homework and announcement pushes for
+    the account that just signed out kept landing on the phone. Handing the device
+    token to /logout makes the two atomic.
+    """
+    a_auth, _ = register(client, "anna")
+    token = "e" * 64
+    assert client.post("/community/push/register", json={"token": token}, headers=a_auth).json()["ok"]
+    assert _enabled(token) == 1
+
+    assert client.post(
+        "/community/logout", json={"device_token": token}, headers=a_auth
+    ).status_code == 200
+    assert _enabled(token) == 0
+    assert client.get("/community/me", headers=a_auth).status_code == 401  # session gone too
+
+
+def test_signing_out_leaves_the_accounts_other_devices_alone(client):
+    """Only the device in the caller's hand is silenced — signing out on the iPad
+    must not stop the phone's notifications."""
+    a_auth, _ = register(client, "anna")
+    ipad, phone = "1" * 64, "2" * 64
+    client.post("/community/push/register", json={"token": ipad}, headers=a_auth)
+    client.post("/community/push/register", json={"token": phone}, headers=a_auth)
+
+    client.post("/community/logout", json={"device_token": ipad}, headers=a_auth)
+    assert _enabled(ipad) == 0
+    assert _enabled(phone) == 1
+
+
+def test_logout_cannot_silence_someone_elses_device(client):
+    """The token is only ever acted on for the caller's own account — otherwise a
+    stranger's device token in the body would silence their phone."""
+    a_auth, _ = register(client, "anna")
+    b_auth, _ = register(client, "bruno")
+    brunos = "3" * 64
+    client.post("/community/push/register", json={"token": brunos}, headers=b_auth)
+
+    client.post("/community/logout", json={"device_token": brunos}, headers=a_auth)
+    assert _enabled(brunos) == 1
+
+
+def test_logout_still_works_with_no_device_token(client):
+    """A web build (or an older app) sends no body at all."""
+    a_auth, _ = register(client, "anna")
+    assert client.post("/community/logout", headers=a_auth).status_code == 200
+    assert client.get("/community/me", headers=a_auth).status_code == 401
+
+
 def test_notification_endpoints_require_auth(client):
     assert client.get("/community/notifications").status_code == 401
     assert client.get("/community/notifications/unread").status_code == 401
