@@ -1,0 +1,80 @@
+"""POST /student/sessions body bounds.
+
+Pydantic/dependency level, so these run without a Postgres DSN. The point of the
+fix is that a COUNT cap on `analyses` is not a SIZE cap: `payload`, `summary`,
+`piece` and `metadata` are all free-form dicts, so twenty analyses each under any
+per-field limit could still add up without bound.
+"""
+
+import pytest
+from fastapi import HTTPException
+from pydantic import ValidationError
+
+from app.student.api import (
+    MAX_ANALYSES,
+    MAX_SESSION_BYTES,
+    AnalysisIn,
+    SessionIn,
+    bounded_body,
+)
+
+
+def _blob(approx_bytes: int) -> dict:
+    """A dict whose JSON is at least `approx_bytes` long."""
+    return {"padding": "x" * approx_bytes}
+
+
+class _Req:
+    def __init__(self, headers):
+        self.headers = headers
+
+
+def test_ordinary_session_is_accepted():
+    s = SessionIn(duration_minutes=20, piece={"title": "Caprice No. 24"},
+                  analyses=[AnalysisIn(payload={"notes": [1, 2, 3]})])
+    assert s.duration_minutes == 20
+    assert len(s.analyses) == 1
+
+
+def test_the_analyses_count_cap_still_applies():
+    with pytest.raises(ValidationError):
+        SessionIn(analyses=[AnalysisIn() for _ in range(MAX_ANALYSES + 1)])
+
+
+def test_one_oversized_payload_is_rejected():
+    with pytest.raises(ValidationError) as e:
+        SessionIn(analyses=[AnalysisIn(payload=_blob(MAX_SESSION_BYTES + 1))])
+    assert "too large" in str(e.value)
+
+
+def test_analyses_under_a_per_field_limit_cannot_add_up():
+    # The regression this guards. Each analysis here is comfortably under the cap
+    # on its own; twenty of them are not. A per-field check would let this through.
+    big = _blob(MAX_SESSION_BYTES // 4)
+    with pytest.raises(ValidationError) as e:
+        SessionIn(analyses=[AnalysisIn(payload=big) for _ in range(MAX_ANALYSES)])
+    assert "too large" in str(e.value)
+
+
+@pytest.mark.parametrize("field", ["piece", "metadata"])
+def test_the_other_free_form_dicts_count_too(field):
+    with pytest.raises(ValidationError):
+        SessionIn(**{field: _blob(MAX_SESSION_BYTES + 1)})
+
+
+def test_content_length_is_refused_before_the_body_is_parsed():
+    # The model-level cap runs only after FastAPI has parsed the JSON, which is
+    # itself the expensive part. This is the guard that stops the read.
+    with pytest.raises(HTTPException) as e:
+        bounded_body(_Req({"content-length": str(MAX_SESSION_BYTES + 1)}))
+    assert e.value.status_code == 413
+
+
+def test_a_normal_content_length_passes():
+    assert bounded_body(_Req({"content-length": "4096"})) is None
+
+
+def test_a_missing_or_unparseable_content_length_falls_through():
+    # Chunked uploads advertise no length; they are caught by the model cap.
+    assert bounded_body(_Req({})) is None
+    assert bounded_body(_Req({"content-length": "not-a-number"})) is None

@@ -16,8 +16,8 @@ import threading
 from datetime import datetime, timezone
 from typing import Iterator
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, field_validator
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 # `classroom_user`, not `consented_user`, on the writes below: the student model
 # is a child's own practice record, used to teach them. A school that admitted
@@ -62,6 +62,37 @@ def get_service(conn: db_pg.Conn = Depends(get_db)) -> StudentModelService:
 # A practice session carries at most this many analyses; each `payload` is a whole
 # /analyze report, so an unbounded list is an easy way to OOM the 2 GB task.
 MAX_ANALYSES = 20
+
+# ...and a COUNT cap is not a SIZE cap. `payload`, `summary`, `piece` and
+# `metadata` are all free-form dicts, so 20 analyses could still carry hundreds of
+# MB between them — the exact OOM MAX_ANALYSES was written to prevent. Matches the
+# community state blob (MAX_STATE_BYTES); a real session with 20 full /analyze
+# reports is a few hundred KB.
+MAX_SESSION_BYTES = 6_000_000
+
+
+def bounded_body(request: Request) -> None:
+    """Refuse an oversized session BEFORE FastAPI parses it into memory.
+
+    The model-level check below bounds what we go on to store, but by the time a
+    validator runs the JSON has already been parsed — which is itself the
+    expensive part on a 2 GB task. Content-Length is advertised by every client
+    we have, so rejecting on it here is what actually keeps a huge body from
+    being read. A chunked request omits it; that case falls through to the
+    model-level cap, which is why both exist.
+    """
+    raw = request.headers.get("content-length")
+    if raw is None:
+        return
+    try:
+        declared = int(raw)
+    except ValueError:
+        return
+    if declared > MAX_SESSION_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"that practice session is too large ({declared} bytes; max {MAX_SESSION_BYTES})",
+        )
 
 
 class AnalysisIn(BaseModel):
@@ -112,6 +143,17 @@ class SessionIn(BaseModel):
     # report) meant a single request could ask a 2 GB box to parse a 100 MB JSON body.
     # The community state blob is capped the same way (MAX_STATE_BYTES).
     analyses: list[AnalysisIn] = Field(default_factory=list, max_length=MAX_ANALYSES)
+
+    @model_validator(mode="after")
+    def _cap_total_size(self) -> "SessionIn":
+        # The WHOLE body, not per field: capping each dict separately would still
+        # let MAX_ANALYSES analyses just under the limit add up without bound.
+        size = len(self.model_dump_json().encode("utf-8"))
+        if size > MAX_SESSION_BYTES:
+            raise ValueError(
+                f"that practice session is too large ({size} bytes; max {MAX_SESSION_BYTES})"
+            )
+        return self
 
     @field_validator("started_at", "ended_at")
     @classmethod
@@ -313,7 +355,7 @@ def get_progress(
 # ---------------------------------------------------------------------------
 
 
-@router.post("/sessions", status_code=201)
+@router.post("/sessions", status_code=201, dependencies=[Depends(bounded_body)])
 def post_session(
     body: SessionIn,
     user=Depends(classroom_user),

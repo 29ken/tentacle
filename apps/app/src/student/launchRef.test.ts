@@ -3,6 +3,15 @@ import { describe, expect, it } from "vitest";
 import { EXERCISE_ACTIVITY, canLaunchRef, parseRef } from "./launchRef.ts";
 
 describe("recommendation refs", () => {
+  it("does not resolve inherited Object.prototype keys as exercises", () => {
+    // EXERCISE_ACTIVITY is a plain object, so `EXERCISE_ACTIVITY["toString"]`
+    // returned a function — truthy — and a ref of "toString" was handed on as a
+    // launch target with a function where a view name belonged.
+    for (const key of ["toString", "constructor", "valueOf", "hasOwnProperty", "__proto__"]) {
+      expect(parseRef(key)).toBeNull();
+    }
+  });
+
   it("resolves the three shapes the server actually mints", () => {
     // baseline.py mints exactly these: a bare catalog id, builtin:<score>, tool:<name>.
     expect(parseRef("ex_shift_ladder")).toEqual({ kind: "exercise", target: "scales" });

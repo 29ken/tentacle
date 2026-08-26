@@ -111,6 +111,19 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
       (a no-op fallback, not broken). Deploy when analytics volume warrants it,
       then repoint `/tentacle/analytics-database-url` in `ecs.yaml`.
 
+- [ ] **Student-model request bound + erasure gap** (branch `student-model`) —
+      API image only, no stack or migration. `POST /student/sessions` now refuses
+      a body over 6 MB: a Content-Length check rejects it **before** the JSON is
+      parsed (413), and an aggregate cap on the parsed model catches a chunked
+      upload (422). The old `MAX_ANALYSES=20` bounded the analysis *count*, not
+      its size, so twenty free-form dicts could still be hundreds of MB on a
+      2 GB task. Also adds `student_rebuild_jobs` to the account-erasure table
+      list — its rows carry `user_id`, so an erased account was still named there.
+      **Verify:** an ordinary session still ingests —
+      `curl -s -o /dev/null -w '%{http_code}\n' -X POST https://api.jointentacle.com/v1/student/sessions -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' -d '{"duration_minutes":5}'`
+      → **201**; and an oversized one is refused before it is read — the same call
+      with `-H 'Content-Length: 99999999'` → **413**.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **Merging a PR that touches `apps/server/` or `infra/aws/`?** Add one line to
