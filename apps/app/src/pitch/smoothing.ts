@@ -14,7 +14,13 @@ export class MedianSmoother {
     this.buf.push(value);
     if (this.buf.length > this.size) this.buf.shift();
     const sorted = [...this.buf].sort((a, b) => a - b);
-    return sorted[Math.floor(sorted.length / 2)];
+    // True median: on an EVEN-length buffer, average the two middle samples
+    // rather than taking the upper one. `sorted[len / 2]` picked the higher of
+    // the pair every time, which is a standing sharp bias — small, but always in
+    // the same direction, on the readout a player tunes against. An odd-length
+    // buffer is unaffected (both halves land on the same index).
+    const mid = sorted.length >> 1;
+    return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
   }
 
   reset(): void {

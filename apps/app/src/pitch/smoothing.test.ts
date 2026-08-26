@@ -2,6 +2,20 @@ import { describe, expect, it } from "vitest";
 import { MedianSmoother, OneEuroFilter } from "./smoothing.ts";
 
 describe("MedianSmoother", () => {
+  it("takes the true median while the buffer is still even-length", () => {
+    // `sorted[len / 2]` returned the UPPER of the two middle samples, so every
+    // even-length window read sharp — a small bias, but always the same way, on
+    // the number a player tunes against.
+    const s = new MedianSmoother(5);
+    expect(s.push(440)).toBe(440);
+    expect(s.push(444)).toBe(442); // 2 samples: mean of 440 and 444, not 444
+    s.reset();
+    expect(s.push(440)).toBe(440);
+    expect(s.push(441)).toBe(440.5);
+    expect(s.push(442)).toBe(441); // odd length is unchanged
+    expect(s.push(443)).toBe(441.5);
+  });
+
   it("returns the running median and rejects a single-frame spike", () => {
     const s = new MedianSmoother(5);
     [440, 440, 441, 440, 440].forEach((v) => s.push(v));
