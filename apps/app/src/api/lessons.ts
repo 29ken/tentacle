@@ -8,8 +8,7 @@
  * message (signed-out, server-not-configured, or a generic failure).
  */
 
-import { apiBaseUrl } from "./client.ts";
-import { getToken } from "../state/secureToken.ts";
+import { apiBaseUrl, authToken } from "./client.ts";
 
 export interface LessonSegment {
   start_s: number;
@@ -76,7 +75,7 @@ const POLL_INTERVAL_MS = 2_000;
  * the feature.
  */
 export async function fetchLessonsEnabled(): Promise<boolean> {
-  const token = await getToken();
+  const token = await authToken();
   if (!token) return false;
   try {
     const res = await fetch(`${apiBaseUrl()}/lessons/enabled`, {
@@ -123,7 +122,7 @@ export async function processLesson(
     const mb = Math.round(audio.size / (1024 * 1024));
     return { ok: false, error: "too-large", detail: `this file is ${mb} MB; the limit is ${MAX_UPLOAD_MB} MB` };
   }
-  const token = await getToken();
+  const token = await authToken();
   if (!token) return { ok: false, error: "signed-out" };
   const auth = { Authorization: `Bearer ${token}` };
 
