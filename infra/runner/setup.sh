@@ -28,6 +28,29 @@ RUNNER_DIR="$HOME/actions-runner/$RUNNER_NAME"
 TOOLS_DIR="$HOME/actions-runner/_tools"
 
 die() { echo "error: $*" >&2; exit 1; }
+
+# The runner executes pull-request code — dependency install scripts, the build, the
+# tests — as whoever it runs as. Say so whenever this script runs, including the
+# "already registered" re-run, which is the documented routine flow. Names what is
+# actually in reach on THIS account rather than lecturing in the abstract; existence
+# checks only, nothing is read.
+trust_notice() {
+  local exposed="" p
+  for p in "$HOME/.ssh" "$HOME/.aws" "$HOME/.config/gh/hosts.yml" \
+           "$HOME/.docker/config.json" "$RUNNER_DIR/.credentials"; do
+    [ -e "$p" ] && exposed="$exposed ~${p#"$HOME"}"
+  done
+  [ -z "$exposed" ] && return 0
+  echo
+  echo "  ⚠  This runner executes PR-authored code as $(whoami), which can read:"
+  echo "    $exposed"
+  echo "  Only same-repo PRs are run (CI refuses forks), so the trust boundary is"
+  echo "  'who has write access to the repo'. To remove these from reach, install the"
+  echo "  runner under a dedicated account and mark it:  touch ~/.tentacle-ci-isolated"
+  echo "  — CI then FAILS if credentials ever reappear in its HOME."
+  echo "  See docs/self-hosted-runner.md § Trust boundary."
+}
+
 info() { echo "==> $*"; }
 
 [ -n "$TOKEN" ] || die "no registration token given. Usage: $0 <registration-token> [runner-name]"
@@ -213,6 +236,7 @@ if [ -f "$RUNNER_DIR/.runner" ]; then
     && info "Runner is listening for jobs." \
     || die "runner would not restart. Try: cd $RUNNER_DIR && ./run.sh"
   info "To re-register from scratch: cd $RUNNER_DIR && ./svc.sh uninstall && ./config.sh remove"
+  trust_notice
   exit 0
 fi
 
@@ -307,21 +331,4 @@ echo "    ./svc.sh status | stop | start"
 echo "    tail -f _diag/Runner_*.log"
 echo "    launchctl kickstart -p gui/$(id -u)/${SVC_LABEL}   # if it won't start"
 
-# The runner executes pull-request code — dependency install scripts, the build, the
-# tests — as whoever it runs as. Say so at the moment someone installs it, while the
-# choice of account is still in their hands, and name what is actually in reach on THIS
-# account rather than lecturing in the abstract. Existence checks only; nothing is read.
-exposed=""
-for p in "$HOME/.ssh" "$HOME/.aws" "$HOME/.config/gh/hosts.yml" "$HOME/.docker/config.json"; do
-  [ -e "$p" ] && exposed="$exposed ~${p#"$HOME"}"
-done
-if [ -n "$exposed" ]; then
-  echo
-  echo "  ⚠  This runner will execute PR-authored code as $(whoami), which can read:"
-  echo "    $exposed"
-  echo "  Only same-repo PRs are run (CI refuses forks), so the trust boundary is"
-  echo "  'who has write access to the repo'. To remove the credentials from reach,"
-  echo "  install the runner under a dedicated account and set"
-  echo "  TENTACLE_CI_REQUIRE_ISOLATION=1 in its environment."
-  echo "  See docs/self-hosted-runner.md § Trust boundary."
-fi
+trust_notice

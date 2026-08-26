@@ -34,7 +34,7 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Tentacle connects to your practice server on the local network to fetch scores and grade recordings.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Tentacle listens to tune your instrument, follow your practice, and grade takes you record. Tuning and practice detection stay on this device. A take you send for grading goes to your practice server, and a lesson you record is uploaded and transcribed by a third-party service.</string>
+	<string>Tentacle uses the microphone to tune your instrument, to notice when you are practising, and to record takes and lessons. Tuning stays on this device. Takes you send for grading are uploaded to your practice server; homework you hand in can be played back by your teacher; a lesson you record is uploaded and transcribed by a third-party service; and in a class, the time you are heard practising is reported to your teacher.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Tentacle saves photos you take for your profile picture.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

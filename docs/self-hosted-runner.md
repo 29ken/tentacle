@@ -92,12 +92,14 @@ obvious. `npm ci` runs every dependency's install scripts; `npm run build`, `npm
 test` and `pytest` run the PR's own code. All of it runs as the account that owns the
 runner, so anything that account can read, a pull request can read.
 
-Today that account can reach `~/.ssh/id_ed25519` and the `gh` CLI's token
-(`~/.config/gh/hosts.yml`) — a key that can push to this repo and a token
-authenticated as `29ken`. (`~/.aws` does not currently exist on this machine; AWS auth
-happens through `aws sso login`, and if you ever run that here, its cached credentials
-land in reach too.) The `_venvs` cache is shared across runs, so a PR that writes into
-it also affects later runs on other branches.
+Today that account can reach `~/.ssh/id_ed25519`, the `gh` CLI's token
+(`~/.config/gh/hosts.yml`) — a key that can push to this repo and a token authenticated
+as `29ken` — and the runner's **own** registration credentials
+(`~/actions-runner/<name>/.credentials`), which are enough to impersonate the runner
+itself. (`~/.aws` does not currently exist on this machine; AWS auth happens through
+`aws sso login`, and if you ever run that here, its cached credentials land in reach
+too.) The `_venvs` cache is shared across runs, so a PR that writes into it also affects
+later runs on other branches.
 
 Every run prints what it can reach — that is the **Report what this job can reach**
 step — so this stays visible rather than becoming folklore.
@@ -121,9 +123,19 @@ standard macOS user with no SSH keys, no `gh` login, no AWS profile; install the
 runner under it; re-run `infra/runner/setup.sh` as that user. Homebrew is shared
 (`/opt/homebrew`), so Node/Python/Postgres need no reinstall — but the Postgres
 service and the `_venvs`/playwright caches are per-user, so expect the first run to
-rebuild them. Then set `TENTACLE_CI_REQUIRE_ISOLATION=1` in the runner's environment:
-the preflight above stops warning and starts *failing* if credentials ever reappear in
-its HOME, which is what keeps this fixed rather than fixed-once.
+rebuild them. Then, as that user:
+
+```bash
+touch ~/.tentacle-ci-isolated
+```
+
+That marker flips the preflight from warning to **failing** if credentials ever reappear
+in its HOME, which is what keeps this fixed rather than fixed-once. It is a file and not
+an environment variable on purpose: this runner is a launchd service, and its environment
+does not reach a job's steps (`.env` is only read by a foreground `./run.sh`, and
+`runsvc.sh` exports `.path` and nothing else — the same wrinkle documented for
+`AGENT_TOOLSDIRECTORY`). A file is also the honest shape for the claim, since what is
+being asserted is a property of the machine.
 
 **b. Run it in a VM** (a day, some RAM). A macOS or Linux guest that CI owns; snapshot
 it and roll back per run for true ephemerality. This is the only option that also
