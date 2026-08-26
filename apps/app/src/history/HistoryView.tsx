@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   CONSISTENCY_DAYS,
   consistency,
@@ -62,7 +62,13 @@ export function HistoryView() {
     };
   }, [cached.length, owner]);
 
-  const runs = older.length > 0 ? [...cached, ...older] : cached;
+  // Memoized so the per-piece aggregation below runs on a change, not on every
+  // render: `older` only ever grows as the reader pages back, and groupByPiece
+  // sorts and builds a trend per piece over the whole list.
+  const runs = useMemo(
+    () => (older.length > 0 ? [...cached, ...older] : cached),
+    [cached, older],
+  );
   // How many runs exist only in the archive — what "load older" can still reach.
   const beyond = Math.max(0, archived - cached.length - older.length);
 
@@ -90,7 +96,7 @@ export function HistoryView() {
     setLoadingOlder(false);
   };
 
-  const groups = groupByPiece(runs);
+  const groups = useMemo(() => groupByPiece(runs), [runs]);
   // Streak and consistency stay on the cache: they look at recent days, which
   // the cache always covers, and recomputing them mid-page would make the
   // numbers jump as you scroll.

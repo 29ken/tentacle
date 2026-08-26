@@ -222,7 +222,14 @@ function spellDiatonic(startLetterIdx: number, letterOffset: number, midi: numbe
   const letter = LETTERS[(startLetterIdx + letterOffset) % 7];
   const naturalPc = LETTER_PC[letter];
   const pc = ((midi % 12) + 12) % 12;
-  const alter = (((pc - naturalPc + 6) % 12) - 6); // nearest signed accidental
+  // Positive modulo BEFORE the shift: JS % keeps the dividend's sign, and
+  // `pc - naturalPc + 6` goes negative exactly for B-sharp (0 - 11 + 6 = -5),
+  // which produced alter -11 instead of +1. That one bogus note then failed
+  // buildScale's `Math.abs(alter) <= 1` safety check, so the WHOLE scale fell
+  // back to chromatic spelling — which is why C-sharp major printed its third
+  // as F rather than E-sharp. Already-correct spellings are unaffected: the
+  // extra +12 only moves results that were negative.
+  const alter = ((((pc - naturalPc + 6) % 12) + 12) % 12) - 6; // nearest signed accidental
   const octave = Math.round((midi - naturalPc - alter) / 12) - 1;
   return { midi, step: letter, alter, octave, display: `${letter}${accidentalGlyph(alter)}${octave}` };
 }
