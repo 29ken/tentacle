@@ -111,6 +111,26 @@ export async function deleteRecordingAudio(id: string): Promise<void> {
   db.close();
 }
 
+/** Drop EVERY stored take's audio — the sign-out purge (see purgeLibrary.ts).
+ *  The take lists that reference these blobs are wiped in the same sweep, so
+ *  nothing is left pointing at nothing. */
+export async function clearAllRecordingAudio(): Promise<void> {
+  const db = await openDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE, "readwrite");
+      tx.objectStore(STORE).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+  db.close();
+}
+
 /** Best-effort GC: drop any stored audio whose take id is not in `keepIds`.
  *  `keepIds` must be the union of EVERY score's take ids — this store is shared
  *  across all scores, so pruning to a single score's ids would delete the rest.

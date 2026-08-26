@@ -209,6 +209,12 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     // DURABLE copy too (state/offlineCache), which otherwise outlives the process and
     // would hand the next person a class list off disk.
     clearCache(username);
+    // The library's stores (imports, per-document recordings/bookmarks/marks and
+    // their filesystem/IndexedDB twins) are keyed by content hash, not account —
+    // left in place, a shared iPad hands the next user this one's practice audio
+    // and class-private parts. Lazy import, like the Firebase sign-out above, so
+    // auth doesn't pull the library into its module graph.
+    void import("../library/purgeLibrary.ts").then((m) => m.purgeLocalLibrary());
     set({ token: null, user: null });
   },
 }));
