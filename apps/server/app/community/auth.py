@@ -413,14 +413,50 @@ def oauth_firebase(
     return {"token": token, "user": _profile(conn, user, user)}
 
 
+class LogoutBody(BaseModel):
+    """Optional: the APNs/FCM token of the device signing out (see logout)."""
+
+    device_token: str = Field(default="", max_length=512)
+
+
 @router.post("/logout")
 def logout(
+    body: LogoutBody | None = None,
     authorization: str | None = Header(default=None),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
+    """Revoke this session — and silence this device's push in the same breath.
+
+    The device de-registration used to be a separate call the app made AFTER this
+    one, which meant it arrived with a token this handler had just deleted: it 401'd,
+    the client swallowed it, and `device_tokens.enabled` stayed 1. Every homework,
+    comment and announcement push for the account that just signed out kept landing
+    on the phone — the next person's phone, on a shared iPad or a resold device.
+
+    Doing it here makes the two atomic and covers the client paths that cannot call
+    /push/register at all (an auto sign-out on repeated 401s has no live session
+    left). Scoped to the token the caller names and to their own user id, so it can
+    only ever silence the device in the caller's hand, never their other ones.
+    """
     token = _token_from_header(authorization)
+    device = (body.device_token if body else "").strip()
     if token:
-        conn.execute("DELETE FROM sessions WHERE token_hash = ?", (cdb.token_digest(token),))
+        digest = cdb.token_digest(token)
+        if device:
+            try:
+                row = conn.execute(
+                    "SELECT user_id FROM sessions WHERE token_hash = ?", (digest,)
+                ).fetchone()
+                if row is not None:
+                    conn.execute(
+                        "UPDATE device_tokens SET enabled = 0 WHERE token = ? AND user_id = ?",
+                        (device, row["user_id"]),
+                    )
+            except db_pg.Error:
+                # Signing out must never fail. A poisoned transaction would take the
+                # session DELETE below down with it, so clear it and carry on.
+                conn.rollback()
+        conn.execute("DELETE FROM sessions WHERE token_hash = ?", (digest,))
     return {"ok": True}
 
 
@@ -473,12 +509,19 @@ def delete_account(
     Postgres always enforces). Required for account-based App Store apps
     (Guideline 5.1.1(v)) and for GDPR/CCPA erasure.
 
-    The student model and analytics live in SEPARATE databases with no FK back to
-    users, so the cascade cannot reach them — they must be erased explicitly here.
-    Without this, every practice session (each embedding a full /analyze report),
-    skill history, teacher note and analytics event survived deletion, still keyed by
-    the deleted user's id. Best-effort per store: a failure to reach one of them must
-    not block deleting the account itself.
+    The student model, analytics, lessons and the library's per-user stores live in
+    SEPARATE databases with no FK back to users, so the cascade cannot reach any of
+    them — they must be erased explicitly here, and so must the scan PDFs in S3, which
+    no database cascade can touch at all. Without this, a deletion left behind every
+    practice session (each embedding a full /analyze report), skill history, teacher
+    note, analytics event, verbatim lesson transcript (a minor's recorded voice in a
+    lesson with their teacher), every annotation, the shelf, and the scanned sheet
+    music itself — all still keyed to the deleted user's id.
+
+    Best-effort per store: a failure to reach one of them must not block deleting the
+    account itself. Each store COMMITS its own transaction — these connections are not
+    the request's, and db_pg's close() rolls back anything uncommitted, so a delete
+    without a commit is silently undone the moment the connection goes back to the pool.
     """
     uid = user["id"]
 
@@ -487,6 +530,7 @@ def delete_account(
 
         with closing(student_store.connect()) as sconn:
             student_store.delete_user_data(sconn, uid)
+            sconn.commit()
     except Exception:  # noqa: BLE001 — never block account deletion on a side store
         log.exception("student-model erase failed for user %s", uid)
 
@@ -495,11 +539,72 @@ def delete_account(
 
         with closing(analytics_db.connect()) as aconn:
             aconn.execute("DELETE FROM events WHERE user_id = ?", (uid,))
+            aconn.commit()
     except Exception:  # noqa: BLE001
         log.exception("analytics erase failed for user %s", uid)
 
+    try:
+        from ..lessons import db as lessons_db
+
+        with closing(lessons_db.connect()) as lconn:
+            # `result` holds the whole transcript + summary JSON, so the row IS the
+            # lesson. Queued/running jobs go too: the audio is already uploaded.
+            lconn.execute("DELETE FROM lesson_jobs WHERE user_id = ?", (uid,))
+            lconn.commit()
+    except Exception:  # noqa: BLE001
+        log.exception("lessons erase failed for user %s", uid)
+
+    _erase_library_data(uid)
+
     conn.execute("DELETE FROM users WHERE id = ?", (uid,))
     return {"deleted": True}
+
+
+# The library's per-user tables all share one database (TENTACLE_LIBRARY_USER_DB), but
+# each is created by whichever module first connects — so a build that has never served
+# marks has no `user_marks` table. A missing table must skip, not abort the erase, and on
+# Postgres a failed statement poisons the transaction until it is rolled back: hence one
+# guarded statement at a time rather than a single multi-table DELETE.
+_LIBRARY_USER_TABLES = ("user_marks", "user_shelf", "user_scan_files", "user_scores")
+
+
+def _erase_library_data(uid: int) -> None:
+    """Erase this account's annotations, shelf and uploaded scores — and the scan PDFs
+    the index points at, which live in S3 where no cascade can reach them.
+
+    Object storage first, on purpose: the index rows are the only record of which keys
+    are this user's, so dropping them first would leave the PDFs in the bucket with
+    nothing left that knows they exist — undeletable sheet music, indefinitely."""
+    try:
+        from ..library import marksdb, scanstore
+    except Exception:  # noqa: BLE001 - library half not present in this build
+        return
+
+    try:
+        with closing(marksdb.connect()) as lconn:
+            try:
+                keys = [
+                    r["storage_key"]
+                    for r in lconn.execute(
+                        "SELECT storage_key FROM user_scan_files WHERE user_id = ?", (uid,)
+                    ).fetchall()
+                ]
+            except Exception:  # noqa: BLE001 - table absent in this build
+                lconn.rollback()
+                keys = []
+            for key in (keys if scanstore.configured() else []):
+                try:
+                    scanstore.delete_object(key)
+                except Exception:  # noqa: BLE001 - a stuck object must not block the rest
+                    log.exception("scan object erase failed for user %s (%s)", uid, key)
+            for table in _LIBRARY_USER_TABLES:
+                try:
+                    lconn.execute(f"DELETE FROM {table} WHERE user_id = ?", (uid,))  # noqa: S608
+                    lconn.commit()
+                except Exception:  # noqa: BLE001 - absent table / unreachable store
+                    lconn.rollback()
+    except Exception:  # noqa: BLE001
+        log.exception("library erase failed for user %s", uid)
 
 
 @router.get("/me/export")

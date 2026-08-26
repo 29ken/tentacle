@@ -91,6 +91,22 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
       beyond a normal `migrate up`; do NOT stamp by number.
       *Verify:* `migrate status` lists `0008_user_scores_dedup.sql` (as pending
       until the next `up`).
+- [ ] **Privacy/authz fixes from the 2026-08-25 audit** (`9bd80c20`, PR #796) —
+      API image roll only; no stack change, no migration. Account deletion now
+      commits the student/analytics erases (they were being rolled back) and
+      additionally erases `lesson_jobs`, the library user tables and the scan
+      objects in S3; `/logout` disables the caller's device-token row; deleting a
+      class is owner-only.
+      *Verify:* `curl -s -o /dev/null -w '%{http_code}' -X POST https://api.jointentacle.com/v1/community/logout`
+      → **200** (the route accepts a bodyless call; it no-ops without a token), and
+      `/v1/health` sha matches this commit or later.
+- [ ] **Student-model timestamp validation** (`f86c8255`, PR #798) — API image
+      roll only. Rejects a non-ISO `started_at` (422) instead of storing it and
+      500ing on every later read; already-stored bad stamps now drop out of the
+      date arithmetic instead of raising.
+      *Verify:* a signed-in `POST /v1/student/sessions` with
+      `{"started_at":"yesterday"}` returns **422**, not 201.
+
 - [ ] **APNs push delivery — config, not code** (`TENTACLE_APNS_*`, see
       DEPLOY.md § Push notifications). Until the key/ids are in SSM and on the
       task, the notification *inbox* works but lock-screen push is a silent

@@ -147,7 +147,14 @@ export function LessonsView() {
   // what language the teacher taught in (transcription still follows `langs`).
   const locale = useLocale((s) => s.locale);
   const localeName = LOCALES.find((l) => l.code === locale)?.name ?? "English";
-  const recorder = useLessonRecorder();
+  // A take that ended without anyone asking — a phone call or Siri taking the audio
+  // session, or this view being unmounted mid-recording by Back / the edge swipe. It
+  // is saved rather than transcribed on the spot: the screen may already be gone, and
+  // the unfinished-lesson card below picks it up here or on the next launch. Losing a
+  // lesson is the one failure this feature cannot recover from.
+  const recorder = useLessonRecorder({
+    onCaptured: (audio, ext) => void preserve(audio, ext),
+  });
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [processing, setProcessing] = useState(false);
@@ -211,11 +218,14 @@ export function LessonsView() {
     }
   }
 
-  async function ingest(audio: Blob, ext: string) {
-    // Save the recording BEFORE anything that can fail. A lesson cannot be
-    // re-recorded, so the bytes must survive a dropped connection, a quota 429,
-    // an expired key, or iOS killing the app mid-upload. Awaited on purpose:
-    // starting the upload before the write lands would reintroduce the race.
+  /**
+   * Put a recording somewhere durable and mark it as owed a transcript.
+   *
+   * The pending marker is what the "You have an unfinished lesson" card below reads,
+   * so a take that reaches here is offered back on this screen and on every later
+   * launch — nothing is left resting in memory.
+   */
+  async function preserve(audio: Blob, ext: string): Promise<string> {
     const id = newLessonId();
     try {
       await saveLessonAudio(id, audio);
@@ -230,6 +240,15 @@ export function LessonsView() {
       /* storage unavailable (private mode, quota) — still try to transcribe,
          we just can't offer a retry afterwards. */
     }
+    return id;
+  }
+
+  async function ingest(audio: Blob, ext: string) {
+    // Save the recording BEFORE anything that can fail. A lesson cannot be
+    // re-recorded, so the bytes must survive a dropped connection, a quota 429,
+    // an expired key, or iOS killing the app mid-upload. Awaited on purpose:
+    // starting the upload before the write lands would reintroduce the race.
+    const id = await preserve(audio, ext);
     await transcribeSaved(id, audio, ext);
   }
 
@@ -257,8 +276,20 @@ export function LessonsView() {
 
   async function stopAndProcess() {
     const blob = await recorder.stop();
-    if (blob) await ingest(blob, recorder.ext);
-    else setError("Nothing was recorded — check microphone access.");
+    if (blob) {
+      await ingest(blob, recorder.ext);
+      return;
+    }
+    // Nothing came back — but that is two different situations. If the take was
+    // interrupted (a phone call took the audio session), `onCaptured` already saved
+    // it and this Stop is just tidying up: telling the player nothing was recorded
+    // would be a lie about a lesson that is sitting right below them. Read the store
+    // rather than the subscribed value, which may not have re-rendered yet.
+    if (useLessons.getState().pending) {
+      setError("That recording was interrupted — it's saved below, ready to finish.");
+      return;
+    }
+    setError("Nothing was recorded — check microphone access.");
   }
 
   // Toggle a declared lesson language. Auto = empty selection; at the cap the

@@ -187,6 +187,51 @@ async function trimNative(owner: string | null): Promise<void> {
 }
 
 /**
+ * Follow a username change: move the account's cache folder to the new name.
+ *
+ * The folder name is derived from the username (`ownerDir`), so a rename otherwise
+ * strands it — unreadable by the renamed account (its cache looks empty) and invisible
+ * to the sign-out purge, which only ever asks for the CURRENT name. What is left behind
+ * is a class roster and its join code, i.e. other people's data, resident on the device
+ * for ever with nothing able to reach it.
+ *
+ * Moving rather than dropping keeps the class readable offline across a rename. When the
+ * move can't be done (destination already there, folder missing) the old copy is deleted
+ * instead: losing a cache is fine, leaving it behind is not.
+ */
+export async function renamePersisted(from: string, to: string): Promise<void> {
+  if (!from || !to || from === to) return;
+  if (native) {
+    try {
+      await Filesystem.rename({
+        from: ownerDir(from),
+        to: ownerDir(to),
+        directory: Directory.Data,
+        toDirectory: Directory.Data,
+      });
+    } catch {
+      await clearPersisted(from); // couldn't move it — it must not survive under the old name
+    }
+    return;
+  }
+  const store = await bucket();
+  if (!store) return;
+  try {
+    // requestKey with an empty key is exactly the account's URL prefix.
+    const oldPrefix = requestKey("", from);
+    const newPrefix = requestKey("", to);
+    for (const req of await store.keys()) {
+      if (!req.url.startsWith(oldPrefix)) continue;
+      const res = await store.match(req);
+      if (res) await store.put(newPrefix + req.url.slice(oldPrefix.length), res);
+      await store.delete(req);
+    }
+  } catch {
+    /* unsupported / racing another tab — the rename just leaves the cache cold */
+  }
+}
+
+/**
  * Erase persisted resources. Given a username, only that account's folder goes
  * (sign-out); given nothing, every account's does. Never throws — a failed purge
  * must not break signing out.

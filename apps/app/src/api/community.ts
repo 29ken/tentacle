@@ -1031,8 +1031,18 @@ export const community = {
     });
   },
 
-  logout(token: string): Promise<{ ok: boolean }> {
-    return request<{ ok: boolean }>("/community/logout", token, { method: "POST" });
+  /**
+   * Revoke this session. Pass the device's push token (notifications/push
+   * `currentDeviceToken()`) so the server silences THIS device in the same call:
+   * un-registering afterwards is too late — the session it would authenticate with
+   * is already gone, so the 401 leaves the phone still buzzing for the account that
+   * just signed out.
+   */
+  logout(token: string, deviceToken?: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>("/community/logout", token, {
+      method: "POST",
+      body: { device_token: deviceToken ?? "" },
+    });
   },
 
   /** Permanently delete the signed-in account and all data it owns (irreversible). */

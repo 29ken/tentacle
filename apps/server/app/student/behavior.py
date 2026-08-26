@@ -30,7 +30,7 @@ import math
 import statistics
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 
 from .interfaces import BehaviorAnalyzer
 from .model import LearningHypothesis, PracticeSession, StudentModel, now_iso
@@ -231,7 +231,15 @@ def _conf(n: int, k: float = 8.0) -> float:
 
 
 def _day(iso: str) -> str:
-    return (iso or "")[:10]
+    """The calendar day of a stored timestamp, or "" when it isn't one — same
+    contract as baseline._day, and for the same reason: the cadence span below
+    parses this, so an unreadable stamp has to drop out rather than raise."""
+    day = (iso or "")[:10]
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        return ""
+    return day
 
 
 def _overall(session: PracticeSession) -> float | None:
@@ -289,10 +297,10 @@ class BaselineBehaviorAnalyzer(BehaviorAnalyzer):
     @staticmethod
     def _practice_cadence(sessions: list[PracticeSession]) -> LearningHypothesis | None:
         """How often, and how long per day, this student actually practices."""
-        days = sorted({_day(s.started_at) for s in sessions if s.started_at})
+        days = sorted({d for s in sessions if (d := _day(s.started_at))})
         if len(days) < 3:
             return None
-        span = (datetime.fromisoformat(days[-1]) - datetime.fromisoformat(days[0])).days + 1
+        span = (date.fromisoformat(days[-1]) - date.fromisoformat(days[0])).days + 1
         if span < 7:
             return None  # under a week of history, cadence is not a pattern yet
         per_week = round(7.0 * len(days) / span, 1)
