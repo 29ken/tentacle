@@ -115,6 +115,16 @@ interface CommunityAuthState {
   signOut: () => void;
 }
 
+/**
+ * Bumped by every sign-in and sign-out. `hydrate()` snapshots it before its awaits
+ * and bails if it moved: a sign-out that lands while the Keychain read is in
+ * flight (the 401-strike auto sign-out on a slow native cold start) must not be
+ * overwritten by the stale token + profile hydrate would then re-save — that
+ * resurrects a session the server already killed, re-scoping every store for a
+ * dead account. Same for a sign-in racing a slow hydrate: the fresh token wins.
+ */
+let authEpoch = 0;
+
 export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
   // Seed the token synchronously from localStorage on every platform (native now
   // mirrors it there too), so a signed-in user isn't flashed the logged-out screen
@@ -124,8 +134,12 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
   hydrated: !Capacitor.isNativePlatform(),
   hydrate: async () => {
     if (get().hydrated) return;
+    const epoch = authEpoch;
     await migrateLegacyToken();
     const token = await getToken();
+    // Signed in or out while we were reading: that call settled the store (and
+    // marked it hydrated) — what we just read is the state it replaced.
+    if (authEpoch !== epoch) return;
     let user = get().user;
     let recovered = false;
     if (token && !user) {
@@ -133,6 +147,7 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
       // full kill); restore it from the durable Keychain copy so the still-valid
       // token keeps the user signed in instead of dumping them at the login screen.
       const blob = await getUserBlob();
+      if (authEpoch !== epoch) return;
       if (blob) {
         try {
           user = JSON.parse(blob) as Profile;
@@ -164,6 +179,7 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     set({ token, user, hydrated: true });
   },
   signIn: (token, user) => {
+    authEpoch++;
     void setToken(token);
     saveUser(user);
     clearAuthStrikes(); // a fresh token starts with a clean slate
@@ -189,6 +205,7 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     set({ user });
   },
   signOut: () => {
+    authEpoch++;
     const username = get().user?.username ?? null;
     void clearToken();
     saveUser(null);
@@ -215,6 +232,8 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     // and class-private parts. Lazy import, like the Firebase sign-out above, so
     // auth doesn't pull the library into its module graph.
     void import("../library/purgeLibrary.ts").then((m) => m.purgeLocalLibrary());
-    set({ token: null, user: null });
+    // Signed out IS a settled boot state: a hydrate() still in flight bails on the
+    // epoch, and must not be re-run later to "finish" what it never needed to.
+    set({ token: null, user: null, hydrated: true });
   },
 }));
