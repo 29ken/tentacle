@@ -1,5 +1,4 @@
-import { apiBaseUrl } from "./client.ts";
-import { getToken } from "../state/secureToken.ts";
+import { apiBaseUrl, authToken } from "./client.ts";
 
 /**
  * Library shelf sync (`/library/shelf`).
@@ -46,7 +45,7 @@ export class ShelfConflict extends Error {
  */
 export async function fetchShelf(): Promise<RemoteShelf | null> {
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return null;
     const res = await fetch(`${apiBaseUrl()}/library/shelf`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -68,7 +67,7 @@ export async function fetchShelf(): Promise<RemoteShelf | null> {
  * retrying a conflict means one device's rename is gone for good.
  */
 export async function pushShelf(doc: string, rev: number): Promise<boolean> {
-  const token = await getToken();
+  const token = await authToken();
   if (!token) return false;
   let res: Response;
   try {

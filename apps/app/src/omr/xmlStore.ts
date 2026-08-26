@@ -11,6 +11,23 @@
 const CACHE_NAME = "tentacle-musicxml-v1";
 /** Cap stored scores — each is a multi-KB→MB string; trims oldest first (FIFO). */
 const MAX_ENTRIES = 60;
+/** How far into a body to look for the root element — the prolog (xml decl, DOCTYPE,
+ *  a comment or two) is a few hundred bytes; this is generous without scanning a
+ *  multi-MB score end to end. */
+const SNIFF_BYTES = 64 * 1024;
+
+/**
+ * Does this body look like MusicXML? The durable tier is consulted BEFORE the network
+ * with no TTL and no re-validation, so anything else that came back with a 200 — a
+ * captive portal's splash page, a proxy's HTML error, a JSON body from a misrouted
+ * path, a half-written blob — would otherwise be served from disk for that score for
+ * good. Accepts an uncompressed score (either root element) or a compressed .mxl
+ * (a zip, which OSMD can also load).
+ */
+export function looksLikeMusicXml(text: string): boolean {
+  if (text.startsWith("PK\u0003\u0004")) return true;
+  return /<score-(partwise|timewise)[\s/>]/.test(text.slice(0, SNIFF_BYTES));
+}
 
 function cacheStore(): Promise<Cache> | null {
   try {
@@ -30,16 +47,37 @@ export async function readPersistedXml(url: string): Promise<string | null> {
   const store = cacheStore();
   if (!store) return null;
   try {
-    const res = await (await store).match(asRequestKey(url));
-    return res ? await res.text() : null;
+    const cache = await store;
+    const res = await cache.match(asRequestKey(url));
+    if (!res) return null;
+    const text = await res.text();
+    // An entry written before the write-side sniff existed (or by anything else that
+    // wrote here) heals itself: drop it and let the caller go to the network.
+    if (!looksLikeMusicXml(text)) {
+      await cache.delete(asRequestKey(url));
+      return null;
+    }
+    return text;
   } catch {
     return null;
+  }
+}
+
+/** Forget one score — for the verdict only a parser can give (OSMD refused the body). */
+export async function evictPersistedXml(url: string): Promise<void> {
+  const store = cacheStore();
+  if (!store) return;
+  try {
+    await (await store).delete(asRequestKey(url));
+  } catch {
+    /* nothing to evict, or storage gone — either way it won't be served */
   }
 }
 
 export async function writePersistedXml(url: string, xml: string): Promise<void> {
   const store = cacheStore();
   if (!store) return;
+  if (!looksLikeMusicXml(xml)) return; // never persist a non-score under a score's URL
   try {
     const cache = await store;
     await cache.put(
