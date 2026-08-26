@@ -81,7 +81,11 @@ jobs:
           for p in "$HOME/.ssh" "$HOME/.aws" "$HOME/.config/gh/hosts.yml" \
                    "$HOME/.docker/config.json" "$HOME/.npmrc" \
                    "$RUNNER_DIR_CREDS" "$HOME/.config/gh/config.yml"; do
-            [ -n "$p" ] && [ -e "$p" ] && exposed="$exposed ~${p#$HOME}"
+            [ -n "$p" ] && [ -e "$p" ] || continue
+            # Normalised for the message: RUNNER_DIR_CREDS is reached via ../.., and a warning
+            # someone has to mentally resolve is a warning they skim past.
+            real="$(cd "$(dirname "$p")" 2>/dev/null && pwd -P)/$(basename "$p")"
+            exposed="$exposed ~${real#$HOME}"
           done
           claims_isolated=no
           [ -e "$HOME/.tentacle-ci-isolated" ] && claims_isolated=yes
