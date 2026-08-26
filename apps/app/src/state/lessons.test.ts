@@ -111,25 +111,38 @@ describe("processing acknowledgement", () => {
     expect(useLessons.getState().processingAcceptedAt).toBe(first);
   });
 
-  it("survives an ordinary lesson write", () => {
+  it("survives an ordinary lesson write, in the persisted document", () => {
     // The flag shares the lessons document, so a save that rebuilt it without carrying the
     // acknowledgement across would silently re-ask on the next recording.
-    useLessons.getState().acceptProcessing();
-    const at = useLessons.getState().processingAcceptedAt;
-    useLessons.getState().add(lessonFromResult(RESULT, "", "2026-07-06T10:00:00.000Z"));
-    expect(useLessons.getState().processingAcceptedAt).toBe(at);
+    //
+    // This node runner has no localStorage, so the assertion that matters — that the flag is
+    // in what was WRITTEN, not merely in memory — needs a stand-in. Without one the check
+    // silently degrades to "the store still holds it", which a dropped save would pass.
+    const store = new Map<string, string>();
+    const stub = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: () => null,
+      length: 0,
+    };
+    const had = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", { value: stub, configurable: true });
+    try {
+      useLessons.getState().acceptProcessing();
+      const at = useLessons.getState().processingAcceptedAt;
+      useLessons.getState().add(lessonFromResult(RESULT, "", "2026-07-06T10:00:00.000Z"));
+      expect(useLessons.getState().processingAcceptedAt).toBe(at);
 
-    const raw = (() => {
-      try {
-        return localStorage.getItem("tentacle.lessons.v1");
-      } catch {
-        return null;
-      }
-    })();
-    if (raw) {
-      // …and it is in the persisted document, not only in memory.
-      expect(JSON.parse(raw).processingAcceptedAt).toBe(at);
-      expect(JSON.parse(raw).lessons).toHaveLength(1);
+      const raw = store.get("tentacle.lessons.v1");
+      expect(raw, "the lessons document was never written").toBeTruthy();
+      const doc = JSON.parse(raw as string);
+      expect(doc.lessons).toHaveLength(1);
+      expect(doc.processingAcceptedAt).toBe(at);
+    } finally {
+      if (had) Object.defineProperty(globalThis, "localStorage", had);
+      else Reflect.deleteProperty(globalThis, "localStorage");
     }
   });
 });

@@ -142,8 +142,12 @@ function ProcessingNotice() {
           nothing is edited or bleeped out first.
         </li>
         <li>
-          The finished lesson and its transcript are stored on this device under your account;
-          deleting the lesson deletes them here.
+          Tentacle&rsquo;s server keeps the transcript with the job for about a day so it can be
+          delivered and paid for, then drops it.
+        </li>
+        <li>
+          The finished lesson, its transcript and the recording itself are stored on this device
+          under your account; deleting the lesson deletes all three here.
         </li>
       </ul>
     </div>
@@ -397,21 +401,25 @@ export function LessonsView() {
   // arrives here as a pending share; import it as a lesson, then clear it.
   //
   // This path never passes the setup screen, so it is the one way audio could reach the
-  // providers with the first-use question unanswered. It is HELD instead: the share is
-  // taken off the queue (so it can't fire again) and parked until the notice below has
-  // been accepted, which is also the only branch that can then send it.
+  // providers with the first-use question unanswered. When it has no answer yet the file is
+  // SAVED but not sent: it becomes a pending recording, and the unfinished-lesson card below
+  // asks the question before anything is uploaded.
+  //
+  // Saved rather than held in memory, because by the time we see it the iOS Inbox copy has
+  // already been deleted (state/useSharedImport) — this File is the only one left, and a Back
+  // tap while it sat in component state would have destroyed a lesson. Same rule as the
+  // recorder: get it onto disk first, ask questions second.
   const sharedFile = usePendingShare((s) => s.file);
   const clearShare = usePendingShare((s) => s.set);
-  const [heldShare, setHeldShare] = useState<File | null>(null);
   useEffect(() => {
     if (!sharedFile) return;
     clearShare(null);
+    const ext = (sharedFile.name.split(".").pop() || "m4a").toLowerCase();
     if (useLessons.getState().processingAcceptedAt === null) {
-      setHeldShare(sharedFile);
-      setSetup("import");
+      void preserve(sharedFile, ext);
       return;
     }
-    void ingest(sharedFile, (sharedFile.name.split(".").pop() || "m4a").toLowerCase());
+    void ingest(sharedFile, ext);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- ingest/clearShare stable
   }, [sharedFile]);
 
@@ -509,23 +517,7 @@ export function LessonsView() {
               </label>
             )}
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              {heldShare ? (
-                // A file shared in before the question was answered — waiting on it.
-                <button
-                  className="primary"
-                  disabled={blockedUntilAgreed}
-                  onClick={() =>
-                    proceed(() => {
-                      const file = heldShare;
-                      setHeldShare(null);
-                      setSetup(null);
-                      void ingest(file, (file.name.split(".").pop() || "m4a").toLowerCase());
-                    })
-                  }
-                >
-                  Import “{heldShare.name}”
-                </button>
-              ) : setup === "record" ? (
+              {setup === "record" ? (
                 <button
                   className="primary"
                   disabled={blockedUntilAgreed}
@@ -585,9 +577,8 @@ export function LessonsView() {
               <button
                 className="chip"
                 onClick={() => {
-                  // Backing out drops the held share too: it was never sent, and leaving it
-                  // parked would upload it the moment the notice is accepted for something else.
-                  setHeldShare(null);
+                  // A tick they backed out of is not an answer — it must not carry over to the
+                  // next thing that asks.
                   setAgreed(false);
                   setSetup(null);
                 }}
@@ -632,9 +623,11 @@ export function LessonsView() {
             {error}
           </p>
         )}
-        {/* The recording outlived a failed transcript — offer it back rather than
-            telling the user to "try again" with nothing to try. */}
-        {pending && !processing && (
+        {/* The recording outlived a failed transcript — offer it back rather than telling the
+            user to "try again" with nothing to try. Hidden while the setup step is open: both
+            can carry the consent gate, and one tick must not answer for two different
+            recordings. */}
+        {pending && !processing && setup === null && (
           <div
             style={{
               margin: "10px 0 0",
