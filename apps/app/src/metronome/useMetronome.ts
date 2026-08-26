@@ -236,6 +236,37 @@ export interface Metronome {
 }
 
 /** Drive the metronome engine from live `settings`; returns transport + visuals. */
+/**
+ * Skip past ticks a throttled timer missed, so the metronome resumes on the clock
+ * instead of firing the whole gap at once.
+ *
+ * `nextTick` advances strictly by the tick period, so after a backgrounded tab or
+ * a long main-thread stall it can sit well BEHIND the audio clock. Every tick the
+ * scheduler then queues lands at a time already in the past, and Web Audio plays
+ * those immediately — the missed stretch arrives as one burst of simultaneous
+ * clicks. Advancing in whole periods (rather than snapping to `now`) keeps the
+ * sub/beat phase, so beat 1 is still beat 1 after the gap.
+ *
+ * Returns null when nothing was missed — the ordinary case, every scheduler tick.
+ */
+export function catchUp(
+  nextTick: number,
+  now: number,
+  period: number,
+  sub: number,
+  beat: number,
+  subdivision: number,
+): { nextTick: number; sub: number; beat: number } | null {
+  if (!(period > 0) || subdivision < 1 || nextTick >= now) return null;
+  const missed = Math.ceil((now - nextTick) / period);
+  const subs = sub + missed;
+  return {
+    nextTick: nextTick + missed * period,
+    sub: subs % subdivision,
+    beat: beat + Math.floor(subs / subdivision),
+  };
+}
+
 export function useMetronome(settings: MetronomeSettings): Metronome {
   const [running, setRunning] = useState(false);
   const [beat, setBeat] = useState(-1);
@@ -351,6 +382,25 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
     const ctx = ctxRef.current;
     if (!ctx || !runningRef.current) return; // stopped — don't reschedule the timer
     const ahead = settingsRef.current.sound === "count" ? COUNT_SCHEDULE_AHEAD : SCHEDULE_AHEAD;
+
+    // Re-anchor to the clock if the timer was throttled away — see catchUp.
+    const { bpm: curBpm, subdivision: curSub } = settingsRef.current;
+    const caught = catchUp(
+      nextTickRef.current,
+      ctx.currentTime,
+      60 / curBpm / curSub,
+      subRef.current,
+      beatRef.current,
+      curSub,
+    );
+    if (caught) {
+      nextTickRef.current = caught.nextTick;
+      subRef.current = caught.sub;
+      beatRef.current = caught.beat;
+      // Beats already due would be flushed by the draw loop in one rush.
+      queueRef.current = queueRef.current.filter((q) => q.time > ctx.currentTime);
+    }
+
     while (nextTickRef.current < ctx.currentTime + ahead) {
       const { bpm, beatsPerBar, subdivision, sound, accents } = settingsRef.current;
       const subIndex = subRef.current;
