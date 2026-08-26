@@ -103,6 +103,54 @@ function ProcessingProgress({ progress }: { progress: LessonProgress | null }) {
 }
 
 /**
+ * Where a lesson actually goes, said plainly, before anything is recorded.
+ *
+ * A lesson is not a practice take. It records a SECOND PERSON — the teacher, and in a school
+ * setting often a child — and the audio does not stay on the phone: it is uploaded to Tentacle's
+ * server, sent to a transcription provider, and the resulting transcript is sent to an AI
+ * provider to be summarised. Nothing is redacted on the way. The person who taps Record is the
+ * only one who ever sees a screen about it, so the least this can do is say what happens and
+ * name who receives it.
+ *
+ * Truthful rather than reassuring: it claims no retention limit, because Tentacle sets none at
+ * the providers, and promises no deletion it cannot perform.
+ */
+function ProcessingNotice() {
+  return (
+    <div
+      style={{
+        border: "1px solid var(--rule, #d8d8d8)",
+        borderRadius: 10,
+        padding: 12,
+        display: "grid",
+        gap: 6,
+      }}
+    >
+      <strong style={{ fontSize: 14 }}>Where this recording goes</strong>
+      <ul className="hint" style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 4 }}>
+        <li>
+          The audio is uploaded to Tentacle&rsquo;s server and sent to a speech-to-text provider
+          (Gladia) to be transcribed. Tentacle does not keep the audio itself.
+        </li>
+        <li>
+          The transcript — every word spoken in the lesson — is then sent to an AI provider
+          (Google Gemini or Anthropic Claude) to write the summary and practice list.
+        </li>
+        <li>
+          Both are companies outside Tentacle, and the processing may happen outside your
+          country. They hold and delete data under their own policies, not Tentacle&rsquo;s, and
+          nothing is edited or bleeped out first.
+        </li>
+        <li>
+          The finished lesson and its transcript are stored on this device under your account;
+          deleting the lesson deletes them here.
+        </li>
+      </ul>
+    </div>
+  );
+}
+
+/**
  * Lesson-day awareness: on the day itself, a nudge to record (the recorder is
  * useless if you forget it exists at 4pm on Tuesday); in the run-up, what's
  * still owed from the last lesson.
@@ -143,6 +191,12 @@ export function LessonsView() {
   // reload, so a lesson lost to a crash is still recoverable next launch.
   const pending = useLessons((s) => s.pending);
   const setPending = useLessons((s) => s.setPending);
+  // Null until this account has been told where lesson audio goes and confirmed that
+  // everyone in the room agreed to it. Nothing may be uploaded before then.
+  const processingAcceptedAt = useLessons((s) => s.processingAcceptedAt);
+  const acceptProcessing = useLessons((s) => s.acceptProcessing);
+  /** The tick in the first-use gate. Session-only: it is the ACCEPTANCE that persists. */
+  const [agreed, setAgreed] = useState(false);
   // The app language the student reads in — the summary is written in it, no matter
   // what language the teacher taught in (transcription still follows `langs`).
   const locale = useLocale((s) => s.locale);
@@ -274,6 +328,21 @@ export function LessonsView() {
     setError(null);
   }
 
+  /** Nothing may start until the first-use question has an answer. */
+  const blockedUntilAgreed = processingAcceptedAt === null && !agreed;
+
+  /**
+   * Start a lesson, recording the acceptance on the way through.
+   *
+   * The acceptance is written HERE rather than when the box is ticked: ticking is not
+   * consent until they act on it, and a tick they then cancelled must not count.
+   */
+  const proceed = (run: () => void): void => {
+    acceptProcessing();
+    setAgreed(false);
+    run();
+  };
+
   async function stopAndProcess() {
     const blob = await recorder.stop();
     if (blob) {
@@ -326,11 +395,22 @@ export function LessonsView() {
 
   // A file shared into the app (Voice Memos / Files / Photos — see useSharedImport)
   // arrives here as a pending share; import it as a lesson, then clear it.
+  //
+  // This path never passes the setup screen, so it is the one way audio could reach the
+  // providers with the first-use question unanswered. It is HELD instead: the share is
+  // taken off the queue (so it can't fire again) and parked until the notice below has
+  // been accepted, which is also the only branch that can then send it.
   const sharedFile = usePendingShare((s) => s.file);
   const clearShare = usePendingShare((s) => s.set);
+  const [heldShare, setHeldShare] = useState<File | null>(null);
   useEffect(() => {
     if (!sharedFile) return;
     clearShare(null);
+    if (useLessons.getState().processingAcceptedAt === null) {
+      setHeldShare(sharedFile);
+      setSetup("import");
+      return;
+    }
     void ingest(sharedFile, (sharedFile.name.split(".").pop() || "m4a").toLowerCase());
     // eslint-disable-next-line react-hooks/exhaustive-deps -- ingest/clearShare stable
   }, [sharedFile]);
@@ -405,14 +485,56 @@ export function LessonsView() {
               Your summary is written in {localeName} — the language you set in Tentacle —
               even if the lesson is taught in another. Change it in Settings → Language.
             </p>
+
+            <ProcessingNotice />
+            {processingAcceptedAt === null && (
+              // The FIRST lesson on this account stops for an answer. Recording a lesson
+              // captures someone else's voice and sends it to companies they have never
+              // heard of, and in many places all parties must agree to being recorded —
+              // which is a question only the person in the room can answer.
+              <label
+                style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 14 }}
+              >
+                <input
+                  type="checkbox"
+                  checked={agreed}
+                  onChange={(e) => setAgreed(e.target.checked)}
+                  style={{ marginTop: 3 }}
+                />
+                <span>
+                  Everyone being recorded — your teacher included — has agreed to this lesson
+                  being recorded, uploaded and transcribed. If anyone is under 18, their
+                  parent or guardian has agreed.
+                </span>
+              </label>
+            )}
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              {setup === "record" ? (
+              {heldShare ? (
+                // A file shared in before the question was answered — waiting on it.
                 <button
                   className="primary"
-                  onClick={() => {
-                    setSetup(null);
-                    void recorder.start();
-                  }}
+                  disabled={blockedUntilAgreed}
+                  onClick={() =>
+                    proceed(() => {
+                      const file = heldShare;
+                      setHeldShare(null);
+                      setSetup(null);
+                      void ingest(file, (file.name.split(".").pop() || "m4a").toLowerCase());
+                    })
+                  }
+                >
+                  Import “{heldShare.name}”
+                </button>
+              ) : setup === "record" ? (
+                <button
+                  className="primary"
+                  disabled={blockedUntilAgreed}
+                  onClick={() =>
+                    proceed(() => {
+                      setSetup(null);
+                      void recorder.start();
+                    })
+                  }
                 >
                   Start recording
                 </button>
@@ -423,19 +545,25 @@ export function LessonsView() {
                 <>
                   <button
                     className="primary"
-                    onClick={() => {
-                      setSetup(null);
-                      void importVideo();
-                    }}
+                    disabled={blockedUntilAgreed}
+                    onClick={() =>
+                      proceed(() => {
+                        setSetup(null);
+                        void importVideo();
+                      })
+                    }
                   >
                     Video from Photos
                   </button>
                   <button
                     className="primary"
-                    onClick={() => {
-                      setSetup(null);
-                      fileRef.current?.click();
-                    }}
+                    disabled={blockedUntilAgreed}
+                    onClick={() =>
+                      proceed(() => {
+                        setSetup(null);
+                        fileRef.current?.click();
+                      })
+                    }
                   >
                     Audio file
                   </button>
@@ -443,15 +571,29 @@ export function LessonsView() {
               ) : (
                 <button
                   className="primary"
-                  onClick={() => {
-                    setSetup(null);
-                    fileRef.current?.click();
-                  }}
+                  disabled={blockedUntilAgreed}
+                  onClick={() =>
+                    proceed(() => {
+                      setSetup(null);
+                      fileRef.current?.click();
+                    })
+                  }
                 >
                   Choose a file
                 </button>
               )}
-              <button className="chip" onClick={() => setSetup(null)}>Cancel</button>
+              <button
+                className="chip"
+                onClick={() => {
+                  // Backing out drops the held share too: it was never sent, and leaving it
+                  // parked would upload it the moment the notice is accepted for something else.
+                  setHeldShare(null);
+                  setAgreed(false);
+                  setSetup(null);
+                }}
+              >
+                Cancel
+              </button>
             </div>
           </div>
         )}

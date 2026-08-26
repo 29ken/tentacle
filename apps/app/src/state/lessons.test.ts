@@ -22,7 +22,12 @@ const RESULT: LessonResultOut = {
 };
 
 beforeEach(() => {
-  useLessons.setState({ lessons: [], pending: null });
+  useLessons.setState({ lessons: [], pending: null, processingAcceptedAt: null });
+  try {
+    localStorage.clear();
+  } catch {
+    /* no storage under this runner — the in-memory assertions still hold */
+  }
 });
 
 describe("lessons store", () => {
@@ -79,5 +84,52 @@ describe("lessons store", () => {
 
     useLessons.getState().remove(b.id);
     expect(useLessons.getState().lessons.map((l) => l.title)).toEqual(["A renamed"]);
+  });
+});
+
+
+/**
+ * The acknowledgement that lesson audio leaves the device.
+ *
+ * A lesson records a second person and ships their voice to processors outside Tentacle, so
+ * "has this account agreed" has to be a durable, per-account fact — not a flag that a re-render
+ * resets, and emphatically not one the NEXT person on a shared device inherits.
+ */
+describe("processing acknowledgement", () => {
+  it("starts unanswered, and is remembered once given", () => {
+    expect(useLessons.getState().processingAcceptedAt).toBeNull();
+    useLessons.getState().acceptProcessing();
+    const at = useLessons.getState().processingAcceptedAt;
+    expect(at).toBeTruthy();
+    expect(new Date(at as string).getTime()).not.toBeNaN();
+  });
+
+  it("keeps the FIRST answer when accept is called again", () => {
+    useLessons.getState().acceptProcessing();
+    const first = useLessons.getState().processingAcceptedAt;
+    useLessons.getState().acceptProcessing();
+    expect(useLessons.getState().processingAcceptedAt).toBe(first);
+  });
+
+  it("survives an ordinary lesson write", () => {
+    // The flag shares the lessons document, so a save that rebuilt it without carrying the
+    // acknowledgement across would silently re-ask on the next recording.
+    useLessons.getState().acceptProcessing();
+    const at = useLessons.getState().processingAcceptedAt;
+    useLessons.getState().add(lessonFromResult(RESULT, "", "2026-07-06T10:00:00.000Z"));
+    expect(useLessons.getState().processingAcceptedAt).toBe(at);
+
+    const raw = (() => {
+      try {
+        return localStorage.getItem("tentacle.lessons.v1");
+      } catch {
+        return null;
+      }
+    })();
+    if (raw) {
+      // …and it is in the persisted document, not only in memory.
+      expect(JSON.parse(raw).processingAcceptedAt).toBe(at);
+      expect(JSON.parse(raw).lessons).toHaveLength(1);
+    }
   });
 });

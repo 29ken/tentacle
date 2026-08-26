@@ -40,6 +40,17 @@ export interface Lesson {
 interface Persisted {
   version: 1;
   lessons: Lesson[];
+  /**
+   * When this account acknowledged where lesson audio actually goes (ISO), or absent
+   * until they have.
+   *
+   * It lives in the lessons document rather than a key of its own so it inherits the
+   * account scoping already built around it: one player's acknowledgement is not another's,
+   * and signing out takes it with the rest of the bucket (see accountScope.SCOPED_BASES,
+   * which lists this key). Absent is the SAFE reading — a device whose storage was cleared
+   * asks again rather than assuming a consent nobody gave.
+   */
+  processingAcceptedAt?: string;
 }
 
 /**
@@ -109,6 +120,18 @@ function parse(raw: string | null): Lesson[] {
   }
 }
 
+/** The stored acknowledgement, or null when this account has never given one. */
+function loadAccepted(): string | null {
+  if (!canStore()) return null;
+  try {
+    const raw = localStorage.getItem(scopedKey(KEY));
+    const p = raw ? (JSON.parse(raw) as Partial<Persisted>) : null;
+    return typeof p?.processingAcceptedAt === "string" ? p.processingAcceptedAt : null;
+  } catch {
+    return null;
+  }
+}
+
 function load(): Lesson[] {
   if (!canStore()) return [];
   try {
@@ -118,7 +141,7 @@ function load(): Lesson[] {
   }
 }
 
-function save(lessons: Lesson[]): void {
+function save(lessons: Lesson[], acceptedAt: string | null = loadAccepted()): void {
   const capped = lessons.slice(0, MAX_LESSONS);
   // Durable first, and independently of localStorage: the whole point is that it
   // outlives storage the WebView is free to drop (see lessonsMirror), so it must
@@ -127,6 +150,9 @@ function save(lessons: Lesson[]): void {
   if (!canStore()) return;
   try {
     const payload: Persisted = { version: 1, lessons: capped };
+    // Never let an ordinary write drop the acknowledgement: it is in this same document,
+    // so a save that forgot it would silently re-ask on the next recording.
+    if (acceptedAt) payload.processingAcceptedAt = acceptedAt;
     localStorage.setItem(scopedKey(KEY), JSON.stringify(payload));
   } catch {
     /* over quota / disabled — keep in memory */
@@ -220,6 +246,15 @@ interface LessonsState {
   langs: string[];
   /** A captured recording still waiting for a transcript, or null. */
   pending: PendingLesson | null;
+  /**
+   * When this account accepted that lesson audio leaves the device for processing
+   * (ISO), or null if they never have — in which case nothing may be sent yet.
+   *
+   * A lesson records a SECOND PERSON, usually the teacher and often a minor, and the
+   * audio reaches processors outside Tentacle. That is not something to infer from a
+   * tap on "Record"; it is asked once, in the open, and remembered per account.
+   */
+  processingAcceptedAt: string | null;
   add: (lesson: Lesson) => void;
   remove: (id: string) => void;
   rename: (id: string, title: string) => void;
@@ -227,6 +262,9 @@ interface LessonsState {
   setLangs: (langs: string[]) => void;
   /** Claim (or release) the "recording captured, transcript owed" marker. */
   setPending: (pending: PendingLesson | null) => void;
+  /** Record that the player has read where lesson audio goes and confirmed everyone
+   *  in the room agreed to it. Idempotent: the first acceptance is the one kept. */
+  acceptProcessing: () => void;
   get: (id: string) => Lesson | undefined;
 }
 
@@ -234,6 +272,17 @@ export const useLessons = create<LessonsState>((set, get) => ({
   lessons: load(),
   langs: loadLangs(),
   pending: loadPending(),
+  processingAcceptedAt: loadAccepted(),
+
+  acceptProcessing: () =>
+    set((s) => {
+      if (s.processingAcceptedAt) return s;
+      const at = new Date().toISOString();
+      // Written through save() so it lands in the same document as the lessons, under
+      // the same account scope — see Persisted.processingAcceptedAt.
+      save(s.lessons, at);
+      return { processingAcceptedAt: at };
+    }),
 
   add: (lesson) =>
     set((s) => {
@@ -300,7 +349,15 @@ accountScope.register({
     // same reason accountScope.clearAccount purges its localStorage buckets: a
     // recycled username on a shared device must inherit nothing.
     if (prev !== null && prev !== mirrorOwner) clearLessonsMirror(prev);
-    useLessons.setState({ lessons: load(), langs: loadLangs(), pending: loadPending() });
+    // processingAcceptedAt is re-read with the rest: it belongs to the ACCOUNT, so the
+    // next person on this device must be asked again rather than inheriting a consent
+    // the previous one gave.
+    useLessons.setState({
+      lessons: load(),
+      langs: loadLangs(),
+      pending: loadPending(),
+      processingAcceptedAt: loadAccepted(),
+    });
     void hydrateLessonsFromMirror();
   },
   // Lessons are only created while signed in, so the LIST has nothing anonymous
@@ -324,7 +381,12 @@ accountScope.register({
         /* unreadable anon value — keep the account's (empty) selection */
       }
     }
-    useLessons.setState({ lessons: load(), langs, pending: loadPending() });
+    useLessons.setState({
+      lessons: load(),
+      langs,
+      pending: loadPending(),
+      processingAcceptedAt: loadAccepted(),
+    });
     void hydrateLessonsFromMirror();
   },
 });
