@@ -41,7 +41,12 @@ const FLOOR_RELEASE = 1.0002; // ...and creep up only ~1 %/s (see DroneFloor)
 
 function median(xs: number[]): number {
   const sorted = [...xs].sort((a, b) => a - b);
-  return sorted[sorted.length >> 1];
+  // Average the two middle samples on an even-length input instead of taking the
+  // upper one, which biased both callers high in the same direction every time:
+  // the drone-leak RMS test, and the calibrated noise floor it is measured
+  // against. Odd-length inputs are unaffected.
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
 }
 
 /** True when the recent readings look like the drone hearing itself. */
