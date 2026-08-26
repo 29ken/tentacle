@@ -6,7 +6,7 @@
  * session (kept by state/useCommunityAuth).
  */
 
-import { apiBaseUrl, isCleartextBase } from "./client.ts";
+import { apiBaseUrl, guardCleartext } from "./client.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 
 /** Consecutive fetch rejections — see the two-strike debounce in requestOnce. */
@@ -743,23 +743,6 @@ export interface RegisterResponse {
   dev_code?: string;
 }
 
-let warnedCleartext = false;
-/** Don't leak a bearer token over an unencrypted connection to a remote host:
- *  hard-refuse in a production build, warn once in dev (local http stays fine). */
-function guardCleartextAuth(): void {
-  if (import.meta.env.PROD) {
-    throw new Error(
-      "Refusing to send your sign-in over an unencrypted (http) connection \u2014 set an https server address in Settings.",
-    );
-  }
-  if (!warnedCleartext) {
-    warnedCleartext = true;
-    console.warn(
-      "[tentacle] Sending a Bearer token over cleartext http to a non-local host; use https for a remote server.",
-    );
-  }
-}
-
 /** The one path that ANSWERS the age gate — never intercepted, or a 403 on the
  *  answer itself would ask again forever. */
 const AGE_GATE_PATH = "/community/me/age-gate";
@@ -844,7 +827,10 @@ async function requestOnce<T>(
   token: string | null,
   init?: { method?: string; body?: unknown },
 ): Promise<T> {
-  if (token != null && isCleartextBase()) guardCleartextAuth();
+  // A token, or a body: the tokenless POSTs are the sign-in family (login, register,
+  // OAuth exchange, verification codes) — a password in the clear is worse than a
+  // bearer token in the clear. Tokenless GETs are public reads and stay unguarded.
+  if (token != null || init?.body !== undefined) guardCleartext();
   let res: Response;
   try {
     res = await fetch(`${apiBaseUrl()}${path}`, {
@@ -1562,7 +1548,7 @@ export const community = {
     file: Blob,
     filename: string,
   ): Promise<{ filename: string; size_bytes: number }> {
-    if (isCleartextBase()) guardCleartextAuth();
+    guardCleartext();
     const form = new FormData();
     form.append("pdf", file, filename);
     let res: Response;
@@ -1592,7 +1578,7 @@ export const community = {
    *  they were told to practise. Returned as a Blob so the PDF reader can take
    *  an object URL; it is never cached to disk by this call. */
   async assignmentPart(token: string, id: number, assignmentId: number): Promise<Blob> {
-    if (isCleartextBase()) guardCleartextAuth();
+    guardCleartext();
     let res: Response;
     try {
       res = await fetch(
@@ -1681,7 +1667,7 @@ export const community = {
     score: number | null;
     ungraded?: boolean;
   }> {
-    if (isCleartextBase()) guardCleartextAuth();
+    guardCleartext();
     const form = new FormData();
     // The extension only labels the part; the server reads the blob's type.
     form.append("audio", take.audio, `take.${(take.audio.type.split("/")[1] || "webm").split(";")[0]}`);
@@ -1730,7 +1716,7 @@ export const community = {
     assignmentId: number,
     submissionId: number,
   ): Promise<string> {
-    if (isCleartextBase()) guardCleartextAuth();
+    guardCleartext();
     const res = await fetch(
       `${apiBaseUrl()}/community/classrooms/${id}/assignments/${assignmentId}` +
         `/submissions/${submissionId}/audio`,

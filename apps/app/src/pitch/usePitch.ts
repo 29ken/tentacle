@@ -114,7 +114,12 @@ export interface UsePitch {
   a4: number;
   setA4: (hz: number) => void;
   error: string | null;
-  start: () => Promise<void>;
+  /** Open the mic. Resolves `true` once it is live (opened here, or already open),
+   *  `false` when it is NOT — a stop() landed mid-warm-up, or the mic failed — so a
+   *  caller about to grade a run can tell "no mic" from "listening" instead of
+   *  counting in over silence. A start() that arrives while one is already in flight
+   *  joins it (same promise) rather than opening a second stream. */
+  start: () => Promise<boolean>;
   stop: () => void;
   /** Object URL of the recorded take (when `record` is on); null until a run ends. */
   recordingUrl: string | null;
@@ -165,8 +170,11 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   // Read at stream open in start(); a ref so a value change isn't captured stale.
   const echoCancelRef = useRef(options.echoCancellation);
   echoCancelRef.current = options.echoCancellation;
-  // Guards start() against re-entry during its async warm-up (see start).
-  const startingRef = useRef(false);
+  // The start() in flight, if any: a start() re-entered during the async warm-up joins
+  // it instead of opening a second mic (see start). stop() clears it — a Reset/Play that
+  // lands mid-warm-up must get a REAL restart, not a no-op that leaves the run with no
+  // mic at all (the run would count in, hear nothing, and log every note missing).
+  const startingRef = useRef<Promise<boolean> | null>(null);
   // Mic liveness (see micWatchdog.ts): when the worklet stops posting frames the
   // mic has gone deaf without saying so, and the watchdog below revives it.
   const lastFrameRef = useRef(0);
@@ -202,6 +210,9 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
 
   const stop = useCallback(() => {
     runRef.current++; // invalidate any start() still sitting on an await
+    // …and let the next start() through: the invalidated one resolves false, and its
+    // guard would otherwise still be up when a Reset/Play retry arrives a frame later.
+    startingRef.current = null;
     // Finalise any take recording BEFORE releasing the mic; onstop builds the Blob.
     if (recorderRef.current && recorderRef.current.state !== "inactive") {
       try {
@@ -226,134 +237,143 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
     setClarity(0);
   }, []);
 
-  const start = useCallback(async () => {
+  const start = useCallback((): Promise<boolean> => {
     // Re-entrancy guard: callers toggle on `status`, which only flips after the
     // mic-permission await below, and the Tuner/BowCheck Start buttons aren't
     // disabled while requesting. A fast double tap would otherwise open a second
-    // mic stream + AudioContext and orphan the first. Bail if a start is in
-    // flight or the mic is already open.
-    if (startingRef.current || streamRef.current) return;
-    startingRef.current = true;
+    // mic stream + AudioContext and orphan the first. Join a start already in
+    // flight (the caller gets ITS verdict), and report an open mic as live.
+    if (startingRef.current) return startingRef.current;
+    if (streamRef.current) return Promise.resolve(true);
     const run = ++runRef.current; // this start()'s generation (see runRef)
-    setError(null);
-    setStatus("requesting");
-    try {
-      const stream = await getMicStream({
-        audio: { echoCancellation: !!echoCancelRef.current, noiseSuppression: false, autoGainControl: false },
-      });
-      // Stopped/unmounted while the permission prompt was up: stop() already ran against
-      // null refs, so assigning now would orphan this mic forever. Release it and bail.
-      if (run !== runRef.current) {
-        stream.getTracks().forEach((t) => t.stop());
-        return;
-      }
-      streamRef.current = stream;
-
-      // Start recording the take if requested (and supported).
-      setRecording(null);
-      recordStartPerfRef.current = null;
-      if (recordRef.current && typeof MediaRecorder !== "undefined") {
-        try {
-          const rec = new MediaRecorder(stream);
-          chunksRef.current = [];
-          rec.ondataavailable = (e) => {
-            if (e.data && e.data.size) chunksRef.current.push(e.data);
-          };
-          rec.onstop = () => {
-            if (!chunksRef.current.length) return;
-            const blob = new Blob(chunksRef.current, { type: rec.mimeType || "audio/webm" });
-            setRecording(URL.createObjectURL(blob));
-          };
-          rec.start();
-          // Stamp the start NOW: the recording's t=0 is ~here, so beat 0 (the top of
-          // the piece, after the count-in) sits this far into the take. Used to tell
-          // the server how much lead-in to drop before grading.
-          recordStartPerfRef.current = performance.now();
-          recorderRef.current = rec;
-        } catch {
-          /* recording unsupported on this device — scoring still works */
-        }
-      }
-
-      const ctx = new AudioContext();
-      if (run !== runRef.current) {
-        // stop() already released the stream; this ctx isn't in a ref yet, so close it here.
-        void ctx.close();
-        return;
-      }
-      ctxRef.current = ctx;
-      if (ctx.state === "suspended") await ctx.resume();
-      if (run !== runRef.current) return; // stop() owns ctxRef/streamRef now
-
-      await ctx.audioWorklet.addModule("/worklets/pitch-processor.js");
-      if (run !== runRef.current) return;
-      // Tell the engine the player's lowest open string so the YIN octave veto
-      // sizes its window to reach it — a double bass low E (~41 Hz) sits below
-      // what the violin-safe default window can see. Read at mic start; changing
-      // instrument mid-run applies on the next start().
-      const lowHz = hzFromMidi(useInstrument.getState().instrument.low, a4Ref.current);
-      engineRef.current = new PitchEngine(WINDOW, ctx.sampleRate, lowHz);
-      setPipelineDelayMs(pitchPipelineDelayMs(ctx.sampleRate));
-
-      const source = ctx.createMediaStreamSource(stream);
-      const node = new AudioWorkletNode(ctx, "pitch-processor");
-      node.port.onmessage = (event: MessageEvent<WorkletMessage>) => {
-        // Proof of life, before any gating: the worklet posts every hop even in
-        // silence, so this timestamp is what tells a quiet room from a dead mic.
-        lastFrameRef.current = performance.now();
-        attemptsRef.current = 0;
-        const engine = engineRef.current;
-        if (!engine) return;
-        const { samples, rms } = event.data;
-        const estimate = rms >= RMS_MIN && samples ? engine.detect(samples) : null;
-        // Raw, ungated per-hop stream first — consumers like the bow-control scorer
-        // must see scratch/low-clarity frames that the CLARITY_MIN display gate below
-        // would otherwise discard (a clarity of 0 here means a loud-but-aperiodic hop).
-        onFrameRef.current?.({
-          clarity: estimate ? estimate.clarity : 0,
-          rms,
-          hz: estimate ? estimate.hz : 0,
-          voiced: !!estimate && estimate.clarity >= CLARITY_MIN,
-          samples,
-          sampleRate: ctx.sampleRate,
+    const attempt = (async (): Promise<boolean> => {
+      setError(null);
+      setStatus("requesting");
+      try {
+        const stream = await getMicStream({
+          audio: { echoCancellation: !!echoCancelRef.current, noiseSuppression: false, autoGainControl: false },
         });
-        if (estimate && estimate.clarity >= CLARITY_MIN) {
-          silenceRef.current = 0;
-          // A clean tone = the player is practising right now — unless it is the
-          // app's own tone bouncing off the room back into the mic, which is the
-          // cleanest "note" this engine ever sees. Feed the Studio break-mode
-          // clock through the self-sound gate (no-op unless a session is open).
-          markPlayingPitched(estimate.hz);
-          // Median first (rejects octave jumps / scratches), then One-Euro in
-          // semitone space (smooths the steady-state jitter without lagging note
-          // changes). Reference A4 in the log transform is arbitrary — it cancels.
-          const medHz = smootherRef.current.push(estimate.hz);
-          const smoothedMidi = euroRef.current.filter(midiFromHz(medHz, 440), performance.now());
-          const smoothedHz = hzFromMidi(smoothedMidi, 440);
-          // Same clean-frame stream feeds the Studio's passive listener (a
-          // no-op unless a studio session is open — like markPlaying above).
-          feedStudioPitch(smoothedHz, a4Ref.current);
-          emit(describePitch(smoothedHz, a4Ref.current), estimate.clarity);
-        } else if (++silenceRef.current >= SILENCE_FRAMES) {
-          smootherRef.current.reset();
-          euroRef.current.reset();
-          emit(null, 0);
+        // Stopped/unmounted while the permission prompt was up: stop() already ran against
+        // null refs, so assigning now would orphan this mic forever. Release it and bail.
+        if (run !== runRef.current) {
+          stream.getTracks().forEach((t) => t.stop());
+          return false;
         }
-      };
-      source.connect(node);
-      nodeRef.current = node;
-      // Arm the watchdog: frames take a moment to start flowing, and judging the
-      // pipeline before then would restart a mic that is merely warming up.
-      lastFrameRef.current = performance.now();
-      graceUntilRef.current = performance.now() + GRACE_MS;
-      setStatus("running");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      setStatus("error");
-      stop();
-    } finally {
-      startingRef.current = false;
-    }
+        streamRef.current = stream;
+
+        // Start recording the take if requested (and supported).
+        setRecording(null);
+        recordStartPerfRef.current = null;
+        if (recordRef.current && typeof MediaRecorder !== "undefined") {
+          try {
+            const rec = new MediaRecorder(stream);
+            chunksRef.current = [];
+            rec.ondataavailable = (e) => {
+              if (e.data && e.data.size) chunksRef.current.push(e.data);
+            };
+            rec.onstop = () => {
+              if (!chunksRef.current.length) return;
+              const blob = new Blob(chunksRef.current, { type: rec.mimeType || "audio/webm" });
+              setRecording(URL.createObjectURL(blob));
+            };
+            rec.start();
+            // Stamp the start NOW: the recording's t=0 is ~here, so beat 0 (the top of
+            // the piece, after the count-in) sits this far into the take. Used to tell
+            // the server how much lead-in to drop before grading.
+            recordStartPerfRef.current = performance.now();
+            recorderRef.current = rec;
+          } catch {
+            /* recording unsupported on this device — scoring still works */
+          }
+        }
+
+        const ctx = new AudioContext();
+        if (run !== runRef.current) {
+          // stop() already released the stream; this ctx isn't in a ref yet, so close it here.
+          void ctx.close();
+          return false;
+        }
+        ctxRef.current = ctx;
+        if (ctx.state === "suspended") await ctx.resume();
+        if (run !== runRef.current) return false; // stop() owns ctxRef/streamRef now
+
+        await ctx.audioWorklet.addModule("/worklets/pitch-processor.js");
+        if (run !== runRef.current) return false;
+        // Tell the engine the player's lowest open string so the YIN octave veto
+        // sizes its window to reach it — a double bass low E (~41 Hz) sits below
+        // what the violin-safe default window can see. Read at mic start; changing
+        // instrument mid-run applies on the next start().
+        const lowHz = hzFromMidi(useInstrument.getState().instrument.low, a4Ref.current);
+        engineRef.current = new PitchEngine(WINDOW, ctx.sampleRate, lowHz);
+        setPipelineDelayMs(pitchPipelineDelayMs(ctx.sampleRate));
+
+        const source = ctx.createMediaStreamSource(stream);
+        const node = new AudioWorkletNode(ctx, "pitch-processor");
+        node.port.onmessage = (event: MessageEvent<WorkletMessage>) => {
+          // Proof of life, before any gating: the worklet posts every hop even in
+          // silence, so this timestamp is what tells a quiet room from a dead mic.
+          lastFrameRef.current = performance.now();
+          attemptsRef.current = 0;
+          const engine = engineRef.current;
+          if (!engine) return;
+          const { samples, rms } = event.data;
+          const estimate = rms >= RMS_MIN && samples ? engine.detect(samples) : null;
+          // Raw, ungated per-hop stream first — consumers like the bow-control scorer
+          // must see scratch/low-clarity frames that the CLARITY_MIN display gate below
+          // would otherwise discard (a clarity of 0 here means a loud-but-aperiodic hop).
+          onFrameRef.current?.({
+            clarity: estimate ? estimate.clarity : 0,
+            rms,
+            hz: estimate ? estimate.hz : 0,
+            voiced: !!estimate && estimate.clarity >= CLARITY_MIN,
+            samples,
+            sampleRate: ctx.sampleRate,
+          });
+          if (estimate && estimate.clarity >= CLARITY_MIN) {
+            silenceRef.current = 0;
+            // A clean tone = the player is practising right now — unless it is the
+            // app's own tone bouncing off the room back into the mic, which is the
+            // cleanest "note" this engine ever sees. Feed the Studio break-mode
+            // clock through the self-sound gate (no-op unless a session is open).
+            markPlayingPitched(estimate.hz);
+            // Median first (rejects octave jumps / scratches), then One-Euro in
+            // semitone space (smooths the steady-state jitter without lagging note
+            // changes). Reference A4 in the log transform is arbitrary — it cancels.
+            const medHz = smootherRef.current.push(estimate.hz);
+            const smoothedMidi = euroRef.current.filter(midiFromHz(medHz, 440), performance.now());
+            const smoothedHz = hzFromMidi(smoothedMidi, 440);
+            // Same clean-frame stream feeds the Studio's passive listener (a
+            // no-op unless a studio session is open — like markPlaying above).
+            feedStudioPitch(smoothedHz, a4Ref.current);
+            emit(describePitch(smoothedHz, a4Ref.current), estimate.clarity);
+          } else if (++silenceRef.current >= SILENCE_FRAMES) {
+            smootherRef.current.reset();
+            euroRef.current.reset();
+            emit(null, 0);
+          }
+        };
+        source.connect(node);
+        nodeRef.current = node;
+        // Arm the watchdog: frames take a moment to start flowing, and judging the
+        // pipeline before then would restart a mic that is merely warming up.
+        lastFrameRef.current = performance.now();
+        graceUntilRef.current = performance.now() + GRACE_MS;
+        setStatus("running");
+        return true;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        setStatus("error");
+        stop();
+        return false;
+      } finally {
+        // Only the CURRENT generation drops the guard: a stop() already cleared it, and a
+        // restart after that stop() owns it now — clearing here would re-open the
+        // double-tap hole for that newer start.
+        if (run === runRef.current) startingRef.current = null;
+      }
+    })();
+    startingRef.current = attempt;
+    return attempt;
   }, [emit, stop]);
 
   /**
