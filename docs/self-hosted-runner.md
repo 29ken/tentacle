@@ -84,6 +84,59 @@ the second run only ever reconfirmed the first.
 server-only PR would never become mergeable. The `ci` job exists precisely to be
 the one stable required check.
 
+## Trust boundary
+
+**CI executes pull-request code as Ken, on Ken's Mac.** That is the whole security
+model, and it is worth stating plainly because nothing in the workflow makes it
+obvious. `npm ci` runs every dependency's install scripts; `npm run build`, `npm run
+test` and `pytest` run the PR's own code. All of it runs as the account that owns the
+runner, so anything that account can read, a pull request can read.
+
+Today that account can reach `~/.ssh/id_ed25519` and the `gh` CLI's token
+(`~/.config/gh/hosts.yml`) — a key that can push to this repo and a token
+authenticated as `29ken`. (`~/.aws` does not currently exist on this machine; AWS auth
+happens through `aws sso login`, and if you ever run that here, its cached credentials
+land in reach too.) The `_venvs` cache is shared across runs, so a PR that writes into
+it also affects later runs on other branches.
+
+Every run prints what it can reach — that is the **Report what this job can reach**
+step — so this stays visible rather than becoming folklore.
+
+### What holds the line right now
+
+1. **Only same-repo PRs run.** The first step of the first job refuses a pull request
+   whose head is a fork, before anything is checked out. It *fails* rather than skips:
+   a skipped job reports success, and a green tick on code nobody ran is worse than a
+   red one. So the trust boundary is exactly "who has write access to this repo".
+2. **The repo is private.** Making it public under this topology would hand every
+   stranger's PR the machine. **Don't** — not without doing the isolation below first.
+3. `permissions: contents: read`, so the workflow's own `GITHUB_TOKEN` is not a lever.
+
+### Making it actually isolated
+
+In rough order of effort, any one of these removes the credentials from reach:
+
+**a. Give the runner its own account** (an afternoon, no ongoing cost). Create a
+standard macOS user with no SSH keys, no `gh` login, no AWS profile; install the
+runner under it; re-run `infra/runner/setup.sh` as that user. Homebrew is shared
+(`/opt/homebrew`), so Node/Python/Postgres need no reinstall — but the Postgres
+service and the `_venvs`/playwright caches are per-user, so expect the first run to
+rebuild them. Then set `TENTACLE_CI_REQUIRE_ISOLATION=1` in the runner's environment:
+the preflight above stops warning and starts *failing* if credentials ever reappear in
+its HOME, which is what keeps this fixed rather than fixed-once.
+
+**b. Run it in a VM** (a day, some RAM). A macOS or Linux guest that CI owns; snapshot
+it and roll back per run for true ephemerality. This is the only option that also
+protects against a PR poisoning the caches for later runs.
+
+**c. Go back to GitHub-hosted for untrusted work.** See the last section — it costs
+minutes, but GitHub's runners are ephemeral by construction.
+
+**Not viable here:** `npm ci --ignore-scripts`. It is the usual advice for exactly this
+threat, but esbuild and playwright fetch their binaries in `postinstall`, so the build
+and the browser probes stop working. It would also do nothing about `npm run build`
+and `pytest`, which are the PR's own code either way.
+
 ## When it breaks
 
 **Checks sit queued and never start.** The runner is offline. It's a Mac: check
