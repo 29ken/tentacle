@@ -15,6 +15,7 @@ import { loadSkillLevel } from "../state/useSkillLevel.ts";
 import { loadInstrument } from "../state/useInstrument.ts";
 import { readPersistedTimeline, writePersistedTimeline } from "../state/scoreCache.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
+import { getToken } from "../state/secureToken.ts";
 
 // The app always talks to the production cloud API — no localhost fallback.
 // Routes are versioned under /v1 (server keeps the bare paths one cycle w/ a
@@ -75,6 +76,42 @@ export function isCleartextBase(url: string = apiBaseUrl()): boolean {
     return false;
   }
   return u.protocol === "http:" && !isLocalHost(u.hostname);
+}
+
+let warnedCleartext = false;
+/**
+ * Don't send credentials over an unencrypted connection to a remote host — a
+ * bearer token, a password (the sign-in POSTs carry no token yet), lesson audio,
+ * a scanned PDF. Hard-refuses in a production build, warns once in dev; a local
+ * http base (loopback / LAN / Tailscale) is exempt so on-device dev keeps working.
+ * Enforced at the boundary — `authToken()` below, and every tokenless credential
+ * POST — so no API module can forget it. (Shipped builds also have iOS ATS /
+ * Android cleartext policy refusing the request; this is the app's own line.)
+ */
+export function guardCleartext(): void {
+  if (!isCleartextBase()) return;
+  if (import.meta.env.PROD) {
+    throw new Error(
+      "Refusing to send your sign-in over an unencrypted (http) connection \u2014 set an https server address in Settings.",
+    );
+  }
+  if (!warnedCleartext) {
+    warnedCleartext = true;
+    console.warn(
+      "[tentacle] Sending credentials over cleartext http to a non-local host; use https for a remote server.",
+    );
+  }
+}
+
+/**
+ * The session token to put on an authenticated request, or null when signed out.
+ * THE way an API module gets a token to send: it runs the cleartext guard, so a
+ * module that reads secure storage directly can't ship the token in the clear.
+ */
+export async function authToken(): Promise<string | null> {
+  const token = await getToken();
+  if (token != null) guardCleartext();
+  return token;
 }
 
 // Consecutive fetch rejections. A single one is often a transient blip (a DNS
