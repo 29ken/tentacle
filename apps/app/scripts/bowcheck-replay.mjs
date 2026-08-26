@@ -37,8 +37,6 @@ import { decode, frames } from "./lib/bow-pipeline.mjs";
 import {
   AttackGuard,
   BOW_RMS_MIN,
-  CAL_FRAMES,
-  noiseGate,
   DYN_WARMUP_STROKES,
   HOP_S,
   PitchDefectTracker,
@@ -76,14 +74,9 @@ const median = (xs) => {
  * the tick only when the window is mostly sounding.
  */
 function replay(fr, tune) {
-  // The take listens to the room for CAL_FRAMES, derives its gate, and holds it —
-  // mirroring BowCheck. Until then nothing is graded, so the trackers are built
-  // against the gate rather than the calibrated default.
-  let guard = new AttackGuard();
-  let pitch = new PitchDefectTracker();
-  let strokes = new StrokeTracker();
-  let gate = BOW_RMS_MIN;
-  const cal = [];
+  const guard = new AttackGuard();
+  const pitch = new PitchDefectTracker();
+  const strokes = new StrokeTracker();
   const buf = [];
   const ticks = [];
 
@@ -92,7 +85,7 @@ function replay(fr, tune) {
 
   const doTick = (t) => {
     const cvs = strokes.liveCvs();
-    const m = score(buf, cvs, { ...tune, gate });
+    const m = score(buf, cvs, tune);
     const sounding = buf.reduce((n, s) => n + (s.sounding ? 1 : 0), 0);
     ticks.push({
       t,
@@ -108,18 +101,7 @@ function replay(fr, tune) {
   };
 
   for (const f of fr) {
-    if (cal.length < CAL_FRAMES) {
-      cal.push(f.rms);
-      if (cal.length === CAL_FRAMES) {
-        gate = noiseGate(cal);
-        guard = new AttackGuard();
-        pitch = new PitchDefectTracker(gate);
-        strokes = new StrokeTracker(gate);
-      }
-      while (f.t >= nextTick) nextTick += TICK_MS / 1000;
-      continue;
-    }
-    const sounding = f.rms >= gate;
+    const sounding = f.rms >= BOW_RMS_MIN;
     if (sounding && firstSound === null) firstSound = f.t;
     // Per-frame strand verdicts ride on the sample (exactly as onFrame does).
     const brk = guard.push(sounding) ? f.clarity < SCRATCH_CLARITY : null;
@@ -132,7 +114,7 @@ function replay(fr, tune) {
       nextTick += TICK_MS / 1000;
     }
   }
-  return { ticks, firstSound, gate };
+  return { ticks, firstSound };
 }
 
 /** First tick satisfying `pred`, as seconds after the bow started sounding. */
@@ -156,7 +138,7 @@ function analyzeFile(path, opt, pcm0) {
   const pcm = opt.gainDb === 0 ? src : Float32Array.from(src, (v) => v * 10 ** (opt.gainDb / 20));
   const fr = frames(pcm, opt.sr);
   const tune = { roughnessSpan: spanForSensitivity(opt.sens), gradeBounce: opt.bounce };
-  const { ticks, firstSound, gate } = replay(fr, tune);
+  const { ticks, firstSound } = replay(fr, tune);
 
   const kept = ticks.filter((t) => t.kept);
   const keptScores = kept.map((t) => t.m.bow);
@@ -204,16 +186,16 @@ function analyzeFile(path, opt, pcm0) {
   const batch = (() => {
     const all = [];
     const g = new AttackGuard();
-    const p = new PitchDefectTracker(gate);
-    const st = new StrokeTracker(gate);
+    const p = new PitchDefectTracker();
+    const st = new StrokeTracker();
     for (const f of fr) {
-      const sounding = f.rms >= gate;
+      const sounding = f.rms >= BOW_RMS_MIN;
       const brk = g.push(sounding) ? f.clarity < SCRATCH_CLARITY : null;
       const defect = p.push(f.hz, f.clarity, f.rms);
       st.push(f.rms);
       all.push({ clarity: f.clarity, rms: f.rms, sounding, brk, defect });
     }
-    return score(all, st.liveCvs(), { ...tune, gate });
+    return score(all, st.liveCvs(), tune);
   })();
 
   if (opt.csv) {
@@ -240,7 +222,7 @@ function analyzeFile(path, opt, pcm0) {
   // How much headroom the take has over the sounding gate. A median only just
   // above BOW_RMS_MIN means a slightly quieter setup stops registering at all.
   const bowed = fr.filter((f) => firstSound !== null && f.t >= firstSound);
-  const soundingRms = bowed.filter((f) => f.rms >= gate).map((f) => f.rms);
+  const soundingRms = bowed.filter((f) => f.rms >= BOW_RMS_MIN).map((f) => f.rms);
   const rmsMedian = median(soundingRms);
 
   return {
@@ -249,11 +231,10 @@ function analyzeFile(path, opt, pcm0) {
     firstSound,
     rmsMedian,
     // Headroom in dB of the typical bowed frame over BOW_RMS_MIN.
-    headroomDb: rmsMedian ? 20 * Math.log10(rmsMedian / gate) : null,
-    gate,
+    headroomDb: rmsMedian ? 20 * Math.log10(rmsMedian / BOW_RMS_MIN) : null,
     // Of the frames after the bow starts, how many fall UNDER the gate.
     fracUnderGate: bowed.length
-      ? bowed.filter((f) => f.rms < gate).length / bowed.length
+      ? bowed.filter((f) => f.rms < BOW_RMS_MIN).length / bowed.length
       : null,
     lat,
     traj,
@@ -294,14 +275,13 @@ const SWEEP_DB = [0, -6, -12, -15, -18, -21, -24];
 function sweep(path, opt) {
   const pcm0 = decode(path, opt.sr);
   console.log(`\n══ LEVEL SWEEP — ${basename(path)} ══`);
-  console.log(["dB", "medRms", "gate", "headroom", "under", "onScreen", "kept", "filed", "bowAt"].join("\t"));
+  console.log(["dB", "medRms", "headroom", "under", "onScreen", "kept", "filed", "bowAt"].join("\t"));
   for (const gainDb of SWEEP_DB) {
     const r = analyzeFile(path, { ...opt, gainDb }, pcm0);
     console.log(
       [
         gainDb,
         r.rmsMedian ? r.rmsMedian.toFixed(4) : "—",
-        r.gate == null ? "—" : r.gate.toFixed(4),
         r.headroomDb == null ? "—" : `${r.headroomDb.toFixed(1)}dB`,
         pc(r.fracUnderGate),
         pc(r.scoredFrac),

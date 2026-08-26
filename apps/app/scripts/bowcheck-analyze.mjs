@@ -27,7 +27,10 @@ import { decode, frames } from "./lib/bow-pipeline.mjs";
 
 // ── Scoring constants — mirror of src/practice/bowScore.ts ──────────────────────
 const HOP_S = 1024 / 48000;
-const BOW_RMS_MIN = 0.01;
+// Mirrors src/practice/bowScore.ts. 0.005, not the 0.01 these takes were calibrated
+// at — see that file's header for why (the takes came from Voice Memos + AGC; a real
+// phone captures ~15-20 dB quieter). ENV_MIN and H_FLOOR ride on it.
+const BOW_RMS_MIN = 0.005;
 const CLARITY_FLOOR = 0.7;
 const CLARITY_CLEAN = 0.96;
 const SCRATCH_CLARITY = 0.85;
@@ -36,9 +39,9 @@ const BREAK_FREE = 0.01;
 const BREAK_MAX = 0.25;
 const BREAK_PENALTY_FLOOR = 0.05;
 // Mirrors src/practice/bowScore.ts — keep MAX_STROKE_S/WARMUP_STROKES in step with it.
-const DYN = { SMOOTH: 7, ENV_MIN: 0.01, DIP_RATIO: 0.6, MIN_STROKE: 24, MIN_DUR_S: 1.5, TRIM: 0.12, DCV_FLOOR: 0.1, DCV_SPAN: 0.8, WARMUP_STROKES: 1, MAX_STROKE_S: 6.0 };
+const DYN = { SMOOTH: 7, ENV_MIN: BOW_RMS_MIN, DIP_RATIO: 0.6, MIN_STROKE: 24, MIN_DUR_S: 1.5, TRIM: 0.12, DCV_FLOOR: 0.1, DCV_SPAN: 0.8, WARMUP_STROKES: 1, MAX_STROKE_S: 6.0 };
 const PITCH = { WIN: 24, SEED: 4, FOLD_CENTS: 50, CLARITY_MIN: 0.9, DEAD: 0.01, SPAN: 0.25 };
-const REV = { H_FRAC: 0.3, H_FLOOR: 0.005, MAX_GAP_FRAMES: 12, MIN_FRAMES: 120 };
+const REV = { H_FRAC: 0.3, H_FLOOR: BOW_RMS_MIN / 2, MAX_GAP_FRAMES: 12, MIN_FRAMES: 120 };
 const ROUGHNESS_SPAN_DEFAULT = 2.6; // slider 50 of 1.4..3.8
 
 const clamp01 = (x) => Math.max(0, Math.min(1, x));

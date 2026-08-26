@@ -38,20 +38,16 @@
  *
  * The strands combine multiplicatively (a stroke can't coast on one good trait):
  *   bow = 100 · cleanliness · (0.5+0.5·evenness) · (0.4+0.6·pitch) · (0.5+0.5·continuity)
- * Calibrated whole-take scores: cleans 90-98, honest warm-up 99, swell-fade 70,
+ * Calibrated whole-take scores: cleans 88-98, honest warm-up 97, swell-fade 69,
  * frog-to-tip fade 76, brief scratches 65, bounce 41, full scratch 19, growl ~1.
  *
- * THE GATE. Every absolute rms threshold here (sounding, the stroke envelope floor,
- * the reversal hysteresis floor) is a multiple of ONE per-take gate, so a quiet
- * capture moves them together instead of falling off a cliff one gate at a time.
- * The take measures the room for CAL_FRAMES, derives the gate (noiseGate) and LOCKS
- * it — locked, not adaptive, because a gate that kept chasing the level would be AGC
- * by another name and would flatten the swell-and-fade the evenness strand exists to
- * catch. The adaptive band is only ~6 dB wide: BOW_RMS_MIN caps it (so a take can
- * never be graded more leniently than the calibration) and BOW_GATE_MIN floors it
- * (the pitch worklet reports clarity 0 below its own RMS_MIN, which reads here as
- * broken sound — gate under that and quiet bowing would score as scratch). Widening
- * it further means lowering usePitch's RMS_MIN, which is a pitch/ change.
+ * THE GATE. BOW_RMS_MIN, DYN_ENV_MIN and REV_H_FLOOR are three absolute thresholds
+ * resting on ONE assumption about capture level, and the level cliff happened
+ * because only one of them was named — so the other two are now defined from it and
+ * cannot drift apart. The value is fixed, not measured per take: bow control is done
+ * in a quiet room by definition. A noise-floor calibration was built and removed —
+ * in a quiet capture every clamp lands on the same number, and it quietly fell back
+ * to the worse gate whenever the player bowed during its listening window.
  *
  * WARM-UP. A strand that isn't measuring yet returns a neutral 1.0, and a neutral
  * strand scores as PERFECT — so an un-warm tick is an INFLATED tick, never a
@@ -83,42 +79,24 @@ export const HOP_S = 1024 / 48000;
 // Below this rms the bow isn't really sounding the string; the frame is kept for
 // the envelope (continuity needs the dropouts) but not graded for tone.
 //
-// This is the DEFAULT gate and, deliberately, the highest one a take can use — it
-// was calibrated on Voice Memos recordings, which apply their own automatic gain,
-// while the app captures with autoGainControl:false. So it encodes a capture level
-// nothing enforces, and on a real phone it sits far too high: measured on Ken's
-// iPhone, normal bowing put its LOUDEST QUARTER of frames only 3-5 dB over this
-// (the calibration takes sit at 19 dB) and cleared it for just 50-60% of the
-// window — right on MIN_SOUNDING_FRAMES, so half his ticks never counted and the
-// take often filed nothing at all. See noiseGate: a take measures the room first
-// and grades relative to THAT, using this only as the ceiling.
-export const BOW_RMS_MIN = 0.01;
-// A derived gate is never allowed below this. The binding constraint is UPSTREAM:
-// the pitch worklet skips detection entirely below usePitch's RMS_MIN (0.004) and
-// reports clarity 0, which this engine reads as BROKEN SOUND. Gate below that and
-// every quiet frame would be graded as a scratch — actively punishing the player
-// for playing softly. So the floor sits just above it, where a frame at the gate
-// still carries a real clarity reading. Keep in step with usePitch.RMS_MIN.
-export const BOW_GATE_MIN = 0.005;
-// A derived gate sits this far above the measured noise floor (12 dB). Room tone
-// has to clear it comfortably; the bow has to clear it easily.
-export const NOISE_MULT = 4;
-// Frames of room tone the take listens to before grading. Sampled from mic-open so
-// the estimate is of the ROOM, then the gate is locked for the take — a gate that
-// kept adapting would be AGC by another name, and would flatten the swell-and-fade
-// the evenness strand exists to catch.
-export const CAL_FRAMES = 70; // ~1.5 s
-
-/**
- * The rms gate for a take, from a sample of room tone. Median × NOISE_MULT, clamped
- * so it can only ever LOWER the gate from the calibrated default: if the player is
- * already bowing when the take starts, the "room" reads loud, the clamp pins the
- * gate at BOW_RMS_MIN and the take behaves exactly as it did before.
- */
-export function noiseGate(noiseRms: number[]): number {
-  if (noiseRms.length < 4) return BOW_RMS_MIN;
-  return Math.min(BOW_RMS_MIN, Math.max(BOW_GATE_MIN, median(noiseRms) * NOISE_MULT));
-}
+// 0.005, NOT the 0.01 this was calibrated at. The calibration takes were recorded
+// in Voice Memos, which applies its own automatic gain, while the app captures with
+// autoGainControl:false — so 0.01 encoded a capture level nothing enforces. Measured
+// on Ken's iPhone, normal bowing put its LOUDEST QUARTER of frames only 3-5 dB over
+// 0.01 (the takes sit at 19 dB) and cleared it for just 50-60% of the window, which
+// is exactly MIN_SOUNDING_FRAMES — so half his ticks never counted and a take often
+// filed nothing at all.
+//
+// It does not go lower: the pitch worklet skips detection below usePitch's RMS_MIN
+// (0.004) and reports clarity 0, which this engine reads as BROKEN SOUND. Gate under
+// that and quiet bowing would be scored as a scratch. Keep in step with RMS_MIN.
+//
+// Bow control is used in a quiet room by definition, so this is a fixed number and
+// not a measurement of the room: a per-take noise-floor calibration was tried and
+// removed — in a quiet capture every clamp lands on the same value, so it was a
+// constant wearing a measurement's clothes, and it silently fell back to the worse
+// gate whenever the player happened to bow during its listening window.
+export const BOW_RMS_MIN = 0.005;
 
 // ── cleanliness ──────────────────────────────────────────────────────────────────
 // Mean-clarity ramp (unchanged; calibrated on minuet.wav, reconfirmed on the takes).
@@ -139,7 +117,10 @@ export const BREAK_PENALTY_FLOOR = 0.05;
 
 // ── evenness (dynamic, per-stroke) ───────────────────────────────────────────────
 export const DYN_SMOOTH = 7; // frames of centered rms moving average (~150 ms)
-export const DYN_ENV_MIN = 0.01; // envelope below this = not sounding, ends the stroke (scales with the gate)
+// Envelope below this = not sounding, ends the stroke. Defined FROM the gate: these
+// two plus REV_H_FLOOR are three thresholds resting on one capture-level assumption,
+// and the level cliff happened because only one of them was named.
+export const DYN_ENV_MIN = BOW_RMS_MIN;
 export const DYN_DIP_RATIO = 0.6; // env min < 60% of flanking peaks = bow-change dip
 export const DYN_MIN_STROKE = 24; // frames (~0.5 s) minimum between dip boundaries
 export const DYN_MIN_DUR_S = 1.5; // strokes shorter than this don't contribute a CV
@@ -167,7 +148,7 @@ export const PITCH_SPAN = 0.25; // defect rate that zeroes the factor
 
 // ── continuity (bounce) ──────────────────────────────────────────────────────────
 export const REV_H_FRAC = 0.3; // hysteresis = this fraction of window mean rms…
-export const REV_H_FLOOR = 0.005; // …but never below this floor (scales with the gate)
+export const REV_H_FLOOR = BOW_RMS_MIN / 2; // …but never below this floor
 export const REV_MAX_GAP_FRAMES = 12; // reversal counts only ≤256 ms after the previous
 export const REV_MIN_FRAMES = 120; // neutral until the window holds ~2.5 s of frames
 // Reversal rate (rev/s) that zeroes the continuity factor. Verified feasible window
@@ -194,10 +175,6 @@ export interface Sample {
 export interface Tune {
   roughnessSpan: number;
   gradeBounce: boolean;
-  /** The take's rms gate (see noiseGate). Every absolute rms threshold in the
-   *  engine is expressed as a multiple of this, so a quiet capture moves them all
-   *  together instead of falling off the cliff one gate at a time. */
-  gate?: number;
 }
 
 export interface BowMetrics {
@@ -234,17 +211,10 @@ export class AttackGuard {
  * >PITCH_FOLD_CENTS away after folding. Reference excludes the current frame.
  */
 export class PitchDefectTracker {
-  // NB: a plain field, not a TS parameter property — the offline harnesses import
-  // this file through Node's type stripping, which rejects parameter properties.
-  private readonly gate: number;
-  /** @param gate the take's rms gate (see noiseGate); defaults to the calibrated one. */
-  constructor(gate: number = BOW_RMS_MIN) {
-    this.gate = gate;
-  }
   private buf: number[] = [];
   /** Returns the defect verdict, or null when this frame isn't measurable. */
   push(hz: number, clarity: number, rms: number): boolean | null {
-    if (!(rms >= this.gate && clarity >= PITCH_CLARITY_MIN && hz > 0)) return null;
+    if (!(rms >= BOW_RMS_MIN && clarity >= PITCH_CLARITY_MIN && hz > 0)) return null;
     let verdict: boolean | null = null;
     if (this.buf.length >= PITCH_SEED) {
       const ref = median(this.buf);
@@ -267,11 +237,6 @@ export class PitchDefectTracker {
  * run differ (full window vs truncated), which the core trim absorbs.
  */
 export class StrokeTracker {
-  private readonly gate: number;
-  /** @param gate the take's rms gate (see noiseGate); defaults to the calibrated one. */
-  constructor(gate: number = BOW_RMS_MIN) {
-    this.gate = gate;
-  }
   /** Completed long-stroke core CVs, oldest first. */
   readonly cvs: number[] = [];
   private raw: number[] = []; // pending rms awaiting a full smoothing window
@@ -288,7 +253,7 @@ export class StrokeTracker {
   }
 
   private feed(env: number): void {
-    if (env < DYN_ENV_MIN * (this.gate / BOW_RMS_MIN)) {
+    if (env < DYN_ENV_MIN) {
       if (this.stroke) this.complete(this.stroke);
       this.stroke = null;
       return;
@@ -366,10 +331,10 @@ function coreCv(env: number[]): number | null {
  * if confirmed ≤REV_MAX_GAP_FRAMES after the previous confirmation — bounce
  * chatter reverses relentlessly, a bow-change swell reverses once.
  */
-export function fastRevRate(rms: number[], gate: number = BOW_RMS_MIN): number {
+export function fastRevRate(rms: number[]): number {
   const n = rms.length;
   if (n < 2) return 0;
-  const h = Math.max(REV_H_FRAC * mean(rms), REV_H_FLOOR * (gate / BOW_RMS_MIN));
+  const h = Math.max(REV_H_FRAC * mean(rms), REV_H_FLOOR);
   let dir = 0;
   let ext = rms[0];
   let lo = rms[0];
@@ -440,7 +405,7 @@ export function score(samples: Sample[], strokeCvs: number[], tune: Tune): BowMe
   // can't dominate the rate
   const continuityWarm = samples.length >= REV_MIN_FRAMES;
   const continuity = continuityWarm
-    ? clamp01(1 - fastRevRate(samples.map((s) => s.rms), tune.gate ?? BOW_RMS_MIN) / tune.roughnessSpan)
+    ? clamp01(1 - fastRevRate(samples.map((s) => s.rms)) / tune.roughnessSpan)
     : 1;
 
   const bounceFactor = tune.gradeBounce ? 0.5 + 0.5 * continuity : 1;
