@@ -57,10 +57,12 @@ const SEEN_KEY = "tentacle.welcome.v1";
 const FIREBASE = isFirebaseAuthEnabled();
 
 /** New-password minimum, mirroring the server's default gate
- *  (community/password_policy.py). Here it's only a UX nudge: the server is the
- *  authority and also runs the breach/common-password blocklist. Login is NOT
- *  gated, so a returning user with a pre-policy short password can still sign in. */
-const MIN_PASSWORD_LENGTH = 8;
+ *  (community/password_policy.py MIN_PASSWORD_LENGTH). Here it's only a UX nudge:
+ *  the server is the authority and also runs the breach/common-password blocklist.
+ *  Login is NOT gated, so a returning user with a pre-policy short password can
+ *  still sign in. Keep it EQUAL to the server's: it read 8 while the server took
+ *  10, so the form accepted a password, submitted it, and the server bounced it. */
+const MIN_PASSWORD_LENGTH = 10;
 
 export function isWelcomeSeen(): boolean {
   if (!canStore()) return true; // can't persist → don't trap them here every launch

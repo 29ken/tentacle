@@ -495,6 +495,31 @@ function translateText(text: string, locale: Locale): string {
 // are check-before-write, so the observer never loops on its own mutations.
 const ATTRS = ["placeholder", "title", "aria-label", "alt"];
 const origText = new WeakMap<Text, string>();
+/** What THIS module last wrote into each node/attribute. See `sourceText`. */
+const wroteText = new WeakMap<Text, string>();
+const wroteAttr = new WeakMap<Element, Record<string, string>>();
+
+/**
+ * Which string to translate: the cached English original, or what the DOM holds now.
+ *
+ * The cache exists so a re-translate (locale change) works from the English source
+ * rather than from an already-translated string. But it was preferred
+ * unconditionally, and React mutates a text node in place when its content
+ * changes — so once a node had been translated, every later pass re-applied the
+ * translation of the ORIGINAL string and permanently reverted anything React had
+ * put there since. Any live-updating text on a translated screen was frozen.
+ *
+ * So the cache is only trustworthy while the DOM still holds what we wrote into
+ * it. If it holds anything else, someone else owns the text now and the current
+ * value is the new source.
+ */
+export function sourceText(
+  current: string,
+  cached: string | undefined,
+  lastWritten: string | undefined,
+): string {
+  return cached !== undefined && lastWritten === current ? cached : current;
+}
 const origAttr = new WeakMap<Element, Record<string, string>>();
 
 /** Skip code, fields the user types into, opted-out subtrees, and SVG (sheet music). */
@@ -510,35 +535,47 @@ function skip(el: Element | null): boolean {
 }
 
 function doText(node: Text, locale: Locale): void {
-  const raw = origText.get(node) ?? node.nodeValue ?? "";
+  const current = node.nodeValue ?? "";
+  const raw = sourceText(current, origText.get(node), wroteText.get(node));
   const core = raw.replace(/\s+/g, " ").trim();
   if (!core || !/[A-Za-z]/.test(core)) return; // English source has ASCII letters; skip pure punctuation
   const tr = translateText(core, locale);
   if (tr === core) {
     if (node.nodeValue !== raw) node.nodeValue = raw; // English/unknown → keep/restore original
+    origText.delete(node); // nothing translated here — no original worth holding
+    wroteText.set(node, raw);
     return;
   }
   origText.set(node, raw);
   const next = raw.match(/^\s*/)![0] + tr + raw.match(/\s*$/)![0]; // preserve surrounding whitespace
   if (node.nodeValue !== next) node.nodeValue = next;
+  wroteText.set(node, next);
 }
 
 function doAttrs(el: Element, locale: Locale): void {
   let store = origAttr.get(el);
+  let wrote = wroteAttr.get(el);
   for (const a of ATTRS) {
     if (!el.hasAttribute(a)) continue;
-    const saved = store?.[a];
-    const raw = saved ?? el.getAttribute(a) ?? "";
+    const current = el.getAttribute(a) ?? "";
+    // Same rule as doText: the cached original only wins while the attribute
+    // still holds what we wrote, so a React-updated aria-label/placeholder is
+    // not reverted to a translation of the string it replaced.
+    const raw = sourceText(current, store?.[a], wrote?.[a]);
     const core = raw.trim();
     if (!core) continue;
     const tr = translateText(core, locale);
+    if (!wrote) wroteAttr.set(el, (wrote = {}));
     if (tr === core) {
-      if (saved !== undefined && el.getAttribute(a) !== raw) el.setAttribute(a, raw);
+      if (el.getAttribute(a) !== raw) el.setAttribute(a, raw);
+      if (store) delete store[a];
+      wrote[a] = raw;
       continue;
     }
     if (!store) origAttr.set(el, (store = {}));
     store[a] = raw;
     if (el.getAttribute(a) !== tr) el.setAttribute(a, tr);
+    wrote[a] = tr;
   }
 }
 
