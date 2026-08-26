@@ -393,6 +393,16 @@ const unwatchFaces = (live: LiveFlip | null): void => {
 export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
   let flip: LiveFlip | null = null;
   let timer = 0;
+  /**
+   * The layer the live scene was built into, held directly rather than re-asked for.
+   *
+   * `read()` goes through the reader's refs, and React nulls those BEFORE passive effect
+   * cleanups run — so the one teardown that matters most for memory, the reader unmounting
+   * mid-turn, reached a `read()` that returned null and freed nothing. (Switching the page-turn
+   * animation off `book` unmounts the layer element the same way.) Remembering the node makes
+   * teardown independent of whether the reader is still reachable.
+   */
+  let sceneLayer: HTMLElement | null = null;
 
   const clear = (): void => {
     if (timer) {
@@ -401,10 +411,11 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
     }
     unwatchFaces(flip);
     flip = null;
-    const r = read();
-    if (r) {
-      dropScene(r.layer);
-      r.layer.style.display = "none";
+    const layer = read()?.layer ?? sceneLayer;
+    sceneLayer = null;
+    if (layer) {
+      dropScene(layer);
+      layer.style.display = "none";
     }
   };
 
@@ -512,6 +523,9 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
     // Whatever scene was here (an abandoned turn, or one landed without a clear) goes with its
     // pixels — arming the next turn is the other place clones are dropped.
     dropScene(r.layer);
+    // Remember where this scene lives, so tearing it down never depends on the reader's refs
+    // still being readable (see sceneLayer).
+    sceneLayer = r.layer;
 
     const under = document.createElement("div");
     Object.assign(under.style, { position: "absolute", inset: "0" } as CSSProperties);

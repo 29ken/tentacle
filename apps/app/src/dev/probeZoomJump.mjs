@@ -99,6 +99,9 @@ const run = async () => {
   // `book` so the reader owns the page turn (handTurn): a synthetic mouse drag can then page,
   // the way probeFlipFaces drives it. Native scrolling ignores a mouse drag entirely, which
   // would make the final "a swipe still turns the page" assertion meaningless.
+  //
+  // NOTE the second leg below deliberately runs the DEFAULT anim instead, because that is the
+  // one that scrolls smoothly — see runSmoothBookmarkLeg.
   await page.addInitScript(() => {
     try {
       localStorage.setItem("tentacle.reader.pageAnim", "book");
@@ -201,6 +204,84 @@ const run = async () => {
   );
 
   await ctx.close();
+
+  // --- LEG 2: the SMOOTH jump (default anim), which the filmstrip never exercises ----------
+  //
+  // The filmstrip warps (`behavior: "auto"`, synchronous), and `book` hands the jump to the
+  // flip instead of scrolling. A bookmark jump in the DEFAULT anim is the only path that both
+  // scrolls and does it smoothly — and it is the one where returning to fit could fight the
+  // scroller: leaving fit turns scroll-snapping off, coming back turns it on again, and this
+  // file has prior form for WebKit re-snapping to the nearest page when snapping is restored
+  // under a scroll that is still animating.
+  const ctx2 = await browser.newContext({
+    viewport: LANDSCAPE,
+    deviceScaleFactor: 2,
+    hasTouch: true,
+  });
+  const page2 = await ctx2.newPage();
+  // Seed the bookmark rather than clicking for one: driving the star through the auto-hiding
+  // chrome was the flakiest part of this probe, and the bookmark is not what is under test.
+  await page2.addInitScript(() => {
+    try {
+      localStorage.setItem("tentacle.bookmarks.harness-scan", JSON.stringify([6]));
+    } catch {}
+  });
+  await page2.goto("http://localhost:5199/pdf-harness.html?pages=8", {
+    waitUntil: "domcontentloaded",
+  });
+  await page2.waitForFunction(() => document.querySelectorAll("[data-page]").length > 0, {
+    timeout: 120000,
+  });
+  await page2.waitForTimeout(900);
+
+  const wake = async () => {
+    for (let i = 0; i < 3; i++) {
+      if ((await page2.locator('button[aria-label="Bookmark this page"]').count()) > 0) return;
+      await page2.mouse.click(LANDSCAPE.width / 2, LANDSCAPE.height / 2);
+      await page2.waitForTimeout(500);
+    }
+  };
+
+  // Page 6 is bookmarked (seeded above) and we start at page 1, so "next bookmark" is a real,
+  // enabled, SMOOTH jump — the one path neither the filmstrip (warp) nor `book` (flip) takes.
+  await wake();
+  const atHome = await page2.evaluate(readState);
+  await page2.evaluate(pinchOut, [LANDSCAPE.width / 2, LANDSCAPE.height / 2, 14]);
+  await page2.waitForTimeout(400);
+  const zoomed2 = await page2.evaluate(readState);
+  report(
+    "leg 2: zoomed before the smooth jump (not vacuous)",
+    zoomed2.transformedCount > 0 ? null : "could not zoom",
+  );
+
+  await wake();
+  const nextMark = page2.locator('button[aria-label="Next bookmark"]');
+  const haveMark = (await nextMark.count()) > 0 && (await nextMark.isEnabled());
+  report(
+    "leg 2: a bookmark jump is available",
+    haveMark ? null : "no enabled 'Next bookmark' — cannot drive the smooth path",
+  );
+  if (haveMark) {
+    await nextMark.click({ force: true });
+    // Smooth scrolling needs time to travel AND to be fought over, if it is going to be.
+    await page2.waitForTimeout(2500);
+    const after2 = await page2.evaluate(readState);
+    console.log("leg 2 after bookmark jump:", JSON.stringify(after2), "| home was", atHome.scrollLeft);
+    report(
+      "leg 2: the smooth jump actually ARRIVED (no re-snap back)",
+      after2.scrollLeft !== atHome.scrollLeft
+        ? null
+        : `scroll returned to where it started (${after2.scrollLeft}) — the jump was snapped back`,
+    );
+    report(
+      "leg 2: no screen left transformed",
+      after2.transformedCount === 0
+        ? null
+        : `${after2.transformedCount} still transformed: ${after2.transforms.join(" ")}`,
+    );
+  }
+  await ctx2.close();
+
   await browser.close();
   console.log(failures ? `\n${failures} FAILURE(S)` : "\nALL PASS");
   process.exit(failures ? 1 : 0);

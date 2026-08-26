@@ -2079,6 +2079,7 @@ export function PdfReader({
     // filmstrip, a bookmark, a recording, and whatever is added next — is covered by construction.
     // Before the scroll on purpose: the flip below clones the pages it is turning, and a clone
     // taken while the screen is transformed carries the zoom into the leaf.
+    const wasZoomed = isZoomed(zoomRef.current) || zoomedScreenRef.current !== null;
     resetZoomToFit();
     settleTargetRef.current = null;
     const step = screenSizeRef.current || 0;
@@ -2086,12 +2087,26 @@ export function PdfReader({
     const screen = screenOfPage(n, perScreenRef.current, coverAloneRef.current);
     const target = screen * step;
     const at = axisHorizontalRef.current ? host.scrollLeft : host.scrollTop;
+    /**
+     * A jump taken FROM a zoomed page warps, whatever the animation setting is.
+     *
+     * Coming back to fit releases the zoom's scroll lock, and React writes that release —
+     * scroll-snapping back to `mandatory` — a moment after this handler returns. A smooth
+     * scrollTo would still be travelling then, and this file has this exact fight on record:
+     * restoring mandatory snapping under a scroll that is still animating invites WebKit to
+     * re-snap toward the NEAREST page instead of the one being travelled to (see the settle
+     * path's note on parking off-grid). An instant scroll finishes inside this tick, so there
+     * is nothing left in flight for the restored snapping to argue with. Landing straight on
+     * the page is also the honest reading of the gesture: you were zoomed into one page and
+     * asked for another.
+     */
+    const warpNow = warp || wasZoomed;
     // A jump that lands where we already are (tapping the current page's thumbnail) is not a turn:
     // a leaf sweeping over a page that never changed reads as a glitch.
-    if (!warp && pageAnim === "book" && Math.abs(target - at) > 1) {
+    if (!warpNow && pageAnim === "book" && Math.abs(target - at) > 1) {
       if (flipRef.jump(slotAt(at), screen, target)) return;
     }
-    const behavior: ScrollBehavior = warp ? "auto" : turnBehavior;
+    const behavior: ScrollBehavior = warpNow ? "auto" : turnBehavior;
     host.scrollTo(
       axisHorizontalRef.current ? { left: target, behavior } : { top: target, behavior },
     );
@@ -4517,6 +4532,16 @@ export function PdfReader({
     const stale = zoomedScreenRef.current;
     const atFit = !isZoomed(zoomRef.current) && zoomRef.current.tx === 0 && zoomRef.current.ty === 0;
     if (atFit && !stale) return;
+    // Take the gesture's hands off the wheel first. A frame already queued by a pinch/pan (or
+    // one queued by a pointer the watchdog has not yet reaped) would otherwise land AFTER this
+    // reset and write the old transform straight back onto the screen we just cleared —
+    // re-stranding it, with the reader now somewhere else entirely. flushZoom does nothing
+    // without a gesture screen, so dropping it is what stops that frame.
+    if (zoomFrameRef.current) {
+      cancelAnimationFrame(zoomFrameRef.current);
+      zoomFrameRef.current = 0;
+    }
+    gestureScreenRef.current = null;
     const screen = stale ?? screenOnView();
     if (screen) {
       applyZoom(screen, { ...ZOOM_IDENTITY });

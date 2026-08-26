@@ -15,8 +15,9 @@
  *
  * So the probe holds a JS reference to each cloned canvas while the scene is up — the same
  * reference WebKit would be holding — and asserts it has been zeroed by the time the scene is
- * gone. It covers both teardown paths: the turn that LANDS (`clear`) and the next turn ARMING
- * over an old scene (the build's own drop).
+ * gone. It covers the teardown paths that free clones: the turn that LANDS (`clear`), a
+ * sequence of turns, and — the one that used to free nothing — the reader UNMOUNTING with a
+ * turn still in the air.
  *
  * A page that has settled onto its raster `<img>` clones no canvas at all, so the probe seeds a
  * canvas into the live pages first — otherwise the assertion could pass by finding nothing, which
@@ -167,7 +168,9 @@ const run = async () => {
   const armed2 = await page.evaluate(captureCloneCanvases, [`${findLayer}`]);
   await page.mouse.up();
   await page.waitForTimeout(300);
-  // Arm a third turn: building it is what drops scene 2 (before any `clear` runs).
+  // Arm a third turn. NOTE this does not isolate `build`'s own dropScene: the reader calls
+  // clear() on pointerdown, so the layer is already empty by the time build runs. Its drop is
+  // defensive, and what this leg actually proves is that turning repeatedly banks nothing.
   await dragHold(780, 560, 6);
   const afterRearm = await page.evaluate(checkReleased);
   await page.mouse.up();
@@ -185,6 +188,28 @@ const run = async () => {
   );
   console.log(
     `after re-arm: ${afterRearm.charged}/${afterRearm.total} charged; final: ${finalCheck.charged}/${finalCheck.total}`,
+  );
+
+  // --- 3. the reader UNMOUNTING mid-turn ---------------------------------------------------
+  //
+  // The teardown that matters most for memory, and the one that used to free nothing: the
+  // reader's unmount cleanup calls clear(), but clear() reached the layer through the reader's
+  // refs — and React nulls those before passive cleanups run, so it found nothing to drop.
+  // __coldOpen unmounts and remounts the reader, exactly as closing it would.
+  await page.evaluate(seedCanvases);
+  await dragHold(780, 470);
+  const armed3 = await page.evaluate(captureCloneCanvases, [`${findLayer}`]);
+  if (!armed3.err) {
+    console.log(`captured ${armed3.captured} clone canvases with a turn in the air`);
+  }
+  await page.evaluate(() => window.__coldOpen?.());
+  await page.waitForTimeout(1200);
+  const afterUnmount = await page.evaluate(checkReleased);
+  report(
+    "clones are released when the reader unmounts mid-turn",
+    afterUnmount.charged === 0
+      ? null
+      : `${afterUnmount.charged}/${afterUnmount.total} still charged (~${afterUnmount.chargedMb}MB) after unmount`,
   );
 
   await ctx.close();
