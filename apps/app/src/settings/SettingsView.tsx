@@ -79,9 +79,13 @@ function LanguageRow() {
   );
 }
 
-// Mirrors the server's NIST 800-63B-4 minimum (community/password_policy.py); a
-// client-side nudge only — the server is the authority on length + blocklist.
-const MIN_PASSWORD_LENGTH = 15;
+// Mirrors the server's minimum (community/password_policy.py MIN_PASSWORD_LENGTH);
+// a client-side nudge only — the server is the authority on length + blocklist.
+// Keep it EQUAL to the server's, not merely "at least as strict": at 15 against
+// the server's 10 this button stayed disabled for passwords the server would
+// have accepted, with a counter telling the user to keep typing. (The sign-up
+// screen had the opposite skew, at 8.)
+const MIN_PASSWORD_LENGTH = 10;
 
 /**
  * Where the app finds its backend. On a phone the build default (localhost) is
