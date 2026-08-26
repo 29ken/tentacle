@@ -15,8 +15,7 @@
  * the document that beat us and the caller has to act on it.
  */
 
-import { apiBaseUrl } from "./client.ts";
-import { getToken } from "../state/secureToken.ts";
+import { apiBaseUrl, authToken } from "./client.ts";
 
 /** One score's stored markings, as the server holds them. `doc` is opaque JSON text —
  *  the device owns the schema (see markDoc.ts's forward-compatibility rule). */
@@ -53,7 +52,7 @@ export class MarksConflict extends Error {
  */
 export async function fetchMarks(scoreId: string): Promise<RemoteMarkDoc | null> {
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return null;
     const res = await fetch(
       `${apiBaseUrl()}/library/marks/doc?score_id=${encodeURIComponent(scoreId)}`,
@@ -76,7 +75,7 @@ export async function fetchMarks(scoreId: string): Promise<RemoteMarkDoc | null>
  * achieves nothing, while not retrying a conflict loses a device's work.
  */
 export async function pushMarks(scoreId: string, doc: string, rev: number): Promise<boolean> {
-  const token = await getToken();
+  const token = await authToken();
   if (!token) return false;
   let res: Response;
   try {
@@ -101,7 +100,7 @@ export async function pushMarks(scoreId: string, doc: string, rev: number): Prom
 /** Every annotated score on this account. [] when signed out, offline, or unsupported. */
 export async function fetchMarkIndex(): Promise<RemoteMarkIndexRow[]> {
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return [];
     const res = await fetch(`${apiBaseUrl()}/library/marks`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -117,7 +116,7 @@ export async function fetchMarkIndex(): Promise<RemoteMarkIndexRow[]> {
 /** Drop this account's marks for one score. Best-effort. */
 export async function deleteMarks(scoreId: string): Promise<boolean> {
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return false;
     const res = await fetch(
       `${apiBaseUrl()}/library/marks/doc?score_id=${encodeURIComponent(scoreId)}`,

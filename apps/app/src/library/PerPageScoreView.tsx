@@ -69,7 +69,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
-import { loadMusicXml, prepareFrozen, type AnnotationProps } from "../omr/ScoreView.tsx";
+import { evictMusicXml, loadMusicXml, prepareFrozen, type AnnotationProps } from "../omr/ScoreView.tsx";
 import { applyPageMargins, nextFrame } from "../ui/osmdView.ts";
 import { NotationSkeleton } from "../ui/Skeleton.tsx";
 import { buildSnapshot } from "./layout/snapshot.ts";
@@ -1257,7 +1257,14 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           const xml = await loadMusicXml(musicXmlUrl);
           if (cancelled) return;
           prepareFrozen(osmd);
-          await osmd.load(xml);
+          try {
+            await osmd.load(xml);
+          } catch (err) {
+            // Not a score OSMD can read: drop it from both cache tiers (see ScoreView) so the
+            // next open re-fetches instead of failing from disk forever.
+            evictMusicXml(musicXmlUrl);
+            throw err;
+          }
           if (cancelled) return;
 
           // Whole-score natural render at the BASE size — reads OSMD's own page turns and the

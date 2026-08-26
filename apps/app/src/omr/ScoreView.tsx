@@ -65,7 +65,7 @@ import {
 import { SmoothBar } from "../ui/SmoothBar.tsx";
 import { beatAtPoint } from "../ui/osmdGeom.ts";
 import { NotationSkeleton } from "../ui/Skeleton.tsx";
-import { readPersistedXml, writePersistedXml } from "./xmlStore.ts";
+import { evictPersistedXml, looksLikeMusicXml, readPersistedXml, writePersistedXml } from "./xmlStore.ts";
 import { useDownloads } from "../state/useDownloads.ts";
 import {
   CANONICAL_SCALE,
@@ -553,6 +553,12 @@ export function loadMusicXml(url: string): Promise<string> {
     const r = await fetch(url);
     if (!r.ok) throw new Error(`could not load MusicXML (${r.status})`);
     const text = await r.text();
+    // A 200 that isn't a score (a captive portal's splash, a proxy's HTML error page) must
+    // neither reach OSMD as "the piece" nor be persisted under its URL — the durable tier
+    // is read before the network with no TTL, so one bad body would otherwise brick this
+    // score until the FIFO happened to evict it. (xmlStore refuses it too; failing here
+    // gives the reader a plain message instead of OSMD's parse error.)
+    if (!looksLikeMusicXml(text)) throw new Error("the server did not return MusicXML");
     void writePersistedXml(url, text); // persist for future launches (fire-and-forget)
     return text;
   })();
@@ -563,6 +569,16 @@ export function loadMusicXml(url: string): Promise<string> {
     if (oldest !== undefined) xmlCache.delete(oldest);
   }
   return pending;
+}
+
+/**
+ * Forget a URL's MusicXML in BOTH tiers — the session map and the durable store — for the
+ * one verdict the fetch-time sniff can't give: OSMD refusing to parse what came back. Left
+ * in place, that body would be served from disk on every open of the piece, forever.
+ */
+export function evictMusicXml(url: string): void {
+  xmlCache.delete(url);
+  void evictPersistedXml(url);
 }
 
 /**
@@ -2908,7 +2924,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           if (cancelled) return;
         }
         const parseT0 = performance.now();
-        await osmd.load(xml);
+        try {
+          await osmd.load(xml);
+        } catch (err) {
+          // OSMD refused it: whatever sits under this URL is not a score it can read. Drop
+          // both cache tiers so the next open re-fetches instead of failing from disk forever.
+          if (!musicXml && musicXmlUrl) evictMusicXml(musicXmlUrl);
+          throw err;
+        }
         recordParseMs(xml, performance.now() - parseT0); // calibrate the next score's estimate
         if (cancelled) return;
         loadedRef.current = true;

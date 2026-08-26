@@ -101,6 +101,21 @@ def _row_to_job(r) -> Job:
     )
 
 
+def purge_expired_results(conn) -> int:
+    """Drop result blobs past their TTL. Returns how many rows were cleared.
+
+    The row itself stays — it is the cost record — but the payload is a WHOLE LESSON
+    TRANSCRIPT: every word two people said, one of them usually a child. That is the
+    single most sensitive thing this server holds, so the TTL is the promise that it
+    is transient, and a promise only counts if something enforces it.
+    """
+    cur = conn.execute(
+        "UPDATE lesson_jobs SET result = NULL WHERE result IS NOT NULL AND updated_at < ?",
+        (iso_days_ago(_RESULT_TTL_H / 24.0),),
+    )
+    return int(getattr(cur, "rowcount", 0) or 0)
+
+
 def create(user_id: int | None = None) -> Job:
     job = Job(id=uuid.uuid4().hex, user_id=user_id, created_at=_utcnow_iso())
     conn = ldb.connect()
@@ -110,6 +125,12 @@ def create(user_id: int | None = None) -> Job:
             "VALUES (?, ?, ?, ?, ?)",
             (job.id, user_id, QUEUED, "queued", 0),
         )
+        # Enforce the transcript TTL here, not only at boot. reclaim_orphans() runs once per
+        # process start, and this server runs for weeks at a time — so on any deployment that
+        # does not keep restarting, expired transcripts simply sat there for ever. Hanging it
+        # off job creation costs one indexed UPDATE on the rarest write in the system and
+        # cannot drift, whereas a timer would be another thing to run and forget.
+        purge_expired_results(conn)
         conn.commit()  # close() rolls back anything uncommitted (db_pg)
     finally:
         conn.close()
@@ -233,12 +254,9 @@ def reclaim_orphans() -> int:
             ),
         ).fetchall()
         # Old result blobs are whole transcripts; the row stays (it's the cost
-        # record), the payload doesn't need to.
-        conn.execute(
-            "UPDATE lesson_jobs SET result = NULL "
-            "WHERE result IS NOT NULL AND updated_at < ?",
-            (iso_days_ago(_RESULT_TTL_H / 24.0),),
-        )
+        # record), the payload doesn't need to. Also enforced per new job — see
+        # purge_expired_results — because boot is far too rare on its own.
+        purge_expired_results(conn)
         conn.commit()
         return len(rows)
     finally:

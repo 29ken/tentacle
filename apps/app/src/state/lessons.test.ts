@@ -22,7 +22,12 @@ const RESULT: LessonResultOut = {
 };
 
 beforeEach(() => {
-  useLessons.setState({ lessons: [], pending: null });
+  useLessons.setState({ lessons: [], pending: null, processingAcceptedAt: null });
+  try {
+    localStorage.clear();
+  } catch {
+    /* no storage under this runner — the in-memory assertions still hold */
+  }
 });
 
 describe("lessons store", () => {
@@ -79,5 +84,65 @@ describe("lessons store", () => {
 
     useLessons.getState().remove(b.id);
     expect(useLessons.getState().lessons.map((l) => l.title)).toEqual(["A renamed"]);
+  });
+});
+
+
+/**
+ * The acknowledgement that lesson audio leaves the device.
+ *
+ * A lesson records a second person and ships their voice to processors outside Tentacle, so
+ * "has this account agreed" has to be a durable, per-account fact — not a flag that a re-render
+ * resets, and emphatically not one the NEXT person on a shared device inherits.
+ */
+describe("processing acknowledgement", () => {
+  it("starts unanswered, and is remembered once given", () => {
+    expect(useLessons.getState().processingAcceptedAt).toBeNull();
+    useLessons.getState().acceptProcessing();
+    const at = useLessons.getState().processingAcceptedAt;
+    expect(at).toBeTruthy();
+    expect(new Date(at as string).getTime()).not.toBeNaN();
+  });
+
+  it("keeps the FIRST answer when accept is called again", () => {
+    useLessons.getState().acceptProcessing();
+    const first = useLessons.getState().processingAcceptedAt;
+    useLessons.getState().acceptProcessing();
+    expect(useLessons.getState().processingAcceptedAt).toBe(first);
+  });
+
+  it("survives an ordinary lesson write, in the persisted document", () => {
+    // The flag shares the lessons document, so a save that rebuilt it without carrying the
+    // acknowledgement across would silently re-ask on the next recording.
+    //
+    // This node runner has no localStorage, so the assertion that matters — that the flag is
+    // in what was WRITTEN, not merely in memory — needs a stand-in. Without one the check
+    // silently degrades to "the store still holds it", which a dropped save would pass.
+    const store = new Map<string, string>();
+    const stub = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: () => null,
+      length: 0,
+    };
+    const had = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", { value: stub, configurable: true });
+    try {
+      useLessons.getState().acceptProcessing();
+      const at = useLessons.getState().processingAcceptedAt;
+      useLessons.getState().add(lessonFromResult(RESULT, "", "2026-07-06T10:00:00.000Z"));
+      expect(useLessons.getState().processingAcceptedAt).toBe(at);
+
+      const raw = store.get("tentacle.lessons.v1");
+      expect(raw, "the lessons document was never written").toBeTruthy();
+      const doc = JSON.parse(raw as string);
+      expect(doc.lessons).toHaveLength(1);
+      expect(doc.processingAcceptedAt).toBe(at);
+    } finally {
+      if (had) Object.defineProperty(globalThis, "localStorage", had);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
   });
 });

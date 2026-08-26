@@ -616,3 +616,43 @@ def test_enabled_endpoint_reflects_the_allowlist(client, monkeypatch):
         assert client.get("/lessons/enabled").json() == {"enabled": False}
     finally:
         main.app.dependency_overrides.pop(viewer, None)
+
+
+def test_expired_transcripts_are_dropped_without_waiting_for_a_restart(client):
+    """The transcript TTL has to be enforced by something that actually happens.
+
+    `result` holds a whole lesson transcript — every word two people said, one of them
+    usually a child. The 24h TTL existed, but it only ran inside reclaim_orphans() at
+    process start, and this server runs for weeks at a time: on any deployment that is
+    not constantly restarting, expired transcripts simply stayed. Creating a job now
+    enforces it too, so the ordinary flow keeps the promise.
+    """
+    from app.lessons import db as ldb
+    from app.lessons import jobs
+
+    stale = jobs.create(user_id=1)
+    conn = ldb.connect()
+    try:
+        conn.execute(
+            "UPDATE lesson_jobs SET result = ?, updated_at = ? WHERE id = ?",
+            ('{"transcript": "every word of the lesson"}', jobs.iso_days_ago(3.0), stale.id),
+        )
+        conn.commit()
+        held = conn.execute(
+            "SELECT result FROM lesson_jobs WHERE id = ?", (stale.id,)
+        ).fetchone()["result"]
+        assert held, "precondition: the stale transcript is stored"
+    finally:
+        conn.close()
+
+    jobs.create(user_id=1)  # the next lesson submitted sweeps it — no restart involved
+
+    conn = ldb.connect()
+    try:
+        row = conn.execute(
+            "SELECT id, result FROM lesson_jobs WHERE id = ?", (stale.id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None, "the row itself stays — it is the cost record"
+    assert row["result"] is None, "an expired transcript must not survive"

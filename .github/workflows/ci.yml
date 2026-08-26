@@ -39,6 +39,49 @@ jobs:
       client: ${{ steps.filter.outputs.client }}
       server: ${{ steps.filter.outputs.server }}
     steps:
+      # FIRST, before anything is even checked out. This runner is a Mac in the house
+      # running as a real person's account: every later step executes PR-authored code
+      # (npm lifecycle scripts, the build, the tests) with that account's files in reach.
+      # That is only tolerable while every PR comes from someone who already has write
+      # access to this repo. A pull request from a FORK is by definition not that, so it
+      # is refused here rather than quietly skipped — a skipped job reports success, and
+      # a green tick on code nobody ran is worse than a red one.
+      - name: Refuse pull requests from forks
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          THIS_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -n "$HEAD_REPO" ] && [ "$HEAD_REPO" != "$THIS_REPO" ]; then
+            echo "::error::This PR comes from a fork ($HEAD_REPO). CI runs on a self-hosted"
+            echo "::error::runner that executes PR code as a real user account, so fork PRs"
+            echo "::error::are not run. Push the branch to $THIS_REPO, or see"
+            echo "::error::docs/self-hosted-runner.md § Trust boundary."
+            exit 1
+          fi
+          echo "PR head is $THIS_REPO — same-repo, allowed."
+      # What a malicious PR could actually reach from this job. Existence only: never
+      # print a credential, only say that one is in range. A warning by default so it
+      # cannot wedge the queue, and a hard failure once the runner has been moved to an
+      # account of its own and TENTACLE_CI_REQUIRE_ISOLATION=1 is set on it — which is
+      # what turns this from a note into an invariant. See docs/self-hosted-runner.md.
+      - name: Report what this job can reach
+        run: |
+          set -uo pipefail
+          exposed=""
+          for p in "$HOME/.ssh" "$HOME/.aws" "$HOME/.config/gh/hosts.yml" "$HOME/.docker/config.json"; do
+            [ -e "$p" ] && exposed="$exposed ~${p#$HOME}"
+          done
+          if [ -z "$exposed" ]; then
+            echo "No developer credentials in this job's HOME."
+            exit 0
+          fi
+          echo "Reachable from PR-authored code in this job:$exposed"
+          if [ "${TENTACLE_CI_REQUIRE_ISOLATION:-0}" = "1" ]; then
+            echo "::error::TENTACLE_CI_REQUIRE_ISOLATION=1 but the runner's HOME still holds:$exposed"
+            exit 1
+          fi
+          echo "::warning::PR code runs with these in reach:$exposed — see docs/self-hosted-runner.md § Trust boundary."
       - uses: actions/checkout@v4
         with:
           # Need history back to the merge-base to diff against the PR target.

@@ -23,6 +23,7 @@
  */
 
 import type { CSSProperties } from "react";
+import { discardCanvasesIn } from "../canvasMemory.ts";
 import {
   bookSlide,
   flipBackOffset,
@@ -161,7 +162,13 @@ const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v
 /** Two decimals, so a per-frame transform string is short without being visibly quantised. */
 const round = (v: number): number => Math.round(v * 100) / 100;
 
-/** Clone a rendered page INCLUDING its pixels. */
+/**
+ * Clone a rendered page INCLUDING its pixels.
+ *
+ * A clone that carries a canvas costs REAL MEMORY — a fresh full-resolution backing store, ~20MB
+ * a page — which is why `dropScene` exists and why every path that drops the layer has to go
+ * through it. See it for what happens otherwise.
+ */
 const cloneWithPixels = (el: HTMLElement): HTMLElement => {
   const copy = el.cloneNode(true) as HTMLElement;
   // A cloned `<canvas>` is blank — the element clones, the backing store does not — so a scan page
@@ -178,6 +185,27 @@ const cloneWithPixels = (el: HTMLElement): HTMLElement => {
     }
   }
   return copy;
+};
+
+/**
+ * Empty the layer, giving back the pixels first.
+ *
+ * THE LEAK THIS CLOSES. A scene is built from `cloneWithPixels`, and a cloned `<canvas>` is not a
+ * view onto the original — it is a second full-resolution backing store, ~20MB for a page, up to
+ * two of them per turn. Detaching the clones (a bare `replaceChildren`) does not free that on iOS:
+ * WKWebView keeps a detached canvas charged against the tab until a GC that routinely arrives
+ * later than the jetsam killer. So reading a scan in `book` mode orphaned tens of megabytes per
+ * turn and hundreds over a sitting — pushing the reader toward the very kill the rest of this
+ * codebase is engineered to avoid.
+ *
+ * Safe because the layer holds NOTHING but clones: every child of it comes from `clonePage` or a
+ * `cloneNode`, and the reader's own pages live under the layer, never in it. Zeroing a canvas the
+ * reader still shows would blank the page, which is exactly why this takes the layer rather than
+ * being reached for at large.
+ */
+const dropScene = (layer: HTMLElement): void => {
+  discardCanvasesIn(layer);
+  layer.replaceChildren();
 };
 
 const place = (el: HTMLElement, box: Box): void => {
@@ -365,6 +393,16 @@ const unwatchFaces = (live: LiveFlip | null): void => {
 export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
   let flip: LiveFlip | null = null;
   let timer = 0;
+  /**
+   * The layer the live scene was built into, held directly rather than re-asked for.
+   *
+   * `read()` goes through the reader's refs, and React nulls those BEFORE passive effect
+   * cleanups run — so the one teardown that matters most for memory, the reader unmounting
+   * mid-turn, reached a `read()` that returned null and freed nothing. (Switching the page-turn
+   * animation off `book` unmounts the layer element the same way.) Remembering the node makes
+   * teardown independent of whether the reader is still reachable.
+   */
+  let sceneLayer: HTMLElement | null = null;
 
   const clear = (): void => {
     if (timer) {
@@ -373,10 +411,11 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
     }
     unwatchFaces(flip);
     flip = null;
-    const r = read();
-    if (r) {
-      r.layer.replaceChildren();
-      r.layer.style.display = "none";
+    const layer = read()?.layer ?? sceneLayer;
+    sceneLayer = null;
+    if (layer) {
+      dropScene(layer);
+      layer.style.display = "none";
     }
   };
 
@@ -481,7 +520,12 @@ export const createPageTurn = (read: () => FlipReader | null): PageTurn => {
       width: `${w}px`,
       height: `${h}px`,
     } as CSSProperties);
-    r.layer.replaceChildren();
+    // Whatever scene was here (an abandoned turn, or one landed without a clear) goes with its
+    // pixels — arming the next turn is the other place clones are dropped.
+    dropScene(r.layer);
+    // Remember where this scene lives, so tearing it down never depends on the reader's refs
+    // still being readable (see sceneLayer).
+    sceneLayer = r.layer;
 
     const under = document.createElement("div");
     Object.assign(under.style, { position: "absolute", inset: "0" } as CSSProperties);

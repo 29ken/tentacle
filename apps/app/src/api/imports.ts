@@ -8,8 +8,7 @@
  * already works on a LibraryScore works on it.
  */
 
-import { apiBaseUrl, type LibraryScore } from "./client.ts";
-import { getToken } from "../state/secureToken.ts";
+import { apiBaseUrl, authToken, type LibraryScore } from "./client.ts";
 
 /** Upload a MusicXML/.mxl file and get back a real LibraryScore. Signed-in only —
  *  an import belongs to someone. */
@@ -17,7 +16,7 @@ export async function importScore(
   file: File,
   meta?: { title?: string; composer?: string; instrument?: string },
 ): Promise<LibraryScore> {
-  const token = await getToken();
+  const token = await authToken();
   if (!token) throw new Error("Sign in to import a score.");
 
   const form = new FormData();
@@ -50,7 +49,7 @@ export async function importScore(
  *  still works, it just doesn't show a section that isn't yours to see. */
 export async function listImports(): Promise<LibraryScore[]> {
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return [];
     const res = await fetch(`${apiBaseUrl()}/library/imports`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -63,7 +62,7 @@ export async function listImports(): Promise<LibraryScore[]> {
 }
 
 export async function deleteImport(extId: string): Promise<boolean> {
-  const token = await getToken();
+  const token = await authToken();
   if (!token) return false;
   const res = await fetch(`${apiBaseUrl()}/library/imports/${encodeURIComponent(extId)}`, {
     method: "DELETE",

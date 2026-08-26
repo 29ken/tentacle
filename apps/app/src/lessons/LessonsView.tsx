@@ -103,6 +103,58 @@ function ProcessingProgress({ progress }: { progress: LessonProgress | null }) {
 }
 
 /**
+ * Where a lesson actually goes, said plainly, before anything is recorded.
+ *
+ * A lesson is not a practice take. It records a SECOND PERSON — the teacher, and in a school
+ * setting often a child — and the audio does not stay on the phone: it is uploaded to Tentacle's
+ * server, sent to a transcription provider, and the resulting transcript is sent to an AI
+ * provider to be summarised. Nothing is redacted on the way. The person who taps Record is the
+ * only one who ever sees a screen about it, so the least this can do is say what happens and
+ * name who receives it.
+ *
+ * Truthful rather than reassuring: it claims no retention limit, because Tentacle sets none at
+ * the providers, and promises no deletion it cannot perform.
+ */
+function ProcessingNotice() {
+  return (
+    <div
+      style={{
+        border: "1px solid var(--rule, #d8d8d8)",
+        borderRadius: 10,
+        padding: 12,
+        display: "grid",
+        gap: 6,
+      }}
+    >
+      <strong style={{ fontSize: 14 }}>Where this recording goes</strong>
+      <ul className="hint" style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 4 }}>
+        <li>
+          The audio is uploaded to Tentacle&rsquo;s server and sent to a speech-to-text provider
+          (Gladia) to be transcribed. Tentacle does not keep the audio itself.
+        </li>
+        <li>
+          The transcript — every word spoken in the lesson — is then sent to an AI provider
+          (Google Gemini or Anthropic Claude) to write the summary and practice list.
+        </li>
+        <li>
+          Both are companies outside Tentacle, and the processing may happen outside your
+          country. They hold and delete data under their own policies, not Tentacle&rsquo;s, and
+          nothing is edited or bleeped out first.
+        </li>
+        <li>
+          Tentacle&rsquo;s server keeps the transcript with the job for about a day so it can be
+          delivered and paid for, then drops it.
+        </li>
+        <li>
+          The finished lesson, its transcript and the recording itself are stored on this device
+          under your account; deleting the lesson deletes all three here.
+        </li>
+      </ul>
+    </div>
+  );
+}
+
+/**
  * Lesson-day awareness: on the day itself, a nudge to record (the recorder is
  * useless if you forget it exists at 4pm on Tuesday); in the run-up, what's
  * still owed from the last lesson.
@@ -143,6 +195,12 @@ export function LessonsView() {
   // reload, so a lesson lost to a crash is still recoverable next launch.
   const pending = useLessons((s) => s.pending);
   const setPending = useLessons((s) => s.setPending);
+  // Null until this account has been told where lesson audio goes and confirmed that
+  // everyone in the room agreed to it. Nothing may be uploaded before then.
+  const processingAcceptedAt = useLessons((s) => s.processingAcceptedAt);
+  const acceptProcessing = useLessons((s) => s.acceptProcessing);
+  /** The tick in the first-use gate. Session-only: it is the ACCEPTANCE that persists. */
+  const [agreed, setAgreed] = useState(false);
   // The app language the student reads in — the summary is written in it, no matter
   // what language the teacher taught in (transcription still follows `langs`).
   const locale = useLocale((s) => s.locale);
@@ -274,6 +332,21 @@ export function LessonsView() {
     setError(null);
   }
 
+  /** Nothing may start until the first-use question has an answer. */
+  const blockedUntilAgreed = processingAcceptedAt === null && !agreed;
+
+  /**
+   * Start a lesson, recording the acceptance on the way through.
+   *
+   * The acceptance is written HERE rather than when the box is ticked: ticking is not
+   * consent until they act on it, and a tick they then cancelled must not count.
+   */
+  const proceed = (run: () => void): void => {
+    acceptProcessing();
+    setAgreed(false);
+    run();
+  };
+
   async function stopAndProcess() {
     const blob = await recorder.stop();
     if (blob) {
@@ -326,12 +399,27 @@ export function LessonsView() {
 
   // A file shared into the app (Voice Memos / Files / Photos — see useSharedImport)
   // arrives here as a pending share; import it as a lesson, then clear it.
+  //
+  // This path never passes the setup screen, so it is the one way audio could reach the
+  // providers with the first-use question unanswered. When it has no answer yet the file is
+  // SAVED but not sent: it becomes a pending recording, and the unfinished-lesson card below
+  // asks the question before anything is uploaded.
+  //
+  // Saved rather than held in memory, because by the time we see it the iOS Inbox copy has
+  // already been deleted (state/useSharedImport) — this File is the only one left, and a Back
+  // tap while it sat in component state would have destroyed a lesson. Same rule as the
+  // recorder: get it onto disk first, ask questions second.
   const sharedFile = usePendingShare((s) => s.file);
   const clearShare = usePendingShare((s) => s.set);
   useEffect(() => {
     if (!sharedFile) return;
     clearShare(null);
-    void ingest(sharedFile, (sharedFile.name.split(".").pop() || "m4a").toLowerCase());
+    const ext = (sharedFile.name.split(".").pop() || "m4a").toLowerCase();
+    if (useLessons.getState().processingAcceptedAt === null) {
+      void preserve(sharedFile, ext);
+      return;
+    }
+    void ingest(sharedFile, ext);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- ingest/clearShare stable
   }, [sharedFile]);
 
@@ -405,14 +493,40 @@ export function LessonsView() {
               Your summary is written in {localeName} — the language you set in Tentacle —
               even if the lesson is taught in another. Change it in Settings → Language.
             </p>
+
+            <ProcessingNotice />
+            {processingAcceptedAt === null && (
+              // The FIRST lesson on this account stops for an answer. Recording a lesson
+              // captures someone else's voice and sends it to companies they have never
+              // heard of, and in many places all parties must agree to being recorded —
+              // which is a question only the person in the room can answer.
+              <label
+                style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 14 }}
+              >
+                <input
+                  type="checkbox"
+                  checked={agreed}
+                  onChange={(e) => setAgreed(e.target.checked)}
+                  style={{ marginTop: 3 }}
+                />
+                <span>
+                  Everyone being recorded — your teacher included — has agreed to this lesson
+                  being recorded, uploaded and transcribed. If anyone is under 18, their
+                  parent or guardian has agreed.
+                </span>
+              </label>
+            )}
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               {setup === "record" ? (
                 <button
                   className="primary"
-                  onClick={() => {
-                    setSetup(null);
-                    void recorder.start();
-                  }}
+                  disabled={blockedUntilAgreed}
+                  onClick={() =>
+                    proceed(() => {
+                      setSetup(null);
+                      void recorder.start();
+                    })
+                  }
                 >
                   Start recording
                 </button>
@@ -423,19 +537,25 @@ export function LessonsView() {
                 <>
                   <button
                     className="primary"
-                    onClick={() => {
-                      setSetup(null);
-                      void importVideo();
-                    }}
+                    disabled={blockedUntilAgreed}
+                    onClick={() =>
+                      proceed(() => {
+                        setSetup(null);
+                        void importVideo();
+                      })
+                    }
                   >
                     Video from Photos
                   </button>
                   <button
                     className="primary"
-                    onClick={() => {
-                      setSetup(null);
-                      fileRef.current?.click();
-                    }}
+                    disabled={blockedUntilAgreed}
+                    onClick={() =>
+                      proceed(() => {
+                        setSetup(null);
+                        fileRef.current?.click();
+                      })
+                    }
                   >
                     Audio file
                   </button>
@@ -443,15 +563,28 @@ export function LessonsView() {
               ) : (
                 <button
                   className="primary"
-                  onClick={() => {
-                    setSetup(null);
-                    fileRef.current?.click();
-                  }}
+                  disabled={blockedUntilAgreed}
+                  onClick={() =>
+                    proceed(() => {
+                      setSetup(null);
+                      fileRef.current?.click();
+                    })
+                  }
                 >
                   Choose a file
                 </button>
               )}
-              <button className="chip" onClick={() => setSetup(null)}>Cancel</button>
+              <button
+                className="chip"
+                onClick={() => {
+                  // A tick they backed out of is not an answer — it must not carry over to the
+                  // next thing that asks.
+                  setAgreed(false);
+                  setSetup(null);
+                }}
+              >
+                Cancel
+              </button>
             </div>
           </div>
         )}
@@ -490,9 +623,11 @@ export function LessonsView() {
             {error}
           </p>
         )}
-        {/* The recording outlived a failed transcript — offer it back rather than
-            telling the user to "try again" with nothing to try. */}
-        {pending && !processing && (
+        {/* The recording outlived a failed transcript — offer it back rather than telling the
+            user to "try again" with nothing to try. Hidden while the setup step is open: both
+            can carry the consent gate, and one tick must not answer for two different
+            recordings. */}
+        {pending && !processing && setup === null && (
           <div
             style={{
               margin: "10px 0 0",
@@ -509,8 +644,34 @@ export function LessonsView() {
               {pending.sizeBytes > 0 ? ` (${(pending.sizeBytes / 1e6).toFixed(1)} MB)` : ""} — it
               just never got a transcript.
             </span>
+            {processingAcceptedAt === null && (
+              // "Finish processing" uploads, and it does not pass the setup screen — so a
+              // recording captured BEFORE any of this shipped would otherwise be sent with the
+              // question never asked. The recording is already on the device either way; what
+              // is being agreed to here is sending it on.
+              <>
+                <ProcessingNotice />
+                <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 14 }}>
+                  <input
+                    type="checkbox"
+                    checked={agreed}
+                    onChange={(e) => setAgreed(e.target.checked)}
+                    style={{ marginTop: 3 }}
+                  />
+                  <span>
+                    Everyone in this recording agreed to it being uploaded and transcribed. If
+                    anyone is under 18, their parent or guardian has agreed.
+                  </span>
+                </label>
+              </>
+            )}
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <button type="button" className="primary" onClick={() => void retryPending()}>
+              <button
+                type="button"
+                className="primary"
+                disabled={blockedUntilAgreed}
+                onClick={() => proceed(() => void retryPending())}
+              >
                 Finish processing
               </button>
               <button type="button" onClick={() => void discardPending()}>
