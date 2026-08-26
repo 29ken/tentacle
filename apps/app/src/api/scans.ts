@@ -1,7 +1,6 @@
 import { Capacitor } from "@capacitor/core";
 import { Directory, Filesystem } from "@capacitor/filesystem";
-import { apiBaseUrl } from "./client.ts";
-import { getToken } from "../state/secureToken.ts";
+import { apiBaseUrl, authToken } from "./client.ts";
 
 /**
  * Scan PDF sync (`/library/scans`).
@@ -40,7 +39,7 @@ export interface ScanIndex {
  *  remote half" case — signed out, offline, or a server without scan storage. */
 export async function listScans(): Promise<ScanIndex | null> {
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return null;
     const res = await fetch(`${apiBaseUrl()}/library/scans`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -67,7 +66,7 @@ export type UploadResult = "ok" | "quota" | "too-big" | "unavailable" | "failed"
 export async function uploadScan(scanId: string, bytes: Uint8Array): Promise<UploadResult> {
   let token: string | null;
   try {
-    token = await getToken();
+    token = await authToken();
   } catch {
     return "unavailable";
   }
@@ -97,7 +96,7 @@ export async function uploadScan(scanId: string, bytes: Uint8Array): Promise<Upl
 /** Drop this account's stored copy (the file on whichever device holds it is untouched). */
 export async function deleteScan(scanId: string): Promise<boolean> {
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return false;
     const res = await fetch(`${apiBaseUrl()}/library/scans/${encodeURIComponent(scanId)}`, {
       method: "DELETE",
@@ -129,7 +128,7 @@ export type FetchedScan =
 export async function fetchScan(scanId: string): Promise<FetchedScan | null> {
   let token: string | null;
   try {
-    token = await getToken();
+    token = await authToken();
   } catch {
     return null;
   }
