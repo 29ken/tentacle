@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSPr
 import { createPortal } from "react-dom";
 import { base64FromBytes, hashBytes, useImports } from "../state/useImports.ts";
 import { loadPdf, type PdfDoc } from "./pdfjs.ts";
+import { discardCanvas, discardCanvasesIn } from "./canvasMemory.ts";
 import { askSheetName } from "./nameOnSave.ts";
 import { jpegPagesToPdf, type JpegPage } from "./scan/pdfEncode.ts";
 import { PageOrganizer, type PageOp } from "./reader/PageOrganizer.tsx";
@@ -241,32 +242,6 @@ const DPR_CAP = 2;
  * cross it — and a slightly soft page beats no page at all.
  */
 const MAX_CANVAS_PX = 12_000_000;
-/**
- * Hand a discarded canvas's backing store back to the system, NOW.
- *
- * THE CRASH THIS FIXES. On iOS a canvas that is merely detached from the document keeps its
- * full backing store until the JavaScript GC gets round to it — and in WKWebView that is far
- * later than the jetsam killer, which counts the memory immediately. Repeated zoom cycles on
- * one page churn through canvases (each pinch cancels the in-flight renders, each release
- * shrinks a page to a placeholder), so a reader who zoomed in and out a few times and then
- * turned the page had ~15 orphaned ~20MB canvases still charged against the tab. Setting both
- * dimensions to 0 frees the buffer synchronously; it is the documented way to do this and the
- * only lever a web page has.
- *
- * Safe unconditionally because every caller has ALREADY removed the canvas from the DOM (or
- * never attached it) and holds no other reference. The one hazard it creates — encoding a
- * canvas that has since been zeroed — is guarded at the encode site with `isConnected`.
- */
-const discardCanvas = (c: HTMLCanvasElement | null | undefined): void => {
-  if (!c) return;
-  c.width = 0;
-  c.height = 0;
-};
-/** Zero every canvas under a node before it is detached — see `discardCanvas`. */
-const discardCanvasesIn = (node: Element | null | undefined): void => {
-  if (!node) return;
-  node.querySelectorAll("canvas").forEach((c) => discardCanvas(c as HTMLCanvasElement));
-};
 /**
  * Does this canvas still hold real pixels?
  *
@@ -856,6 +831,17 @@ export function PdfReader({
    */
   const zoomRef = useRef<ZoomState>({ ...ZOOM_IDENTITY });
   const screensRef = useRef<HTMLDivElement[]>([]);
+  /**
+   * The screen currently carrying a transform, or null at fit.
+   *
+   * The invariant above — "only the screen on view is ever zoomed" — holds for GESTURES, because
+   * scrolling is locked off fit. It does not hold for a programmatic jump: the filmstrip, a
+   * bookmark and a recording all scroll the host directly, which moves the reader out from under
+   * a transformed screen and leaves it stranded at 2.5× where nothing can find it again. So the
+   * transform's owner is remembered rather than re-derived from the scroll position, which by
+   * then describes somewhere else entirely.
+   */
+  const zoomedScreenRef = useRef<HTMLDivElement | null>(null);
   /** Live pointers by id — a MAP, not an assumed pair, so a stray third finger can't corrupt
    *  the pinch (two of them drive it; the rest are simply tracked). */
   const pointersRef = useRef<Map<number, ZoomVec>>(new Map());
@@ -1496,6 +1482,9 @@ export function PdfReader({
     }
     zoomRef.current = { ...ZOOM_IDENTITY };
     gestureScreenRef.current = null;
+    // The screens themselves are about to be replaced, so the one that held the transform is gone
+    // with them — forget it rather than leave a detached element to be reset later.
+    zoomedScreenRef.current = null;
     // A relayout throws away every wrapper, so any in-flight gesture/stroke is over — clear the
     // guards so the fresh reconcile below is not blocked and a half-drawn stroke can't commit
     // against a page that no longer exists.
@@ -2086,6 +2075,11 @@ export function PdfReader({
   const goToPage = (n: number, warp = false): void => {
     const host = hostRef.current;
     if (!host) return;
+    // Fit FIRST, and here rather than at the four call sites, so every programmatic jump — the
+    // filmstrip, a bookmark, a recording, and whatever is added next — is covered by construction.
+    // Before the scroll on purpose: the flip below clones the pages it is turning, and a clone
+    // taken while the screen is transformed carries the zoom into the leaf.
+    resetZoomToFit();
     settleTargetRef.current = null;
     const step = screenSizeRef.current || 0;
     if (!(step > 0)) return;
@@ -4491,14 +4485,48 @@ export function PdfReader({
     if (isZoomed(next) || next.tx !== 0 || next.ty !== 0) {
       screen.style.transformOrigin = "0 0";
       screen.style.transform = `translate(${next.tx}px, ${next.ty}px) scale(${next.scale})`;
+      // Written here, where the transform is, so "which screen is off fit" is a fact rather than
+      // an inference from the scroll offset (see zoomedScreenRef).
+      zoomedScreenRef.current = screen;
     } else {
       screen.style.transform = "";
       screen.style.transformOrigin = "";
+      if (zoomedScreenRef.current === screen) zoomedScreenRef.current = null;
     }
     setScrollLocked((was) => {
       const now = isZoomed(next);
       return was === now ? was : now;
     });
+  };
+
+  /**
+   * Put the reader back to fit, wherever the zoom happens to be sitting.
+   *
+   * NAVIGATION IS NOT A GESTURE, and that is the whole point. A pinch can leave the reader zoomed
+   * because scrolling is locked off fit, so the transformed screen stays the screen on view. A
+   * filmstrip tap, a bookmark or a recording scrolls the host *directly*, straight past that lock:
+   * without this the source screen keeps its 2.5×, `scrollLocked` stays true (so swipes no longer
+   * turn pages, `touch-action` being none), and the destination is shown fit while the zoom state
+   * still claims 2.5× — so the next single touch slams it to 2.5× at the old offset. A double-tap
+   * dug the reader out; nothing else did.
+   *
+   * Resets the screen that actually holds the transform, not the one the scroll offset implies —
+   * after a jump those are different screens, which is how the stale one got stranded.
+   */
+  const resetZoomToFit = (): void => {
+    const stale = zoomedScreenRef.current;
+    const atFit = !isZoomed(zoomRef.current) && zoomRef.current.tx === 0 && zoomRef.current.ty === 0;
+    if (atFit && !stale) return;
+    const screen = stale ?? screenOnView();
+    if (screen) {
+      applyZoom(screen, { ...ZOOM_IDENTITY });
+    } else {
+      // No screen to write to (mid-rebuild): the state still has to come back to fit, or the
+      // reader stays locked against a transform nothing is showing.
+      zoomRef.current = { ...ZOOM_IDENTITY };
+      setScrollLocked((was) => (was ? false : was));
+    }
+    zoomedScreenRef.current = null;
   };
 
   /**
