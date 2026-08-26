@@ -857,7 +857,17 @@ export function useLiveScore(): UseLiveScore {
       void ctx.resume();
 
       try {
-        await pitch.start();
+        const micLive = await pitch.start();
+        // Stopped while the mic was opening (Reset, or Reset then Play): the run that owns
+        // `timelineRef` now is not this one — the mic is its, or stop() already released
+        // it. A superseded run must not touch pitch or the phase from here on.
+        if (timelineRef.current !== timeline) {
+          void ctx.close();
+          return;
+        }
+        // The mic did not come up (denied, failed): a run that counts in over a dead mic
+        // hears silence, grades every note missing and logs a 0 into history. Abort.
+        if (!micLive) throw new Error("microphone did not start");
 
       // Defense-in-depth headphone gate. The settings UI already blocks the guide
       // when it knows we're on the speaker, but re-check the live route here, at the
@@ -891,8 +901,10 @@ export function useLiveScore(): UseLiveScore {
         // indicator + battery drain) until a later run replaces it.
         if (timelineRef.current !== timeline) {
           acc.dispose();
-          stopPitch();
           void ctx.close();
+          // NOT stopPitch(): the stop() that replaced us already released the mic this run
+          // opened, and if a new run has started since, the live mic is THAT run's — stopping
+          // it here is what left a Reset+Play retry counting in over silence.
           return;
         }
         accRef.current = acc;
@@ -912,6 +924,9 @@ export function useLiveScore(): UseLiveScore {
         // forever with the mic ALREADY OPEN and no rAF running — a frozen count-in that
         // only Reset escaped. Release everything and go back to idle.
         void ctx.close();
+        // …unless this run was superseded mid-await: the newer run owns the mic and the
+        // phase, and releasing either here would tear down ITS run instead.
+        if (timelineRef.current !== timeline) return;
         stopPitch();
         sync({ phase: "idle", index: -1, countdown: 0, beat: -1, partial: false, rhythm: null });
       }

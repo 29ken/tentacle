@@ -169,7 +169,22 @@ def _read_audio(path: str):
         return np.asarray(y[:limit], dtype=np.float32), int(sr)
 
     try:
-        y, sr = sf.read(path, dtype="float32", always_2d=False)
+        # Cap the read AT THE SOURCE, not after: a ~1KB FLAC/OGG can advertise
+        # billions of near-silence frames, and an unbounded sf.read materialises
+        # them all (GBs) before _capped ever slices. sf.info reads only the
+        # header, so the decode itself is what gets bounded — same contract as
+        # the ffmpeg `-t` and librosa `duration=` tiers. The header's rate and
+        # channel count are untrusted too, so bound total SAMPLES, not seconds
+        # (a claimed 1MHz x 8ch file must not multiply the cap away).
+        info = sf.info(path)
+        max_samples = 192_000 * MAX_DECODE_SECONDS
+        frames = min(
+            int(info.samplerate) * MAX_DECODE_SECONDS,
+            max_samples // max(1, int(info.channels)),
+        )
+        if frames <= 0:
+            raise ValueError(f"unusable sample rate {info.samplerate}")
+        y, sr = sf.read(path, dtype="float32", always_2d=False, frames=frames)
         if getattr(y, "ndim", 1) > 1:
             y = y.mean(axis=1)
         return _capped(y, sr)

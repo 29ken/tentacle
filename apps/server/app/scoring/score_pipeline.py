@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import math
 import os
 import re
 import threading
@@ -32,6 +33,13 @@ from music21 import (
 from music21 import pitch as m21pitch
 
 from .contract import ExpectedNote
+
+# The longest score span /analyze will accept, in beats. Uploaded MusicXML is a
+# trust boundary: a single crafted quarterLength (1e8, inf, nan) sizes every
+# downstream beat grid (np.arange in scoring/analysis) into a multi-GB
+# allocation. ~40 minutes of music even at 240 bpm — nothing real gets near it,
+# and a take is capped at MAX_DECODE_SECONDS regardless.
+MAX_SCORE_BEATS = 10_000.0
 
 # music21's converter.parse is the expensive step (hundreds of ms for a real
 # piece), and one request used to trigger it up to three times for the SAME file
@@ -399,6 +407,21 @@ def _parse_score_uncached(
                 )
             )
             idx += 1
+
+    # Validate what the upload claims before anything downstream sizes an array
+    # by it (see MAX_SCORE_BEATS). Raising here surfaces as the route's 400
+    # ("couldn't read that score"), not a 500.
+    span = 0.0
+    for n in expected:
+        if (
+            not (math.isfinite(n.beat_start) and math.isfinite(n.duration_beats))
+            or n.beat_start < 0
+            or n.duration_beats < 0
+        ):
+            raise ValueError(f"unplayable note timing at note {n.index}")
+        span = max(span, n.beat_start + n.duration_beats)
+    if span > MAX_SCORE_BEATS:
+        raise ValueError(f"score spans {span:.0f} beats — too long to analyze")
 
     if annotate_expressive:
         _annotate_leading_tones(score, expected)

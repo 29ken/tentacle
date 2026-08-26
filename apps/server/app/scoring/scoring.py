@@ -293,6 +293,8 @@ ANCHOR_TOL_FRAC = 0.6
 # Pitch-warp (DTW) knobs.
 WARP_HOP_BEATS = 0.25       # score sampled this fine → warp resolves sub-beat rubato
 WARP_MAX_FRAMES = 1500      # cap performed frames so the ref x perf DTW stays bounded
+WARP_MAX_BEATS = 4096       # cap the REFERENCE side too — its frame count is total_beats /
+                            # WARP_HOP_BEATS, sized directly by the (untrusted) score
 WARP_MIN_POINTS = 12        # too short a contour to warp — keep the onset/grid windows
 # If more than this share of the aligned frames disagree on pitch class, the take
 # doesn't resemble the score (wrong piece / unusable audio): don't trust the warp.
@@ -358,6 +360,15 @@ def _pitch_warp(expected, bpm, points):
         return None
     starts_b = [n.beat_start for n in expected]
     total_beats = max(n.beat_start + n.duration_beats for n in expected)
+    # The parser rejects absurd spans (score_pipeline.MAX_SCORE_BEATS), but the
+    # grid below allocates proportionally to total_beats, so keep a local ceiling
+    # for any caller that arrives with unvalidated notes: one crafted-MusicXML
+    # quarterLength of 1e8 would otherwise turn np.arange + np.zeros((13, len))
+    # into a multi-GB allocation. A take is capped at MAX_DECODE_SECONDS anyway,
+    # so past this there is nothing to align — same answer as any other
+    # unwarpable contour.
+    if not math.isfinite(total_beats) or total_beats > WARP_MAX_BEATS:
+        return None
 
     # Reference contour: one chroma frame per WARP_HOP_BEATS of score time. Row 12 is
     # a "silence" class so rests/gaps align to unvoiced audio (and cosine is defined).

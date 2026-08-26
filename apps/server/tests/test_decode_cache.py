@@ -106,3 +106,14 @@ def test_empty_audio_is_safe(monkeypatch, tmp_path):
     assert ap.audio_quality(wav) == ["The recording is empty."]
     trimmed, _sr = ap.load_trimmed(wav)
     assert trimmed.size == 0
+
+
+def test_soundfile_tier_caps_decode_at_the_source(monkeypatch, tmp_path):
+    """The duration cap must bound what sf.read DECODES, not just slice afterwards —
+    a small FLAC advertising billions of frames would otherwise materialise fully."""
+    monkeypatch.setattr(ap, "MAX_DECODE_SECONDS", 1)
+    wav = str(tmp_path / "long.wav")
+    _write_take(wav, sr=48000, lead_s=0.0, tone_s=3.0)
+    y, sr = ap._read_audio(wav)
+    assert sr == 48000
+    assert len(y) <= 48000  # 1s cap on a 3s file
