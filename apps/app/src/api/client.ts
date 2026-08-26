@@ -51,18 +51,34 @@ export function defaultApiBaseUrl(): string {
   return DEFAULT_BASE_URL;
 }
 
+/** A dotted-quad IPv4 literal, and nothing else. */
+const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
 /** Hosts that are local-dev, not "credentials over the open internet": loopback,
- *  mDNS (*.local), RFC1918 private ranges, link-local, and Tailscale's CGNAT range. */
+ *  mDNS (*.local), RFC1918 private ranges, link-local, and Tailscale's CGNAT range.
+ *
+ *  The private-range tests apply ONLY to an IPv4 literal. They used to be prefix
+ *  matches against the raw hostname, so a registerable DOMAIN starting with those
+ *  digits — `10.example.com`, `192.168.example.com` — read as LAN and turned this
+ *  guard off. That is precisely the case it exists to catch: a base URL someone
+ *  was talked into pasting into Settings. A name is never a private address, so
+ *  anything that is not a dotted quad falls through. */
 function isLocalHost(host: string): boolean {
   const h = host.toLowerCase();
-  if (h === "localhost" || h === "127.0.0.1" || h === "::1") return true;
+  if (h === "localhost" || h === "::1") return true;
   if (h.endsWith(".local") || h.endsWith(".localhost")) return true;
+
+  const m = IPV4.exec(h);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  if ([a, b, Number(m[3]), Number(m[4])].some((n) => n > 255)) return false;
   return (
-    /^10\./.test(h) ||
-    /^192\.168\./.test(h) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
-    /^169\.254\./.test(h) ||
-    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h)
+    a === 127 || // loopback — all of 127/8, not just 127.0.0.1
+    a === 10 ||
+    (a === 192 && b === 168) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 169 && b === 254) ||
+    (a === 100 && b >= 64 && b <= 127) // Tailscale CGNAT
   );
 }
 

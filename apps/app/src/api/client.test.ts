@@ -27,6 +27,33 @@ describe("isCleartextBase", () => {
     expect(isCleartextBase("http://203.0.113.7:8000")).toBe(true);
     expect(isCleartextBase("http://172.32.0.1")).toBe(true); // just outside RFC1918
   });
+
+  it("does not read a DOMAIN starting with private-range digits as LAN", () => {
+    // The ranges were prefix-matched against the raw hostname, so every one of
+    // these — all registerable — disabled the guard on the one path it protects:
+    // a base URL someone was talked into pasting into Settings.
+    for (const u of [
+      "http://10.example.com",
+      "http://192.168.example.com",
+      "http://172.16.example.com",
+      "http://169.254.example.com",
+      "http://100.64.example.com",
+      "http://127.0.0.1.example.com",
+    ]) {
+      expect(isCleartextBase(u)).toBe(true);
+    }
+  });
+
+  it("still exempts the whole loopback block and octet-exact ranges", () => {
+    expect(isCleartextBase("http://127.0.0.2:8000")).toBe(false);
+    expect(isCleartextBase("http://172.16.0.1")).toBe(false);
+    expect(isCleartextBase("http://172.31.255.254")).toBe(false);
+    // An out-of-range octet never reaches the range check: the URL parser
+    // rejects `10.999.0.1` as a host outright, which lands on the unparseable
+    // branch above. The octet bound in isLocalHost is belt-and-braces for any
+    // caller that hands it a hostname it did not get from `new URL`.
+    expect(isCleartextBase("http://10.999.0.1")).toBe(false);
+  });
   it("is safe on garbage input", () => {
     expect(isCleartextBase("not a url")).toBe(false);
   });
