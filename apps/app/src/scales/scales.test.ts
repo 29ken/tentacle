@@ -18,6 +18,23 @@ describe("buildScale", () => {
     for (let i = 1; i < notes.length; i++) expect(notes[i].midi).toBeGreaterThan(notes[i - 1].midi);
   });
 
+  it("C-sharp major spells B-sharp, not a triple flat", () => {
+    // Regression: `(pc - naturalPc + 6) % 12` goes negative for B-sharp (0 - 11 + 6),
+    // and JS keeps the dividend's sign — so alter came out -11 and the octave with
+    // it, mangling the leading tone of every C-sharp-rooted scale.
+    const notes = buildScale(rootByName("C\u266f"), scaleTypeById("ionian"), 4, 1);
+    expect(notes.map((n) => n.display)).toEqual([
+      "C\u266f4", "D\u266f4", "E\u266f4", "F\u266f4", "G\u266f4", "A\u266f4", "B\u266f4", "C\u266f5",
+    ]);
+    const leadingTone = notes[6];
+    expect(leadingTone.step).toBe("B");
+    expect(leadingTone.alter).toBe(1);
+    expect(leadingTone.octave).toBe(4);
+    // B-sharp 4 sounds as C5.
+    expect(leadingTone.midi).toBe(midiFromName("C5"));
+    for (let i = 1; i < notes.length; i++) expect(notes[i].midi).toBeGreaterThan(notes[i - 1].midi);
+  });
+
   it("A major spells three sharps (C#, F#, G#), one letter per degree", () => {
     const notes = buildScale(rootByName("A"), scaleTypeById("ionian"), 4, 1);
     expect(notes.map((n) => n.display)).toEqual([

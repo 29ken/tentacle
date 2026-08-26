@@ -37,6 +37,13 @@ export interface UsePracticeSession extends PracticeState {
   stop: () => void;
 }
 
+/** Longest gap one reading may bank as practice time. Readings land ~21ms apart,
+ *  so a gap past this means frames STOPPED arriving (backgrounding, GC, a stalled
+ *  worklet) and we did not observe the player through it — without the clamp the
+ *  whole stall was added at once and a two-second hold "completed" on the single
+ *  in-tune frame that followed it. */
+const MAX_FRAME_MS = 250;
+
 export function usePracticeSession(): UsePracticeSession {
   const drillRef = useRef<Drill | null>(null);
   const indexRef = useRef(0);
@@ -99,7 +106,8 @@ export function usePracticeSession(): UsePracticeSession {
       if (drillRef.current === null) return;
       const d = drillRef.current;
       const now = performance.now();
-      const dt = lastTRef.current === null ? 0 : now - lastTRef.current;
+      const dt =
+        lastTRef.current === null ? 0 : Math.min(now - lastTRef.current, MAX_FRAME_MS);
       lastTRef.current = now;
 
       if (!r) {
