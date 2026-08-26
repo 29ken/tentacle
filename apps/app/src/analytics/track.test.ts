@@ -6,7 +6,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useAnalyticsPrefs } from "../state/useAnalyticsPrefs.ts";
-import { __resetAnalyticsForTest, flushAnalytics, track } from "./track.ts";
+import { __resetAnalyticsForTest, clearAnalyticsQueue, flushAnalytics, track } from "./track.ts";
+import { accountScope } from "../state/accountScope.ts";
 
 interface FetchCall {
   url: string;
@@ -43,6 +44,43 @@ afterEach(() => {
 });
 
 describe("track + flushAnalytics", () => {
+  it("holds a queue built before consent lapsed instead of uploading it", async () => {
+    const fetchFn = mockFetch();
+    track("app_open");
+    // Consent goes back to pending AFTER the event was queued — a re-prompt, or a
+    // fresh under-13 account. The enqueue gate has already been passed, so only a
+    // flush-time check can stop this going out.
+    useCommunityAuth.setState({ user: { consent_status: "pending" } as never });
+    await flushAnalytics();
+    expect(fetchFn).not.toHaveBeenCalled();
+
+    // Granted: the held events go out on the next flush, nothing lost.
+    useCommunityAuth.setState({ user: { consent_status: "granted" } as never });
+    await flushAnalytics();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(lastCall(fetchFn).body.events[0].name).toBe("app_open");
+  });
+
+  it("drops the queue when the active account changes", async () => {
+    const fetchFn = mockFetch();
+    track("practice_completed");
+    // Signing out and into another account must not carry the first account's
+    // events over to upload under the second account's bearer token.
+    accountScope.switchTo("alice");
+    accountScope.switchTo(null);
+    useCommunityAuth.setState({ token: "bobs-token" });
+    await flushAnalytics();
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("clearAnalyticsQueue empties a pending queue", async () => {
+    const fetchFn = mockFetch();
+    track("app_open");
+    clearAnalyticsQueue();
+    await flushAnalytics();
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
   it("flushes a tracked event to /analytics/events", async () => {
     const fetchFn = mockFetch();
     track("app_open", { boot: 1 });

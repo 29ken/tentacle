@@ -18,6 +18,7 @@ import { apiBaseUrl, isCleartextBase } from "../api/client.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useAnalyticsPrefs } from "../state/useAnalyticsPrefs.ts";
 import { canStore } from "../state/canStore.ts";
+import { accountScope } from "../state/accountScope.ts";
 
 /** The events worth measuring. Must stay a subset of the server's allow-list. */
 export type AnalyticsEvent =
@@ -148,6 +149,12 @@ export async function flushAnalytics(): Promise<void> {
     }
     return;
   }
+  // Consent is re-checked HERE, not only at enqueue: a queue built while consent
+  // stood can still be sitting there when the account's consent_status goes back
+  // to "pending" (a re-prompt, or a fresh under-13 account on this device). Hold
+  // rather than drop — the events are legitimately queued and consent may yet be
+  // granted; a real account change clears the queue outright (see below).
+  if (consentPending()) return;
   if (!queue.length) return;
   if (typeof navigator !== "undefined" && navigator.onLine === false) return;
   if (isCleartextBase()) return; // wait for an HTTPS (or local) base
@@ -176,6 +183,29 @@ export async function flushAnalytics(): Promise<void> {
     flushing = false;
   }
 }
+
+/**
+ * Drop anything still queued. The queue is deliberately NOT account-scoped — it
+ * is one device-wide buffer — so when the active account changes, whatever is in
+ * it belongs to the account that just left, and flushAnalytics would upload it
+ * under the NEXT account's bearer token. Signing out does not flush first: the
+ * token is already gone by then, so there is nothing to send it with. Losing a
+ * few unsent events is the same trade the opt-out path already makes.
+ */
+export function clearAnalyticsQueue(): void {
+  if (!queue.length) return;
+  queue = [];
+  saveQueue(queue);
+}
+
+// Fires on sign-in, sign-out and account switch, and only on a real scope change
+// (switchTo early-returns when the owner is unchanged), so a relaunch keeps the
+// offline queue intact. The queue holds no per-account state to re-read or merge,
+// so reload() clears and absorbAnon() is a no-op.
+accountScope.register({
+  reload: clearAnalyticsQueue,
+  absorbAnon: () => {},
+});
 
 /** Test-only: reset module state between cases. */
 export function __resetAnalyticsForTest(): void {
