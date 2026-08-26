@@ -52,36 +52,55 @@ jobs:
           THIS_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if [ -n "$HEAD_REPO" ] && [ "$HEAD_REPO" != "$THIS_REPO" ]; then
+          # Compared for EQUALITY, not "non-empty and different": a deleted fork reports an
+          # empty head repo, and the checkout below would still fetch refs/pull/N/merge — i.e.
+          # that fork's code — so treating empty as "same repo, allowed" is the wrong default.
+          if [ "$HEAD_REPO" != "$THIS_REPO" ]; then
             echo "::error::This PR comes from a fork ($HEAD_REPO). CI runs on a self-hosted"
             echo "::error::runner that executes PR code as a real user account, so fork PRs"
             echo "::error::are not run. Push the branch to $THIS_REPO, or see"
             echo "::error::docs/self-hosted-runner.md § Trust boundary."
+            echo "::error::(An empty head repo — a deleted fork — is refused for the same reason.)"
             exit 1
           fi
           echo "PR head is $THIS_REPO — same-repo, allowed."
-      # What a malicious PR could actually reach from this job. Existence only: never
-      # print a credential, only say that one is in range. A warning by default so it
-      # cannot wedge the queue, and a hard failure once the runner has been moved to an
-      # account of its own and TENTACLE_CI_REQUIRE_ISOLATION=1 is set on it — which is
-      # what turns this from a note into an invariant. See docs/self-hosted-runner.md.
+      # What a malicious PR could actually reach from this job. Existence only: never print a
+      # credential, only say that one is in range.
+      #
+      # Enforcement is opted into by a MARKER FILE on the host (~/.tentacle-ci-isolated), not an
+      # environment variable: this runner is installed as a launchd service, and its environment
+      # provably does not reach a step (see the Python note in the server job — .env is ignored
+      # in service mode and runsvc.sh exports only .path). A file is also the honest shape for
+      # the claim, since what is being asserted is a property of the machine.
+      #
+      # Warning-only until that file exists, so this can never wedge the queue on its own.
       - name: Report what this job can reach
         run: |
           set -uo pipefail
           exposed=""
-          for p in "$HOME/.ssh" "$HOME/.aws" "$HOME/.config/gh/hosts.yml" "$HOME/.docker/config.json"; do
-            [ -e "$p" ] && exposed="$exposed ~${p#$HOME}"
+          for p in "$HOME/.ssh" "$HOME/.aws" "$HOME/.config/gh/hosts.yml" \
+                   "$HOME/.docker/config.json" "$HOME/.npmrc" \
+                   "$RUNNER_DIR_CREDS" "$HOME/.config/gh/config.yml"; do
+            [ -n "$p" ] && [ -e "$p" ] && exposed="$exposed ~${p#$HOME}"
           done
+          claims_isolated=no
+          [ -e "$HOME/.tentacle-ci-isolated" ] && claims_isolated=yes
           if [ -z "$exposed" ]; then
-            echo "No developer credentials in this job's HOME."
+            echo "Nothing sensitive in this job's HOME (isolation marker: $claims_isolated)."
             exit 0
           fi
           echo "Reachable from PR-authored code in this job:$exposed"
-          if [ "${TENTACLE_CI_REQUIRE_ISOLATION:-0}" = "1" ]; then
-            echo "::error::TENTACLE_CI_REQUIRE_ISOLATION=1 but the runner's HOME still holds:$exposed"
+          if [ "$claims_isolated" = "yes" ] || [ "${TENTACLE_CI_REQUIRE_ISOLATION:-0}" = "1" ]; then
+            echo "::error::This runner is marked isolated, but its HOME still holds:$exposed"
+            echo "::error::Either move the runner to an account without them, or remove"
+            echo "::error::~/.tentacle-ci-isolated. See docs/self-hosted-runner.md § Trust boundary."
             exit 1
           fi
           echo "::warning::PR code runs with these in reach:$exposed — see docs/self-hosted-runner.md § Trust boundary."
+        env:
+          # The runner's OWN registration credentials: a PR that reads these can register or
+          # impersonate the runner. Named here rather than globbed so the check says what it means.
+          RUNNER_DIR_CREDS: ${{ runner.workspace }}/../../.credentials
       - uses: actions/checkout@v4
         with:
           # Need history back to the merge-base to diff against the PR target.
