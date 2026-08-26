@@ -74,6 +74,10 @@ export function parseRef(ref: string | undefined | null): ParsedRef {
     return id ? { kind: "builtin", scoreId: id } : null;
   }
 
+  // hasOwn, not a bare index: EXERCISE_ACTIVITY is a plain object, so a ref of
+  // "toString" or "constructor" resolved up the prototype chain to a FUNCTION,
+  // passed the truthy check, and was handed on as a launch target.
+  if (!Object.hasOwn(EXERCISE_ACTIVITY, r)) return null;
   const target = EXERCISE_ACTIVITY[r];
   return target ? { kind: "exercise", target } : null;
 }

@@ -559,8 +559,11 @@ def clear_projections(conn: db_pg.Conn, user_id: int) -> None:
 
 def delete_user_data(conn: db_pg.Conn, user_id: int) -> None:
     """Full erase for account deletion / privacy requests."""
+    # student_rebuild_jobs belongs here too: its rows carry user_id, so leaving
+    # them behind means an erased account is still named in the job table.
     for table in ("student_sessions", "student_skill_state", "student_skill_history",
                   "student_progress_snapshots", "student_hypotheses", "student_assignments",
                   "student_meta", "student_goals", "student_events",
-                  "student_teacher_notes", "student_recommendations"):
+                  "student_teacher_notes", "student_recommendations",
+                  "student_rebuild_jobs"):
         conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))  # noqa: S608
