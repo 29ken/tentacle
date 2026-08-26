@@ -13,9 +13,8 @@
  * server keeps the full payload for future re-analysis.
  */
 
-import { apiBaseUrl, isCleartextBase } from "./client.ts";
+import { apiBaseUrl, authToken, guardCleartext } from "./client.ts";
 import type { PerformanceReport } from "./client.ts";
-import { getToken } from "../state/secureToken.ts";
 import { cacheStudentEvents } from "../state/useStudentEvents.ts";
 
 export interface StudentAnalysisIn {
@@ -171,7 +170,7 @@ export interface StudentModelOut {
  */
 export async function fetchStudentModel(): Promise<StudentModelOut | null> {
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return null;
     const res = await fetch(`${apiBaseUrl()}/student/model`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -222,7 +221,7 @@ export interface DiagnosticInfo {
  *  they've got. null when signed out, offline, or a server without /student. */
 export async function fetchDiagnostic(): Promise<DiagnosticInfo | null> {
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return null;
     const res = await fetch(`${apiBaseUrl()}/student/diagnostic`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -264,7 +263,7 @@ export interface StudentDiagnosis {
  *  offline / older server. */
 export async function fetchDiagnosis(): Promise<StudentDiagnosis | null> {
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return null;
     const res = await fetch(`${apiBaseUrl()}/student/diagnosis`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -286,7 +285,7 @@ export async function setRecommendationStatus(
   status: "done" | "dismissed" | "open",
 ): Promise<boolean> {
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return false;
     const res = await fetch(`${apiBaseUrl()}/student/recommendations/${encodeURIComponent(id)}`, {
       method: "PATCH",
@@ -306,7 +305,7 @@ export async function setRecommendationStatus(
  */
 export async function setSkillFocusGoal(skillId: string, label: string): Promise<boolean> {
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return false;
     const res = await fetch(`${apiBaseUrl()}/student/goals`, {
       method: "POST",
@@ -333,7 +332,7 @@ export async function createStudentEvent(input: {
   target?: Record<string, unknown>;
 }): Promise<StudentEvent | null> {
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return null;
     const res = await fetch(`${apiBaseUrl()}/student/events`, {
       method: "POST",
@@ -359,7 +358,7 @@ export async function setStudentEventStatus(
   status: "active" | "done" | "abandoned",
 ): Promise<boolean> {
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return false;
     const res = await fetch(`${apiBaseUrl()}/student/events/${encodeURIComponent(eventId)}`, {
       method: "PATCH",
@@ -382,7 +381,7 @@ export interface SkillHistoryPoint {
  *  out / offline / older server. Feeds the profile screen's sparklines. */
 export async function fetchSkillHistory(skillId: string): Promise<SkillHistoryPoint[] | null> {
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return null;
     const res = await fetch(
       `${apiBaseUrl()}/student/skills/${encodeURIComponent(skillId)}/history`,
@@ -423,7 +422,7 @@ export async function fetchProgress(
   windowDays = PROGRESS_MAX_WINDOW_DAYS,
 ): Promise<StudentProgressReport | null> {
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return null;
     const days = Math.max(7, Math.min(PROGRESS_MAX_WINDOW_DAYS, Math.round(windowDays)));
     const res = await fetch(`${apiBaseUrl()}/student/progress?window_days=${days}`, {
@@ -480,7 +479,7 @@ export async function fetchStudentSessions(
   before?: string,
 ): Promise<StudentSessionRecord[] | null> {
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return null;
     const n = Math.max(1, Math.min(SESSIONS_PAGE, Math.round(limit)));
     const url =
@@ -559,7 +558,7 @@ export interface StudentPlanOut {
  */
 export async function fetchPracticePlan(minutes = 20): Promise<StudentPlanOut | null> {
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return null;
     const res = await fetch(
       `${apiBaseUrl()}/student/plan?minutes=${Math.max(5, Math.min(240, Math.round(minutes)))}`,
@@ -577,13 +576,7 @@ export async function postStudentSession(
   token: string,
   body: StudentSessionIn,
 ): Promise<StudentSessionOut> {
-  if (isCleartextBase()) {
-    // Same stance as community.ts: warn, don't block — LAN/Tailscale dev hosts
-    // are already exempted inside isCleartextBase.
-    console.warn(
-      "[tentacle] Sending a student session over cleartext http to a non-local host; use https.",
-    );
-  }
+  // The token was handed in (already guarded by authToken); nothing more to check here.
   const res = await fetch(`${apiBaseUrl()}/student/sessions`, {
     method: "POST",
     headers: {
@@ -604,6 +597,7 @@ export async function postStudentSession(
  *  Home skills card and Your-playing screen refetch empty on next view. Throws
  *  on any non-2xx so the caller can show an error. */
 export async function deleteStudentData(token: string): Promise<void> {
+  guardCleartext(); // the caller's token came from the auth store, not authToken()
   const res = await fetch(`${apiBaseUrl()}/student/data`, {
     method: "DELETE",
     headers: { Authorization: `Bearer ${token}` },
@@ -661,7 +655,7 @@ export interface StudioSessionSummary {
 export async function recordStudioSession(s: StudioSessionSummary): Promise<boolean> {
   if (!(s.durationMinutes > 0)) return false;
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return false;
     const metadata: Record<string, unknown> = {};
     if (s.tools?.length) metadata.tools = s.tools;
@@ -691,7 +685,7 @@ export async function recordStudioSession(s: StudioSessionSummary): Promise<bool
  */
 export async function recordAnalyzedTake(take: AnalyzedTake): Promise<boolean> {
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return false; // signed-out practice stays local-only
     await postStudentSession(token, {
       started_at: new Date().toISOString(),
@@ -741,7 +735,7 @@ export interface BowTake {
 export async function recordBowTake(t: BowTake): Promise<boolean> {
   if (!(t.bow >= 0) || !(t.soundingSeconds > 0)) return false; // nothing worth seeding
   try {
-    const token = await getToken();
+    const token = await authToken();
     if (!token) return false; // signed-out practice stays local-only
     await postStudentSession(token, {
       started_at: new Date().toISOString(),
