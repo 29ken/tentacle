@@ -651,8 +651,34 @@ export function LessonsView() {
               {pending.sizeBytes > 0 ? ` (${(pending.sizeBytes / 1e6).toFixed(1)} MB)` : ""} — it
               just never got a transcript.
             </span>
+            {processingAcceptedAt === null && (
+              // "Finish processing" uploads, and it does not pass the setup screen — so a
+              // recording captured BEFORE any of this shipped would otherwise be sent with the
+              // question never asked. The recording is already on the device either way; what
+              // is being agreed to here is sending it on.
+              <>
+                <ProcessingNotice />
+                <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 14 }}>
+                  <input
+                    type="checkbox"
+                    checked={agreed}
+                    onChange={(e) => setAgreed(e.target.checked)}
+                    style={{ marginTop: 3 }}
+                  />
+                  <span>
+                    Everyone in this recording agreed to it being uploaded and transcribed. If
+                    anyone is under 18, their parent or guardian has agreed.
+                  </span>
+                </label>
+              </>
+            )}
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <button type="button" className="primary" onClick={() => void retryPending()}>
+              <button
+                type="button"
+                className="primary"
+                disabled={blockedUntilAgreed}
+                onClick={() => proceed(() => void retryPending())}
+              >
                 Finish processing
               </button>
               <button type="button" onClick={() => void discardPending()}>
