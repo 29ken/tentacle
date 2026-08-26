@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   AttackGuard,
-  BOW_GATE_MIN,
   BOW_RMS_MIN,
-  NOISE_MULT,
-  noiseGate,
+  DYN_ENV_MIN,
+  REV_H_FLOOR,
   DYN_MAX_STROKE_S,
   HOP_S,
   PITCH_SEED,
@@ -128,72 +127,36 @@ describe("StrokeTracker", () => {
   });
 });
 
-describe("noiseGate", () => {
-  const room = (level: number, n = 70) => Array.from({ length: n }, () => level);
-
-  it("drops the gate onto a quiet room instead of the calibrated default", () => {
-    // The band where the gate actually tracks the room is narrow — bounded above by
-    // BOW_RMS_MIN and below by BOW_GATE_MIN, so ~6 dB. Outside it the clamps win.
-    const g = noiseGate(room(0.0018));
-    expect(g).toBeLessThan(BOW_RMS_MIN); // the whole point: a quiet capture is gradeable
-    expect(g).toBeGreaterThan(BOW_GATE_MIN);
-    expect(g).toBeCloseTo(0.0018 * NOISE_MULT, 6);
+describe("the sounding gate", () => {
+  it("sits above the pitch worklet's own silence threshold", () => {
+    // Under usePitch's RMS_MIN (0.004) the worklet skips detection and reports
+    // clarity 0, which this engine reads as broken sound — a gate below it would
+    // score quiet bowing as a scratch. This is the floor the gate cannot cross.
+    expect(BOW_RMS_MIN).toBeGreaterThan(0.004);
   });
 
-  it("never gates below the pitch worklet's own silence threshold", () => {
-    // Under usePitch's RMS_MIN the worklet reports clarity 0, which this engine
-    // reads as broken sound — gating below it would score quiet bowing as scratch.
-    expect(noiseGate(room(0.00001))).toBe(BOW_GATE_MIN);
-    expect(noiseGate(room(0.0004))).toBe(BOW_GATE_MIN); // 0.0004x4 would be 0.0016
-    expect(BOW_GATE_MIN).toBeGreaterThan(0.004);
+  it("keeps the stroke floor and the hysteresis floor tied to it", () => {
+    // Three absolute thresholds, one capture-level assumption. The level cliff
+    // happened because only one of them was named, so they must not drift apart.
+    expect(DYN_ENV_MIN).toBe(BOW_RMS_MIN);
+    expect(REV_H_FLOOR).toBe(BOW_RMS_MIN / 2);
   });
 
-  it("never raises the gate above the calibrated default", () => {
-    // If the player is already bowing when the take starts, the "room" reads loud.
-    // The clamp pins the gate and the take behaves exactly as it did before.
-    expect(noiseGate(room(0.09))).toBe(BOW_RMS_MIN);
+  it("grades a frame that the old 0.01 gate threw away", () => {
+    const quiet = 0.006; // Ken's normal bowing lived around here
+    const t = new PitchDefectTracker();
+    for (let i = 0; i < PITCH_SEED + 4; i++) t.push(440, 0.99, quiet);
+    expect(t.push(440, 0.99, quiet)).toBe(false); // measured, not discarded
   });
 
-  it("falls back to the default when there is no room sample", () => {
-    expect(noiseGate([])).toBe(BOW_RMS_MIN);
-    expect(noiseGate([0.0001, 0.0001])).toBe(BOW_RMS_MIN); // too few frames to trust
-  });
-
-  it("is unmoved by a stray loud frame in the room sample", () => {
-    const withClank = [...room(0.0018, 69), 0.4]; // a chair scrape during calibration
-    expect(noiseGate(withClank)).toBeCloseTo(noiseGate(room(0.0018)), 6);
-  });
-});
-
-describe("gate-aware thresholds", () => {
-  it("lets a quiet take clear the pitch tracker at its own gate", () => {
-    const quiet = 0.006; // under BOW_RMS_MIN, over BOW_GATE_MIN
-    const dflt = new PitchDefectTracker();
-    const gated = new PitchDefectTracker(BOW_GATE_MIN);
-    for (let i = 0; i < PITCH_SEED + 4; i++) {
-      dflt.push(440, 0.99, quiet);
-      gated.push(440, 0.99, quiet);
-    }
-    // The default gate throws every one of these frames away…
-    expect(dflt.push(440, 0.99, quiet)).toBeNull();
-    // …while a take calibrated to a quiet room measures them.
-    expect(gated.push(440, 0.99, quiet)).toBe(false);
-  });
-
-  it("segments strokes at a quiet take's own envelope floor", () => {
-    const quiet = 0.006;
-    const seq = [
-      ...Array.from({ length: 120 }, () => quiet),
+  it("segments a quiet stroke instead of reading it as silence", () => {
+    const t = new StrokeTracker();
+    for (const r of [
+      ...Array.from({ length: 120 }, () => 0.006),
       ...Array.from({ length: 10 }, () => 0),
-    ];
-    const dflt = new StrokeTracker();
-    const gated = new StrokeTracker(BOW_GATE_MIN);
-    for (const r of seq) {
-      dflt.push(r);
-      gated.push(r);
-    }
-    expect(dflt.cvs.length).toBe(0); // the whole stroke read as silence
-    expect(gated.cvs.length).toBe(1); // graded as the stroke it is
+    ])
+      t.push(r);
+    expect(t.cvs.length).toBe(1);
   });
 });
 
