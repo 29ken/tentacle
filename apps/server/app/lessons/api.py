@@ -26,6 +26,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
 from ..community.api import consented_user, current_user, viewer
+from ..media_guard import PROTOCOL_WHITELIST, UnsafeMediaError, guard, looks_like_reference_list
 from . import jobs
 from .model import LessonResult
 from .summarize import SummaryError, SummaryUnavailable, correct_and_summarize
@@ -117,10 +118,20 @@ def _parse_lang(raw: str | None) -> str | None:
     return tok if _LANG_RE.match(tok) else None
 
 
+def _refuse_reference_list(data: bytes) -> None:
+    """A playlist / concat list / SDP is not a lesson: it names OTHER files for ffmpeg
+    to open on the uploader's behalf (see media_guard). Refused at the edge — before
+    the paid providers, before anything touches ffmpeg — by signature, which is all
+    the cheap check needs; the video strip below runs the second net."""
+    if looks_like_reference_list(data[:512]):
+        raise HTTPException(400, "that file is a playlist, not a recording")
+
+
 def _extract_audio(data: bytes, filename: str) -> tuple[bytes, str]:
     """If the upload is a video, strip it to compact mono AAC so ONLY the audio is
     transcribed (and the provider upload stays small). Non-video — or if ffmpeg is
-    missing / the strip fails — passes through unchanged so the provider can try it."""
+    missing / the strip fails — passes through unchanged so the provider can try it.
+    A reference list is the one input that does NOT pass through: it fails the job."""
     if Path(filename).suffix.lower() not in _VIDEO_EXTS or shutil.which("ffmpeg") is None:
         return data, filename
     src = tempfile.NamedTemporaryFile(suffix=Path(filename).suffix, delete=False)
@@ -129,11 +140,20 @@ def _extract_audio(data: bytes, filename: str) -> tuple[bytes, str]:
     src.close()
     dst.close()
     try:
+        # What ffprobe says the container IS — the net behind _refuse_reference_list
+        # for the demuxers with no text signature. Not a pass-through: a reference
+        # list must never reach ffmpeg, and the provider could not use it either.
+        try:
+            guard(src.name, "lesson video")
+        except UnsafeMediaError as e:
+            raise TranscriptionError(str(e)) from e
         # 16 kHz mono is all speech ASR uses (Gladia resamples anyway), so a smaller
         # encode = smaller/faster provider upload for zero quality loss. -threads 1
-        # keeps CPU predictable on the shared half-vCPU task.
+        # keeps CPU predictable on the shared half-vCPU task. The protocol whitelist
+        # pins every nested open to the file protocol (see media_guard).
         r = subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-threads", "1", "-i", src.name,
+            ["ffmpeg", "-v", "error", "-y", "-threads", "1",
+             "-protocol_whitelist", PROTOCOL_WHITELIST, "-i", src.name,
              "-vn", "-ac", "1", "-ar", "16000", "-c:a", "aac", "-b:a", "48k", dst.name],
             capture_output=True,
             timeout=180,  # a wedged/odd-codec input must never hang the pipeline forever
@@ -266,6 +286,7 @@ def submit_lesson(
         raise HTTPException(413, f"lesson audio too large (max {MAX_LESSON_MB} MB)")
     if not data:
         raise HTTPException(400, "empty audio upload")
+    _refuse_reference_list(data)
 
     job = jobs.create(user_id=user["id"])
     threading.Thread(
