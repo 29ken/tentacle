@@ -32,6 +32,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from . import __version__, scorefile
+from .bodylimit import BodyLimitMiddleware
 from .idempotency import IdempotencyMiddleware
 from .community.api import _client_ip, router as community_router
 from .analytics.api import router as analytics_router
@@ -120,6 +121,27 @@ MAX_AUDIO_MB = int(os.environ.get("TENTACLE_MAX_AUDIO_MB", "30"))
 MAX_SCORE_MB = scorefile.MAX_SCORE_MB
 _read_upload = scorefile.read_upload
 _check_score_payload = scorefile.check_score_payload
+
+# Ingress ceiling on the whole request body — see bodylimit.py. The per-route caps
+# above are applied to an upload Starlette has ALREADY spooled to disk in full; this
+# is what stops a multi-GB multipart from being written at all. Derived from those
+# caps at request time (so tuning or monkeypatching them carries through): the two
+# analysis routes get their uploads plus a little multipart overhead, everything else
+# the global ceiling, which must stay above the largest upload any route reads (the
+# 80 MB lesson recording).
+MAX_BODY_MB = int(os.environ.get("TENTACLE_MAX_BODY_MB", "100"))
+_BODY_SLACK_MB = 1  # multipart boundaries + form fields
+
+
+def _body_limit_for(path: str) -> int:
+    route = path[3:] if path.startswith("/v1/") else path
+    if route == "/analyze":
+        mb = MAX_AUDIO_MB + MAX_SCORE_MB + _BODY_SLACK_MB
+    elif route in ("/score/notes", "/library/import"):
+        mb = MAX_SCORE_MB + _BODY_SLACK_MB
+    else:
+        mb = MAX_BODY_MB
+    return mb * 1024 * 1024
 
 # Default per-IP rate limit on the CPU-heavy analysis endpoints. They are
 # unauthenticated until real auth (Firebase) lands, so bound what any single
@@ -240,8 +262,18 @@ app = FastAPI(title="Tentacle API", version=__version__, lifespan=lifespan)
 # or a router happens in exactly one place and is served under both automatically.
 api = APIRouter()
 
+# Body ceiling — see bodylimit.py. Added FIRST so it sits INNERMOST, and that is load-
+# bearing: a chunked body over the ceiling is refused by raising a 413 out of `receive`,
+# and a BaseHTTPMiddleware (Idempotency, the deprecation flag) awaits the downstream
+# receive inside an anyio task group, which wraps anything raised there in an
+# ExceptionGroup that FastAPI no longer recognises as an HTTPException (it becomes a
+# generic 400). Innermost, the raise reaches the router directly. Idempotency never
+# reads the body itself, so nothing is spooled before the check; the 413 still flows
+# out through gzip + CORS, so the WebView sees a 413 rather than a network error.
+app.add_middleware(BodyLimitMiddleware, limit_for=_body_limit_for)
+
 # Idempotency: replay the stored response for a repeated Idempotency-Key so a retried
-# write runs once. Added FIRST so it sits innermost — it caches the raw route response
+# write runs once. Innermost bar the body ceiling — it caches the raw route response
 # (before gzip) and the replay flows back out through gzip + CORS like any other.
 app.add_middleware(IdempotencyMiddleware)
 
@@ -558,36 +590,40 @@ def _analyze_impl(
             detail="provide a score_id, a library_source+library_id, or upload a score file.",
         )
 
+    # Every temp file is created INSIDE the try, so the finally below owns it from
+    # its first byte: a 413 on the recording used to orphan the score temp written
+    # just before it — and an unauthenticated caller can raise that 413 at will.
     temp_score_path: str | None = None
-    if library_source and library_id:
-        provider = get_provider(library_source)
-        if provider is None:
-            raise HTTPException(404, f"unknown library source '{library_source}'")
-        lib_path = provider.musicxml_path(f"{library_source}:{library_id}")
-        if lib_path is None:
-            raise HTTPException(404, "library score not found")
-        score_path = str(lib_path)
-    elif score is not None:
-        score_data = _read_upload(score, MAX_SCORE_MB, "score")
-        _check_score_payload(score_data)
-        suffix = Path(score.filename or "").suffix or ".musicxml"
-        fd, temp_score_path = tempfile.mkstemp(suffix=suffix)
-        with os.fdopen(fd, "wb") as f:
-            f.write(score_data)
-        score_path = temp_score_path
-    else:
-        score_path = str(_score_path_for_id(score_id))  # type: ignore[arg-type]
-
-    audio_suffix = Path(audio.filename or "").suffix or ".wav"
-    fd, audio_path = tempfile.mkstemp(suffix=audio_suffix)
-    with os.fdopen(fd, "wb") as f:
-        f.write(_read_upload(audio, MAX_AUDIO_MB, "recording"))
-
+    audio_path: str | None = None
     # The audio actually graded: the upload, or a count-in-trimmed copy of it (see
     # lead_ms). Kept distinct from audio_path so the playback-cursor anchor below
     # still measures the ORIGINAL take, and so both temp files get cleaned up.
     graded_path: str | None = None
     try:
+        if library_source and library_id:
+            provider = get_provider(library_source)
+            if provider is None:
+                raise HTTPException(404, f"unknown library source '{library_source}'")
+            lib_path = provider.musicxml_path(f"{library_source}:{library_id}")
+            if lib_path is None:
+                raise HTTPException(404, "library score not found")
+            score_path = str(lib_path)
+        elif score is not None:
+            score_data = _read_upload(score, MAX_SCORE_MB, "score")
+            _check_score_payload(score_data)
+            suffix = Path(score.filename or "").suffix or ".musicxml"
+            fd, temp_score_path = tempfile.mkstemp(suffix=suffix)
+            with os.fdopen(fd, "wb") as f:
+                f.write(score_data)
+            score_path = temp_score_path
+        else:
+            score_path = str(_score_path_for_id(score_id))  # type: ignore[arg-type]
+
+        audio_suffix = Path(audio.filename or "").suffix or ".wav"
+        fd, audio_path = tempfile.mkstemp(suffix=audio_suffix)
+        with os.fdopen(fd, "wb") as f:
+            f.write(_read_upload(audio, MAX_AUDIO_MB, "recording"))
+
         # User-input failures are 400s with a usable message; only genuinely
         # internal errors fall through to the generic 500 below.
         try:
@@ -595,6 +631,11 @@ def _analyze_impl(
             expected = parse_score(score_path, annotate_expressive=expressive)
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=400, detail=f"couldn't read that score: {e}")
+        # A score with nothing in it reached the pitch warp's max() over an empty
+        # list — an opaque 500 for what is a user-input problem. /score/notes already
+        # refuses it; grading must too.
+        if not expected:
+            raise HTTPException(status_code=400, detail="that score has no notes to grade")
         # Partial "Stop & analyze" take: grade only the notes the player reached, so
         # the score grid never extends past where they stopped. Without this the
         # unplayed tail is graded against the silence/metronome bleed after the stop

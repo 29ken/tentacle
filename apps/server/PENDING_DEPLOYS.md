@@ -130,6 +130,20 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
       → **201**; and an oversized one is refused before it is read — the same call
       with `-H 'Content-Length: 99999999'` → **413**.
 
+- [ ] **Request-body ceiling + ffmpeg demuxer guard** (branch `karaoke`, commits
+      "karaoke: never let ffmpeg open what an upload names" + "karaoke: refuse an
+      oversize body before it spools", 2026-08-27 audit pass 2) —
+      API image only, no stack or migration. A pure-ASGI middleware refuses a request
+      whose body is over its route's ceiling BEFORE Starlette spools it to /tmp
+      (`/analyze` = audio cap + score cap + 1 MB; `/score/notes` and `/library/import`
+      = score cap + 1 MB; everything else `TENTACLE_MAX_BODY_MB`, default **100**,
+      which must stay above the 80 MB lesson upload). ffprobe/ffmpeg refuse
+      playlist / concat / SDP uploads and run with `-protocol_whitelist file,crypto,data`;
+      the score/audio temps are cleaned up on the 413 path; an empty score is a 400.
+      *Verify:* `curl -s -o /dev/null -w '%{http_code}' -X POST https://api.jointentacle.com/v1/analyze -H 'Content-Type: multipart/form-data; boundary=x' -H 'Content-Length: 999999999'`
+      → **413** at once (was: the connection sat open while the body spooled); a
+      normal take still grades.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **Merging a PR that touches `apps/server/` or `infra/aws/`?** Add one line to
