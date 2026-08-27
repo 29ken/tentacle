@@ -59,10 +59,17 @@ const veil: CSSProperties = {
   zIndex: 60,
 };
 const card: CSSProperties = { maxWidth: 460, width: "100%", maxHeight: "80vh", overflowY: "auto" };
+// The runner covers the whole app, so it paints the app's own ground (`--md-surface`
+// is what `body` uses) and its own ink. Real `--md-*` names, no hex fallback: this
+// used to read `--md-sys-color-background`, a name the app never defines, so the
+// near-black fallback painted the check in every appearance — a dark slab under
+// light-theme panels and ink, whatever Appearance was set to. A skin or theme swap
+// now reaches it the same way it reaches every other screen.
 const runnerWrap: CSSProperties = {
   position: "fixed",
   inset: 0,
-  background: "var(--md-sys-color-background, #101418)",
+  background: "var(--md-surface)",
+  color: "var(--md-on-surface)",
   zIndex: 70,
   overflowY: "auto",
   padding: "12px 12px 40px",
@@ -76,8 +83,9 @@ const endorseBar: CSSProperties = {
   bottom: 0,
   zIndex: 71,
   padding: "12px 16px calc(12px + env(safe-area-inset-bottom, 0px))",
-  background: "var(--md-sys-color-surface-container-high, #1c2126)",
-  borderTop: "1px solid var(--md-sys-color-outline-variant, #3a4048)",
+  background: "var(--md-surface-container-high)",
+  color: "var(--md-on-surface)",
+  borderTop: "1px solid var(--md-outline-variant)",
 };
 
 /**
