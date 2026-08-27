@@ -19,7 +19,8 @@
  * that's unavailable holds nothing to leak.
  */
 import { Directory, Filesystem } from "@capacitor/filesystem";
-import { markKey, useAnnot } from "./annot/markDoc.ts";
+import { useAnnot } from "./annot/markDoc.ts";
+import { MARK_KEY_PREFIX } from "./annot/markScope.ts";
 import { bookmarkKey, useBookmarks } from "./bookmarks.ts";
 import { clearAllRecordingAudio } from "./recordingAudio.ts";
 import { recordingsKey, useRecordings } from "./recordings.ts";
@@ -28,8 +29,11 @@ import { useImports } from "../state/useImports.ts";
 /** The library's localStorage footprint: the per-document stores (key-builder
  *  applied to the empty id = the prefix) and the two singletons. NOT here:
  *  tentacle.classparts.v1 (account-scoped — accountScope purges it) and the
- *  shelf/folder keys (also in SCOPED_BASES). */
-const PURGE_PREFIXES = [recordingsKey(""), bookmarkKey(""), markKey("")];
+ *  shelf/folder keys (also in SCOPED_BASES). Marks ARE account-scoped now
+ *  (annot/markScope.ts) and accountScope purges the signed-out account's; the
+ *  bare prefix here still takes every owner's copy with the rest of the library,
+ *  which is the stricter of the two and what a shared device wants. */
+const PURGE_PREFIXES = [recordingsKey(""), bookmarkKey(""), MARK_KEY_PREFIX];
 const PURGE_KEYS = [
   "tentacle.imports", // useImports LIST_KEY
   "tentacle.pagecache.index", // pageStore INDEX_KEY

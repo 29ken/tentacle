@@ -25,8 +25,10 @@ import {
   marksAt,
   marksInMeasure,
   marksOnPage,
+  moveMarkKeys,
   parseDoc,
   parseDocWithLoss,
+  purgeMarkKeys,
   redo,
   removeMark,
   removeMarks,
@@ -35,8 +37,10 @@ import {
   spliceMarks,
   undo,
   updateMark,
+  type KeyStore,
   type MarkStorage,
 } from "./markDoc.ts";
+import { markKeyFor } from "./markScope.ts";
 
 const stamp = (id: string, measure = 1, noteIndex = 0): StampMark => ({
   id,
@@ -534,6 +538,111 @@ describe("load / save against a storage layer", () => {
   it("markKey namespaces by score id", () => {
     expect(markKey("abc")).toBe("tentacle.marks.abc");
     expect(markKey("abc")).not.toBe(markKey("abd"));
+  });
+});
+
+// --- following the account --------------------------------------------------
+
+/** A localStorage stand-in for the key moves. `refuse` makes every write throw, the way a
+ *  full quota does. */
+function fakeKeys(seed: Record<string, string> = {}, refuse = false): KeyStore & { data: Record<string, string> } {
+  const data = { ...seed };
+  return {
+    data,
+    keys: () => Object.keys(data),
+    getItem: (k) => (k in data ? data[k] : null),
+    setItem: (k, v) => {
+      if (refuse) throw new Error("QuotaExceededError");
+      data[k] = v;
+    },
+    removeItem: (k) => {
+      delete data[k];
+    },
+  };
+}
+
+const idsIn = (raw: string | undefined): string[] =>
+  parseDoc("s1", raw)
+    .marks.map((m) => m.id)
+    .sort();
+
+describe("moveMarkKeys — the anonymous bucket becoming the account's", () => {
+  it("re-files the signed-out marks under the account and leaves nothing behind", () => {
+    const s = fakeKeys({ [markKeyFor(null, "s1")]: serializeDoc(addMark(emptyDoc("s1"), stamp("a"))) });
+    moveMarkKeys(s, null, "ken");
+    expect(Object.keys(s.data)).toEqual([markKeyFor("ken", "s1")]);
+    expect(idsIn(s.data[markKeyFor("ken", "s1")])).toEqual(["a"]);
+  });
+
+  it("unions with what the account already holds for the score — a move costs nobody a mark", () => {
+    const s = fakeKeys({
+      [markKeyFor(null, "s1")]: serializeDoc(addMark(emptyDoc("s1"), stamp("anon"))),
+      [markKeyFor("ken", "s1")]: serializeDoc(addMark(emptyDoc("s1"), stamp("mine"))),
+    });
+    moveMarkKeys(s, null, "ken");
+    expect(Object.keys(s.data)).toEqual([markKeyFor("ken", "s1")]);
+    expect(idsIn(s.data[markKeyFor("ken", "s1")])).toEqual(["anon", "mine"]);
+  });
+
+  it("never touches another account's marks — that is the leak being closed", () => {
+    const other = serializeDoc(addMark(emptyDoc("s1"), stamp("theirs")));
+    const s = fakeKeys({
+      [markKeyFor(null, "s1")]: serializeDoc(addMark(emptyDoc("s1"), stamp("a"))),
+      [markKeyFor("other", "s1")]: other,
+    });
+    moveMarkKeys(s, null, "ken");
+    expect(s.data[markKeyFor("other", "s1")]).toBe(other);
+    expect(idsIn(s.data[markKeyFor("ken", "s1")])).toEqual(["a"]);
+  });
+
+  it("keeps the source when the destination refuses the write, rather than losing it", () => {
+    const raw = serializeDoc(addMark(emptyDoc("s1"), stamp("a")));
+    const s = fakeKeys({ [markKeyFor(null, "s1")]: raw }, true);
+    moveMarkKeys(s, null, "ken");
+    expect(s.data[markKeyFor(null, "s1")]).toBe(raw);
+  });
+
+  it("follows a username change", () => {
+    const s = fakeKeys({ [markKeyFor("old", "s1")]: serializeDoc(addMark(emptyDoc("s1"), stamp("a"))) });
+    moveMarkKeys(s, "old", "new");
+    expect(Object.keys(s.data)).toEqual([markKeyFor("new", "s1")]);
+  });
+});
+
+describe("purgeMarkKeys — the sign-out purge", () => {
+  it("erases one owner's marks and nobody else's", () => {
+    const s = fakeKeys({
+      [markKeyFor(null, "s1")]: "{}",
+      [markKeyFor("ken", "s1")]: "{}",
+      [markKeyFor("ken", "s2")]: "{}",
+      [markKeyFor("other", "s1")]: "{}",
+    });
+    purgeMarkKeys(s, "ken");
+    expect(Object.keys(s.data).sort()).toEqual([markKeyFor(null, "s1"), markKeyFor("other", "s1")]);
+  });
+
+  it("can drop the anonymous bucket alone — the claim prompt's 'that isn't mine'", () => {
+    const s = fakeKeys({ [markKeyFor(null, "s1")]: "{}", [markKeyFor("ken", "s1")]: "{}" });
+    purgeMarkKeys(s, null);
+    expect(Object.keys(s.data)).toEqual([markKeyFor("ken", "s1")]);
+  });
+});
+
+describe("createSaver.drop", () => {
+  it("forgets the queued document without ever writing it", async () => {
+    vi.useFakeTimers();
+    try {
+      const write = vi.fn();
+      const saver = createSaver(write);
+      saver.queue(emptyDoc("s1"));
+      saver.drop();
+      expect(saver.pending()).toBe(false);
+      vi.advanceTimersByTime(SAVE_DEBOUNCE_MS * 2);
+      await saver.flush();
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

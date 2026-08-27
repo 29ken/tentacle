@@ -40,6 +40,8 @@ export interface MarkSync {
   queue(doc: MarkDoc): void;
   /** Upload anything pending now. Safe to call when idle. */
   flush(): Promise<void>;
+  /** Forget a queued upload without sending it — the change of account (`useAnnot.rescope`). */
+  drop(): void;
 }
 
 export interface MarkSyncDeps {
@@ -50,6 +52,15 @@ export interface MarkSyncDeps {
   current(): MarkDoc;
   /** The score the store currently has open, for discarding responses that arrived late. */
   openScoreId(): string | null;
+  /**
+   * Whose account the lane is talking to right now.
+   *
+   * A response, or a queued upload, that outlives a change of owner is discarded: the fetch
+   * went out under the previous account's token, and merging it into — or uploading it as —
+   * the next account's document is the cross-account leak the scoping in markScope.ts exists
+   * to prevent. Optional so a harness without accounts is unaffected.
+   */
+  owner?(): string | null;
   /**
    * How long uploads are coalesced, in ms.
    *
@@ -69,8 +80,15 @@ export interface MarkSyncDeps {
  * unsupported into "no remote half", and the only error this has to reason about is the
  * conflict, which has a remedy.
  */
+/** A document waiting to go up, with the account it was edited under. */
+interface Queued {
+  doc: MarkDoc;
+  owner: string | null;
+}
+
 export function createMarkSync(deps: MarkSyncDeps): MarkSync {
   const { merge, current, openScoreId } = deps;
+  const owner = deps.owner ?? ((): string | null => null);
 
   /**
    * Upload one document, resolving a conflict by merging rather than by choosing.
@@ -82,16 +100,18 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
    * now, and the local document is safe on disk either way, so the next open reconciles
    * it. Looping here would be an unbounded retry storm on the drawing path.
    */
-  const upload = async (doc: MarkDoc): Promise<void> => {
+  const upload = async ({ doc, owner: mine }: Queued): Promise<void> => {
+    if (owner() !== mine) return; // queued by an account that is no longer the one signed in
     try {
       await pushMarks(doc.scoreId, serializeDoc(doc), doc.rev);
     } catch (e) {
       if (!(e instanceof MarksConflict)) return; // soft failure — the next push retries
       if (e.doc === null) return;
       const remote = parseDoc(doc.scoreId, e.doc);
-      // Only fold it in if that score is still open; otherwise the store holds a
-      // different document and merging into it would put marks on the wrong piece.
-      if (openScoreId() !== doc.scoreId) return;
+      // Only fold it in if that score is still open, for the same account; otherwise the
+      // store holds a different document and merging into it would put marks on the wrong
+      // piece — or into the wrong person's.
+      if (openScoreId() !== doc.scoreId || owner() !== mine) return;
       merge((d) => mergeDocs(d, remote));
       const merged = current();
       if (merged.scoreId !== doc.scoreId) return;
@@ -103,7 +123,7 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
     }
   };
 
-  const pusher: Saver = createSaver(upload, deps.delayMs);
+  const pusher: Saver<Queued> = createSaver(upload, deps.delayMs);
 
   /**
    * The pull already running, if any, with the score it is for.
@@ -116,15 +136,17 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
    * cheaper — a repeat could never have corrupted anything, it was just waste.
    *
    * Cleared only by the pull that set it, so a pull for a DIFFERENT score (the reader moved on
-   * mid-flight) starts its own and the older one's completion cannot clear it.
+   * mid-flight) starts its own and the older one's completion cannot clear it. The owner is
+   * part of the key for the same reason: the re-open that follows a change of account must
+   * not be handed the previous account's in-flight fetch.
    */
-  let running: { scoreId: string; done: Promise<void> } | null = null;
+  let running: { scoreId: string; owner: string | null; done: Promise<void> } | null = null;
 
-  const runPull = async (scoreId: string): Promise<void> => {
+  const runPull = async (scoreId: string, mine: string | null): Promise<void> => {
     const remote = await fetchMarks(scoreId);
     if (!remote) return;
-    // The reader may have moved on while this was in flight.
-    if (openScoreId() !== scoreId) return;
+    // The reader may have moved on — or the account changed — while this was in flight.
+    if (openScoreId() !== scoreId || owner() !== mine) return;
     const doc = parseDoc(scoreId, remote.doc);
     if (!doc.marks.length && !doc.deleted?.length) return; // nothing to fold in
     const before = current();
@@ -133,19 +155,21 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
     // The merge is a no-op when the account had nothing this device lacks. When it
     // DID change things, the union may also contain marks the account has never seen
     // (drawn here while offline), so push it back rather than waiting for an edit.
-    if (after !== before) pusher.queue(after);
+    if (after !== before) pusher.queue({ doc: after, owner: mine });
   };
 
   return {
     pull: (scoreId) => {
-      if (running?.scoreId === scoreId) return running.done;
-      const done = runPull(scoreId).finally(() => {
+      const mine = owner();
+      if (running && running.scoreId === scoreId && running.owner === mine) return running.done;
+      const done = runPull(scoreId, mine).finally(() => {
         if (running?.done === done) running = null;
       });
-      running = { scoreId, done };
+      running = { scoreId, owner: mine, done };
       return done;
     },
-    queue: (doc) => pusher.queue(doc),
+    queue: (doc) => pusher.queue({ doc, owner: owner() }),
     flush: () => pusher.flush(),
+    drop: () => pusher.drop(),
   };
 }
