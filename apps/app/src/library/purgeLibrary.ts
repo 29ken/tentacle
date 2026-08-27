@@ -25,6 +25,7 @@ import { bookmarkKey, useBookmarks } from "./bookmarks.ts";
 import { clearAllRecordingAudio } from "./recordingAudio.ts";
 import { recordingsKey, useRecordings } from "./recordings.ts";
 import { useImports } from "../state/useImports.ts";
+import { purgeSharedInbox } from "../state/useSharedImport.ts";
 
 /** The library's localStorage footprint: the per-document stores (key-builder
  *  applied to the empty id = the prefix) and the two singletons. NOT here:
@@ -64,6 +65,10 @@ export async function purgeLocalLibrary(): Promise<void> {
     /* storage unavailable — nothing persisted to leak */
   }
   await clearAllRecordingAudio();
+  // Files shared INTO the app but not yet imported: the share extension's App Group
+  // drop-box and Documents/Inbox. Not keyed by anything — they simply sit there until
+  // the next launch drains them, which would have been into the next person's library.
+  await purgeSharedInbox();
   await rmdir("tentacle-imports", Directory.Data); // pinned PDFs (useImports FS_FOLDER)
   await rmdir("tentacle-marks", Directory.Data); // annotation FS tier (markDoc FS_FOLDER)
   await rmdir("tentacle-pages", Directory.LibraryNoCloud); // rendered pages (pageStore FS_FOLDER)

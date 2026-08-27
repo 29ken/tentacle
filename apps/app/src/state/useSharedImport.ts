@@ -193,6 +193,28 @@ export async function drainSharedImports(onScore?: () => void): Promise<void> {
   for (const url of files) await handleSharedUrl(url, onScore);
 }
 
+/**
+ * Sign-out: empty the share-sheet drop-box and the Inbox WITHOUT importing anything.
+ *
+ * A PDF shared in but never drained — the app was killed before its next launch — sat in
+ * the App Group container across a sign-out, and the next launch's `consume()` would have
+ * imported it into the NEXT person's library. So the box is consumed and every Inbox file,
+ * fresh or stale, is deleted rather than routed. Best-effort like the rest of the purge:
+ * a tier that is unavailable holds nothing to leak. Exported for tests and purgeLibrary.
+ */
+export async function purgeSharedInbox(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  if (Capacitor.isPluginAvailable("SharedImport")) {
+    try {
+      for (const url of (await SharedImport.consume()).files ?? []) await deleteFileAt(url);
+    } catch {
+      /* nothing in the box, or an older shell without the plugin */
+    }
+  }
+  // Every Inbox file, not just the hour-old strays: nothing may outlive the sign-out.
+  await sweepInbox(Number.POSITIVE_INFINITY);
+}
+
 export interface SharedImportHandlers {
   /** A shared score landed in the Library — bring the Library forward so it is visible. */
   onScore?: () => void;

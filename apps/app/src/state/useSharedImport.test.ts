@@ -59,6 +59,36 @@ function mockAll(
   return { setPending, openReader, captureBytes, consume, deleteFile, readdir };
 }
 
+describe("purgeSharedInbox — sign-out", () => {
+  it("empties the share drop-box and every Inbox file without importing anything", async () => {
+    const { consume, deleteFile, captureBytes, setPending } = mockAll({
+      consumeFiles: ["file:///Inbox/Etude.pdf"],
+      // One stray and one fresh: the hour-old rule the launch sweep uses does not apply here.
+      inboxFiles: [{ name: "old.pdf", mtime: 1 }, { name: "fresh.m4a", mtime: Date.now() }],
+    });
+    const { purgeSharedInbox } = await import("./useSharedImport.ts");
+
+    await purgeSharedInbox();
+
+    expect(consume).toHaveBeenCalledTimes(1); // the App Group box is emptied through the plugin
+    expect(captureBytes).not.toHaveBeenCalled(); // …and nothing in it reaches the Library
+    expect(setPending).not.toHaveBeenCalled(); // …or a lesson
+    expect(deleteFile).toHaveBeenCalledTimes(3); // the consumed PDF + both Inbox files
+  });
+
+  it("is a no-op off-device", async () => {
+    const { consume, deleteFile } = mockAll({ consumeFiles: ["file:///Inbox/Etude.pdf"] });
+    vi.doMock("@capacitor/core", () => ({
+      Capacitor: { isNativePlatform: () => false, isPluginAvailable: () => false },
+      registerPlugin: () => ({ consume }),
+    }));
+    const { purgeSharedInbox } = await import("./useSharedImport.ts");
+    await purgeSharedInbox();
+    expect(consume).not.toHaveBeenCalled();
+    expect(deleteFile).not.toHaveBeenCalled();
+  });
+});
+
 describe("handleSharedUrl — a shared PDF", () => {
   it("captures it into the Library, opens the reader, and surfaces the Library", async () => {
     const { captureBytes, openReader, setPending } = mockAll();
