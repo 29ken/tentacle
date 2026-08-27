@@ -20,6 +20,7 @@ import warnings
 import librosa
 import numpy as np
 
+from ..media_guard import UnsafeMediaError
 from .contract import PitchPoint
 from .pitch_detectors import active_floor, detect_f0
 
@@ -115,14 +116,16 @@ def _ffmpeg_decode(path: str):
     import shutil
     import subprocess
 
+    from ..media_guard import PROTOCOL_WHITELIST, guard
+
     if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
         raise RuntimeError("ffmpeg/ffprobe not available")
-    probe = subprocess.run(
-        ["ffprobe", "-v", "quiet", "-select_streams", "a:0",
-         "-show_entries", "stream=sample_rate", "-of", "default=nk=1:nw=1", path],
-        capture_output=True, text=True,
-    )
-    sr_str = probe.stdout.strip()
+    # Refuses a playlist / concat list / SDP — an upload that names OTHER files for
+    # ffmpeg to open — before anything decodes it (see media_guard), and probes the
+    # rest. This is an unauthenticated route, so the upload is untrusted bytes.
+    info = guard(path)
+    streams = info.get("streams") or []
+    sr_str = str((streams[0] if streams else {}).get("sample_rate", ""))
     # iOS's MediaRecorder emits a fragmented MP4 whose sample rate ffprobe often can't
     # read from the container header — but ffmpeg still decodes the audio fine. So
     # fall back to a standard rate and let ffmpeg resample to it, instead of bailing
@@ -132,9 +135,11 @@ def _ffmpeg_decode(path: str):
     # (MAX_AUDIO_MB), but 30 MB of AAC is ~31 minutes, which lands here as one mono
     # float32 array of ~360 MB — and several can be resident at once (lru_cache) on a
     # 2 GB task. `-t` makes a long take cost a bounded amount of RAM instead of an OOM.
+    # The protocol whitelist pins every nested open to the file protocol: nothing a
+    # container names can reach the network.
     proc = subprocess.run(
-        ["ffmpeg", "-v", "error", "-i", path, "-t", str(MAX_DECODE_SECONDS),
-         "-f", "f32le", "-ac", "1", "-ar", str(sr), "-"],
+        ["ffmpeg", "-v", "error", "-protocol_whitelist", PROTOCOL_WHITELIST, "-i", path,
+         "-t", str(MAX_DECODE_SECONDS), "-f", "f32le", "-ac", "1", "-ar", str(sr), "-"],
         capture_output=True,
     )
     if proc.returncode != 0 or not proc.stdout:
@@ -193,6 +198,11 @@ def _read_audio(path: str):
     try:
         y, sr = _ffmpeg_decode(path)
         return _capped(y, sr)
+    except UnsafeMediaError:
+        # A reference list is refused, not retried: the last-resort tier below spawns
+        # its own ffmpeg (audioread) with none of the guards, which would be exactly
+        # the nested open the guard exists to prevent.
+        raise
     except Exception:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -303,7 +313,16 @@ def write_lead_trimmed(wav_path: str, lead_ms: float) -> str:
         y = y[n:]
     fd, out = tempfile.mkstemp(suffix=".wav")
     os.close(fd)
-    sf.write(out, y, sr)
+    try:
+        sf.write(out, y, sr)
+    except Exception:
+        # The caller only learns the path from a successful return, so a failed write
+        # is ours to remove — left behind, it leaked one WAV per unwritable take.
+        try:
+            os.unlink(out)
+        except OSError:
+            pass
+        raise
     return out
 
 
