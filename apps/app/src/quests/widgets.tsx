@@ -168,7 +168,9 @@ export function streakColor(days: number): string {
  *
  * `interactive` makes Inky tappable: a poke triggers a one-shot squish-and-
  * wobble (the `mascot-poke` class, cleared on animationend so it can replay on
- * the next tap). Reduced-motion users get the global 1ms neutering for free.
+ * the next tap). Under Reduce Motion the accessibility block in styles.css
+ * stills Inky outright (`animation: none`, poke included) — the blanket 1ms rule
+ * alone would re-loop his idle float a thousand times a second.
  *
  * `fireEyes` (a long streak — see `streakTier`) swaps the pupils for little
  * flames. Fire keeps its own warm hues rather than theme tokens; it should

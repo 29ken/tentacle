@@ -4384,12 +4384,19 @@ html.dark .score-wrap {
   touch-action: manipulation;
 }
 
-/* No focus box — tapping a focusable SVG draws a ring around its square bounding
-   box, which looks wrong around a round mascot. The wiggle is the feedback; the
-   element stays a labelled button for VoiceOver. */
-.mascot-tappable:focus,
-.mascot-tappable:focus-visible {
+/* A tap leaves no focus box — the wiggle is the feedback, and a ring around the
+   SVG's square bounding box looked wrong on a round mascot. But a keyboard or
+   switch-control user landing here needs to SEE where focus is (WCAG 2.4.7), so
+   :focus-visible keeps a ring and the box problem is solved instead: rounded, so
+   the outline hugs Inky rather than his bounding square. */
+.mascot-tappable:focus:not(:focus-visible) {
   outline: none;
+}
+
+.mascot-tappable:focus-visible {
+  outline: 3px solid var(--md-primary);
+  outline-offset: 4px;
+  border-radius: 50%;
 }
 
 /* The one-shot poke wins over the idle float/bob (two classes beat one). It
@@ -5068,9 +5075,25 @@ html.dark .score-wrap {
   *::after {
     animation-duration: 1ms !important;
     animation-delay: 0ms !important;
+    /* A 1ms duration alone does NOT still an `infinite` animation — it re-loops it
+       a thousand times a second, a micro-jitter on the very surfaces this rule is
+       meant to calm. One iteration lets every one-shot entrance still complete
+       (instantly) while every loop runs once and stops at its resting frame. */
+    animation-iteration-count: 1 !important;
     transition-duration: 1ms !important;
     transition-delay: 0ms !important;
     scroll-behavior: auto !important;
+  }
+
+  /* Inky is on the Home hero for every session, always afloat, blinking, glancing.
+     Stilled outright rather than shortened: with a 1ms loop he would twitch, and a
+     vestibular-sensitive player has no way to look away from the Home tab. The
+     poke goes with it — its feedback under Reduce Motion is the VoiceOver label. */
+  .mascot,
+  .mascot-tentacles,
+  .mascot-eyes,
+  .mascot-pupils {
+    animation: none !important;
   }
 }
 
@@ -8581,7 +8604,8 @@ html:not(.dark) .app-shell.shell-account .panel {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .studio-minibar {
+  .studio-minibar,
+  .studio-minibar-dot {
     animation: none;
   }
 }
@@ -8675,7 +8699,8 @@ html:not(.dark) .app-shell.shell-account .panel {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .studio-browse-bar {
+  .studio-browse-bar,
+  .studio-browse-dot {
     animation: none;
   }
 }
@@ -9729,6 +9754,11 @@ html.dark .glim-base::after {
   border-radius: 50%;
   background: var(--md-primary);
   animation: studio-pulse 1.6s var(--emph) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-dot {
+    animation: none;
+  }
 }
 .studio-room-bar {
   align-items: center;
