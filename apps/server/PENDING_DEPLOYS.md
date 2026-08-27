@@ -144,6 +144,15 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
       → **413** at once (was: the connection sat open while the body spooled); a
       normal take still grades.
 
+- [ ] **Lesson upload demuxer guard** (branch `studio`, commit "studio: refuse
+      playlist uploads on the lesson path", 2026-08-27 audit pass 2) — API image
+      only, rides on the karaoke `media_guard` entry above. `POST /lessons/process`
+      refuses an M3U/concat/SDP body with a 400 before the paid providers run; the
+      video→audio strip probes the container first and runs ffmpeg with
+      `-protocol_whitelist file,crypto,data`.
+      *Verify:* a signed-in `POST /v1/lessons/process` with a file whose first line
+      is `#EXTM3U` → **400** "playlist"; a real `.m4a` still returns a `job_id`.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **Merging a PR that touches `apps/server/` or `infra/aws/`?** Add one line to
