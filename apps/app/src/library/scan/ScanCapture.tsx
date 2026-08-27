@@ -105,8 +105,10 @@ import { CameraStage } from "./CameraStage.tsx";
 import { encodeJpeg, releaseCanvas } from "./encodeJpeg.ts";
 import {
   flattenScanPage,
+  looksPainted,
   scanPagesToPdf,
   scannedPdfMeta,
+  sourceDecodeSize,
   type ScanPage,
   type ScanProcessing,
 } from "./pipeline.ts";
@@ -233,10 +235,19 @@ function detectionPixels(im: HTMLImageElement): RgbaImage {
   return scaledPixels(im, DETECT_MAX_EDGE);
 }
 
-/** Re-decode a captured photo at FULL resolution, for the final warp only. */
-async function fullPixels(dataUrl: string): Promise<RgbaImage> {
+/**
+ * Re-decode a captured photo for the final warp, at `width` x `height` — its own size, or
+ * the budget-capped one `sourceDecodeSize` chose for it (see `MAX_SOURCE_PX`). The read-back
+ * is checked because the failure it guards against is silent: a canvas the WebView refused
+ * returns zeros instead of throwing, and zeros would be saved as a black page.
+ */
+async function fullPixels(dataUrl: string, width: number, height: number): Promise<RgbaImage> {
   const im = await decodeImage(dataUrl);
-  return pixelsAt(im, im.naturalWidth, im.naturalHeight);
+  const img = pixelsAt(im, width, height);
+  if (!looksPainted(img)) {
+    throw new Error("That photo is too large for this device to process — try a smaller one.");
+  }
+  return img;
 }
 
 /** RGBA -> a data URL, for showing an in-memory warp result in an <img>. */
@@ -892,11 +903,16 @@ export function ScanCapture({
     setError(null);
     setPhase("saving");
     try {
-      const scanPages: ScanPage[] = all.map((p) => ({
-        // Thunk, not a decoded image: one page in memory at a time (see the module note).
-        image: () => fullPixels(p.shot.dataUrl),
-        quad: toSourceQuad(p.quad, p.shot.width, p.shot.height),
-      }));
+      const scanPages: ScanPage[] = all.map((p) => {
+        // The quad is in the decoded image's pixels, so it is built from the same size the
+        // decode is capped to — a photo past the canvas budget shrinks both together.
+        const size = sourceDecodeSize(p.shot.width, p.shot.height);
+        return {
+          // Thunk, not a decoded image: one page in memory at a time (see the module note).
+          image: () => fullPixels(p.shot.dataUrl, size.width, size.height),
+          quad: toSourceQuad(p.quad, size.width, size.height),
+        };
+      });
       const { bytes, pageSizes } = await scanPagesToPdf(scanPages, encodeJpeg, processing);
       const res = await captureBytes(
         bytes,

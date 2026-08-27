@@ -29,6 +29,7 @@ import { detectGutter, splitAt } from "./spread.ts";
 import { outputSizeFor, recoverAspect } from "./perspective.ts";
 import { warpToRect } from "./warp.ts";
 import { jpegPagesToPdf, pdfPageBox, type JpegPage } from "./pdfEncode.ts";
+import { MAX_RESAMPLE_PX } from "./oversampled.ts";
 
 /**
  * Longest edge, in pixels, of any page we emit.
@@ -49,6 +50,51 @@ import { jpegPagesToPdf, pdfPageBox, type JpegPage } from "./pdfEncode.ts";
  * upsampling would invent detail, inflate the file, and slow the warp for nothing.
  */
 export const MAX_EDGE = 2200;
+
+/**
+ * Pixel budget for decoding a photo for the final warp.
+ *
+ * Past roughly 16.7M px WKWebView refuses a canvas SILENTLY: `getContext` still answers, but
+ * `getImageData` comes back all zeros — and the warp then paints the page from those zeros.
+ * Black is ink to the blank-page check, so a 24–48 MP photo out of the photo library (the
+ * iPhone default, a ProRAW) saved as a solid black page while the photo itself was the only
+ * real copy. The same number the reader resamples under (`oversampled.MAX_RESAMPLE_PX`), and
+ * far more than the warp can use: it only ever downsamples to `MAX_EDGE`, under 5 MP, so a
+ * 12 MP source still leaves it more than twice oversampled. A 4032 x 3024 camera frame sits
+ * a hair over the budget and is trimmed by under one percent — invisible on the page.
+ */
+export const MAX_SOURCE_PX = MAX_RESAMPLE_PX;
+
+/**
+ * The size to decode a photo at for the warp: its own, unless that is past `MAX_SOURCE_PX`,
+ * in which case BOTH edges back off by the same factor. The quad the user dragged is scaled
+ * by the caller with these same numbers, so the page keeps its shape.
+ */
+export function sourceDecodeSize(
+  width: number,
+  height: number,
+  budget: number = MAX_SOURCE_PX,
+): { width: number; height: number } {
+  const px = width * height;
+  const back = px > budget ? Math.sqrt(budget / px) : 1;
+  return {
+    width: Math.max(1, Math.round(width * back)),
+    height: Math.max(1, Math.round(height * back)),
+  };
+}
+
+/**
+ * Did the canvas actually paint? A refused allocation reads back ALL zeros — alpha
+ * included, which an opaque photo never has. Sampled rather than scanned: a few hundred
+ * pixels spread over the page are enough to tell a refusal from a picture.
+ */
+export function looksPainted(img: RgbaImage): boolean {
+  const { data } = img;
+  const pixels = data.length / 4;
+  const step = Math.max(1, Math.floor(pixels / 512)) * 4;
+  for (let i = 3; i < data.length; i += step) if (data[i] !== 0) return true;
+  return false;
+}
 
 /**
  * A page image, either decoded up front or produced on demand.
