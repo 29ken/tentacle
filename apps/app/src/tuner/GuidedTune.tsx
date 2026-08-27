@@ -5,22 +5,28 @@
  * knows what to do with it and no answer at all for a beginner. This one draws
  * the TWO ENDS THEY TOUCH instead, in the player's own view (their lowest
  * string on the left): the scroll and pegbox with the pegs where they actually
- * sit at the top, the bridge, tailpiece and fine tuners at the bottom, and
- * open space where the body would be.
+ * sit at the top, the top of the tailpiece with its fine tuners at the bottom,
+ * and open space where the body would be.
  *
- * The MIDDLE is what's left out — the long stretch of neck and upper body that
+ * The MIDDLE is what's left out — the long stretch of neck and body that
  * carries no control. This screen serves violin, viola, cello and double bass,
  * and that stretch is both the part that differs most between them and the
  * part nobody adjusts, so drawing it would be wrong for three players in four
- * while pushing the controls off a phone. What's kept is drawn whole: the
- * lower bout really is under the bridge and tailpiece, so it's there, cut off
- * where the picture stops rather than deleted.
+ * while pushing the controls off a phone.
+ *
+ * That cut is taken as tight as the controls allow. The belly, the f-holes and
+ * the bridge were drawn once, honestly, and they earned nothing: nobody tunes
+ * with them, and every unit they took pushed the four screws that ARE the
+ * instruction further down the phone. So the bottom crop is now the width of
+ * the tailpiece — its top edge, the fine tuners sitting on it, and a stub that
+ * fades out below, the way the fingerboard fades out above.
  *
  * The strings are cropped through the gap too, fading out below the
- * fingerboard and back in over the belly. Running them across unbroken made
- * one implausible instrument with an impossibly short body; cropping them
- * makes two honest crops of a real one. The string being tuned stays lit at
- * both ends, which is what carries peg → string → fine tuner across the cut.
+ * fingerboard and back in just above the tailpiece. Running them across
+ * unbroken made one implausible instrument with an impossibly short body;
+ * cropping them makes two honest crops of a real one. The string being tuned
+ * stays lit at both ends, which is what carries peg → string → fine tuner
+ * across the cut.
  *
  * Direction is drawn, not spoken, for pegs: a curved arrow beside the head —
  * up-and-over to tighten, down to loosen, mirrored per side. A fine tuner is a
@@ -54,8 +60,6 @@ const METAL = "#94a0a9";
 // theme too, where a pale grey line all but vanished.
 const STRING = "#a7b2ba";
 const IDLE_PEG = "#3a3430";
-const BRIDGE = "#d8c9a8";
-const BRIDGE_EDGE = "#8d7a55";
 
 export function GuidedTune({
   instrument,
@@ -210,23 +214,21 @@ const PEG_SLOTS = [
 
 /** String x at the nut, left→right in the player's view = low→high. */
 const NUT_X = [111, 117, 123, 129];
-/** String x crossing the bridge — wider, as on the instrument. */
-const BRIDGE_X = [105, 115, 125, 135];
-/** Where each string anchors on the tailpiece (or its fine tuner). */
+/** Where each string anchors on the tailpiece (or its fine tuner). Wider than
+ *  the nut: the splay that happens over the bridge has already happened by the
+ *  time the strings reach here. */
 const TAIL_X = [102, 114, 126, 138];
 /** Where the fingerboard stub fades out — the top half ends here. */
 const BOARD_END = 184;
-/** Where the lower bout is cut, at the C-bout corners. The corners are the
- *  violin's signature, so the cut goes ABOVE them: crop at the waist instead
- *  and what's left is a pear, not an instrument. */
-const BODY_TOP = 212;
-/** Where each string sits on the bridge's arched top: the arc `M 103 293
- *  Q 120 287 137 293` sampled at each BRIDGE_X. A flat line left the outer
- *  two visibly floating over the curve. */
-const BRIDGE_TOP = [292.3, 290.3, 290.3, 292.3];
-const TAIL_TOP = 336;
-const TAIL_Y = 346;
-const BODY_BOTTOM = 436;
+/** The top edge of the tailpiece — where the bottom half starts. */
+const TAIL_TOP = 240;
+/** The fine tuner screws, sitting on that top edge as they really do. */
+const TAIL_Y = 250;
+/** Where the tailpiece stub has finished fading out. A whole tailpiece is 84
+ *  units long, so the ~45 that stay solid before the fade starts really are its
+ *  upper half; it keeps the real taper on the way down (about 10 units of
+ *  narrowing per 76 of length) so the stub reads as a tailpiece, not a bar. */
+const TAIL_END = 302;
 
 function TuningEnds({
   instrumentName,
@@ -251,8 +253,8 @@ function TuningEnds({
   return (
     <svg
       width={250}
-      height={462}
-      viewBox="0 0 240 444"
+      height={323}
+      viewBox="0 0 240 310"
       role="img"
       aria-label={`Your ${instrumentName}: the pegs at the top, the fine tuners on the tailpiece below`}
     >
@@ -261,18 +263,6 @@ function TuningEnds({
           <stop offset="0%" stopColor="#9a6a33" />
           <stop offset="55%" stopColor={WOOD} />
           <stop offset="100%" stopColor="#6e401c" />
-        </linearGradient>
-        {/* Varnish: warm across the belly, deepening toward the ribs. */}
-        <radialGradient id="bodyWood" cx="50%" cy="46%" r="78%">
-          <stop offset="0%" stopColor="#a06c37" />
-          <stop offset="62%" stopColor={WOOD} />
-          <stop offset="100%" stopColor="#74461e" />
-        </radialGradient>
-        {/* Quartered maple, lighter along the arch, deeper into the feet. */}
-        <linearGradient id="bridgeWood" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#f0e6cd" />
-          <stop offset="45%" stopColor={BRIDGE} />
-          <stop offset="100%" stopColor="#b5a47e" />
         </linearGradient>
         {/* The fingerboard doesn't stop, it runs out of picture — so its stub
             fades rather than ending on a hard edge that would read as a cut.
@@ -291,18 +281,48 @@ function TuningEnds({
             fill="url(#boardFadeRamp)"
           />
         </mask>
+        {/* The tailpiece runs out of picture the way the fingerboard does, so
+            it gets the same treatment: a stub that fades rather than a hard
+            edge, which would read as a tailpiece snapped in half. Its own ramp,
+            though — the fingerboard's starts fading at 40%, and that far up a
+            62-unit stub leaves barely a band of ebony behind the screws. This
+            one holds solid past them and spends the last quarter fading. */}
+        {/* Polished ebony, catching the light along its top. Flat #17110c is
+            within a couple of points of the dark theme's own surface, and with
+            no belly behind it any more a 54-unit slab of it read as an empty
+            outline rather than a part. */}
+        <linearGradient id="tailEbony" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#372c22" />
+          <stop offset="45%" stopColor="#221a13" />
+          <stop offset="100%" stopColor={EBONY} />
+        </linearGradient>
+        <linearGradient id="tailFadeRamp" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#fff" />
+          <stop offset="72%" stopColor="#fff" />
+          <stop offset="100%" stopColor="#000" />
+        </linearGradient>
+        <mask id="tailFade">
+          <rect
+            x={88}
+            y={TAIL_TOP}
+            width={64}
+            height={TAIL_END - TAIL_TOP}
+            fill="url(#tailFadeRamp)"
+          />
+        </mask>
         {/* The strings are cut where the instrument is: out below the
-            fingerboard, back in as the belly appears. */}
+            fingerboard, back in just above the tailpiece. Absolute stops (the
+            rect spans 140→300): solid to 186, gone 196→215, back by 225. */}
         <linearGradient id="stringFadeRamp" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#fff" />
-          <stop offset="10%" stopColor="#fff" />
-          <stop offset="15%" stopColor="#000" />
-          <stop offset="22%" stopColor="#000" />
-          <stop offset="27%" stopColor="#fff" />
+          <stop offset="29%" stopColor="#fff" />
+          <stop offset="35%" stopColor="#000" />
+          <stop offset="47%" stopColor="#000" />
+          <stop offset="53%" stopColor="#fff" />
           <stop offset="100%" stopColor="#fff" />
         </linearGradient>
         <mask id="stringFade">
-          <rect x={0} y={140} width={240} height={300} fill="url(#stringFadeRamp)" />
+          <rect x={0} y={140} width={240} height={160} fill="url(#stringFadeRamp)" />
         </mask>
       </defs>
 
@@ -393,100 +413,21 @@ function TuningEnds({
         />
       </g>
 
-      {/* ── BOTTOM: the lower bout, and everything standing on it. ── */}
+      {/* ── BOTTOM: the top of the tailpiece, and the screws on it. ── */}
 
-      {/* The belly really is under the bridge and the tailpiece, so it's drawn.
-          The cut is a clean edge across the C-bout corners rather than a fade:
-          those corners are what say "violin" instead of "gourd", and a fade
-          soft enough to hide the join swallows them. */}
-      <path
-        d={`M 188 ${BODY_TOP}
-            C 174 224 168 234 167 248
-            C 166 262 168 274 176 284
-            C 186 292 202 300 208 320
-            C 216 342 216 374 204 398
-            C 192 422 160 ${BODY_BOTTOM} 120 ${BODY_BOTTOM}
-            C 80 ${BODY_BOTTOM} 48 422 36 398
-            C 24 374 24 342 32 320
-            C 38 300 54 292 64 284
-            C 72 274 74 262 73 248
-            C 72 234 66 224 52 ${BODY_TOP} Z`}
-        fill="url(#bodyWood)"
-        stroke={WOOD_EDGE}
-        strokeWidth={2.5}
-        strokeLinejoin="round"
-      />
-      {/* f-holes, BRACKETING the bridge feet — on a real violin the notches are
-          about as far apart as the bridge is wide, and that is what places the
-          bridge for a player without a word of copy. Flung out toward the ribs
-          (where they were) they read as decoration on a lute. Upper eye small,
-          lower eye larger, as they are cut. */}
-      <g stroke={CHANNEL} strokeWidth={4.5} strokeLinecap="round" fill="none">
-        <path d="M 146 260 C 140 280 141 304 148 329" />
-        <path d="M 94 260 C 100 280 99 304 92 329" />
+      {/* The tailpiece, cropped to the half that carries the fine tuners and
+          faded out below. Its top edge is its widest and the taper starts
+          straight away, so half of one is still unmistakably a tailpiece —
+          which is all the belly, the f-holes and the bridge were buying. */}
+      <g mask="url(#tailFade)">
+        <path
+          d={`M 93 ${TAIL_TOP} L 147 ${TAIL_TOP} L 139 ${TAIL_END} L 101 ${TAIL_END} Z`}
+          fill="url(#tailEbony)"
+          stroke={EBONY_EDGE}
+          strokeWidth={1.4}
+          strokeLinejoin="round"
+        />
       </g>
-      <g fill={CHANNEL}>
-        <circle cx={145} cy={257} r={3.8} />
-        <circle cx={149} cy={332} r={5} />
-        <circle cx={95} cy={257} r={3.8} />
-        <circle cx={91} cy={332} r={5} />
-      </g>
-
-      {/* The bridge, cut the way a real one is: arched top, shoulder notches,
-          and the tall narrow arch between its legs — 44 units against a
-          192-unit lower bout, near the real 1:5. Earlier this carried the
-          kidneys and the heart too; at 44px two round holes over a wide arch
-          read as eyes over a mouth, so what survives is the silhouette that
-          only a bridge has. Texture is the quartered-maple ramp plus the
-          highlight along the chamfered top edge. */}
-      <path
-        d="M 103 293
-           Q 120 287 137 293
-           L 140 299
-           L 133 305
-           L 138 313
-           L 142 324
-           L 131 324
-           C 131 316 128 309 124 306
-           C 122 305 118 305 116 306
-           C 112 309 109 316 109 324
-           L 98 324
-           L 102 313
-           L 107 305
-           L 100 299 Z"
-        fill="url(#bridgeWood)"
-        stroke={BRIDGE_EDGE}
-        strokeWidth={1.1}
-        strokeLinejoin="round"
-      />
-      <path
-        d="M 105 296 Q 120 290.5 135 296"
-        fill="none"
-        stroke="#fff6e2"
-        strokeWidth={1.2}
-        opacity={0.55}
-        strokeLinecap="round"
-      />
-
-      {/* Tailpiece, tail gut, end button — and the fine tuners, whenever the
-          player has them. */}
-      <path
-        d={`M 96 ${TAIL_TOP} L 144 ${TAIL_TOP} L 134 412 Q 120 424 106 412 Z`}
-        fill={EBONY}
-        stroke={EBONY_EDGE}
-        strokeWidth={1.4}
-        strokeLinejoin="round"
-      />
-      <line x1={120} y1={420} x2={120} y2={433} stroke={EBONY_EDGE} strokeWidth={5} />
-      <ellipse
-        cx={120}
-        cy={435}
-        rx={5}
-        ry={4}
-        fill={EBONY}
-        stroke={EBONY_EDGE}
-        strokeWidth={1.2}
-      />
       {strings.map((s, i) => {
         if (!hasScrew(i)) return null;
         const on = s.midi === targetMidi;
@@ -499,19 +440,23 @@ function TuningEnds({
         );
       })}
 
-      {/* ── Strings, cropped through the middle: nut → bridge → tailpiece,
-             with the run between the fingerboard and the belly masked away.
-             The one being tuned is lit on both sides of the cut, which is what
-             ties the peg to its fine tuner. ── */}
+      {/* ── Strings, cropped through the middle: nut → tailpiece, with the run
+             where the neck and body would be masked away. They still splay on
+             the way down — that is what the bridge does to them, and it stays
+             true whether or not the bridge itself is in shot. The one being
+             tuned is lit on both sides of the cut, which is what ties the peg
+             to its fine tuner. ── */}
       <g mask="url(#stringFade)">
         {strings.map((s, i) => {
           const on = s.midi === targetMidi;
           const anchorY = hasScrew(i) ? TAIL_Y - 5 : TAIL_TOP + 2;
           return (
-            <polyline
+            <line
               key={s.name}
-              points={`${NUT_X[i] ?? 120},150 ${BRIDGE_X[i] ?? 120},${BRIDGE_TOP[i] ?? 293} ${TAIL_X[i] ?? 120},${anchorY}`}
-              fill="none"
+              x1={NUT_X[i] ?? 120}
+              y1={150}
+              x2={TAIL_X[i] ?? 120}
+              y2={anchorY}
               stroke={on ? PRIMARY : STRING}
               strokeWidth={on ? 2.6 : 1.3}
             />
@@ -642,11 +587,11 @@ function FineTunerInset({
   letter: string;
   clockwise: boolean;
 }) {
-  // The inset sits to the LEFT of the tailpiece, overlapping the lower bout
-  // the way a real magnifier held over the instrument would, and the tether
-  // line reaches whichever screw it magnifies.
+  // The inset sits to the LEFT of the tailpiece, in the space the tighter crop
+  // freed, and the tether line reaches whichever screw it magnifies. At r=38 it
+  // clears the tailpiece's left edge (x=96) with room to spare.
   const cx = 44;
-  const cy = 356;
+  const cy = 260;
   const r = 38;
   const sr = 13; // the magnified screw
   const ar = 24; // the rotation arc
