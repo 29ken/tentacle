@@ -58,6 +58,47 @@ describe("peakImagePixels", () => {
     );
     expect(peakImagePixels(doc)).toBe(0);
   });
+
+  it("does not let an /Image inside one object's stream data borrow the next object's size", () => {
+    // Binary stream data can contain any token. An /Image met after a `stream` and before the
+    // next `obj` belongs to no dictionary, so the following object's numbers are not its own.
+    const doc = pdf(
+      `5 0 obj << /Type /XObject /Subtype /Image >>\nstream\n/Image \nendstream endobj\n` +
+        `6 0 obj << /Width 9999 /Height 9999 >>\nstream\nx\nendstream endobj\n`,
+    );
+    expect(peakImagePixels(doc)).toBe(0);
+  });
+
+  it("skips a dictionary that runs past the per-object bound rather than decoding it", () => {
+    const padded =
+      `5 0 obj << /Type /XObject /Subtype /Image ${" ".repeat(5000)} /Width 9999 /Height 9999 >>\n` +
+      `stream\nx\nendstream endobj\n`;
+    expect(peakImagePixels(pdf(padded))).toBe(0);
+  });
+
+  it("stays linear on a file that is nothing but /Image tokens — the crafted import", () => {
+    // 2 MB of `/Image ` with no `obj` and no `stream`. The old forward-search-per-hit scan was
+    // bytes² here — never returning on the main thread, so iOS killed the WebView. Each token
+    // must now cost a bounded amount of work regardless of what follows it.
+    const hostile = bytes(`%PDF-1.4\n${"/Image ".repeat(300_000)}`);
+    const t0 = performance.now();
+    expect(peakImagePixels(hostile)).toBe(0);
+    expect(performance.now() - t0).toBeLessThan(5000);
+  });
+
+  it("stays linear when every token has an obj but no stream ever comes", () => {
+    const hostile = bytes(`%PDF-1.4\n${"1 0 obj /Image ".repeat(150_000)}`);
+    const t0 = performance.now();
+    expect(peakImagePixels(hostile)).toBe(0);
+    expect(performance.now() - t0).toBeLessThan(5000);
+  });
+
+  it("still measures every image of a long, ordinary scan", () => {
+    let body = "";
+    for (let n = 0; n < 200; n += 1) body += pageObj(n * 2 + 1) + imageObj(n * 2 + 2, 2704, 3536);
+    body += imageObj(999, 8529, 11269);
+    expect(peakImagePixels(pdf(body))).toBe(8529 * 11269);
+  });
 });
 
 describe("isOversampled", () => {

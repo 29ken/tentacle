@@ -33,7 +33,16 @@
 import { Capacitor } from "@capacitor/core";
 import { Directory, Encoding, Filesystem } from "@capacitor/filesystem";
 import { create } from "zustand";
-import { addTombstones, parseTombstones } from "./markMerge.ts";
+import { accountScope } from "../../state/accountScope.ts";
+import { addTombstones, mergeDocs, parseTombstones } from "./markMerge.ts";
+import {
+  MARK_FS_FOLDER,
+  markFileFor,
+  markKeyFor,
+  ownerFolder,
+  scoreIdOfFile,
+  scoreIdsOf,
+} from "./markScope.ts";
 import { createMarkSync } from "./markSync.ts";
 import { emptyDoc, type Mark, type MarkDoc } from "./types.ts";
 
@@ -346,10 +355,11 @@ export const canRedo = (h: History): boolean => h.future.length > 0;
 
 // --- serialization ----------------------------------------------------------
 
-/** Storage key for a score's marks. Keyed by `scoreId` — the content hash from
- *  state/useImports.ts — which is exactly why re-importing the same PDF inherits its
- *  markings instead of orphaning them. */
-export const markKey = (scoreId: string): string => `tentacle.marks.${scoreId}`;
+/** Storage key for a score's marks, for the account signed in right now. Keyed by
+ *  `scoreId` — the content hash from state/useImports.ts — which is exactly why
+ *  re-importing the same PDF inherits its markings instead of orphaning them; and by the
+ *  owner, which is why the next student on a shared iPad does not (see markScope.ts). */
+export const markKey = (scoreId: string): string => markKeyFor(accountScope.owner(), scoreId);
 
 export function serializeDoc(doc: MarkDoc): string {
   return JSON.stringify(doc);
@@ -448,8 +458,6 @@ export function parseDocWithLoss(
 // --- storage ----------------------------------------------------------------
 
 const native = Capacitor.isNativePlatform();
-const FS_FOLDER = "tentacle-marks";
-const fileFor = (scoreId: string): string => `${FS_FOLDER}/${scoreId}.json`;
 
 /**
  * The two tiers. Unlike `state/useImports.ts` — whose payloads are multi-megabyte PDFs
@@ -472,91 +480,252 @@ export interface MarkStorage {
   remove(scoreId: string): Promise<void>;
 }
 
-function localRead(scoreId: string): string | null {
+function localRead(key: string): string | null {
   try {
-    return localStorage.getItem(markKey(scoreId));
+    return localStorage.getItem(key);
   } catch {
     return null;
   }
 }
 /** Did the write land? Reported rather than swallowed — see `write` below. */
-function localWrite(scoreId: string, raw: string): boolean {
+function localWrite(key: string, raw: string): boolean {
   try {
-    localStorage.setItem(markKey(scoreId), raw);
+    localStorage.setItem(key, raw);
     return true;
   } catch {
     return false; // quota / unavailable / private mode
   }
 }
 
+/** One file of the durable tier, or null when it was never written (or the tier is off). */
+async function readText(path: string): Promise<string | null> {
+  try {
+    const r = await Filesystem.readFile({
+      path,
+      directory: Directory.Data,
+      encoding: Encoding.UTF8, // JSON is text: the UTF-8 path, not the base64 one
+    });
+    return typeof r.data === "string" ? r.data : null;
+  } catch {
+    return null; // never written, or removed out from under us
+  }
+}
+
+/**
+ * The device's two tiers, addressed for ONE owner (`null` is the signed-out device).
+ *
+ * The owner is fixed when the storage is made rather than looked up on every call, because
+ * the writes are debounced: a save queued by the account that is signing out lands up to
+ * 400ms later, by which time the active scope may already belong to the next person — and a
+ * write that asked "whose scope is it now?" would file the leaving account's marks under the
+ * arriving one. Capturing the owner with the document makes each write land where the edit
+ * was made. See markScope.ts for the addresses.
+ */
+export function storageFor(owner: string | null): MarkStorage {
+  return {
+    async read(scoreId) {
+      const local = localRead(markKeyFor(owner, scoreId));
+      if (!native) return local;
+      const file = await readText(markFileFor(owner, scoreId));
+      if (local === null) return file;
+      if (file === null) return local;
+      // Both tiers present: newer rev wins. Parsing twice here is a few KB of work once
+      // per document open, which is cheaper than being wrong about which one is current.
+      return parseDoc(scoreId, file).rev > parseDoc(scoreId, local).rev ? file : local;
+    },
+
+    /**
+     * Throws when NO tier accepted the document.
+     *
+     * That throw is the fix for the quietest failure this feature had. On the web there is no
+     * filesystem tier at all, so a `QuotaExceededError` meant the write simply never happened —
+     * yet `saveDoc` resolved, the store reported success, and every edit for the rest of the
+     * session was lost the moment the reader was reopened. A partial success (one tier of two on
+     * native) is fine and stays silent: reads take whichever tier has the higher `rev`, so the
+     * document is still safe. Only "nowhere at all" is an error, and it is the caller's job to
+     * tell the user, because this layer cannot.
+     */
+    async write(scoreId, raw) {
+      // Synchronous first, so backgrounding can't lose it.
+      const localOk = localWrite(markKeyFor(owner, scoreId), raw);
+      if (!native) {
+        if (!localOk) throw new Error("marks could not be saved: local storage refused the write");
+        return;
+      }
+      try {
+        await Filesystem.writeFile({
+          path: markFileFor(owner, scoreId),
+          data: raw,
+          directory: Directory.Data,
+          encoding: Encoding.UTF8,
+          recursive: true,
+        });
+      } catch (err) {
+        // localStorage already holds it; the file tier catches up on the next save — UNLESS
+        // localStorage refused too, in which case the document is nowhere.
+        if (!localOk) throw err instanceof Error ? err : new Error("marks could not be saved");
+      }
+    },
+
+    async remove(scoreId) {
+      try {
+        localStorage.removeItem(markKeyFor(owner, scoreId));
+      } catch {
+        /* unavailable */
+      }
+      if (!native) return;
+      try {
+        await Filesystem.deleteFile({ path: markFileFor(owner, scoreId), directory: Directory.Data });
+      } catch {
+        /* already gone */
+      }
+    },
+  };
+}
+
+/** The active account's storage, resolved per call — for one-shot callers (a library action
+ *  re-keying marks between ids) that hold no document across a change of account. */
 export const deviceStorage: MarkStorage = {
-  async read(scoreId) {
-    const local = localRead(scoreId);
-    if (!native) return local;
-    let file: string | null = null;
-    try {
-      const r = await Filesystem.readFile({
-        path: fileFor(scoreId),
-        directory: Directory.Data,
-        encoding: Encoding.UTF8, // JSON is text: the UTF-8 path, not the base64 one
-      });
-      file = typeof r.data === "string" ? r.data : null;
-    } catch {
-      file = null; // never written, or removed out from under us
-    }
-    if (local === null) return file;
-    if (file === null) return local;
-    // Both tiers present: newer rev wins. Parsing twice here is a few KB of work once
-    // per document open, which is cheaper than being wrong about which one is current.
-    return parseDoc(scoreId, file).rev > parseDoc(scoreId, local).rev ? file : local;
-  },
+  read: (scoreId) => storageFor(accountScope.owner()).read(scoreId),
+  write: (scoreId, raw) => storageFor(accountScope.owner()).write(scoreId, raw),
+  remove: (scoreId) => storageFor(accountScope.owner()).remove(scoreId),
+};
 
-  /**
-   * Throws when NO tier accepted the document.
-   *
-   * That throw is the fix for the quietest failure this feature had. On the web there is no
-   * filesystem tier at all, so a `QuotaExceededError` meant the write simply never happened —
-   * yet `saveDoc` resolved, the store reported success, and every edit for the rest of the
-   * session was lost the moment the reader was reopened. A partial success (one tier of two on
-   * native) is fine and stays silent: reads take whichever tier has the higher `rev`, so the
-   * document is still safe. Only "nowhere at all" is an error, and it is the caller's job to
-   * tell the user, because this layer cannot.
-   */
-  async write(scoreId, raw) {
-    const localOk = localWrite(scoreId, raw); // synchronous first, so backgrounding can't lose it
-    if (!native) {
-      if (!localOk) throw new Error("marks could not be saved: local storage refused the write");
-      return;
-    }
-    try {
-      await Filesystem.writeFile({
-        path: fileFor(scoreId),
-        data: raw,
-        directory: Directory.Data,
-        encoding: Encoding.UTF8,
-        recursive: true,
-      });
-    } catch (err) {
-      // localStorage already holds it; the file tier catches up on the next save — UNLESS
-      // localStorage refused too, in which case the document is nowhere.
-      if (!localOk) throw err instanceof Error ? err : new Error("marks could not be saved");
-    }
-  },
+// --- following the account --------------------------------------------------
 
-  async remove(scoreId) {
-    try {
-      localStorage.removeItem(markKey(scoreId));
-    } catch {
-      /* unavailable */
+/** The slice of localStorage the key moves need. Injectable, so the arithmetic is testable
+ *  without a DOM — the file tier below is the same steps against Filesystem. */
+export interface KeyStore {
+  keys(): string[];
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+const liveKeyStore = (): KeyStore | null => {
+  try {
+    if (typeof localStorage === "undefined") return null;
+    return {
+      keys: () => Object.keys(localStorage),
+      getItem: (k) => localStorage.getItem(k),
+      setItem: (k, v) => localStorage.setItem(k, v),
+      removeItem: (k) => localStorage.removeItem(k),
+    };
+  } catch {
+    return null;
+  }
+};
+
+/** Two copies of one score's document, one per owner, folded into one — the same union the
+ *  account lane uses, so a move never costs either side a mark. */
+const foldRaw = (scoreId: string, have: string | null, raw: string): string =>
+  have === null ? raw : serializeDoc(mergeDocs(parseDoc(scoreId, have), parseDoc(scoreId, raw)));
+
+/**
+ * Re-file every document `from` holds under `to`. What `to` already has for the same score
+ * is unioned with it, never overwritten. A source that cannot be re-filed (quota) is left
+ * where it is rather than deleted, so the worst case is a document still under the old
+ * owner — not one gone from both.
+ */
+export function moveMarkKeys(store: KeyStore, from: string | null, to: string | null): void {
+  if (from === to) return;
+  for (const scoreId of scoreIdsOf(store.keys(), from)) {
+    const src = markKeyFor(from, scoreId);
+    const raw = store.getItem(src);
+    if (raw !== null) {
+      const dst = markKeyFor(to, scoreId);
+      try {
+        store.setItem(dst, foldRaw(scoreId, store.getItem(dst), raw));
+      } catch {
+        continue;
+      }
     }
-    if (!native) return;
+    store.removeItem(src);
+  }
+}
+
+/** Delete every document `owner` holds. */
+export function purgeMarkKeys(store: KeyStore, owner: string | null): void {
+  for (const scoreId of scoreIdsOf(store.keys(), owner)) store.removeItem(markKeyFor(owner, scoreId));
+}
+
+/** The score ids `owner` has a file for. The `u/` folder of account folders sits beside the
+ *  anonymous files, which is why entries are filtered by type and not just by name. */
+async function listMarkFiles(owner: string | null): Promise<string[]> {
+  try {
+    const { files } = await Filesystem.readdir({
+      path: owner ? ownerFolder(owner) : MARK_FS_FOLDER,
+      directory: Directory.Data,
+    });
+    const ids: string[] = [];
+    for (const f of files) {
+      if (f.type !== "file") continue;
+      const id = scoreIdOfFile(f.name);
+      if (id) ids.push(id);
+    }
+    return ids;
+  } catch {
+    return []; // never created, or FS unavailable
+  }
+}
+
+/** `moveMarkKeys` for the file tier. Best-effort, like every file operation here. */
+async function moveMarkFiles(from: string | null, to: string | null): Promise<void> {
+  if (!native || from === to) return;
+  for (const scoreId of await listMarkFiles(from)) {
+    const src = markFileFor(from, scoreId);
     try {
-      await Filesystem.deleteFile({ path: fileFor(scoreId), directory: Directory.Data });
+      const raw = await readText(src);
+      if (raw !== null) {
+        const dst = markFileFor(to, scoreId);
+        await Filesystem.writeFile({
+          path: dst,
+          data: foldRaw(scoreId, await readText(dst), raw),
+          directory: Directory.Data,
+          encoding: Encoding.UTF8,
+          recursive: true,
+        });
+      }
+      await Filesystem.deleteFile({ path: src, directory: Directory.Data });
+    } catch {
+      /* left under the old owner for the next attempt */
+    }
+  }
+}
+
+/** `purgeMarkKeys` for the file tier. */
+async function purgeMarkFiles(owner: string | null): Promise<void> {
+  if (!native) return;
+  if (owner) {
+    try {
+      await Filesystem.rmdir({ path: ownerFolder(owner), directory: Directory.Data, recursive: true });
+    } catch {
+      /* never created */
+    }
+    return;
+  }
+  for (const scoreId of await listMarkFiles(null)) {
+    try {
+      await Filesystem.deleteFile({ path: markFileFor(null, scoreId), directory: Directory.Data });
     } catch {
       /* already gone */
     }
-  },
-};
+  }
+}
+
+/** Both tiers: everything `from` holds becomes `to`'s. */
+function adoptMarks(from: string | null, to: string | null): void {
+  const store = liveKeyStore();
+  if (store) moveMarkKeys(store, from, to);
+  void moveMarkFiles(from, to);
+}
+
+/** Both tiers: everything `owner` holds is erased. */
+function purgeMarks(owner: string | null): void {
+  const store = liveKeyStore();
+  if (store) purgeMarkKeys(store, owner);
+  void purgeMarkFiles(owner);
+}
 
 /** Read a document. Missing or corrupt storage yields an empty doc — never a throw. */
 export async function loadDoc(scoreId: string, storage: MarkStorage = deviceStorage): Promise<MarkDoc> {
@@ -586,13 +755,16 @@ export async function saveDoc(doc: MarkDoc, storage: MarkStorage = deviceStorage
 
 // --- debounced saving -------------------------------------------------------
 
-export interface Saver {
-  /** Record the document to be written; resets the debounce window. */
-  queue(doc: MarkDoc): void;
-  /** Write any pending document NOW and wait for it. Safe to call when idle. */
+export interface Saver<T = MarkDoc> {
+  /** Record the item to be written; resets the debounce window. */
+  queue(item: T): void;
+  /** Write any pending item NOW and wait for it. Safe to call when idle. */
   flush(): Promise<void>;
   /** True while a write is queued but not yet written. */
   pending(): boolean;
+  /** Forget the queued item WITHOUT writing it. For the change of account: what the
+   *  leaving account queued must not go out as the arriving one's (see `rescope`). */
+  drop(): void;
 }
 
 /**
@@ -605,42 +777,50 @@ export interface Saver {
  * on disk.
  *
  * `write` is injected so this is testable in node against a fake, and so the store can
- * be pointed at a different tier later without touching the coalescing logic.
+ * be pointed at a different tier later without touching the coalescing logic. The item
+ * type is open so a caller can ride context along with the document (the store queues the
+ * owner it was edited under) without this layer knowing.
  */
-export function createSaver(
+export function createSaver<T = MarkDoc>(
   /** Any return value is ignored — the saver chains on it but does not interpret it, so a
    *  write that reports success (`saveDoc`) and one that returns nothing both fit. */
-  write: (doc: MarkDoc) => unknown,
+  write: (item: T) => unknown,
   delayMs: number = SAVE_DEBOUNCE_MS,
-): Saver {
-  let queued: MarkDoc | null = null;
+): Saver<T> {
+  let queued: T | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let chain: Promise<void> = Promise.resolve();
 
-  const writeNow = (): Promise<void> => {
+  const drop = (): T | null => {
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
     }
-    const doc = queued;
+    const item = queued;
     queued = null;
-    if (!doc) return chain;
+    return item;
+  };
+
+  const writeNow = (): Promise<void> => {
+    const item = drop();
+    if (item === null) return chain;
     chain = chain
       .then(async () => {
-        await write(doc);
+        await write(item);
       })
       .catch(() => {});
     return chain;
   };
 
   return {
-    queue(doc) {
-      queued = doc;
+    queue(item) {
+      queued = item;
       if (timer !== null) clearTimeout(timer);
       timer = setTimeout(() => void writeNow(), delayMs);
     },
     flush: () => writeNow(),
     pending: () => queued !== null,
+    drop: () => void drop(),
   };
 }
 
@@ -683,6 +863,16 @@ interface AnnotState {
    */
   refresh: () => Promise<void>;
   /**
+   * The account changed underneath the store — a sign-in, a sign-out, a renamed username.
+   *
+   * Files the leaving owner's pending write under THEIR scope, forgets their pending upload,
+   * and re-opens the current score under the new owner: a reader left open on the stand goes
+   * from one student's marks to the next's without being closed, and nothing the first
+   * student drew can ride into the second's account. Driven by the ScopedStore registered
+   * below; nothing else should need to call it.
+   */
+  rescope: () => void;
+  /**
    * True once a save has failed outright — no storage tier accepted the document.
    *
    * Sticky for the session on purpose: the condition that caused it (a full disk, a full
@@ -699,8 +889,15 @@ interface AnnotState {
  * functions above to storage. Anything worth testing is in those functions, not here.
  */
 export const useAnnot = create<AnnotState>((set, get) => {
-  const saver = createSaver(async (doc) => {
-    const ok = await saveDoc(doc);
+  /**
+   * Whose document is open — captured at `open` and queued WITH every write, so a save
+   * that lands after the account changed still goes to the owner who made the edit (see
+   * `storageFor`). Module-level like `openGesture`: nothing renders on it.
+   */
+  let openOwner: string | null = null;
+
+  const saver = createSaver<{ doc: MarkDoc; owner: string | null }>(async ({ doc, owner }) => {
+    const ok = await saveDoc(doc, storageFor(owner));
     if (!ok) set({ saveFailed: true });
   });
 
@@ -714,12 +911,13 @@ export const useAnnot = create<AnnotState>((set, get) => {
     merge: (fn) => get().apply(fn),
     current: () => get().history.present,
     openScoreId: () => get().scoreId,
+    owner: () => accountScope.owner(),
     delayMs: PUSH_DEBOUNCE_MS,
   });
 
   /** Persist a document to both tiers — disk now-ish, account later. */
   const record = (doc: MarkDoc): void => {
-    saver.queue(doc);
+    saver.queue({ doc, owner: openOwner });
     sync.queue(doc);
   };
 
@@ -753,10 +951,13 @@ export const useAnnot = create<AnnotState>((set, get) => {
       openGesture = null; // a new document shares no gesture with the one being left
       await saver.flush();
       await sync.flush(); // the score being left must reach the account before the next
+      const owner = accountScope.owner();
+      openOwner = owner;
       set({ scoreId, loading: true, history: emptyHistory(emptyDoc(scoreId)) });
-      const doc = await loadDoc(scoreId);
-      // A second `open` may have won while this read was in flight; don't clobber it.
-      if (get().scoreId !== scoreId) return;
+      const doc = await loadDoc(scoreId, storageFor(owner));
+      // A second `open` — or a change of account — may have won while this read was in
+      // flight; don't clobber it.
+      if (get().scoreId !== scoreId || openOwner !== owner) return;
       set({ history: emptyHistory(doc), loading: false });
       // Deliberately NOT awaited: the reader opens on the device's copy immediately and
       // the account's half folds in when it arrives. Blocking the open on a network round
@@ -790,8 +991,60 @@ export const useAnnot = create<AnnotState>((set, get) => {
       if (!scoreId) return;
       await sync.pull(scoreId);
     },
+
+    rescope: () => {
+      const { scoreId } = get();
+      // The leaving owner's write lands in THEIR scope — the owner rode along with the
+      // document — but their upload is forgotten: the token, and the account it names,
+      // are the next person's now.
+      void saver.flush();
+      sync.drop();
+      openGesture = null;
+      openOwner = accountScope.owner();
+      set({ scoreId: null, history: emptyHistory(emptyDoc("")), loading: false });
+      if (scoreId) void get().open(scoreId);
+    },
   };
 });
+
+/**
+ * Follow the account, like every other personal store (state/accountScope.ts).
+ *
+ * The keys are a family — one per score — so they cannot sit in SCOPED_BASES, whose moves
+ * and purges go by exact key; each hook does the equivalent over the family, in both tiers.
+ * The scope has ALREADY switched to the account when absorbAnon/discardAnon run, and is
+ * anonymous again by the time clearAccount runs, hence the explicit owners. Registered at
+ * module load, and the module is in the boot graph (library/LibraryHome → bulkActions), so
+ * the hooks are in place before anyone can sign in.
+ */
+accountScope.register({
+  reload: () => useAnnot.getState().rescope(),
+  absorbAnon: () => adoptMarks(null, accountScope.owner()),
+  discardAnon: () => purgeMarks(null),
+  clearAccount: (username) => purgeMarks(username),
+  rename: (from, to) => adoptMarks(from, to),
+});
+
+/**
+ * First run after marks became account-scoped: a signed-in device adopts the bare legacy
+ * keys into the signed-in account — that is whose marks they were, the same call
+ * accountScope made for the other stores when they were scoped. A signed-out device keeps
+ * them as its anonymous bucket, which the next sign-in absorbs (or the claim prompt drops).
+ * Flagged so it happens once: from then on a bare key is anonymous data, not legacy data.
+ */
+const SCOPED_FLAG = "tentacle.markscope.v1";
+{
+  const store = liveKeyStore();
+  if (store && store.getItem(SCOPED_FLAG) === null) {
+    const owner = accountScope.owner();
+    if (owner) adoptMarks(null, owner);
+    try {
+      store.setItem(SCOPED_FLAG, "1");
+    } catch {
+      /* quota — it will try again next launch */
+    }
+  }
+}
 
 /**
  * The two edges of leaving and coming back.

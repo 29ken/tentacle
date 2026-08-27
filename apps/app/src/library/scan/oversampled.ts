@@ -51,28 +51,27 @@ export const DOWNSAMPLE_QUALITY = 0.9;
 
 const ascii = (s: string): Uint8Array => Uint8Array.from(s, (c) => c.charCodeAt(0));
 
-/** Byte-level `indexOf`, so a 40 MB scan is never turned into an 80 MB string to search it. */
-function findBytes(hay: Uint8Array, needle: Uint8Array, from: number): number {
-  const last = hay.length - needle.length;
-  outer: for (let i = Math.max(0, from); i <= last; i += 1) {
-    for (let j = 0; j < needle.length; j += 1) if (hay[i + j] !== needle[j]) continue outer;
-    return i;
-  }
-  return -1;
-}
-
-/** Byte-level backwards search, bounded by `floor`. */
-function findBytesBack(hay: Uint8Array, needle: Uint8Array, from: number, floor: number): number {
-  outer: for (let i = Math.min(from, hay.length - needle.length); i >= floor; i -= 1) {
-    for (let j = 0; j < needle.length; j += 1) if (hay[i + j] !== needle[j]) continue outer;
-    return i;
-  }
-  return -1;
+/** Is `needle` at exactly `at` in `hay`? Byte-level, so a 40 MB scan is never turned into an
+ *  80 MB string to search it. */
+function matchAt(hay: Uint8Array, needle: Uint8Array, at: number): boolean {
+  if (at + needle.length > hay.length) return false;
+  for (let j = 0; j < needle.length; j += 1) if (hay[at + j] !== needle[j]) return false;
+  return true;
 }
 
 const OBJ = ascii(" obj");
 const STREAM = ascii("stream");
 const IMAGE = ascii("/Image");
+
+/**
+ * How far an image's dictionary may run, from its `obj` to its `stream`.
+ *
+ * A real one is a few hundred bytes — a handful of names and numbers, like the ones in the
+ * test file. The bound is what keeps this a single pass over the file (see `peakImagePixels`):
+ * anything further from its `obj` than this is not a dictionary being measured, it is stream
+ * data that happened to contain the token, and it is skipped instead of decoded.
+ */
+const MAX_DICT_BYTES = 4096;
 
 /** A name token ends where a delimiter or whitespace begins — so `/Image` must not match the
  *  `/ImageB` and `/ImageC` that live in a ProcSet array and describe nothing about size. */
@@ -100,27 +99,49 @@ const nameEnds = (b: number | undefined): boolean =>
  * Each `/Image` found is read inside its own object — from the `obj` that opens it to the
  * `stream` that ends its dictionary — so a neighbouring object's numbers can never be picked up
  * by mistake.
+ *
+ * ONE PASS, AND THE WORK PER TOKEN IS BOUNDED. This runs on the main thread, synchronously, on
+ * every PDF that enters the app — a share-sheet import, an IMSLP download, a teacher's part —
+ * and none of those are trusted bytes. An earlier version searched forward from each `/Image`
+ * to the next `stream` with no limit and started over at the next `/Image`, so a file that was
+ * nothing but `/Image ` tokens cost bytes² and a few hundred kilobytes of it held the thread
+ * past the point where iOS kills the WebView (which Capacitor reloads silently, so it reads as
+ * "the app crashed"). Now the file is walked once, tracking the most recent `obj` and whether
+ * an `/Image` has been seen since it; a `stream` closes the dictionary and it is decoded only
+ * if it fits `MAX_DICT_BYTES`. Nothing is ever re-scanned, so the cost is the file's length.
  */
 export function peakImagePixels(bytes: Uint8Array): number {
   let peak = 0;
-  let at = 0;
-  for (;;) {
-    const hit = findBytes(bytes, IMAGE, at);
-    if (hit < 0) return peak;
-    at = hit + IMAGE.length;
-    if (!nameEnds(bytes[at])) continue; // /ImageB, /ImageC — a ProcSet entry, not a subtype
-
-    // Bound the dictionary: it runs from this object's `obj` to the `stream` that follows it.
-    const start = findBytesBack(bytes, OBJ, hit, Math.max(0, hit - 4096));
-    const end = findBytes(bytes, STREAM, hit);
-    if (start < 0 || end < 0 || end <= start) continue;
-
-    const dict = new TextDecoder("latin1").decode(bytes.subarray(start, end));
-    const w = /\/Width\s+(\d+)/.exec(dict);
-    const h = /\/Height\s+(\d+)/.exec(dict);
-    if (!w || !h) continue;
-    peak = Math.max(peak, Number(w[1]) * Number(h[1]));
+  /** Where the most recent ` obj` began, or -1 — the dictionary being read starts here. */
+  let objAt = -1;
+  /** An `/Image` subtype has been seen since `objAt`. */
+  let image = false;
+  const n = bytes.length;
+  for (let i = 0; i < n; i += 1) {
+    const b = bytes[i];
+    if (b === 0x20 /* space */ && matchAt(bytes, OBJ, i)) {
+      objAt = i;
+      image = false;
+      i += OBJ.length - 1;
+    } else if (b === 0x2f /* / */ && matchAt(bytes, IMAGE, i)) {
+      // /ImageB, /ImageC — a ProcSet entry, not a subtype — and an /Image too far from any
+      // `obj` to be in its dictionary are both left alone.
+      if (nameEnds(bytes[i + IMAGE.length]) && objAt >= 0 && i - objAt <= MAX_DICT_BYTES) image = true;
+      i += IMAGE.length - 1;
+    } else if (b === 0x73 /* s */ && image && matchAt(bytes, STREAM, i)) {
+      if (i - objAt <= MAX_DICT_BYTES) {
+        const dict = new TextDecoder("latin1").decode(bytes.subarray(objAt, i));
+        const w = /\/Width\s+(\d+)/.exec(dict);
+        const h = /\/Height\s+(\d+)/.exec(dict);
+        if (w && h) peak = Math.max(peak, Number(w[1]) * Number(h[1]));
+      }
+      // The dictionary is closed either way; what follows is stream data until the next `obj`.
+      objAt = -1;
+      image = false;
+      i += STREAM.length - 1;
+    }
   }
+  return peak;
 }
 
 /** Is this PDF carrying more detail than any screen can use — enough to run the reader out of

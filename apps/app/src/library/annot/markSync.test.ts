@@ -14,7 +14,7 @@ vi.mock("../../api/marks.ts", () => ({
   pushMarks: vi.fn(async () => true),
 }));
 
-import { fetchMarks } from "../../api/marks.ts";
+import { fetchMarks, pushMarks } from "../../api/marks.ts";
 import { serializeDoc } from "./markDoc.ts";
 import { createMarkSync } from "./markSync.ts";
 import type { Mark, MarkDoc, StampMark } from "./types.ts";
@@ -31,7 +31,7 @@ const stamp = (id: string, at: number): StampMark => ({
 const doc = (scoreId: string, marks: Mark[], rev = 0): MarkDoc => ({ scoreId, marks, rev });
 
 /** A sync wired to a plain variable instead of the store — the deps are the whole seam. */
-const harness = (initial: MarkDoc) => {
+const harness = (initial: MarkDoc, owner: string | null = null) => {
   let live = initial;
   let openId: string | null = initial.scoreId;
   const sync = createMarkSync({
@@ -40,10 +40,16 @@ const harness = (initial: MarkDoc) => {
     },
     current: () => live,
     openScoreId: () => openId,
+    owner: () => owner,
     // Long enough that no upload timer fires inside a test: these are about the READ lane.
     delayMs: 10 * 60 * 1000,
   });
-  return { sync, current: () => live, moveTo: (id: string | null) => (openId = id) };
+  return {
+    sync,
+    current: () => live,
+    moveTo: (id: string | null) => (openId = id),
+    signIn: (who: string | null) => (owner = who),
+  };
 };
 
 const remoteBody = (d: MarkDoc) => ({
@@ -58,8 +64,11 @@ const ids = (d: MarkDoc): string[] => d.marks.map((m) => m.id).sort();
 type Remote = Awaited<ReturnType<typeof fetchMarks>>;
 const mocked = vi.mocked(fetchMarks);
 
+const pushed = vi.mocked(pushMarks);
+
 beforeEach(() => {
   mocked.mockReset();
+  pushed.mockClear();
 });
 
 describe("pull", () => {
@@ -114,5 +123,58 @@ describe("pull de-duplication", () => {
     mocked.mockResolvedValue(null);
     await h.sync.pull("s1");
     expect(mocked).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("a change of account mid-flight", () => {
+  // The shared-iPad case: student A's fetch is still out when A signs out and B signs in on
+  // the same open score. Nothing A's account holds may reach B's document or B's account.
+
+  it("discards a pull that lands after the account changed", async () => {
+    let release!: (v: Remote) => void;
+    mocked.mockImplementation(() => new Promise<Remote>((res) => (release = res)));
+    const h = harness(doc("s1", [stamp("b-own", 100)]), "b");
+    const inFlight = h.sync.pull("s1");
+    h.signIn("a");
+    release(remoteBody(doc("s1", [stamp("b-remote", 200)])));
+    await inFlight;
+    expect(ids(h.current())).toEqual(["b-own"]);
+  });
+
+  it("does not hand the next account the previous one's in-flight fetch", async () => {
+    const releases: Array<(v: Remote) => void> = [];
+    mocked.mockImplementation(() => new Promise<Remote>((res) => releases.push(res)));
+    const h = harness(doc("s1", []), "a");
+    const first = h.sync.pull("s1");
+    h.signIn("b");
+    const second = h.sync.pull("s1"); // the re-open under B must fetch B's copy, not share A's
+    expect(mocked).toHaveBeenCalledTimes(2);
+    releases[0](remoteBody(doc("s1", [stamp("a-remote", 100)])));
+    releases[1](remoteBody(doc("s1", [stamp("b-remote", 200)])));
+    await Promise.all([first, second]);
+    expect(ids(h.current())).toEqual(["b-remote"]);
+  });
+
+  it("drops a queued upload instead of sending it under the next account", async () => {
+    const h = harness(doc("s1", [stamp("a", 100)]), "a");
+    h.sync.queue(h.current());
+    h.sync.drop();
+    await h.sync.flush();
+    expect(pushed).not.toHaveBeenCalled();
+  });
+
+  it("skips an upload queued by an account that has since signed out", async () => {
+    const h = harness(doc("s1", [stamp("a", 100)]), "a");
+    h.sync.queue(h.current());
+    h.signIn(null);
+    await h.sync.flush();
+    expect(pushed).not.toHaveBeenCalled();
+  });
+
+  it("still uploads for the account that queued it", async () => {
+    const h = harness(doc("s1", [stamp("a", 100)]), "a");
+    h.sync.queue(h.current());
+    await h.sync.flush();
+    expect(pushed).toHaveBeenCalledTimes(1);
   });
 });

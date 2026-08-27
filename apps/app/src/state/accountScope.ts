@@ -200,7 +200,12 @@ export interface ScopeManager {
   clearAccount(username: string | null): void;
 }
 
-const suffixFor = (username: string): string => `::u:${encodeURIComponent(username)}`;
+/** The suffix that turns a base key into one account's key. Exported for the stores
+ *  whose keys are a FAMILY (one per document) rather than a single base — they cannot
+ *  sit in SCOPED_BASES, so they build their own scoped keys and register hooks instead
+ *  (library/annot/markScope.ts). */
+export const scopeSuffix = (username: string): string => `::u:${encodeURIComponent(username)}`;
+const suffixFor = scopeSuffix;
 
 export function createScopeManager(storage: ScopedStorage | null): ScopeManager {
   const stores: ScopedStore[] = [];
