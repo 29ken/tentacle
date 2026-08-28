@@ -18,7 +18,7 @@ interface NavItem {
 const ITEMS: NavItem[] = [
   { id: "home", label: "Home", icon: (f) => <HomeIcon filled={f} /> },
   { id: "community", label: "Community", icon: (f) => <PeopleIcon filled={f} /> },
-  { id: "karaoke", label: "Karaoke", icon: (f) => <MicIcon filled={f} /> },
+  { id: "karaoke", label: "Studio", icon: (f) => <MicIcon filled={f} /> },
   { id: "library", label: "Library", icon: (f) => <BookIcon filled={f} /> },
   { id: "account", label: "Account", icon: (f) => <PersonIcon filled={f} /> },
 ];
