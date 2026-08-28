@@ -787,6 +787,22 @@ def test_edit_profile(client):
     assert body["avatar"] == ""  # no picture set yet
 
 
+def test_edit_profile_writes_only_the_listed_columns(client):
+    # Extra keys ride along with a legitimate edit. They must neither error (the model
+    # ignores what it does not know) nor reach the UPDATE — xp is device-owned and
+    # `is_admin` is not a thing a player gets to set.
+    auth, _ = register(client, "anna")
+    r = client.patch(
+        "/community/me",
+        json={"bio": "hi", "xp": 999_999, "is_admin": True, "consent_status": "granted"},
+        headers=auth,
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["bio"] == "hi"
+    assert body["xp"] == 0
+
+
 def test_set_and_clear_avatar(client):
     auth, user = register(client, "anna")
     assert user["avatar"] == ""
