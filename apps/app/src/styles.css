@@ -79,6 +79,23 @@
   --shape-xl: 24px;
   --shape-full: 999px; /* true pill; non-square elements stay rounded, not elliptical. True circles use 50% directly. */
 
+  /* Control ladder — every shared button/field height comes from these three
+     rungs instead of a per-component px number, which is how the app ended up
+     with buttons at 36 / 40 / 44 / 48px sitting in the same row. In `rem`, so
+     they ride the root font size: the accessibility text size AND the viewport
+     scale below both move the whole control layer together, rather than growing
+     the label inside a box that stays put. */
+  --ctl-h-s: 2.25rem; /* 36px at 1× — text buttons, inline actions */
+  --ctl-h-m: 2.5rem; /*  40px — tonal buttons, steppers, square icon buttons */
+  --ctl-h-l: 2.75rem; /* 44px — primary actions, the back button, text fields */
+
+  /* Viewport scale — 1 on phones, larger on tablets/desktop (see LARGE SCREENS).
+     The app is phone-first, so at iPad size a 44px button on a 1180px-tall screen
+     reads as a phone's chrome stretched out; this grows the whole control layer
+     with the window instead. Separate from --text-scale so the player's own text
+     size still moves relative to it. */
+  --ui-scale: 1;
+
   /* Elevation — Opal-style soft glow, tinted with the brass accent (#8f6a22 = 143,106,34) */
   --elev-1: 0 2px 8px rgba(143, 106, 34, 0.1), 0 8px 24px -8px rgba(143, 106, 34, 0.18);
   --elev-2: 0 4px 16px rgba(143, 106, 34, 0.14), 0 16px 40px -12px rgba(143, 106, 34, 0.24);
@@ -254,7 +271,9 @@ html.dark {
    Dynamic Type, so this is the in-app substitute. JS sets --text-scale on <html>
    (state/useTheme); the fallback keeps the default until it does. */
 html {
-  font-size: calc(100% * var(--text-scale, 1));
+  /* Both multipliers, capped at the text-scale maximum (1.5, see useTheme) so a
+     player already on "Larger" doesn't compound past what the layouts survive. */
+  font-size: calc(100% * min(var(--text-scale, 1) * var(--ui-scale, 1), 1.5));
 }
 
 html,
@@ -447,7 +466,7 @@ h1 {
   gap: 12px;
   width: 100%;
   padding: 12px 8px;
-  min-height: 44px;
+  min-height: var(--ctl-h-l);
   border: 0;
   background: none;
   color: inherit;
@@ -654,8 +673,8 @@ button.notif-hit:active {
 }
 
 .back-btn {
-  width: 44px;
-  height: 44px;
+  width: var(--ctl-h-l);
+  height: var(--ctl-h-l);
   flex: none;
   display: grid;
   place-items: center;
@@ -882,8 +901,8 @@ a.download-link {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 44px;
-  padding: 10px 24px;
+  min-height: var(--ctl-h-l);
+  padding: 0.625rem 1.5rem;
   background: var(--grad-primary);
   color: var(--md-on-primary);
   border: none;
@@ -927,8 +946,8 @@ button.tonal {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 40px;
-  padding: 8px 18px;
+  min-height: var(--ctl-h-m);
+  padding: 0.5rem 1.125rem;
   background: var(--md-secondary-container);
   color: var(--md-on-secondary-container);
   border: none;
@@ -970,8 +989,8 @@ html.dark button.tonal {
 .text-btn {
   background: none;
   border: none;
-  min-height: 36px;
-  padding: 6px 12px;
+  min-height: var(--ctl-h-s);
+  padding: 0.375rem 0.75rem;
   cursor: pointer;
   color: var(--md-primary);
   font-size: 0.85rem;
@@ -999,8 +1018,8 @@ html.dark button.tonal {
 .zoom-btn,
 .tempo-step button,
 .scale-bpm-step button {
-  width: 40px;
-  height: 40px;
+  width: var(--ctl-h-m);
+  height: var(--ctl-h-m);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1059,8 +1078,8 @@ input[type="email"],
 input[type="number"] {
   -webkit-appearance: none;
   appearance: none;
-  min-height: 44px;
-  padding: 9px 12px;
+  min-height: var(--ctl-h-l);
+  padding: 0.5625rem 0.75rem;
   background-color: var(--md-surface-container-high);
   color: var(--md-on-surface);
   border: none;
@@ -1179,7 +1198,7 @@ input:disabled {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 44px;
+  min-height: var(--ctl-h-l);
   padding: 8px 12px;
   border-radius: var(--shape-s);
   font-size: 0.9rem;
@@ -4525,8 +4544,8 @@ html.dark .score-wrap {
 input[type="password"] {
   -webkit-appearance: none;
   appearance: none;
-  min-height: 44px;
-  padding: 9px 12px;
+  min-height: var(--ctl-h-l);
+  padding: 0.5625rem 0.75rem;
   background-color: var(--md-surface-container-high);
   color: var(--md-on-surface);
   border: none;
@@ -10050,8 +10069,8 @@ html.dark {
 .composer-field input[type="date"] {
   -webkit-appearance: none;
   appearance: none;
-  min-height: 44px;
-  padding: 9px 12px;
+  min-height: var(--ctl-h-l);
+  padding: 0.5625rem 0.75rem;
   background-color: var(--md-surface-container-high);
   color: var(--md-on-surface);
   border: none;
@@ -11641,11 +11660,15 @@ html.dark {
 
   /* Pushed views (tools, settings, play): the sticky app bar stays full-bleed
      glass, but its controls indent to line up with the centered content column
-     instead of hugging the window's left/right edges. Aligned to the default
-     680px column; the wider notation views (.wide, 780) sit a hair past it. */
+     instead of hugging the window's left/right edges.
+
+     Aligned to 1400px — the width `main` grows to in the pass below, not the
+     680px it used to cap at. Left at 680 the back arrow and title sat marooned
+     a third of the way across an iPad while the cards under them ran nearly
+     edge to edge, which read as a header belonging to some other screen. */
   .m3-top-app-bar {
-    padding-left: max(14px, calc((100% - 680px) / 2));
-    padding-right: max(14px, calc((100% - 680px) / 2));
+    padding-left: max(14px, calc((100% - 1400px) / 2 + 16px));
+    padding-right: max(14px, calc((100% - 1400px) / 2 + 16px));
   }
 
   /* Studio mini-bar (mini-player above the dock): cap + center over the column
@@ -11702,6 +11725,47 @@ html.dark {
      under a now-wide hero. */
   .home-bento .home-widgets {
     max-width: none;
+  }
+}
+
+/* ----------------------------------------------------------------------------
+   LARGE SCREENS — the controls grow with the window
+   ----------------------------------------------------------------------------
+   The two passes above give a tablet the right *shape* — a floating dock, a
+   full-width column — but every control inside stayed phone-sized. A 44px
+   button with a 0.85rem label reads as phone chrome stretched across a 1180px
+   screen, which is exactly how the app looked on an iPad. `--ui-scale`
+   multiplies the root font size (see `html` in §1), so the whole rem-based
+   layer — type, the control ladder, their padding — grows in one number
+   instead of dozens of per-component overrides.
+
+   Two steps rather than a continuous ramp: an iPad portrait is held at arm's
+   length like a big phone, a 13" iPad or a desktop monitor sits further away
+   again. Phones — and iPad Split View / Slide Over, which really are phone
+   width — stay at 1×. */
+@media (min-width: 700px) {
+  :root {
+    --ui-scale: 1.12;
+  }
+
+  /* The dock is sized in px, and --nav-h is what every screen reserves for it in
+     its bottom padding, so neither follows the root font size on its own: move
+     them with the rest or the tab bar ends up shorter than the rows above it. */
+  :root {
+    --nav-h: 68px;
+  }
+  .bottom-nav-item {
+    min-height: 54px;
+  }
+}
+
+@media (min-width: 1100px) {
+  :root {
+    --ui-scale: 1.2;
+    --nav-h: 72px;
+  }
+  .bottom-nav-item {
+    min-height: 58px;
   }
 }
 
