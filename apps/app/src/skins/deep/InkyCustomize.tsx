@@ -336,6 +336,8 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
   const colorway = tryOn?.slot === "colorway" ? tryOn.id : wornColorway;
   const look = looksFor(face, colorway);
   const built = isCustomised(face);
+  // there is a face to put back, and no try-on standing in front of it
+  const canReset = built && !tryOn;
   const swatch = COLORWAYS.find((c) => c.id === colorway)?.swatch ?? "#23272d";
 
   // The balance is derived, never banked: what practice has earned, less what
@@ -408,17 +410,22 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
       {/* him, wearing what you have chosen — plus whatever you are trying on */}
       <div className="ink-cust-stage">
         <InkyImage className="ink-cust-preview" src={look.src} parts={look.parts} />
-        {built && !tryOn && (
-          <button
-            className="ink-cust-reset"
-            onClick={() => {
-              tapLight();
-              resetFace();
-            }}
-          >
-            Reset face
-          </button>
-        )}
+        {/* Reset keeps its place in the stage whether or not there is anything
+            to reset: it used to be added and removed, and every first change
+            (or try-on) grew the stage by a row and shoved the whole rail and
+            grid below it down the screen. Hidden, it still holds the row. */}
+        <button
+          className={["ink-cust-reset", canReset ? "" : "is-idle"].join(" ")}
+          disabled={!canReset}
+          tabIndex={canReset ? undefined : -1}
+          aria-hidden={canReset ? undefined : true}
+          onClick={() => {
+            tapLight();
+            resetFace();
+          }}
+        >
+          Reset face
+        </button>
       </div>
 
       {/* the try-on bar: what he has on approval, and the only way to keep it.
