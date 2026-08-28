@@ -11660,11 +11660,15 @@ html.dark {
 
   /* Pushed views (tools, settings, play): the sticky app bar stays full-bleed
      glass, but its controls indent to line up with the centered content column
-     instead of hugging the window's left/right edges. Aligned to the default
-     680px column; the wider notation views (.wide, 780) sit a hair past it. */
+     instead of hugging the window's left/right edges.
+
+     Aligned to 1400px — the width `main` grows to in the pass below, not the
+     680px it used to cap at. Left at 680 the back arrow and title sat marooned
+     a third of the way across an iPad while the cards under them ran nearly
+     edge to edge, which read as a header belonging to some other screen. */
   .m3-top-app-bar {
-    padding-left: max(14px, calc((100% - 680px) / 2));
-    padding-right: max(14px, calc((100% - 680px) / 2));
+    padding-left: max(14px, calc((100% - 1400px) / 2 + 16px));
+    padding-right: max(14px, calc((100% - 1400px) / 2 + 16px));
   }
 
   /* Studio mini-bar (mini-player above the dock): cap + center over the column
