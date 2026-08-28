@@ -48,21 +48,39 @@ def resolve_age_gate(
     return {"consent_status": consent_status, "changed": True}
 
 
+# The `users` columns a player may write through PATCH /me — spelled out, because the
+# UPDATE below is assembled from the request's field names. The ProfileEdit model already
+# drops unknown fields, so this was safe by accident; the intersection makes it safe on
+# purpose, so a column added to the model for some other reason can never become
+# writable here without being listed.
+EDITABLE_PROFILE_COLUMNS = frozenset({"display_name", "bio", "instrument", "avatar"})
+
+
+def editable_profile_fields(edit: ProfileEdit) -> dict:
+    """The (column → value) pairs a PATCH /me may write, and nothing else."""
+    return {
+        k: v
+        for k, v in edit.model_dump().items()
+        if v is not None and k in EDITABLE_PROFILE_COLUMNS
+    }
+
+
 @router.patch("/me")
 def edit_me(
     edit: ProfileEdit,
     user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    fields = {k: v for k, v in edit.model_dump().items() if v is not None}
+    fields = editable_profile_fields(edit)
     if "display_name" in fields and not fields["display_name"].strip():
         fields.pop("display_name")  # a blank name would render as nothing — keep the old one
     if "avatar" in fields and fields["avatar"] and not fields["avatar"].startswith("data:image/"):
         raise HTTPException(status_code=400, detail="avatar must be an image data URL")
     # Featured badges are a JSON list, not a plain text column, and must be a subset
     # of what the player has actually earned — keep only earned ids, dedup (order-
-    # preserving) and cap at 3. ``[]`` clears the selection.
-    featured = fields.pop("featured_badges", None)
+    # preserving) and cap at 3. ``[]`` clears the selection. Handled on its own, off
+    # the model rather than through the column list above.
+    featured = edit.featured_badges
     if featured is not None:
         earned = set(_parse_badges(user["badges"] if "badges" in user.keys() else "[]"))
         chosen = [b for b in dict.fromkeys(str(x)[:60] for x in featured) if b in earned][:3]

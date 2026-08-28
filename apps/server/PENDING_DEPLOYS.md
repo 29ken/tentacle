@@ -153,6 +153,14 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
       *Verify:* a signed-in `POST /v1/lessons/process` with a file whose first line
       is `#EXTM3U` → **400** "playlist"; a real `.m4a` still returns a `job_id`.
 
+- [ ] **Profile-edit column allowlist** (branch `community`, commit "community: spell
+      out the columns PATCH /me may write", 2026-08-28 audit pass 2 rank 31) — API
+      image only; defence-in-depth, no behaviour change. The UPDATE's SET list is now
+      intersected with an explicit set of four columns instead of relying on the
+      model ignoring unknown keys.
+      *Verify:* a signed-in `PATCH /v1/community/me` with `{"bio":"x","xp":999999}`
+      → **200** with `bio` set and `xp` unchanged.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **Merging a PR that touches `apps/server/` or `infra/aws/`?** Add one line to
