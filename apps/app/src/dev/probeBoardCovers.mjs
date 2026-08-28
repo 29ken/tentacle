@@ -11,8 +11,11 @@
  * cover reads back with a MIME type an `<img>` will decode, and whether any of it reaches the
  * tile. So this drives the real app in a real engine and then looks at the pixels.
  *
- * A cover has three routes and each one gets a leg that can ONLY be satisfied by that route,
- * by taking the other two away first:
+ * A MusicXML score has no pixels anywhere until OSMD draws them, so it gets its own leg: the
+ * seeded Fundamentals sheet, engraved onto a frozen A4 page and checked for actual ink.
+ *
+ * A scan's cover has three routes and each one gets a leg that can ONLY be satisfied by that
+ * route, by taking the other two away first:
  *   - RENDERED from the PDF, with the cover store and the page cache wiped.
  *   - From the COVER STORE, with the page cache wiped.
  *   - From the READER'S PAGE CACHE, with the cover store wiped and the PDF itself deleted.
@@ -91,9 +94,9 @@ const wipe = (page, ...needles) =>
   }, needles);
 
 /** Is there a cover on the document tile, and does it have ink on it? */
-const inspectCover = (page) =>
-  page.evaluate(async () => {
-    const span = document.querySelector(".lib-tile .lib-doc-page");
+const inspectCover = (page, sel = ".lib-tile .lib-doc-page") =>
+  page.evaluate(async (q) => {
+    const span = document.querySelector(q);
     const img = span?.querySelector("img");
     if (!img) return { span: !!span, present: false };
     if (!img.complete) await new Promise((r) => img.addEventListener("load", r, { once: true }));
@@ -121,8 +124,9 @@ const inspectCover = (page) =>
       faded: span.classList.contains("is-on"),
       darkPct: Number(((100 * dark) / px).toFixed(2)),
       lightPct: Number(((100 * light) / px).toFixed(2)),
+      aspect: Number((img.naturalHeight / img.naturalWidth).toFixed(3)),
     };
-  });
+  }, sel);
 
 const storedCovers = (page) =>
   page.evaluate(async () => {
@@ -238,7 +242,44 @@ const run = async () => {
     console.log("legs 2-4 skipped: this engine's Cache Storage does not survive a reload");
   }
 
-  // --- leg 5: the list view is untouched ---------------------------------------------------
+  // --- leg 5: a MusicXML score is ENGRAVED ------------------------------------------------
+  // The seeded Fundamentals folder holds a generated sheet — a score doc, whose cover cannot be
+  // decoded from anything and has to be drawn by OSMD onto a frozen A4 page (`scoreCover.ts`).
+  const before = await storedCovers(page);
+  await page.locator(".lib-tile", { hasText: /fundamentals/i }).first().click();
+  await page.waitForTimeout(9000);
+  const engraved = await inspectCover(page);
+  const afterScore = await storedCovers(page);
+  await page.screenshot({ path: "/tmp/board-covers-score.png" });
+  console.log("leg 5 (engraved score):", JSON.stringify(engraved), "covers stored:", `${before}→${afterScore}`);
+
+  // ...and it too comes back off disk rather than being engraved again.
+  let engravedAgain = engraved;
+  if (reloadSurvives) {
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await openLibrary(page, 2000);
+    await page.locator(".lib-tile", { hasText: /fundamentals/i }).first().click();
+    await page.waitForTimeout(3000);
+    engravedAgain = await inspectCover(page);
+    console.log("leg 5b (score, off disk):", JSON.stringify(engravedAgain));
+  }
+  // Back out to the root board. A reload rather than the folder's own back arrow: the tab is a
+  // single-page view with no browser history entry of its own, so `goBack` leaves the app, and
+  // the next leg needs the root board with its view toggle.
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await openLibrary(page, 2000);
+
+  Object.assign(checks, {
+    "a score gets an engraved cover": engraved.present === true,
+    // A scale sheet is one system on a full page, so it is legitimately mostly paper — but ink
+    // there must be, or OSMD drew nothing and the JPEG is a white rectangle.
+    "the engraving actually drew notes": engraved.darkPct > 0.1 && engraved.lightPct > 80,
+    "it is a whole A4 page, not a crop": Math.abs(engraved.aspect - Math.SQRT2) < 0.05,
+    "engraving it stored a second cover": afterScore > before,
+    "a score's cover also comes back off disk": engravedAgain.present === true,
+  });
+
+  // --- leg 6: the list view is untouched ---------------------------------------------------
   await page.locator('[aria-label="List view"]').click();
   await page.waitForTimeout(1200);
   const rows = await page.evaluate(() => ({
@@ -246,7 +287,7 @@ const run = async () => {
     covers: document.querySelectorAll(".lib-tile.is-row .lib-doc-page").length,
   }));
   await page.screenshot({ path: "/tmp/board-covers-list.png" });
-  console.log("leg 5 (list view):", JSON.stringify(rows));
+  console.log("leg 6 (list view):", JSON.stringify(rows));
   Object.assign(checks, {
     "the list view still shows its rows": rows.rows >= 1,
     "a row wears no cover — at 46px it would be a smudge": rows.covers === 0,

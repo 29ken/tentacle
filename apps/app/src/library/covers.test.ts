@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { COVER_MAX_PX, COVER_PDF_MAX_BYTES, coverBox, coverIdFor, worthOpening } from "./covers.ts";
+import {
+  COVER_MAX_PX,
+  COVER_PDF_MAX_BYTES,
+  coverBox,
+  coverFileKey,
+  coverSourceFor,
+  worthOpening,
+} from "./covers.ts";
 import type { LibraryDoc } from "./libraryDocs.ts";
 import type { SavedImport } from "../state/useImports.ts";
+import type { LibraryScore } from "../api/client.ts";
 
 const scan = (id: string): SavedImport => ({
   id,
@@ -25,23 +33,66 @@ const doc = (over: Partial<LibraryDoc>): LibraryDoc => ({
   ...over,
 });
 
-describe("coverIdFor", () => {
-  it("covers a PDF held on this device, keyed by its content hash", () => {
-    expect(coverIdFor(doc({ scan: scan("deadbeef") }))).toBe("deadbeef");
+const score = (url: string | null): LibraryScore =>
+  ({
+    uid: "pdmx:1",
+    source: "pdmx",
+    ext_id: "1",
+    title: "Sonata",
+    composer: "Anon",
+    instrument: "violin",
+    musicxml_url: url,
+    kind: "musicxml",
+  }) as LibraryScore;
+
+describe("coverSourceFor", () => {
+  it("covers a PDF held on this device, keyed by its content hash and with no url", () => {
+    expect(coverSourceFor(doc({ scan: scan("deadbeef") }))).toEqual({ id: "deadbeef" });
   });
 
-  it("has nothing to show for a MusicXML score", () => {
-    // Drawing one means parsing the whole file through OSMD on the main thread — see
-    // coverIdFor's comment. Scores keep their glyph.
-    expect(coverIdFor(doc({ kind: "score", scan: undefined }))).toBeNull();
+  it("covers a MusicXML score from its file, which is also its identity", () => {
+    const src = coverSourceFor(doc({ kind: "score", scan: undefined, score: score("https://x/y.xml") }));
+    expect(src).toEqual({ id: "xml:https://x/y.xml", url: "https://x/y.xml" });
+  });
+
+  it("keeps score ids out of the scans' keyspace", () => {
+    // A scan id is a bare hex hash; an unprefixed url could never collide, but the prefix is
+    // what makes that a rule rather than a coincidence.
+    const src = coverSourceFor(doc({ kind: "score", scan: undefined, score: score("deadbeef") }));
+    expect(src?.id).toBe("xml:deadbeef");
   });
 
   it("has nothing to show for a piece whose file is on another device", () => {
-    expect(coverIdFor(doc({ elsewhere: true }))).toBeNull();
+    expect(coverSourceFor(doc({ elsewhere: true }))).toBeNull();
   });
 
   it("has nothing to show for a PDF document with no scan behind it", () => {
-    expect(coverIdFor(doc({ scan: undefined }))).toBeNull();
+    expect(coverSourceFor(doc({ scan: undefined }))).toBeNull();
+  });
+
+  it("has nothing to show for a score with no MusicXML url", () => {
+    expect(coverSourceFor(doc({ kind: "score", scan: undefined, score: score(null) }))).toBeNull();
+  });
+});
+
+describe("coverFileKey", () => {
+  it("leaves a scan's hex hash exactly as it is", () => {
+    // Covers written before scores had any must keep working — the filename is the id.
+    expect(coverFileKey("68f8fd9f874c7bb1")).toBe("68f8fd9f874c7bb1");
+  });
+
+  it("folds a url down to a legal filename", () => {
+    expect(coverFileKey("xml:https://x/y.xml")).toMatch(/^xml_https_x_y_xml-[0-9a-f]{8}$/);
+  });
+
+  it("does not let two urls that fold the same share a file", () => {
+    // The whole point: without the suffix these are one filename, i.e. one piece silently
+    // wearing another piece's cover.
+    expect(coverFileKey("xml:a/b")).not.toBe(coverFileKey("xml:a-b"));
+  });
+
+  it("is stable for the same id", () => {
+    expect(coverFileKey("xml:https://x/y.xml")).toBe(coverFileKey("xml:https://x/y.xml"));
   });
 });
 
