@@ -25,6 +25,12 @@ class ShareViewController: UIViewController {
     private static let appGroupId = "group.com.tentacle.app"
     private static let sharedDir = "SharedImports"
     private static let hostURLScheme = "tentacle-share"
+    /// The largest PDF the share sheet will accept. The main app drains the container on
+    /// its next launch and imports whatever is there — a 2 GB scan shared in by mistake
+    /// would be copied, then read into the WebView, then crash the app on every launch
+    /// until someone found the file. Real scores are tens of MB at most; 200 MB is far
+    /// past any of them (the reader path also caps what it will keep).
+    private static let maxPdfBytes: UInt64 = 200 * 1024 * 1024
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -47,6 +53,12 @@ class ShareViewController: UIViewController {
 
         provider.loadFileRepresentation(forTypeIdentifier: pdfType) { [weak self] url, _ in
             guard let self else { return }
+            // Refuse an oversize file BEFORE copying it: the copy is the first of three
+            // places it would otherwise land (container, then Inbox, then the WebView).
+            if let url, Self.fileSize(url) > Self.maxPdfBytes {
+                DispatchQueue.main.async { self.tooLarge() }
+                return
+            }
             // The temp URL is valid only inside this closure, so copy synchronously here.
             let saved = url.map { self.copyIntoGroup($0) } ?? false
             DispatchQueue.main.async {
@@ -54,6 +66,24 @@ class ShareViewController: UIViewController {
                 self.finish()
             }
         }
+    }
+
+    private static func fileSize(_ url: URL) -> UInt64 {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
+    }
+
+    /// The one thing this extension ever draws: why the share did nothing. Silence here
+    /// would read as "Tentacle is broken" — the file simply never appears in the Library.
+    private func tooLarge() {
+        let mb = Self.maxPdfBytes / (1024 * 1024)
+        let alert = UIAlertController(
+            title: "That PDF is too large",
+            message: "Tentacle can take PDFs up to \(mb) MB. Try a smaller scan.",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in self.finish() })
+        present(alert, animated: true)
     }
 
     /// Copy the shared PDF into the App Group container, where the main app can read
