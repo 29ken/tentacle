@@ -51,6 +51,22 @@ import type { NotificationTarget } from "../notifications/render.ts";
  */
 const LIVE_STUDIOS_ENABLED = false;
 
+/** Which list a profile has drilled into; null = the profile itself. */
+type FollowList = "followers" | "following" | null;
+
+/** One profile on the drill-in stack, plus the list it was showing. */
+interface ProfileFrame {
+  user: string;
+  list: FollowList;
+}
+
+/**
+ * How deep the profile drill-in may go. Profiles link to profiles endlessly
+ * (followers of followers), so unlike the app shell's pushed screens this one
+ * really can run away; past this the oldest handle falls off the bottom.
+ */
+const MAX_PROFILE_DEPTH = 8;
+
 /**
  * Community: follow other players and share practice results into a feed —
  * profiles, follows, likes, comments. Signed out, it shows a join/sign-in
@@ -87,8 +103,17 @@ export function CommunityView({
   // server allows this account, and land on Players wherever Feed would have shown.
   const feedOn = useFeedEnabled((s) => s.enabled);
   const shownTab = tab === "feed" && !feedOn ? "people" : tab;
-  // Drill-in profile (tapping an author/handle anywhere). null = the tab view.
-  const [viewing, setViewing] = useState<string | null>(null);
+  // Drill-in profiles (tapping an author/handle anywhere), deepest last; empty =
+  // the tab view. A STACK rather than one handle because a profile leads to more
+  // profiles — through its followers/following list, or a commenter on one of its
+  // posts — and with a single slot the second one replaced the first, so Back
+  // from it returned to the Community tab instead of the profile you came from.
+  //
+  // Each frame also carries which drill-in that profile was showing, so backing
+  // out of a player you tapped in a followers list lands on THAT LIST, not on the
+  // bare profile above it — one screen back means the screen you were on.
+  const [viewing, setViewing] = useState<ProfileFrame[]>([]);
+  const frame = viewing.length ? viewing[viewing.length - 1] : null;
   // Drill-in studio room (joining a live studio). null = the tab view.
   const [viewingStudio, setViewingStudio] = useState<string | null>(null);
   // Drill-in classroom (opening one of your classes). null = the tab view.
@@ -99,7 +124,7 @@ export function CommunityView({
   // it's dropped rather than queued — the sign-in screen is the right landing.
   useEffect(() => {
     if (!openTarget || !token) return;
-    if (openTarget.kind === "user") setViewing(openTarget.username);
+    if (openTarget.kind === "user") setViewing([{ user: openTarget.username, list: null }]);
     else if (openTarget.kind === "class") {
       setTab("classes");
       setViewingClass(openTarget.classId);
@@ -137,19 +162,38 @@ export function CommunityView({
 
   if (!token || !user) return <AuthPanel onSignIn={onSignIn} />;
 
-  const openUser = (username: string) => setViewing(username);
+  const openUser = (username: string) =>
+    setViewing((s) =>
+      s.length && s[s.length - 1].user === username
+        ? s
+        : [...s, { user: username, list: null }].slice(-MAX_PROFILE_DEPTH),
+    );
+  // The open profile reports its followers/following drill-in up so the frame
+  // can replay it when the stack pops back to this profile.
+  const noteFollowList = (list: FollowList) =>
+    setViewing((s) =>
+      s.length ? [...s.slice(0, -1), { ...s[s.length - 1], list }] : s,
+    );
   const openStudio = (username: string) => setViewingStudio(username);
 
   // A drilled-in profile wins over an open class/studio: tapping a member from
   // either sets `viewing` on top, and its Back pops just the profile, landing
   // back on the class/studio it came from. (Checked class/studio-first before,
   // which silently swallowed those taps.)
-  if (viewing) {
+  if (frame) {
     return (
       <ProfileView
-        username={viewing}
+        // Keyed by handle so the drill state INSIDE a profile belongs to that
+        // profile. Without it, tapping a player from a followers list swapped
+        // the handle under a still-open list and showed THEIR followers instead
+        // of their profile. The remount is also what lets `initialFollowList`
+        // put the list back when the stack pops.
+        key={frame.user}
+        username={frame.user}
         token={token}
-        onBack={() => setViewing(null)}
+        initialFollowList={frame.list}
+        onFollowListChange={noteFollowList}
+        onBack={() => setViewing((s) => s.slice(0, -1))}
         onOpenUser={openUser}
         onMeChanged={setUser}
         onPlayScore={onPlayScore}
@@ -1123,6 +1167,8 @@ function ProfileView({
   onOpenUser,
   onMeChanged,
   onPlayScore,
+  initialFollowList = null,
+  onFollowListChange,
 }: {
   username: string;
   token: string;
@@ -1131,13 +1177,21 @@ function ProfileView({
   onOpenUser: (username: string) => void;
   onMeChanged: (p: Profile) => void;
   onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
+  /** Which list to open on mount — how a popped stack frame comes back showing it. */
+  initialFollowList?: FollowList;
+  /** Report the list up so the frame above can replay it. */
+  onFollowListChange?: (list: FollowList) => void;
 }) {
   const [editing, setEditing] = useState(false);
   // Deferred feed: with it off, a profile has no Posts section or posts count.
   const feedOn = useFeedEnabled((s) => s.enabled);
   // Tapping the followers/following count opens that list as a pushed screen;
   // null = the profile itself. Works for any profile (both lists are public).
-  const [followList, setFollowList] = useState<"followers" | "following" | null>(null);
+  const [followList, setFollowListState] = useState<FollowList>(initialFollowList);
+  const setFollowList = (list: FollowList) => {
+    setFollowListState(list);
+    onFollowListChange?.(list);
+  };
   // The profile shows only the 3 newest posts until "See more" expands the list.
   const [showAllPosts, setShowAllPosts] = useState(false);
   // A repertoire piece tapped through to its sheet music; null = the profile. We
