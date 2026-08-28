@@ -11742,10 +11742,16 @@ html.dark {
    Two steps rather than a continuous ramp: an iPad portrait is held at arm's
    length like a big phone, a 13" iPad or a desktop monitor sits further away
    again. Phones — and iPad Split View / Slide Over, which really are phone
-   width — stay at 1×. */
+   width — stay at 1×.
+
+   The rungs are deliberately gentle. The first pass used 1.12 / 1.2, which read
+   as oversized on the text-heavy tabs: Library earns the growth because its grid
+   widens to match, but Account and Community keep a single column, so all the
+   extra size lands on type that was already comfortable. Halving each step keeps
+   the controls off phone-scale without shouting. */
 @media (min-width: 700px) {
   :root {
-    --ui-scale: 1.12;
+    --ui-scale: 1.06;
   }
 
   /* The dock is sized in px, and --nav-h is what every screen reserves for it in
@@ -11761,7 +11767,7 @@ html.dark {
 
 @media (min-width: 1100px) {
   :root {
-    --ui-scale: 1.2;
+    --ui-scale: 1.1;
     --nav-h: 72px;
   }
   .bottom-nav-item {
