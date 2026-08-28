@@ -334,8 +334,17 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
   // what he shows: everything you own, plus the one thing you are trying on
   const face = tryOn && tryOn.slot !== "colorway" ? { ...worn, [tryOn.slot]: tryOn.id } : worn;
   const colorway = tryOn?.slot === "colorway" ? tryOn.id : wornColorway;
-  const look = looksFor(face, colorway);
   const built = isCustomised(face);
+
+  // ONCE REBUILT, STAY REBUILT (Ken, 2026-08-28). His own parts are cut from
+  // his own render, so the photograph and the rebuild are the same picture —
+  // but crossing between them still swaps the base image and mounts or drops
+  // five layers, and the size dial's sticky 100% crosses that line twice in a
+  // single drag. Latched, a drag from small to big re-mounts nothing.
+  // "Reset face" clears it: that is an explicit ask for the photograph back.
+  const [everBuilt, setEverBuilt] = useState(false);
+  if (built && !everBuilt) setEverBuilt(true);
+  const look = looksFor(face, colorway, everBuilt);
   // there is a face to put back, and no try-on standing in front of it
   const canReset = built && !tryOn;
   const swatch = COLORWAYS.find((c) => c.id === colorway)?.swatch ?? "#23272d";
@@ -422,6 +431,7 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
           onClick={() => {
             tapLight();
             resetFace();
+            setEverBuilt(false);
           }}
         >
           Reset face

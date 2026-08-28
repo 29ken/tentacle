@@ -158,10 +158,20 @@ describe("a built face lands on the face he was painted with", () => {
     expect(at("eye-r").x).toBeCloseTo(0.6338, 2);
     for (const k of ["eye-l", "eye-r"]) {
       expect(at(k).y).toBeCloseTo(0.4219, 2);
-      // the sprite carries a little soft edge the paint does not, so it is
-      // drawn a hair under the painted box rather than over it
-      expect(at(k).w).toBeGreaterThan(0.14);
-      expect(at(k).w).toBeLessThan(0.153);
+      // his own eyes ARE the paint, cut out of the render, so the box he is
+      // drawn in holds the painted eye plus the soft edge that came with it
+      expect(at(k).w).toBeGreaterThan(0.152);
+      expect(at(k).w).toBeLessThan(0.17);
+    }
+  });
+
+  it("draws a stylised expression a hair under the painted box", () => {
+    // the other seven are separate DRAWINGS, and drawings carry a soft edge the
+    // paint does not — they are fitted just inside the eye they replace
+    for (const e of EYE_PARTS.filter((p) => p.id !== DEFAULT_FACE.eyes)) {
+      const w = layer({ ...DEFAULT_LOOK, eyes: e.id })("eye-l").w;
+      expect(w).toBeGreaterThan(0.14);
+      expect(w).toBeLessThan(0.153);
     }
   });
 
@@ -169,10 +179,17 @@ describe("a built face lands on the face he was painted with", () => {
     const at = layer();
     expect(at("mouth").x).toBeCloseTo(0.4971, 2);
     expect(at("mouth").y).toBeCloseTo(0.541, 2);
-    expect(at("mouth").w).toBeCloseTo(0.1836, 2);
     expect(at("cheek-l").x).toBeCloseTo(0.2722, 2);
     expect(at("cheek-r").x).toBeCloseTo(0.7273, 2);
     for (const k of ["cheek-l", "cheek-r"]) expect(at(k).y).toBeCloseTo(0.5166, 2);
+    // his own smile and gold dots are cut from the render too, so they bracket
+    // the paint from outside rather than sitting inside it
+    expect(at("mouth").w).toBeGreaterThan(0.1836);
+    expect(at("mouth").w).toBeLessThan(0.21);
+    for (const k of ["cheek-l", "cheek-r"]) {
+      expect(at(k).w).toBeGreaterThan(0.0859);
+      expect(at(k).w).toBeLessThan(0.105);
+    }
   });
 
   it("sizes each mouth for its own art, not for the smile's width", () => {

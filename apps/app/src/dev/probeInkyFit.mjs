@@ -91,12 +91,27 @@ const after = await eyeFrac();
 const readout = await sheet.locator(".ink-size-val").innerText();
 await sheet.screenshot({ path: `${OUT}/sheet-dragged.png`, animations: "disabled" });
 
-// 0.1461 is ANCHORS.eyeW, so the drawn eye must be that times whatever the read-out says.
-const want = 0.1461 * (parseInt(readout, 10) / 100);
-if (!(Math.abs(after - want) < 0.006)) fail.push(`dial says ${readout} but the eye is ${after.toFixed(4)} of his canvas, wanted ${want.toFixed(4)}`);
-if (readout === "100%") fail.push("dragged the dial and the read-out never moved");
+// Drag somewhere else and compare the two, rather than checking either against a constant
+// typed in here. The eyes carry their own measured width (his own are cut from the render,
+// the drawn expressions are not), and a second copy of that number in this file is one more
+// thing to drift — which is the very bug this probe exists to catch. Two points on the dial
+// pin the thing that actually matters: the drawn eye tracks the read-out proportionally.
+await sheet.mouse.move(rail.x + rail.width * 0.92, rail.y + rail.height / 2);
+await sheet.mouse.down();
+await sheet.mouse.move(rail.x + rail.width * 0.08, rail.y + rail.height / 2, { steps: 12 });
+await sheet.mouse.up();
+await sheet.waitForTimeout(400);
+const small = await eyeFrac();
+const smallRead = await sheet.locator(".ink-size-val").innerText();
+
+const unit = (w, r) => w / (parseInt(r, 10) / 100); // the eye at 100%, implied by this point
+const [u1, u2] = [unit(after, readout), unit(small, smallRead)];
+if (!(Math.abs(u1 - u2) < 0.006))
+  fail.push(`the eye does not track the dial: ${readout} implies a ${u1.toFixed(4)} eye, ${smallRead} implies ${u2.toFixed(4)}`);
+if (readout === "100%" || smallRead === "100%") fail.push("dragged the dial and the read-out never moved");
+if (!(small < after)) fail.push(`dragged the dial down and the eye did not shrink (${after} -> ${small})`);
 
 await browser.close();
-console.log(`eye ${after.toFixed(4)} of his canvas at ${readout} (want ${want.toFixed(4)})`);
+console.log(`eye ${after.toFixed(4)} at ${readout}, ${small.toFixed(4)} at ${smallRead} — both imply a ~${u1.toFixed(4)} eye at 100%`);
 console.log(fail.length ? `FAIL\n  ${fail.join("\n  ")}` : `OK — shots in ${OUT}`);
 process.exit(fail.length ? 1 : 0);

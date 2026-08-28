@@ -193,8 +193,41 @@ const ANCHORS: Anchors = {
   mouthW: 0.1827,
 };
 
-/** His eye art is a shade taller than it is wide (143×154 in the sprite). */
+/** The stylised eye art is a shade taller than it is wide (143×154 in the
+ *  sprite). His own is square — it is a crop of the render, not a drawing. */
 const EYE_ASPECT = 1.077;
+const EYE_ASPECT_BY_ID: Record<string, number> = { round: 1 };
+
+/**
+ * HIS OWN PARTS ARE CUT FROM HIS OWN RENDER (2026-08-28).
+ *
+ * `round` eyes, the `smile` mouth and `gold` cheeks used to be separately
+ * drawn sprites — a second, glossier rendering of the same features. Landing
+ * them on the faceless base therefore changed his whole face the moment you
+ * touched ANY slot: thicker eye rings, fatter cheeks, a specular highlight the
+ * paint does not have. Worse, the size dial passing 100% flipped him back to
+ * the photograph mid-drag, so his eyes snapped as your thumb went past.
+ *
+ * They are now the painted features themselves, unmixed out of the nine
+ * renders. Every colourway is the same body under a different colour, so
+ * photo_i = a·F + (1−a)·base_i is nine known backgrounds over one unknown
+ * feature — a triangulation matte, solved per pixel by least squares. That
+ * recovers the soft edge exactly, which a threshold cut-out cannot.
+ *
+ * The result composites back over any faceless base to within a mean of 4/765
+ * of the original render, so the built default face IS the photograph and
+ * nothing visibly changes when he is rebuilt.
+ *
+ * These carry their own widths because they are cut to the paint, which is a
+ * few per cent wider than the drawings were fitted at. The other seven
+ * expressions keep `ANCHORS.eyeW` and are untouched.
+ */
+const EYE_W_BY_ID: Record<string, number> = { round: 0.1602 };
+
+/** The width his eyes are actually worn at, dial included. */
+function eyeWidth(f: Face): number {
+  return (EYE_W_BY_ID[f.eyes] ?? ANCHORS.eyeW) * sizeOf(f, "eyes");
+}
 
 /* The cheeks sit outside the eyes, as ratios of the eye itself so they travel
    with it. Measured off the master, where the gold dots are the only chroma
@@ -217,7 +250,7 @@ const CHEEK_W = 0.6194;
  * tall reads as the same size mouth — then nudged by eye.
  */
 const MOUTH_W: Record<string, number> = {
-  smile: 0.1827, // measured — his own
+  smile: 0.1914, // cut from the render — his own
   open: 0.15,
   oh: 0.115,
   neutral: 0.21,
@@ -230,7 +263,7 @@ const MOUTH_W: Record<string, number> = {
 /** Same again for the cheeks, seeded off his own gold dot. Freckles get extra:
  *  a cluster needs room to read as more than one mark. */
 const CHEEK_W_BY_ID: Record<string, number> = {
-  gold: 0.0905, // measured — his own
+  gold: 0.0938, // cut from the render — his own
   blush: 0.09,
   freckles: 0.115,
   lume: 0.0905,
@@ -258,10 +291,11 @@ export function clampSize(n: unknown): number {
  *  actually worn, or the lid would miss an eye the player has resized. */
 export function eyeBoxes(f: Face = DEFAULT_LOOK): { x: number; y: number; w: number; h: number }[] {
   const a = ANCHORS;
-  const w = a.eyeW * sizeOf(f, "eyes");
+  const w = eyeWidth(f);
+  const h = w * (EYE_ASPECT_BY_ID[f.eyes] ?? EYE_ASPECT);
   return [
-    { x: a.mid - a.eyeDx, y: a.eyeY, w, h: w * EYE_ASPECT },
-    { x: a.mid + a.eyeDx, y: a.eyeY, w, h: w * EYE_ASPECT },
+    { x: a.mid - a.eyeDx, y: a.eyeY, w, h },
+    { x: a.mid + a.eyeDx, y: a.eyeY, w, h },
   ];
 }
 
@@ -353,7 +387,7 @@ function cosmeticLayer(id: string, a: Anchors, f: Face): PartLayer {
 export function faceLayers(f: Face): PartLayer[] {
   const a = ANCHORS;
   const cheekW = (CHEEK_W_BY_ID[f.cheeks] ?? a.eyeW * CHEEK_W) * sizeOf(f, "cheeks");
-  const eyeW = a.eyeW * sizeOf(f, "eyes");
+  const eyeW = eyeWidth(f);
   const out: PartLayer[] = [
     {
       key: "cheek-l",
