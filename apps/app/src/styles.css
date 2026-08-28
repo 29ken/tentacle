@@ -12716,9 +12716,11 @@ html.dark {
    it always was, and one whose cover lands simply gains a picture. Fading in on `.is-on`
    (set when the image has actually decoded) is what keeps that from being a flicker.
 
-   `object-fit: cover` from the TOP: a page is 1:1.29 and the face is 4:5, so this trims a
-   few pixels off the sides and shows the page from its top edge down — the title, the
-   composer and the opening system, which is the part that identifies the piece. */
+   `object-fit: contain`: the WHOLE first page, never a crop. The tile is 4:5 (0.80) and a page
+   is taller than that — 0.77 for US Letter, 0.71 for A4 — so filling the box would eat the
+   bottom of the page, which is up to an eighth of an A4 scan. Containing it instead leaves a
+   thin margin down each side, painted in the tile's own surface colour so it reads as a sheet
+   lying on the card rather than a letterboxed photo. */
 .lib-doc-page {
   position: absolute;
   inset: 0;
@@ -12726,7 +12728,9 @@ html.dark {
   display: block;
   overflow: hidden;
   border-radius: inherit;
-  background: #fff;
+  /* Opaque, and the same paint as the face beneath it: the cover has to hide the glyph and the
+     decorative staff lines it is laid over, or they would show through the side margins. */
+  background: var(--md-surface-container-highest);
   opacity: 0;
   transition: opacity 240ms var(--emph);
   pointer-events: none;
@@ -12738,8 +12742,8 @@ html.dark {
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
-  object-position: top center;
+  object-fit: contain;
+  object-position: center;
 }
 .lib-kindtag {
   position: absolute;

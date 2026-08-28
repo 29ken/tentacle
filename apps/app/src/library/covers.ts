@@ -7,6 +7,11 @@
  * thing itself. The first page of a score is unusually good at this — title, composer, the
  * shape of the opening system — so a glance is enough to find the piece you meant.
  *
+ * This file is the SCAN half and the shared machinery: identity, the durable store, the queue,
+ * and the visibility gate. Engraving a MusicXML score's first page is a different enough job to
+ * live in `scoreCover.ts`, reached from `renderCover` through a dynamic import so that the
+ * 1.2MB engraver never loads for a library whose covers are all made.
+ *
  * THE COST IS THE DESIGN. A cover is a rendered page, and rendering pages is exactly what this
  * project has been jetsam-killed doing (see `layout/readerWindow.ts`, `thumbs.ts`). The board
  * can hold a hundred documents at once, so a naive "render page 1 of everything on mount" is
@@ -85,20 +90,51 @@ export const worthOpening = (byteSize: number | undefined): boolean =>
   !byteSize || byteSize <= COVER_PDF_MAX_BYTES;
 
 /**
- * The scan whose first page is this document's cover, or null when it has none to show.
+ * Where this document's cover comes from, or null when it has none to show.
  *
- * Only PDF-backed documents qualify, and only where the bytes are actually on THIS device:
+ * Two shapes, because the two kinds of document are pictured by completely different machinery:
+ * a scan is DECODED out of its PDF (below), a score is ENGRAVED by OSMD (`scoreCover.ts`). The
+ * `url` is what tells them apart at every call site, and for a score it is also the identity —
+ * a piece is its MusicXML, whether it arrived as repertoire, a download or a sheet the app
+ * generated, and two documents pointing at the same file should share one cover rather than
+ * engrave it twice.
  *
- *  - A `score` is MusicXML, and drawing a page of it means parsing the whole file through OSMD
- *    on the main thread — which the detail view already refuses to do above a note count
- *    because it freezes (see `LibraryDetail`'s `PREVIEW_MAX_NOTES`). Twenty of those to paint a
- *    grid is not a trade worth making; scores keep their glyph.
- *  - An `elsewhere` document is a piece the ACCOUNT knows about whose file never left the phone
- *    that imported it. There is nothing here to render, and asking would be a guaranteed miss
- *    on every board paint.
+ * Null for an `elsewhere` document: a piece the ACCOUNT knows about whose file never left the
+ * phone that imported it. There is nothing here to render, and asking would be a guaranteed
+ * miss on every board paint.
  */
-export const coverIdFor = (doc: LibraryDoc): string | null =>
-  doc.kind === "pdf" && doc.scan && !doc.elsewhere ? doc.scan.id : null;
+export interface CoverSource {
+  /** Stable identity for the stored cover. */
+  id: string;
+  /** Set ⇒ MusicXML to engrave. Absent ⇒ a PDF to decode. */
+  url?: string;
+}
+
+export const coverSourceFor = (doc: LibraryDoc): CoverSource | null => {
+  if (doc.elsewhere) return null;
+  if (doc.kind === "pdf") return doc.scan ? { id: doc.scan.id } : null;
+  const url = doc.score?.musicxml_url;
+  // The `xml:` prefix keeps score ids out of the scans' keyspace, which is bare content hashes.
+  return url ? { id: `xml:${url}`, url } : null;
+};
+
+/**
+ * The filename a cover is stored under.
+ *
+ * A scan's id is a hex content hash, which is already a legal filename — and is left EXACTLY as
+ * it is, so covers written before scores could have any keep working. Anything else (a score's
+ * `xml:https://…` identity) has to be folded down to safe characters, and folding is lossy:
+ * `xml:a/b` and `xml:a-b` would land on the same file, i.e. one piece silently wearing another
+ * piece's cover. The FNV-1a suffix is what makes that impossible; it is not a checksum and is
+ * never verified, it just carries the distinctions the fold threw away.
+ */
+export const coverFileKey = (id: string): string => {
+  const safe = id.replace(/[^a-zA-Z0-9]+/g, "_");
+  if (safe === id) return safe;
+  let h = 0x811c9dc5;
+  for (let i = 0; i < id.length; i += 1) h = Math.imul(h ^ id.charCodeAt(i), 0x01000193);
+  return `${safe}-${(h >>> 0).toString(16).padStart(8, "0")}`;
+};
 
 /**
  * The pixel size to draw a `srcW × srcH` page at so its long edge is `max`.
@@ -133,8 +169,8 @@ const CACHE = "tentacle-covers-v1";
 const COVER_DIR = Directory.LibraryNoCloud;
 const native = Capacitor.isNativePlatform();
 
-/** Path for one cover. The id is a content hash (hex), so it needs no taming. */
-const fileFor = (id: string): string => `${FS_FOLDER}/${id.replace(/[^a-zA-Z0-9]+/g, "_")}.jpg`;
+/** Path for one cover — see `coverFileKey` for why the name is not simply the id. */
+const fileFor = (id: string): string => `${FS_FOLDER}/${coverFileKey(id)}.jpg`;
 
 async function bucket(): Promise<Cache | null> {
   try {
@@ -279,7 +315,8 @@ function enqueue<T>(job: () => Promise<T>): Promise<T> {
  * last one is queued, so a board of already-covered documents paints without ever touching the
  * scheduler.
  */
-export async function loadCover(id: string): Promise<Blob | null> {
+export async function loadCover(src: CoverSource): Promise<Blob | null> {
+  const { id } = src;
   const held = memory.get(id);
   if (held) return held;
   if (failed.has(id)) return null;
@@ -293,7 +330,7 @@ export async function loadCover(id: string): Promise<Blob | null> {
         memory.set(id, stored);
         return stored;
       }
-      const made = await enqueue(() => renderCover(id));
+      const made = await enqueue(() => renderCover(src));
       if (!made) {
         failed.add(id);
         return null;
@@ -313,21 +350,28 @@ export async function loadCover(id: string): Promise<Blob | null> {
 }
 
 /**
- * Draw page 1 of a scan small enough to be a cover.
+ * Draw page 1 of a document small enough to be a cover.
  *
- * Prefers the reader's cached full-resolution page over the PDF (see the file header, rule 2),
- * and only reaches for pdf.js — dynamically, so an already-covered library never loads it — when
- * nobody has opened this document yet.
+ * A SCORE is engraved by OSMD — a separate, heavier path that lives in its own module so this
+ * one stays about pixels (and so the engraver is only ever reached through `await import()`).
+ *
+ * A SCAN prefers the reader's cached full-resolution page over the PDF (see the file header,
+ * rule 2), and only reaches for pdf.js — dynamically, so an already-covered library never loads
+ * it — when nobody has opened this document yet.
  */
-async function renderCover(id: string): Promise<Blob | null> {
-  const cached = await cachedFirstPage(id).catch(() => null);
+async function renderCover(src: CoverSource): Promise<Blob | null> {
+  if (src.url) {
+    const { renderScoreCover } = await import("./scoreCover.ts");
+    return renderScoreCover(src.url);
+  }
+  const cached = await cachedFirstPage(src.id).catch(() => null);
   if (cached) {
     const shrunk = await shrinkToCover(cached);
     if (shrunk) return shrunk;
     // A cached page that will not decode is a poisoned cache entry, not a reason to give up on
     // the cover — fall through and render it from the PDF instead.
   }
-  return renderFromPdf(id);
+  return renderFromPdf(src.id);
 }
 
 /**
