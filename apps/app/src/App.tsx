@@ -161,6 +161,13 @@ const PUSH_META: Record<Push, PushMeta> = {
 const TURN_MS = 220;
 
 /**
+ * How deep the pushed-screen stack may get. Real chains are two or three deep
+ * (practice set → tuner, Settings → Sound Check); the cap only exists so a
+ * screen that can reach itself round a loop can't grow the stack forever.
+ */
+const MAX_PUSH_DEPTH = 6;
+
+/**
  * Boot sequence: a blank hold, then the mark inks itself in (with the chime),
  * then the veil lifts off. These MUST track the matching custom properties in
  * styles.css ".boot" / ".boot-quick" — the phases advance on these timers while
@@ -276,7 +283,14 @@ export function App() {
   // notification. Cleared by Community once it has consumed it, so backing out
   // of the profile/class doesn't re-open it.
   const [communityTarget, setCommunityTarget] = useState<NotificationTarget>(null);
-  const [pushed, setPushed] = useState<Push | null>(null);
+  // The stack of pushed screens, deepest last. A STACK rather than one slot
+  // because pushed screens open other pushed screens — the practice set starts
+  // the tuner, Settings runs the Sound Check, a plan segment launches a tool —
+  // and with a single slot the second push overwrote the first, so its Back went
+  // straight to the tab root instead of one screen up. Capped so a long chain
+  // can never grow without bound (the oldest entry falls off the bottom).
+  const [stack, setStack] = useState<Push[]>([]);
+  const pushed: Push | null = stack.length ? stack[stack.length - 1] : null;
   // "" idle, "enter" while a pushed view springs in, "leave" while it exits.
   const [pushAnim, setPushAnim] = useState<"" | "enter" | "leave">("");
   const busy = useRef(false);
@@ -376,7 +390,7 @@ export function App() {
   const selectTab = (t: RootTab) => {
     if (busy.current) return;
     if (t !== tab) track("feature_opened", { feature: t });
-    setPushed(null);
+    setStack([]);
     setPushAnim("");
     // Community always lands on Feed unless a notification aimed it elsewhere.
     if (t === "community") setCommunityTab("feed");
@@ -401,7 +415,7 @@ export function App() {
   // this is one hop: select the tab and hand it the target to open on mount.
   const openNotificationTarget = (target: NotificationTarget) => {
     if (!target || busy.current) return;
-    setPushed(null);
+    setStack([]);
     setPushAnim("");
     setLibraryFromStudio(false);
     // A post has no screen of its own — the feed is where it lives.
@@ -422,7 +436,7 @@ export function App() {
   const push = (p: Push) => {
     if (busy.current || pushed === p) return;
     if (p === "tuner" || p === "metronome") track("feature_opened", { feature: p });
-    setPushed(p);
+    setStack((s) => [...s, p].slice(-MAX_PUSH_DEPTH));
     setPushAnim(reduceMotion ? "" : "enter");
     window.scrollTo(0, 0);
   };
@@ -507,7 +521,7 @@ export function App() {
     setPushAnim("leave");
     window.setTimeout(
       () => {
-        setPushed(null);
+        setStack((s) => s.slice(0, -1));
         setPushAnim("");
         busy.current = false;
         window.scrollTo(0, 0);
@@ -666,11 +680,14 @@ export function App() {
     if (match) progress.markDone(match.id);
   };
 
-  // When the launched activity closes (back, or switching tabs — `pushed` returns
-  // to null either way), forget which step launched it. We do NOT mark it done
-  // here: leaving a step you only opened must leave it unchecked.
+  // When the launched activity closes (back, or switching tabs), forget which
+  // step launched it. We do NOT mark it done here: leaving a step you only
+  // opened must leave it unchecked.
   useEffect(() => {
-    if (pushed === null) {
+    // "The activity closed" now means the stack popped back OUT of it — either to
+    // the tab shell or to the practice set that launched it, which is a screen of
+    // its own again rather than the thing being practised.
+    if (pushed === null || pushed === "practiceset") {
       runningStepId.current = null;
       // …and the sheet that was being played, so the next trip to the scales screen is
       // the player's own set-up rather than the last document they opened.
@@ -696,7 +713,7 @@ export function App() {
     setTourOpen(true);
   }, [bootPhase, tab, pushed, tourOpen, welcomeOpen]);
   const replayTour = () => {
-    setPushed(null);
+    setStack([]);
     setPushAnim("");
     setTab("home");
     setTourOpen(true);
@@ -706,7 +723,7 @@ export function App() {
   // and re-open the Welcome screen — the same join/sign-in surface as first run —
   // so signing out returns you to the front door, not a half-empty profile.
   const signOutToWelcome = () => {
-    setPushed(null);
+    setStack([]);
     setPushAnim("");
     setTab("home");
     setWelcomeOpen(true);
