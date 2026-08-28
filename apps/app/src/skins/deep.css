@@ -2524,6 +2524,12 @@ html[data-skin="deep"] .ink-cust-reset {
   font-size: 12px;
   cursor: pointer;
 }
+/* Nothing to reset (or a try-on is on show): the button goes invisible rather
+   than away, so its row in the stage keeps its height and the rail and the
+   tiles below it never shift up or down (Ken, 2026-08-28). */
+html[data-skin="deep"] .ink-cust-reset.is-idle {
+  visibility: hidden;
+}
 
 /* THE SHEET IS SIZED FROM THE SCREEN, NOT FROM A PHONE (Ken, 2026-08-19).
    Every measurement below used to be a fixed phone number — a 460px column of
