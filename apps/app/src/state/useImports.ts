@@ -3,6 +3,7 @@ import { Capacitor } from "@capacitor/core";
 import { Directory, Filesystem } from "@capacitor/filesystem";
 import { base64FromBytes, bytesFromBase64 } from "./base64.ts";
 import { deleteFileAt, readFileBytes } from "./fileBytes.ts";
+import { dropCover } from "../library/covers.ts";
 import { dropDocPages } from "../library/pageStore.ts";
 import { deleteRecordingAudio } from "../library/recordingAudio.ts";
 import { parseRecordings, recordingsKey } from "../library/recordings.ts";
@@ -281,6 +282,8 @@ export const useImports = create<ImportsState>((set, get) => {
       // by this same content hash. Deleting the score has to take them with it, or the pixels
       // of a document nobody can open any more sit there until the cache's budget evicts them.
       await dropDocPages(id);
+      // Same reasoning for the board's cover — one more picture of a piece that is gone.
+      await dropCover(id);
       // Its practice takes hang off the same content hash: the audio blobs sit in IndexedDB
       // keyed by take id, reachable only through the take list stored under this score. A
       // deleted score has to take them along — otherwise every take's audio is stranded for

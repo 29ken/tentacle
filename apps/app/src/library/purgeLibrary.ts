@@ -72,8 +72,10 @@ export async function purgeLocalLibrary(): Promise<void> {
   await rmdir("tentacle-imports", Directory.Data); // pinned PDFs (useImports FS_FOLDER)
   await rmdir("tentacle-marks", Directory.Data); // annotation FS tier (markDoc FS_FOLDER)
   await rmdir("tentacle-pages", Directory.LibraryNoCloud); // rendered pages (pageStore FS_FOLDER)
+  await rmdir("tentacle-covers", Directory.LibraryNoCloud); // board covers (covers FS_FOLDER)
   try {
     await caches.delete("tentacle-imports-v1"); // web pin bucket (useImports CACHE)
+    await caches.delete("tentacle-covers-v1"); // web cover bucket (covers CACHE)
   } catch {
     /* no Cache Storage here */
   }

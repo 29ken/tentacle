@@ -12645,10 +12645,44 @@ html.dark {
 .lib-doc[data-kind="pdf"] .lib-doc-cover {
   color: var(--md-on-surface-variant);
 }
+
+/* The piece's own first page, laid over the paper face on the board (see library/covers.ts
+   and PageCover.tsx). It sits ABOVE the staff lines and the glyph rather than replacing
+   them, so a tile whose cover has not arrived — or can never be made — is exactly the tile
+   it always was, and one whose cover lands simply gains a picture. Fading in on `.is-on`
+   (set when the image has actually decoded) is what keeps that from being a flicker.
+
+   `object-fit: cover` from the TOP: a page is 1:1.29 and the face is 4:5, so this trims a
+   few pixels off the sides and shows the page from its top edge down — the title, the
+   composer and the opening system, which is the part that identifies the piece. */
+.lib-doc-page {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: block;
+  overflow: hidden;
+  border-radius: inherit;
+  background: #fff;
+  opacity: 0;
+  transition: opacity 240ms var(--emph);
+  pointer-events: none;
+}
+.lib-doc-page.is-on {
+  opacity: 1;
+}
+.lib-doc-page img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+}
 .lib-kindtag {
   position: absolute;
   bottom: 8px;
   left: 8px;
+  /* Over the cover, not under it — both tags are the tile's own furniture. */
+  z-index: 3;
   font-size: 0.56rem;
   font-weight: 700;
   letter-spacing: 0.07em;
@@ -12662,6 +12696,7 @@ html.dark {
   position: absolute;
   top: 8px;
   right: 8px;
+  z-index: 3;
   font-size: 0.56rem;
   font-weight: 700;
   letter-spacing: 0.05em;
