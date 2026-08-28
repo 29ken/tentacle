@@ -344,11 +344,31 @@ public class PracticeLockPlugin: CAPPlugin, CAPBridgedPlugin, AEAssessmentSessio
         }
     }
 
+    /// Whether THIS app started the autonomous single-app session that is running.
+    /// Persisted, so a relaunch mid-lock can still end what it began — and consulted
+    /// before any "unlock": the web layer can ask to lift a lock, but only one the app
+    /// itself put on. A session begun by MDM or by a teacher is not ours to end, and a
+    /// bare `enabled:false` from a compromised page must not be able to end it either.
+    private static let ownsAutonomousSessionKey = "tentacle.practiceLock.ownsAutonomousSession"
+
     /// Autonomous Single App Mode — automatic on supervised devices only.
     @objc func requestGuidedAccess(_ call: CAPPluginCall) {
         let enabled = call.getBool("enabled") ?? false
         DispatchQueue.main.async {
+            let defaults = UserDefaults.standard
+            if !enabled && !defaults.bool(forKey: Self.ownsAutonomousSessionKey) {
+                // Nothing of ours to end — same answer the system gives when no app-started
+                // session exists, so the JS fallback chain is unchanged.
+                call.resolve(["success": false])
+                return
+            }
             UIAccessibility.requestGuidedAccessSession(enabled: enabled) { success in
+                if enabled {
+                    if success { defaults.set(true, forKey: Self.ownsAutonomousSessionKey) }
+                } else {
+                    // Ended, or already gone: either way there is no session of ours left.
+                    defaults.set(false, forKey: Self.ownsAutonomousSessionKey)
+                }
                 call.resolve(["success": success])
             }
         }
@@ -438,6 +458,43 @@ public class AudioExtractPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewContro
         }
     }
 
+    /// A path as the web layer sends it — a file:// URL or a bare path.
+    private static func fileURL(from raw: String) -> URL {
+        raw.hasPrefix("file://") ? (URL(string: raw) ?? URL(fileURLWithPath: raw)) : URL(fileURLWithPath: raw)
+    }
+
+    /// Is `url` under one of `roots`? Both sides are resolved through symlinks first, so a
+    /// link planted under an allowed root cannot point the check somewhere else.
+    private static func isUnder(_ url: URL, roots: [URL]) -> Bool {
+        let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+        return roots.contains { root in
+            path.hasPrefix(root.standardizedFileURL.resolvingSymlinksInPath().path + "/")
+        }
+    }
+
+    /// Where an `extract` input may live: the share Inbox (a "Copy to Tentacle" video) or
+    /// tmp. The web layer names the file and the file is DELETED once extraction ends, so
+    /// a path anywhere else — a pinned score under Documents, the WebView's own storage —
+    /// would turn a compromised page into a delete-anything primitive.
+    private static func isConsumableInput(_ url: URL) -> Bool {
+        let fm = FileManager.default
+        var roots = [fm.temporaryDirectory]
+        if let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
+            roots.append(docs.appendingPathComponent("Inbox", isDirectory: true))
+        }
+        return url.isFileURL && isUnder(url, roots: roots)
+    }
+
+    /// Only what this plugin wrote: a `lesson-audio-*.m4a` in tmp. `cleanup` takes its
+    /// path from the web layer, so it is confined to those rather than to anything the
+    /// app can reach.
+    private static func isExtractedOutput(_ url: URL) -> Bool {
+        let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
+        return isUnder(url, roots: [FileManager.default.temporaryDirectory])
+            && resolved.lastPathComponent.hasPrefix("lesson-audio-")
+            && resolved.pathExtension == "m4a"
+    }
+
     /// Same extraction pipeline for a video file already on disk — a video the
     /// user shared into the app ("Copy to Tentacle" → Documents/Inbox). The
     /// input file is consumed (deleted) once extraction ends either way.
@@ -446,9 +503,11 @@ public class AudioExtractPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewContro
             call.reject("path is required")
             return
         }
-        let url = raw.hasPrefix("file://")
-            ? (URL(string: raw) ?? URL(fileURLWithPath: raw))
-            : URL(fileURLWithPath: raw)
+        let url = Self.fileURL(from: raw)
+        guard Self.isConsumableInput(url) else {
+            call.reject("that file isn't one the app can consume")
+            return
+        }
         DispatchQueue.main.async {
             guard self.pendingCall == nil else {
                 call.reject("a video import is already in progress")
@@ -589,10 +648,14 @@ public class AudioExtractPlugin: CAPPlugin, CAPBridgedPlugin, PHPickerViewContro
         }
     }
 
-    /** Delete the extracted .m4a once the web layer is done with it. */
+    /** Delete the extracted .m4a once the web layer is done with it — and only one of
+     *  those (see `isExtractedOutput`); any other path is ignored, not deleted. */
     @objc func cleanup(_ call: CAPPluginCall) {
         if let path = call.getString("path") {
-            try? FileManager.default.removeItem(atPath: path)
+            let url = Self.fileURL(from: path)
+            if Self.isExtractedOutput(url) {
+                try? FileManager.default.removeItem(at: url)
+            }
         }
         call.resolve()
     }
@@ -676,12 +739,38 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
     /// The preview shown after a download (PDFKit, over the webview) — kept so Save can be
     /// presented from the TOP of the stack rather than from a controller that's covered.
     private weak var previewVC: UIViewController?
+    /// Set when a navigation was refused for leaving IMSLP, so the failure callback that
+    /// follows says so instead of "Couldn't load".
+    private var refusedOffsite = false
+
+    /// Hosts this webview may navigate to or download from: IMSLP itself and the mirrors
+    /// its downloads redirect to. The start URL comes from the web layer and every link on
+    /// a page can send the view anywhere, so without this a compromised page could point a
+    /// native, cookie-bearing, auto-downloading WKWebView at any site. Main-frame
+    /// navigations, redirects and downloads are gated; a subframe may render (IMSLP's own
+    /// embeds) but never download; page subresources are not navigations and are untouched.
+    private static let allowedHostSuffixes = [
+        "imslp.org", "imslp.eu", "imslp.info", "imslp.net", "imslp.ca",
+        "petruccimusiclibrary.ca", "petruccimusiclibrary.org",
+        "petruccilibrary.ca", "petruccilibrary.org",
+    ]
+
+    static func isAllowed(_ url: URL?) -> Bool {
+        guard let url, url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else {
+            return false
+        }
+        return allowedHostSuffixes.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
 
     /// Present IMSLP's page. Resolves once with { status }: "saved" (carries base64 +
     /// filename), "files" (handed to the share sheet), or "cancelled" (closed).
     @objc func present(_ call: CAPPluginCall) {
         guard let urlStr = call.getString("url"), let url = URL(string: urlStr) else {
             call.reject("a url is required")
+            return
+        }
+        guard Self.isAllowed(url) else {
+            call.reject("only an https IMSLP page can be opened here")
             return
         }
         NSLog("[ImslpCapture] present url=%@", urlStr)
@@ -831,7 +920,22 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
         }
     }
 
-    // MARK: - WKNavigationDelegate — turn a file response into a download
+    // MARK: - WKNavigationDelegate — stay on IMSLP; turn a file response into a download
+
+    public func webView(_ webView: WKWebView,
+                        decidePolicyFor navigationAction: WKNavigationAction,
+                        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        // Main-frame navigations — and server redirects, which come back through here —
+        // stay on IMSLP; a link off-site is refused in place rather than followed. A new
+        // window (targetFrame nil) counts as main-frame; `createWebViewWith` re-checks it.
+        let mainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+        if mainFrame && !Self.isAllowed(navigationAction.request.url) {
+            refusedOffsite = true
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
 
     public func webView(_ webView: WKWebView,
                         decidePolicyFor navigationResponse: WKNavigationResponse,
@@ -859,12 +963,21 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
         if navigationResponse.isForMainFrame {
             scoreOnScreen = isScore
             if isScore {
+                // The navigation was already host-gated; the response's own URL is checked
+                // again so a download can only ever come from IMSLP or one of its mirrors.
+                guard Self.isAllowed(navigationResponse.response.url) else {
+                    refusedOffsite = true
+                    decisionHandler(.cancel)
+                    return
+                }
                 expectingDownload = true
                 decisionHandler(.download)
                 return
             }
         }
-        decisionHandler(navigationResponse.canShowMIMEType ? .allow : .download)
+        // A subframe may render, never download: a file inside an embed is part of the
+        // page, and a download nobody tapped is not one the user asked for.
+        decisionHandler(navigationResponse.canShowMIMEType ? .allow : .cancel)
     }
 
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -884,6 +997,14 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        // A navigation we refused for leaving IMSLP fails through here (a policy cancel).
+        // Say why, and leave the page the player was on.
+        if refusedOffsite {
+            refusedOffsite = false
+            progressView?.isHidden = true
+            hintLabel?.text = "Only IMSLP pages open here"
+            return
+        }
         // Cancelled (-999) is normal when we convert a navigation into a download — the
         // download's own status then owns the bar, so leave it alone. But when nothing took
         // the navigation over, this used to fall through having changed NOTHING, stranding
@@ -946,9 +1067,14 @@ public class ImslpCapturePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelega
         // IMSLP opens its download / score links in a new tab (target=_blank). A bare
         // WKWebView silently drops new-window requests, so the tap does nothing and the
         // page just spins. Load the request in THIS webview instead — then its response
-        // is intercepted as a download like any other.
+        // is intercepted as a download like any other — after the same host check every
+        // other navigation gets.
         if let url = navigationAction.request.url, navigationAction.targetFrame == nil {
-            webView.load(URLRequest(url: url))
+            if Self.isAllowed(url) {
+                webView.load(URLRequest(url: url))
+            } else {
+                hintLabel?.text = "Only IMSLP pages open here"
+            }
         }
         return nil
     }
