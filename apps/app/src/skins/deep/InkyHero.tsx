@@ -124,10 +124,15 @@ export interface InkyLook {
  * Takes the look rather than reading the store, so the customize sheet can
  * draw a part you have not bought — a try-on has to render before it is
  * anybody's (see InkyCustomize).
+ *
+ * `forceBuilt` assembles him even for an untouched look. The two are the same
+ * picture — his own parts are cut out of the render — but swapping between
+ * them still swaps the base image and remounts every layer, and the size
+ * dial's sticky 100% crosses that line twice in a single drag.
  */
-export function looksFor(face: Face, colorwayId: string): InkyLook {
+export function looksFor(face: Face, colorwayId: string, forceBuilt = false): InkyLook {
   const way = colorway(colorwayId);
-  if (!isCustomised(face)) {
+  if (!isCustomised(face) && !forceBuilt) {
     return { src: way.sprite, eyes: EYE_BOXES, lid: way.lid };
   }
   // his own body with the face erased, so the colour survives being customised;
