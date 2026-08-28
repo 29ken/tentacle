@@ -419,3 +419,27 @@ export async function dropDocPages(docId: string): Promise<void> {
   }
   saveIndex(forgetRows(index, rows));
 }
+
+/**
+ * The most recently used cached image of a document's FIRST page, at whatever layout it was
+ * last read at — or null when nobody has opened it yet.
+ *
+ * For the library board's covers (see `covers.ts`), which want a picture of page 1 and do not
+ * care what width it was drawn at. Every score the player has actually opened already has one
+ * of these on disk, so the cover costs a file read and a downscale instead of loading a
+ * hundred-megabyte PDF into memory and starting pdf.js — which is the difference between a
+ * board that fills in quietly and one that can jetsam the tab while it does.
+ *
+ * Most-recently-used first because that layout is the one the reader is warmest on: its page 1
+ * is the likeliest to actually be there, and the fewest reads that miss is the whole point.
+ */
+export async function cachedFirstPage(docId: string): Promise<Blob | null> {
+  const rows = loadIndex()
+    .filter((r) => r.docId === docId && r.pages > 0)
+    .sort((a, b) => b.lastUsed - a.lastUsed);
+  for (const row of rows) {
+    const blob = await getBlob(docId, row.layoutKey, 1);
+    if (blob) return blob;
+  }
+  return null;
+}

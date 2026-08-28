@@ -6,6 +6,8 @@ import { useLibraryDocs, type LibraryDoc } from "./useLibraryDocs.ts";
 import { captureFile } from "./importCapture.ts";
 import { askSheetName, defaultSheetName } from "./nameOnSave.ts";
 import { ROOT_TARGET } from "./dragToFolder.ts";
+import { coverIdFor } from "./covers.ts";
+import { PageCover } from "./PageCover.tsx";
 import { liveParentId } from "./folderNest.ts";
 import { useFolderDrag, type DragItem } from "./useFolderDrag.ts";
 import {
@@ -1100,6 +1102,7 @@ function DocTile({
   onRemove: () => void;
 }) {
   const list = chrome.view === "list";
+  const coverId = coverIdFor(doc);
   const lift = (e: ReactPointerEvent) => onLift(e, { id: doc.key, title: doc.title, face: doc.kind });
   // A row's cover is too small to carry the "Scan"/"Score" and "Offline" corner tags the
   // board paints on it (the CSS hides them), so the subtitle says it in words instead.
@@ -1126,6 +1129,12 @@ function DocTile({
           <span className="lib-doc-cover" aria-hidden="true">
             {doc.kind === "pdf" ? <PageGlyph /> : <NoteGlyph />}
           </span>
+          {/* The piece's actual first page, over the glyph, once it has been rendered. Board
+              only: a row's cover is a 46px chip, at which a page of engraving is a grey smudge
+              and the glyph says more (the same reason the row hides the staff lines and the
+              corner tags). `coverIdFor` returns null for anything with no page to show, so
+              those tiles keep the face they always had. */}
+          {!list && coverId && <PageCover id={coverId} />}
           <span className="lib-kindtag">{doc.kind === "pdf" ? "Scan" : "Score"}</span>
           {doc.elsewhere ? (
             // Three states, and the difference matters to the player: its pages are on
