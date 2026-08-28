@@ -9,6 +9,7 @@ import {
   HIGHLIGHTER_WIDTH_FRACTION,
   hitMarkPixel,
   inkPointsPx,
+  inkStrokePx,
   inkWidthPx,
   markPointPx,
   pageAspect,
@@ -259,6 +260,44 @@ describe("mark placement", () => {
     const pts = inkPointsPx(m, BOX);
     expect(pts).toHaveLength(2);
     expect(pts.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y))).toBe(true);
+  });
+
+  it("drops a fountain point's PRESSURE with the point, so the two stay in lockstep", () => {
+    // Pressures are read positionally against points. With the middle point gone, the
+    // third point must still carry ITS pressure (0.9) — not inherit the dropped one (0.2).
+    const m = ink(
+      0,
+      0.5,
+      0.5,
+      [
+        { x: 0, y: 0 },
+        { x: Number.NaN, y: 0.1 },
+        { x: 0.1, y: 0 },
+      ],
+      { tool: "fountain", pressures: [0.4, 0.2, 0.9] },
+    );
+    const stroke = inkStrokePx(m, BOX);
+    expect(stroke.points).toHaveLength(2);
+    expect(stroke.pressures).toEqual([0.4, 0.9]);
+  });
+
+  it("reports no pressures for a stroke that never recorded any", () => {
+    const m = ink(0, 0.5, 0.5, [{ x: 0, y: 0 }]);
+    expect(inkStrokePx(m, BOX).pressures).toBeUndefined();
+  });
+
+  it("fills a missing pressure entry with mid rather than shifting the rest", () => {
+    const m = ink(
+      0,
+      0.5,
+      0.5,
+      [
+        { x: 0, y: 0 },
+        { x: 0.1, y: 0 },
+      ],
+      { tool: "fountain", pressures: [0.7] },
+    );
+    expect(inkStrokePx(m, BOX).pressures).toEqual([0.7, 0.5]);
   });
 
   it("scales every scalar against page HEIGHT, on both orientations", () => {
