@@ -23,6 +23,8 @@ import {
   EYE_PARTS,
   HAT_PARTS,
   MOUTH_PARTS,
+  faceLayers,
+  facelessBase,
   type Face,
 } from "../skins/deep/parts.ts";
 
@@ -31,8 +33,12 @@ document.head.appendChild(Object.assign(document.createElement("style"), { textC
 document.documentElement.dataset.skin = "deep";
 document.documentElement.dataset.theme = "dark";
 
-function Cell({ label, face }: { label: string; face: Face }) {
-  const look = looksFor(face, "ink");
+/** `built` forces the assembled path even for a look `looksFor` would answer
+ *  with the photograph — that pair IS the regression this bench guards. */
+function Cell({ label, face, built = false }: { label: string; face: Face; built?: boolean }) {
+  const look = built
+    ? { src: facelessBase("ink"), parts: faceLayers(face) }
+    : looksFor(face, "ink");
   return (
     <figure style={{ margin: 0, display: "grid", justifyItems: "center", gap: 4 }}>
       <InkyImage className="fit-inky" src={look.src} parts={look.parts} />
@@ -41,7 +47,7 @@ function Cell({ label, face }: { label: string; face: Face }) {
   );
 }
 
-function Row({ title, cells }: { title: string; cells: { label: string; face: Face }[] }) {
+function Row({ title, cells }: { title: string; cells: { label: string; face: Face; built?: boolean }[] }) {
   return (
     <section data-row={title}>
       <h2 style={{ color: "#cfe3f5", font: "600 13px system-ui", margin: "18px 0 6px" }}>{title}</h2>
@@ -61,6 +67,17 @@ function Bench() {
   if (params.get("sheet") === "1") return <InkyCustomize onClose={() => {}} />;
   return (
     <main style={{ padding: 16, background: "#071726", minHeight: "100vh" }}>
+      {/* His own face, photographed and rebuilt. These two must be the SAME
+          picture: `round`/`smile`/`gold` are cut out of the render itself, so
+          touching any slot — or dragging the size dial past 100% — must not
+          change a feature the player did not touch. */}
+      <Row
+        title="his own face"
+        cells={[
+          { label: "photograph", face: DEFAULT_LOOK },
+          { label: "rebuilt", face: DEFAULT_LOOK, built: true },
+        ]}
+      />
       <Row title="eyes" cells={EYE_PARTS.map((o) => ({ label: o.id, face: f({ eyes: o.id }) }))} />
       <Row title="mouths" cells={MOUTH_PARTS.map((o) => ({ label: o.id, face: f({ mouth: o.id }) }))} />
       <Row title="cheeks" cells={CHEEK_PARTS.map((o) => ({ label: o.id, face: f({ cheeks: o.id }) }))} />
