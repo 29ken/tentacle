@@ -282,14 +282,34 @@ export function markPointPx(mark: Mark, box: PageBox): MarkPt | null {
  * drawn shape exactly at any page size, including a non-square one.
  */
 export function inkPointsPx(mark: InkMark | TapeMark, box: PageBox): MarkPt[] {
+  return inkStrokePx(mark, box).points;
+}
+
+/**
+ * An ink stroke's points in device pixels WITH its pressures, kept in lockstep.
+ *
+ * A fountain stroke's `pressures` are read positionally against its points, so when a
+ * point is dropped for not being a finite number its pressure has to go with it — otherwise
+ * every point after the gap takes the pressure that belonged to its neighbour and the
+ * exported stroke thickens and thins in the wrong places. Pressures are only ever consumed
+ * through here, never read off the mark beside a separately-filtered point list.
+ */
+export function inkStrokePx(
+  mark: InkMark | TapeMark,
+  box: PageBox,
+): { points: MarkPt[]; pressures: number[] | undefined } {
   const origin = markPointPx(mark, box);
-  if (!origin) return [];
-  const out: MarkPt[] = [];
-  for (const p of mark.points) {
-    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
-    out.push({ x: origin.x + p.x * box.width, y: origin.y + p.y * box.height });
-  }
-  return out;
+  if (!origin) return { points: [], pressures: undefined };
+  const stored = "pressures" in mark ? mark.pressures : undefined;
+  const points: MarkPt[] = [];
+  const pressures: number[] | undefined = stored ? [] : undefined;
+  mark.points.forEach((p, i) => {
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return;
+    points.push({ x: origin.x + p.x * box.width, y: origin.y + p.y * box.height });
+    // A pressure the stroke never recorded reads as mid (see `fountain.prepare`).
+    if (pressures && stored) pressures.push(stored[i] ?? 0.5);
+  });
+  return { points, pressures };
 }
 
 /** A page-height fraction in device pixels. The one place scalars are converted, so the
@@ -553,7 +573,9 @@ export function drawMarksOnPage(ctx: ExportCtx, marks: readonly Mark[], box: Pag
 function drawInk(ctx: ExportCtx, mark: InkMark, box: PageBox): void {
   // A fountain stroke is a FILLED variable-width polygon, not a constant-width stroke.
   if (mark.tool === "fountain" && mark.pressures) {
-    const ring = fountainRing(inkPointsPx(mark, box), mark.pressures, inkWidthPx(mark, box));
+    // Points and pressures from the SAME pass, so a dropped point takes its pressure with it.
+    const stroke = inkStrokePx(mark, box);
+    const ring = fountainRing(stroke.points, stroke.pressures ?? [], inkWidthPx(mark, box));
     const head = ring[0];
     if (!head) return;
     ctx.globalAlpha = 1;
