@@ -17,6 +17,8 @@ interface Item {
   key: string;
   src: number;
   crop?: PageCrop;
+  /** False on the clean half of a duplicate made "without annotations" — see `duplicate`. */
+  marks?: boolean;
 }
 
 interface Busy {
@@ -132,6 +134,8 @@ export function PageOrganizer({
   /** Whether an export gets the marks. Starts ON: the export has always been the marked PDF. */
   const [withMarks, setWithMarks] = useState(true);
   const [cropping, setCropping] = useState(false);
+  /** Whether the "duplicate with or without your annotations?" chooser is up. */
+  const [duplicating, setDuplicating] = useState(false);
   const keySeq = useRef(pageCount + 1);
   /** Tiles already attempted (page + crop + mode), so a paused sweep resumes instead of starting over. */
   const attempted = useRef<Set<string>>(new Set());
@@ -150,9 +154,14 @@ export function PageOrganizer({
   // The tiles show the marks — except while the export sheet is up with its switch off, when
   // they show the clean pages the file will contain. Either way a tile is a picture of the output.
   const tileMarks = exportOpen ? withMarks : true;
-  const changed = items.length !== pageCount || items.some((it, i) => it.src !== i + 1 || !!it.crop);
-  const anyMarked = items.some((it) => markedPages.has(it.src));
+  const changed =
+    items.length !== pageCount || items.some((it, i) => it.src !== i + 1 || !!it.crop || it.marks === false);
+  const anyMarked = items.some((it) => markedPages.has(it.src) && it.marks !== false);
   const selCount = selected.size;
+  /** Whether anything ticked actually HAS markings — the duplicate chooser is noise otherwise. */
+  const selectedMarked = items.some((it) => selected.has(it.key) && markedPages.has(it.src) && it.marks !== false);
+  /** Whether THIS tile is drawn with its marks: both the sheet-wide choice and the page's own. */
+  const itemMarks = (it: Item): boolean => tileMarks && it.marks !== false;
   const allSelected = items.length > 0 && selCount === items.length;
 
   /**
@@ -173,9 +182,9 @@ export function PageOrganizer({
     void (async () => {
       for (const it of items) {
         if (cancelled) return;
-        const key = thumbKey(it.src, it.crop, tileMarks);
+        const key = thumbKey(it.src, it.crop, itemMarks(it));
         if (attempted.current.has(key)) continue;
-        const url = await renderThumb(it.src, it.crop, tileMarks);
+        const url = await renderThumb(it.src, it.crop, itemMarks(it));
         // Marked attempted only once the answer is in hand: a page cancelled mid-render has
         // nothing to show, and must be retried by the resume rather than skipped for good.
         if (cancelled) return;
@@ -412,17 +421,39 @@ export function PageOrganizer({
 
   // --- page surgery ----------------------------------------------------------------
 
-  const duplicateSelected = (): void => {
+  /**
+   * Copy every selected page, each new one straight after its original.
+   *
+   * `withMarks` is the choice the player is asked for whenever a selected page HAS markings,
+   * because "duplicate this page" is two different requests. Keeping the ink gives a second
+   * copy of the page as it stands — the same bowings, twice. Dropping it gives a clean copy
+   * of the same music, which is what you want when the point of the duplicate is to try a
+   * different fingering on the same passage without losing the one you already wrote. The
+   * flag rides on the NEW page only: the original always keeps what is on it.
+   */
+  const duplicate = (withMarks: boolean): void => {
     if (selected.size === 0) return;
     setItems((prev) => {
       const next: Item[] = [];
       for (const it of prev) {
         next.push(it);
-        if (selected.has(it.key)) next.push({ ...it, key: `d${keySeq.current++}` });
+        if (selected.has(it.key)) {
+          const copy: Item = { ...it, key: `d${keySeq.current++}` };
+          if (!withMarks) copy.marks = false;
+          next.push(copy);
+        }
       }
       return next;
     });
+    setDuplicating(false);
     endSelect();
+  };
+
+  /** Duplicate — asking first, but only when there is ink to ask about. */
+  const duplicateSelected = (): void => {
+    if (selected.size === 0) return;
+    if (selectedMarked) setDuplicating(true);
+    else duplicate(true); // nothing written on any of them: the two answers are the same page
   };
 
   const deleteSelected = (): void => {
@@ -454,7 +485,13 @@ export function PageOrganizer({
     setStatus(null);
   };
 
-  const plan = (): PageOp[] => items.map((it) => (it.crop ? { src: it.src, crop: it.crop } : { src: it.src }));
+  const plan = (): PageOp[] =>
+    items.map((it) => {
+      const p: PageOp = { src: it.src };
+      if (it.crop) p.crop = it.crop;
+      if (it.marks === false) p.marks = false;
+      return p;
+    });
 
   // --- outputs -----------------------------------------------------------------------
 
@@ -491,7 +528,7 @@ export function PageOrganizer({
   const firstSelected = items.find((it) => selected.has(it.key));
   const carriedIdx = carry ? items.findIndex((it) => it.key === carry.key) : -1;
   const carried = carriedIdx >= 0 ? items[carriedIdx] : null;
-  const carriedUrl = carried ? thumbs.get(thumbKey(carried.src, carried.crop, tileMarks)) : undefined;
+  const carriedUrl = carried ? thumbs.get(thumbKey(carried.src, carried.crop, itemMarks(carried))) : undefined;
   const exportLabel =
     busy?.what === "export" ? `Exporting ${busy.done}/${busy.total}…` : `Export ${plural(items.length, "page")}`;
 
@@ -532,7 +569,7 @@ export function PageOrganizer({
 
       <div ref={gridEl} style={gridStyle}>
         {items.map((it, idx) => {
-          const url = thumbs.get(thumbKey(it.src, it.crop, tileMarks));
+          const url = thumbs.get(thumbKey(it.src, it.crop, itemMarks(it)));
           const isSel = selected.has(it.key);
           const isCarried = carry?.key === it.key;
           return (
@@ -663,6 +700,33 @@ export function PageOrganizer({
               {exportLabel}
             </button>
             <button style={sheetCancelStyle} disabled={!!busy} onClick={() => setExportOpen(false)}>
+              Cancel
+            </button>
+          </div>
+        </>
+      )}
+
+      {/* "Duplicate this page" is two different requests when the page has ink on it, and only
+          the player knows which — so ask, in the same bottom sheet the export uses. Never shown
+          for pages with nothing written on them: there both answers are the same page. */}
+      {duplicating && (
+        <>
+          <div style={scrimStyle} onClick={() => setDuplicating(false)} />
+          <div style={sheetPanelStyle} role="dialog" aria-label="Duplicate pages">
+            <div style={sheetHeadStyle}>
+              <span style={sheetTitleStyle}>Duplicate {plural(selCount, "page")}</span>
+            </div>
+            <p style={optionHintStyle}>
+              {selCount === 1 ? "This page has" : "These pages have"} your annotations on{" "}
+              {selCount === 1 ? "it" : "them"}. Keep them on the copy, or start the copy clean?
+            </p>
+            <button style={sheetPrimaryStyle} onClick={() => duplicate(true)}>
+              With annotations
+            </button>
+            <button style={sheetSecondaryStyle} onClick={() => duplicate(false)}>
+              Without annotations
+            </button>
+            <button style={sheetCancelStyle} onClick={() => setDuplicating(false)}>
               Cancel
             </button>
           </div>
@@ -966,6 +1030,19 @@ const sheetPrimaryStyle: CSSProperties = {
   borderRadius: 10,
   border: "none",
   background: "#4c9aff",
+  color: "#fff",
+  fontSize: 15,
+  fontWeight: 600,
+  cursor: "pointer",
+};
+
+// The second answer to a two-answer question: equal weight to the primary in size and hit
+// target, quieter in colour, because neither is the "safe" one — they are simply different.
+const sheetSecondaryStyle: CSSProperties = {
+  padding: "12px 14px",
+  borderRadius: 10,
+  border: "1px solid rgba(255,255,255,.25)",
+  background: "transparent",
   color: "#fff",
   fontSize: 15,
   fontWeight: 600,
