@@ -161,6 +161,16 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
       *Verify:* a signed-in `PATCH /v1/community/me` with `{"bio":"x","xp":999999}`
       → **200** with `bio` set and `xp` unchanged.
 
+- [ ] **Ornaments follow the bar's accidentals** (branch `karaoke`, commit "karaoke:
+      spell ornaments with the bar's accidentals") — API image only, no stack or
+      migration. Affects the LISTEN preview's note stream (`?ornaments=1`) only;
+      grading still sees one note per written ornament, so no report changes.
+      A trill/mordent/turn used to take its auxiliary from the key signature alone,
+      so a bar that had already sounded an E-flat still trilled D against E natural.
+      *Verify:* `GET /v1/scores/<a piece with a trill after a bar accidental>/notes?ornaments=1`
+      → the ornament's auxiliary carries the bar's accidental (e.g. `E-4`, ~311.1 Hz,
+      not `E4`/329.6); the same call without `ornaments=1` is unchanged.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **Merging a PR that touches `apps/server/` or `infra/aws/`?** Add one line to

@@ -8,6 +8,7 @@ Run standalone:  python -m app.scoring.score_pipeline scores/twinkle.musicxml
 
 from __future__ import annotations
 
+import bisect
 import copy
 import dataclasses
 import math
@@ -210,6 +211,49 @@ def _realize_ornament(element, key_sig):
     return out if out and len(out) > 1 else None
 
 
+def _alter_of(accidental) -> float:
+    return float(accidental.alter) if accidental is not None else 0.0
+
+
+def _respell_ornament(realized, element, in_force):
+    """Re-spell an ornament's notes with the accidentals in force in its bar.
+
+    music21 builds a trill/mordent/turn's auxiliary note from the KEY SIGNATURE alone
+    (``Trill.resolveOrnamentalPitches`` transposes by an interval sized off the key), so a
+    bar that had already sounded an E-flat still trilled D against an E NATURAL — the
+    ornament ignoring an accidental printed two notes to its left. Notation says an
+    accidental holds for the rest of the bar at that octave, and the notes an ornament
+    sounds are no exception, so the auxiliary follows it.
+
+    ``in_force`` maps (step, octave) -> the accidental last sounded at that pitch in this
+    bar (None = natural), which already folds in the key signature: music21 gives every
+    parsed note the accidental its MusicXML ``alter`` implies, printed or not.
+
+    An ornament carrying its OWN accidental mark (MusicXML ``<accidental-mark>``, e.g. a
+    trill drawn with a natural over it) is the composer overriding exactly this rule, so
+    those are left exactly as music21 realized them.
+    """
+    marked = any(
+        getattr(e, "accidental", None) is not None
+        for e in (getattr(element, "expressions", None) or [])
+        if isinstance(e, expressions.Ornament)
+    )
+    if marked:
+        return realized
+    for sub in realized:
+        p = getattr(sub, "pitch", None)
+        if p is None or p.octave is None:
+            continue
+        key_ = (p.step, p.octave)
+        if key_ not in in_force:
+            continue
+        want = in_force[key_]
+        if _alter_of(want) == _alter_of(p.accidental):
+            continue
+        p.accidental = copy.deepcopy(want) if want is not None else None
+    return realized
+
+
 def _parse_score_uncached(
     musicxml_path: str,
     file_mtime: float,
@@ -299,6 +343,39 @@ def _parse_score_uncached(
         except Exception:
             key_sig = None
 
+    # …and so does the bar, which the key signature can't tell us: an accidental printed
+    # earlier in the bar holds for the rest of it, ornaments included (see
+    # _respell_ornament). Every sounded pitch in time order, to read that off.
+    sounded: list[tuple[float, tuple]] = []
+    if ornaments:
+        try:
+            # Sorted by offset ALONE: two voices can share one, and pitches don't
+            # sort against each other.
+            sounded = sorted(
+                ((float(el.offset), tuple(el.pitches)) for el in flat.notes),
+                key=lambda item: item[0],
+            )
+        except Exception:
+            sounded = []
+    sounded_at = [off for off, _ in sounded]
+
+    def accidentals_at(beat: float) -> dict[tuple[str, int], m21pitch.Accidental | None]:
+        """The accidental in force at each (step, octave) by `beat`, within its bar."""
+        bar_start = 0.0
+        for off, _ in bounds:
+            if off <= beat + 1e-6:
+                bar_start = off
+            else:
+                break
+        lo = bisect.bisect_left(sounded_at, bar_start - 1e-6)
+        hi = bisect.bisect_right(sounded_at, beat + 1e-6)
+        in_force: dict[tuple[str, int], m21pitch.Accidental | None] = {}
+        for _, pitches in sounded[lo:hi]:
+            for p in pitches:
+                if p.octave is not None:
+                    in_force[(p.step, p.octave)] = p.accidental
+        return in_force
+
     def articulation_for(element, beat: float) -> str:
         # Staccatissimo/Spiccato subclass Staccato in music21, so this catches them too.
         arts = getattr(element, "articulations", [])
@@ -337,6 +414,7 @@ def _parse_score_uncached(
             # preserves the total duration, so nothing after it shifts.
             realized = _realize_ornament(element, key_sig) if ornaments else None
             if realized:
+                realized = _respell_ornament(realized, element, accidentals_at(beat_start))
                 art = articulation_for(element, beat_start)
                 vel = velocity_for(beat_start)
                 off = beat_start
