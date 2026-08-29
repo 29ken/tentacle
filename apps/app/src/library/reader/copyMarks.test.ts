@@ -75,6 +75,11 @@ describe("marksForCopy", () => {
     expect(new Set(out.marks.map((m) => m.id)).size).toBe(2);
   });
 
+  it("leaves a duplicate made 'without annotations' blank, and the original marked", () => {
+    const out = marksForCopy(doc([stamp(0, 0.1, 0.1, "a")]), [{ src: 1 }, { src: 1, marks: false }], "copy");
+    expect(out.marks.map((m) => [m.id, pageOf(m)])).toEqual([["a@0", 0]]);
+  });
+
   it("drops the marks of a page the plan left out", () => {
     const out = marksForCopy(doc([stamp(0, 0.1, 0.1, "a"), stamp(1, 0.1, 0.1, "b"), stamp(2, 0.1, 0.1, "c")]), [{ src: 2 }], "copy");
     expect(out.marks.map((m) => [m.id, pageOf(m)])).toEqual([["b@0", 0]]);

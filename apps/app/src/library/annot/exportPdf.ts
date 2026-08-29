@@ -240,6 +240,18 @@ export interface PageCrop {
 export interface ExportPlanPage {
   src: number;
   crop?: PageCrop;
+  /**
+   * Whether THIS page gets its marks. Defaults to true; `false` writes the page clean even
+   * when the export as a whole is including annotations.
+   *
+   * It exists for the duplicate. "Duplicate this page" means one of two different things —
+   * a second copy of the page as it stands, markings and all, or a fresh clean copy of the
+   * same music to try a different fingering on — and only the player knows which. The
+   * choice has to live on the PAGE rather than on the export, because the two copies sit in
+   * the same file: one carries the ink, the other does not. Every consumer of a plan honours
+   * it, so the organizer's tile, the exported PDF and a saved copy's marks all agree.
+   */
+  marks?: boolean;
 }
 
 /**
@@ -848,13 +860,16 @@ export function resolveExportPlan(
     if (!Number.isInteger(p.src) || p.src < 1 || p.src > total) {
       throw new Error(`exportAnnotatedPdf: page ${p.src} is outside 1..${total}`);
     }
+    // Only an explicit `false` is carried: "marks: true" is the default, and leaving it off a
+    // resolved page keeps the plan comparable to the ones every other caller builds.
+    const out: ExportPlanPage = p.marks === false ? { src: p.src, marks: false } : { src: p.src };
     const c = p.crop;
-    if (!c || isFullPage(c)) return { src: p.src };
+    if (!c || isFullPage(c)) return out;
     const finite = [c.x, c.y, c.w, c.h].every((v) => Number.isFinite(v));
     if (!finite || c.x < 0 || c.y < 0 || c.w <= 0 || c.h <= 0 || c.x + c.w > 1.000001 || c.y + c.h > 1.000001) {
       throw new Error(`exportAnnotatedPdf: page ${p.src} has a crop outside the page`);
     }
-    return { src: p.src, crop: { x: c.x, y: c.y, w: c.w, h: c.h } };
+    return { ...out, crop: { x: c.x, y: c.y, w: c.w, h: c.h } };
   });
 }
 
@@ -895,13 +910,15 @@ export async function exportAnnotatedPdf(
 
   const encoded: JpegPage[] = [];
   for (let i = 0; i < chosen.length; i++) {
-    const { src: n, crop } = chosen[i] as ExportPlanPage;
+    const { src: n, crop, marks: pageMarks } = chosen[i] as ExportPlanPage;
     const intrinsic = await src.pageSize(n);
     const box = exportPageSize(intrinsic.width, intrinsic.height, longEdge);
     let canvas = await src.renderPage(n, box);
     // A clean export never asks for the context at all: the rendered page is the whole
-    // output, and there is nothing to draw on it.
-    const ctx = withMarks ? canvas.getContext("2d") : null;
+    // output, and there is nothing to draw on it. The two switches AND together — the
+    // export-wide one turns every page clean, a page's own turns just that one clean (the
+    // clean half of a duplicated pair), and neither can put ink back that the other left out.
+    const ctx = withMarks && pageMarks !== false ? canvas.getContext("2d") : null;
     if (ctx) {
       // `marksOnPage` is 0-BASED (it matches `Anchor.page`), pdf.js is 1-based. The
       // conversion happens here, once, rather than at each call site.

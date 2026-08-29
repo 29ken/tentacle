@@ -752,6 +752,38 @@ describe("exportAnnotatedPdf", () => {
     expect(fulls[0]?.width).toBe(0);
   });
 
+  it("writes ONE page of a duplicated pair clean when the plan says so", async () => {
+    const { src, drawn } = fakeSource(1);
+    // The same source page twice: the first keeps its ink, the second is the clean copy.
+    await exportAnnotatedPdf(doc([stamp(0, 0.5, 0.5, "finger1")]), src, {
+      plan: [{ src: 1 }, { src: 1, marks: false }],
+    });
+    expect(opsOf(drawn[0]?.ctx.calls ?? [], "fillText").map((a) => a[0])).toEqual(["1"]);
+    expect(drawn[1]?.ctx.calls).toHaveLength(0);
+  });
+
+  it("lets the export-wide switch override a page that asked for its marks", async () => {
+    const { src, drawn } = fakeSource(1);
+    await exportAnnotatedPdf(doc([stamp(0, 0.5, 0.5, "finger1")]), src, {
+      marks: false,
+      plan: [{ src: 1, marks: true }, { src: 1 }],
+    });
+    // Neither switch can put ink back that the other left out: a clean export is clean.
+    expect(drawn.every((d) => d.ctx.calls.length === 0)).toBe(true);
+  });
+
+  it("resolveExportPlan carries an explicit clean page and leaves the default off", () => {
+    expect(resolveExportPlan([{ src: 1, marks: false }, { src: 1, marks: true }, { src: 1 }], undefined, 1)).toEqual([
+      { src: 1, marks: false },
+      { src: 1 },
+      { src: 1 },
+    ]);
+    // …alongside a crop, on the same page.
+    expect(resolveExportPlan([{ src: 1, marks: false, crop: { x: 0, y: 0, w: 0.5, h: 0.5 } }], undefined, 1)).toEqual([
+      { src: 1, marks: false, crop: { x: 0, y: 0, w: 0.5, h: 0.5 } },
+    ]);
+  });
+
   it("throws when a plan page is cropped and the source cannot crop", async () => {
     const { src } = fakeSource(1);
     await expect(

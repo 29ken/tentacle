@@ -26,6 +26,14 @@ const engine = process.argv[2] === "chromium" ? chromium : webkit;
 const OUT = process.argv[3] ?? "/tmp/page-organizer";
 const PORT = process.env.PORT ?? 5251;
 const PAGES = 6;
+/**
+ * How many pages the arrangement holds once section 2 has finished with it. Source pages, in
+ * order: 2, 2, 2-clean, 3, 4, 5, 6 — page 1 deleted, page 2 duplicated twice (once keeping its
+ * ink, once clean), so ink lands on output pages 1, 2 and 6 and nowhere else.
+ */
+const ARRANGED = PAGES + 1;
+/** Output pages (0-based) that must carry ink once the arrangement is built. */
+const INKED = [0, 1, 5];
 
 mkdirSync(OUT, { recursive: true });
 
@@ -231,17 +239,54 @@ await page.waitForTimeout(150);
 await page.click('[aria-label="Select pages"]');
 await page.click(tileSel(1));
 await clickButton(/^Duplicate \(1\)$/);
+// A marked page is duplicated two different ways, so the organizer asks which.
+await page.waitForSelector('[role="dialog"][aria-label="Duplicate pages"]', { timeout: 10_000 });
+await page.screenshot({ path: `${OUT}/4a-duplicate-choice.png` });
+assert(true, "duplicating a marked page asks with or without annotations");
+await clickButton(/^With annotations$/);
 await page.waitForTimeout(200);
 await allTilesIn(PAGES);
 {
   const t = await tiles();
-  assert(t.length === PAGES, `Duplicate (1) adds a page: ${t.length} tiles`);
+  assert(t.length === PAGES, `"With annotations" adds a page: ${t.length} tiles`);
   const a = await redPixels(await tileSrc(1));
   const b = await redPixels(await tileSrc(2));
-  assert(a.red > 0 && a.red === b.red, `the duplicate is the same marked page (${a.red} red px twice)`);
+  assert(a.red > 0 && a.red === b.red, `both copies carry the ink (${a.red} red px twice)`);
   assert((await buttonText(/^Reset$/)) !== null, "Reset appears once the arrangement changed");
 }
+
+// …and the other answer: a clean copy of the same music, beside the marked original.
+await page.click('[aria-label="Select pages"]');
+await page.click(tileSel(2));
+await clickButton(/^Duplicate \(1\)$/);
+await page.waitForSelector('[role="dialog"][aria-label="Duplicate pages"]', { timeout: 10_000 });
+await clickButton(/^Without annotations$/);
+await page.waitForTimeout(200);
+await allTilesIn(PAGES + 1);
+{
+  const t = await tiles();
+  assert(t.length === PAGES + 1, `"Without annotations" adds a page: ${t.length} tiles`);
+  const orig = await redPixels(await tileSrc(2));
+  const clean = await redPixels(await tileSrc(3));
+  assert(orig.red > 0 && clean.red === 0, `the clean copy's tile has no ink (${orig.red} → ${clean.red} red px)`);
+}
 await page.screenshot({ path: `${OUT}/4-arranged.png` });
+
+// An unmarked page has nothing to choose, so it is duplicated without being asked — then
+// undone, so the arrangement the rest of the run asserts on stays as it was.
+await page.click('[aria-label="Select pages"]');
+await page.click(tileSel(5));
+await clickButton(/^Duplicate \(1\)$/);
+await page.waitForTimeout(300);
+assert(
+  (await page.locator('[role="dialog"][aria-label="Duplicate pages"]').count()) === 0 &&
+    (await tiles()).length === PAGES + 2,
+  "an unmarked page duplicates straight away, with no question",
+);
+await page.click('[aria-label="Select pages"]');
+await page.click(tileSel(6));
+await clickButton(/^Delete \(1\)$/);
+await page.waitForTimeout(200);
 
 // --- 3. Export PDF: the arrangement, marks burned in ----------------------------------------
 
@@ -254,9 +299,10 @@ await page.screenshot({ path: `${OUT}/5-export-sheet.png` });
   const { name, bytes } = await exportFile();
   const pages = await pagesInFile(bytes);
   assert(name.endsWith("-marked.pdf"), `marked export is named for it: ${name}`);
-  assert(pageCountInFile(bytes) === PAGES, `file has ${pageCountInFile(bytes)} pages (arranged: 2,2,3,4,5,6)`);
-  assert(pages[0].red > 0 && pages[1].red > 0 && pages[4].red > 0, `ink on pages 1, 2 and 5 of the file: ${pages.map((p) => p.red).join(",")}`);
-  assert(pages[2].red === 0 && pages[3].red === 0 && pages[5].red === 0, "…and none on the others");
+  assert(pageCountInFile(bytes) === ARRANGED, `file has ${pageCountInFile(bytes)} pages (arranged: 2, 2, 2-clean, 3, 4, 5, 6)`);
+  assert(INKED.every((i) => pages[i].red > 0), `ink on pages ${INKED.map((i) => i + 1).join(", ")}: ${pages.map((p) => p.red).join(",")}`);
+  assert(pages.every((p, i) => INKED.includes(i) || p.red === 0), "…and none on the others — including the clean duplicate");
+  assert(pages[1].red > 0 && pages[2].red === 0, "the two duplicates of page 2 differ exactly as asked: one inked, one clean");
   await page.waitForTimeout(500);
   assert((await page.locator('[role="dialog"][aria-label="Export PDF"]').count()) === 0, "the sheet closes after a successful export");
   assert((await page.locator("text=marked PDF").count()) > 0, "status line reports the marked PDF");
@@ -277,7 +323,7 @@ await page.waitForFunction(
   markedSrc,
   { timeout: 60_000 },
 );
-await allTilesIn(PAGES);
+await allTilesIn(ARRANGED);
 {
   const r = await redPixels(await tileSrc(1));
   assert(r.red === 0, `tiles go clean with the switch off (page 1: ${r.red} red px)`);
@@ -285,9 +331,9 @@ await allTilesIn(PAGES);
   const { name, bytes } = await exportFile();
   const pages = await pagesInFile(bytes);
   assert(name.endsWith("-pages.pdf"), `clean export is named for it: ${name}`);
-  assert(pages.length === PAGES && pages.every((p) => p.red === 0), `not one red pixel in the clean file: ${pages.map((p) => p.red).join(",")}`);
+  assert(pages.length === ARRANGED && pages.every((p) => p.red === 0), `not one red pixel in the clean file: ${pages.map((p) => p.red).join(",")}`);
   await page.waitForTimeout(500);
-  await allTilesIn(PAGES);
+  await allTilesIn(ARRANGED);
   const back = await redPixels(await tileSrc(1));
   assert(back.red > 0, "tiles show the marks again once the sheet is gone");
 }
@@ -295,7 +341,7 @@ await allTilesIn(PAGES);
 // --- 5. Crop, on a selection, from inside the organizer ------------------------------------
 
 await page.click('[aria-label="Select pages"]');
-await page.click(tileSel(3)); // source page 3, unmarked
+await page.click(tileSel(4)); // source page 3, unmarked
 await clickButton(/^Crop \(1\)$/);
 await page.waitForSelector("[data-crop-box]", { timeout: 20_000 });
 await page.waitForTimeout(600); // the preview lands and sets the frame's aspect
@@ -320,9 +366,9 @@ await page.waitForTimeout(600); // the preview lands and sets the frame's aspect
   await page.screenshot({ path: `${OUT}/7-crop.png` });
   await clickButton(/^Apply$/);
   await page.waitForTimeout(200);
-  await allTilesIn(PAGES);
+  await allTilesIn(ARRANGED);
   const t = await tiles();
-  assert(t[2].cropped && !t[1].cropped, "page 3's tile is badged as cropped; its neighbours are not");
+  assert(t[3].cropped && !t[2].cropped && !t[4].cropped, "the cropped tile is badged ✂; its neighbours are not");
   assert((await page.locator('[aria-label="Select pages"]').count()) === 1, "Apply ends Select mode");
 }
 await page.screenshot({ path: `${OUT}/8-cropped-tile.png` });
@@ -338,9 +384,10 @@ await page.waitForSelector('[role="dialog"][aria-label="Export PDF"]');
   assert((await sw.getAttribute("aria-checked")) === "true", "switch flips back ON");
   const { bytes } = await exportFile();
   const pages = await pagesInFile(bytes);
-  assert(pages[2].w < pages[1].w * 0.6 && pages[2].h < pages[1].h * 0.6, `page 3 is cut in the file: ${pages[2].w}×${pages[2].h} vs ${pages[1].w}×${pages[1].h}`);
-  assert(pages[0].red > 0 && pages[1].red > 0 && pages[4].red > 0, `marks are back on the marked pages: ${pages.map((p) => p.red).join(",")}`);
-  assert(pages[3].w === pages[1].w && pages[5].w === pages[1].w, "the crop touched only the page it was applied to");
+  assert(pages[3].w < pages[1].w * 0.6 && pages[3].h < pages[1].h * 0.6, `the cropped page is cut in the file: ${pages[3].w}×${pages[3].h} vs ${pages[1].w}×${pages[1].h}`);
+  assert(INKED.every((i) => pages[i].red > 0), `marks are back on the marked pages: ${pages.map((p) => p.red).join(",")}`);
+  assert(pages[2].red === 0, "…and the clean duplicate is still clean, switch or no switch");
+  assert(pages[4].w === pages[1].w && pages[6].w === pages[1].w, "the crop touched only the page it was applied to");
   await page.waitForTimeout(400);
 }
 
@@ -367,13 +414,15 @@ await page.waitForFunction(() => (document.body.textContent ?? "").includes("Sav
   });
   assert(copy.list === 2, `the Library now holds ${copy.list} documents`);
   assert(copy.title === "Probe copy" && copy.source === "edit", `the copy took the typed name: "${copy.title}" (${copy.source})`);
-  assert(copy.pageCount === PAGES, `the copy has ${copy.pageCount} pages`);
+  assert(copy.pageCount === ARRANGED, `the copy has ${copy.pageCount} pages`);
+  // Output pages 1 and 2 inherit source page 2's ink; page 3 is the duplicate made WITHOUT it
+  // and must come through blank; page 6 is source page 5. Everything else had nothing on it.
   const want = [
     ["probe-a@0", 0],
     ["probe-a@1", 1],
-    ["probe-b@4", 4],
+    ["probe-b@5", 5],
   ];
-  assert(JSON.stringify(copy.marks) === JSON.stringify(want), `the copy's marks are re-anchored to its pages: ${JSON.stringify(copy.marks)}`);
+  assert(JSON.stringify(copy.marks) === JSON.stringify(want), `the copy's marks are re-anchored to its pages, and the clean duplicate stayed clean: ${JSON.stringify(copy.marks)}`);
 }
 await page.screenshot({ path: `${OUT}/9-saved.png` });
 

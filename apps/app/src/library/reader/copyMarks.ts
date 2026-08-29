@@ -35,6 +35,10 @@ import type { InkMark, Mark, MarkDoc, MarkPt, TapeMark, TextMark } from "../anno
 export function marksForCopy(doc: MarkDoc, plan: readonly ExportPlanPage[], toScoreId: string): MarkDoc {
   const marks: Mark[] = [];
   plan.forEach((p, k) => {
+    // A page the plan asked for clean stays clean here too — the copy of a duplicate made
+    // "without annotations" is a blank page of the same music, in the copy exactly as in
+    // the exported PDF.
+    if (p.marks === false) return;
     const crop = p.crop && !isFullPage(p.crop) ? p.crop : undefined;
     // `marksOnPage` is 0-based (it matches `Anchor.page`); the plan's `src` is 1-based.
     for (const m of marksOnPage(doc, p.src - 1)) {
