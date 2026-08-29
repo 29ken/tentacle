@@ -26,12 +26,17 @@
  * the first frame, because a particle field that switches on at t=0 is the
  * clearest "this is CSS" tell there is.
  *
- * Every tier now spends its BACK half on the payoff. The tell used to land at
- * 76% of a common and 53% of a legendary; it now lands at 50% and 42%. The
- * charge got SHORTER at every tier — it is anticipation carrying no
- * information — and the rise absorbed the difference. Common gains a rise it
- * never had: on the tier that fires eight times in ten, the card used to mount
- * the frame the hinge ended, so the child never saw what came out of the egg.
+ * THE SETUP IS THE SAME AT EVERY TIER; only the payoff stretches. Genshin's
+ * meteor falls for the same 2.5s whether it is blue or gold — the trail is
+ * white until it turns — and that is what makes the turn a MOMENT rather than
+ * a starting condition. So descend and charge are one length for every
+ * rarity, the shell glows a neutral white-blue through both, and the colour
+ * arrives once, at commit. Everything after commit — the hold, the break, the
+ * rise — is where a legendary earns its extra four seconds.
+ *
+ * A legendary has two ways to open (Genshin's split-into-two 5★): the hinge,
+ * or the shell cracking clean in half. Chosen once, per reveal, and it never
+ * touches the colour rule.
  */
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
@@ -42,11 +47,14 @@ import {
   selectionStart,
   tapLight,
 } from "../../ui/haptics.ts";
-import { RARITIES, type Draw, type Rarity } from "./gacha.ts";
-import { isBoost } from "./boosts.ts";
+import { RARITIES, useGacha, type Draw, type Rarity } from "./gacha.ts";
+import { BOOSTS, isBoost, type BoostKind } from "./boosts.ts";
+import { MULTI, useGlimmers } from "./glimmers.ts";
+import { Art, RANK, Stars } from "./HatcheryBits.tsx";
 import egg from "./img/egg.webp";
 import { InkyImage, looksFor } from "./InkyHero.tsx";
 import { prizeFace, prizeOf } from "./prize.ts";
+import { RANK_NAME, SPARE_AT, rankOf, slotOf, sparesIn } from "./refine.ts";
 import { reducedMotion } from "./reducedMotion.ts";
 import { useInkyLook } from "./useInkyLook.ts";
 
@@ -55,7 +63,8 @@ import { useInkyLook } from "./useInkyLook.ts";
  *
  * The six beat lengths are handed to CSS as custom properties beside
  * --hx-color, so the timeline IS the durations and no rule hardcodes a number.
- * Time to card: common 2680 · rare 3320 · epic 5450 · legendary 7550 ms.
+ * Descend and charge are IDENTICAL down the table — see the header.
+ * Time to card: common 3180 · rare 3920 · epic 4750 · legendary 6450 ms.
  */
 export interface TierLook {
   label: string;
@@ -79,33 +88,37 @@ export const LOOK: Record<Rarity, TierLook> = {
   common: {
     label: "Common", color: "#3fe0c8", rays: 0, bubbles: 8,
     pillar: false, flash: false, inky: false,
-    descend: 0, charge: 700, commit: 640, hold: 0, open: 720, rise: 620,
+    descend: 500, charge: 700, commit: 640, hold: 0, open: 720, rise: 620,
   },
   rare: {
     label: "Rare", color: "#6aa8ff", rays: 5, bubbles: 11,
     pillar: false, flash: false, inky: false,
-    descend: 0, charge: 850, commit: 720, hold: 0, open: 800, rise: 950,
+    descend: 500, charge: 700, commit: 720, hold: 250, open: 800, rise: 950,
   },
   epic: {
     label: "Epic", color: "#8b7cf0", rays: 9, bubbles: 14,
     pillar: true, flash: false, inky: true,
-    descend: 950, charge: 950, commit: 820, hold: 600, open: 880, rise: 1250,
+    descend: 500, charge: 700, commit: 820, hold: 600, open: 880, rise: 1250,
   },
   legendary: {
     label: "Legendary", color: "#e2b256", rays: 14, bubbles: 16,
     pillar: true, flash: true, inky: true,
-    descend: 1250, charge: 1050, commit: 900, hold: 1600, open: 950, rise: 1800,
+    descend: 500, charge: 700, commit: 900, hold: 1600, open: 950, rise: 1800,
   },
 };
 
-const RANK: Record<Rarity, number> = { common: 0, rare: 1, epic: 2, legendary: 3 };
+/** The shell before the colour arrives: white-blue, the same at every tier, so
+ *  the turn at commit is visible even on a common (whose own colour is close
+ *  to the water's teal). Genshin's "whiter trail before it turns gold". */
+const NEUTRAL = "#cfe3f5";
 
 /** Mid-run reveals play at this fraction of their full timeline, and drop the
  *  descent and the held silence entirely. One scalar, so the tier table stays
  *  one row per rarity. */
 const PACE_BRIEF = 0.44;
-/** How long a mid-run card sits before it advances itself. */
-const CARD_DWELL_BRIEF = 220;
+/** How long a mid-run card sits before it advances itself — long enough for
+ *  the star stamp to finish, because the stamp IS the ceremony. */
+const CARD_DWELL_BRIEF = 520;
 /** Reduced motion: every beat still fires, only the timings collapse. */
 const CALM_MS = { start: 0, end: 90, open: 150, card: 260 };
 
@@ -325,6 +338,8 @@ export function Reveal({
   const opened = useRef(false);
   const face = useInkyLook((s) => s.face);
   const colorway = useInkyLook((s) => s.colorway);
+  /** A legendary's second way of opening. Decided once, before a frame. */
+  const [crack] = useState(() => draw.rarity === "legendary" && Math.random() < 0.5);
 
   const clear = () => {
     timers.current.forEach(clearTimeout);
@@ -434,7 +449,26 @@ export function Reveal({
     return () => window.clearTimeout(t);
   }, [phase, brief, onDone]);
 
+  // The star stamp, felt: one tick per star as it lands, and the fourth star
+  // of a legendary lands with weight. The timings match .is-stamp in CSS.
+  useEffect(() => {
+    if (phase !== "card" || calm) return;
+    const n = RANK[draw.rarity] + 1;
+    const ts = Array.from({ length: n }, (_, i) =>
+      window.setTimeout(() => (i === 3 ? impactMedium() : selectionChanged()), 140 + i * 70),
+    );
+    return () => ts.forEach(clearTimeout);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
+
+  // A legendary's payoff cannot be tapped away: from the colour turn until
+  // the prize is up, a tap does nothing. Before the turn it skips (the card
+  // still carries the colour, so the tell is never hidden); after, it skips.
+  // "Reveal all" is untouched — a run is never a trap.
+  const locked = draw.rarity === "legendary" && (phase === "commit" || phase === "hold" || phase === "open");
+
   const prize = prizeOf(draw.key);
+  const potion = isBoost(draw.key);
   const lit = phase !== "descend" && phase !== "charge"; // the colour is out
   // forceBuilt, so an uncustomised Inky still renders through the part layers —
   // otherwise the flat colourway sprite would show him WITHOUT the prize on.
@@ -464,17 +498,17 @@ export function Reveal({
 
   return (
     <div
-      className={`hx-reveal is-${phase} is-${draw.rarity}`}
+      className={`hx-reveal is-${phase} is-${draw.rarity}${crack ? " is-crack" : ""}`}
       style={vars}
       role="button"
       tabIndex={0}
-      aria-label={phase === "card" ? `${look.label}: ${prize.name}. Tap to continue.` : "Tap to skip"}
-      onClick={phase === "card" ? onDone : skip}
+      aria-label={phase === "card" ? `${look.label}: ${prize.name}. Tap to continue.` : locked ? look.label : "Tap to skip"}
+      onClick={phase === "card" ? onDone : locked ? undefined : skip}
       onKeyDown={(e) => {
         if (e.key !== "Enter" && e.key !== " ") return;
         e.preventDefault();
         if (phase === "card") onDone();
-        else skip();
+        else if (!locked) skip();
       }}
     >
       {/* THE CAMERA. It pushes in across the charge, inhales through the hold
@@ -511,7 +545,7 @@ export function Reveal({
           leaving the tell to the halo alone. */}
       {phase !== "card" && (
         <div className="hx-egg-wrap" style={{ ["--hx-egg" as string]: `url(${egg})` }} aria-hidden="true">
-          <div className="hx-halo" style={{ background: lit ? look.color : "#3fe0c8" }} />
+          <div className="hx-halo" style={{ background: lit ? look.color : NEUTRAL }} />
           {/* Two clipped copies of the same shell, so it HINGES rather than
               exploding — the Deep opens things, it does not detonate them.
               Each half carries its OWN tint sheet inside it, so the colour
@@ -525,7 +559,7 @@ export function Reveal({
             <img className="hx-egg" src={egg} alt="" />
             {lit && <div className="hx-tint" />}
           </div>
-          <div className="hx-seams" style={{ color: lit ? look.color : "#3fe0c8" }} />
+          <div className="hx-seams" style={{ color: lit ? look.color : NEUTRAL }} />
           {(phase === "open" || phase === "rise") && <div className="hx-seam-spill" />}
           {phase === "charge" && b.D > 0 && <Silt />}
         </div>
@@ -563,52 +597,59 @@ export function Reveal({
       )}
 
       {phase === "card" && (
-        <div className="hx-card" role="status">
+        <div className={`hx-card${draw.copies > 0 ? " is-copy" : ""}`} role="status">
           <span className="hx-tier">{look.label}</span>
           {/* For an epic or a legendary the payoff is HIM wearing it. A crown is
               a 257x184 cutout and a card showing it reads like a receipt; the
               character the child built, wearing the thing they just won, is
               this skin's answer to splash art and it needs no new asset. */}
-          {wornLook ? (
-            // NOT .cer-inky-img: that is absolutely positioned for the ceremony
-            // stage, so on a card it escapes the flow and lands on top of the
-            // name. This one is in-flow and carries its own bounce.
-            <InkyImage className="hx-inky" src={wornLook.src} parts={wornLook.parts} />
-          ) : prize.thumb ? (
-            <img className="hx-thumb" src={prize.thumb} alt="" aria-hidden="true" />
-          ) : (
-            <span className="hx-thumb hx-swatch" style={{ background: prize.swatch ?? look.color }} />
-          )}
-          <span className="hx-name">{prize.name}</span>
-          {!isBoost(draw.key) && <span className="hx-slot">{prize.slot}</span>}
-          {/* Three outcomes, one line. A duplicate is never nothing: it says
-              what it refines. A potion says what it does. */}
+          <div className="hx-art">
+            {wornLook ? (
+              <InkyImage className="hx-inky" src={wornLook.src} parts={wornLook.parts} />
+            ) : (
+              <Art k={draw.key} className="hx-thumb" />
+            )}
+          </div>
+          <div className="hx-plate">
+            <span className="hx-name">{prize.name}</span>
+            {/* NEW where they put NEW; a copy gets a badge just as bright */}
+            {potion ? null : draw.copies === 0 ? (
+              <span className="hx-badge is-new">New</span>
+            ) : (
+              <span className="hx-badge">Copy {draw.copies + 1}</span>
+            )}
+          </div>
+          <Stars rarity={draw.rarity} stamp={!calm} />
+          {/* one line: what it is, or what the copy does */}
           <span className="hx-new">
-            {isBoost(draw.key)
+            {potion
               ? prize.slot
-              : draw.copies > 0
-                ? `Copy ${draw.copies + 1} — refines ${prize.slot}`
-                : "New"}
+              : draw.rebate > 0
+                ? `${prize.slot} is already ${RANK_NAME[RANK_NAME.length - 1]} · +${draw.rebate} ✦`
+                : draw.copies > 0
+                  ? `Refines ${prize.slot}`
+                  : prize.slot}
           </span>
+          {!potion && draw.copies > 0 && draw.rebate === 0 && <Pips k={draw.key} />}
           {draw.guaranteed && <span className="hx-pity">Guaranteed</span>}
           {solo ? (
             <div className="hx-summary-actions">
               {/* a potion is not worn, so it is not offered */}
               {prize.wear && (
-              <button
-                className="hx-done"
-                onClick={(e) => {
-                  e.stopPropagation(); // the card sits inside the skip surface
-                  const w = prize.wear;
-                  if (!w) return;
-                  tapLight();
-                  if (w.slot === "colorway") setColorway(w.id);
-                  else setPart(w.slot, w.id);
-                  onDone();
-                }}
-              >
-                Wear it now
-              </button>
+                <button
+                  className="hx-done"
+                  onClick={(e) => {
+                    e.stopPropagation(); // the card sits inside the skip surface
+                    const w = prize.wear;
+                    if (!w) return;
+                    tapLight();
+                    if (w.slot === "colorway") setColorway(w.id);
+                    else setPart(w.slot, w.id);
+                    onDone();
+                  }}
+                >
+                  Wear it now
+                </button>
               )}
               <button className="hx-done" onClick={onDone}>
                 Done
@@ -619,14 +660,43 @@ export function Reveal({
           )}
         </div>
       )}
-      {phase !== "card" && <span className="hx-tap hx-tap-skip">Tap to skip</span>}
+      {/* the cut: both games wash to white between the cinematic and the card.
+          It hides the DOM swap, and it is the one beat of silence. A sibling of
+          the card, not a child: the card's entrance animates a transform, which
+          would make it the containing block and clip the wash to its box. */}
+      {phase === "card" && !calm && <div className="hx-wash" aria-hidden="true" />}
+      {phase !== "card" && !locked && <span className="hx-tap hx-tap-skip">Tap to skip</span>}
     </div>
   );
 }
 
+/**
+ * The rank pips under a copy: the slot's three rungs, the one this copy just
+ * reached lit up. Read from the store, which already holds the whole run, so
+ * mid-run a pip can light a card early; it is right by the last card.
+ */
+function Pips({ k }: { k: string }) {
+  const draws = useGacha((s) => s.draws);
+  const unlocked = useGlimmers((s) => s.unlocked);
+  const slot = slotOf(k);
+  if (!slot) return null;
+  const spares = sparesIn(slot, draws, unlocked);
+  const rank = rankOf(spares);
+  const up = rank > 0 && rankOf(spares - 1) < rank;
+  return (
+    <span className="hx-pips" aria-label={rank > 0 ? RANK_NAME[rank] : `${spares} of ${SPARE_AT[0]} spares`}>
+      {SPARE_AT.map((need, i) => (
+        <i key={need} className={`${spares >= need ? "is-on" : ""}${up && i === rank - 1 ? " is-up" : ""}`} />
+      ))}
+      <em>{rank > 0 ? RANK_NAME[rank] : `${spares}/${SPARE_AT[0]}`}</em>
+    </span>
+  );
+}
+
 /** The water knows before you do: the run's best rarity floods the column while
- *  ten dim shells settle in. Telling the child the good news up front is the
- *  opposite of suspense-farming. */
+ *  the shells settle in. Genshin's ten-pull meteor is the colour of the best of
+ *  the batch; telling the child the good news up front is the opposite of
+ *  suspense-farming. */
 function Aura({ best, n }: { best: Rarity; n: number }) {
   return (
     <div className="hx-aura" style={{ ["--hx-color" as string]: LOOK[best].color }} aria-hidden="true">
@@ -639,23 +709,33 @@ function Aura({ best, n }: { best: Rarity; n: number }) {
 
 const AURA_MS = 700;
 
-export function Run({ draws, onClose }: { draws: Draw[]; onClose: () => void }) {
+export function Run({
+  draws,
+  onClose,
+  again,
+}: {
+  draws: Draw[];
+  onClose: () => void;
+  /** Draw ×5 again, straight from the grid (WuWa's "Convene Again") — or null
+   *  when the purse cannot. */
+  again: (() => void) | null;
+}) {
   const many = draws.length > 1;
   const calm = reducedMotion();
   const [i, setI] = useState(0);
   const [aura, setAura] = useState(many && !calm);
 
-  // Best revealed LAST — a stable sort by rank, ties keeping draw order. Done
-  // here and never in useHatchery: the ledger was written inside drawRun before
-  // a frame rendered, so reordering the display cannot touch odds or pity.
-  const order = useMemo(
-    () => draws.map((d, n) => ({ d, n })).sort((a, z) => RANK[a.d.rarity] - RANK[z.d.rarity] || a.n - z.n).map((x) => x.d),
+  // DRAW ORDER, not best-last. Genshin plays a ten in the order it was drawn
+  // and re-sorts only the grid: the surprise lives in the sequence. The best
+  // of the batch still gets the full reveal — the first one at that tier — and
+  // the water has already said what is coming. Never reordered in useHatchery:
+  // the ledger was written before a frame rendered, so nothing here can touch
+  // odds or pity.
+  const best = useMemo(
+    () => draws.reduce<Rarity>((r, d) => (RANK[d.rarity] > RANK[r] ? d.rarity : r), RARITIES[0]),
     [draws],
   );
-  const best = useMemo(
-    () => order.reduce<Rarity>((r, d) => (RANK[d.rarity] > RANK[r] ? d.rarity : r), RARITIES[0]),
-    [order],
-  );
+  const hero = useMemo(() => draws.findIndex((d) => d.rarity === best), [draws, best]);
 
   useEffect(() => {
     if (!aura) return;
@@ -664,18 +744,18 @@ export function Run({ draws, onClose }: { draws: Draw[]; onClose: () => void }) 
     return () => window.clearTimeout(t);
   }, [aura]);
 
-  if (aura) return <Aura best={best} n={order.length} />;
-  if (i >= order.length) return <Summary draws={order} onClose={onClose} />;
+  if (aura) return <Aura best={best} n={draws.length} />;
+  if (i >= draws.length) return <Summary draws={draws} onClose={onClose} again={again} />;
 
   return (
     <>
       <Reveal
         key={i}
-        draw={order[i]}
-        brief={many && i < order.length - 1}
+        draw={draws[i]}
+        brief={many && i !== hero}
         solo={!many}
         // a single draw ends on its own card — it never falls through to a
-        // Summary, which would be one prize in a grid built for ten
+        // Summary, which would be one prize in a grid built for five
         onDone={() => (many ? setI(i + 1) : onClose())}
       />
       {/* Load-bearing, not a nicety: without it a run is a trap — the only way
@@ -685,7 +765,7 @@ export function Run({ draws, onClose }: { draws: Draw[]; onClose: () => void }) 
           className="hx-skipall"
           onClick={() => {
             notifySuccess();
-            setI(order.length);
+            setI(draws.length);
           }}
         >
           Reveal all
@@ -695,7 +775,36 @@ export function Run({ draws, onClose }: { draws: Draw[]; onClose: () => void }) 
   );
 }
 
-export function Summary({ draws, onClose }: { draws: Draw[]; onClose: () => void }) {
+/** Genshin's 2.2 order: by rarity, then within a tier new parts, potions,
+ *  copies — "items converted" last. */
+const kind = (d: Draw): number => (isBoost(d.key) ? 1 : d.copies > 0 ? 2 : 0);
+
+/** What the run's potions add up to, one chip per kind. */
+function totals(draws: Draw[]): { label: string; n: number }[] {
+  const by: Partial<Record<BoostKind, number>> = {};
+  let rebate = 0;
+  for (const d of draws) {
+    const b = BOOSTS[d.key];
+    if (b) by[b.kind] = (by[b.kind] ?? 0) + b.n;
+    rebate += d.rebate;
+  }
+  const out: { label: string; n: number }[] = [];
+  if (by.xp) out.push({ label: `+${by.xp} XP`, n: by.xp });
+  if ((by.glim ?? 0) + rebate > 0) out.push({ label: `+${(by.glim ?? 0) + rebate} ✦`, n: (by.glim ?? 0) + rebate });
+  if (by.short) out.push({ label: `${by.short} short day${by.short === 1 ? "" : "s"}`, n: by.short });
+  if (by.rest) out.push({ label: `${by.rest} rest day${by.rest === 1 ? "" : "s"}`, n: by.rest });
+  return out;
+}
+
+export function Summary({
+  draws,
+  onClose,
+  again,
+}: {
+  draws: Draw[];
+  onClose: () => void;
+  again: (() => void) | null;
+}) {
   const setPart = useInkyLook((s) => s.setPart);
   const setColorway = useInkyLook((s) => s.setColorway);
   const wear = (key: string) => {
@@ -705,33 +814,52 @@ export function Summary({ draws, onClose }: { draws: Draw[]; onClose: () => void
     if (w.slot === "colorway") setColorway(w.id);
     else setPart(w.slot, w.id);
   };
-  // best first here — the run built to it, and the summary opens on the payoff
-  const best = [...draws].sort((a, b) => RANK[b.rarity] - RANK[a.rarity]);
+  // best first here — the run built to it, and the grid is for reading
+  const best = [...draws].sort((a, b) => RANK[b.rarity] - RANK[a.rarity] || kind(a) - kind(b));
+  const wearable = best.find((d) => prizeOf(d.key).wear);
+  const chips = totals(draws);
+  const fresh = draws.filter((d) => !isBoost(d.key) && d.copies === 0).length;
   return (
     <div className="hx-summary">
       <h2 className="hx-summary-title">What the water gave up</h2>
-      <ul className="hx-grid">
+      <ul className="hx-grid" style={{ ["--hx-n" as string]: draws.length }}>
         {best.map((d, n) => {
           const prize = prizeOf(d.key);
           return (
-            <li key={n} className={`hx-cell is-${d.rarity}`} style={{ ["--hx-color" as string]: LOOK[d.rarity].color }}>
-              <button onClick={() => wear(d.key)} aria-label={`Wear ${prize.name}`}>
-                {prize.thumb ? (
-                  <img src={prize.thumb} alt="" aria-hidden="true" />
-                ) : (
-                  <span className="hx-swatch" style={{ background: prize.swatch ?? LOOK[d.rarity].color }} />
-                )}
+            <li
+              key={n}
+              className={`hx-cell is-${d.rarity}`}
+              style={{ ["--hx-color" as string]: LOOK[d.rarity].color, animationDelay: `${n * 90}ms` }}
+            >
+              <button onClick={() => wear(d.key)} disabled={!prize.wear} aria-label={prize.wear ? `Wear ${prize.name}` : prize.name}>
+                <span className={`hx-cell-ribbon${d.copies === 0 && !isBoost(d.key) ? " is-new" : ""}`}>
+                  {isBoost(d.key) ? "Potion" : d.copies === 0 ? "New" : d.rebate > 0 ? `+${d.rebate} ✦` : `Copy ${d.copies + 1}`}
+                </span>
+                <Art k={d.key} />
+                <Stars rarity={d.rarity} />
                 <span className="hx-cell-name">{prize.name}</span>
               </button>
             </li>
           );
         })}
       </ul>
-      <p className="hx-summary-note">{draws.length} new</p>
+      <ul className="hx-summary-chips" aria-label="What the run paid">
+        <li>{fresh} new</li>
+        {chips.map((c) => (
+          <li key={c.label}>{c.label}</li>
+        ))}
+      </ul>
       <div className="hx-summary-actions">
-        <button className="hx-done" onClick={() => wear(best[0].key)}>
-          Wear the best
-        </button>
+        {wearable && (
+          <button className="hx-done" onClick={() => wear(wearable.key)}>
+            Wear the best
+          </button>
+        )}
+        {again && (
+          <button className="hx-done is-again" onClick={again}>
+            Draw ×{MULTI} again
+          </button>
+        )}
         <button className="hx-done" onClick={onClose}>
           Done
         </button>

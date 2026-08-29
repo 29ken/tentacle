@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   PITY_AT,
+  PITY_RAMP,
+  RARE_FLOOR,
   RARITIES,
   WEIGHTS,
   advance,
+  consolidatedLegendaryPct,
+  legendaryPct,
   copiesOf,
   mergeDraws,
   mergeGacha,
@@ -13,14 +17,17 @@ import {
   rarityOf,
   roll,
   sinceLegendary,
+  sinceRare,
   spentOnDraws,
   toPity,
+  toRareFloor,
   type DrawRec,
   type Rarity,
 } from "./gacha.ts";
 import { BOOSTS, isBoost } from "./boosts.ts";
 import { BANNERS, tierOf } from "./banners.ts";
-import { PRICES, priceOf } from "./glimmers.ts";
+import { MULTI, PRICES, PULL_COST, priceOf } from "./glimmers.ts";
+import { REBATE, SPARE_MAX, rebateFor, rebateGlimmers } from "./refine.ts";
 
 const crest = BANNERS.crest;
 const curio = BANNERS.curio;
@@ -169,8 +176,8 @@ describe("the ledger is a join semilattice", () => {
 
   it("merges the worn map by per-key max and the earned floor upward", () => {
     const m = mergeGacha(
-      { draws: a, worn: { "2026-08-01": 2 }, earnedHigh: 900, opened: ["2026-08-01"], gen: 0 },
-      { draws: b, worn: { "2026-08-01": 4, "2026-08-02": 1 }, earnedHigh: 400, opened: ["2026-08-01", "2026-08-02"], gen: 0 },
+      { draws: a, worn: { "2026-08-01": 2 }, earnedHigh: 900, opened: ["2026-08-01"], gen: 0, path: null },
+      { draws: b, worn: { "2026-08-01": 4, "2026-08-02": 1 }, earnedHigh: 400, opened: ["2026-08-01", "2026-08-02"], gen: 0, path: null },
     );
     expect(m.worn).toEqual({ "2026-08-01": 4, "2026-08-02": 1 });
     expect(m.earnedHigh).toBe(900);
@@ -179,8 +186,8 @@ describe("the ledger is a join semilattice", () => {
   });
 
   it("a newer generation wins outright — a reset is not undone by the server's old copy", () => {
-    const old = { draws: a, worn: { "2026-08-01": 2 }, earnedHigh: 900, opened: ["2026-08-01"], gen: 0 };
-    const wiped = { draws: [], worn: {}, earnedHigh: 0, opened: [], gen: 1 };
+    const old = { draws: a, worn: { "2026-08-01": 2 }, earnedHigh: 900, opened: ["2026-08-01"], gen: 0, path: null };
+    const wiped = { draws: [], worn: {}, earnedHigh: 0, opened: [], gen: 1, path: null };
     expect(mergeGacha(old, wiped)).toEqual(wiped);
     expect(mergeGacha(wiped, old)).toEqual(wiped);
     expect(spentOnDraws(mergeGacha(old, wiped).draws)).toBe(0);
@@ -257,5 +264,124 @@ describe("the banners still partition the priced cosmetics", () => {
     for (const b of [crest, curio]) {
       for (const r of RARITIES) expect(tierOf(b, r as Rarity).length).toBeGreaterThan(0);
     }
+  });
+});
+
+/** An rng that hands out a fixed sequence, then 0.5 for ever. */
+const seq = (xs: number[]) => {
+  let i = 0;
+  return () => (i < xs.length ? xs[i++] : 0.5);
+};
+
+describe("soft pity — Genshin's ramp at one-seventh the length", () => {
+  it("rolls the base for six draws, then climbs to a certain twelfth", () => {
+    for (let n = 0; n < PITY_AT - PITY_RAMP.length; n++) expect(legendaryPct(n)).toBe(WEIGHTS.legendary);
+    expect(legendaryPct(PITY_AT - PITY_RAMP.length)).toBe(PITY_RAMP[0]);
+    expect(legendaryPct(PITY_AT - 1)).toBe(100);
+    expect(legendaryPct(PITY_AT + 30)).toBe(100); // and never falls back
+  });
+
+  it("only ever climbs", () => {
+    for (let n = 1; n < PITY_AT; n++) expect(legendaryPct(n)).toBeGreaterThanOrEqual(legendaryPct(n - 1));
+  });
+
+  it("publishes a consolidated rate above the base and below the first rung", () => {
+    const c = consolidatedLegendaryPct();
+    expect(c).toBeGreaterThan(WEIGHTS.legendary);
+    expect(c).toBeLessThan(PITY_RAMP[0]);
+  });
+
+  it("the twelfth draw is a Legendary, marked guaranteed, whatever the dice say", () => {
+    const d = roll(() => 0.9999, crest, new Set(), PITY_AT - 1);
+    expect(d.rarity).toBe("legendary");
+    expect(d.guaranteed).toBe(true);
+    // a lucky one on the ramp is NOT marked guaranteed
+    const lucky = roll(seq([0.01]), crest, new Set(), PITY_AT - 3);
+    expect(lucky.rarity).toBe("legendary");
+    expect(lucky.guaranteed).toBe(false);
+  });
+});
+
+describe("the Rare floor — a 4★ every ten, at half the length", () => {
+  it("equals the ×5, so every ×5 visibly holds a Rare or better", () => {
+    expect(RARE_FLOOR).toBe(MULTI);
+  });
+
+  it("lifts the fifth common to Rare, and leaves the fourth alone", () => {
+    // 0.5 → no Legendary; 0.0 → common; 0.99 → no potion; 0.0 → first key
+    expect(roll(seq([0.5, 0.0, 0.99, 0.0]), crest, new Set(), 0, RARE_FLOOR - 1).rarity).toBe("rare");
+    expect(roll(seq([0.5, 0.0, 0.99, 0.0]), crest, new Set(), 0, RARE_FLOOR - 2).rarity).toBe("common");
+  });
+
+  it("folds from the log, and a Rare potion counts", () => {
+    const t = (n: number) => `2026-08-29T10:00:0${n}.000Z`;
+    expect(sinceRare([rec("a", "eye:happy", t(0)), rec("b", "eye:sleepy", t(1))])).toBe(2);
+    expect(sinceRare([rec("a", "eye:happy", t(0)), rec("b", "potion:tideCharm", t(1)), rec("c", "eye:sleepy", t(2))])).toBe(1);
+    expect(toRareFloor([])).toBe(RARE_FLOOR - 1);
+  });
+});
+
+describe("the Path — WuWa's choice, Genshin's path, no Fate Points", () => {
+  it("is what the guarantee hands over", () => {
+    const d = roll(() => 0.9999, crest, new Set(), PITY_AT - 1, 0, "crown");
+    expect(d.key).toBe("crown");
+    expect(d.guaranteed).toBe(true);
+  });
+
+  it("is half of the lucky Legendaries before then", () => {
+    let hits = 0;
+    const N = 4000;
+    // the first value forces a Legendary; a potion is never Legendary so the
+    // next call IS the coin, and a real rng drives it
+    const rng = mulberry32(3);
+    for (let i = 0; i < N; i++) {
+      const d = roll(seq([0.001, rng()]), crest, new Set(), 0, 0, "crown");
+      expect(d.rarity).toBe("legendary");
+      if (d.key === "crown") hits += 1;
+    }
+    expect(hits / N).toBeGreaterThan(0.44);
+    expect(hits / N).toBeLessThan(0.56);
+  });
+
+  it("is ignored once owned — a Path never hands over a copy", () => {
+    const seen = new Set(["crown"]);
+    for (let i = 0; i < 40; i++) {
+      const d = roll(mulberry32(i), crest, seen, PITY_AT - 1, 0, "crown");
+      expect(d.rarity).toBe("legendary");
+      expect(d.key).not.toBe("crown");
+    }
+  });
+
+  it("is a preference: the local one wins on merge, and it survives the store", () => {
+    const a = { ...normalizeGacha(null), path: "crown" };
+    const b = { ...normalizeGacha(null), path: "headphones" };
+    expect(mergeGacha(a, b).path).toBe("crown");
+    expect(mergeGacha({ ...a, path: null }, b).path).toBe("headphones");
+    expect(normalizeGacha({ path: "crown" }).path).toBe("crown");
+    expect(normalizeGacha({ path: "potion:anchor" }).path).toBeNull(); // a potion cannot be a path
+  });
+});
+
+describe("overflow — Starglitter, bounded", () => {
+  it("pays nothing until the slot's last rung, then a fixed rebate by rarity", () => {
+    expect(rebateFor("crown", 1, SPARE_MAX - 1)).toBe(0);
+    expect(rebateFor("crown", 1, SPARE_MAX)).toBe(REBATE.legendary);
+    expect(rebateFor("crown", 0, SPARE_MAX + 3)).toBe(0); // a NEW part is never overflow
+    expect(rebateFor("eye:star", 2, SPARE_MAX)).toBe(REBATE.rare);
+  });
+
+  it("every rebate is under half a draw, so overflow is a consolation and not a reason", () => {
+    for (const r of RARITIES) expect(REBATE[r]).toBeLessThanOrEqual(PULL_COST / 2);
+  });
+
+  it("folds over the log, the same on every device", () => {
+    const t = (n: number) => `2026-08-29T10:00:${String(n).padStart(2, "0")}.000Z`;
+    const eyes = Array.from({ length: SPARE_MAX + 2 }, (_, i) => rec(`e${i}`, "eye:star", t(i)));
+    // first is new, then SPARE_MAX spares fill the rungs, then the rest overflow
+    expect(rebateGlimmers(eyes.slice(0, SPARE_MAX + 1), [])).toBe(0);
+    expect(rebateGlimmers(eyes, [])).toBe(REBATE.rare);
+    expect(rebateGlimmers([...eyes].reverse(), [])).toBe(REBATE.rare); // order-free
+    // a shop copy is a copy
+    expect(rebateGlimmers(eyes.slice(0, SPARE_MAX + 1), ["eye:star"])).toBe(REBATE.rare);
   });
 });

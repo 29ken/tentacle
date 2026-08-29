@@ -15,8 +15,11 @@ import { tapLight } from "../../ui/haptics.ts";
 import type { BannerId } from "./banners.ts";
 import { useInkyScaleVar } from "./deepState.ts";
 import type { Draw } from "./gacha.ts";
+import { MULTI, MULTI_COST } from "./glimmers.ts";
 import { HatcheryDoor } from "./HatcheryDoor.tsx";
 import { Run } from "./HatcheryRun.tsx";
+import { drawRun } from "./useHatchery.ts";
+import { useGlimmerBalance } from "./useGlimmerBalance.ts";
 
 export function Hatchery({ onClose }: { onClose: () => void }) {
   const scaleVar = useInkyScaleVar();
@@ -24,6 +27,19 @@ export function Hatchery({ onClose }: { onClose: () => void }) {
   // is deliberately not persisted.
   const [banner, setBanner] = useState<BannerId>("crest");
   const [run, setRun] = useState<Draw[] | null>(null);
+  // a new run remounts the reveal, so "again" from the grid starts clean
+  const [runId, setRunId] = useState(0);
+  const purse = useGlimmerBalance();
+  const again =
+    purse >= MULTI_COST
+      ? () => {
+          const d = drawRun(banner, MULTI);
+          if (d.length === 0) return;
+          tapLight();
+          setRun(d);
+          setRunId((n) => n + 1);
+        }
+      : null;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
 
@@ -64,7 +80,7 @@ export function Hatchery({ onClose }: { onClose: () => void }) {
       </button>
 
       {run ? (
-        <Run draws={run} onClose={() => setRun(null)} />
+        <Run key={runId} draws={run} onClose={() => setRun(null)} again={again} />
       ) : (
         <>
           <HatcheryDoor banner={banner} onBanner={setBanner} onRun={setRun} />

@@ -16,7 +16,7 @@
  * A ladder that prints where it stops is not a ladder a child has to feed.
  */
 import { PRICES, partKey, type Slot } from "./glimmers.ts";
-import { copiesOf, ownedSet, type DrawRec } from "./gacha.ts";
+import { PITY_AT, copiesOf, ownedSet, rarityOf, type DrawRec, type Rarity } from "./gacha.ts";
 import type { SavedLook } from "./useInkyLook.ts";
 
 /** Spare copies in a slot for rank I / II / III. */
@@ -90,4 +90,86 @@ export function refinePoints(look: SavedLook, draws: DrawRec[], unlocked: string
     n += RANK_POINTS[rankOf(sparesIn(slot, draws, unlocked))];
   }
   return Math.min(REFINE_CAP, n);
+}
+
+/**
+ * Starglitter, bounded. A copy that lands on a slot already at its last rung
+ * pays this many glimmers, by the copy's rarity — so a duplicate is never
+ * nothing, and never worth half a draw. Genshin pays 10 Starglitter (two
+ * draws' worth of a 5★ dupe); this deliberately pays less than half a draw,
+ * so overflow is a consolation and not a reason to draw.
+ */
+export const REBATE: Record<Rarity, number> = { common: 13, rare: 26, epic: 39, legendary: 65 };
+
+/** The last rung: spares past this are overflow. */
+export const SPARE_MAX = SPARE_AT[SPARE_AT.length - 1];
+
+/** What a copy would pay if it landed now, given the spares its slot holds. */
+export function rebateFor(key: string, copies: number, spares: number): number {
+  return copies > 0 && spares >= SPARE_MAX ? REBATE[rarityOf(key)] : 0;
+}
+
+/** One record of the log, READ: what it meant when it landed. */
+export interface LedgerRow {
+  rec: DrawRec;
+  rarity: Rarity;
+  /** Copies held before this one — 0 is new. */
+  copies: number;
+  /** What the overflow paid, if the slot was already at its last rung. */
+  rebate: number;
+  /** The guarantee, not the dice, produced this Legendary. */
+  guaranteed: boolean;
+  /** Which run it was minted in, counting from 0, and how big that run was. */
+  run: number;
+  size: number;
+}
+
+/**
+ * The whole log, read in K order — the history sheet and every fold over it.
+ *
+ * Runs are not recorded; they are RECOGNISED. grant() stamps a run's records
+ * a millisecond apart, so records within 50ms of each other were minted
+ * together, and no human draws twice in 50ms. Legacy records carry a
+ * year-zero timestamp that does not parse, and each stands alone.
+ */
+export function ledgerRows(draws: DrawRec[], unlocked: string[]): LedgerRow[] {
+  const copies = new Map<string, number>();
+  for (const k of unlocked) copies.set(k, 1);
+  const spares: Partial<Record<Slot, number>> = {};
+  const out: LedgerRow[] = [];
+  let since = 0;
+  let run = -1;
+  let prev = NaN;
+  for (const d of draws) {
+    const t = Date.parse(d.t);
+    if (!(t - prev <= 50)) run += 1; // NaN-safe: anything unparseable starts a run
+    prev = t;
+    const rarity = rarityOf(d.k);
+    const guaranteed = rarity === "legendary" && since + 1 >= PITY_AT;
+    since = rarity === "legendary" ? 0 : since + 1;
+    let had = 0;
+    let rebate = 0;
+    const slot = slotOf(d.k);
+    if (d.k in PRICES && slot) {
+      had = copies.get(d.k) ?? 0;
+      copies.set(d.k, had + 1);
+      if (had > 0) {
+        rebate = rebateFor(d.k, had, spares[slot] ?? 0);
+        spares[slot] = (spares[slot] ?? 0) + 1;
+      }
+    }
+    out.push({ rec: d, rarity, copies: had, rebate, guaranteed, run, size: 0 });
+  }
+  const sizes = new Map<number, number>();
+  for (const r of out) sizes.set(r.run, (sizes.get(r.run) ?? 0) + 1);
+  for (const r of out) r.size = sizes.get(r.run) ?? 1;
+  return out;
+}
+
+/** Glimmers the overflow has paid over all time. A fold over the K-sorted log,
+ *  so every device gets the same answer and no merge can double-pay. */
+export function rebateGlimmers(draws: DrawRec[], unlocked: string[]): number {
+  let n = 0;
+  for (const r of ledgerRows(draws, unlocked)) n += r.rebate;
+  return n;
 }

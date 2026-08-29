@@ -76,6 +76,39 @@ export const WEIGHTS: Record<Rarity, number> = {
 export const PITY_AT = 12;
 
 /**
+ * Legendary odds, in percent, on each draw past the base — Genshin's soft pity
+ * at one-seventh the length. The first six draws roll at WEIGHTS.legendary;
+ * from the seventh the odds climb every draw until the twelfth is certain.
+ * Indexed from draw PITY_AT - PITY_RAMP.length + 1. The door renders it — both
+ * games hide this curve, and it is the one thing their players build trackers
+ * to reverse-engineer.
+ */
+export const PITY_RAMP = [25, 40, 55, 70, 85, 100];
+
+/** Odds of a Legendary on the next draw, given draws since the last. */
+export function legendaryPct(since: number): number {
+  const i = since - (PITY_AT - PITY_RAMP.length);
+  return i < 0 ? WEIGHTS.legendary : PITY_RAMP[Math.min(i, PITY_RAMP.length - 1)];
+}
+
+/** The Legendary rate with the ramp folded in — the "incl. guarantee" figure
+ *  both games print beside the base. 100 over the expected draws per Legendary. */
+export function consolidatedLegendaryPct(): number {
+  let alive = 1;
+  let expect = 0;
+  for (let n = 0; alive > 1e-9 && n < PITY_AT; n++) {
+    const p = legendaryPct(n) / 100;
+    expect += alive * p * (n + 1);
+    alive *= 1 - p;
+  }
+  return Math.round((100 / expect) * 10) / 10;
+}
+
+/** Draws without a Rare-or-better before one is guaranteed. Equal to the ×5,
+ *  so every ×5 visibly holds at least one — the "4★ every ten" rule. */
+export const RARE_FLOOR = 5;
+
+/**
  * A part's rarity comes from its price; a potion carries its own.
  *
  * BOOSTS IS CHECKED FIRST, and it must be: priceOf returns 0 for an unpriced
@@ -189,6 +222,17 @@ export function toPity(draws: DrawRec[]): number {
   return Math.max(0, PITY_AT - 1 - sinceLegendary(draws));
 }
 
+/** Draws since the last Rare-or-better. */
+export function sinceRare(draws: DrawRec[]): number {
+  let n = 0;
+  for (const d of draws) n = rarityOf(d.k) === "common" ? n + 1 : 0;
+  return n;
+}
+
+export function toRareFloor(draws: DrawRec[]): number {
+  return Math.max(0, RARE_FLOOR - 1 - sinceRare(draws));
+}
+
 /** Every charge of a kind the player has ever drawn, in order. */
 export function chargesOf(draws: DrawRec[], kind: "short" | "rest"): number {
   let n = 0;
@@ -231,6 +275,8 @@ export interface Draw {
   guaranteed: boolean;
   /** Copies held BEFORE this one — 0 means it is new. */
   copies: number;
+  /** Glimmers this copy paid because its slot was already fully refined. */
+  rebate: number;
 }
 
 /** Deterministic RNG so the tests can pin an exact sequence. */
@@ -244,13 +290,22 @@ export function mulberry32(seed: number): () => number {
   };
 }
 
-function weightedTier(r: number): Rarity {
-  let acc = 0;
-  for (const tier of RARITIES) {
-    acc += WEIGHTS[tier];
-    if (r * 100 < acc) return tier;
+/** The tier of one draw: the Legendary ramp first, then the rest of the bag
+ *  in the published proportions, then the Rare floor. */
+function tierAt(rng: () => number, since: number, sinceR: number): { tier: Rarity; guaranteed: boolean } {
+  const gold = legendaryPct(since);
+  if (rng() * 100 < gold) return { tier: "legendary", guaranteed: gold >= 100 };
+  let r = rng() * (WEIGHTS.common + WEIGHTS.rare + WEIGHTS.epic);
+  let tier: Rarity = "epic";
+  for (const t of ["common", "rare"] as const) {
+    r -= WEIGHTS[t];
+    if (r < 0) {
+      tier = t;
+      break;
+    }
   }
-  return RARITIES[RARITIES.length - 1];
+  if (tier === "common" && sinceR + 1 >= RARE_FLOOR) tier = "rare";
+  return { tier, guaranteed: false };
 }
 
 /**
@@ -258,32 +313,43 @@ function weightedTier(r: number): Rarity {
  * is what let the slide table, the null return and every "banner complete" gate
  * be deleted outright.
  *
- * `seen` is unlocked ∪ every key ever drawn.
+ * `seen` is unlocked ∪ every key ever drawn. `since` and `sinceR` are the two
+ * counters (sinceLegendary, sinceRare); `path` is the Legendary the player is
+ * drawing for, if they named one.
  */
-export function roll(rng: () => number, b: Banner, seen: Set<string>, since: number): Draw {
-  let tier = weightedTier(rng());
-  let guaranteed = false;
-  if (tier !== "legendary" && since + 1 >= PITY_AT) {
-    tier = "legendary";
-    guaranteed = true;
-  }
+export function roll(
+  rng: () => number,
+  b: Banner,
+  seen: Set<string>,
+  since: number,
+  sinceR = 0,
+  path: string | null = null,
+): Draw {
+  const { tier, guaranteed } = tierAt(rng, since, sinceR);
 
   // A potion is never legendary, so the guarantee ALWAYS hands over a part.
   // Structural, not a special case.
   if (BOOST_SHARE[tier] > 0 && rng() < BOOST_SHARE[tier]) {
     const bag = potionsAt(tier);
-    return { banner: b.id, key: bag[(rng() * bag.length) | 0], rarity: tier, guaranteed: false, copies: 0 };
+    return { banner: b.id, key: bag[(rng() * bag.length) | 0], rarity: tier, guaranteed: false, copies: 0, rebate: 0 };
   }
 
   // NEW FIRST, per tier. While this shelf still holds something never seen,
   // that is what you get; once the whole shelf has been seen it all goes back
-  // in the bag and a copy refines the slot instead. For a player who has not
-  // completed a tier this is byte-for-byte the old behaviour, so nothing about
-  // a new player's experience changes.
+  // in the bag and a copy refines the slot instead.
   const shelf = tierOf(b, tier);
   const fresh = shelf.filter((k) => !seen.has(k));
+
+  // THE PATH. The player named the Legendary they are drawing for: the
+  // guarantee hands it over, and a lucky Legendary before then is it half the
+  // time. WuWa's Beginner's Choice and Genshin's Epitomized Path with the Fate
+  // Points set to zero — there is no loss state to carry, and nothing to lose.
+  if (tier === "legendary" && path && fresh.includes(path) && (guaranteed || rng() < 0.5)) {
+    return { banner: b.id, key: path, rarity: tier, guaranteed, copies: 0, rebate: 0 };
+  }
+
   const bag = fresh.length > 0 ? fresh : shelf;
-  return { banner: b.id, key: bag[(rng() * bag.length) | 0], rarity: tier, guaranteed, copies: 0 };
+  return { banner: b.id, key: bag[(rng() * bag.length) | 0], rarity: tier, guaranteed, copies: 0, rebate: 0 };
 }
 
 /** Advance the ladder given what a draw produced. What sinceLegendary folds. */
@@ -323,10 +389,13 @@ export interface GachaState {
    * still idempotent, commutative and associative.
    */
   gen: number;
+  /** The Legendary the player is drawing for, or null. A preference, not a
+   *  record: the local one wins on merge. */
+  path: string | null;
 }
 
 export function emptyGacha(): GachaState {
-  return { draws: [], worn: {}, earnedHigh: 0, opened: [], gen: 0 };
+  return { draws: [], worn: {}, earnedHigh: 0, opened: [], gen: 0, path: null };
 }
 
 function dayList(v: unknown): string[] {
@@ -389,6 +458,7 @@ export function normalizeGacha(data: unknown): GachaState {
     earnedHigh: typeof d.earnedHigh === "number" && Number.isFinite(d.earnedHigh) ? Math.max(0, d.earnedHigh) : 0,
     opened: dayList(d.opened),
     gen: typeof d.gen === "number" && Number.isFinite(d.gen) ? Math.max(0, Math.floor(d.gen)) : 0,
+    path: typeof d.path === "string" && isPart(d.path) ? d.path : null,
   };
 }
 
@@ -403,6 +473,7 @@ export function mergeGacha(a: GachaState, b: GachaState): GachaState {
     earnedHigh: Math.max(a.earnedHigh, b.earnedHigh),
     opened: dayList([...a.opened, ...b.opened]),
     gen: a.gen,
+    path: a.path ?? b.path,
   };
 }
 
@@ -472,6 +543,8 @@ interface GachaStore extends GachaState {
   bumpEarned: (n: number) => void;
   /** Today was opened. Idempotent. */
   markOpened: (day: string) => void;
+  /** Name the Legendary being drawn for, or clear it. */
+  setPath: (key: string | null) => void;
   /** Testing: forget every draw, every worn day, the floor and the opened days. */
   reset: () => void;
   hydrate: (s: GachaState) => void;
@@ -516,6 +589,11 @@ export const useGacha = create<GachaStore>((set, get) => ({
     const cur = get();
     if (cur.opened.includes(day)) return;
     const next = { ...cur, opened: dayList([...cur.opened, day]) };
+    save(next);
+    set(next);
+  },
+  setPath: (key) => {
+    const next = { ...get(), path: key };
     save(next);
     set(next);
   },

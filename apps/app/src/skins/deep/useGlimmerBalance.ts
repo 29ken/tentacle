@@ -24,6 +24,7 @@ import { usePreviewStats } from "../../state/usePreviewStats.ts";
 import { useGamification } from "../../state/useGamification.ts";
 import { useStudioSession } from "../../state/useStudioSession.ts";
 import { chargesOf, potionGlimmers, spentOnDraws, useGacha } from "./gacha.ts";
+import { rebateGlimmers } from "./refine.ts";
 import { SHORT_MIN } from "./boosts.ts";
 import {
   DAILY_AT_MIN,
@@ -86,7 +87,13 @@ export function useEarnCtx(): EarnCtx {
 export function loopEarnings(): LoopEarnings {
   const g = useGamification.getState();
   const x = useGacha.getState();
-  return { questsDone: g.questsDone, badges: Object.keys(g.unlocked), opened: x.opened, potions: potionGlimmers(x.draws) };
+  const unlocked = useGlimmers.getState().unlocked;
+  return {
+    questsDone: g.questsDone,
+    badges: Object.keys(g.unlocked),
+    opened: x.opened,
+    potions: potionGlimmers(x.draws) + rebateGlimmers(x.draws, unlocked),
+  };
 }
 
 export function currentGlimmers(): number {
@@ -133,6 +140,6 @@ export function useGlimmerBalance(): number {
         questsDone,
         badges: Object.keys(badges),
         opened,
-        potions: potionGlimmers(draws),
+        potions: potionGlimmers(draws) + rebateGlimmers(draws, unlocked),
       });
 }
