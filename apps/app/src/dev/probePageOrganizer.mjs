@@ -211,7 +211,12 @@ await page.screenshot({ path: `${OUT}/2-organizer.png` });
   assert(r2.red > 0 && r5.red > 0, `tiles carry the marks: page 2 ${r2.red} red px, page 5 ${r5.red}`);
   assert(r1.red === 0, `an unmarked page's tile has no ink (page 1: ${r1.red})`);
   assert((await buttonText(/Export all|Export selected/)) === null, "no 'Export all' / 'Export selected' buttons");
-  assert((await buttonText(/^Export PDF…$/)) !== null && (await buttonText(/^Save copy$/)) !== null, "bottom bar: Export PDF… + Save copy");
+  assert(
+    (await buttonText(/^Export PDF…$/)) !== null &&
+      (await buttonText(/^Save a copy$/)) !== null &&
+      (await buttonText(/^Save to this sheet$/)) !== null,
+    "bottom bar: Export PDF… + Save a copy + Save to this sheet",
+  );
   assert((await buttonText(/^Duplicate|^Delete|^Crop/)) === null, "no page actions before Select");
 }
 
@@ -393,7 +398,7 @@ await page.waitForSelector('[role="dialog"][aria-label="Export PDF"]');
 
 // --- 6. Save copy: a new Library document, marks carried as MARKS ----------------------------
 
-await clickButton(/^Save copy$/);
+await clickButton(/^Save a copy$/);
 await page.waitForFunction(() => (document.body.textContent ?? "").includes("Saved a copy"), null, { timeout: 120_000 });
 {
   const copy = await page.evaluate(async () => {

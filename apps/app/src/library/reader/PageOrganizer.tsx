@@ -101,8 +101,11 @@ export function PageOrganizer({
   renderThumb,
   renderPreview,
   initialExport = false,
+  arranged = false,
   onExport,
   onSaveCopy,
+  onApply,
+  onRestoreOriginal,
   onClose,
 }: {
   pageCount: number;
@@ -120,6 +123,13 @@ export function PageOrganizer({
   onExport: (plan: PageOp[], marks: boolean, onProgress: (done: number, total: number) => void) => Promise<string>;
   /** Save the plan as a new Library document. Resolves with a status line, throws on failure. */
   onSaveCopy: (plan: PageOp[], onProgress: (done: number, total: number) => void) => Promise<string>;
+  /** Whether this sheet is ALREADY arranged — the gallery is then the arrangement, not the scan. */
+  arranged?: boolean;
+  /** Keep this arrangement for the sheet itself. Synchronous: no file is written (see
+   *  `reader/pagePlan.ts`), so it either takes effect or reports why not. */
+  onApply: (plan: PageOp[]) => string;
+  /** Drop the arrangement entirely — the scan as it came in. Only offered when there is one. */
+  onRestoreOriginal: () => string;
   onClose: () => void;
 }) {
   const [items, setItems] = useState<Item[]>(() => identityItems(pageCount));
@@ -485,6 +495,29 @@ export function PageOrganizer({
     setStatus(null);
   };
 
+  /**
+   * Keep this arrangement for the sheet itself: from now on it opens like this.
+   *
+   * The gallery then becomes the new "as it is" — the items are re-based on the arrangement
+   * that was just applied, so `changed` goes quiet and a second Save has nothing to do.
+   */
+  const applyToSheet = (): void => {
+    const msg = onApply(plan());
+    setItems(identityItems(items.length));
+    keySeq.current = items.length + 1;
+    attempted.current = new Set();
+    setThumbs(new Map());
+    endSelect();
+    setStatus(msg);
+  };
+
+  /** Put the sheet back to the pages as they were scanned. */
+  const restore = (): void => {
+    const msg = onRestoreOriginal();
+    endSelect();
+    setStatus(msg);
+  };
+
   const plan = (): PageOp[] =>
     items.map((it) => {
       const p: PageOp = { src: it.src };
@@ -635,11 +668,17 @@ export function PageOrganizer({
           </>
         ) : (
           <>
-            {changed && (
+            {/* One step back at a time: first undo what was just done here, then — on a sheet
+                that is already arranged — offer the pages as they were scanned. */}
+            {changed ? (
               <button style={actionBtnStyle} disabled={!!busy} onClick={reset}>
                 Reset
               </button>
-            )}
+            ) : arranged ? (
+              <button style={actionBtnStyle} disabled={!!busy} onClick={restore}>
+                Restore original
+              </button>
+            ) : null}
             <button
               style={{ ...actionBtnStyle, marginLeft: "auto" }}
               disabled={!!busy}
@@ -650,8 +689,14 @@ export function PageOrganizer({
             >
               Export PDF…
             </button>
-            <button style={primaryBtnStyle} disabled={!!busy} onClick={() => void runSave()}>
-              {busy?.what === "save" ? `Saving ${busy.done}/${busy.total}` : "Save copy"}
+            <button style={actionBtnStyle} disabled={!!busy} onClick={() => void runSave()}>
+              {busy?.what === "save" ? `Saving ${busy.done}/${busy.total}` : "Save a copy"}
+            </button>
+            {/* The one that changes the sheet you are reading. It writes no file — the pages of
+                the scan are untouched and this is reversible — so it needs no progress and no
+                confirmation, only a clear name. */}
+            <button style={primaryBtnStyle} disabled={!!busy || !changed} onClick={applyToSheet}>
+              Save to this sheet
             </button>
           </>
         )}

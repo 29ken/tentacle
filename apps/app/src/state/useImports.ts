@@ -222,6 +222,16 @@ interface ImportsState {
    *  never lose its name. No-op too if the id isn't present. Persists + notifies subscribers,
    *  so the library grid and any open reader re-derive the new name. */
   rename: (id: string, title: string) => void;
+  /**
+   * Record how many pages a saved scan SHOWS.
+   *
+   * The bytes are unchanged — this follows a page arrangement (see `library/reader/pagePlan.ts`),
+   * where the file still holds every page but the reader shows ten of twelve. The library card,
+   * the board and the export all read this count, and leaving it at the file's would make a
+   * re-arranged scan advertise pages nobody can turn to. No-op for an unknown id or a count
+   * that is already right, so it never causes a pointless re-render.
+   */
+  setPageCount: (id: string, pageCount: number) => void;
   remove: (id: string) => Promise<void>;
   /** The imported file's bytes as base64 for a reader (pdf.js), or null if missing. */
   readBase64: (id: string) => Promise<string | null>;
@@ -272,6 +282,16 @@ export const useImports = create<ImportsState>((set, get) => {
       // Missing id, or the name is already what was asked for — no new array, no re-render.
       if (idx < 0 || cur[idx].title === next) return;
       const list = cur.map((d, i) => (i === idx ? { ...d, title: next } : d));
+      saveList(list);
+      set({ list });
+    },
+
+    setPageCount: (id, pageCount) => {
+      if (!Number.isInteger(pageCount) || pageCount < 1) return;
+      const cur = get().list;
+      const idx = cur.findIndex((d) => d.id === id);
+      if (idx < 0 || cur[idx].pageCount === pageCount) return;
+      const list = cur.map((d, i) => (i === idx ? { ...d, pageCount } : d));
       saveList(list);
       set({ list });
     },
