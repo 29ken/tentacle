@@ -308,9 +308,11 @@ export function Den({
           <span className="sk-label">The Deep</span>
           <h1 className="sk-collection-title">The Den</h1>
         </div>
-        {/* The draw lives off the den rather than on the home screen: the hoard
-            and the Hatchery are both "what practice was worth", and keeping
-            them one tap apart stops the shelf from becoming a shop front. */}
+        {/* The draw lives off the den rather than on the home screen: the hoard,
+            the shop and the Hatchery are three things practice was worth, in two
+            purses, and keeping them one tap apart stops the shelf from becoming
+            a shop front. The star is the Hatchery's own purse — ✦ already means
+            glimmers in the field. */}
         <button
           className="sk-iconbtn den-hatchery-btn"
           aria-label="The Hatchery"
@@ -319,7 +321,7 @@ export function Den({
             setHatchery(true);
           }}
         >
-          ✦
+          ★
         </button>
       </header>
 

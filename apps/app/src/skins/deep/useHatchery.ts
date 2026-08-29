@@ -1,92 +1,110 @@
 /**
  * Drawing from the Hatchery — the one place the roll, the purse and the
- * wardrobe are moved together.
+ * collection are moved together.
  *
  * Kept out of gacha.ts so that module stays node-testable: the odds, the pity
- * and the pool are arithmetic, and this is the part that needs stores.
+ * and the pools are arithmetic, and this is the part that needs stores.
  */
-import { useCallback } from "react";
-import { PITY_AT, PULL_COST, TEN_COST, roll, useGacha, type Pity, type Pull } from "./gacha.ts";
-import { priceOf, useGlimmers } from "./glimmers.ts";
-import { useGlimmerBalance } from "./useGlimmerBalance.ts";
-
-/**
- * A won part is added to the wallet without being charged for.
- *
- * `buy` with an unlimited purse IS the free grant: it appends to the very same
- * `unlocked` set a purchase would, so the customiser, the account backup and
- * every ownership check keep working with no second notion of "owned". The
- * price it implies is cancelled by the credit recorded alongside it (see
- * useGlimmerBalance).
- */
-function grant(key: string): void {
-  useGlimmers.getState().buy(key, Number.POSITIVE_INFINITY);
-}
+import {
+  BANNERS,
+  crown,
+  isComplete,
+  other,
+  remaining,
+  remainingByTier,
+  type Banner,
+  type BannerId,
+} from "./banners.ts";
+import { ownedSet, roll, sinceLegendary, toPity, useGacha, type Draw, type Rarity } from "./gacha.ts";
+import { useGlimmers } from "./glimmers.ts";
+import { PULL_COST, TEN_COST } from "./stars.ts";
+import { currentStars, useStarBalance } from "./useStarBalance.ts";
 
 export interface Hatchery {
-  balance: number;
+  banner: Banner;
+  stars: number;
   cost: number;
   tenCost: number;
+  /** How many the ten button will actually draw and charge for. */
+  tenSize: number;
+  found: number;
+  total: number;
+  left: Record<Rarity, number>;
+  /** The eight at the top of this banner, and whether each is yours yet. */
+  crown: { key: string; owned: boolean }[];
+  complete: boolean;
+  otherName: string;
+  otherComplete: boolean;
   canPull: boolean;
   canPullTen: boolean;
-  /** Draws made over all time — the counter on the door. */
-  pulls: number;
-  /** Draws still to go before a legendary is guaranteed. */
   toPity: number;
-  /** Draw once. Null when the purse is short or the pool is complete. */
-  pull: () => Pull | null;
-  /** Ten draws for the price of nine, resolved against one carried pity. */
-  pullTen: () => Pull[];
+  /** False when this banner has no Legendary left to guarantee. */
+  guaranteePayableHere: boolean;
+  pull: () => Draw[];
+  pullTen: () => Draw[];
 }
 
-/** One draw: roll, hand over the part or its payout, record the counters. */
-function draw(cost: number): Pull | null {
+/**
+ * One run, billed per DELIVERED draw, inside one store write.
+ *
+ * The purse is read authoritatively here rather than taken from the value the
+ * button was rendered with, and the loop stops the moment the banner runs dry —
+ * so a ten against three remaining parts charges three stars, not ten.
+ */
+function drawRun(bannerId: BannerId, n: number): Draw[] {
+  const b = BANNERS[bannerId];
+  let stars = currentStars();
   const g = useGacha.getState();
-  const owned = new Set(useGlimmers.getState().unlocked);
-  const pity: Pity = { sinceLegendary: g.sinceLegendary, sinceRare: g.sinceRare };
-  const got = roll(Math.random, owned, pity);
-  if (!got) return null;
-  if (got.duplicate) {
-    // nothing new to wear — the payout is the whole of the prize
-    useGacha.getState().record(cost, got.rarity, got.refund);
-  } else {
-    grant(got.key);
-    // credit the face value the wallet is about to imply, so the draw costs
-    // exactly its price and never the prize's
-    useGacha.getState().record(cost, got.rarity, priceOf(got.key));
+  const owned = ownedSet(useGlimmers.getState().unlocked, g.won);
+  let since = sinceLegendary(g.won);
+  const out: Draw[] = [];
+  const gained: string[] = [];
+  for (let i = 0; i < n && stars >= PULL_COST; i++) {
+    const got = roll(Math.random, b, owned, since);
+    if (!got) break; // banner complete — nothing charged
+    owned.add(got.key);
+    gained.push(got.key);
+    since = got.rarity === "legendary" ? 0 : since + 1;
+    stars -= PULL_COST;
+    out.push(got);
   }
-  return got;
+  if (gained.length > 0) useGacha.getState().grant(gained); // ONE write
+  return out;
 }
 
-export function useHatchery(): Hatchery {
-  const balance = useGlimmerBalance();
-  const pulls = useGacha((s) => s.pulls);
-  const sinceLegendary = useGacha((s) => s.sinceLegendary);
+export function useHatchery(id: BannerId): Hatchery {
+  const stars = useStarBalance();
+  const won = useGacha((s) => s.won);
+  const unlocked = useGlimmers((s) => s.unlocked);
 
-  const pull = useCallback(() => (balance < PULL_COST ? null : draw(PULL_COST)), [balance]);
-
-  const pullTen = useCallback(() => {
-    if (balance < TEN_COST) return [];
-    const out: Pull[] = [];
-    // The ten is one transaction: the whole price comes off the first draw and
-    // the rest ride free, so a pool that closes mid-run cannot overcharge.
-    for (let i = 0; i < 10; i++) {
-      const got = draw(i === 0 ? TEN_COST : 0);
-      if (!got) break;
-      out.push(got);
-    }
-    return out;
-  }, [balance]);
+  const banner = BANNERS[id];
+  const owned = ownedSet(unlocked, won);
+  const left = remainingByTier(banner, owned);
+  const leftCount = remaining(banner, owned).length;
+  const complete = isComplete(banner, owned);
+  const twin = other(id);
+  const tenSize = Math.min(TEN_COST / PULL_COST, leftCount);
 
   return {
-    balance,
+    banner,
+    stars,
     cost: PULL_COST,
     tenCost: TEN_COST,
-    canPull: balance >= PULL_COST,
-    canPullTen: balance >= TEN_COST,
-    pulls,
-    toPity: Math.max(0, PITY_AT - sinceLegendary),
-    pull,
-    pullTen,
+    tenSize,
+    found: banner.pool.length - leftCount,
+    total: banner.pool.length,
+    left,
+    crown: crown(banner).map((key) => ({ key, owned: owned.has(key) })),
+    complete,
+    otherName: twin.name,
+    otherComplete: isComplete(twin, owned),
+    // A button that does nothing on tap never exists: when the banner is
+    // complete the buttons are replaced, not left enabled and inert.
+    canPull: !complete && stars >= PULL_COST,
+    canPullTen: !complete && tenSize > 1 && stars >= tenSize * PULL_COST,
+    toPity: toPity(won),
+    guaranteePayableHere: left.legendary > 0,
+    pull: () => drawRun(id, 1),
+    pullTen: () => drawRun(id, tenSize),
   };
 }

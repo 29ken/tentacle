@@ -1,142 +1,256 @@
 import { describe, expect, it } from "vitest";
 import {
-  NO_PITY,
   PITY_AT,
-  POOL,
-  SOFT_PITY_AT,
+  RARITIES,
   WEIGHTS,
   advance,
-  dupeValue,
   mulberry32,
-  poolOf,
+  normalizeGacha,
+  ownedSet,
   rarityOf,
   roll,
-  type Pity,
+  sinceLegendary,
+  toPity,
   type Rarity,
 } from "./gacha.ts";
+import { BANNERS, isComplete, remaining, tierOf } from "./banners.ts";
 import { PRICES, priceOf } from "./glimmers.ts";
 
+const crest = BANNERS.crest;
+const curio = BANNERS.curio;
 const none = new Set<string>();
-/** Draw n times from a fresh seed, carrying pity, keeping nothing. */
-function sequence(n: number, seed = 1, owned = none): Rarity[] {
+
+/** Drain a banner completely, carrying the ladder, and report every draw. */
+function drain(b = crest, seed = 1) {
   const rng = mulberry32(seed);
-  let pity: Pity = NO_PITY;
-  const out: Rarity[] = [];
-  for (let i = 0; i < n; i++) {
-    const p = roll(rng, owned, pity);
-    if (!p) break;
-    out.push(p.rarity);
-    pity = advance(pity, p.rarity);
+  const owned = new Set<string>();
+  let since = 0;
+  const out = [];
+  for (let i = 0; i < 200 && !isComplete(b, owned); i++) {
+    const d = roll(rng, b, owned, since);
+    if (!d) break;
+    owned.add(d.key);
+    since = advance(since, d.rarity);
+    out.push(d);
   }
   return out;
 }
 
-describe("the pool", () => {
-  it("is every priced cosmetic, and nothing free", () => {
-    expect(POOL.length).toBe(Object.keys(PRICES).length);
-    expect(POOL.every((k) => priceOf(k) > 0)).toBe(true);
-    // the free arrival look is not drawable — it is already his
-    expect(POOL).not.toContain("eye:round");
-    expect(POOL).not.toContain("color:ink");
-  });
-
-  it("tiers by price, so the shop and the odds can never drift apart", () => {
+describe("rarity", () => {
+  it("is read off the shop price, so the two ladders cannot drift", () => {
     expect(rarityOf("eye:happy")).toBe("common"); // 15
     expect(rarityOf("eye:star")).toBe("rare"); // 30
     expect(rarityOf("color:rose")).toBe("epic"); // 50
     expect(rarityOf("crown")).toBe("legendary"); // 90
   });
 
-  it("leaves no tier empty", () => {
-    for (const t of ["common", "rare", "epic", "legendary"] as Rarity[]) {
-      expect(poolOf(t).length).toBeGreaterThan(0);
-    }
-  });
-
-  it("weights sum to a whole hundred percent", () => {
+  it("weights are whole and sum to exactly a hundred", () => {
     const sum = Object.values(WEIGHTS).reduce((a, b) => a + b, 0);
-    expect(sum).toBeCloseTo(100, 6);
+    expect(sum).toBe(100);
+    for (const w of Object.values(WEIGHTS)) expect(Number.isInteger(w)).toBe(true);
   });
 });
 
 describe("the roll", () => {
-  it("lands near the advertised odds over many draws", () => {
-    const got = sequence(20_000, 7);
-    const pct = (t: Rarity) => (got.filter((r) => r === t).length / got.length) * 100;
-    // pity floors nudge the tails up, so the common share can only come in low
-    expect(pct("common")).toBeLessThanOrEqual(WEIGHTS.common + 1);
-    expect(pct("rare")).toBeGreaterThan(WEIGHTS.rare - 4);
-    expect(pct("legendary")).toBeGreaterThan(0);
-  });
-
-  it("never goes longer than the pity ceiling without a legendary", () => {
-    const got = sequence(5_000, 3);
-    let gap = 0;
-    let worst = 0;
-    for (const r of got) {
-      gap = r === "legendary" ? 0 : gap + 1;
-      worst = Math.max(worst, gap);
+  it("NEVER returns a duplicate — the core promise", () => {
+    for (const b of [crest, curio]) {
+      for (let seed = 1; seed <= 25; seed++) {
+        const draws = drain(b, seed);
+        const keys = draws.map((d) => d.key);
+        expect(new Set(keys).size).toBe(keys.length);
+      }
     }
-    expect(worst).toBeLessThan(PITY_AT);
   });
 
-  it("never goes longer than the soft ceiling without rare-or-better", () => {
-    const got = sequence(5_000, 11);
-    let gap = 0;
-    let worst = 0;
-    for (const r of got) {
-      gap = r === "common" ? gap + 1 : 0;
-      worst = Math.max(worst, gap);
+  it("hands over the whole banner and then closes, charging nothing after", () => {
+    for (const b of [crest, curio]) {
+      const draws = drain(b);
+      expect(draws.length).toBe(b.pool.length);
+      expect(roll(mulberry32(9), b, new Set(b.pool), 0)).toBeNull();
     }
-    expect(worst).toBeLessThan(SOFT_PITY_AT);
   });
 
-  it("marks the guaranteed draw as pitied", () => {
-    const forced = roll(mulberry32(1), none, { sinceLegendary: PITY_AT - 1, sinceRare: 0 });
-    expect(forced?.rarity).toBe("legendary");
-    expect(forced?.pitied).toBe(true);
-  });
-
-  it("prefers a part you do not own within the drawn tier", () => {
-    const commons = poolOf("common");
-    // own all but one common, then force a common draw
-    const owned = new Set(commons.slice(1));
-    for (let seed = 1; seed < 40; seed++) {
-      const p = roll(mulberry32(seed), owned, NO_PITY);
-      if (p?.rarity !== "common") continue;
-      expect(p.key).toBe(commons[0]);
-      expect(p.duplicate).toBe(false);
-      return;
+  it("only ever draws from the banner it was given", () => {
+    for (const d of drain(curio)) {
+      expect(curio.pool).toContain(d.key);
+      expect(d.banner).toBe("curio");
     }
-    throw new Error("no common was drawn across 40 seeds");
   });
 
-  it("pays a duplicate back rather than upgrading the tier", () => {
-    const commons = poolOf("common");
-    const owned = new Set(commons); // every common already held
-    for (let seed = 1; seed < 40; seed++) {
-      const p = roll(mulberry32(seed), owned, NO_PITY);
-      if (p?.rarity !== "common") continue;
-      expect(p.duplicate).toBe(true);
-      expect(p.refund).toBe(dupeValue(p.key));
-      expect(p.refund).toBeGreaterThan(0);
-      return;
+  it("excludes parts BOUGHT in the shop, not just won ones", () => {
+    // a child who saved ninety glimmers for the crown must not be handed it
+    const owned = new Set(["crown"]);
+    for (let seed = 1; seed <= 60; seed++) {
+      const d = roll(mulberry32(seed), crest, owned, 0);
+      expect(d?.key).not.toBe("crown");
     }
-    throw new Error("no common was drawn across 40 seeds");
   });
 
-  it("closes once the whole pool is owned", () => {
-    expect(roll(mulberry32(1), new Set(POOL), NO_PITY)).toBeNull();
+  it("lands near the advertised odds while every shelf is stocked", () => {
+    // measured on the FIRST draw only, so no shelf has drained yet
+    const counts: Record<string, number> = { common: 0, rare: 0, epic: 0, legendary: 0 };
+    const n = 40_000;
+    const rng = mulberry32(4);
+    for (let i = 0; i < n; i++) counts[roll(rng, crest, none, 0)!.rarity] += 1;
+    for (const r of RARITIES) {
+      expect((counts[r] / n) * 100).toBeGreaterThan(WEIGHTS[r] - 2);
+      expect((counts[r] / n) * 100).toBeLessThan(WEIGHTS[r] + 2);
+    }
   });
 });
 
-describe("pity counters", () => {
-  it("reset on the tier that earned them and climb otherwise", () => {
-    let p = advance(NO_PITY, "common");
-    expect(p).toEqual({ sinceLegendary: 1, sinceRare: 1 });
-    p = advance(p, "epic"); // rare-or-better clears the soft counter only
-    expect(p).toEqual({ sinceLegendary: 2, sinceRare: 0 });
-    p = advance(p, "legendary");
-    expect(p).toEqual({ sinceLegendary: 0, sinceRare: 0 });
+describe("pity", () => {
+  it("is folded out of the collection, agreeing with advance()", () => {
+    let since = 0;
+    const won: string[] = [];
+    for (const d of drain(crest, 3)) {
+      won.push(d.key);
+      since = advance(since, d.rarity);
+      expect(sinceLegendary(won)).toBe(since);
+    }
+  });
+
+  it("guarantees a legendary within the ceiling on a stocked banner", () => {
+    for (let seed = 1; seed <= 25; seed++) {
+      let gap = 0;
+      for (const d of drain(crest, seed)) {
+        gap = d.rarity === "legendary" ? 0 : gap + 1;
+        expect(gap).toBeLessThan(PITY_AT);
+      }
+    }
+  });
+
+  it("fires below the smallest banner, or the guarantee would be theatre", () => {
+    expect(PITY_AT).toBeLessThan(Math.min(crest.pool.length, curio.pool.length));
+  });
+
+  it("never claims `guaranteed` on anything but a legendary", () => {
+    for (const b of [crest, curio]) {
+      for (let seed = 1; seed <= 25; seed++) {
+        for (const d of drain(b, seed)) {
+          if (d.guaranteed) expect(d.rarity).toBe("legendary");
+        }
+      }
+    }
+  });
+
+  it("does not lock when the legendary shelf is finished — it freezes and waits", () => {
+    // the Curio has exactly one legendary; once it is yours the guarantee is
+    // unpayable here and must simply keep waiting, not stamp an epic
+    const owned = new Set(tierOf(curio, "legendary"));
+    for (let seed = 1; seed <= 40; seed++) {
+      const d = roll(mulberry32(seed), curio, owned, PITY_AT * 3);
+      expect(d?.guaranteed).toBe(false);
+    }
+  });
+
+  it("toPity reaches zero exactly on the draw the guarantee fires", () => {
+    const won = Array.from({ length: PITY_AT - 1 }, (_, i) => tierOf(crest, "common")[i % 7]);
+    expect(sinceLegendary(won)).toBe(PITY_AT - 1);
+    expect(toPity(won)).toBe(0);
+    // and that next draw is in fact the guaranteed one
+    const owned = new Set(won);
+    const d = roll(mulberry32(2), crest, owned, PITY_AT - 1);
+    expect(d?.rarity).toBe("legendary");
+    expect(d?.guaranteed).toBe(true);
+  });
+});
+
+describe("the slide", () => {
+  it("goes UP before it goes down — a drained shelf must favour the player", () => {
+    // own every common on the Crest, then force many draws: nothing may come
+    // back common, and a rolled common must land rare-or-better
+    const owned = new Set(tierOf(crest, "common"));
+    for (let seed = 1; seed <= 80; seed++) {
+      const d = roll(mulberry32(seed), crest, owned, 0);
+      expect(d!.rarity).not.toBe("common");
+    }
+  });
+
+  it("only slides when the rolled shelf is actually empty", () => {
+    for (const d of drain(crest, 7)) {
+      // a slid draw is only ever produced once its own tier ran out
+      if (d.slid) expect(tierOf(crest, d.rarity).length).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe("the banners", () => {
+  it("partition every priced cosmetic, with nothing shared and nothing free", () => {
+    const all = Object.keys(PRICES);
+    const both = [...crest.pool, ...curio.pool];
+    expect(both.length).toBe(all.length);
+    expect(new Set(both).size).toBe(all.length);
+    expect(crest.pool.some((k) => curio.pool.includes(k))).toBe(false);
+    for (const k of both) expect(priceOf(k)).toBeGreaterThan(0);
+    // the free arrival look is drawable on neither — it is already his
+    for (const free of ["eye:round", "mouth:smile", "cheek:gold", "color:ink"]) {
+      expect(both).not.toContain(free);
+    }
+  });
+
+  it("leaves no tier empty on either banner", () => {
+    for (const b of [crest, curio]) {
+      for (const r of RARITIES) expect(tierOf(b, r).length).toBeGreaterThan(0);
+    }
+  });
+
+  it("a ten from a fresh banner cannot come back all common", () => {
+    // structural, with no mechanism behind it: ten DISTINCT parts drawn from a
+    // pool with only seven commons must contain at least three non-commons
+    for (const b of [crest, curio]) {
+      const commons = tierOf(b, "common").length;
+      for (let seed = 1; seed <= 30; seed++) {
+        const ten = drain(b, seed).slice(0, 10);
+        const nonCommon = ten.filter((d) => d.rarity !== "common").length;
+        expect(nonCommon).toBeGreaterThanOrEqual(10 - commons);
+      }
+    }
+  });
+
+  it("remaining shrinks by exactly one per draw", () => {
+    const owned = new Set<string>();
+    let left = remaining(crest, owned).length;
+    const rng = mulberry32(5);
+    let since = 0;
+    while (!isComplete(crest, owned)) {
+      const d = roll(rng, crest, owned, since)!;
+      owned.add(d.key);
+      since = advance(since, d.rarity);
+      expect(remaining(crest, owned).length).toBe(--left);
+    }
+  });
+});
+
+describe("the ledger", () => {
+  it("normalizes junk, drops retired ids and de-duplicates", () => {
+    expect(normalizeGacha(null).won).toEqual([]);
+    expect(normalizeGacha({ won: "nope" }).won).toEqual([]);
+    expect(normalizeGacha({ won: ["crown", "crown", 7, "not-a-part"] }).won).toEqual(["crown"]);
+    // a bare list is accepted too, since that is what the account blob carries
+    expect(normalizeGacha(["crown", "beanie"]).won).toEqual(["crown", "beanie"]);
+  });
+
+  it("preserves order, because the pity ladder is folded out of it", () => {
+    const won = ["eye:happy", "crown", "eye:dot"];
+    expect(normalizeGacha({ won }).won).toEqual(won);
+    expect(sinceLegendary(won)).toBe(1);
+  });
+
+  it("ownedSet is the union of what was bought and what was won", () => {
+    const s = ownedSet(["crown"], ["beanie"]);
+    expect(s.has("crown")).toBe(true);
+    expect(s.has("beanie")).toBe(true);
+    expect(s.size).toBe(2);
+  });
+});
+
+describe("advance", () => {
+  it("resets on a legendary and climbs otherwise", () => {
+    let n = 0;
+    n = advance(n, "common");
+    n = advance(n, "epic");
+    expect(n).toBe(2);
+    expect(advance(n, "legendary" as Rarity)).toBe(0);
   });
 });

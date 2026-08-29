@@ -15,7 +15,7 @@
  * tab bar would paint over anything mounted inside it (same lesson as
  * SkinCollection). Reduced motion: single crack + crossfade, no press ramp.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   impactMedium,
@@ -25,26 +25,13 @@ import {
   selectionStart,
   tapLight,
 } from "../../ui/haptics.ts";
-import { useHeroStats } from "../useHeroStats.ts";
-import { useInkyGrowth } from "./deepState.ts";
+import { useInkyScaleVar } from "./deepState.ts";
 import { InkyImage, useInkyLooks } from "./InkyHero.tsx";
 
 import { CeremonyStage3D } from "./three/CeremonyStage3D.tsx";
 import { Concretion, TreasureArt, TreasureDefs } from "./treasures.tsx";
 import { treasureImg } from "./treasureImg.ts";
 import { reducedMotion } from "./reducedMotion.ts";
-
-/**
- * His edition, handed to the ceremony's own root. Like the den, these overlays
- * are portalled outside the home tree, so they cannot inherit the growth
- * ladder — without this a two-hour Inky and a three-hundred-hour one arrive at
- * the ceremony exactly the same size.
- */
-function useInkyScaleVar(): CSSProperties {
-  // the size he has been SHOWN, not the one he has earned — a ceremony must
-  // never be where a player first sees him bigger (see useInkyGrowth)
-  return { ["--inky-scale" as string]: useInkyGrowth(useHeroStats()).scale } as CSSProperties;
-}
 
 /** One honor on the ceremony stage — a milestone rung or an award. */
 export interface CeremonyItem {
