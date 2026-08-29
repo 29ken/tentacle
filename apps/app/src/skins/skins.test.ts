@@ -96,9 +96,7 @@ describe("milestones", () => {
     expect(heroTier(stats({ lifetimeMin: 1000 * 60 }))).toBe(9);
     // Tier 0 shows the first rung as the aspiration, not a blank.
     expect(heroRankName("deep", stats({}))).toBe(HOUR_MILESTONES[0].names.deep);
-    expect(heroRankName("hall", stats({ lifetimeMin: 5 * 60 }))).toBe(
-      HOUR_MILESTONES[1].names.hall,
-    );
+    expect(heroRankName("deep", stats({ lifetimeMin: 5 * 60 }))).toBe(HOUR_MILESTONES[1].names.deep);
   });
 
   it("nextMilestone picks the closest locked rung and clamps its fraction", () => {

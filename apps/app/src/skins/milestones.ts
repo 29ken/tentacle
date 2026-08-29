@@ -1,5 +1,5 @@
 /**
- * Milestones — the skins' collection system, shared across the four identities.
+ * Milestones — the skins' collection system, shared across the identities.
  *
  * Two axes, mirroring how Opal's gems are earned:
  *  - "hours":  lifetime practice time (studio totals — every practicing minute
@@ -45,60 +45,55 @@ export const HOUR_MILESTONES: Milestone[] = [
     id: "h1",
     axis: "hours",
     threshold: 1,
-    names: { deep: "First Dive", hall: "First Bow", atelier: "Spruce Blank", nocturne: "First Star" },
+    names: { deep: "First Dive" },
   },
   {
     id: "h5",
     axis: "hours",
     threshold: 5,
-    names: { deep: "Sunlit Zone", hall: "Practice Room", atelier: "First Coat", nocturne: "Waxing Crescent" },
+    names: { deep: "Sunlit Zone" },
   },
   {
     id: "h10",
     axis: "hours",
     threshold: 10,
-    names: { deep: "Kelp Forest", hall: "Parlor Recital", atelier: "Second Coat", nocturne: "First Quarter" },
+    names: { deep: "Kelp Forest" },
   },
   {
     id: "h25",
     axis: "hours",
     threshold: 25,
-    names: { deep: "Twilight Zone", hall: "Chamber Hall", atelier: "Amber Glow", nocturne: "Gibbous Sky" },
+    names: { deep: "Twilight Zone" },
   },
   {
     id: "h50",
     axis: "hours",
     threshold: 50,
-    names: { deep: "Midnight Zone", hall: "Recital Hall", atelier: "Deep Varnish", nocturne: "Full Moon" },
+    names: { deep: "Midnight Zone" },
   },
   {
     id: "h100",
     axis: "hours",
     threshold: 100,
-    names: { deep: "Abyssal Plain", hall: "Grand Theatre", atelier: "Hand-Rubbed", nocturne: "Meteor Shower" },
+    names: { deep: "Abyssal Plain" },
   },
   {
     id: "h250",
     axis: "hours",
     threshold: 250,
-    names: { deep: "Hadal Deep", hall: "Opera House", atelier: "Antiqued", nocturne: "Aurora" },
+    names: { deep: "Hadal Deep" },
   },
   {
     id: "h500",
     axis: "hours",
     threshold: 500,
-    names: { deep: "The Trench", hall: "Philharmonic", atelier: "Master's Finish", nocturne: "Galaxy" },
+    names: { deep: "The Trench" },
   },
   {
     id: "h1000",
     axis: "hours",
     threshold: 1000,
-    names: {
-      deep: "Pearl of the Deep",
-      hall: "The Great Stage",
-      atelier: "Golden Period",
-      nocturne: "The Firmament",
-    },
+    names: { deep: "Pearl of the Deep" },
   },
 ];
 
@@ -108,43 +103,43 @@ export const STREAK_MILESTONES: Milestone[] = [
     id: "s3",
     axis: "streak",
     threshold: 3,
-    names: { deep: "First Glow", hall: "Opening Night", atelier: "Steady Hands", nocturne: "Evening Star" },
+    names: { deep: "First Glow" },
   },
   {
     id: "s7",
     axis: "streak",
     threshold: 7,
-    names: { deep: "Plankton Bloom", hall: "Full Week", atelier: "True Edge", nocturne: "Line of Three" },
+    names: { deep: "Plankton Bloom" },
   },
   {
     id: "s14",
     axis: "streak",
     threshold: 14,
-    names: { deep: "Jellyfish Drift", hall: "The Residency", atelier: "Seasoned Wood", nocturne: "Constellation" },
+    names: { deep: "Jellyfish Drift" },
   },
   {
     id: "s30",
     axis: "streak",
     threshold: 30,
-    names: { deep: "Lantern School", hall: "Season Regular", atelier: "Perfect Joint", nocturne: "Star Chart" },
+    names: { deep: "Lantern School" },
   },
   {
     id: "s60",
     axis: "streak",
     threshold: 60,
-    names: { deep: "Glowing Reef", hall: "Standing Ovation", atelier: "Luthier's Eye", nocturne: "Zodiac" },
+    names: { deep: "Glowing Reef" },
   },
   {
     id: "s100",
     axis: "streak",
     threshold: 100,
-    names: { deep: "Bioluminal", hall: "The Hundredth Show", atelier: "Master Craftsman", nocturne: "Milky Way" },
+    names: { deep: "Bioluminal" },
   },
   {
     id: "s200",
     axis: "streak",
     threshold: 200,
-    names: { deep: "The Beacon", hall: "The Legend", atelier: "The Tradition", nocturne: "The North Star" },
+    names: { deep: "The Beacon" },
   },
 ];
 
