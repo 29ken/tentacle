@@ -98,7 +98,7 @@ function localSnapshot(): PracticeSnapshot {
         collected: a.collected,
       },
       unlocked: g.unlocked,
-      gacha: { draws: x.draws, worn: x.worn, earnedHigh: x.earnedHigh, opened: x.opened },
+      gacha: { draws: x.draws, worn: x.worn, earnedHigh: x.earnedHigh, opened: x.opened, gen: x.gen },
       look: lookSnapshot(),
     },
   };

@@ -245,7 +245,7 @@ describe("the purse, with every earner in it", () => {
   });
 
   it("adds the quests and the cabinet to what practice earned", () => {
-    const loop = { questsDone: 3, badges: [gold], opened: [] };
+    const loop = { questsDone: 3, badges: [gold], opened: [], potions: 0 };
     expect(balanceOf(totals(), [], 0, undefined, 0, loop)).toBe(DAILY + 60 + 20);
   });
 
@@ -254,14 +254,14 @@ describe("the purse, with every earner in it", () => {
   });
 
   it("still comes off for a draw", () => {
-    const loop = { questsDone: 30, badges: [], opened: [] };
+    const loop = { questsDone: 30, badges: [], opened: [], potions: 0 };
     expect(balanceOf(totals(), [], 130, undefined, 0, loop)).toBe(DAILY + 600 - 130);
   });
 
   it("adds the loop OUTSIDE the floor, so a stale high cannot swallow it", () => {
     // A high of 500 stands in for a pruned studio record; the quests are new
     // income and must land on top of it, not be absorbed by the max.
-    const loop = { questsDone: 3, badges: [], opened: [] };
+    const loop = { questsDone: 3, badges: [], opened: [], potions: 0 };
     expect(balanceOf(emptyTotals(), [], 0, undefined, 500, loop)).toBe(500 + 60);
   });
 

@@ -169,28 +169,38 @@ describe("the ledger is a join semilattice", () => {
 
   it("merges the worn map by per-key max and the earned floor upward", () => {
     const m = mergeGacha(
-      { draws: a, worn: { "2026-08-01": 2 }, earnedHigh: 900, opened: ["2026-08-01"] },
-      { draws: b, worn: { "2026-08-01": 4, "2026-08-02": 1 }, earnedHigh: 400, opened: ["2026-08-01", "2026-08-02"] },
+      { draws: a, worn: { "2026-08-01": 2 }, earnedHigh: 900, opened: ["2026-08-01"], gen: 0 },
+      { draws: b, worn: { "2026-08-01": 4, "2026-08-02": 1 }, earnedHigh: 400, opened: ["2026-08-01", "2026-08-02"], gen: 0 },
     );
     expect(m.worn).toEqual({ "2026-08-01": 4, "2026-08-02": 1 });
     expect(m.earnedHigh).toBe(900);
     expect(m.opened).toEqual(["2026-08-01", "2026-08-02"]); // a set: the shared day is one day
     expect(m.draws).toHaveLength(4);
   });
+
+  it("a newer generation wins outright — a reset is not undone by the server's old copy", () => {
+    const old = { draws: a, worn: { "2026-08-01": 2 }, earnedHigh: 900, opened: ["2026-08-01"], gen: 0 };
+    const wiped = { draws: [], worn: {}, earnedHigh: 0, opened: [], gen: 1 };
+    expect(mergeGacha(old, wiped)).toEqual(wiped);
+    expect(mergeGacha(wiped, old)).toEqual(wiped);
+    expect(spentOnDraws(mergeGacha(old, wiped).draws)).toBe(0);
+  });
 });
 
 describe("the v2 migration", () => {
-  it("adopts a bare `won` array as one draw each, at the price v2 charged", () => {
+  it("adopts a bare `won` array as one draw each, owned but FREE", () => {
+    // v2 predates glimmers being the pull currency: no glimmers were ever spent
+    // on these, so charging for them invented a debt that zeroed the purse
     const g = normalizeGacha({ won: ["crown", "beanie"] });
     expect(g.draws).toHaveLength(2);
-    expect(spentOnDraws(g.draws)).toBe(2 * 160);
+    expect(spentOnDraws(g.draws)).toBe(0);
+    expect(ownedSet([], g.draws).has("crown")).toBe(true);
   });
 
   it("is idempotent, because the id is derived from the KEY", () => {
     const once = normalizeGacha({ won: ["crown"] });
     const twice = normalizeGacha({ won: ["crown"], draws: once.draws });
     expect(twice.draws).toHaveLength(1);
-    expect(spentOnDraws(twice.draws)).toBe(160);
   });
 
   it("keeps a potion record and drops a key we no longer ship", () => {

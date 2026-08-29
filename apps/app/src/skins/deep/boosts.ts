@@ -13,9 +13,9 @@
  * letdown the counter exists to prevent.
  *
  * THE REFUSALS THAT SHAPE THIS TABLE:
- *   · No potion mints glimmers. Every glimmer boost rescues a day the child
- *     actually practised; a child who stops practising earns nothing from any
- *     of them.
+ *   · A glimmer potion pays less than a draw costs, so no potion can fund the
+ *     draw that produced it. Every glimmer still traces back to a day the child
+ *     practised for that draw.
  *   · No wall-clock window, ever. Charges are counted in PRACTICE DAYS and wait
  *     for ever, so a potion cannot expire while a child is at school, ill, or
  *     on holiday.
@@ -31,14 +31,14 @@
  */
 import type { Rarity } from "./gacha.ts";
 
-export type BoostKind = "short" | "rest" | "xp";
+export type BoostKind = "short" | "rest" | "xp" | "glim";
 
 export interface Boost {
   name: string;
   /** Never "legendary" — see the header. */
   rarity: Rarity;
   kind: BoostKind;
-  /** short/rest: charges, counted in practice days. xp: paid once, at the draw. */
+  /** short/rest: charges, counted in practice days. xp and glim: paid once, at the draw. */
   n: number;
   /** One line, rendered on the card. Generated from the row, never typed twice. */
   blurb: string;
@@ -100,6 +100,30 @@ export const BOOSTS: Record<string, Boost> = {
     kind: "rest",
     n: 3,
     blurb: "3 rest days",
+  },
+  // The glimmer potions. Each pays less than a draw costs, so no potion can
+  // ever fund the draw that produced it — the rebate is real but bounded, and
+  // every glimmer still traces back to a day the child practised for the draw.
+  "potion:glimmerVial": {
+    name: "Glimmer Vial",
+    rarity: "common",
+    kind: "glim",
+    n: 20,
+    blurb: "+20 ✦",
+  },
+  "potion:glimmerFlask": {
+    name: "Glimmer Flask",
+    rarity: "rare",
+    kind: "glim",
+    n: 50,
+    blurb: "+50 ✦",
+  },
+  "potion:glimmerJar": {
+    name: "Glimmer Jar",
+    rarity: "epic",
+    kind: "glim",
+    n: 100,
+    blurb: "+100 ✦",
   },
 };
 

@@ -199,6 +199,17 @@ export function chargesOf(draws: DrawRec[], kind: "short" | "rest"): number {
   return n;
 }
 
+/** Glimmers the potions have paid over all time. A fold, so it can never
+ *  double-pay however many times the log is merged. */
+export function potionGlimmers(draws: DrawRec[]): number {
+  let n = 0;
+  for (const d of draws) {
+    const b = BOOSTS[d.k];
+    if (b && b.kind === "glim") n += b.n;
+  }
+  return n;
+}
+
 /** XP a potion has paid out over all time — derived beside the banked scalar
  *  rather than added into it, so it can never double-pay. */
 export function potionXp(draws: DrawRec[]): number {
@@ -302,10 +313,20 @@ export interface GachaState {
   /** Days the app was opened, as day keys. The daily reward is paid off this
    *  set (glimmers.openGlimmers). A set, so it unions like the draws do. */
   opened: string[];
+  /**
+   * The reset epoch. Everything else in here only ever GROWS under merge —
+   * that is what makes two devices converge — which also means a local wipe
+   * is undone the moment the server's copy is unioned back in. So a reset does
+   * not delete; it starts a new generation. On merge the higher generation
+   * wins outright and the lower one's fields are dropped, so a wipe on one
+   * device is a wipe everywhere. Lexicographic on gen, then the field join:
+   * still idempotent, commutative and associative.
+   */
+  gen: number;
 }
 
 export function emptyGacha(): GachaState {
-  return { draws: [], worn: {}, earnedHigh: 0, opened: [] };
+  return { draws: [], worn: {}, earnedHigh: 0, opened: [], gen: 0 };
 }
 
 function dayList(v: unknown): string[] {
@@ -314,8 +335,17 @@ function dayList(v: unknown): string[] {
 }
 
 const LEGACY_T = "0000-01-01T00:00:00.000Z";
-/** What a v2 draw actually cost. */
-const LEGACY_COST = 160;
+/**
+ * A v2 draw costs NOTHING on migration.
+ *
+ * v2 predates glimmers being the pull currency: its draws were paid in stars
+ * or made with the testing dial, so no glimmers were ever spent on them.
+ * Charging 160 each on migration invented a debt out of nothing — a tester
+ * with eight old parts opened the new build owing 1,280 glimmers against a
+ * 130-glimmer welcome, and the purse clamped to zero for ever. The parts stay
+ * owned; the receipt is empty.
+ */
+const LEGACY_COST = 0;
 
 /**
  * v2 stored `won` as a SET of bare keys, so one entry IS one draw.
@@ -358,10 +388,13 @@ export function normalizeGacha(data: unknown): GachaState {
     worn: clampWorn(d.worn),
     earnedHigh: typeof d.earnedHigh === "number" && Number.isFinite(d.earnedHigh) ? Math.max(0, d.earnedHigh) : 0,
     opened: dayList(d.opened),
+    gen: typeof d.gen === "number" && Number.isFinite(d.gen) ? Math.max(0, Math.floor(d.gen)) : 0,
   };
 }
 
 export function mergeGacha(a: GachaState, b: GachaState): GachaState {
+  // a newer generation wins wholesale — that is what a reset means
+  if (a.gen !== b.gen) return a.gen > b.gen ? a : b;
   const worn = { ...a.worn };
   for (const [d, n] of Object.entries(b.worn)) worn[d] = Math.max(worn[d] ?? 0, n);
   return {
@@ -369,6 +402,7 @@ export function mergeGacha(a: GachaState, b: GachaState): GachaState {
     worn,
     earnedHigh: Math.max(a.earnedHigh, b.earnedHigh),
     opened: dayList([...a.opened, ...b.opened]),
+    gen: a.gen,
   };
 }
 
@@ -486,7 +520,9 @@ export const useGacha = create<GachaStore>((set, get) => ({
     set(next);
   },
   reset: () => {
-    const next = emptyGacha();
+    // a new generation, not an empty one: an empty state would merge to
+    // exactly what the server still holds
+    const next = { ...emptyGacha(), gen: get().gen + 1 };
     save(next);
     set(next);
   },

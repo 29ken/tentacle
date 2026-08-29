@@ -284,12 +284,15 @@ export interface LoopEarnings {
   badges: string[];
   /** Days the app was opened (useGacha.opened). */
   opened: string[];
+  /** What the glimmer potions have paid (gacha.potionGlimmers). */
+  potions: number;
 }
 
-export const NO_LOOP: LoopEarnings = { questsDone: 0, badges: [], opened: [] };
+export const NO_LOOP: LoopEarnings = { questsDone: 0, badges: [], opened: [], potions: 0 };
 
 export function loopGlimmers(loop: LoopEarnings = NO_LOOP): number {
-  return questGlimmers(loop.questsDone) + achievementGlimmers(loop.badges) + openGlimmers(loop.opened);
+  const potions = Number.isFinite(loop.potions) ? Math.max(0, loop.potions) : 0;
+  return questGlimmers(loop.questsDone) + achievementGlimmers(loop.badges) + openGlimmers(loop.opened) + potions;
 }
 
 /**
