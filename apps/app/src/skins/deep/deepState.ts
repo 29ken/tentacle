@@ -17,10 +17,12 @@
  * ledger that only ever existed on one device made "once ever" mean "once per
  * phone": the second one re-adopted and hatched Inky all over again.
  */
-import { useEffect } from "react";
+import { useEffect, type CSSProperties } from "react";
 import { create } from "zustand";
 import { accountScope, scopedKey } from "../../state/accountScope.ts";
 import { canStore } from "../../state/canStore.ts";
+import { dayKey } from "../../state/studioTime.ts";
+import { addDays, STAR_BACKFILL_DAYS } from "./stars.ts";
 import { localStateIsComplete } from "../../state/syncStatus.ts";
 import { useCommunityAuth } from "../../state/useCommunityAuth.ts";
 import {
@@ -31,6 +33,7 @@ import {
   type HeroStats,
   type Milestone,
 } from "../milestones.ts";
+import { useHeroStats } from "../useHeroStats.ts";
 import { growthNotch, inkyStage, notchScale } from "./inkyStages.ts";
 
 // Base key — suffixed per signed-in account (accountScope), and listed in
@@ -61,6 +64,17 @@ export interface DeepLedger {
    * have already earned on the next home render (see baselineGrowth).
    */
   grownTo: number | null;
+  /**
+   * The fortnight before the day this player first opened the Hatchery.
+   *
+   * Stars are earned from here forward. Without it the derivation is
+   * retroactive over every remembered day and a two-year player opens the door
+   * holding four hundred stars — enough to empty both banners before they have
+   * practised once for them. Set ONCE, on the first mount of the door, and
+   * merged with `earliest` like `adopted`: an earlier clock only ever pays
+   * more, so the merge only adds.
+   */
+  hatcheryFrom: string | null;
 }
 type Persisted = DeepLedger;
 
@@ -72,6 +86,7 @@ export function emptyLedger(): DeepLedger {
     encounterSeen: false,
     eggArrived: false,
     grownTo: null,
+    hatcheryFrom: null,
   };
 }
 
@@ -93,6 +108,9 @@ function parse(raw: string | null): Persisted {
       // Only a real number counts; anything else is "never recorded" and gets
       // baselined against the player's actual hours rather than replayed.
       grownTo: Number.isInteger(p.grownTo) ? (p.grownTo as number) : null,
+      // Absent from a ledger written before the Hatchery kept a clock: this
+      // player has never opened the door, so their stars start when they do.
+      hatcheryFrom: typeof p.hatcheryFrom === "string" ? p.hatcheryFrom : null,
     };
   } catch {
     return empty;
@@ -133,6 +151,8 @@ interface DeepState extends Persisted {
   markCollected: (id: string) => void;
   markHatchSeen: () => void;
   markEncounterSeen: () => void;
+  /** Start the star clock. Idempotent: only ever writes when it is null. */
+  openHatchery: () => void;
   /** Replace the ledger with the account's merged one (usePracticeSync). */
   hydrate: (ledger: DeepLedger) => void;
 }
@@ -167,6 +187,8 @@ export const useDeepState = create<DeepState>((set, get) => ({
       // Only a player who actually has an egg is owed its arrival — anyone
       // already past the first minute of practice meets him hatched.
       eggArrived: inkyStage(stats) !== "egg",
+      // Adoption does not open the Hatchery; the door starts its own clock.
+      hatcheryFrom: get().hatcheryFrom,
       // Same rule as `collected`: everything already earned is marked as
       // already seen. An existing player meets Inky at his full size, not with
       // a backlog of growths to poke out of him one at a time.
@@ -215,6 +237,25 @@ export const useDeepState = create<DeepState>((set, get) => ({
       const next = { ...s, encounterSeen: true };
       save(next);
       return { encounterSeen: true };
+    }),
+  /**
+   * Deliberately NOT gated on a complete restore, unlike ensureAdopted.
+   *
+   * Adoption is gated because it REPLAYS CEREMONIES keyed off a restored
+   * record, so a half-restored device misreads a veteran as a newcomer and
+   * queues sixteen vignettes. This clock has no dependency on the record at
+   * all: its value is today minus a fortnight, which is identical on a fresh
+   * device and a fully restored one. Gating it would mean a signed-out child
+   * opens the door to a dead Hatchery. And because `hatcheryFrom == null`
+   * implies `earnedStars === 0`, the door opening and the clock starting happen
+   * in the same tick — the null state is never observable in the UI.
+   */
+  openHatchery: () =>
+    set((s) => {
+      if (s.hatcheryFrom != null) return {};
+      const next = { ...s, hatcheryFrom: addDays(dayKey(), -STAR_BACKFILL_DAYS) };
+      save(next);
+      return { hatcheryFrom: next.hatcheryFrom };
     }),
   hydrate: (ledger) => {
     save(ledger);
@@ -305,4 +346,21 @@ export function useInkyGrowth(stats: HeroStats): InkyGrowth {
     earnedScale: notchScale(earned),
     dueNotch: earned > drawn ? earned : null,
   };
+}
+
+/**
+ * His edition, as a CSS variable for an overlay portalled outside the home tree.
+ *
+ * The den, the ceremony and the Hatchery all mount on <body>, so none of them
+ * inherits the growth ladder from the home screen — without this a two-hour
+ * Inky and a three-hundred-hour one arrive at a reveal exactly the same size.
+ *
+ * It reads the size he has been SHOWN, not the one he has earned: a ceremony or
+ * a pull must never be where a player first sees him bigger (see useInkyGrowth).
+ *
+ * Lives here rather than in Ceremony.tsx so the Hatchery can use it without
+ * statically pulling three.js into its module graph.
+ */
+export function useInkyScaleVar(): CSSProperties {
+  return { ["--inky-scale" as string]: useInkyGrowth(useHeroStats()).scale } as CSSProperties;
 }

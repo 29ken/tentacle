@@ -14,7 +14,7 @@
  *   Resume a piece                    (classic's featured card + album rail)
  *   Community peek                    (avatars + latest, → Community)
  *
- * All structure is shared across the four identities; skins/skins.css shapes
+ * All structure is shared across the identities; skins/skins.css shapes
  * it and each skins/<id>.css colors it. Data comes from the same stores the
  * classic home reads — nothing new is persisted.
  */

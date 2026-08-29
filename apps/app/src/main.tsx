@@ -16,9 +16,6 @@ import "./styles.css";
 // styles.css so their equal-specificity overrides win by source order.
 import "./skins/skins.css";
 import "./skins/deep.css";
-import "./skins/hall.css";
-import "./skins/atelier.css";
-import "./skins/nocturne.css";
 
 // Apply the persisted theme (System/Light/Dark) before first paint; the theme
 // store also keeps the native status-bar STYLE in step.

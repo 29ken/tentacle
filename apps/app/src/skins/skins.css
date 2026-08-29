@@ -1,7 +1,7 @@
 /* ============================================================================
    SKINS — shared chrome for the identity UIs
    ----------------------------------------------------------------------------
-   Active whenever <html> carries data-skin (deep / hall / atelier / nocturne —
+   Active whenever <html> carries data-skin (deep —
    classic sets NO attribute, so nothing here can touch the shipped UI). Each
    identity's skins/<id>.css declares the design tokens (light + dark) and its
    atmosphere; THIS file is the shared structure they all wear:
@@ -1234,19 +1234,6 @@ button.sk-plan-seg {
 .skin-swatch[data-skin-swatch="deep"] {
   background: radial-gradient(circle at 32% 30%, #f6fffd 0%, #bfe8e2 18%, transparent 40%),
     linear-gradient(160deg, #0b2233 0%, #04080f 60%, #123a3a 100%);
-}
-.skin-swatch[data-skin-swatch="hall"] {
-  background: radial-gradient(80% 60% at 50% 0%, rgba(255, 217, 143, 0.75), transparent 55%),
-    linear-gradient(180deg, #171110 0%, #0d0a09 100%);
-}
-.skin-swatch[data-skin-swatch="atelier"] {
-  background: linear-gradient(180deg, #d9c096 0%, #d9c096 44%, #c4801f 56%, #7c4610 100%);
-}
-.skin-swatch[data-skin-swatch="nocturne"] {
-  background: radial-gradient(circle at 68% 26%, #f4f6fc 0%, #f4f6fc 12%, transparent 24%),
-    radial-gradient(circle at 30% 60%, rgba(233, 238, 251, 0.8) 0%, transparent 6%),
-    radial-gradient(circle at 48% 34%, rgba(233, 238, 251, 0.7) 0%, transparent 5%),
-    linear-gradient(180deg, #0a1020 0%, #060911 100%);
 }
 
 .skin-option-name {

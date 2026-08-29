@@ -17,9 +17,10 @@
  * impossible to hit. The purse is the exception: it is also typed in exactly,
  * because "give me 350 glimmers" is a thing you want to be able to say.
  *
- * There are two switches, not one. `on` fakes the RECORD (hours, streak,
- * today); `walletOn` fakes only the PURSE. They are independent so the shop
- * can be tried out on a real player's account.
+ * There are three switches, not one. `on` fakes the RECORD (hours, streak,
+ * today); `walletOn` fakes only the GLIMMER purse; `starsOn` fakes only the
+ * STAR purse. They are independent so the shop and the Hatchery can each be
+ * tried out on a real player's account without faking the other two.
  */
 import { create } from "zustand";
 import { canStore } from "./canStore.ts";
@@ -45,6 +46,16 @@ export function clampGlimmers(n: number): number {
   return Math.max(0, Math.min(999_999, Math.round(n)));
 }
 
+/** Stars on hand, either side of a single draw, a ten, and the whole
+ *  collection — the numbers a Hatchery run actually turns on. */
+export const STAR_STOPS = [0, 1, 5, 10, 15, 20, 30, 39, 60];
+
+/** Whole stars, never negative, capped well above the 39-part collection. */
+export function clampStars(n: number): number {
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(9_999, Math.round(n)));
+}
+
 export interface PreviewState {
   /** Off by default; the record dials below do nothing until this is on. */
   on: boolean;
@@ -57,15 +68,20 @@ export interface PreviewState {
    * have meant faking three hundred hours to try on a hat.
    */
   walletOn: boolean;
+  /** Stars on their own, with the record and the glimmer purse left real. It
+   *  fakes what practice EARNED, never the balance, so won.length still comes
+   *  off it (forcedStars) and it can never mint a draw. */
+  starsOn: boolean;
   hours: number;
   streak: number;
   todayMin: number;
   glimmers: number;
+  stars: number;
   set: (patch: Partial<Omit<PreviewState, "set" | "reset">>) => void;
   reset: () => void;
 }
 
-const DEFAULTS = { on: false, walletOn: false, hours: 50, streak: 7, todayMin: 30, glimmers: 120 };
+const DEFAULTS = { on: false, walletOn: false, starsOn: false, hours: 50, streak: 7, todayMin: 30, glimmers: 120, stars: 15 };
 
 function load(): typeof DEFAULTS {
   if (!canStore()) return { ...DEFAULTS };
@@ -77,10 +93,12 @@ function load(): typeof DEFAULTS {
     return {
       on: p.on === true,
       walletOn: p.walletOn === true,
+      starsOn: p.starsOn === true,
       hours: num(p.hours, DEFAULTS.hours),
       streak: num(p.streak, DEFAULTS.streak),
       todayMin: num(p.todayMin, DEFAULTS.todayMin),
       glimmers: clampGlimmers(num(p.glimmers, DEFAULTS.glimmers)),
+      stars: clampStars(num(p.stars, DEFAULTS.stars)),
     };
   } catch {
     return { ...DEFAULTS };
@@ -104,6 +122,7 @@ export const usePreviewStats = create<PreviewState>((set, get) => ({
     // typed in by hand, so it is made sane at the door rather than at every
     // screen that draws or spends from it
     next.glimmers = clampGlimmers(next.glimmers);
+    next.stars = clampStars(next.stars);
     save(next);
     set(next);
   },

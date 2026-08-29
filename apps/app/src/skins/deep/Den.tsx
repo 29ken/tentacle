@@ -46,6 +46,7 @@ import {
   type Spot,
 } from "./denWander.ts";
 import { Den3D } from "./three/Den3D.tsx";
+import { Hatchery } from "./Hatchery.tsx";
 import { treasureImg } from "./treasureImg.ts";
 import { pendingCeremonies, useDeepState, useInkyGrowth } from "./deepState.ts";
 import { inkyStage } from "./inkyStages.ts";
@@ -82,6 +83,7 @@ export function Den({
   const [liftSvg, setLiftSvg] = useState(false); // WebGL refused → SVG turntable
   const [scene3d, setScene3d] = useState(true); // the shelf renders in 3D until WebGL says no
   const [peek, setPeek] = useState<string | null>(null); // locked shell fraction chip
+  const [hatchery, setHatchery] = useState(false); // the draw, over the shelf
   const scroller = useRef<HTMLDivElement | null>(null);
   // The rarest rung of a run gets the full approach; the rest play abbreviated.
   const fullCeremonyId = useRef<string | null>(null);
@@ -308,6 +310,35 @@ export function Den({
         </div>
       </header>
 
+      {/* The draw lives off the den rather than on the home screen: the hoard,
+          the shop and the Hatchery are three things practice was worth, in two
+          purses, and keeping them one tap apart stops the shelf from becoming a
+          shop front.
+          A NAMED bar directly under the header, not a glyph in its corner: as an
+          icon nobody found it, and the den's own shelf holds pearls and shells,
+          so a player looking for a hat has no reason to guess that a ★ up in the
+          header is where the hats are. The star is the Hatchery's own purse; ✦
+          already means glimmers in the field. */}
+      <button
+        className="den-hatchery-btn"
+        aria-label="Open the Hatchery"
+        onClick={() => {
+          tapLight();
+          setHatchery(true);
+        }}
+      >
+        <span className="den-hatchery-star" aria-hidden="true">
+          ★
+        </span>
+        <span className="den-hatchery-text">
+          <span className="den-hatchery-title">The Hatchery</span>
+          <span className="den-hatchery-sub">Draw for hats, eyes and colours</span>
+        </span>
+        <span className="den-hatchery-go" aria-hidden="true">
+          ›
+        </span>
+      </button>
+
       {/* The shelf: real objects in one WebGL context, with DOM hit targets on
           the very same screen fractions (see denLayout). */}
       <div className={["den-stage", scene3d ? "has-3d" : ""].join(" ")} ref={scroller}>
@@ -427,6 +458,8 @@ export function Den({
           <span className="cer-card-sub">{lifted.subtitle}</span>
         </button>
       )}
+
+      {hatchery && <Hatchery onClose={() => setHatchery(false)} />}
 
       {vignette === "hatch" && (
         <HatchVignette

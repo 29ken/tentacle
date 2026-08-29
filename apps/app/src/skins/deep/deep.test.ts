@@ -158,3 +158,27 @@ describe("how he is lit", () => {
     expect(block).not.toMatch(/--inky-cast: 0, 0, 0/);
   });
 });
+
+describe("the Hatchery sits above the den that opens it", () => {
+  const deepCss = readFileSync(new URL("../deep.css", import.meta.url), "utf8");
+  const skinsCss = readFileSync(new URL("../skins.css", import.meta.url), "utf8");
+
+  /** The z-index of the first rule whose selector contains `sel`. */
+  function zOf(css: string, sel: string): number {
+    const at = css.indexOf(sel);
+    expect(at, `${sel} not found`).toBeGreaterThan(-1);
+    const m = /z-index:\s*(-?\d+)/.exec(css.slice(at, at + 900));
+    expect(m, `no z-index near ${sel}`).not.toBeNull();
+    return Number(m![1]);
+  }
+
+  it("outranks the den, the ceremony and the lift overlay", () => {
+    // Both are portalled to <body> and .sk-collection is inset:0 with an opaque
+    // background, so a Hatchery below it mounts correctly and is painted over
+    // completely — which reads as "the Hatchery doesn't open to anything".
+    const hx = zOf(deepCss, 'html[data-skin="deep"] .hx {');
+    expect(hx).toBeGreaterThan(zOf(skinsCss, ".sk-collection {"));
+    expect(hx).toBeGreaterThan(zOf(deepCss, 'html[data-skin="deep"] .cer {'));
+    expect(hx).toBeGreaterThan(zOf(deepCss, 'html[data-skin="deep"] .den-lift {'));
+  });
+});

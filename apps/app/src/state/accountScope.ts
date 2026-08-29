@@ -89,6 +89,15 @@ export const SCOPED_BASES = [
   // list is a capped cache). Same reasoning.
   "tentacle.deep.awards.v1",
   "tentacle.deep.glimmers.v1",
+  // The Hatchery's collection, which is also its star ledger. Personal data
+  // under the sign-out contract: a signed-out account must leave no bucket a
+  // recycled username could inherit on a shared device.
+  "tentacle.deep.gacha.v2",
+  // …and the pre-release bucket it replaces, kept here for one release so any
+  // left on a tester's device is purged, moved on rename and adopted on first
+  // run. v1 registered a ScopedStore and was never listed, which broke all four
+  // of those at once — the same bug the tentacle.lessons.v1 note above records.
+  "tentacle.deep.gacha.v1",
   // How this player dressed Inky. It was a bare global key while the look was
   // considered a device preference, so a shared device showed everyone the same
   // customised Inky; now that it syncs with the account it must be scoped like

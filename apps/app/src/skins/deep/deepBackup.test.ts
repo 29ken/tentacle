@@ -19,6 +19,7 @@ interface BackupOver {
   ledger?: Partial<DeepBackup["ledger"]>;
   awards?: Partial<DeepBackup["awards"]>;
   unlocked?: string[];
+  won?: string[];
   look?: Partial<DeepBackup["look"]>;
 }
 
@@ -28,6 +29,7 @@ function backup(over: BackupOver = {}): DeepBackup {
     ledger: { ...e.ledger, ...over.ledger },
     awards: { ...e.awards, ...over.awards },
     unlocked: over.unlocked ?? e.unlocked,
+    won: over.won ?? e.won,
     look: { ...e.look, ...over.look },
   };
 }

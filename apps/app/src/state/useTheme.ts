@@ -21,8 +21,8 @@ export type ThemeMode = "system" | "light" | "dark";
  * Each identity ships BOTH a light and a dark variant, so the mode axis keeps
  * meaning whatever the skin.
  */
-export type Skin = "classic" | "deep" | "hall" | "atelier" | "nocturne";
-export const SKIN_IDS: Skin[] = ["classic", "deep", "hall", "atelier", "nocturne"];
+export type Skin = "classic" | "deep";
+export const SKIN_IDS: Skin[] = ["classic", "deep"];
 
 /**
  * Which look the home-screen widgets wear — deliberately its own axis, because
@@ -55,9 +55,6 @@ const DARK_BG = "#100c0a";
 export const SKIN_BG: Record<Skin, { light: string; dark: string }> = {
   classic: { light: LIGHT_BG, dark: DARK_BG },
   deep: { light: "#ffffff", dark: "#000000" },
-  hall: { light: "#ece2d5", dark: "#0d0a09" },
-  atelier: { light: "#f2e7d2", dark: "#140d07" },
-  nocturne: { light: "#e9ecf4", dark: "#060911" },
 };
 
 function load(): ThemeMode {
