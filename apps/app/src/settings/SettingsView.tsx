@@ -841,8 +841,6 @@ export function SettingsView({
   const previewOn = usePreviewStats((s) => s.on);
   const walletOn = usePreviewStats((s) => s.walletOn);
   const glimmers = usePreviewStats((s) => s.glimmers);
-  const starsOn = usePreviewStats((s) => s.starsOn);
-  const stars = usePreviewStats((s) => s.stars);
   const setPreview = usePreviewStats((s) => s.set);
   const setStreakOverride = useStreakOverride((s) => s.setValue);
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
@@ -1004,53 +1002,9 @@ export function SettingsView({
                 />
               </div>
               <div className="row" style={{ gap: 8 }}>
-                {[0, 100, 500, 2000].map((n) => (
+                {/* nothing, one draw, a ten, the whole collection */}
+                {[0, 160, 1600, 6240].map((n) => (
                   <button key={n} className="tonal" onClick={() => setPreview({ glimmers: n })} style={{ flex: 1 }}>
-                    {n}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
-        {/* The Hatchery's purse, on its own switch. Stars are a separate
-            currency from glimmers (a practice DAY earns one, however long you
-            play), so forcing one must not force the other — otherwise trying
-            the draw would silently hand you the whole shop as well. */}
-        <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
-          <div className="row" style={{ gap: 12, alignItems: "flex-start" }}>
-            <div className="settings-row-text">
-              <span className="settings-row-title">Force stars</span>
-              <span className="settings-row-sub">
-                Set the Hatchery's purse by hand so the draw can be tried without practising for it.
-                This stands in for what practice EARNED, so parts you have already drawn still come off
-                it and it can never mint a draw you did not pay for. 39 empties both banners.
-              </span>
-            </div>
-            <Toggle checked={starsOn} onChange={(starsOn) => setPreview({ starsOn })} label="Force stars" />
-          </div>
-          {starsOn && (
-            <>
-              <div className="row" style={{ gap: 10, alignItems: "center" }}>
-                <span aria-hidden="true" style={{ fontSize: 18 }}>
-                  ★
-                </span>
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={0}
-                  step={1}
-                  value={stars}
-                  onFocus={(e) => e.currentTarget.select()}
-                  onChange={(e) => setPreview({ stars: e.target.value === "" ? 0 : Number(e.target.value) })}
-                  aria-label="Stars to hold"
-                  style={{ flex: 1, minWidth: 0 }}
-                />
-              </div>
-              <div className="row" style={{ gap: 8 }}>
-                {/* nothing · one draw · one ten-pull · the whole collection */}
-                {[0, 1, 10, 39].map((n) => (
-                  <button key={n} className="tonal" onClick={() => setPreview({ stars: n })} style={{ flex: 1 }}>
                     {n}
                   </button>
                 ))}

@@ -28,7 +28,7 @@ import {
   type ReactNode,
 } from "react";
 import type { HeroProps } from "../index.ts";
-import { impactMedium, notifySuccess } from "../../ui/haptics.ts";
+import { impactMedium, notifySuccess, tapLight } from "../../ui/haptics.ts";
 import { freckleCount, glowCharge, inkyStage, isResting } from "./inkyStages.ts";
 import { useDeepState, useInkyGrowth } from "./deepState.ts";
 import { EYE_BOXES, colorway, useInkyLook } from "./useInkyLook.ts";
@@ -250,6 +250,7 @@ export function InkySprite({
   className = "",
   interactive = false,
   onSea,
+  onTap,
   cheer = false,
   arriving = false,
 }: {
@@ -257,8 +258,15 @@ export function InkySprite({
   className?: string;
   /** Answer pokes (the home hero does; cameos don't). */
   interactive?: boolean;
-  /** Tapping the open water around him — the way into the den. */
+  /** Tapping the open water around him. */
   onSea?: () => void;
+  /**
+   * Tapping HIM. When given, this replaces the poke entirely: he does not swim,
+   * he opens something. The home screen uses it so that touching the octopus —
+   * the most obvious thing on the screen — goes to Your Inky instead of playing
+   * a gesture and going nowhere.
+   */
+  onTap?: () => void;
   /** The player just finished a graded run — celebrate it once, unprompted. */
   cheer?: boolean;
   /** The egg is being handed over right now — it sinks in and settles. */
@@ -333,6 +341,14 @@ export function InkySprite({
   }, [cheer, interactive, stage]);
 
   const onPoke = () => {
+    // Given somewhere to go, touching him goes there — no swim, no notes. The
+    // gesture is still the poke's (pointerup, drift-tolerant), because that is
+    // what a thumb on a moving sprite actually produces.
+    if (onTap) {
+      tapLight();
+      onTap();
+      return;
+    }
     if (!interactive) return;
     // the egg is still settling into the water — let it land first
     if (arriving) return;
@@ -491,13 +507,20 @@ export function InkySprite({
   );
 }
 
-export function InkyHero({ stats, onSea, cheer, arrive }: HeroProps & { onSea?: () => void }) {
+export function InkyHero({
+  stats,
+  onSea,
+  onTap,
+  cheer,
+  arrive,
+}: HeroProps & { onSea?: () => void; onTap?: () => void }) {
   return (
     <InkySprite
       stats={stats}
       className="inky-hero"
       interactive
       onSea={onSea}
+      onTap={onTap}
       cheer={cheer}
       arriving={arrive}
     />

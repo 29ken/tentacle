@@ -1,19 +1,19 @@
 /**
- * The glimmer balance, as every screen that shows it reads it.
+ * The purse, as every screen that shows it reads it.
  *
- * Derived, never banked (see glimmers.ts): what practice has earned, less what
- * has been spent. Kept in one hook so the purse in the home corner and the one
- * in the shop header can never disagree — including under the testing override,
- * which stands in for what practice EARNED while spending still comes off it.
+ * Glimmers are the app's ONE currency. Accessories are no longer sold, so the
+ * only thing practice buys is a draw from the Hatchery — and because a draw
+ * always hands over exactly one part you did not own, what has been spent is a
+ * pure function of the collection: PULL_COST * won.length. Nothing is banked.
  *
- * The Hatchery does NOT appear here, and that is the point. A drawn part goes
- * into the gacha's own `won` list rather than the wallet's `unlocked`, so
- * `spentGlimmers(unlocked)` stays exactly "what you bought" — glimmers.ts's own
- * invariant. An earlier build filed won parts with the purchases and then
- * carried a `credit` term here to cancel the price that implied; that
- * correction was not in the account backup, so a restore quietly billed a
- * player the full shop price of everything they had ever won. There is no
- * correction to lose now because there is no correction.
+ * That identity is the whole design. A running total would have to be merged
+ * between devices and could double-count; a list of parts unions, is idempotent
+ * under re-merge, and cannot be spent twice.
+ *
+ * `unlocked` is still subtracted, and still matters: it is what a player bought
+ * back when the shop existed. Those glimmers stay spent — refunding them
+ * retroactively would hand a veteran a fistful of free draws for having shopped
+ * before the rules changed.
  *
  * Lives outside glimmers.ts on purpose: that module is pure arithmetic and is
  * unit-tested under plain node, so it must not pull in the browser-backed
@@ -21,15 +21,36 @@
  */
 import { usePreviewStats } from "../../state/usePreviewStats.ts";
 import { useStudioSession } from "../../state/useStudioSession.ts";
+import { useGacha } from "./gacha.ts";
 import { balanceOf, forcedBalance, useGlimmers } from "./glimmers.ts";
+
+/**
+ * The purse right now, read imperatively.
+ *
+ * A draw must bill against THIS, not against a balance captured in a render
+ * closure: a sync hydrate or a fast double-tap between render and click would
+ * otherwise overdraw, invisibly, because the balance is clamped at zero.
+ */
+export function currentGlimmers(): number {
+  const totals = useStudioSession.getState().totals;
+  const unlocked = useGlimmers.getState().unlocked;
+  const won = useGacha.getState().won;
+  const preview = usePreviewStats.getState();
+  return preview.walletOn
+    ? forcedBalance(preview.glimmers, unlocked, won)
+    : balanceOf(totals, unlocked, won);
+}
 
 export function useGlimmerBalance(): number {
   const totals = useStudioSession((s) => s.totals);
   const unlocked = useGlimmers((s) => s.unlocked);
-  // ONE switch, and it is the purse's own: faking the record leaves the wallet
-  // alone, so the shop can be tried out on a real player's account with only
-  // the money dialled up (Settings → Testing → Force glimmers)
+  const won = useGacha((s) => s.won);
+  // ONE switch, and it is the purse's own: faking the record leaves the ledger
+  // alone, so the Hatchery can be tried on a real player's account with only
+  // the money dialled up (Settings → Testing → Force glimmers). It stands in
+  // for what practice EARNED, so draws still come off it and it can never mint
+  // a pull that was not paid for.
   const forced = usePreviewStats((s) => s.walletOn);
   const dialled = usePreviewStats((s) => s.glimmers);
-  return forced ? forcedBalance(dialled, unlocked) : balanceOf(totals, unlocked);
+  return forced ? forcedBalance(dialled, unlocked, won) : balanceOf(totals, unlocked, won);
 }

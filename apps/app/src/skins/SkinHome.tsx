@@ -66,6 +66,10 @@ import { InkyCustomize } from "./deep/InkyCustomize.tsx";
 import { pendingAwards, useDeepAwards } from "./deep/awards.ts";
 import { pendingCeremonies, useDeepState } from "./deep/deepState.ts";
 import { useGlimmerBalance } from "./deep/useGlimmerBalance.ts";
+import { HatcheryBar } from "./deep/HatcheryBar.tsx";
+
+/** Lazy like the den was: the reveal carries its own art and easings. */
+const Hatchery = lazy(() => import("./deep/Hatchery.tsx").then((m) => ({ default: m.Hatchery })));
 import { dayKey } from "../state/studioTime.ts";
 import { useStudioSession } from "../state/useStudioSession.ts";
 
@@ -166,6 +170,7 @@ export function SkinHome(props: SkinHomeProps) {
   const glimmers = useGlimmerBalance();
   const [collectionOpen, setCollectionOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [hatcheryOpen, setHatcheryOpen] = useState(false);
 
   // Inky answers the PLAYING, not just the poke: a graded run recorded since
   // the last home visit earns one unprompted celebration on arrival — that is
@@ -304,6 +309,12 @@ export function SkinHome(props: SkinHomeProps) {
     return props.onOpenKaraoke();
   };
 
+  /** The one thing the hero does now. */
+  const openInky = () => {
+    tapLight();
+    setCustomizeOpen(true);
+  };
+
   const openCollection = () => {
     tapLight();
     // The den is Inky's own room — his hoard, his ledge, him on it. With no
@@ -394,6 +405,12 @@ export function SkinHome(props: SkinHomeProps) {
         </div>
       </header>
 
+      {/* The Hatchery, given the size of the thing it is.
+          It sits directly under the tools rather than behind a glyph, because
+          as an icon nobody found it — and it is now the only way to an
+          accessory, so burying it buries the reward the whole app pays out. */}
+      {skin === "deep" && hasInky && <HatcheryBar onOpen={() => setHatcheryOpen(true)} />}
+
       <section className="sk-stage">
         {/* The hero belongs to the creature: touching it plays with him and
             goes nowhere. The honorific below is the door to the collection. */}
@@ -404,7 +421,12 @@ export function SkinHome(props: SkinHomeProps) {
               tier={tier}
               cheer={cheer}
               arrive={arriving}
-              onSea={skin === "deep" ? openCollection : undefined}
+              // Touching him — or the water around him — goes to Your Inky.
+              // It used to open the den and play a gesture; the den is gone,
+              // and the thing a player actually wants from the octopus on the
+              // home screen is the octopus.
+              onSea={skin === "deep" ? openInky : undefined}
+              onTap={skin === "deep" ? openInky : undefined}
             />
           ) : (
             <EmptySea signedIn={signedIn} onSignIn={props.onSignIn} />
@@ -536,6 +558,11 @@ export function SkinHome(props: SkinHomeProps) {
       <div className="sk-tail" aria-hidden="true" />
 
       {customizeOpen && <InkyCustomize onClose={() => setCustomizeOpen(false)} />}
+      {hatcheryOpen && (
+        <Suspense fallback={null}>
+          <Hatchery onClose={() => setHatcheryOpen(false)} />
+        </Suspense>
+      )}
 
       {collectionOpen &&
         (skin === "deep" ? (

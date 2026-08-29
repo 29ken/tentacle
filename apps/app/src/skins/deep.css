@@ -3801,3 +3801,75 @@ html[data-skin="deep"] .den-hatchery-title {
 }
 html[data-skin="deep"] .den-hatchery-sub { font-size: 0.72rem; opacity: 0.72; }
 html[data-skin="deep"] .den-hatchery-go { font-size: 1.2rem; opacity: 0.6; }
+
+/* ---- the Hatchery, on the home screen -----------------------------------
+   Sized like the thing it is. The draw is the only way to an accessory now, so
+   it sits under the tools with the purse on it and the run's real contents as
+   art — can I draw, and what is still in there. */
+html[data-skin="deep"] .sk-hatchery-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  width: calc(100% - 2rem);
+  margin: 0.2rem 1rem 0.5rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--sk-deep-lure, #ffd98a) 42%, transparent);
+  background: linear-gradient(
+    100deg,
+    color-mix(in srgb, var(--sk-deep-lure, #ffd98a) 15%, transparent),
+    rgba(9, 19, 32, 0.55)
+  );
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+html[data-skin="deep"] .sk-hatchery-head {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+html[data-skin="deep"] .sk-hatchery-title {
+  font-family: var(--font-display, Georgia, serif);
+  font-size: 1.05rem;
+  line-height: 1.15;
+}
+html[data-skin="deep"] .sk-hatchery-sub {
+  font-size: 0.7rem;
+  opacity: 0.72;
+}
+html[data-skin="deep"] .sk-hatchery-art {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+html[data-skin="deep"] .sk-hatchery-art img {
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+}
+html[data-skin="deep"] .sk-hatchery-swatch {
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  margin: 0 3px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+}
+html[data-skin="deep"] .sk-hatchery-purse {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  flex-shrink: 0;
+  padding: 0.25rem 0.6rem;
+  border-radius: 999px;
+  background: rgba(4, 8, 15, 0.55);
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+html[data-skin="deep"] .sk-hatchery-purse i {
+  color: var(--sk-deep-lure, #ffd98a);
+  font-style: normal;
+}
