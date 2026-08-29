@@ -917,6 +917,8 @@ export function App() {
             onOpenAccount={() => selectTab("account")}
             onSignIn={openWelcome}
             onOpenCommunity={() => selectTab("community")}
+            // A due-homework row lands in the class the same way a notification does.
+            onOpenClass={(classId) => openNotificationTarget({ kind: "class", classId })}
             onOpenKaraoke={() => selectTab("karaoke")}
             onPlayScore={playScore}
             onResumePiece={resumePiece}
