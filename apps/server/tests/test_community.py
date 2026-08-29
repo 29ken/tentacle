@@ -642,15 +642,23 @@ def test_google_signup_without_age_gate_is_rejected(client, google):
     r = client.post("/community/oauth/google", json={"id_token": "tok"})
     assert r.status_code == 400, r.text
     assert "born" in r.text or "Terms" in r.text
-    # And no account was created as a side effect.
-    assert client.get("/community/users/kid").status_code == 404
+    # And no account was created as a side effect (the handle is still free).
+    assert _username_free(client, "kid")
+
+
+def _username_free(client, username: str) -> bool:
+    """Whether no account holds `username` — via the sign-up form's own check,
+    the one existence read that is still open to a signed-out caller."""
+    r = client.get("/community/username-available", params={"username": username})
+    assert r.status_code == 200, r.text
+    return r.json()["available"] is True
 
 
 def test_firebase_signup_without_age_gate_is_rejected(client, firebase):
     firebase["tok"] = _fb_identity("fb-nogate", email="kid@gmail.com", provider="google.com")
     r = client.post("/community/oauth/firebase", json={"id_token": "tok"})
     assert r.status_code == 400, r.text
-    assert client.get("/community/users/kid").status_code == 404
+    assert _username_free(client, "kid")
 
 
 def test_no_signup_path_can_mint_a_none_account(client, firebase, google):
@@ -812,8 +820,8 @@ def test_set_and_clear_avatar(client):
     assert r.status_code == 200
     assert r.json()["avatar"] == png
 
-    # It surfaces on the public profile and as a post author too.
-    pub = client.get("/community/users/anna").json()
+    # It surfaces on the profile and as a post author too.
+    pub = client.get("/community/users/anna", headers=auth).json()
     assert pub["avatar"] == png
     client.post("/community/posts", json={"caption": "hi"}, headers=auth)
     feed = client.get("/community/feed", headers=auth).json()
@@ -851,10 +859,11 @@ def test_follow_unfollow_counts(client):
     assert profile["following"] == 1
     assert profile["is_following"] is False  # ben doesn't follow anna back
 
-    lists = client.get("/community/users/ben/followers").json()
+    lists = client.get("/community/users/ben/followers", headers=auth_b).json()
     assert [u["username"] for u in lists["users"]] == ["anna"]
     assert [
-        u["username"] for u in client.get("/community/users/anna/following").json()["users"]
+        u["username"]
+        for u in client.get("/community/users/anna/following", headers=auth_a).json()["users"]
     ] == ["ben"]
 
     r = client.delete("/community/users/ben/follow", headers=auth_a)
@@ -895,21 +904,22 @@ def test_follows_you_drives_follow_back_and_friends(client):
     ben_sees = client.get("/community/users/anna", headers=auth_b).json()
     assert (ben_sees["is_following"], ben_sees["follows_you"]) == (True, False)
 
-    # Your own profile and signed-out reads have no relationship to report.
+    # Your own profile has no relationship to report; signed out there's no read at all.
     assert client.get("/community/users/anna", headers=auth_a).json()["follows_you"] is None
-    assert client.get("/community/users/anna").json()["follows_you"] is None
+    assert client.get("/community/users/anna").status_code == 401
 
 
 def test_follows_you_in_batched_user_lists(client):
     """The list paths batch the reverse edge into one query — same answers as the
     single-profile path, which resolves it per user."""
-    auth_a, _ = register(client, "anna")
-    auth_b, _ = register(client, "ben")
-    register(client, "cleo")
+    auth_a, _ = register(client, "anna", display_name="Anna Quartet")
+    auth_b, _ = register(client, "ben", display_name="Ben Quartet")
+    register(client, "cleo", display_name="Cleo Quartet")
 
     client.put("/community/users/anna/follow", headers=auth_b)  # ben -> anna only
 
-    listed = client.get("/community/users", headers=auth_a).json()["users"]
+    # Search is a lookup now (no empty-query browse), so match them by name.
+    listed = client.get("/community/users", params={"q": "quartet"}, headers=auth_a).json()["users"]
     found = {u["username"]: u for u in listed}
     assert (found["ben"]["is_following"], found["ben"]["follows_you"]) == (False, True)
     assert (found["cleo"]["is_following"], found["cleo"]["follows_you"]) == (False, False)
@@ -1114,16 +1124,16 @@ def test_comments(client):
 # --- Search ------------------------------------------------------------------------
 
 def test_user_search(client):
-    register(client, "anna.violin", display_name="Anna K")
+    auth, _ = register(client, "anna.violin", display_name="Anna K")
     register(client, "ben")
-    found = client.get("/community/users", params={"q": "@Anna"}).json()["users"]
+    found = client.get("/community/users", params={"q": "@Anna"}, headers=auth).json()["users"]
     assert [u["username"] for u in found] == ["anna.violin"]
     # display-name matches too
-    found = client.get("/community/users", params={"q": "k"}).json()["users"]
+    found = client.get("/community/users", params={"q": "k"}, headers=auth).json()["users"]
     assert "anna.violin" in [u["username"] for u in found]
-    # empty query = newest members
-    found = client.get("/community/users").json()["users"]
-    assert [u["username"] for u in found] == ["ben", "anna.violin"]
+    # An empty query lists nobody — a lookup, not a directory (test_social_locks.py
+    # holds that line, and the sign-in gate).
+    assert client.get("/community/users", headers=auth).json()["users"] == []
 
 
 # --- Stats (XP + badges mirrored from the device) --------------------------------
@@ -1143,8 +1153,8 @@ def test_profile_defaults_then_stats_sync(client):
     assert body["xp"] == 1250
     assert body["badges"] == ["first-note", "ten-runs"]
 
-    # Visible on the public profile read (no auth).
-    pub = client.get("/community/users/anna").json()
+    # Visible on the profile read.
+    pub = client.get("/community/users/anna", headers=auth).json()
     assert pub["xp"] == 1250
     assert pub["badges"] == ["first-note", "ten-runs"]
 
@@ -1191,8 +1201,8 @@ def test_featured_badges_pick_validate_and_clear(client):
     )
     assert r.json()["featured_badges"] == ["ten-runs", "streak-3", "first-note"]
 
-    # Visible on the public profile read (no auth).
-    pub = client.get("/community/users/anna").json()
+    # Visible on the profile read.
+    pub = client.get("/community/users/anna", headers=auth).json()
     assert pub["featured_badges"] == ["ten-runs", "streak-3", "first-note"]
 
     # An empty list clears the selection; omitting the field leaves it untouched.
@@ -1355,8 +1365,8 @@ def test_change_username(client):
     assert r.status_code == 200, r.text
     assert r.json()["username"] == "annabelle"
     # Resolves under the new handle; the old one is gone.
-    assert client.get("/community/users/annabelle").status_code == 200
-    assert client.get("/community/users/anna").status_code == 404
+    assert client.get("/community/users/annabelle", headers=auth).status_code == 200
+    assert client.get("/community/users/anna", headers=auth).status_code == 404
     # Session survives (tokens are keyed on user id, not the name).
     assert client.get("/community/me", headers=auth).json()["username"] == "annabelle"
     # And login works with the new handle + the unchanged password.
