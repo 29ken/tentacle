@@ -13,6 +13,10 @@ import {
   pickerOrder,
   priceOf,
   spentGlimmers,
+  achievementGlimmers,
+  loopGlimmers,
+  questGlimmers,
+  NO_LOOP,
   STREAK_LADDER,
   dailyReward,
   prevDay,
@@ -21,6 +25,7 @@ import {
   useGlimmers,
 } from "./glimmers.ts";
 import { emptyTotals } from "../../state/studioTime.ts";
+import { ACHIEVEMENTS, TIER_GLIMMERS } from "../../state/achievements.ts";
 import { CHEEK_PARTS, COSMETIC_PARTS, EYE_PARTS, HAT_PARTS, MOUTH_PARTS } from "./parts.ts";
 import { COLORWAYS } from "./useInkyLook.ts";
 
@@ -309,5 +314,89 @@ describe("where today stands on the ladder", () => {
 
   it("is day one on an empty record", () => {
     expect(dailyReward({}, "2026-06-10")).toMatchObject({ nth: 1, rung: 1, done: false, bonus: 0 });
+  });
+});
+
+describe("what the quests pay", () => {
+  it("is twenty a quest, so a day's three is sixty", () => {
+    expect(questGlimmers(1)).toBe(20);
+    expect(questGlimmers(3)).toBe(60);
+  });
+
+  it("pays nothing for none", () => {
+    expect(questGlimmers(0)).toBe(0);
+  });
+
+  it("cannot be minted by a corrupt count", () => {
+    expect(questGlimmers(-5)).toBe(0);
+    expect(questGlimmers(Number.NaN)).toBe(0);
+    expect(questGlimmers(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(questGlimmers(2.9)).toBe(questGlimmers(2)); // no part-quests
+  });
+});
+
+describe("what the cabinet pays", () => {
+  const idOf = (tier: string) => ACHIEVEMENTS.find((a) => a.tier === tier)!.id;
+
+  it("pays one, ten and twenty by tier", () => {
+    expect(achievementGlimmers([idOf("bronze")])).toBe(1);
+    expect(achievementGlimmers([idOf("silver")])).toBe(10);
+    expect(achievementGlimmers([idOf("gold")])).toBe(20);
+  });
+
+  it("pays a badge once, however the sets merged", () => {
+    const id = idOf("gold");
+    expect(achievementGlimmers([id, id, id])).toBe(20);
+  });
+
+  it("ignores an id we no longer ship rather than throwing", () => {
+    expect(achievementGlimmers(["no-such-badge"])).toBe(0);
+    expect(achievementGlimmers([idOf("silver"), "no-such-badge"])).toBe(10);
+  });
+
+  it("pays nothing for an empty cabinet", () => {
+    expect(achievementGlimmers([])).toBe(0);
+  });
+
+  it("is worth the whole cabinet when every badge is in", () => {
+    const all = ACHIEVEMENTS.map((a) => a.id);
+    const expected = ACHIEVEMENTS.reduce((n, a) => n + TIER_GLIMMERS[a.tier], 0);
+    expect(achievementGlimmers(all)).toBe(expected);
+  });
+});
+
+describe("the purse, with every earner in it", () => {
+  const full = DAILY_AT_MIN * MIN;
+  const gold = ACHIEVEMENTS.find((a) => a.tier === "gold")!.id;
+  const totals = () => days({ "2026-06-10": full });
+
+  it("adds nothing when the rest of the loop is empty", () => {
+    expect(loopGlimmers(NO_LOOP)).toBe(0);
+    expect(loopGlimmers()).toBe(0);
+  });
+
+  it("adds the quests and the cabinet to what practice earned", () => {
+    const loop = { questsDone: 3, badges: [gold] };
+    expect(balanceOf(totals(), [], 0, undefined, 0, loop)).toBe(DAILY + 60 + 20);
+  });
+
+  it("leaves the answer alone when no loop earnings are passed", () => {
+    expect(balanceOf(totals(), [])).toBe(DAILY);
+  });
+
+  it("still comes off for a draw", () => {
+    const loop = { questsDone: 30, badges: [] };
+    expect(balanceOf(totals(), [], 130, undefined, 0, loop)).toBe(DAILY + 600 - 130);
+  });
+
+  it("adds the loop OUTSIDE the floor, so a stale high cannot swallow it", () => {
+    // A high of 500 stands in for a pruned studio record; the quests are new
+    // income and must land on top of it, not be absorbed by the max.
+    const loop = { questsDone: 3, badges: [] };
+    expect(balanceOf(emptyTotals(), [], 0, undefined, 500, loop)).toBe(500 + 60);
+  });
+
+  it("never goes into debt", () => {
+    expect(balanceOf(emptyTotals(), [], 130, undefined, 0, NO_LOOP)).toBe(0);
   });
 });

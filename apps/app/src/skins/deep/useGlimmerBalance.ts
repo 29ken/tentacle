@@ -1,10 +1,11 @@
 /**
  * The purse, as every screen that shows it reads it.
  *
- * Glimmers are the app's ONE currency. Accessories are no longer sold, so the
- * only thing practice buys is a draw from the Hatchery — and because a draw
- * always hands over exactly one part you did not own, what has been spent is a
- * pure function of the collection: PULL_COST * won.length. Nothing is banked.
+ * Glimmers are the app's ONE currency, and every part of the loop pays into it:
+ * the day's minutes, the run of days, the day's quests and the medal cabinet
+ * (see glimmers.ts). Accessories are no longer sold, so the only thing it buys
+ * is a draw from the Hatchery, and what has been spent is a fold over the draw
+ * log. Nothing is banked on the spending side.
  *
  * That identity is the whole design. A running total would have to be merged
  * between devices and could double-count; a list of parts unions, is idempotent
@@ -20,10 +21,18 @@
  * stores this hook subscribes to.
  */
 import { usePreviewStats } from "../../state/usePreviewStats.ts";
+import { useGamification } from "../../state/useGamification.ts";
 import { useStudioSession } from "../../state/useStudioSession.ts";
 import { chargesOf, spentOnDraws, useGacha } from "./gacha.ts";
 import { SHORT_MIN } from "./boosts.ts";
-import { DAILY_AT_MIN, balanceOf, forcedBalance, useGlimmers, type EarnCtx } from "./glimmers.ts";
+import {
+  DAILY_AT_MIN,
+  balanceOf,
+  forcedBalance,
+  useGlimmers,
+  type EarnCtx,
+  type LoopEarnings,
+} from "./glimmers.ts";
 import { dayMinutes, type StudioTotals } from "../../state/studioTime.ts";
 
 /**
@@ -58,6 +67,12 @@ export function earnCtx(totals: StudioTotals, draws: ReturnType<typeof useGacha.
   return { short: shortDays(totals, chargesOf(draws, "short")), worn };
 }
 
+/** What the day's quests and the medal cabinet have paid. */
+export function loopEarnings(): LoopEarnings {
+  const g = useGamification.getState();
+  return { questsDone: g.questsDone, badges: Object.keys(g.unlocked) };
+}
+
 export function currentGlimmers(): number {
   const totals = useStudioSession.getState().totals;
   const unlocked = useGlimmers.getState().unlocked;
@@ -66,7 +81,14 @@ export function currentGlimmers(): number {
   const spent = spentOnDraws(g.draws);
   return preview.walletOn
     ? forcedBalance(preview.glimmers, unlocked, spent)
-    : balanceOf(totals, unlocked, spent, earnCtx(totals, g.draws, g.worn), g.earnedHigh);
+    : balanceOf(
+        totals,
+        unlocked,
+        spent,
+        earnCtx(totals, g.draws, g.worn),
+        g.earnedHigh,
+        loopEarnings(),
+      );
 }
 
 export function useGlimmerBalance(): number {
@@ -75,6 +97,11 @@ export function useGlimmerBalance(): number {
   const draws = useGacha((s) => s.draws);
   const worn = useGacha((s) => s.worn);
   const high = useGacha((s) => s.earnedHigh);
+  const questsDone = useGamification((s) => s.questsDone);
+  // The badge set, subscribed to by identity: sync() only ever replaces this
+  // object when a badge actually unlocks, so the fold below re-runs then and
+  // not on every XP tick.
+  const badges = useGamification((s) => s.unlocked);
   // ONE switch, and it is the purse's own: faking the record leaves the ledger
   // alone, so the Hatchery can be tried on a real player's account with only
   // the money dialled up. It stands in for what practice EARNED, so draws still
@@ -85,5 +112,8 @@ export function useGlimmerBalance(): number {
   const spent = spentOnDraws(draws);
   return forced
     ? forcedBalance(dialled, unlocked, spent)
-    : balanceOf(totals, unlocked, spent, earnCtx(totals, draws, worn), high);
+    : balanceOf(totals, unlocked, spent, earnCtx(totals, draws, worn), high, {
+        questsDone,
+        badges: Object.keys(badges),
+      });
 }

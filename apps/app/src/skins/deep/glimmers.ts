@@ -1,10 +1,18 @@
 /**
  * Glimmers — what practice buys.
  *
- * Ken's call: glimmers come from PRACTICE ONLY. Fifteen minutes in a day earns
- * the day's reward, and every further stretch at the instrument earns more, so
- * the thing being paid for is time actually spent playing. Nothing is priced in
- * money, timed, or randomised.
+ * Glimmers come from PLAYING — never from money, and never from merely opening
+ * the app. Four things pay, and they are the four things the app already asks
+ * for, so the purse is one number that every part of the loop feeds:
+ *
+ *   • the day        — fifteen minutes at the instrument earns DAILY, and every
+ *                      further stretch earns more (earnedOnDay);
+ *   • the run of days — an unbroken streak climbs STREAK_LADDER (streakBonus);
+ *   • the day's quests — QUEST_GLIMMERS each, so a day cleared is sixty;
+ *   • the medal cabinet — TIER_GLIMMERS, once per badge, for the long haul.
+ *
+ * Time is the floor and quests are the ceiling on purpose: the clock pays for
+ * turning up, and the quests pay for doing something specific with the time.
  *
  * WHAT IS FREE IS EXACTLY THE INKY HE ARRIVES AS (Ken, 2026-08-15): round eyes,
  * the smile he was drawn with, gold cheeks, no hat, no extras, and ink. That is
@@ -34,13 +42,15 @@ import { create } from "zustand";
 import { canStore } from "../../state/canStore.ts";
 import { accountScope, scopedKey } from "../../state/accountScope.ts";
 import type { StudioTotals } from "../../state/studioTime.ts";
+import { QUEST_GLIMMERS } from "../../state/quests.ts";
+import { ACHIEVEMENTS, TIER_GLIMMERS } from "../../state/achievements.ts";
 
 const KEY = "tentacle.deep.glimmers.v1";
 
 /** Minutes in a day that earn the day's reward. */
 export const DAILY_AT_MIN = 15;
 /** What reaching it is worth. */
-export const DAILY = 20;
+export const DAILY = 15;
 /** Past that, every further stretch of this many minutes… */
 export const STEP_MIN = 10;
 /** …pays this. Practice keeps paying: more time at the instrument is the
@@ -328,6 +338,58 @@ export function earnedGlimmers(totals: StudioTotals, ctx: EarnCtx = NO_EARN_CTX)
 }
 
 /**
+ * What the daily quests have paid, over every one ever cleared.
+ *
+ * Three quests a day, twenty each, so a day cleared is sixty — the largest
+ * single thing a day can be worth. `questsDone` is guarded rather than trusted:
+ * a corrupt or hand-edited snapshot must not be able to mint a purse.
+ */
+export function questGlimmers(questsDone: number): number {
+  return Number.isFinite(questsDone) ? Math.max(0, Math.floor(questsDone)) * QUEST_GLIMMERS : 0;
+}
+
+/**
+ * What the medal cabinet has paid — once per badge, by tier.
+ *
+ * A pure fold over the unlocked ids, so it is derived outright: a badge cannot
+ * pay twice however many times the set is merged between devices. An id we no
+ * longer ship pays nothing rather than throwing, the same posture parse() takes
+ * with a dropped accessory.
+ */
+export function achievementGlimmers(badges: string[]): number {
+  let out = 0;
+  for (const id of new Set(badges)) {
+    const def = ACHIEVEMENTS.find((a) => a.id === id);
+    if (def) out += TIER_GLIMMERS[def.tier];
+  }
+  return out;
+}
+
+/**
+ * What the rest of the loop has paid: the day's quests and the medal cabinet.
+ *
+ * Bundled like EarnCtx rather than passed as two more positional arguments,
+ * because balanceOf already carries five and the next reader should not have to
+ * count commas to see which zero is which.
+ *
+ * Neither needs the `high` floor the studio fold does: `questsDone` is
+ * monotonic and `badges` is permanent, so unlike the pruning day buckets these
+ * two can only ever grow.
+ */
+export interface LoopEarnings {
+  /** Daily quests cleared, ever (useGamification.questsDone). */
+  questsDone: number;
+  /** Achievement ids unlocked (the keys of useGamification.unlocked). */
+  badges: string[];
+}
+
+export const NO_LOOP: LoopEarnings = { questsDone: 0, badges: [] };
+
+export function loopGlimmers(loop: LoopEarnings = NO_LOOP): number {
+  return questGlimmers(loop.questsDone) + achievementGlimmers(loop.badges);
+}
+
+/**
  * What one draw from the Hatchery costs.
  *
  * Glimmers are the app's ONE purse: accessories are no longer sold, so the only
@@ -379,8 +441,12 @@ export function balanceOf(
   spentDraws = 0,
   ctx: EarnCtx = NO_EARN_CTX,
   high = 0,
+  loop: LoopEarnings = NO_LOOP,
 ): number {
-  const earned = Math.max(high, earnedGlimmers(totals, ctx));
+  // The floor guards the STUDIO fold, which is the only part on a rolling
+  // window. Quests and badges are added outside it: they never shrink, so
+  // folding them under the max would let a stale high swallow new income.
+  const earned = Math.max(high, earnedGlimmers(totals, ctx)) + loopGlimmers(loop);
   return Math.max(0, earned - spentGlimmers(unlocked) - spentDraws);
 }
 
