@@ -2916,3 +2916,369 @@ html[data-skin="deep"] .studio {
   from { opacity: 0; }
   to { opacity: 1; }
 }
+
+/* ---- the Hatchery -------------------------------------------------------
+   The draw, and the skin's one loud moment. Everything here scales off a
+   single custom property, --hx-color, which the component sets from the
+   rarity: the ray gradients, the pillar, the halo, the card's rim and the
+   summary cells all read it, so a tier is staged by changing one value rather
+   than by five parallel sets of rules.
+
+   The colour lands one beat BEFORE the egg cracks (the `commit` phase). That
+   ordering is the whole point — the player should know what is coming while it
+   is still coming — so the commit rules are deliberately louder than the burst
+   rules that follow them. */
+html[data-skin="deep"] .hx {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+  padding: env(safe-area-inset-top) 1.25rem env(safe-area-inset-bottom);
+  background: radial-gradient(120% 90% at 50% 42%, #0b1a2a 0%, #04080f 68%);
+  color: var(--sk-ink, #dcebf2);
+  overflow-y: auto;
+}
+html[data-skin="deep"] .hx-head {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 0.5rem);
+  left: 0;
+  right: 0;
+  text-align: center;
+}
+html[data-skin="deep"] .hx-back {
+  position: absolute;
+  left: 1rem;
+  top: 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  font-size: 1.3rem;
+  padding: 0.4rem 0.6rem;
+  cursor: pointer;
+}
+html[data-skin="deep"] .hx-title {
+  font-family: var(--sk-serif, Georgia, serif);
+  font-size: 1.5rem;
+  margin: 0.1rem 0 0;
+}
+
+/* ---- the egg ---- */
+html[data-skin="deep"] .hx-stage,
+html[data-skin="deep"] .hx-egg-wrap {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: min(62vw, 260px);
+  aspect-ratio: 419 / 560;
+}
+html[data-skin="deep"] .hx-egg {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  filter: drop-shadow(0 14px 26px rgba(0, 0, 0, 0.75));
+}
+html[data-skin="deep"] .hx-halo {
+  position: absolute;
+  width: 72%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  filter: blur(34px);
+  opacity: 0.34;
+  transition: background 260ms linear;
+}
+html[data-skin="deep"] .hx-idle,
+html[data-skin="deep"] .hx-idle-halo {
+  animation: hx-breathe 3.4s ease-in-out infinite;
+}
+@keyframes hx-breathe {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-5px) scale(1.02); }
+}
+
+/* The tier's colour, clipped to the egg's own silhouette by masking with the
+   very same image. hard-light keeps the shell's texture and specular readable
+   underneath instead of flooding it to a flat swatch. */
+html[data-skin="deep"] .hx-tint {
+  position: absolute;
+  inset: 0;
+  background: var(--hx-color);
+  mix-blend-mode: hard-light;
+  opacity: 0.72;
+  -webkit-mask-image: var(--hx-egg);
+  mask-image: var(--hx-egg);
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  animation: hx-tint 700ms ease-out both;
+  pointer-events: none;
+}
+@keyframes hx-tint {
+  from { opacity: 0; }
+  to { opacity: 0.72; }
+}
+
+/* seams: a thin cross of light over the shell, brightening with the charge */
+html[data-skin="deep"] .hx-seams {
+  position: absolute;
+  inset: 22% 34%;
+  background:
+    linear-gradient(to bottom, transparent, currentColor 46%, transparent),
+    linear-gradient(to right, transparent, currentColor 50%, transparent);
+  background-size: 2px 100%, 100% 2px;
+  background-position: center, center;
+  background-repeat: no-repeat;
+  opacity: 0;
+  filter: blur(0.4px);
+  transition: color 260ms linear;
+}
+html[data-skin="deep"] .is-charge .hx-egg { animation: hx-tremble 1.1s ease-in both; }
+html[data-skin="deep"] .is-charge .hx-seams { animation: hx-seam 1.1s ease-in both; }
+html[data-skin="deep"] .is-charge .hx-halo { animation: hx-charge-halo 1.1s ease-in both; }
+@keyframes hx-tremble {
+  0% { transform: translate(0, 0) scale(1); }
+  60% { transform: translate(1px, -1px) scale(1.02); }
+  75% { transform: translate(-2px, 1px) scale(1.03); }
+  88% { transform: translate(2px, 1px) scale(1.04); }
+  100% { transform: translate(0, 0) scale(1.05); }
+}
+@keyframes hx-seam { from { opacity: 0; } to { opacity: 0.95; } }
+@keyframes hx-charge-halo {
+  from { opacity: 0.2; transform: scale(0.86); }
+  to { opacity: 0.6; transform: scale(1.08); }
+}
+
+/* the commit — the colour arrives, and the shell strains against it */
+html[data-skin="deep"] .is-commit .hx-egg { animation: hx-strain 700ms cubic-bezier(0.3, 0, 0.2, 1) both; }
+html[data-skin="deep"] .is-commit .hx-halo { animation: hx-commit-halo 700ms cubic-bezier(0.3, 0, 0.2, 1) both; }
+html[data-skin="deep"] .is-commit .hx-seams { opacity: 1; animation: hx-seam-flare 700ms ease-out both; }
+@keyframes hx-strain {
+  0% { transform: scale(1.05); }
+  70% { transform: scale(1.13) rotate(-1deg); }
+  100% { transform: scale(1.09); }
+}
+@keyframes hx-commit-halo {
+  from { opacity: 0.6; transform: scale(1.08); }
+  to { opacity: 0.95; transform: scale(1.55); }
+}
+@keyframes hx-seam-flare {
+  from { filter: blur(0.4px) brightness(1); }
+  to { filter: blur(1.4px) brightness(2.2); }
+}
+
+/* the burst */
+html[data-skin="deep"] .is-burst .hx-egg-wrap { animation: hx-shatter 620ms ease-out both; }
+@keyframes hx-shatter {
+  0% { opacity: 1; transform: scale(1.09); }
+  35% { opacity: 1; transform: scale(1.3); }
+  100% { opacity: 0; transform: scale(1.6); }
+}
+/* Centred on the egg, not a flat fill: a full-viewport white sheet lifts the
+   dark water to grey for as long as it lasts, which reads as a fade rather than
+   a burst. Falling off to transparent keeps the edges of the screen deep. */
+html[data-skin="deep"] .hx-flash {
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(60% 40% at 50% 45%, #fff 0%, rgba(255, 255, 255, 0.6) 38%, transparent 72%);
+  animation: hx-flash 460ms ease-out both;
+  pointer-events: none;
+}
+/* Peaks well under full white and clears fast. At 0.82 over 460ms the whole
+   screen sat washed grey for long enough to photograph, which is not a flash —
+   it is a fade to nothing, and it swallowed the burst behind it. */
+@keyframes hx-flash {
+  0% { opacity: 0; }
+  10% { opacity: 0.5; }
+  55% { opacity: 0; }
+  100% { opacity: 0; }
+}
+html[data-skin="deep"] .hx-pillar {
+  position: fixed;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: min(38vw, 190px);
+  translate: -50% 0;
+  background: linear-gradient(to top, transparent, var(--hx-color) 42%, transparent);
+  filter: blur(16px);
+  opacity: 0.5;
+  animation: hx-pillar var(--hx-hold, 2s) ease-out both;
+  pointer-events: none;
+}
+@keyframes hx-pillar {
+  0% { opacity: 0; transform: scaleX(0.2); }
+  18% { opacity: 0.7; transform: scaleX(1); }
+  100% { opacity: 0.16; transform: scaleX(0.9); }
+}
+html[data-skin="deep"] .hx-rays {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+html[data-skin="deep"] .hx-ray {
+  position: absolute;
+  left: -9px;
+  bottom: 0;
+  width: 18px;
+  height: 62vh;
+  /* wide where it leaves the egg, nothing by the tip — a rectangle of even
+     width reads as a drawn line, not as light */
+  clip-path: polygon(0 100%, 100% 100%, 50% 0);
+  transform-origin: 50% 100%;
+  opacity: 0;
+  filter: blur(3px);
+  animation: hx-ray 900ms ease-out both;
+}
+@keyframes hx-ray {
+  0% { opacity: 0; scale: 0.2 0.3; }
+  30% { opacity: 0.9; scale: 1 1; }
+  100% { opacity: 0; scale: 1 1.25; }
+}
+
+/* ---- the prize card ---- */
+/* Paints its own ground and ink rather than inheriting them from .hx: the
+   reveal is the only thing on screen while it runs, and a card whose text
+   colour depends on an ancestor goes black-on-black the moment it is mounted
+   anywhere else (which is exactly what the preview harness caught). */
+html[data-skin="deep"] .hx-reveal {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: radial-gradient(120% 90% at 50% 45%, #0b1a2a 0%, #04080f 70%);
+  color: var(--sk-ink, #dcebf2);
+}
+html[data-skin="deep"] .hx-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 1.5rem 1.9rem 1.2rem;
+  border-radius: 20px;
+  border: 1px solid color-mix(in srgb, var(--hx-color) 60%, transparent);
+  background: linear-gradient(180deg, rgba(10, 22, 36, 0.94), rgba(4, 8, 15, 0.96));
+  box-shadow: 0 0 60px color-mix(in srgb, var(--hx-color) 45%, transparent);
+  animation: hx-card 620ms var(--emph-decel, cubic-bezier(0.2, 0, 0, 1)) both;
+}
+@keyframes hx-card {
+  from { opacity: 0; transform: translateY(26px) scale(0.9); }
+  to { opacity: 1; transform: none; }
+}
+html[data-skin="deep"] .hx-tier {
+  font-size: 0.72rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--hx-color);
+}
+html[data-skin="deep"] .hx-thumb {
+  width: min(42vw, 170px);
+  height: min(42vw, 170px);
+  object-fit: contain;
+  filter: drop-shadow(0 0 26px color-mix(in srgb, var(--hx-color) 55%, transparent));
+}
+html[data-skin="deep"] .hx-name {
+  font-family: var(--sk-serif, Georgia, serif);
+  font-size: 1.45rem;
+}
+html[data-skin="deep"] .hx-slot,
+html[data-skin="deep"] .hx-new,
+html[data-skin="deep"] .hx-dupe,
+html[data-skin="deep"] .hx-pity {
+  font-size: 0.8rem;
+  opacity: 0.72;
+}
+html[data-skin="deep"] .hx-pity { color: var(--hx-color); opacity: 1; }
+html[data-skin="deep"] .hx-tap {
+  margin-top: 0.5rem;
+  font-size: 0.74rem;
+  opacity: 0.45;
+}
+html[data-skin="deep"] .hx-tap-skip {
+  position: fixed;
+  bottom: calc(env(safe-area-inset-bottom) + 1.4rem);
+  left: 0;
+  right: 0;
+  text-align: center;
+}
+
+/* ---- the ten-draw summary ---- */
+html[data-skin="deep"] .hx-summary { width: min(94vw, 460px); text-align: center; }
+html[data-skin="deep"] .hx-summary-title {
+  font-family: var(--sk-serif, Georgia, serif);
+  font-size: 1.25rem;
+  margin: 0 0 0.9rem;
+}
+html[data-skin="deep"] .hx-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  gap: 0.55rem;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+html[data-skin="deep"] .hx-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0.55rem 0.3rem;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--hx-color) 55%, transparent);
+  background: rgba(9, 19, 32, 0.8);
+}
+html[data-skin="deep"] .hx-cell img { width: 46px; height: 46px; object-fit: contain; }
+html[data-skin="deep"] .hx-cell-name { font-size: 0.72rem; }
+html[data-skin="deep"] .hx-cell-dupe { font-size: 0.62rem; opacity: 0.5; }
+html[data-skin="deep"] .hx-summary-note { font-size: 0.8rem; opacity: 0.7; }
+
+/* ---- the door ---- */
+html[data-skin="deep"] .hx-purse { font-size: 0.9rem; margin: 0.2rem 0 0; }
+html[data-skin="deep"] .hx-pity-note { font-size: 0.76rem; opacity: 0.6; margin: 0; }
+html[data-skin="deep"] .hx-actions { display: flex; gap: 0.6rem; margin-top: 0.5rem; }
+html[data-skin="deep"] .hx-draw,
+html[data-skin="deep"] .hx-done {
+  padding: 0.7rem 1.15rem;
+  border-radius: 999px;
+  border: 1px solid rgba(63, 224, 200, 0.5);
+  background: rgba(63, 224, 200, 0.12);
+  color: inherit;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+html[data-skin="deep"] .hx-done { margin-top: 1rem; }
+html[data-skin="deep"] .hx-draw:disabled { opacity: 0.38; cursor: default; }
+html[data-skin="deep"] .hx-short { font-size: 0.78rem; opacity: 0.6; margin: 0.1rem 0 0; }
+html[data-skin="deep"] .hx-odds {
+  max-width: 30rem;
+  font-size: 0.68rem;
+  opacity: 0.45;
+  text-align: center;
+  margin: 0.9rem 0 0;
+}
+
+/* Reduced motion: the reveal is the card, full stop — no tremble, no flash, no
+   rays. The rarity still reads, because it was never carried by movement. */
+@media (prefers-reduced-motion: reduce) {
+  html[data-skin="deep"] .hx-egg,
+  html[data-skin="deep"] .hx-halo,
+  html[data-skin="deep"] .hx-seams,
+  html[data-skin="deep"] .hx-egg-wrap,
+  html[data-skin="deep"] .hx-card,
+  html[data-skin="deep"] .hx-ray,
+  html[data-skin="deep"] .hx-pillar {
+    animation: none;
+  }
+  html[data-skin="deep"] .hx-flash { display: none; }
+}

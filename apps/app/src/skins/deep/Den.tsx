@@ -46,6 +46,7 @@ import {
   type Spot,
 } from "./denWander.ts";
 import { Den3D } from "./three/Den3D.tsx";
+import { Hatchery } from "./Hatchery.tsx";
 import { treasureImg } from "./treasureImg.ts";
 import { pendingCeremonies, useDeepState, useInkyGrowth } from "./deepState.ts";
 import { inkyStage } from "./inkyStages.ts";
@@ -82,6 +83,7 @@ export function Den({
   const [liftSvg, setLiftSvg] = useState(false); // WebGL refused → SVG turntable
   const [scene3d, setScene3d] = useState(true); // the shelf renders in 3D until WebGL says no
   const [peek, setPeek] = useState<string | null>(null); // locked shell fraction chip
+  const [hatchery, setHatchery] = useState(false); // the draw, over the shelf
   const scroller = useRef<HTMLDivElement | null>(null);
   // The rarest rung of a run gets the full approach; the rest play abbreviated.
   const fullCeremonyId = useRef<string | null>(null);
@@ -306,6 +308,19 @@ export function Den({
           <span className="sk-label">The Deep</span>
           <h1 className="sk-collection-title">The Den</h1>
         </div>
+        {/* The draw lives off the den rather than on the home screen: the hoard
+            and the Hatchery are both "what practice was worth", and keeping
+            them one tap apart stops the shelf from becoming a shop front. */}
+        <button
+          className="sk-iconbtn den-hatchery-btn"
+          aria-label="The Hatchery"
+          onClick={() => {
+            tapLight();
+            setHatchery(true);
+          }}
+        >
+          ✦
+        </button>
       </header>
 
       {/* The shelf: real objects in one WebGL context, with DOM hit targets on
@@ -427,6 +442,8 @@ export function Den({
           <span className="cer-card-sub">{lifted.subtitle}</span>
         </button>
       )}
+
+      {hatchery && <Hatchery onClose={() => setHatchery(false)} />}
 
       {vignette === "hatch" && (
         <HatchVignette
