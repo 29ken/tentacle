@@ -7,8 +7,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { restoreOffer, runId, type PracticeRun } from "./history.ts";
 import { emptyTotals } from "./achievements.ts";
-import { QUEST_POOL } from "./quests.ts";
-import { useGamification } from "./useGamification.ts";
+import { QUEST_GLIMMERS, QUEST_POOL, dailyQuests } from "./quests.ts";
+import { TIER_GLIMMERS } from "./achievements.ts";
+import { mergePersisted, normalizePersisted, useGamification } from "./useGamification.ts";
 
 function run(over: Partial<PracticeRun> = {}): PracticeRun {
   const date = over.date ?? new Date(2026, 5, 12, 10).toISOString();
@@ -32,6 +33,7 @@ beforeEach(() => {
   useGamification.setState({
     xp: 0,
     awarded: [],
+    questsDone: 0,
     unlocked: {},
     totals: emptyTotals(),
     bestStreak: 0,
@@ -189,5 +191,48 @@ describe("useGamification.sync", () => {
     const s = useGamification.getState();
     expect(s.xp).toBeGreaterThanOrEqual(100);
     expect(s.celebrations.some((c) => c.kind === "level")).toBe(true);
+  });
+});
+
+describe("what the loop pays into the purse", () => {
+  it("counts each quest cleared exactly once", () => {
+    const runs = [run()];
+    useGamification.getState().sync(runs, NOW);
+    const first = useGamification.getState().questsDone;
+    expect(first).toBeGreaterThanOrEqual(1); // the warm-up at least
+
+    // Re-syncing the same runs must not pay for them again.
+    useGamification.getState().sync(runs, NOW);
+    expect(useGamification.getState().questsDone).toBe(first);
+  });
+
+  it("never counts more than the day actually offers", () => {
+    const runs = [run(), run({ overall: 92, date: new Date(2026, 5, 12, 11).toISOString() })];
+    useGamification.getState().sync(runs, NOW);
+    const day = dailyQuests("2026-06-12").length;
+    expect(useGamification.getState().questsDone).toBeLessThanOrEqual(day);
+  });
+
+  it("tracks the awarded keys it was counted from", () => {
+    useGamification.getState().sync([run()], NOW);
+    const s = useGamification.getState();
+    expect(s.questsDone).toBe(s.awarded.length);
+  });
+
+  it("takes the larger count when two devices merge", () => {
+    const a = normalizePersisted({ questsDone: 12 });
+    const b = normalizePersisted({ questsDone: 30 });
+    expect(mergePersisted(a, b).questsDone).toBe(30);
+    expect(mergePersisted(b, a).questsDone).toBe(30);
+  });
+
+  it("reads a snapshot saved before the counter existed as zero, not undefined", () => {
+    expect(normalizePersisted({ xp: 400 }).questsDone).toBe(0);
+    expect(normalizePersisted(null).questsDone).toBe(0);
+  });
+
+  it("holds the rate card: a day of quests is 60, a cabinet is 1/10/20", () => {
+    expect(dailyQuests("2026-06-12").length * QUEST_GLIMMERS).toBe(60);
+    expect(TIER_GLIMMERS).toEqual({ bronze: 1, silver: 10, gold: 20 });
   });
 });

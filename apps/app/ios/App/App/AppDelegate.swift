@@ -4,6 +4,8 @@ import Capacitor
 
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
+    /// KVO token for the output-volume hook of `keepDefaultMode`; lives as long as the app.
+    private var volumeObservation: NSKeyValueObservation?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         configureAudioSession()
@@ -14,10 +16,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // earpiece (inaudible in the hand) even though .defaultToSpeaker was set at
         // launch, while audio played WITH the mic open (calibration) is fine. Watch
         // for route changes and push output back to the speaker whenever it lands on
-        // the receiver, so playback is always audible again.
+        // the receiver, so playback is always audible again. WebKit's edits to the
+        // session arrive as the same route changes, so this is also where the session
+        // mode is put back (keepDefaultMode) — with the volume itself as a second hook,
+        // since the swing that guard exists to stop is a change of `outputVolume`.
         NotificationCenter.default.addObserver(
             self, selector: #selector(handleAudioRouteChange(_:)),
             name: AVAudioSession.routeChangeNotification, object: nil)
+        volumeObservation = AVAudioSession.sharedInstance().observe(\.outputVolume) { [weak self] session, _ in
+            self?.keepDefaultMode(session)
+        }
         // We have no UIBackgroundModes:audio, so iOS DEACTIVATES our session whenever
         // the app is suspended (screen sleep, app switcher) or interrupted (call, Siri,
         // alarm) — and it never re-activates it for us. A dead session doesn't just mute
@@ -34,16 +42,19 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         return true
     }
 
+    /// The app's record-capable session options: defaultToSpeaker keeps playback on
+    /// the speaker (not the earpiece); allowBluetoothA2DP keeps Bluetooth output hi-fi
+    /// while the mic stays on the built-in. Mode `.default` is deliberate — see
+    /// `keepDefaultMode`. (AudioSessionPlugin.restore mirrors this.)
+    static let recordOptions: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothA2DP]
+
     /// A play-and-record audio session, configured up front: without it iOS routes
     /// WKWebView playback to the earpiece once the mic opens, and Bluetooth falls
     /// back to the 16 kHz HFP profile — wrecking both the accompaniment and grading.
-    /// defaultToSpeaker keeps playback on the speaker; allowBluetoothA2DP keeps
-    /// Bluetooth output hi-fi while the mic stays on the built-in.
     private func configureAudioSession() {
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .default,
-                                    options: [.defaultToSpeaker, .allowBluetoothA2DP])
+            try session.setCategory(.playAndRecord, mode: .default, options: Self.recordOptions)
             try session.setActive(true)
             redirectReceiverToSpeaker(session)
         } catch {
@@ -67,7 +78,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     @objc private func handleAudioRouteChange(_ note: Notification) {
-        redirectReceiverToSpeaker(AVAudioSession.sharedInstance())
+        let session = AVAudioSession.sharedInstance()
+        // Mode first: setCategory drops any output override, so the speaker redirect
+        // has to come after it.
+        keepDefaultMode(session)
+        redirectReceiverToSpeaker(session)
     }
 
     /// An interruption ended (the call hung up, Siri dismissed) — take the session back.
@@ -90,14 +105,46 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     /// screen deliberately runs `.ambient` (AudioSessionPlugin.respectSilentSwitch), and
     /// re-asserting `.playAndRecord` here would silently break its silent-switch handling.
     /// Only if activation genuinely fails do we rebuild the category from scratch.
+    /// The mode guard does run (it leaves the category alone).
     private func reactivateAudioSession() {
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setActive(true)
+            keepDefaultMode(session)
             redirectReceiverToSpeaker(session)
         } catch {
             NSLog("AVAudioSession re-activate failed, rebuilding: \(error)")
             configureAudioSession()
+        }
+    }
+
+    /// WKWebView manages the AVAudioSession itself, and there is no public way to stop
+    /// it (WebKit's MediaSessionManagerCocoa::updateSessionState; the management switch
+    /// is hard-wired on in WKWebView). Whenever a getUserMedia capture is running — or
+    /// Web Audio is audibly playing while the session is already `.playAndRecord` — it
+    /// re-sets the session to `.playAndRecord` in `.videoChat` (or `.voiceChat`) mode.
+    /// iOS treats the chat modes as a phone call, and a call has its OWN stored volume,
+    /// separate from the media volume: the moment a tool starts — the tuner or bow
+    /// control opening the mic, a metronome clicking under `.playAndRecord` — playback
+    /// jumps from the media level the player set to the call level, wherever the last
+    /// speakerphone call left it (often full), and drops back when the tool stops.
+    /// We never asked for that mode: the app wants `.default` (media volume; no voice
+    /// EQ / AGC on a violin) throughout, so put the MODE back. WebKit re-sets only on
+    /// its own state changes (capture start/stop, an AudioContext resuming), each of
+    /// which posts a route change — and the swing itself changes `outputVolume` — so
+    /// both hooks land here. Each WebKit change costs one flip out and one back, at
+    /// tool start, before the steady clicks. Only the mode is touched: the category
+    /// the WebView chose (it drops to `.ambient` once a capture ends; the metronome
+    /// screen picks `.ambient` on purpose) is left alone, and a session already in
+    /// `.default` is not re-set, so the guard cannot ping-pong with itself.
+    private func keepDefaultMode(_ session: AVAudioSession) {
+        guard session.category == .playAndRecord,
+              session.mode == .videoChat || session.mode == .voiceChat
+        else { return }
+        do {
+            try session.setCategory(.playAndRecord, mode: .default, options: Self.recordOptions)
+        } catch {
+            NSLog("AVAudioSession .default mode reset failed: \(error)")
         }
     }
 

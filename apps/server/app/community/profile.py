@@ -190,28 +190,30 @@ def leaderboard(
     window: str = Query(default="week", pattern="^(week|all)$"),
     start: str | None = Query(default=None, max_length=10),
     limit: int = Query(default=MAX_PER_PAGE, ge=1, le=MAX_PER_PAGE),
-    viewer_row: sqlite3.Row | None = Depends(viewer),
+    user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Practice-time leaderboard. ``window=week`` sums the calendar week so far —
     from Monday, so it resets weekly and matches the app's own "This week" — and
     ``all`` is lifetime. ``start`` is the viewer's local Monday (day keys are
     device-local, so the server can't derive it); see ``cdb.week_start``.
-    ``scope=friends`` restricts to the people the viewer follows (+ self), so it
-    needs a signed-in viewer."""
-    where = ["pm.minutes > 0"]
+    ``scope=friends`` restricts to the people the viewer follows (+ self).
+
+    Signed-in only — it used to be readable by anyone, names and weekly minutes
+    of every player included — and only accounts that cleared the age gate are
+    ranked. A school-consented child's minutes reach their teacher's roster and
+    their class's own board (``class_leaderboard``), never a public ranking."""
+    where = ["pm.minutes > 0", "u.consent_status = 'granted'"]
     params: list = []
     if window == "week":
         where.append("pm.day >= ?")
         params.append(cdb.week_start(start))  # Monday → today, not a rolling 7 days
     if scope == "friends":
-        if viewer_row is None:
-            raise HTTPException(status_code=401, detail="sign in to see the friends leaderboard")
         where.append(
             "pm.user_id IN "
             "(SELECT followee_id FROM follows WHERE follower_id = ? UNION SELECT ?)"
         )
-        params.extend([viewer_row["id"], viewer_row["id"]])
+        params.extend([user["id"], user["id"]])
     rows = conn.execute(
         "SELECT u.*, SUM(pm.minutes) AS total FROM practice_minutes pm "
         "JOIN users u ON u.id = pm.user_id "
@@ -222,9 +224,8 @@ def leaderboard(
         "ORDER BY total DESC, u.username ASC LIMIT ?",
         (*params, limit),
     ).fetchall()
-    me_id = viewer_row["id"] if viewer_row is not None else None
     entries = [
-        {**_mini_user(r), "minutes": int(r["total"]), "is_me": r["id"] == me_id}
+        {**_mini_user(r), "minutes": int(r["total"]), "is_me": r["id"] == user["id"]}
         for r in rows
     ]
     return {"scope": scope, "window": window, "entries": entries}

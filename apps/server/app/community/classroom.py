@@ -194,9 +194,10 @@ def edit_classroom(
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    """Rename a class (teacher only). The join code, roster and every assignment
-    are untouched — a class named in a hurry on day one shouldn't have to be
-    rebuilt from scratch to get a better name."""
+    """Edit a class's settings (teacher only): rename it, or switch its practice
+    board on/off. The join code, roster and every assignment are untouched — a
+    class named in a hurry on day one shouldn't have to be rebuilt from scratch
+    to get a better name."""
     _require_teacher(conn, class_id, user)
     if "name" in body.model_fields_set:
         name = (body.name or "").strip()
@@ -205,6 +206,11 @@ def edit_classroom(
         conn.execute(
             "UPDATE classrooms SET name = ?, updated_at = ? WHERE id = ?",
             (name[:MAX_CLASS_NAME], cdb.utcnow_iso(), class_id),
+        )
+    if body.show_leaderboard is not None:
+        conn.execute(
+            "UPDATE classrooms SET show_leaderboard = ?, updated_at = ? WHERE id = ?",
+            (bool(body.show_leaderboard), cdb.utcnow_iso(), class_id),
         )
     return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
 
@@ -1877,6 +1883,49 @@ def _days_since(day: str | None, today: str) -> int | None:
         return (_dt.date.fromisoformat(today) - _dt.date.fromisoformat(day)).days
     except ValueError:
         return None
+
+
+@router.get("/classrooms/{class_id}/leaderboard")
+def class_leaderboard(
+    class_id: int,
+    start: str | None = Query(default=None, max_length=10),
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """This week's practice board for ONE class: its active students ranked by
+    minutes since Monday, readable by every active member.
+
+    The public boards leave out accounts that haven't cleared the age gate; this
+    one doesn't, and that is the point of it. A school-consented child's minutes
+    are classwork — the teacher already sees them on the roster — and a class
+    practising in the open is the accountability a child can actually feel,
+    among people they know. It stays aggregate (minutes; never what was played,
+    never a recording); the teacher isn't ranked among the children; a student
+    with no minutes this week is simply absent rather than shown at zero; and
+    the teacher can switch the whole board off (``show_leaderboard``), in which
+    case members get ``enabled: false`` and no entries rather than an error.
+
+    ``start`` is the viewer's local Monday, as for the public board.
+    """
+    classroom, _ = _require_member(conn, class_id, user)
+    since = cdb.week_start(start)
+    if not _board_on(classroom):
+        return {"enabled": False, "week_start": since, "entries": []}
+    rows = conn.execute(
+        "SELECT u.*, SUM(pm.minutes) AS total FROM classroom_members m "
+        "JOIN users u ON u.id = m.user_id "
+        "JOIN practice_minutes pm ON pm.user_id = u.id "
+        "WHERE m.classroom_id = ? AND m.role <> 'teacher' AND m.status = 'active' "
+        "AND pm.day >= ? AND pm.minutes > 0 "
+        "GROUP BY u.id HAVING SUM(pm.minutes) > 0 "
+        "ORDER BY total DESC, u.username ASC LIMIT ?",
+        (class_id, since, MAX_PER_PAGE),
+    ).fetchall()
+    entries = [
+        {**_mini_user(r), "minutes": int(r["total"]), "is_me": r["id"] == user["id"]}
+        for r in rows
+    ]
+    return {"enabled": True, "week_start": since, "entries": entries}
 
 
 @router.get("/classrooms/{class_id}/students")

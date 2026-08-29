@@ -14,34 +14,41 @@ router = APIRouter()
 def search_users(
     q: str = Query(default="", max_length=80),
     limit: int = Query(default=20, ge=1, le=MAX_PER_PAGE),
-    viewer_row: sqlite3.Row | None = Depends(viewer),
+    user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
+    """Find a player by handle or name — a LOOKUP, not a directory.
+
+    Signed-in only, and an empty query lists nobody. The old default handed back
+    the newest members, a browsable roll of strangers, which an app whose users
+    include children should not offer; the way to find someone is to be given
+    their handle. Accounts that haven't cleared the age gate are never listed —
+    school consent admits a child to classwork (see ``classroom_user``), not to
+    being found.
+    """
     term = q.strip().lstrip("@").lower()
-    if term:
-        like = f"%{term}%"
-        rows = conn.execute(
-            f"SELECT u.*{_USER_STATS_COLS} FROM users u "  # noqa: S608
-            "WHERE u.username LIKE ? OR lower(u.display_name) LIKE ? "
-            "ORDER BY u.username LIMIT ?",
-            (like, like, limit),
-        ).fetchall()
-    else:
-        # No query -> newest members, a simple "discover people" default.
-        rows = conn.execute(
-            f"SELECT u.*{_USER_STATS_COLS} FROM users u ORDER BY u.id DESC LIMIT ?",  # noqa: S608
-            (limit,),
-        ).fetchall()
-    return {"users": _profiles_payload(conn, rows, viewer_row)}
+    if not term:
+        return {"users": []}
+    like = f"%{term}%"
+    rows = conn.execute(
+        f"SELECT u.*{_USER_STATS_COLS} FROM users u "  # noqa: S608
+        "WHERE (u.username LIKE ? OR lower(u.display_name) LIKE ?) "
+        "AND u.consent_status = 'granted' "
+        "ORDER BY u.username LIMIT ?",
+        (like, like, limit),
+    ).fetchall()
+    return {"users": _profiles_payload(conn, rows, user)}
 
 
 @router.get("/users/{username}")
 def get_profile(
     username: str,
-    viewer_row: sqlite3.Row | None = Depends(viewer),
+    user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    return _profile(conn, _user_or_404(conn, username), viewer_row)
+    """A player's public profile — for signed-in players. Nothing here was ever
+    meant for the open web, and profiles include children's."""
+    return _profile(conn, _user_or_404(conn, username), user)
 
 
 @router.put("/users/{username}/follow")
@@ -158,7 +165,7 @@ def followers(
     username: str,
     page: int = Query(1, ge=1),
     per_page: int = Query(FOLLOW_LIST_PER_PAGE, ge=1, le=FOLLOW_LIST_MAX_PER_PAGE),
-    viewer_row: sqlite3.Row | None = Depends(viewer),
+    user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     target = _user_or_404(conn, username)
@@ -167,7 +174,7 @@ def followers(
         "WHERE f.followee_id = ? ORDER BY f.created_at DESC LIMIT ? OFFSET ?",
         (target["id"], per_page, (page - 1) * per_page),
     ).fetchall()
-    return {"users": _profiles_payload(conn, rows, viewer_row), "page": page}
+    return {"users": _profiles_payload(conn, rows, user), "page": page}
 
 
 @router.get("/users/{username}/following")
@@ -175,7 +182,7 @@ def following(
     username: str,
     page: int = Query(1, ge=1),
     per_page: int = Query(FOLLOW_LIST_PER_PAGE, ge=1, le=FOLLOW_LIST_MAX_PER_PAGE),
-    viewer_row: sqlite3.Row | None = Depends(viewer),
+    user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     target = _user_or_404(conn, username)
@@ -184,4 +191,4 @@ def following(
         "WHERE f.follower_id = ? ORDER BY f.created_at DESC LIMIT ? OFFSET ?",
         (target["id"], per_page, (page - 1) * per_page),
     ).fetchall()
-    return {"users": _profiles_payload(conn, rows, viewer_row), "page": page}
+    return {"users": _profiles_payload(conn, rows, user), "page": page}

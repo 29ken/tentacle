@@ -106,6 +106,20 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
       date arithmetic instead of raising.
       *Verify:* a signed-in `POST /v1/student/sessions` with
       `{"started_at":"yesterday"}` returns **422**, not 201.
+- [ ] **Community: class practice board + social reads locked down** (branch
+      `community`, `f7ea6ab3` + `5d6835fd`) — **migration `0009_classroom_leaderboard.sql`**
+      (`classrooms.show_leaderboard`, default on; the auto-init adds it too), then
+      an API image roll. New `GET /community/classrooms/{id}/leaderboard` ranks a
+      class's students by this week's minutes (members only; the teacher's switch is
+      `PATCH /classrooms/{id}` `{"show_leaderboard": false}`). `GET /users` (search),
+      `/users/{u}`, `/users/{u}/followers|following` and `/leaderboard` now need a
+      bearer token; an empty search lists nobody (the "newest members" browse is
+      gone); accounts not past the age gate (`consent_status != 'granted'`) are left
+      off search and the public boards; `/me` gains a private `consent_status`.
+      The client is forward-compatible — against the old image the class board just
+      reads "not available yet" and everything else keeps working.
+      *Verify:* `curl -s -o /dev/null -w '%{http_code}' https://api.jointentacle.com/v1/community/leaderboard`
+      → **401** (was 200, anonymous), and `migrate status` lists `0009` as applied.
 
 - [ ] **APNs push delivery — config, not code** (`TENTACLE_APNS_*`, see
       DEPLOY.md § Push notifications). Until the key/ids are in SSM and on the
@@ -160,6 +174,28 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
       model ignoring unknown keys.
       *Verify:* a signed-in `PATCH /v1/community/me` with `{"bio":"x","xp":999999}`
       → **200** with `bio` set and `xp` unchanged.
+
+- [ ] **Ornaments follow the bar's accidentals** (branch `karaoke`, commit "karaoke:
+      spell ornaments with the bar's accidentals") — API image only, no stack or
+      migration. Affects the LISTEN preview's note stream (`?ornaments=1`) only;
+      grading still sees one note per written ornament, so no report changes.
+      A trill/mordent/turn used to take its auxiliary from the key signature alone,
+      so a bar that had already sounded an E-flat still trilled D against E natural.
+      *Verify:* `GET /v1/scores/<a piece with a trill after a bar accidental>/notes?ornaments=1`
+      → the ornament's auxiliary carries the bar's accidental (e.g. `E-4`, ~311.1 Hz,
+      not `E4`/329.6); the same call without `ornaments=1` is unchanged.
+- [ ] **Listen preview: trills paced by the clock, grace notes sound** (branch
+      `karaoke`, commit "karaoke: pace trills by the clock and sound grace notes",
+      2026-08-29) — API image only. `?ornaments=true` used to spell a trill out as
+      fixed 32nds (at a slow tempo, a 3-notes-a-second wobble); it now runs at ~0.08 s
+      a note whatever the tempo. Grace notes (zero-length from music21, so they never
+      sounded — and in the GRADED stream they sat on their main note's beat and stole
+      its onset) now take their time from the note they lean on when listening, and
+      are left out of the graded stream.
+      *Verify:* `GET /v1/library/<source>/<id>/notes?ornaments=true` on a slow piece
+      with a trill (e.g. the BWV 1001 Adagio) → the trill's notes each have
+      `duration_beats * 60 / tempo_bpm ≈ 0.08`; without `ornaments=true` the response
+      has **no** `duration_beats: 0` notes (was: one per grace note).
 
 ## Keeping this file honest (both Claudes, both humans)
 

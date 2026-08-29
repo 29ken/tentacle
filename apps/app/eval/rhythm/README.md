@@ -41,6 +41,27 @@ Any `--set key=val` (keys of `DEFAULT_ONSET_CONFIG`) also works on
 `baseline`/`shift`, so a candidate config can be A/B'd end-to-end before
 changing the defaults in `onsets.ts`.
 
+## Synthetic takes — both engines on the same mistimed playing
+
+`run.sh synth <manifest.json> [--calibrate ontime]` grades takes minted by the
+server's `scripts/rhythm_matrix.py` — one piece rendered under known timing
+perturbations (uniformly fast/slow, accel./rit., a held or dropped beat, jitter,
+swing, late entries after rests, détaché, pp, noise, vibrato) — on their KNOWN
+click grid, with no `fitGrid`, because the app never fits: it grades against
+its own metronome. The driver runs the server's `/analyze` path on the same
+audio and writes both verdicts next to the truth under both definitions
+(`apps/server/tests/RHYTHM_MATRIX.md`). Run it from `apps/server`:
+
+```bash
+.venv/bin/python -m scripts.rhythm_matrix --out tests/RHYTHM_MATRIX.md [--verbose]
+```
+
+`--calibrate` measures each cue's delay on the on-click control take and grades
+every take with those instead of `CUE_DELAY_MS` — synthetic notes change pitch in
+one sample and attack in 20 ms, so the pitch cue sits ~70 ms from where a real
+bow puts it, while `attack` (−70) and the count-in clicks (−39) come out
+identical to the phone. Both sets are printed in the report.
+
 ## Timing calibration — where the constants come from
 
 A detected onset is not the note's start: each cue reads a different signal and
