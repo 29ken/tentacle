@@ -230,6 +230,18 @@ export function parsePlan(raw: string | null | undefined): PagePlan | null {
 }
 
 /**
+ * The stored arrangement for `scoreId`, WITHOUT checking it against the file.
+ *
+ * For callers that have not opened the PDF yet and only need to know whether this scan is
+ * arranged at all — the Library's share, deciding between handing over the file as it is and
+ * composing the arrangement. Anything that will actually render pages wants `planFor`, which
+ * refuses a plan the file cannot honour.
+ */
+export function storedPlanPages(scoreId: string): PlanPage[] | null {
+  return parsePlan(readLocal(planKey(scoreId)))?.pages ?? null;
+}
+
+/**
  * The plan to show `scoreId` with, checked against the file it is for.
  *
  * `sourceCount` is how many pages the file actually has: a plan naming a page beyond it cannot
@@ -250,6 +262,18 @@ export function savePlan(scoreId: string, pages: readonly PlanPage[], sourceCoun
     return;
   }
   writeLocal(planKey(scoreId), JSON.stringify({ pages: [...pages], at: Date.now() } satisfies PagePlan));
+}
+
+/**
+ * Carry an arrangement onto a copy of the scan.
+ *
+ * A duplicate of a re-arranged sheet has to open the way the sheet does — the copy is of what
+ * the player has, not of what the scanner produced. The bytes are identical, so the same plan
+ * resolves against them unchanged. Silent when there is nothing to carry.
+ */
+export function copyPlan(fromId: string, toId: string): void {
+  const raw = readLocal(planKey(fromId));
+  if (raw && parsePlan(raw)) writeLocal(planKey(toId), raw);
 }
 
 export function clearPlan(scoreId: string): void {

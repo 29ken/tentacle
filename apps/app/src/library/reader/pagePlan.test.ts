@@ -13,6 +13,8 @@ import {
   planSignature,
   remapBookmarks,
   savePlan,
+  storedPlanPages,
+  copyPlan,
   type PlanPage,
 } from "./pagePlan.ts";
 
@@ -217,6 +219,23 @@ describe("storage", () => {
   it("drops a nonsense crop but keeps the page it was on", () => {
     const raw = JSON.stringify({ pages: [{ src: 1, crop: { x: NaN, y: 0, w: 1, h: 1 } }], at: 5 });
     expect(parsePlan(raw)).toEqual({ pages: [{ src: 1 }], at: 5 });
+  });
+
+  it("reports a stored arrangement without needing the file", () => {
+    expect(storedPlanPages("hash")).toBeNull();
+    savePlan("hash", [{ src: 2 }, { src: 1 }], 2);
+    expect(storedPlanPages("hash")).toEqual([{ src: 2 }, { src: 1 }]);
+  });
+
+  it("carries an arrangement onto a copy, and copies nothing when there is none", () => {
+    copyPlan("hash", "copy");
+    expect(storedPlanPages("copy")).toBeNull();
+    savePlan("hash", [{ src: 3 }, { src: 1 }], 3);
+    copyPlan("hash", "copy");
+    expect(storedPlanPages("copy")).toEqual([{ src: 3 }, { src: 1 }]);
+    // The copy is its own from then on.
+    savePlan("hash", identityPlan(3), 3);
+    expect(storedPlanPages("copy")).toEqual([{ src: 3 }, { src: 1 }]);
   });
 
   it("clears on request", () => {
