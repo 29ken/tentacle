@@ -364,12 +364,17 @@ export const DRIFT_EMA = 0.3;
  * slot). Offsets themselves stay ABSOLUTE vs the metronome grid — only where
  * we look adapts — so a drifting take reads as steadily growing offsets and
  * summarizeTiming's trend can call it rushing/dragging.
+ *
+ * `cueDelay` is the per-cue detection lag to remove (CUE_DELAY_MS, the phone
+ * calibration); injectable so the eval harness can grade synthetic audio, whose
+ * cues sit at their own distances from the truth, without touching the app's.
  */
 export function matchOnsetTimings(
   tl: PlayTimeline,
   a4: number,
   onsets: readonly Onset[],
   clockMs = 0,
+  cueDelay: Readonly<Record<OnsetCue, number>> = CUE_DELAY_MS,
 ): (number | null)[] {
   const beatMs = 60000 / tl.bpm;
   const timings: (number | null)[] = tl.notes.map(() => null);
@@ -397,7 +402,7 @@ export function matchOnsetTimings(
       // search centre and the drift EMA too, not just the number reported.
       // `clockMs` is what this take's own count-in clicks said about the device
       // (clockCorrectionMs), 0 when they said nothing.
-      const offMs = onsets[j].beat * beatMs - startMs - CUE_DELAY_MS[onsets[j].cue] - clockMs;
+      const offMs = onsets[j].beat * beatMs - startMs - cueDelay[onsets[j].cue] - clockMs;
       if (offMs - driftMs > windowMs) break; // onsets are time-ordered
       if (offMs - driftMs < -windowMs) continue;
       if (
