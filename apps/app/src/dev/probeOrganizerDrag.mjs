@@ -158,7 +158,7 @@ const checked = (page) =>
     assert(ord.indexOf("p2") > 3, `p2 was carried down the document: now at index ${ord.indexOf("p2")}`);
   }
 
-  // D. a quick tap still selects (and a second tap clears it).
+  // D. a quick tap selects — but only in Select mode; browsing never ticks a page by accident.
   {
     await setScroll(page, 0);
     await page.waitForTimeout(100);
@@ -167,12 +167,22 @@ const checked = (page) =>
     await page.waitForTimeout(40);
     await touch("touchEnd");
     await page.waitForTimeout(150);
-    assert((await checked(page)).join() === "p4", "a quick tap selects the page");
+    assert((await checked(page)).length === 0, "a quick tap while browsing selects nothing");
+    await page.click('[aria-label="Select pages"]');
+    await page.waitForTimeout(100);
+    await touch("touchStart", r.cx, r.cy);
+    await page.waitForTimeout(40);
+    await touch("touchEnd");
+    await page.waitForTimeout(150);
+    assert((await checked(page)).join() === "p4", "in Select mode a quick tap selects the page");
     await touch("touchStart", r.cx, r.cy);
     await page.waitForTimeout(40);
     await touch("touchEnd");
     await page.waitForTimeout(150);
     assert((await checked(page)).length === 0, "tapping again clears it");
+    await page.click('[aria-label="Stop selecting"]');
+    await page.waitForTimeout(100);
+    assert((await page.locator('[aria-label="Select pages"]').count()) === 1, "Cancel leaves Select mode");
   }
 
   await browser.close();
@@ -224,11 +234,16 @@ const checked = (page) =>
   assert(ord.slice(0, 7).join(" ") === "p2 p3 p4 p5 p6 p1 p7", `order committed: ${ord.slice(0, 7).join(" ")}`);
   assert((await checked(page)).length === 0, "the drop did not toggle a selection");
 
-  // A plain click (no travel) still selects.
+  // A plain click (no travel) selects — once Select mode is on; browsing never ticks a page.
   const r2 = await rect(page, "p2");
   await page.mouse.click(r2.cx, r2.cy);
   await page.waitForTimeout(100);
-  assert((await checked(page)).join() === "p2", "a plain click selects");
+  assert((await checked(page)).length === 0, "a plain click while browsing selects nothing");
+  await page.click('[aria-label="Select pages"]');
+  await page.waitForTimeout(100);
+  await page.mouse.click(r2.cx, r2.cy);
+  await page.waitForTimeout(100);
+  assert((await checked(page)).join() === "p2", "in Select mode a plain click selects");
 
   await browser.close();
 }

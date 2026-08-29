@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  cropPx,
   drawMarksOnPage,
   ERASE_RADIUS_FRACTION,
   EXPORT_LONG_EDGE_PX,
@@ -11,11 +12,13 @@ import {
   inkPointsPx,
   inkStrokePx,
   inkWidthPx,
+  isFullPage,
   markPointPx,
   pageAspect,
   PEN_WIDTH_FRACTION,
   PIXEL_INK_SIMPLIFY_TOLERANCE,
   resolveExportPages,
+  resolveExportPlan,
   TEXT_SIZE_FRACTION,
   STAMP_ART,
   STAMP_HEIGHT_FRACTION,
@@ -697,6 +700,100 @@ describe("exportAnnotatedPdf", () => {
       [2, 3],
       [3, 3],
     ]);
+  });
+
+  // --- the organizer's plan: order, repeats, crops ----------------------------------
+
+  it("renders a plan's pages in plan order, repeats included, and reports progress against it", async () => {
+    const { src, rendered } = fakeSource(4);
+    const seen: [number, number][] = [];
+    const bytes = await exportAnnotatedPdf(doc([]), src, {
+      plan: [{ src: 3 }, { src: 1 }, { src: 1 }],
+      onProgress: (d, t) => seen.push([d, t]),
+    });
+    expect(rendered.map((r) => r.page)).toEqual([3, 1, 1]);
+    expect(latin1(bytes)).toContain("/Type /Pages /Count 3");
+    expect(seen).toEqual([
+      [1, 3],
+      [2, 3],
+      [3, 3],
+    ]);
+  });
+
+  it("draws the marks on the FULL page, then cuts the crop out and encodes the cut", async () => {
+    const cuts: { x: number; y: number; width: number; height: number }[] = [];
+    const fulls: ExportCanvas[] = [];
+    const { ctx, calls } = fakeCtx();
+    const src: ExportPageSource = {
+      pageCount: 1,
+      pageSize: async () => ({ width: 612, height: 792 }),
+      renderPage: async (_n, px) => {
+        const c: ExportCanvas = { width: px.width, height: px.height, getContext: () => ctx };
+        fulls.push(c);
+        return c;
+      },
+      cropPage: async (_c, rect) => {
+        cuts.push(rect);
+        // The cut surface has no context of its own — nothing may be drawn on it after the cut.
+        return { width: rect.width, height: rect.height, getContext: () => null };
+      },
+      encodeJpeg: async () => fakeJpeg(0x77),
+    };
+    const bytes = await exportAnnotatedPdf(doc([stamp(0, 0.5, 0.5, "finger1")]), src, {
+      plan: [{ src: 1, crop: { x: 0.25, y: 0.25, w: 0.5, h: 0.5 } }],
+    });
+    const box = exportPageSize(612, 792);
+    // The stamp was drawn at the full page's coordinates…
+    expect(opsOf(calls, "fillText").map((a) => [a[0], a[1], a[2]])).toEqual([["1", box.width * 0.5, box.height * 0.5]]);
+    // …the cut was taken at the crop's pixel rectangle of that page…
+    expect(cuts).toEqual([cropPx(box, { x: 0.25, y: 0.25, w: 0.5, h: 0.5 })]);
+    // …and the file declares the CUT's size, not the page's. The full surface was released.
+    expect(latin1(bytes)).toContain(`/Width ${cuts[0]?.width} /Height ${cuts[0]?.height}`);
+    expect(fulls[0]?.width).toBe(0);
+  });
+
+  it("throws when a plan page is cropped and the source cannot crop", async () => {
+    const { src } = fakeSource(1);
+    await expect(
+      exportAnnotatedPdf(doc([]), src, { plan: [{ src: 1, crop: { x: 0, y: 0, w: 0.5, h: 0.5 } }] }),
+    ).rejects.toThrow(/cannot crop/);
+  });
+
+  it("resolveExportPlan: the bare page list when there is no plan, whole document by default", () => {
+    expect(resolveExportPlan(undefined, undefined, 2)).toEqual([{ src: 1 }, { src: 2 }]);
+    expect(resolveExportPlan(undefined, [2], 2)).toEqual([{ src: 2 }]);
+  });
+
+  it("resolveExportPlan: keeps order and repeats, drops a whole-page crop, copies a real one", () => {
+    const plan = resolveExportPlan(
+      [{ src: 2, crop: { x: 0.0001, y: 0, w: 1, h: 0.9995 } }, { src: 2, crop: { x: 0.1, y: 0.2, w: 0.5, h: 0.6 } }, { src: 1 }],
+      undefined,
+      2,
+    );
+    expect(plan).toEqual([{ src: 2 }, { src: 2, crop: { x: 0.1, y: 0.2, w: 0.5, h: 0.6 } }, { src: 1 }]);
+  });
+
+  it("resolveExportPlan: throws on an empty plan, a page outside the document, a crop outside the page", () => {
+    expect(() => resolveExportPlan([], undefined, 3)).toThrow(/no pages/);
+    expect(() => resolveExportPlan([{ src: 4 }], undefined, 3)).toThrow(/outside 1\.\.3/);
+    expect(() => resolveExportPlan([{ src: 0 }], undefined, 3)).toThrow(/outside/);
+    expect(() => resolveExportPlan([{ src: 1, crop: { x: 0.6, y: 0, w: 0.5, h: 1 } }], undefined, 3)).toThrow(/crop/);
+    expect(() => resolveExportPlan([{ src: 1, crop: { x: 0, y: 0, w: 0, h: 1 } }], undefined, 3)).toThrow(/crop/);
+    expect(() => resolveExportPlan([{ src: 1, crop: { x: NaN, y: 0, w: 1, h: 1 } }], undefined, 3)).toThrow(/crop/);
+  });
+
+  it("isFullPage: a nudged handle is not a crop; a real trim is", () => {
+    expect(isFullPage(undefined)).toBe(true);
+    expect(isFullPage({ x: 0, y: 0, w: 1, h: 1 })).toBe(true);
+    expect(isFullPage({ x: 0.0005, y: 0.0005, w: 0.9995, h: 0.9995 })).toBe(true);
+    expect(isFullPage({ x: 0.05, y: 0, w: 0.9, h: 1 })).toBe(false);
+  });
+
+  it("cropPx: rounds to device pixels, never empty, never past the surface", () => {
+    expect(cropPx({ width: 1000, height: 2000 }, { x: 0.25, y: 0.1, w: 0.5, h: 0.5 })).toEqual({ x: 250, y: 200, width: 500, height: 1000 });
+    // A crop that rounds past the edge is clamped to what the page has.
+    expect(cropPx({ width: 10, height: 10 }, { x: 0.96, y: 0.96, w: 0.04, h: 0.04 })).toEqual({ x: 10 - 1, y: 10 - 1, width: 1, height: 1 });
+    expect(cropPx({ width: 10, height: 10 }, { x: 0.5, y: 0.5, w: 0.5, h: 0.5 })).toEqual({ x: 5, y: 5, width: 5, height: 5 });
   });
 
   it("throws on a zero-page document instead of writing a file nothing can open", async () => {

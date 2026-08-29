@@ -1,13 +1,9 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
+import { isFullPage, type PageCrop } from "../annot/exportPdf.ts";
 
-/** A normalised crop rectangle, all in 0..1 of the page. */
-export interface CropRect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
+/** A normalised crop rectangle, all in 0..1 of the page. The plan's own `PageCrop`. */
+export type CropRect = PageCrop;
 
 type Handle = "move" | "nw" | "ne" | "sw" | "se" | null;
 
@@ -15,37 +11,77 @@ const MIN = 0.08; // smallest crop, as a fraction of the page — a sliver is ne
 
 const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
 
+const FULL: CropRect = { x: 0, y: 0, w: 1, h: 1 };
+
 /**
- * A Photos-style crop editor for one page. The page fills the frame; a crop rectangle with
+ * A Photos-style crop editor over one page. The page fills the frame; a crop rectangle with
  * corner handles sits over it, everything outside it dimmed. Drag the interior to move it, a
- * corner to resize. On confirm it hands back a normalised rect — PdfReader bakes it into a copy.
+ * corner to resize. It edits nothing itself: Apply hands the rectangle back to the organizer,
+ * which puts it on every selected page — one rectangle for a run of pages is the common case
+ * (a scan's margins are the same on every page) and it is what the organizer's selection is
+ * for. The organizer then bakes it into whatever it outputs.
  *
  * The crop is stored 0..1 of the page, so it is resolution- and device-independent by
  * construction (the same reasoning pixel anchors use in exportPdf.ts).
  */
 export function CropEditor({
   page,
+  count,
+  initial,
   renderPreview,
-  onExport,
+  onApply,
   onClose,
 }: {
+  /** The page shown, 1-based — the first of the selection. */
   page: number;
+  /** How many pages the rectangle will be applied to (the whole selection). */
+  count: number;
+  /** The crop already on `page`, so re-opening the editor starts from it rather than from scratch. */
+  initial?: CropRect;
   renderPreview: (n: number) => Promise<string | null>;
-  onExport: (
-    crop: CropRect,
-    scope: "page" | "document",
-    mode: "share" | "library",
-    onProgress: (done: number, total: number) => void,
-  ) => Promise<string>;
+  /** Hand back the rectangle — or `undefined` when it keeps the whole page (a crop removed). */
+  onApply: (crop: CropRect | undefined) => void;
   onClose: () => void;
 }) {
   const [url, setUrl] = useState<string | null>(null);
   const [aspect, setAspect] = useState(3 / 4); // w/h, updated from the loaded image
-  const [rect, setRect] = useState<CropRect>({ x: 0, y: 0, w: 1, h: 1 });
-  const [status, setStatus] = useState<string | null>(null);
-  const [busy, setBusy] = useState<{ done: number; total: number } | null>(null);
+  const [rect, setRect] = useState<CropRect>(() => (initial && !isFullPage(initial) ? { ...initial } : FULL));
+  const [stage, setStage] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ handle: Handle; start: CropRect; px: number; py: number } | null>(null);
+
+  /**
+   * Measure the stage, and size the page frame in PIXELS from it.
+   *
+   * WHY NOT CSS: the frame used to be a flex item with only `aspect-ratio` + `max-width/height:
+   * 100%`, and its one child (the page image) is absolutely positioned — so it had no content
+   * to be sized by and laid out at 0×0 in both engines. Everything downstream divides by that
+   * box: the crop rectangle drew at zero size, and a drag computed `(clientX - left) / 0`, i.e.
+   * a NaN rectangle. Measuring the stage and giving the frame real numbers is what makes the
+   * editor exist at all, and it also makes the frame EXACTLY the letterboxed image, so the
+   * drag maths below is against the picture the user is actually looking at.
+   */
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = (): void => {
+      const r = el.getBoundingClientRect();
+      setStage((prev) => (prev.w === r.width && prev.h === r.height ? prev : { w: r.width, h: r.height }));
+    };
+    measure();
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+    ro?.observe(el);
+    window.addEventListener("resize", measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, []);
+
+  /** The page, letterboxed into the stage at its own aspect — the frame's size, in pixels. */
+  const frameW = Math.max(0, Math.min(stage.w, stage.h * aspect));
+  const frameH = aspect > 0 ? frameW / aspect : 0;
 
   useEffect(() => {
     let cancelled = false;
@@ -61,15 +97,17 @@ export function CropEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page]);
 
-  /** The letterboxed image box within the frame, in client pixels. */
+  /**
+   * The page image's box in client pixels — the frame itself, which is sized to exactly that.
+   * Null while it has no size: a drag against a zero-width box is a division by zero, and the
+   * NaN rectangle it produces travels all the way into the export as an unusable crop.
+   */
   const imageBox = (): { left: number; top: number; w: number; h: number } | null => {
     const el = frameRef.current;
     if (!el) return null;
     const r = el.getBoundingClientRect();
-    const scale = Math.min(r.width / aspect, r.height);
-    const w = aspect * scale;
-    const h = scale;
-    return { left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, w, h };
+    if (!(r.width > 0) || !(r.height > 0)) return null;
+    return { left: r.left, top: r.top, w: r.width, h: r.height };
   };
 
   const onHandleDown = (e: ReactPointerEvent, handle: Handle): void => {
@@ -88,7 +126,7 @@ export function CropEditor({
   const onMove = (e: ReactPointerEvent): void => {
     const d = dragRef.current;
     const box = imageBox();
-    if (!d || !box) return;
+    if (!d || !box || !Number.isFinite(d.px) || !Number.isFinite(d.py)) return;
     e.preventDefault();
     const nx = (e.clientX - box.left) / box.w;
     const ny = (e.clientY - box.top) / box.h;
@@ -124,42 +162,34 @@ export function CropEditor({
     dragRef.current = null;
   };
 
-  const reset = (): void => setRect({ x: 0, y: 0, w: 1, h: 1 });
-
-  const run = async (scope: "page" | "document", mode: "share" | "library"): Promise<void> => {
-    setStatus(null);
-    setBusy({ done: 0, total: 1 });
-    try {
-      const msg = await onExport(rect, scope, mode, (done, total) => setBusy({ done, total }));
-      setStatus(msg);
-    } catch (err) {
-      setStatus(err instanceof Error ? `Failed: ${err.message}` : "Crop failed");
-    } finally {
-      setBusy(null);
-    }
-  };
+  const reset = (): void => setRect(FULL);
 
   // Percent geometry for the on-screen crop box (relative to the letterboxed image, which the
   // inner element matches via the same aspect ratio).
   const pct = (v: number): string => `${v * 100}%`;
-  const cropped = rect.w < 0.999 || rect.h < 0.999 || rect.x > 0.001 || rect.y > 0.001;
+  const cropped = !isFullPage(rect);
+  const title = count > 1 ? `Crop ${count} pages` : `Crop page ${page}`;
 
   return createPortal(
     <div style={sheetStyle}>
       <div style={headerStyle}>
-        <button style={ghostBtnStyle} onClick={onClose} aria-label="Cancel">
+        <button style={ghostBtnStyle} onClick={onClose} aria-label="Cancel crop">
           Cancel
         </button>
-        <span style={headerTitleStyle}>Crop page {page}</span>
+        <span style={headerTitleStyle}>{title}</span>
         <button style={ghostBtnStyle} onClick={reset} disabled={!cropped}>
           Reset
         </button>
       </div>
 
-      <div style={stageStyle}>
+      {count > 1 && (
+        <p style={tipStyle}>Showing page {page}. The same rectangle is applied to all {count} selected pages.</p>
+      )}
+
+      <div ref={stageRef} style={stageStyle}>
         <div
           ref={frameRef}
-          style={{ ...frameStyle, aspectRatio: `${aspect}` }}
+          style={{ ...frameStyle, width: frameW, height: frameH }}
           onPointerMove={onMove}
           onPointerUp={onUp}
           onPointerCancel={onUp}
@@ -189,6 +219,7 @@ export function CropEditor({
 
           {/* The crop box: move by its interior, resize by a corner. */}
           <div
+            data-crop-box
             style={{
               ...cropBoxStyle,
               left: pct(rect.x),
@@ -198,24 +229,19 @@ export function CropEditor({
             }}
             onPointerDown={(e) => onHandleDown(e, "move")}
           >
-            <span style={{ ...handleStyle, top: -handleR, left: -handleR }} onPointerDown={(e) => onHandleDown(e, "nw")} />
-            <span style={{ ...handleStyle, top: -handleR, right: -handleR }} onPointerDown={(e) => onHandleDown(e, "ne")} />
-            <span style={{ ...handleStyle, bottom: -handleR, left: -handleR }} onPointerDown={(e) => onHandleDown(e, "sw")} />
-            <span style={{ ...handleStyle, bottom: -handleR, right: -handleR }} onPointerDown={(e) => onHandleDown(e, "se")} />
+            <span data-crop-handle="nw" style={{ ...handleStyle, top: -handleR, left: -handleR }} onPointerDown={(e) => onHandleDown(e, "nw")} />
+            <span data-crop-handle="ne" style={{ ...handleStyle, top: -handleR, right: -handleR }} onPointerDown={(e) => onHandleDown(e, "ne")} />
+            <span data-crop-handle="sw" style={{ ...handleStyle, bottom: -handleR, left: -handleR }} onPointerDown={(e) => onHandleDown(e, "sw")} />
+            <span data-crop-handle="se" style={{ ...handleStyle, bottom: -handleR, right: -handleR }} onPointerDown={(e) => onHandleDown(e, "se")} />
           </div>
         </div>
       </div>
 
       <div style={actionsStyle}>
-        <button style={actionBtnStyle} disabled={!!busy} onClick={() => void run("page", "share")}>
-          Share cropped page
-        </button>
-        <button style={primaryBtnStyle} disabled={!!busy} onClick={() => void run("document", "library")}>
-          {busy ? `Saving ${busy.done}/${busy.total}` : "Save cropped copy"}
+        <button style={primaryBtnStyle} onClick={() => onApply(cropped ? rect : undefined)}>
+          {count > 1 ? `Apply to ${count} pages` : "Apply"}
         </button>
       </div>
-
-      {status && <p style={statusStyle}>{status}</p>}
     </div>,
     document.body,
   );
@@ -227,7 +253,8 @@ const handleR = 11;
 const sheetStyle: CSSProperties = {
   position: "fixed",
   inset: 0,
-  zIndex: 1100,
+  // Above the organizer (1100), which is what opens it.
+  zIndex: 1110,
   background: "#000",
   color: "#fff",
   display: "flex",
@@ -245,6 +272,14 @@ const headerStyle: CSSProperties = {
 
 const headerTitleStyle: CSSProperties = { flex: "1 1 auto", textAlign: "center", fontWeight: 600, fontSize: 16 };
 
+const tipStyle: CSSProperties = {
+  margin: 0,
+  padding: "0 14px",
+  fontSize: 12,
+  color: "rgba(255,255,255,.5)",
+  textAlign: "center",
+};
+
 const stageStyle: CSSProperties = {
   flex: "1 1 auto",
   minHeight: 0,
@@ -254,10 +289,12 @@ const stageStyle: CSSProperties = {
   padding: 16,
 };
 
+// Sized in PIXELS by the component (see the stage measurement) — deliberately NOT by
+// `aspect-ratio` + percentage maxima, which collapse to 0×0 around an absolutely-positioned
+// child and take the whole editor's geometry with them.
 const frameStyle: CSSProperties = {
   position: "relative",
-  maxWidth: "100%",
-  maxHeight: "100%",
+  flex: "0 0 auto",
   touchAction: "none",
   userSelect: "none",
   WebkitUserSelect: "none",
@@ -314,21 +351,16 @@ const actionsStyle: CSSProperties = {
   flexWrap: "wrap",
 };
 
-const actionBtnStyle: CSSProperties = {
-  padding: "10px 16px",
-  borderRadius: 10,
-  border: "1px solid rgba(255,255,255,.25)",
-  background: "transparent",
-  color: "#fff",
-  fontSize: 14,
-  cursor: "pointer",
-};
-
 const primaryBtnStyle: CSSProperties = {
-  ...actionBtnStyle,
+  flex: "1 1 auto",
+  padding: "11px 16px",
+  borderRadius: 10,
   border: "none",
   background: "#4c9aff",
+  color: "#fff",
+  fontSize: 15,
   fontWeight: 600,
+  cursor: "pointer",
 };
 
 const ghostBtnStyle: CSSProperties = {
@@ -340,12 +372,4 @@ const ghostBtnStyle: CSSProperties = {
   fontSize: 15,
   fontWeight: 600,
   cursor: "pointer",
-};
-
-const statusStyle: CSSProperties = {
-  margin: 0,
-  padding: "0 14px 10px",
-  fontSize: 13,
-  color: "rgba(255,255,255,.75)",
-  textAlign: "center",
 };
