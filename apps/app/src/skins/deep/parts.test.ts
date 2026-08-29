@@ -34,6 +34,24 @@ describe("Inky's face, as parts", () => {
     for (const o of COSMETIC_PARTS) expect(partThumb("cos", o.id)).toBeTruthy();
   });
 
+  it("shows the drawn art in the tile for the parts that are cut from his render", () => {
+    // What he WEARS and what the TILE shows are different pictures for his own
+    // three. The cut is only as big as the paint and is padded to sit on his
+    // anchor; a 46px tile wants the drawn art, which is bigger and tight.
+    const worn = (key: string, f = DEFAULT_LOOK) => faceLayers(f).find((l) => l.key === key)!.src;
+    expect(partThumb("eye", DEFAULT_FACE.eyes)).not.toBe(worn("eye-l"));
+    expect(partThumb("mouth", DEFAULT_FACE.mouth)).not.toBe(worn("mouth"));
+    expect(partThumb("cheek", DEFAULT_FACE.cheeks)).not.toBe(worn("cheek-l"));
+
+    // everything else has one picture, and the tile must be it
+    for (const e of EYE_PARTS.filter((o) => o.id !== DEFAULT_FACE.eyes))
+      expect(partThumb("eye", e.id)).toBe(worn("eye-l", { ...DEFAULT_LOOK, eyes: e.id }));
+    for (const m of MOUTH_PARTS.filter((o) => o.id !== DEFAULT_FACE.mouth))
+      expect(partThumb("mouth", m.id)).toBe(worn("mouth", { ...DEFAULT_LOOK, mouth: m.id }));
+    for (const c of CHEEK_PARTS.filter((o) => o.id !== DEFAULT_FACE.cheeks))
+      expect(partThumb("cheek", c.id)).toBe(worn("cheek-l", { ...DEFAULT_LOOK, cheeks: c.id }));
+  });
+
   it("draws every eye, mouth and cheek pair without a missing sprite", () => {
     for (const e of EYE_PARTS)
       for (const m of MOUTH_PARTS)

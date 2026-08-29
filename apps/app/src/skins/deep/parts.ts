@@ -432,7 +432,21 @@ export function faceLayers(f: Face): PartLayer[] {
   return out;
 }
 
-/** One part on its own, for the picker's thumbnails. */
+/**
+ * One part on its own, for the picker's thumbnails.
+ *
+ * WHAT HE WEARS AND WHAT THE TILE SHOWS ARE DIFFERENT PICTURES (Ken,
+ * 2026-08-28). His own three parts are cut out of his render, which is exactly
+ * right on his face and wrong in a tile: a cut is only as big as the paint —
+ * the gold dot is 48px — and it carries transparent padding, because it is
+ * framed to sit centred on his anchor rather than to fill a square. A tile is
+ * 46px CSS, which is 138 on a phone. The drawn art the cuts replaced is
+ * bigger, cropped tight and cleaner, so the picker goes on showing that.
+ *
+ * A lookup rather than a table of ids: a nicer tile for any part is then just
+ * a file to drop in, and everything without one falls back to what it wears.
+ */
 export function partThumb(kind: "eye" | "mouth" | "cheek" | "hat" | "cos", id: string): string {
-  return sprite(kind === "eye" || kind === "cheek" ? `pt-${kind}-${id}-l` : `pt-${kind}-${id}`);
+  const name = kind === "eye" || kind === "cheek" ? `${kind}-${id}-l` : `${kind}-${id}`;
+  return SPRITES[`./img/pt-thumb-${name}.webp`] ?? sprite(`pt-${name}`);
 }
