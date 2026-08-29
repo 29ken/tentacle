@@ -172,13 +172,49 @@ export function earnedGlimmers(totals: StudioTotals): number {
   return out;
 }
 
-/** What the unlocked set cost — the only half of the ledger we store. */
+/**
+ * What one draw from the Hatchery costs.
+ *
+ * Glimmers are now the app's ONE purse: accessories are no longer sold, so the
+ * only thing practice buys is a draw. That is what the shop's prices used to
+ * do, and what they still do is set RARITY (see rarityOf) — a 90-glimmer crown
+ * is Legendary because it was always the dearest thing on the shelf.
+ */
+export const PULL_COST = 160;
+
+/**
+ * Ten draws. Never a discount: `TEN_COST === 10 * PULL_COST` is what keeps
+ * `spentOnDraws === PULL_COST * won.length` true, and that identity is the
+ * whole reason the purse can be derived rather than banked.
+ */
+export const TEN_COST = PULL_COST * 10;
+
+/** What the unlocked set cost.
+ *
+ *  Accessories can no longer be bought, so this set no longer grows — but it is
+ *  NOT zero for a player who bought things while the shop existed, and those
+ *  glimmers must stay spent. Refunding them retroactively would hand a veteran
+ *  a fistful of free draws for having shopped before the rules changed. */
 export function spentGlimmers(unlocked: string[]): number {
   return unlocked.reduce((n, id) => n + priceOf(id), 0);
 }
 
-export function balanceOf(totals: StudioTotals, unlocked: string[]): number {
-  return earnedGlimmers(totals) - spentGlimmers(unlocked);
+/**
+ * What the Hatchery has taken.
+ *
+ * One draw, one part you did not own, so the receipt IS the collection:
+ * `PULL_COST * won.length`. A list unions cleanly across devices where a
+ * running total cannot, which is what lets the purse stay derived.
+ */
+export function spentOnDraws(won: string[]): number {
+  return PULL_COST * won.length;
+}
+
+/** Earned, less what was bought back when buying existed, less what has been
+ *  drawn. Never below zero: a shortened restore window can only shrink the
+ *  earn side, and a purse cannot go into debt. */
+export function balanceOf(totals: StudioTotals, unlocked: string[], won: string[] = []): number {
+  return Math.max(0, earnedGlimmers(totals) - spentGlimmers(unlocked) - spentOnDraws(won));
 }
 
 /**
@@ -188,8 +224,8 @@ export function balanceOf(totals: StudioTotals, unlocked: string[]): number {
  * hide. Never below zero: dial in less than has already been spent and the
  * answer is an empty purse, not a debt.
  */
-export function forcedBalance(dialled: number, unlocked: string[]): number {
-  return Math.max(0, dialled - spentGlimmers(unlocked));
+export function forcedBalance(dialled: number, unlocked: string[], won: string[] = []): number {
+  return Math.max(0, dialled - spentGlimmers(unlocked) - spentOnDraws(won));
 }
 
 interface Wallet {

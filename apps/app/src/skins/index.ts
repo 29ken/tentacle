@@ -19,8 +19,11 @@ export type SkinId = Exclude<Skin, "classic">;
 
 export interface HeroProps {
   stats: HeroStats;
-  /** The Deep's hero: tapping the water around the creature opens the den. */
+  /** The Deep's hero: tapping the water around the creature. */
   onSea?: () => void;
+  /** The Deep's hero: tapping the creature ITSELF. When given it replaces the
+   *  poke — he goes somewhere instead of swimming. */
+  onTap?: () => void;
   /** Index into the hours milestone ladder (0 = nothing earned yet). */
   tier: number;
   /** The player just finished a graded run — greet it (The Deep celebrates). */

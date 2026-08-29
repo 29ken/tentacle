@@ -75,7 +75,7 @@ export function HatcheryDoor({
       {/* the purse, where a gacha screen puts it */}
       <div className="hxb-top">
         <span className="hxb-purse">
-          <span aria-hidden="true">★</span> {h.stars}
+          <span aria-hidden="true">✦</span> {h.glimmers}
         </span>
       </div>
 
@@ -183,16 +183,16 @@ export function HatcheryDoor({
         <div className="hxb-actions">
           <button className="hxb-draw" disabled={!h.canPull} onClick={() => go(h.pull())}>
             <span className="hxb-draw-n">Draw once</span>
-            <span className="hxb-draw-cost">{h.cost}★</span>
+            <span className="hxb-draw-cost">{h.cost}</span>
           </button>
           <button className="hxb-draw is-ten" disabled={!h.canPullTen} onClick={() => go(h.pullTen())}>
             <span className="hxb-draw-n">{h.tenSize < 10 ? `Draw the last ${h.tenSize}` : "Draw ten"}</span>
-            <span className="hxb-draw-cost">{h.tenSize < 10 ? h.tenSize : h.tenCost}★</span>
+            <span className="hxb-draw-cost">{h.tenSize < 10 ? h.tenSize * h.cost : h.tenCost}</span>
           </button>
         </div>
       )}
       {!h.canPull && !h.complete && (
-        <p className="hxb-short">A day at the instrument is a star. Fifteen minutes earns it.</p>
+        <p className="hxb-short">Practice earns glimmers. Fifteen minutes a day is twenty, and every further stretch pays more.</p>
       )}
 
       <details className="hxb-odds">

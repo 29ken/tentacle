@@ -87,7 +87,6 @@ function localSnapshot(): PracticeSnapshot {
         encounterSeen: d.encounterSeen,
         eggArrived: d.eggArrived,
         grownTo: d.grownTo,
-        hatcheryFrom: d.hatcheryFrom,
       },
       awards: {
         initialized: a.initialized,

@@ -67,8 +67,8 @@ export const TOUR_STEPS: TourStep[] = [
   {
     id: "community",
     target: "nav-community",
-    title: "Play with others",
-    body: "Share what you're working on, see what other players post, and join a classroom if your teacher runs one.",
+    title: "Your class and your friends",
+    body: "Join your teacher's class to get assignments and turn in homework, and see how your friends' practice week is going.",
   },
   {
     id: "account",

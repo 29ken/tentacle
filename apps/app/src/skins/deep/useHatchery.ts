@@ -16,13 +16,13 @@ import {
   type BannerId,
 } from "./banners.ts";
 import { ownedSet, roll, sinceLegendary, toPity, useGacha, type Draw, type Rarity } from "./gacha.ts";
-import { useGlimmers } from "./glimmers.ts";
-import { PULL_COST, TEN_COST } from "./stars.ts";
-import { currentStars, useStarBalance } from "./useStarBalance.ts";
+import { PULL_COST, TEN_COST, useGlimmers } from "./glimmers.ts";
+import { currentGlimmers, useGlimmerBalance } from "./useGlimmerBalance.ts";
 
 export interface Hatchery {
   banner: Banner;
-  stars: number;
+  /** Glimmers on hand — the app's one purse. */
+  glimmers: number;
   cost: number;
   tenCost: number;
   /** How many the ten button will actually draw and charge for. */
@@ -49,23 +49,23 @@ export interface Hatchery {
  *
  * The purse is read authoritatively here rather than taken from the value the
  * button was rendered with, and the loop stops the moment the banner runs dry —
- * so a ten against three remaining parts charges three stars, not ten.
+ * so a ten against three remaining parts charges for three, not ten.
  */
 export function drawRun(bannerId: BannerId, n: number): Draw[] {
   const b = BANNERS[bannerId];
-  let stars = currentStars();
+  let purse = currentGlimmers();
   const g = useGacha.getState();
   const owned = ownedSet(useGlimmers.getState().unlocked, g.won);
   let since = sinceLegendary(g.won);
   const out: Draw[] = [];
   const gained: string[] = [];
-  for (let i = 0; i < n && stars >= PULL_COST; i++) {
+  for (let i = 0; i < n && purse >= PULL_COST; i++) {
     const got = roll(Math.random, b, owned, since);
     if (!got) break; // banner complete — nothing charged
     owned.add(got.key);
     gained.push(got.key);
     since = got.rarity === "legendary" ? 0 : since + 1;
-    stars -= PULL_COST;
+    purse -= PULL_COST;
     out.push(got);
   }
   if (gained.length > 0) useGacha.getState().grant(gained); // ONE write
@@ -73,7 +73,7 @@ export function drawRun(bannerId: BannerId, n: number): Draw[] {
 }
 
 export function useHatchery(id: BannerId): Hatchery {
-  const stars = useStarBalance();
+  const purse = useGlimmerBalance();
   const won = useGacha((s) => s.won);
   const unlocked = useGlimmers((s) => s.unlocked);
 
@@ -87,7 +87,7 @@ export function useHatchery(id: BannerId): Hatchery {
 
   return {
     banner,
-    stars,
+    glimmers: purse,
     cost: PULL_COST,
     tenCost: TEN_COST,
     tenSize,
@@ -100,8 +100,8 @@ export function useHatchery(id: BannerId): Hatchery {
     otherComplete: isComplete(twin, owned),
     // A button that does nothing on tap never exists: when the banner is
     // complete the buttons are replaced, not left enabled and inert.
-    canPull: !complete && stars >= PULL_COST,
-    canPullTen: !complete && tenSize > 1 && stars >= tenSize * PULL_COST,
+    canPull: !complete && purse >= PULL_COST,
+    canPullTen: !complete && tenSize > 1 && purse >= tenSize * PULL_COST,
     toPity: toPity(won),
     guaranteePayableHere: left.legendary > 0,
     pull: () => drawRun(id, 1),

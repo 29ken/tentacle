@@ -18,6 +18,20 @@
  *
  * Split out of Hatchery.tsx so the door and the cinematic stop sharing one
  * file: the door is a form, this is a timeline.
+ *
+ * THE WATER IS A PLACE, not a backdrop. A camera pushes in across the charge
+ * and three parallax planes move at different rates behind and in front of the
+ * shell; a surface hangs far above, murk breathes, a caustic net drifts, and
+ * marine snow falls in three depth buckets — all of it already mid-motion on
+ * the first frame, because a particle field that switches on at t=0 is the
+ * clearest "this is CSS" tell there is.
+ *
+ * Every tier now spends its BACK half on the payoff. The tell used to land at
+ * 76% of a common and 53% of a legendary; it now lands at 50% and 42%. The
+ * charge got SHORTER at every tier — it is anticipation carrying no
+ * information — and the rise absorbed the difference. Common gains a rise it
+ * never had: on the tier that fires eight times in ten, the card used to mount
+ * the frame the hinge ended, so the child never saw what came out of the egg.
  */
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
@@ -40,12 +54,14 @@ import { useInkyLook } from "./useInkyLook.ts";
  *
  * The six beat lengths are handed to CSS as custom properties beside
  * --hx-color, so the timeline IS the durations and no rule hardcodes a number.
- * Time to card: common 1600 · rare 2420 · epic 4080 · legendary 5820 ms.
+ * Time to card: common 2680 · rare 3320 · epic 5450 · legendary 7550 ms.
  */
 export interface TierLook {
   label: string;
   color: string;
   rays: number;
+  /** The vent on the break — a sealed shell letting its trapped gas go. */
+  bubbles: number;
   pillar: boolean;
   flash: boolean;
   /** Whether the payoff is Inky wearing it rather than the part sprite. */
@@ -60,20 +76,24 @@ export interface TierLook {
 
 export const LOOK: Record<Rarity, TierLook> = {
   common: {
-    label: "Common", color: "#3fe0c8", rays: 0, pillar: false, flash: false, inky: false,
-    descend: 0, charge: 800, commit: 420, hold: 0, open: 380, rise: 0,
+    label: "Common", color: "#3fe0c8", rays: 0, bubbles: 8,
+    pillar: false, flash: false, inky: false,
+    descend: 0, charge: 700, commit: 640, hold: 0, open: 720, rise: 620,
   },
   rare: {
-    label: "Rare", color: "#6aa8ff", rays: 6, pillar: false, flash: false, inky: false,
-    descend: 0, charge: 1000, commit: 560, hold: 0, open: 440, rise: 420,
+    label: "Rare", color: "#6aa8ff", rays: 5, bubbles: 11,
+    pillar: false, flash: false, inky: false,
+    descend: 0, charge: 850, commit: 720, hold: 0, open: 800, rise: 950,
   },
   epic: {
-    label: "Epic", color: "#8b7cf0", rays: 12, pillar: true, flash: false, inky: true,
-    descend: 900, charge: 1100, commit: 700, hold: 0, open: 560, rise: 820,
+    label: "Epic", color: "#8b7cf0", rays: 9, bubbles: 14,
+    pillar: true, flash: false, inky: true,
+    descend: 950, charge: 950, commit: 820, hold: 600, open: 880, rise: 1250,
   },
   legendary: {
-    label: "Legendary", color: "#e2b256", rays: 20, pillar: true, flash: true, inky: true,
-    descend: 1200, charge: 1200, commit: 700, hold: 900, open: 620, rise: 1200,
+    label: "Legendary", color: "#e2b256", rays: 14, bubbles: 16,
+    pillar: true, flash: true, inky: true,
+    descend: 1250, charge: 1050, commit: 900, hold: 1600, open: 950, rise: 1800,
   },
 };
 
@@ -82,9 +102,9 @@ const RANK: Record<Rarity, number> = { common: 0, rare: 1, epic: 2, legendary: 3
 /** Mid-run reveals play at this fraction of their full timeline, and drop the
  *  descent and the held silence entirely. One scalar, so the tier table stays
  *  one row per rarity. */
-const PACE_BRIEF = 0.6;
+const PACE_BRIEF = 0.44;
 /** How long a mid-run card sits before it advances itself. */
-const CARD_DWELL_BRIEF = 400;
+const CARD_DWELL_BRIEF = 220;
 /** Reduced motion: every beat still fires, only the timings collapse. */
 const CALM_MS = { start: 0, end: 90, open: 150, card: 260 };
 
@@ -126,12 +146,150 @@ function Rays({ n, color }: { n: number; color: string }) {
   );
 }
 
-/** Nine dots of silt on the landing. Silt falls; it is never confetti. */
+/** Marine snow — three depth buckets, deterministic, mid-flight at mount.
+ *  Uniform particles read as confetti; contrast falls with distance BEFORE
+ *  brightness does, so far flakes are small, dim, slow and SHARP. Every flake
+ *  carries a NEGATIVE animation-delay so the field is never seen to start.
+ *  The strides are irrationals, so there is no Math.random anywhere in here. */
+const SNOW = [
+  { cls: "hx-snow-far", n: 10, size: 1.4, op: 0.26, fall: 26, sway: 7.5 },
+  { cls: "hx-snow-mid", n: 8, size: 2.2, op: 0.42, fall: 16, sway: 5.3 },
+  { cls: "hx-snow-near", n: 4, size: 3.4, op: 0.58, fall: 9.5, sway: 3.7 },
+] as const;
+
+function Snow({ bucket }: { bucket: (typeof SNOW)[number] }) {
+  const flakes = useMemo(
+    () =>
+      Array.from({ length: bucket.n }, (_, i) => ({
+        left: ((i * 0.6180339887) % 1) * 100,
+        delay: -((i * 0.7548776662) % 1) * bucket.fall,
+        sdelay: -((i * 0.5698402909) % 1) * bucket.sway,
+      })),
+    [bucket],
+  );
+  return (
+    <div className={`hx-snow ${bucket.cls}`} aria-hidden="true">
+      {flakes.map((f, i) => (
+        <span
+          key={i}
+          className="hx-flake"
+          style={
+            {
+              left: `${f.left.toFixed(2)}%`,
+              ["--f-size"]: `${bucket.size}px`,
+              ["--f-op"]: bucket.op,
+              ["--f-dur"]: `${bucket.fall}s`,
+              ["--f-sway"]: `${bucket.sway}s`,
+              ["--f-delay"]: `${f.delay.toFixed(2)}s`,
+              ["--f-sdelay"]: `${f.sdelay.toFixed(2)}s`,
+            } as CSSProperties
+          }
+        >
+          <i />
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** The vent. A sealed shell has just been opened, so the trapped gas escapes —
+ *  the ONLY place in the Deep where a bubble is a consequence rather than a
+ *  decoration, which is why there are none anywhere else in the skin.
+ *  Log-biased sizes (many small, few large, BIGGEST FIRST, because the top of
+ *  the shell vents first), sub-linear speed (the largest is 1.35x the fastest,
+ *  not 3x, because rise velocity plateaus with radius), and only bubbles above
+ *  the onset diameter wobble. Foam-white at every tier: this is gas, not light. */
+function Bubbles({ n, half }: { n: number; half: "back" | "front" }) {
+  const bubs = useMemo(
+    () =>
+      Array.from({ length: n }, (_, i) => {
+        const r = n > 1 ? i / (n - 1) : 0;
+        const size = 16 * Math.pow(5 / 16, Math.pow(r, 0.62));
+        return {
+          i,
+          size,
+          dur: 1400 / (0.62 + 0.38 * (size / 16)),
+          delay: 11 * Math.pow(i, 1.6),
+          x: 14 * Math.cos(i * 2.39996), // golden-angle emission disc
+          travel: -(26 + (i % 7) * 4), // vh — they do not all arrive together
+          wob: 220 + size * 11, // bigger means LOWER frequency
+          amp: size * 0.6,
+          wdelay: -((i * 0.5698402909) % 1) * (220 + size * 11),
+        };
+      }).filter((bb) => (half === "front" ? bb.i % 2 === 0 : bb.i % 2 === 1)),
+    [n, half],
+  );
+  return (
+    <div className={`hx-bubbles is-${half}`} aria-hidden="true">
+      {bubs.map((bb) => (
+        <span
+          key={bb.i}
+          className={`hx-bub${bb.size >= 9 ? " is-wob" : ""}`}
+          style={
+            {
+              ["--b-size"]: `${bb.size.toFixed(1)}px`,
+              ["--b-dur"]: `${Math.round(bb.dur)}ms`,
+              ["--b-delay"]: `${Math.round(bb.delay)}ms`,
+              ["--b-x"]: `${bb.x.toFixed(1)}px`,
+              ["--b-travel"]: `${bb.travel}vh`,
+              ["--b-wob"]: `${Math.round(bb.wob)}ms`,
+              ["--b-wdelay"]: `${Math.round(bb.wdelay)}ms`,
+              ["--b-amp"]: `${bb.amp.toFixed(1)}px`,
+            } as CSSProperties
+          }
+        >
+          <i />
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** Nine dots of silt on the landing — a displacement FIELD, not a burst. The
+ *  vertical component is downward on every dot on every frame; only the lateral
+ *  kick is signed, by which side of centre the dot sits, and scaled by how far
+ *  out it is. Silt falls; it is never confetti. */
 function Silt() {
+  const dots = useMemo(
+    () =>
+      Array.from({ length: 9 }, (_, i) => {
+        const left = 12 + i * 9; // 12 … 84%
+        const off = (left - 48) / 36; // -1 … +1, signed by which side of centre
+        const k = i % 3; // 0 near, 1 mid, 2 far
+        return {
+          left,
+          size: [3, 2, 1.2][k],
+          op: [0.62, 0.46, 0.3][k],
+          fall: [46, 34, 24][k],
+          t: [0.78, 0.9, 1.05][k],
+          x: off * [22, 15, 9][k],
+          far: k === 2,
+          delay: (i % 4) * 0.06,
+        };
+      }),
+    [],
+  );
   return (
     <div className="hx-silt" aria-hidden="true">
-      {Array.from({ length: 9 }, (_, i) => (
-        <span key={i} className="hx-silt-dot" style={{ left: `${12 + i * 9}%`, animationDelay: `${(i % 4) * 0.08}s` }} />
+      {dots.map((d, i) => (
+        <span
+          key={i}
+          className="hx-silt-dot"
+          style={
+            {
+              left: `${d.left}%`,
+              ["--s-size"]: `${d.size}px`,
+              ["--s-op"]: d.op,
+              ["--s-fall"]: `${d.fall}px`,
+              ["--s-t"]: d.t,
+              ["--s-x"]: `${d.x.toFixed(1)}px`,
+              ["--s-delay"]: `${d.delay}s`,
+              ...(d.far ? { ["--s-filter"]: "saturate(0.5) contrast(0.7)" } : {}),
+            } as CSSProperties
+          }
+        >
+          <i />
+        </span>
       ))}
     </div>
   );
@@ -161,6 +319,9 @@ export function Reveal({
   const [phase, setPhase] = useState<Phase>(calm ? "card" : b.D > 0 ? "descend" : "charge");
   const timers = useRef<number[]>([]);
   const scrubOpen = useRef(false);
+  /** The shell actually broke. A skip from `charge` must not vent bubbles from
+   *  an egg that never opened. */
+  const opened = useRef(false);
   const face = useInkyLook((s) => s.face);
   const colorway = useInkyLook((s) => s.colorway);
 
@@ -209,10 +370,22 @@ export function Reveal({
       startCharge();
     }
 
-    // three quickening ticks, landing on visible seam stages
-    at(b.D + 0.25 * b.C, () => selectionChanged());
-    at(b.D + 0.55 * b.C, () => selectionChanged());
-    at(b.D + 0.85 * b.C, () => selectionChanged());
+    // Three GENUINELY quickening ticks — gaps of 0.34 / 0.32 / 0.22. The old
+    // 0.25/0.55/0.85 gave 0.25 / 0.30 / 0.30, which decelerates: the opposite of
+    // what its own comment claimed.
+    //
+    // ONE tick when brief, and it is required rather than a nicety: at the brief
+    // pace a common's charge is 308ms, so three ticks would land 105/203/271ms —
+    // gaps of 98ms and 68ms, at and below the ~100ms floor where iOS Core
+    // Haptics stops resolving separate taps. They merge into one rumble, which
+    // is worse than a single clean tick.
+    if (brief) {
+      at(b.D + 0.6 * b.C, () => selectionChanged());
+    } else {
+      at(b.D + 0.34 * b.C, () => selectionChanged());
+      at(b.D + 0.66 * b.C, () => selectionChanged());
+      at(b.D + 0.88 * b.C, () => selectionChanged());
+    }
 
     const tCommit = b.D + b.C;
     at(tCommit, () => {
@@ -220,13 +393,17 @@ export function Reveal({
       selectionEnd(); // closes the scrub the charge opened
       scrubOpen.current = false;
     });
-    at(tCommit + 120 * pace, () => (look.pillar || look.flash ? impactMedium() : selectionChanged()));
+    // Was `tCommit + 120 * pace` — 29% into a short commit but 13% into a long
+    // one. 0.55 lands exactly as the colour crossfade completes, so the tap
+    // confirms what the player has just finished seeing.
+    at(tCommit + 0.55 * b.M, () => (look.pillar || look.flash ? impactMedium() : selectionChanged()));
 
     const tHold = tCommit + b.M;
     if (b.H > 0) at(tHold, () => setPhase("hold")); // deliberately NO haptic
 
     const tOpen = tHold + b.H;
     at(tOpen, () => {
+      opened.current = true;
       setPhase("open");
       impactMedium();
     });
@@ -234,7 +411,10 @@ export function Reveal({
     const tRise = tOpen + b.O;
     if (b.R > 0) {
       at(tRise, () => setPhase("rise"));
-      if (look.pillar || look.flash) at(tRise + 200 * pace, () => impactMedium());
+      // Was `tRise + 200 * pace`, which against a long rise fires with the prize
+      // 11% up the frame and most of a second before it is fully visible. 0.80
+      // is the crest of the drag arrest — you feel the arrival, not the launch.
+      if (look.pillar || look.flash) at(tRise + 0.8 * b.R, () => impactMedium());
     }
 
     at(b.total, () => {
@@ -260,6 +440,17 @@ export function Reveal({
   const worn = look.inky ? prizeFace({ face, colorway, updatedAt: null }, draw.key) : null;
   const wornLook = worn ? looksFor(worn.face, worn.colorway, true) : null;
 
+  // Nine mid-run reveals never mount the water column — it is the one thing in
+  // here that costs per-frame work, and a brief reveal is over before a player
+  // could read a place.
+  const water = !brief;
+  const bub = brief ? Math.min(look.bubbles, 6) : look.bubbles;
+  const showBubbles = phase === "open" || phase === "rise" || (phase === "card" && opened.current);
+  // The caustic net and the ray fan are NEVER on screen together. That is a
+  // budget decision and a dramaturgical one: the water is a place while nothing
+  // else is happening, and gets out of the way for the one loud gesture.
+  const showCaustics = water && phase !== "open" && phase !== "rise" && phase !== "card";
+
   const vars = {
     ["--hx-color"]: look.color,
     ["--hx-descend"]: `${b.D}ms`,
@@ -267,7 +458,7 @@ export function Reveal({
     ["--hx-commit"]: `${b.M}ms`,
     ["--hx-hold"]: `${b.H}ms`,
     ["--hx-open"]: `${b.O}ms`,
-    ["--hx-rise"]: `${b.R || 1}ms`,
+    ["--hx-rise"]: `${b.R}ms`,
   } as CSSProperties;
 
   return (
@@ -285,6 +476,26 @@ export function Reveal({
         else skip();
       }}
     >
+      {/* THE CAMERA. It pushes in across the charge, inhales through the hold
+          and pulls back over the rise. The card and the skip hint sit OUTSIDE
+          it deliberately — they are the two things a camera push must not
+          touch. Everything inside is `absolute`, never `fixed`: this element
+          carries a transform, so a fixed descendant would re-anchor to its
+          SCALED box, which looks almost right, which is worse than a break. */}
+      {!calm && (
+        <div className="hx-cam" aria-hidden="true">
+          <div className="hx-far">
+            {water && <div className="hx-murk" />}
+            {water && <div className="hx-surface" />}
+            {showCaustics && (
+              <div className="hx-caustics is-back">
+                <div className="hx-caustic-a" />
+              </div>
+            )}
+            {water && <Snow bucket={SNOW[0]} />}
+            {water && <Snow bucket={SNOW[1]} />}
+          </div>
+
       {phase === "open" && look.flash && <div className="hx-flash" aria-hidden="true" />}
       {(phase === "open" || phase === "rise" || phase === "card") && look.rays > 0 && (
         <Rays n={look.rays} color={look.color} />
@@ -319,13 +530,34 @@ export function Reveal({
         </div>
       )}
 
-      {phase === "rise" && (
-        <div className="hx-prize" aria-hidden="true">
-          {prize.thumb ? (
-            <img src={prize.thumb} alt="" />
-          ) : (
-            <span className="hx-swatch" style={{ background: prize.swatch ?? look.color }} />
+          {/* the near plane, IN FRONT of the shell — this is what sells a
+              volume of water between the lens and the subject */}
+          <div className="hx-fore">
+            {showCaustics && (
+              <div className="hx-caustics is-fore">
+                <div className="hx-caustic-b" />
+              </div>
+            )}
+            {water && <Snow bucket={SNOW[2]} />}
+          </div>
+
+          {phase === "open" && <div className="hx-wave" />}
+          {/* half the vent behind the prize and half in front: bubbles overtake
+              it as it rises, which cannot be done with z-index inside one
+              container because .hx-prize carries a filter and so forms its own
+              stacking context */}
+          {showBubbles && <Bubbles n={bub} half="back" />}
+          {phase === "rise" && water && <div className="hx-prize-halo" />}
+          {phase === "rise" && (
+            <div className="hx-prize">
+              {prize.thumb ? (
+                <img src={prize.thumb} alt="" />
+              ) : (
+                <span className="hx-swatch" style={{ background: prize.swatch ?? look.color }} />
+              )}
+            </div>
           )}
+          {showBubbles && <Bubbles n={bub} half="front" />}
         </div>
       )}
 
