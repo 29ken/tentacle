@@ -277,8 +277,9 @@ export function App() {
     }
     setShowSheetPrompt(false);
   };
-  // Opening tab for Community — "people" when a tapped notification is about a player.
-  const [communityTab, setCommunityTab] = useState<"feed" | "people">("feed");
+  // Opening tab for Community — Classes, unless a tapped notification is about a
+  // player (Friends) or a post (Feed).
+  const [communityTab, setCommunityTab] = useState<"classes" | "friends" | "feed">("classes");
   // What Community should drill straight into, when it was opened by tapping a
   // notification. Cleared by Community once it has consumed it, so backing out
   // of the profile/class doesn't re-open it.
@@ -392,8 +393,8 @@ export function App() {
     if (t !== tab) track("feature_opened", { feature: t });
     setStack([]);
     setPushAnim("");
-    // Community always lands on Feed unless a notification aimed it elsewhere.
-    if (t === "community") setCommunityTab("feed");
+    // Community always lands on Classes unless a notification aimed it elsewhere.
+    if (t === "community") setCommunityTab("classes");
     // Any ordinary tab switch leaves the studio's sheet-music detour behind.
     setLibraryFromStudio(false);
     setTab(t);
@@ -418,8 +419,11 @@ export function App() {
     setStack([]);
     setPushAnim("");
     setLibraryFromStudio(false);
-    // A post has no screen of its own — the feed is where it lives.
-    setCommunityTab(target.kind === "user" ? "people" : "feed");
+    // A post has no screen of its own — the feed is where it lives; a player is
+    // found under Friends; a class opens off the Classes board.
+    setCommunityTab(
+      target.kind === "user" ? "friends" : target.kind === "post" ? "feed" : "classes",
+    );
     setCommunityTarget(target);
     setTab("community");
     window.scrollTo(0, 0);
