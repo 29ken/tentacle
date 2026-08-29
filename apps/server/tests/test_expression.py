@@ -7,12 +7,17 @@ The load-bearing rule here is that realizing ornaments is OPT-IN. The same expec
 stream is what the player is graded against, so if a trill were always spelled out as eight
 notes, they'd be marked down for not playing all eight. Listening asks for it; scoring
 must not get it.
+
+The second rule: an ornament is a GESTURE, paced by the clock. music21 realizes a trill as
+fixed 32nds, so at a slow tempo it came out as a slow wobble; here the trill runs at
+``TRILL_NOTE_SEC`` a note whatever the tempo. Grace notes — which music21 hands over with
+no duration at all, so they never sounded — take their time from the note they lean on.
 """
 
 import pytest
 from music21 import dynamics, expressions, note, stream
 
-from app.scoring.score_pipeline import parse_score
+from app.scoring.score_pipeline import GRACE_NOTE_SEC, TRILL_NOTE_SEC, parse_score
 
 
 def _write(part, tmp_path, name="piece.musicxml"):
@@ -118,6 +123,66 @@ def _dynamics_piece(tmp_path):
     return _write(part, tmp_path, "dyn.musicxml")
 
 
+# --- raw MusicXML pieces: tempo marks, grace notes and ornaments exactly as an editor
+# exports them (music21's own writer can't round-trip a grace note's slash). divisions=4,
+# so a quarter is 4 units, an eighth 2, a 16th 1, a half 8.
+
+
+def _tempo(bpm):
+    return (
+        '<direction placement="above"><direction-type><metronome><beat-unit>quarter'
+        f"</beat-unit><per-minute>{bpm:g}</per-minute></metronome></direction-type>"
+        f'<sound tempo="{bpm:g}"/></direction>'
+    )
+
+
+def _n(step, octave, units, typ, extra=""):
+    return (
+        f"<note><pitch><step>{step}</step><octave>{octave}</octave></pitch>"
+        f"<duration>{units}</duration><type>{typ}</type>{extra}</note>"
+    )
+
+
+def _trilled(step, octave, units, typ):
+    return _n(step, octave, units, typ, "<notations><ornaments><trill-mark/></ornaments></notations>")
+
+
+def _grace(step, octave, typ, slash=None):
+    mark = "<grace/>" if slash is None else f'<grace slash="{slash}"/>'
+    return f"<note>{mark}<pitch><step>{step}</step><octave>{octave}</octave></pitch><type>{typ}</type></note>"
+
+
+def _rest(units, typ):
+    return f"<note><rest/><duration>{units}</duration><type>{typ}</type></note>"
+
+
+def _xml_piece(tmp_path, *measures, name="raw.musicxml"):
+    body = "".join(
+        f'<measure number="{i + 1}">'
+        + (
+            "<attributes><divisions>4</divisions><key><fifths>0</fifths></key>"
+            "<time><beats>4</beats><beat-type>4</beat-type></time></attributes>"
+            if i == 0
+            else ""
+        )
+        + m
+        + "</measure>"
+        for i, m in enumerate(measures)
+    )
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1">'
+        '<part-list><score-part id="P1"><part-name>Violin</part-name></score-part></part-list>'
+        f'<part id="P1">{body}</part></score-partwise>'
+    )
+    path = tmp_path / name
+    path.write_text(xml)
+    return str(path)
+
+
+def _sounding(notes):
+    return [n for n in notes if not n.is_rest]
+
+
 class TestOrnaments:
     def test_grading_still_sees_ONE_note_for_a_trill(self, tmp_path):
         # The default. A trill must stay a single expected note, or the player would be
@@ -138,13 +203,13 @@ class TestOrnaments:
         # It alternates between the written note and the step above it.
         assert {n.pitch_name for n in trill} == {"C5", "D5"}
         # And it takes exactly as long as the note it replaced — nothing after it shifts.
-        assert sum(n.duration_beats for n in trill) == 1.0
+        assert sum(n.duration_beats for n in trill) == pytest.approx(1.0)
 
     def test_the_note_after_an_ornament_keeps_its_place(self, tmp_path):
         notes = parse_score(_trill_piece(tmp_path), ornaments=True)
         after = [n for n in notes if n.beat_start >= 1.0 and not n.is_rest]
         assert after and after[0].pitch_name == "D5"
-        assert after[0].beat_start == 1.0
+        assert after[0].beat_start == pytest.approx(1.0)
 
     def test_a_piece_without_ornaments_is_unchanged_either_way(self, tmp_path):
         plain = _dynamics_piece(tmp_path)
@@ -192,6 +257,156 @@ class TestOrnamentAccidentals:
         # its own pitch, whatever the bar's accidentals say.
         sounding = [n for n in parse_score(_accidental_piece(tmp_path)) if not n.is_rest]
         assert [n.pitch_name for n in sounding] == ["E-4", "D4", "D4", "C4", "D4", "C4"]
+
+
+class TestTrillPace:
+    """A trill runs at the speed of a hand, not of a note value."""
+
+    @staticmethod
+    def _trill_at(tmp_path, bpm):
+        # A half-note trill on A4, then a plain B4 — at the given tempo.
+        path = _xml_piece(tmp_path, _tempo(bpm) + _trilled("A", 4, 8, "half") + _n("B", 4, 8, "half"))
+        notes = _sounding(parse_score(path, ornaments=True))
+        return [n for n in notes if n.beat_start < 2.0], [n for n in notes if n.beat_start >= 2.0]
+
+    def test_each_note_of_the_trill_lasts_about_the_same_time_at_any_tempo(self, tmp_path):
+        for bpm in (40, 60, 120, 160):
+            trill, _ = self._trill_at(tmp_path, bpm)
+            seconds = [n.duration_beats * 60 / bpm for n in trill]
+            # Not the fixed 32nd (0.125 beat = 0.19 s at 40): every note sits near the
+            # target, slow tempo or fast.
+            assert all(abs(s - TRILL_NOTE_SEC) < 0.02 for s in seconds), (bpm, seconds)
+
+    def test_a_slow_trill_therefore_has_MORE_notes_than_a_fast_one(self, tmp_path):
+        slow, _ = self._trill_at(tmp_path, 40)
+        fast, _ = self._trill_at(tmp_path, 160)
+        # Same written note, four times the seconds: about four times the notes.
+        assert len(slow) > 3 * len(fast)
+        # And nowhere near music21's tempo-blind 16 (two beats of 32nds).
+        assert len(slow) > 30
+
+    def test_the_trill_alternates_and_resolves_onto_its_own_note(self, tmp_path):
+        trill, after = self._trill_at(tmp_path, 60)
+        names = [n.pitch_name for n in trill]
+        assert names[0] == "A4" and names[-1] == "A4"  # starts and ENDS on the principal
+        assert names[1] == "B4"
+        assert all(a != b for a, b in zip(names, names[1:]))  # strictly alternating
+        # It fills the written value exactly, and the next note is where it always was.
+        assert sum(n.duration_beats for n in trill) == pytest.approx(2.0)
+        assert after and after[0].pitch_name == "B4"
+        assert after[0].beat_start == pytest.approx(2.0)
+
+    def test_a_trill_after_a_tempo_change_runs_at_the_NEW_tempo(self, tmp_path):
+        path = _xml_piece(
+            tmp_path,
+            _tempo(40) + _trilled("A", 4, 8, "half") + _n("B", 4, 8, "half"),
+            _tempo(160) + _trilled("A", 4, 8, "half") + _n("B", 4, 8, "half"),
+        )
+        notes = _sounding(parse_score(path, ornaments=True))
+        first = [n for n in notes if n.beat_start < 2.0]
+        second = [n for n in notes if 4.0 <= n.beat_start < 6.0]
+        assert len(first) > 30
+        assert len(second) < len(first) / 3
+
+    def test_grading_is_untouched_by_the_pacing(self, tmp_path):
+        path = _xml_piece(tmp_path, _tempo(40) + _trilled("A", 4, 8, "half") + _n("B", 4, 8, "half"))
+        assert [n.pitch_name for n in _sounding(parse_score(path))] == ["A4", "B4"]
+
+
+class TestGraceNotes:
+    """A grace note has no time of its own; music21 hands it over at zero length."""
+
+    def test_grading_leaves_the_grace_note_out(self, tmp_path):
+        # A zero-length expected note could never be matched — and sitting on its main
+        # note's beat it stole that note's onset, marking the note the player DID play as
+        # missed. So the graded stream doesn't carry it (nobody is graded on an ornament).
+        path = _xml_piece(tmp_path, _grace("B", 4, "16th", "yes") + _n("C", 5, 4, "quarter") + _n("D", 5, 4, "quarter"))
+        notes = parse_score(path)
+        assert [n.pitch_name for n in notes] == ["C5", "D5"]
+        assert notes[0].beat_start == 0.0 and notes[0].duration_beats == 1.0
+        assert [n.index for n in notes] == [0, 1]
+
+    def test_listening_sounds_it_on_the_beat_at_the_head_of_its_note(self, tmp_path):
+        path = _xml_piece(
+            tmp_path,
+            _tempo(60) + _grace("B", 4, "16th", "yes") + _n("C", 5, 4, "quarter") + _n("D", 5, 4, "quarter"),
+        )
+        notes = parse_score(path, ornaments=True)
+        assert [n.pitch_name for n in notes] == ["B4", "C5", "D5"]
+        grace, main, after = notes
+        # The grace takes the beat and a crushed note's worth of clock (at 60, a beat is a
+        # second); the main note arrives right after it, shorter by exactly that much.
+        assert grace.beat_start == 0.0
+        assert grace.duration_beats == pytest.approx(GRACE_NOTE_SEC)
+        assert grace.articulation == "legato"  # slurred into its note
+        assert main.beat_start == pytest.approx(GRACE_NOTE_SEC)
+        assert main.beat_start + main.duration_beats == pytest.approx(1.0)
+        # Nothing after it moves.
+        assert after.beat_start == pytest.approx(1.0)
+        assert [n.index for n in notes] == [0, 1, 2]
+
+    def test_a_crushed_grace_is_paced_by_the_clock(self, tmp_path):
+        # At 120 the same crushed grace is the same SECONDS, i.e. twice the beats-per-second.
+        path = _xml_piece(tmp_path, _tempo(120) + _grace("B", 4, "16th", "yes") + _n("C", 5, 4, "quarter"))
+        grace = parse_score(path, ornaments=True)[0]
+        assert grace.duration_beats == pytest.approx(GRACE_NOTE_SEC * 2)
+
+    def test_an_appoggiatura_takes_its_written_value(self, tmp_path):
+        # An explicit slash="no" is the long kind: an eighth before a half takes an eighth.
+        path = _xml_piece(tmp_path, _tempo(60) + _grace("D", 5, "eighth", "no") + _n("C", 5, 8, "half"))
+        grace, main = parse_score(path, ornaments=True)
+        assert grace.pitch_name == "D5" and grace.duration_beats == pytest.approx(0.5)
+        assert main.beat_start == pytest.approx(0.5)
+        assert main.duration_beats == pytest.approx(1.5)
+
+    def test_a_run_of_grace_notes_shares_at_most_half_the_note(self, tmp_path):
+        # Three crushed graces (0.24 beat at 60) before a 16th (0.25 beat): they can't
+        # swallow it, so they squeeze into its first half and the note keeps the rest.
+        path = _xml_piece(
+            tmp_path,
+            _tempo(60)
+            + _grace("F", 5, "16th", "yes")
+            + _grace("G", 5, "16th", "yes")
+            + _grace("A", 5, "16th", "yes")
+            + _n("B", 5, 1, "16th")
+            + _n("C", 6, 4, "quarter"),
+        )
+        notes = parse_score(path, ornaments=True)
+        assert [n.pitch_name for n in notes] == ["F5", "G5", "A5", "B5", "C6"]
+        graces, main, after = notes[:3], notes[3], notes[4]
+        assert sum(g.duration_beats for g in graces) == pytest.approx(0.125)
+        assert graces[1].beat_start == pytest.approx(graces[0].beat_start + graces[0].duration_beats)
+        assert main.beat_start == pytest.approx(0.125)
+        assert main.duration_beats == pytest.approx(0.125)
+        assert after.beat_start == pytest.approx(0.25)
+
+    def test_a_grace_before_a_rest_leans_on_the_note_before(self, tmp_path):
+        # Nothing after it to take time from: it comes off the tail of the previous note.
+        path = _xml_piece(tmp_path, _tempo(60) + _n("C", 5, 4, "quarter") + _grace("B", 4, "16th", "yes") + _rest(4, "quarter"))
+        notes = parse_score(path, ornaments=True)
+        assert [n.pitch_name for n in notes] == ["C5", "B4", "rest"]
+        main, grace, rest = notes
+        assert main.beat_start == 0.0
+        assert main.duration_beats == pytest.approx(1.0 - GRACE_NOTE_SEC)
+        assert grace.beat_start == pytest.approx(1.0 - GRACE_NOTE_SEC)
+        assert grace.beat_start + grace.duration_beats == pytest.approx(1.0)
+        assert rest.beat_start == pytest.approx(1.0)
+
+    def test_a_grace_at_the_very_end_still_sounds(self, tmp_path):
+        path = _xml_piece(tmp_path, _tempo(60) + _n("C", 5, 4, "quarter") + _grace("B", 4, "16th", "yes"))
+        notes = parse_score(path, ornaments=True)
+        assert [n.pitch_name for n in notes] == ["C5", "B4"]
+        assert notes[1].beat_start + notes[1].duration_beats == pytest.approx(1.0)
+
+    def test_a_grace_into_a_trill_leaves_the_trill_its_remaining_time(self, tmp_path):
+        path = _xml_piece(tmp_path, _tempo(60) + _grace("B", 4, "16th", "yes") + _trilled("C", 5, 4, "quarter") + _n("D", 5, 4, "quarter"))
+        notes = parse_score(path, ornaments=True)
+        assert notes[0].pitch_name == "B4"
+        trill = [n for n in notes[1:] if n.beat_start < 1.0]
+        assert {n.pitch_name for n in trill} == {"C5", "D5"} and len(trill) >= 5
+        assert trill[0].beat_start == pytest.approx(GRACE_NOTE_SEC)
+        assert trill[-1].beat_start + trill[-1].duration_beats == pytest.approx(1.0)
+        assert notes[-1].pitch_name == "D5" and notes[-1].beat_start == pytest.approx(1.0)
 
 
 class TestDynamics:
