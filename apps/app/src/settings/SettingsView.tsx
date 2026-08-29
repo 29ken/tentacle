@@ -1032,7 +1032,7 @@ export function SettingsView({
             onClick={() => {
               if (!window.confirm("Forget every accessory and every draw? This cannot be undone.")) return;
               useGacha.getState().reset();
-              useGlimmers.setState({ unlocked: [] });
+              useGlimmers.getState().reset(); // setState alone would not persist, and the purchases would be back on reload
               const look = useInkyLook.getState();
               look.resetFace();
               look.setColorway("ink");

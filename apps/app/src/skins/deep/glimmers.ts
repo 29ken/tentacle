@@ -399,6 +399,8 @@ interface WalletStore extends Wallet {
   /** Buy it if `available` covers it. Returns whether it went through. */
   buy: (id: string, available: number) => boolean;
   owns: (id: string) => boolean;
+  /** Testing: forget every purchase. Persists, unlike a bare setState. */
+  reset: () => void;
   /** Adopt the account's set (from the backup) — only ever adds. */
   hydrate: (unlocked: string[]) => void;
 }
@@ -406,6 +408,11 @@ interface WalletStore extends Wallet {
 export const useGlimmers = create<WalletStore>((set, get) => ({
   ...load(),
   owns: (id) => get().unlocked.includes(id),
+  reset: () => {
+    const next = { unlocked: [] };
+    save(next);
+    set(next);
+  },
   hydrate: (incoming) => {
     // union, like every other Deep merge: bought on any device is owned here
     const next = { unlocked: [...new Set([...get().unlocked, ...incoming])].filter((id) => id in PRICES) };
