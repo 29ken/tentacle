@@ -17,7 +17,7 @@
  * ledger that only ever existed on one device made "once ever" mean "once per
  * phone": the second one re-adopted and hatched Inky all over again.
  */
-import { useEffect } from "react";
+import { useEffect, type CSSProperties } from "react";
 import { create } from "zustand";
 import { accountScope, scopedKey } from "../../state/accountScope.ts";
 import { canStore } from "../../state/canStore.ts";
@@ -31,6 +31,7 @@ import {
   type HeroStats,
   type Milestone,
 } from "../milestones.ts";
+import { useHeroStats } from "../useHeroStats.ts";
 import { growthNotch, inkyStage, notchScale } from "./inkyStages.ts";
 
 // Base key — suffixed per signed-in account (accountScope), and listed in
@@ -305,4 +306,21 @@ export function useInkyGrowth(stats: HeroStats): InkyGrowth {
     earnedScale: notchScale(earned),
     dueNotch: earned > drawn ? earned : null,
   };
+}
+
+/**
+ * His edition, as a CSS variable for an overlay portalled outside the home tree.
+ *
+ * The den, the ceremony and the Hatchery all mount on <body>, so none of them
+ * inherits the growth ladder from the home screen — without this a two-hour
+ * Inky and a three-hundred-hour one arrive at a reveal exactly the same size.
+ *
+ * It reads the size he has been SHOWN, not the one he has earned: a ceremony or
+ * a pull must never be where a player first sees him bigger (see useInkyGrowth).
+ *
+ * Lives here rather than in Ceremony.tsx so the Hatchery can use it without
+ * statically pulling three.js into its module graph.
+ */
+export function useInkyScaleVar(): CSSProperties {
+  return { ["--inky-scale" as string]: useInkyGrowth(useHeroStats()).scale } as CSSProperties;
 }

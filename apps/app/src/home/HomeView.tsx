@@ -21,6 +21,8 @@ import { scoreBand } from "../community/share.ts";
 import { timeAgo } from "../community/timeago.ts";
 import { useNotifications } from "../notifications/useNotifications.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useFeedEnabled } from "../state/useFeedEnabled.ts";
+import { DueHomework } from "./DueHomework.tsx";
 import {
   BellIcon,
   CheckIcon,
@@ -45,6 +47,9 @@ interface HomeViewProps {
   /** Open the Welcome (join/sign-in) screen from the signed-out widget CTA. */
   onSignIn: () => void;
   onOpenCommunity: () => void;
+  /** Open one of the player's classes (Community → Classes → that class) — a
+   *  "Due for class" row on the Today panel. */
+  onOpenClass: (classId: number) => void;
   onOpenKaraoke: () => void;
   /** Resume / launch a library piece in the play-along session. */
   onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
@@ -103,6 +108,7 @@ export function HomeView({
   onOpenAccount,
   onSignIn,
   onOpenCommunity,
+  onOpenClass,
   onOpenKaraoke,
   onPlayScore,
   onResumePiece,
@@ -204,7 +210,7 @@ export function HomeView({
         <HomeWidgets onOpen={onOpenAccount} onSignIn={onSignIn} />
       </div>
 
-      <TodayPanel onOpen={onOpenPracticeSet} onLaunchRef={onLaunchRef} />
+      <TodayPanel onOpen={onOpenPracticeSet} onLaunchRef={onLaunchRef} onOpenClass={onOpenClass} />
 
       {layout === "spotlight" ? (
         <HomeSpotlight
@@ -259,9 +265,11 @@ const STEP_HUE: Record<StepKind, string> = {
 function TodayPanel({
   onOpen,
   onLaunchRef,
+  onOpenClass,
 }: {
   onOpen: () => void;
   onLaunchRef?: (ref: string, title?: string) => void;
+  onOpenClass: (classId: number) => void;
 }) {
   const steps = usePracticeSet((s) => s.steps);
   const done = useDailyProgress((s) => s.done);
@@ -324,6 +332,10 @@ function TodayPanel({
             <PlanBar plan={plan} onLaunchRef={onLaunchRef} />
           </div>
         )}
+
+        {/* The teacher's ask, where the loop starts: homework falling due this
+            week, each row opening its class. Nothing due (or signed out) = nothing. */}
+        <DueHomework onOpenClass={onOpenClass} />
 
         <p className={`practice-reminder${allDone ? " all-done" : ""}`}>{reminder}</p>
         <button className="practice-box" onClick={onOpen} aria-label="Open daily practice set">
@@ -451,8 +463,15 @@ function HomeSpotlight({
   onOpenKaraoke: () => void;
   onOpenCommunity: () => void;
 }) {
+  // The feed is deferred (state/useFeedEnabled): while it's off the server 503s
+  // this, so don't ask — an empty list hides the strip either way.
+  const feedOn = useFeedEnabled((s) => s.enabled);
   const [posts, setPosts] = useState<Post[] | null>(null);
   useEffect(() => {
+    if (!feedOn) {
+      setPosts([]);
+      return;
+    }
     let live = true;
     community
       .recentPosts(null)
@@ -461,7 +480,7 @@ function HomeSpotlight({
     return () => {
       live = false;
     };
-  }, []);
+  }, [feedOn]);
 
   const top = groups[0];
   const rest = groups.slice(1, 4);
@@ -642,9 +661,16 @@ function PlanBar({
 
 
 function CommunityPeek({ onOpenCommunity }: { onOpenCommunity: () => void }) {
+  // The feed is deferred (state/useFeedEnabled): while it's off the server 503s
+  // this, so don't ask — the section hides on an empty list either way.
+  const feedOn = useFeedEnabled((s) => s.enabled);
   const [posts, setPosts] = useState<Post[] | null>(null);
 
   useEffect(() => {
+    if (!feedOn) {
+      setPosts([]);
+      return;
+    }
     let live = true;
     community
       .recentPosts(null)
@@ -653,9 +679,9 @@ function CommunityPeek({ onOpenCommunity }: { onOpenCommunity: () => void }) {
     return () => {
       live = false;
     };
-  }, []);
+  }, [feedOn]);
 
-  if (posts && posts.length === 0) return null; // server down / nothing to show
+  if (posts && posts.length === 0) return null; // feed off / server down / nothing to show
 
   return (
     <section className="feed-section">

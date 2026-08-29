@@ -4,6 +4,7 @@ import { impactMedium, selectionChanged, selectionEnd, selectionStart, tapLight 
 import { useGamification } from "../state/useGamification.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { levelFromXp } from "../state/quests.ts";
+import { useNotifications } from "../notifications/useNotifications.ts";
 
 /** The five primary destinations, in bar order. */
 export type RootTab = "home" | "community" | "karaoke" | "library" | "account";
@@ -83,6 +84,13 @@ export function BottomNav({
   const ratio = into / toNext;
   const frac = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0;
   const fresh = signedIn && hasFreshBadge(unlocked, Date.now());
+  // Everything the inbox can hold — a follow, a like, an assignment, a turned-in
+  // take, a join request — lands in Community, so unread news is a reason to open
+  // that tab and its item says so with a dot. The number itself stays on Home's
+  // bell; this is the nudge, not the count. Polled by useUnreadPoll at the app
+  // root, so reading it here costs no request.
+  const unread = useNotifications((s) => s.unread);
+  const communityNews = signedIn && unread > 0;
 
   useEffect(() => {
     const nav = navRef.current;
@@ -191,7 +199,8 @@ export function BottomNav({
         const primary = it.id === "karaoke";
         const hovered = hover === it.id;
         const ringed = it.id === BADGE_TAB && signedIn;
-        const dot = ringed && fresh;
+        const news = it.id === "community" && communityNews;
+        const dot = (ringed && fresh) || news;
         return (
           <button
             key={it.id}
@@ -201,7 +210,9 @@ export function BottomNav({
             aria-label={
               ringed
                 ? `${it.label} — level ${level}${dot ? ", new badge earned" : ""}`
-                : it.label
+                : news
+                  ? `${it.label} — ${unread} unread`
+                  : it.label
             }
             data-tour={`nav-${it.id}`}
             className={[

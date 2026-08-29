@@ -1,0 +1,729 @@
+/**
+ * The Hatchery's cinematic — one reveal, a run of them, and what a run came to.
+ *
+ * The tell is COLOUR, and it lands a beat BEFORE the egg opens. That ordering
+ * is the whole trick: the player knows what is coming while it is still coming.
+ * Everything else scales off that one signal — the descent, the ray count, the
+ * pillar, the flash, the held silence, and how long the prize takes to rise.
+ *
+ * Two refusals live in here and must stay:
+ *   · No near-miss. --hx-color commits ONCE, to the true tier, and never
+ *     changes. There is no beat where the egg glows gold and settles to purple.
+ *     Manufacturing a loss the player never had is the definitional dark
+ *     pattern of gacha animation.
+ *   · A ten tells you the good news UP FRONT. The run's best rarity floods the
+ *     water before the first card, because the whole array is already resolved
+ *     — the ledger is written before a single frame renders, so reordering the
+ *     DISPLAY cannot touch odds or pity.
+ *
+ * Split out of Hatchery.tsx so the door and the cinematic stop sharing one
+ * file: the door is a form, this is a timeline.
+ *
+ * THE WATER IS A PLACE, not a backdrop. A camera pushes in across the charge
+ * and three parallax planes move at different rates behind and in front of the
+ * shell; a surface hangs far above, murk breathes, a caustic net drifts, and
+ * marine snow falls in three depth buckets — all of it already mid-motion on
+ * the first frame, because a particle field that switches on at t=0 is the
+ * clearest "this is CSS" tell there is.
+ *
+ * Every tier now spends its BACK half on the payoff. The tell used to land at
+ * 76% of a common and 53% of a legendary; it now lands at 50% and 42%. The
+ * charge got SHORTER at every tier — it is anticipation carrying no
+ * information — and the rise absorbed the difference. Common gains a rise it
+ * never had: on the tier that fires eight times in ten, the card used to mount
+ * the frame the hinge ended, so the child never saw what came out of the egg.
+ */
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  impactMedium,
+  notifySuccess,
+  selectionChanged,
+  selectionEnd,
+  selectionStart,
+  tapLight,
+} from "../../ui/haptics.ts";
+import { RARITIES, type Draw, type Rarity } from "./gacha.ts";
+import egg from "./img/egg.webp";
+import { InkyImage, looksFor } from "./InkyHero.tsx";
+import { prizeFace, prizeOf } from "./prize.ts";
+import { reducedMotion } from "./reducedMotion.ts";
+import { useInkyLook } from "./useInkyLook.ts";
+
+/**
+ * One row per rarity, and nothing else in this file branches on it.
+ *
+ * The six beat lengths are handed to CSS as custom properties beside
+ * --hx-color, so the timeline IS the durations and no rule hardcodes a number.
+ * Time to card: common 2680 · rare 3320 · epic 5450 · legendary 7550 ms.
+ */
+export interface TierLook {
+  label: string;
+  color: string;
+  rays: number;
+  /** The vent on the break — a sealed shell letting its trapped gas go. */
+  bubbles: number;
+  pillar: boolean;
+  flash: boolean;
+  /** Whether the payoff is Inky wearing it rather than the part sprite. */
+  inky: boolean;
+  descend: number;
+  charge: number;
+  commit: number;
+  hold: number;
+  open: number;
+  rise: number;
+}
+
+export const LOOK: Record<Rarity, TierLook> = {
+  common: {
+    label: "Common", color: "#3fe0c8", rays: 0, bubbles: 8,
+    pillar: false, flash: false, inky: false,
+    descend: 0, charge: 700, commit: 640, hold: 0, open: 720, rise: 620,
+  },
+  rare: {
+    label: "Rare", color: "#6aa8ff", rays: 5, bubbles: 11,
+    pillar: false, flash: false, inky: false,
+    descend: 0, charge: 850, commit: 720, hold: 0, open: 800, rise: 950,
+  },
+  epic: {
+    label: "Epic", color: "#8b7cf0", rays: 9, bubbles: 14,
+    pillar: true, flash: false, inky: true,
+    descend: 950, charge: 950, commit: 820, hold: 600, open: 880, rise: 1250,
+  },
+  legendary: {
+    label: "Legendary", color: "#e2b256", rays: 14, bubbles: 16,
+    pillar: true, flash: true, inky: true,
+    descend: 1250, charge: 1050, commit: 900, hold: 1600, open: 950, rise: 1800,
+  },
+};
+
+const RANK: Record<Rarity, number> = { common: 0, rare: 1, epic: 2, legendary: 3 };
+
+/** Mid-run reveals play at this fraction of their full timeline, and drop the
+ *  descent and the held silence entirely. One scalar, so the tier table stays
+ *  one row per rarity. */
+const PACE_BRIEF = 0.44;
+/** How long a mid-run card sits before it advances itself. */
+const CARD_DWELL_BRIEF = 220;
+/** Reduced motion: every beat still fires, only the timings collapse. */
+const CALM_MS = { start: 0, end: 90, open: 150, card: 260 };
+
+type Phase = "descend" | "charge" | "commit" | "hold" | "open" | "rise" | "card";
+
+/** The beats of one reveal at a given pace, as (ms, phase) plus haptic hooks. */
+function beatsOf(look: TierLook, pace: number, brief: boolean) {
+  const D = brief ? 0 : Math.round(look.descend * pace);
+  const C = Math.round(look.charge * pace);
+  const M = Math.round(look.commit * pace);
+  const H = brief ? 0 : Math.round(look.hold * pace);
+  const O = Math.round(look.open * pace);
+  const R = Math.round(look.rise * pace);
+  return { D, C, M, H, O, R, total: D + C + M + H + O + R };
+}
+
+function Rays({ n, color }: { n: number; color: string }) {
+  const rays = useMemo(
+    () => Array.from({ length: n }, (_, i) => ({ a: (360 / n) * i + (i % 2) * 6, d: (i % 5) * 0.045 })),
+    [n],
+  );
+  return (
+    <div className="hx-rays" aria-hidden="true">
+      {rays.map((r, i) => (
+        <span
+          key={i}
+          className="hx-ray"
+          // Bright at the centre and still bright past the egg's edge before it
+          // goes. Running the gradient the other way puts all the light under
+          // the shell, where none of it shows.
+          style={{
+            rotate: `${r.a}deg`,
+            background: `linear-gradient(to top, ${color} 0%, ${color} 42%, transparent 100%)`,
+            animationDelay: `${r.d}s`,
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** Marine snow — three depth buckets, deterministic, mid-flight at mount.
+ *  Uniform particles read as confetti; contrast falls with distance BEFORE
+ *  brightness does, so far flakes are small, dim, slow and SHARP. Every flake
+ *  carries a NEGATIVE animation-delay so the field is never seen to start.
+ *  The strides are irrationals, so there is no Math.random anywhere in here. */
+const SNOW = [
+  { cls: "hx-snow-far", n: 10, size: 1.4, op: 0.26, fall: 26, sway: 7.5 },
+  { cls: "hx-snow-mid", n: 8, size: 2.2, op: 0.42, fall: 16, sway: 5.3 },
+  { cls: "hx-snow-near", n: 4, size: 3.4, op: 0.58, fall: 9.5, sway: 3.7 },
+] as const;
+
+function Snow({ bucket }: { bucket: (typeof SNOW)[number] }) {
+  const flakes = useMemo(
+    () =>
+      Array.from({ length: bucket.n }, (_, i) => ({
+        left: ((i * 0.6180339887) % 1) * 100,
+        delay: -((i * 0.7548776662) % 1) * bucket.fall,
+        sdelay: -((i * 0.5698402909) % 1) * bucket.sway,
+      })),
+    [bucket],
+  );
+  return (
+    <div className={`hx-snow ${bucket.cls}`} aria-hidden="true">
+      {flakes.map((f, i) => (
+        <span
+          key={i}
+          className="hx-flake"
+          style={
+            {
+              left: `${f.left.toFixed(2)}%`,
+              ["--f-size"]: `${bucket.size}px`,
+              ["--f-op"]: bucket.op,
+              ["--f-dur"]: `${bucket.fall}s`,
+              ["--f-sway"]: `${bucket.sway}s`,
+              ["--f-delay"]: `${f.delay.toFixed(2)}s`,
+              ["--f-sdelay"]: `${f.sdelay.toFixed(2)}s`,
+            } as CSSProperties
+          }
+        >
+          <i />
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** The vent. A sealed shell has just been opened, so the trapped gas escapes —
+ *  the ONLY place in the Deep where a bubble is a consequence rather than a
+ *  decoration, which is why there are none anywhere else in the skin.
+ *  Log-biased sizes (many small, few large, BIGGEST FIRST, because the top of
+ *  the shell vents first), sub-linear speed (the largest is 1.35x the fastest,
+ *  not 3x, because rise velocity plateaus with radius), and only bubbles above
+ *  the onset diameter wobble. Foam-white at every tier: this is gas, not light. */
+function Bubbles({ n, half }: { n: number; half: "back" | "front" }) {
+  const bubs = useMemo(
+    () =>
+      Array.from({ length: n }, (_, i) => {
+        const r = n > 1 ? i / (n - 1) : 0;
+        const size = 16 * Math.pow(5 / 16, Math.pow(r, 0.62));
+        return {
+          i,
+          size,
+          dur: 1400 / (0.62 + 0.38 * (size / 16)),
+          delay: 11 * Math.pow(i, 1.6),
+          x: 14 * Math.cos(i * 2.39996), // golden-angle emission disc
+          travel: -(26 + (i % 7) * 4), // vh — they do not all arrive together
+          wob: 220 + size * 11, // bigger means LOWER frequency
+          amp: size * 0.6,
+          wdelay: -((i * 0.5698402909) % 1) * (220 + size * 11),
+        };
+      }).filter((bb) => (half === "front" ? bb.i % 2 === 0 : bb.i % 2 === 1)),
+    [n, half],
+  );
+  return (
+    <div className={`hx-bubbles is-${half}`} aria-hidden="true">
+      {bubs.map((bb) => (
+        <span
+          key={bb.i}
+          className={`hx-bub${bb.size >= 9 ? " is-wob" : ""}`}
+          style={
+            {
+              ["--b-size"]: `${bb.size.toFixed(1)}px`,
+              ["--b-dur"]: `${Math.round(bb.dur)}ms`,
+              ["--b-delay"]: `${Math.round(bb.delay)}ms`,
+              ["--b-x"]: `${bb.x.toFixed(1)}px`,
+              ["--b-travel"]: `${bb.travel}vh`,
+              ["--b-wob"]: `${Math.round(bb.wob)}ms`,
+              ["--b-wdelay"]: `${Math.round(bb.wdelay)}ms`,
+              ["--b-amp"]: `${bb.amp.toFixed(1)}px`,
+            } as CSSProperties
+          }
+        >
+          <i />
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** Nine dots of silt on the landing — a displacement FIELD, not a burst. The
+ *  vertical component is downward on every dot on every frame; only the lateral
+ *  kick is signed, by which side of centre the dot sits, and scaled by how far
+ *  out it is. Silt falls; it is never confetti. */
+function Silt() {
+  const dots = useMemo(
+    () =>
+      Array.from({ length: 9 }, (_, i) => {
+        const left = 12 + i * 9; // 12 … 84%
+        const off = (left - 48) / 36; // -1 … +1, signed by which side of centre
+        const k = i % 3; // 0 near, 1 mid, 2 far
+        return {
+          left,
+          size: [3, 2, 1.2][k],
+          op: [0.62, 0.46, 0.3][k],
+          fall: [46, 34, 24][k],
+          t: [0.78, 0.9, 1.05][k],
+          x: off * [22, 15, 9][k],
+          far: k === 2,
+          delay: (i % 4) * 0.06,
+        };
+      }),
+    [],
+  );
+  return (
+    <div className="hx-silt" aria-hidden="true">
+      {dots.map((d, i) => (
+        <span
+          key={i}
+          className="hx-silt-dot"
+          style={
+            {
+              left: `${d.left}%`,
+              ["--s-size"]: `${d.size}px`,
+              ["--s-op"]: d.op,
+              ["--s-fall"]: `${d.fall}px`,
+              ["--s-t"]: d.t,
+              ["--s-x"]: `${d.x.toFixed(1)}px`,
+              ["--s-delay"]: `${d.delay}s`,
+              ...(d.far ? { ["--s-filter"]: "saturate(0.5) contrast(0.7)" } : {}),
+            } as CSSProperties
+          }
+        >
+          <i />
+        </span>
+      ))}
+    </div>
+  );
+}
+
+export function Reveal({
+  draw,
+  brief,
+  solo,
+  onDone,
+}: {
+  draw: Draw;
+  /** A mid-run reveal: quicker, no descent, no held silence, self-advancing. */
+  brief: boolean;
+  /** The whole run was this one draw, so the card carries the denouement a
+   *  Summary would otherwise give it. Without this the rarest outcome — a
+   *  single legendary — is also the shortest, dismissing straight to the door. */
+  solo?: boolean;
+  onDone: () => void;
+}) {
+  const calm = reducedMotion();
+  const setPart = useInkyLook((s) => s.setPart);
+  const setColorway = useInkyLook((s) => s.setColorway);
+  const look = LOOK[draw.rarity];
+  const pace = brief ? PACE_BRIEF : 1;
+  const b = beatsOf(look, pace, brief);
+  const [phase, setPhase] = useState<Phase>(calm ? "card" : b.D > 0 ? "descend" : "charge");
+  const timers = useRef<number[]>([]);
+  const scrubOpen = useRef(false);
+  /** The shell actually broke. A skip from `charge` must not vent bubbles from
+   *  an egg that never opened. */
+  const opened = useRef(false);
+  const face = useInkyLook((s) => s.face);
+  const colorway = useInkyLook((s) => s.colorway);
+
+  const clear = () => {
+    timers.current.forEach(clearTimeout);
+    timers.current = [];
+  };
+
+  /** Run the reveal to its card. Two haptics, both correct — never a burst of
+   *  the ones that were skipped. */
+  const skip = () => {
+    clear();
+    if (scrubOpen.current) {
+      selectionEnd();
+      scrubOpen.current = false;
+    }
+    notifySuccess();
+    setPhase("card");
+  };
+
+  useEffect(() => {
+    const at = (ms: number, fn: () => void) => timers.current.push(window.setTimeout(fn, ms));
+
+    if (calm) {
+      // Compress and keep, never delete: every outcome haptic still fires. The
+      // rarity still reads, because it was never carried by movement — the
+      // card's rim, its tier label and the thumb's glow all carry it.
+      selectionStart();
+      at(CALM_MS.end, () => selectionEnd());
+      at(CALM_MS.open, () => impactMedium());
+      at(CALM_MS.card, () => notifySuccess());
+      return clear;
+    }
+
+    const startCharge = () => {
+      selectionStart();
+      scrubOpen.current = true;
+      setPhase("charge");
+    };
+    if (b.D > 0) {
+      at(b.D, () => {
+        tapLight();
+        startCharge();
+      });
+    } else {
+      startCharge();
+    }
+
+    // Three GENUINELY quickening ticks — gaps of 0.34 / 0.32 / 0.22. The old
+    // 0.25/0.55/0.85 gave 0.25 / 0.30 / 0.30, which decelerates: the opposite of
+    // what its own comment claimed.
+    //
+    // ONE tick when brief, and it is required rather than a nicety: at the brief
+    // pace a common's charge is 308ms, so three ticks would land 105/203/271ms —
+    // gaps of 98ms and 68ms, at and below the ~100ms floor where iOS Core
+    // Haptics stops resolving separate taps. They merge into one rumble, which
+    // is worse than a single clean tick.
+    if (brief) {
+      at(b.D + 0.6 * b.C, () => selectionChanged());
+    } else {
+      at(b.D + 0.34 * b.C, () => selectionChanged());
+      at(b.D + 0.66 * b.C, () => selectionChanged());
+      at(b.D + 0.88 * b.C, () => selectionChanged());
+    }
+
+    const tCommit = b.D + b.C;
+    at(tCommit, () => {
+      setPhase("commit");
+      selectionEnd(); // closes the scrub the charge opened
+      scrubOpen.current = false;
+    });
+    // Was `tCommit + 120 * pace` — 29% into a short commit but 13% into a long
+    // one. 0.55 lands exactly as the colour crossfade completes, so the tap
+    // confirms what the player has just finished seeing.
+    at(tCommit + 0.55 * b.M, () => (look.pillar || look.flash ? impactMedium() : selectionChanged()));
+
+    const tHold = tCommit + b.M;
+    if (b.H > 0) at(tHold, () => setPhase("hold")); // deliberately NO haptic
+
+    const tOpen = tHold + b.H;
+    at(tOpen, () => {
+      opened.current = true;
+      setPhase("open");
+      impactMedium();
+    });
+
+    const tRise = tOpen + b.O;
+    if (b.R > 0) {
+      at(tRise, () => setPhase("rise"));
+      // Was `tRise + 200 * pace`, which against a long rise fires with the prize
+      // 11% up the frame and most of a second before it is fully visible. 0.80
+      // is the crest of the drag arrest — you feel the arrival, not the launch.
+      if (look.pillar || look.flash) at(tRise + 0.8 * b.R, () => impactMedium());
+    }
+
+    at(b.total, () => {
+      setPhase("card");
+      notifySuccess();
+    });
+    return clear;
+    // one staging per draw; the parent remounts with a fresh key per reveal
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // A mid-run card advances itself, so a ten does not need ten taps.
+  useEffect(() => {
+    if (phase !== "card" || !brief) return;
+    const t = window.setTimeout(onDone, CARD_DWELL_BRIEF);
+    return () => window.clearTimeout(t);
+  }, [phase, brief, onDone]);
+
+  const prize = prizeOf(draw.key);
+  const lit = phase !== "descend" && phase !== "charge"; // the colour is out
+  // forceBuilt, so an uncustomised Inky still renders through the part layers —
+  // otherwise the flat colourway sprite would show him WITHOUT the prize on.
+  const worn = look.inky ? prizeFace({ face, colorway, updatedAt: null }, draw.key) : null;
+  const wornLook = worn ? looksFor(worn.face, worn.colorway, true) : null;
+
+  // Nine mid-run reveals never mount the water column — it is the one thing in
+  // here that costs per-frame work, and a brief reveal is over before a player
+  // could read a place.
+  const water = !brief;
+  const bub = brief ? Math.min(look.bubbles, 6) : look.bubbles;
+  const showBubbles = phase === "open" || phase === "rise" || (phase === "card" && opened.current);
+  // The caustic net and the ray fan are NEVER on screen together. That is a
+  // budget decision and a dramaturgical one: the water is a place while nothing
+  // else is happening, and gets out of the way for the one loud gesture.
+  const showCaustics = water && phase !== "open" && phase !== "rise" && phase !== "card";
+
+  const vars = {
+    ["--hx-color"]: look.color,
+    ["--hx-descend"]: `${b.D}ms`,
+    ["--hx-charge"]: `${b.C}ms`,
+    ["--hx-commit"]: `${b.M}ms`,
+    ["--hx-hold"]: `${b.H}ms`,
+    ["--hx-open"]: `${b.O}ms`,
+    ["--hx-rise"]: `${b.R}ms`,
+  } as CSSProperties;
+
+  return (
+    <div
+      className={`hx-reveal is-${phase} is-${draw.rarity}`}
+      style={vars}
+      role="button"
+      tabIndex={0}
+      aria-label={phase === "card" ? `${look.label}: ${prize.name}. Tap to continue.` : "Tap to skip"}
+      onClick={phase === "card" ? onDone : skip}
+      onKeyDown={(e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        if (phase === "card") onDone();
+        else skip();
+      }}
+    >
+      {/* THE CAMERA. It pushes in across the charge, inhales through the hold
+          and pulls back over the rise. The card and the skip hint sit OUTSIDE
+          it deliberately — they are the two things a camera push must not
+          touch. Everything inside is `absolute`, never `fixed`: this element
+          carries a transform, so a fixed descendant would re-anchor to its
+          SCALED box, which looks almost right, which is worse than a break. */}
+      {!calm && (
+        <div className="hx-cam" aria-hidden="true">
+          <div className="hx-far">
+            {water && <div className="hx-murk" />}
+            {water && <div className="hx-surface" />}
+            {showCaustics && (
+              <div className="hx-caustics is-back">
+                <div className="hx-caustic-a" />
+              </div>
+            )}
+            {water && <Snow bucket={SNOW[0]} />}
+            {water && <Snow bucket={SNOW[1]} />}
+          </div>
+
+      {phase === "open" && look.flash && <div className="hx-flash" aria-hidden="true" />}
+      {(phase === "open" || phase === "rise" || phase === "card") && look.rays > 0 && (
+        <Rays n={look.rays} color={look.color} />
+      )}
+      {(phase === "open" || phase === "rise" || phase === "card") && look.pillar && (
+        <div className="hx-pillar" aria-hidden="true" />
+      )}
+
+      {/* The egg is one photograph for every tier, so the rarity is painted ONTO
+          it: .hx-tint is a sheet of the tier's colour masked by the egg's own
+          alpha, which is what makes a legendary's shell go gold instead of
+          leaving the tell to the halo alone. */}
+      {phase !== "card" && (
+        <div className="hx-egg-wrap" style={{ ["--hx-egg" as string]: `url(${egg})` }} aria-hidden="true">
+          <div className="hx-halo" style={{ background: lit ? look.color : "#3fe0c8" }} />
+          {/* Two clipped copies of the same shell, so it HINGES rather than
+              exploding — the Deep opens things, it does not detonate them.
+              Each half carries its OWN tint sheet inside it, so the colour
+              travels with the shell: as a sibling overlay it stayed put while
+              the halves swung away, leaving a hard rectangular seam. */}
+          <div className="hx-half hx-egg-top">
+            <img className="hx-egg" src={egg} alt="" />
+            {lit && <div className="hx-tint" />}
+          </div>
+          <div className="hx-half hx-egg-bottom">
+            <img className="hx-egg" src={egg} alt="" />
+            {lit && <div className="hx-tint" />}
+          </div>
+          <div className="hx-seams" style={{ color: lit ? look.color : "#3fe0c8" }} />
+          {(phase === "open" || phase === "rise") && <div className="hx-seam-spill" />}
+          {phase === "charge" && b.D > 0 && <Silt />}
+        </div>
+      )}
+
+          {/* the near plane, IN FRONT of the shell — this is what sells a
+              volume of water between the lens and the subject */}
+          <div className="hx-fore">
+            {showCaustics && (
+              <div className="hx-caustics is-fore">
+                <div className="hx-caustic-b" />
+              </div>
+            )}
+            {water && <Snow bucket={SNOW[2]} />}
+          </div>
+
+          {phase === "open" && <div className="hx-wave" />}
+          {/* half the vent behind the prize and half in front: bubbles overtake
+              it as it rises, which cannot be done with z-index inside one
+              container because .hx-prize carries a filter and so forms its own
+              stacking context */}
+          {showBubbles && <Bubbles n={bub} half="back" />}
+          {phase === "rise" && water && <div className="hx-prize-halo" />}
+          {phase === "rise" && (
+            <div className="hx-prize">
+              {prize.thumb ? (
+                <img src={prize.thumb} alt="" />
+              ) : (
+                <span className="hx-swatch" style={{ background: prize.swatch ?? look.color }} />
+              )}
+            </div>
+          )}
+          {showBubbles && <Bubbles n={bub} half="front" />}
+        </div>
+      )}
+
+      {phase === "card" && (
+        <div className="hx-card" role="status">
+          <span className="hx-tier">{look.label}</span>
+          {/* For an epic or a legendary the payoff is HIM wearing it. A crown is
+              a 257x184 cutout and a card showing it reads like a receipt; the
+              character the child built, wearing the thing they just won, is
+              this skin's answer to splash art and it needs no new asset. */}
+          {wornLook ? (
+            // NOT .cer-inky-img: that is absolutely positioned for the ceremony
+            // stage, so on a card it escapes the flow and lands on top of the
+            // name. This one is in-flow and carries its own bounce.
+            <InkyImage className="hx-inky" src={wornLook.src} parts={wornLook.parts} />
+          ) : prize.thumb ? (
+            <img className="hx-thumb" src={prize.thumb} alt="" aria-hidden="true" />
+          ) : (
+            <span className="hx-thumb hx-swatch" style={{ background: prize.swatch ?? look.color }} />
+          )}
+          <span className="hx-name">{prize.name}</span>
+          <span className="hx-slot">{prize.slot}</span>
+          <span className="hx-new">New — ready to wear</span>
+          {draw.guaranteed && <span className="hx-pity">Guaranteed</span>}
+          {solo ? (
+            <div className="hx-summary-actions">
+              <button
+                className="hx-done"
+                onClick={(e) => {
+                  e.stopPropagation(); // the card sits inside the skip surface
+                  const w = prize.wear;
+                  if (!w) return;
+                  tapLight();
+                  if (w.slot === "colorway") setColorway(w.id);
+                  else setPart(w.slot, w.id);
+                  onDone();
+                }}
+              >
+                Wear it now
+              </button>
+              <button className="hx-done" onClick={onDone}>
+                Done
+              </button>
+            </div>
+          ) : (
+            <span className="hx-tap">Tap to continue</span>
+          )}
+        </div>
+      )}
+      {phase !== "card" && <span className="hx-tap hx-tap-skip">Tap to skip</span>}
+    </div>
+  );
+}
+
+/** The water knows before you do: the run's best rarity floods the column while
+ *  ten dim shells settle in. Telling the child the good news up front is the
+ *  opposite of suspense-farming. */
+function Aura({ best, n }: { best: Rarity; n: number }) {
+  return (
+    <div className="hx-aura" style={{ ["--hx-color" as string]: LOOK[best].color }} aria-hidden="true">
+      {Array.from({ length: n }, (_, i) => (
+        <span key={i} className="hx-aura-cell" style={{ animationDelay: `${i * 40}ms` }} />
+      ))}
+    </div>
+  );
+}
+
+const AURA_MS = 700;
+
+export function Run({ draws, onClose }: { draws: Draw[]; onClose: () => void }) {
+  const many = draws.length > 1;
+  const calm = reducedMotion();
+  const [i, setI] = useState(0);
+  const [aura, setAura] = useState(many && !calm);
+
+  // Best revealed LAST — a stable sort by rank, ties keeping draw order. Done
+  // here and never in useHatchery: the ledger was written inside drawRun before
+  // a frame rendered, so reordering the display cannot touch odds or pity.
+  const order = useMemo(
+    () => draws.map((d, n) => ({ d, n })).sort((a, z) => RANK[a.d.rarity] - RANK[z.d.rarity] || a.n - z.n).map((x) => x.d),
+    [draws],
+  );
+  const best = useMemo(
+    () => order.reduce<Rarity>((r, d) => (RANK[d.rarity] > RANK[r] ? d.rarity : r), RARITIES[0]),
+    [order],
+  );
+
+  useEffect(() => {
+    if (!aura) return;
+    impactMedium();
+    const t = window.setTimeout(() => setAura(false), AURA_MS);
+    return () => window.clearTimeout(t);
+  }, [aura]);
+
+  if (aura) return <Aura best={best} n={order.length} />;
+  if (i >= order.length) return <Summary draws={order} onClose={onClose} />;
+
+  return (
+    <>
+      <Reveal
+        key={i}
+        draw={order[i]}
+        brief={many && i < order.length - 1}
+        solo={!many}
+        // a single draw ends on its own card — it never falls through to a
+        // Summary, which would be one prize in a grid built for ten
+        onDone={() => (many ? setI(i + 1) : onClose())}
+      />
+      {/* Load-bearing, not a nicety: without it a run is a trap — the only way
+          out would be tapping through every reveal. */}
+      {many && (
+        <button
+          className="hx-skipall"
+          onClick={() => {
+            notifySuccess();
+            setI(order.length);
+          }}
+        >
+          Reveal all
+        </button>
+      )}
+    </>
+  );
+}
+
+export function Summary({ draws, onClose }: { draws: Draw[]; onClose: () => void }) {
+  const setPart = useInkyLook((s) => s.setPart);
+  const setColorway = useInkyLook((s) => s.setColorway);
+  const wear = (key: string) => {
+    const w = prizeOf(key).wear;
+    if (!w) return;
+    tapLight();
+    if (w.slot === "colorway") setColorway(w.id);
+    else setPart(w.slot, w.id);
+  };
+  // best first here — the run built to it, and the summary opens on the payoff
+  const best = [...draws].sort((a, b) => RANK[b.rarity] - RANK[a.rarity]);
+  return (
+    <div className="hx-summary">
+      <h2 className="hx-summary-title">What the water gave up</h2>
+      <ul className="hx-grid">
+        {best.map((d, n) => {
+          const prize = prizeOf(d.key);
+          return (
+            <li key={n} className={`hx-cell is-${d.rarity}`} style={{ ["--hx-color" as string]: LOOK[d.rarity].color }}>
+              <button onClick={() => wear(d.key)} aria-label={`Wear ${prize.name}`}>
+                {prize.thumb ? (
+                  <img src={prize.thumb} alt="" aria-hidden="true" />
+                ) : (
+                  <span className="hx-swatch" style={{ background: prize.swatch ?? LOOK[d.rarity].color }} />
+                )}
+                <span className="hx-cell-name">{prize.name}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      <p className="hx-summary-note">{draws.length} new</p>
+      <div className="hx-summary-actions">
+        <button className="hx-done" onClick={() => wear(best[0].key)}>
+          Wear the best
+        </button>
+        <button className="hx-done" onClick={onClose}>
+          Done
+        </button>
+      </div>
+    </div>
+  );
+}

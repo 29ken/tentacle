@@ -184,6 +184,7 @@ export function PeopleTab({
       </div>
 
       <div className="panel">
+        {isTeacher && <BoardSwitch token={token} cls={cls} onChanged={onChanged} />}
         <LeaveOrDelete token={token} classId={cls.id} isOwner={cls.is_owner} onDone={onLeft} />
       </div>
 
@@ -428,6 +429,57 @@ function JoinRequests({
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/**
+ * The teacher's switch for the class practice board — whether classmates see
+ * each other's minutes this week (Community → Friends → Class). On by default:
+ * a class practising in the open is the point of it, but a teacher who would
+ * rather not rank children can turn it off in one tap. Only they see the roster's
+ * practice either way.
+ */
+function BoardSwitch({
+  token,
+  cls,
+  onChanged,
+}: {
+  token: string;
+  cls: ClassroomDetail;
+  onChanged: (updated: ClassroomDetail) => void;
+}) {
+  const on = cls.show_leaderboard !== false; // absent (older server) = on
+  const [busy, setBusy] = useState(false);
+  const online = useConnectivity((s) => s.online);
+  const flip = async () => {
+    setBusy(true);
+    try {
+      onChanged(await community.editClassroom(token, cls.id, { show_leaderboard: !on }));
+    } catch {
+      /* the switch just stays where it was */
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="row" style={{ gap: 8, marginBottom: 10 }}>
+      <span style={{ flex: 1 }}>
+        Class practice board
+        <span className="hint" style={{ display: "block", margin: 0 }}>
+          {on
+            ? "Students see each other's practice time this week."
+            : "Off — only you see who is practising."}
+        </span>
+      </span>
+      <button
+        className={on ? "tonal" : "primary"}
+        onClick={flip}
+        disabled={busy || !online}
+        aria-pressed={on}
+      >
+        {busy ? "…" : on ? "On" : "Off"}
+      </button>
     </div>
   );
 }

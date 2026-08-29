@@ -38,9 +38,10 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeftIcon } from "../../ui/icons.tsx";
-import { notifySuccess, selectionChanged, tapLight } from "../../ui/haptics.ts";
+import { selectionChanged, tapLight } from "../../ui/haptics.ts";
 import { InkyImage, looksFor } from "./InkyHero.tsx";
 import { partKey, pickerOrder, priceOf, useGlimmers } from "./glimmers.ts";
+import { useGacha } from "./gacha.ts";
 import { useGlimmerBalance } from "./useGlimmerBalance.ts";
 import { COLORWAYS, useInkyLook } from "./useInkyLook.ts";
 import {
@@ -61,18 +62,6 @@ import {
 type Kind = "eye" | "mouth" | "cheek" | "hat" | "cos";
 /** Colour is a category like any other here, but its tiles are dots, not art. */
 type Tab = Kind | "color";
-
-/** Something unbought that he is wearing on approval. One at a time, so the
- *  bar at the bottom is never ambiguous about what "keep it" would buy. */
-interface TryOn {
-  /** the face slot it fills, or the colourway */
-  slot: PartSlot | "colorway";
-  id: string;
-  /** its price key (see partKey) */
-  key: string;
-  name: string;
-  price: number;
-}
 
 interface PartCat {
   tab: Kind;
@@ -159,23 +148,18 @@ function SizeDial({ cat }: { cat: PartCat }) {
  * table simply has no price for those (see PRICES), so they fall out as owned
  * without a special case here.
  */
-function PartGrid({
-  cat,
-  balance,
-  tryOn,
-  onTryOn,
-}: {
-  cat: PartCat;
-  balance: number;
-  tryOn: TryOn | null;
-  onTryOn: (t: TryOn | null) => void;
-}) {
+function PartGrid({ cat }: { cat: PartCat }) {
   const chosen = useInkyLook((s) => s.face[cat.slot]);
   const setPart = useInkyLook((s) => s.setPart);
   const unlocked = useGlimmers((s) => s.unlocked);
+  const won = useGacha((s) => s.won);
   const keyOf = (id: string) => partKey(cat.tab, id);
-  // free, bought, or already being worn — a look never undresses itself
-  const owns = (id: string) => priceOf(keyOf(id)) === 0 || unlocked.includes(keyOf(id)) || chosen === id;
+  // free, bought, WON, or already being worn — a look never undresses itself,
+  // and a part the Hatchery handed over is owned just as firmly as a bought one
+  // (it simply lives in its own ledger, so the glimmer purse keeps meaning
+  // "what you paid for")
+  const owns = (id: string) =>
+    priceOf(keyOf(id)) === 0 || unlocked.includes(keyOf(id)) || won.includes(keyOf(id)) || chosen === id;
   return (
     <div className="ink-parts" role="radiogroup" aria-label={cat.label}>
       {cat.optional && (
@@ -186,7 +170,6 @@ function PartGrid({
           onClick={() => {
             selectionChanged();
             setPart(cat.slot, null);
-            if (tryOn?.slot === cat.slot) onTryOn(null);
           }}
         >
           <span className="ink-part-none" aria-hidden="true" />
@@ -195,46 +178,27 @@ function PartGrid({
       )}
       {pickerOrder(cat.options, owns, keyOf).map((o) => {
         const owned = owns(o.id);
-        const price = priceOf(keyOf(o.id));
-        const afford = balance >= price;
-        const trying = tryOn?.key === keyOf(o.id);
-        // pressing what's yours in the slot on approval is how a try-on comes off
-        const takesOff = owned && tryOn !== null && tryOn.slot === cat.slot;
         return (
           <button
             key={o.id}
             role="radio"
             aria-checked={chosen === o.id}
-            aria-label={
-              !owned
-                ? `${o.name} — trying on costs nothing, ${price} glimmers to keep`
-                : takesOff && tryOn
-                  ? `${o.name} — takes off ${tryOn.name}`
-                  : o.name
-            }
-            className={[
-              "ink-part",
-              chosen === o.id ? "is-on" : "",
-              trying ? "is-trying" : "",
-              owned ? "" : afford ? "is-locked" : "is-locked is-dear",
-            ].join(" ")}
+            aria-label={owned ? o.name : `${o.name} — not yours yet, won from the Hatchery`}
+            disabled={!owned}
+            className={["ink-part", chosen === o.id ? "is-on" : "", owned ? "" : "is-locked"].join(" ")}
             onClick={() => {
               selectionChanged();
-              if (owned) {
-                setPart(cat.slot, o.id);
-                if (takesOff) onTryOn(null);
-                return;
-              }
-              // not yours yet: he wears it while you look, and nothing is spent
-              onTryOn({ slot: cat.slot, id: o.id, key: keyOf(o.id), name: o.name, price });
+              setPart(cat.slot, o.id);
             }}
           >
             <img className="ink-part-art" src={partThumb(cat.tab, o.id)} alt="" draggable={false} />
             <span className="ink-part-name">{o.name}</span>
+            {/* No price: accessories are not for sale any more. The Hatchery is
+                the only way to one, so a locked tile says what it is waiting on
+                rather than quoting a number nothing can pay. */}
             {!owned && (
-              <span className="ink-part-price">
-                <i aria-hidden="true">✦</i>
-                {price}
+              <span className="ink-part-price" aria-hidden="true">
+                ★
               </span>
             )}
           </button>
@@ -246,63 +210,40 @@ function PartGrid({
 
 /** The colourways, in the same tile — and on the same terms — as every other
  *  option: ink is his own, the other eight are bought. */
-function ColorGrid({
-  balance,
-  tryOn,
-  onTryOn,
-}: {
-  balance: number;
-  tryOn: TryOn | null;
-  onTryOn: (t: TryOn | null) => void;
-}) {
+function ColorGrid() {
   const colorway = useInkyLook((s) => s.colorway);
   const setColorway = useInkyLook((s) => s.setColorway);
   const unlocked = useGlimmers((s) => s.unlocked);
+  const won = useGacha((s) => s.won);
   const keyOf = (id: string) => partKey("color", id);
-  const owns = (id: string) => priceOf(keyOf(id)) === 0 || unlocked.includes(keyOf(id)) || colorway === id;
+  const owns = (id: string) =>
+    priceOf(keyOf(id)) === 0 || unlocked.includes(keyOf(id)) || won.includes(keyOf(id)) || colorway === id;
   return (
     <div className="ink-parts" role="radiogroup" aria-label="Colour">
       {pickerOrder(COLORWAYS, owns, keyOf).map((c) => {
         const owned = owns(c.id);
-        const price = priceOf(keyOf(c.id));
-        const afford = balance >= price;
-        const trying = tryOn?.key === keyOf(c.id);
-        const takesOff = owned && tryOn?.slot === "colorway";
         return (
           <button
             key={c.id}
             role="radio"
             aria-checked={colorway === c.id}
-            aria-label={
-              !owned
-                ? `${c.name} — trying on costs nothing, ${price} glimmers to keep`
-                : takesOff && tryOn
-                  ? `${c.name} — takes off ${tryOn.name}`
-                  : c.name
-            }
-            className={[
-              "ink-part",
-              colorway === c.id ? "is-on" : "",
-              trying ? "is-trying" : "",
-              owned ? "" : afford ? "is-locked" : "is-locked is-dear",
-            ].join(" ")}
+            aria-label={owned ? c.name : `${c.name} — not yours yet, won from the Hatchery`}
+            disabled={!owned}
+            className={["ink-part", colorway === c.id ? "is-on" : "", owned ? "" : "is-locked"].join(" ")}
             style={{ ["--sw" as string]: c.swatch }}
             onClick={() => {
               selectionChanged();
-              if (owned) {
-                setColorway(c.id);
-                if (takesOff) onTryOn(null);
-                return;
-              }
-              onTryOn({ slot: "colorway", id: c.id, key: keyOf(c.id), name: c.name, price });
+              setColorway(c.id);
             }}
           >
             <span className="ink-part-dot" aria-hidden="true" />
             <span className="ink-part-name">{c.name}</span>
+            {/* No price: accessories are not for sale any more. The Hatchery is
+                the only way to one, so a locked tile says what it is waiting on
+                rather than quoting a number nothing can pay. */}
             {!owned && (
-              <span className="ink-part-price">
-                <i aria-hidden="true">✦</i>
-                {price}
+              <span className="ink-part-price" aria-hidden="true">
+                ★
               </span>
             )}
           </button>
@@ -315,25 +256,17 @@ function ColorGrid({
 export function InkyCustomize({ onClose }: { onClose: () => void }) {
   const worn = useInkyLook((s) => s.face);
   const wornColorway = useInkyLook((s) => s.colorway);
-  const setPart = useInkyLook((s) => s.setPart);
-  const setColorway = useInkyLook((s) => s.setColorway);
   const resetFace = useInkyLook((s) => s.resetFace);
-  const buy = useGlimmers((s) => s.buy);
+  const balance = useGlimmerBalance();
   const [tab, setTab] = useState<Tab>("eye");
   const cat = PART_CATS.find((c) => c.tab === tab) ?? null;
 
-  // THE TRY-ON (Ken, 2026-08-15). Tapping something you have not bought puts it
-  // ON him rather than buying it: the whole point of an accessory is what it
-  // looks like, and nobody should have to spend a week's practice to find out.
-  //
-  // It lives in component state ON PURPOSE — the look store is never touched,
-  // so leaving the sheet is all it takes to put it back. There is nothing to
-  // roll back and no way to walk out wearing something you did not buy.
-  const [tryOn, setTryOn] = useState<TryOn | null>(null);
-
-  // what he shows: everything you own, plus the one thing you are trying on
-  const face = tryOn && tryOn.slot !== "colorway" ? { ...worn, [tryOn.slot]: tryOn.id } : worn;
-  const colorway = tryOn?.slot === "colorway" ? tryOn.id : wornColorway;
+  // What he shows is simply what he wears. Accessories are no longer sold, so
+  // there is no try-on standing in front of his real look and nothing to roll
+  // back — an unowned part is not a purchase you have not made, it is a draw
+  // you have not had.
+  const face = worn;
+  const colorway = wornColorway;
   const built = isCustomised(face);
 
   // ONCE REBUILT, STAY REBUILT (Ken, 2026-08-28). His own parts are cut from
@@ -345,35 +278,9 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
   const [everBuilt, setEverBuilt] = useState(false);
   if (built && !everBuilt) setEverBuilt(true);
   const look = looksFor(face, colorway, everBuilt);
-  // there is a face to put back, and no try-on standing in front of it
-  const canReset = built && !tryOn;
+  const canReset = built;
   const swatch = COLORWAYS.find((c) => c.id === colorway)?.swatch ?? "#23272d";
 
-  // The balance is derived, never banked: what practice has earned, less what
-  // you have spent. Nothing to reconcile, and it is retroactive for free. The
-  // same hook feeds the purse on the home corner, so the two always agree.
-  const balance = useGlimmerBalance();
-  const short = tryOn ? tryOn.price - balance : 0;
-
-  // What he is really wearing in the slot on approval. Pressing it is how the
-  // try-on comes off, so the bar names it rather than offering its own button.
-  const wornName = (() => {
-    if (!tryOn) return null;
-    if (tryOn.slot === "colorway") return COLORWAYS.find((c) => c.id === wornColorway)?.name ?? null;
-    const cat = PART_CATS.find((c) => c.slot === tryOn.slot);
-    const id = worn[tryOn.slot];
-    if (!cat) return null;
-    return id ? (cat.options.find((o) => o.id === id)?.name ?? null) : "None";
-  })();
-
-  /** Buy what he has on, and it stops being a try-on. */
-  const keepIt = () => {
-    if (!tryOn || !buy(tryOn.key, balance)) return; // not enough yet
-    notifySuccess();
-    if (tryOn.slot === "colorway") setColorway(tryOn.id);
-    else setPart(tryOn.slot, tryOn.id);
-    setTryOn(null);
-  };
 
   const backRef = useRef<HTMLButtonElement | null>(null);
   const onCloseRef = useRef(onClose);
@@ -416,7 +323,7 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
         </span>
       </header>
 
-      {/* him, wearing what you have chosen — plus whatever you are trying on */}
+      {/* him, wearing what you have chosen */}
       <div className="ink-cust-stage">
         <InkyImage className="ink-cust-preview" src={look.src} parts={look.parts} />
         {/* Reset keeps its place in the stage whether or not there is anything
@@ -437,42 +344,6 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
           Reset face
         </button>
       </div>
-
-      {/* the try-on bar: what he has on approval, and the only way to keep it.
-          Taking it off is a tap on the tile you already own, so the bar says
-          which one that is instead of carrying a button of its own. */}
-      {tryOn && (
-        <div className="ink-tryon" aria-live="polite">
-          <span className="ink-tryon-what">
-            Trying on <strong>{tryOn.name}</strong>
-            {wornName && <small className="ink-tryon-back">Tap {wornName} again to take it off</small>}
-          </span>
-          <div className="ink-tryon-acts">
-            <button
-              className="ink-tryon-buy"
-              disabled={short > 0}
-              aria-label={
-                short > 0
-                  ? `${short} more glimmers needed to keep ${tryOn.name}`
-                  : `Keep ${tryOn.name} for ${tryOn.price} glimmers`
-              }
-              onClick={keepIt}
-            >
-              {short > 0 ? (
-                <>
-                  <i aria-hidden="true">✦</i>
-                  {short} to go
-                </>
-              ) : (
-                <>
-                  Keep it <i aria-hidden="true">✦</i>
-                  {tryOn.price}
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* row 1: what to change, each shown as the thing itself */}
       <div className="ink-cat-rail" role="tablist" aria-label="What to change">
@@ -521,10 +392,10 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
         {cat ? (
           <>
             <SizeDial cat={cat} />
-            <PartGrid cat={cat} balance={balance} tryOn={tryOn} onTryOn={setTryOn} />
+            <PartGrid cat={cat} />
           </>
         ) : (
-          <ColorGrid balance={balance} tryOn={tryOn} onTryOn={setTryOn} />
+          <ColorGrid />
         )}
       </section>
 

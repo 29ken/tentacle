@@ -22,6 +22,7 @@
  */
 import { emptyAwards, type AwardsState, type PieceProgress } from "./awards.ts";
 import { emptyLedger, type DeepLedger } from "./deepState.ts";
+import { normalizeGacha } from "./gacha.ts";
 import { defaultLook, mergeLook, normalizeLook, type SavedLook } from "./useInkyLook.ts";
 
 export interface DeepBackup {
@@ -29,13 +30,27 @@ export interface DeepBackup {
   awards: AwardsState;
   /** Accessory ids bought with glimmers. */
   unlocked: string[];
+  /**
+   * Accessory ids WON from the Hatchery, oldest first — kept apart from
+   * `unlocked`, which is what was BOUGHT back when accessories were for sale.
+   * This list is also the receipt: one draw, one part, so the glimmers the
+   * Hatchery has taken are PULL_COST * won.length and never need banking. The
+   * order is load-bearing — the pity ladder is folded out of it.
+   */
+  won: string[];
   /** His colourway and face, with the stamp that decides which device's
    *  version is the newer one. */
   look: SavedLook;
 }
 
 export function emptyDeepBackup(): DeepBackup {
-  return { ledger: emptyLedger(), awards: emptyAwards(), unlocked: [], look: defaultLook() };
+  return {
+    ledger: emptyLedger(),
+    awards: emptyAwards(),
+    unlocked: [],
+    won: [],
+    look: defaultLook(),
+  };
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
@@ -110,6 +125,10 @@ export function normalizeDeepBackup(data: unknown): DeepBackup {
       collected: strList(a.collected),
     },
     unlocked: strList(d.unlocked),
+    // Absent from a blob written before the Hatchery existed, which reads as
+    // "this account has never pulled" — an empty list merges to exactly what the
+    // device already has, and the purse it implies is a full one.
+    won: normalizeGacha(d.won).won,
     // Absent from a blob written before looks synced, which reads as "this
     // account has never dressed him" — so the device's own look survives the
     // first merge and is what gets uploaded.
@@ -174,6 +193,10 @@ export function mergeDeepBackups(a: DeepBackup, b: DeepBackup): DeepBackup {
     },
     // Bought on either device, owned on both — nothing is ever repossessed.
     unlocked: union(a.unlocked, b.unlocked),
+    // Won on either device, owned on both — the same rule as `unlocked`, and
+    // the only rule a set can have. A stale device coming back cannot un-win a
+    // hat or refund a star.
+    won: union(a.won, b.won),
     // …but how he is DRESSED is a choice, not a holding: newest wins, whole.
     look: mergeLook(a.look, b.look),
   };

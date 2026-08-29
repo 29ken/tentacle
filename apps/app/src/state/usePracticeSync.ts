@@ -18,6 +18,7 @@
 import { useEffect, useRef } from "react";
 import { community } from "../api/community.ts";
 import { useDeepAwards } from "../skins/deep/awards.ts";
+import { useGacha } from "../skins/deep/gacha.ts";
 import { useGlimmers } from "../skins/deep/glimmers.ts";
 import {
   mergeDeepBackups,
@@ -45,7 +46,8 @@ import {
 
 // v3 added Inky's look to the deep backup. Nothing reads this number — every
 // field is normalized defensively — it's here to date a blob when debugging.
-const SNAPSHOT_VERSION = 3;
+// v4 added the Hatchery's won parts and its star clock.
+const SNAPSHOT_VERSION = 4;
 /** This module's restore channel — anything gated on "the account has landed"
  *  waits for it (see syncStatus). Registered at module load, so a reader that
  *  asks before the first pull even starts still waits. */
@@ -72,6 +74,7 @@ function localSnapshot(): PracticeSnapshot {
   const d = useDeepState.getState();
   const a = useDeepAwards.getState();
   const g = useGlimmers.getState();
+  const x = useGacha.getState();
   return {
     runs: h.runs,
     sheets: h.sheets,
@@ -95,6 +98,7 @@ function localSnapshot(): PracticeSnapshot {
         collected: a.collected,
       },
       unlocked: g.unlocked,
+      won: x.won,
       look: lookSnapshot(),
     },
   };
@@ -161,6 +165,7 @@ function applySnapshot(s: PracticeSnapshot): void {
   useDeepState.getState().hydrate(s.deep.ledger);
   useDeepAwards.getState().hydrate(s.deep.awards);
   useGlimmers.getState().hydrate(s.deep.unlocked);
+  useGacha.getState().hydrate(s.deep.won);
   useInkyLook.getState().hydrate(s.deep.look);
 }
 
@@ -269,6 +274,9 @@ export function usePracticeSync(): void {
     const unsubDeep = useDeepState.subscribe(schedule);
     const unsubAwards = useDeepAwards.subscribe(schedule);
     const unsubWallet = useGlimmers.subscribe(schedule);
+    // A part drawn from the Hatchery is both a holding and a star spent, so it
+    // uploads like the wallet does.
+    const unsubDrawn = useGacha.subscribe(schedule);
     // Dressing him is a change the player made and expects to find waiting on
     // their other device, so it uploads like anything else.
     const unsubLook = useInkyLook.subscribe(schedule);
@@ -279,6 +287,7 @@ export function usePracticeSync(): void {
       unsubDeep();
       unsubAwards();
       unsubWallet();
+      unsubDrawn();
       unsubLook();
     };
   }, [token]);

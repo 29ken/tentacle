@@ -106,6 +106,20 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
       date arithmetic instead of raising.
       *Verify:* a signed-in `POST /v1/student/sessions` with
       `{"started_at":"yesterday"}` returns **422**, not 201.
+- [ ] **Community: class practice board + social reads locked down** (branch
+      `community`, `f7ea6ab3` + `5d6835fd`) — **migration `0009_classroom_leaderboard.sql`**
+      (`classrooms.show_leaderboard`, default on; the auto-init adds it too), then
+      an API image roll. New `GET /community/classrooms/{id}/leaderboard` ranks a
+      class's students by this week's minutes (members only; the teacher's switch is
+      `PATCH /classrooms/{id}` `{"show_leaderboard": false}`). `GET /users` (search),
+      `/users/{u}`, `/users/{u}/followers|following` and `/leaderboard` now need a
+      bearer token; an empty search lists nobody (the "newest members" browse is
+      gone); accounts not past the age gate (`consent_status != 'granted'`) are left
+      off search and the public boards; `/me` gains a private `consent_status`.
+      The client is forward-compatible — against the old image the class board just
+      reads "not available yet" and everything else keeps working.
+      *Verify:* `curl -s -o /dev/null -w '%{http_code}' https://api.jointentacle.com/v1/community/leaderboard`
+      → **401** (was 200, anonymous), and `migrate status` lists `0009` as applied.
 
 - [ ] **APNs push delivery — config, not code** (`TENTACLE_APNS_*`, see
       DEPLOY.md § Push notifications). Until the key/ids are in SSM and on the

@@ -2916,3 +2916,1793 @@ html[data-skin="deep"] .studio {
   from { opacity: 0; }
   to { opacity: 1; }
 }
+
+
+/* ---- the Hatchery -------------------------------------------------------
+   The draw, and the skin's one loud moment.
+
+   Everything reads a single custom property, --hx-color, which the component
+   sets from the rarity: the ray gradients, the pillar, the halo, the card's rim
+   and the summary cells all take it, so a tier is staged by changing one value
+   rather than by five parallel sets of rules. The six BEAT LENGTHS arrive the
+   same way (--hx-descend … --hx-rise), so the timeline lives in the tier table
+   in HatcheryRun.tsx and no rule here hardcodes a duration.
+
+   The colour lands one beat BEFORE the egg opens (the `commit` phase). That
+   ordering is the whole point — the player should know what is coming while it
+   is still coming — so the commit rules are deliberately louder than the open
+   rules that follow them. There is no beat anywhere in here that shows one tier
+   and resolves to another. */
+html[data-skin="deep"] .hx {
+  position: fixed;
+  inset: 0;
+  /* ABOVE the den, which is what launches it.
+     Both are portalled to <body>, and the den's root (.sk-collection,
+     skins.css) is fixed, inset:0, stacked at 80, with an OPAQUE
+     background — so at 60 the Hatchery mounted correctly and was painted over
+     completely by the screen it had just been opened from. It read as "the
+     Hatchery doesn't open to anything". Sits above .cer (90) and .den-lift (95)
+     too: nothing inside the den should ever paint over a running draw.
+     deep.test.ts asserts this ordering so it cannot regress. */
+  z-index: 96;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  /* safe center: a tall door on a short phone must still scroll to its top */
+  justify-content: safe center;
+  gap: 0.5rem;
+  padding: calc(env(safe-area-inset-top) + 2.6rem) 1.25rem calc(env(safe-area-inset-bottom) + 1rem);
+  background: radial-gradient(120% 90% at 50% 42%, #0b1a2a 0%, #04080f 68%);
+  /* NOT --md-on-surface: The Deep by day is bright water and sets that token to
+     a dark ink (#12262b, :33). This overlay paints its own dark water in every
+     theme, so following the theme's ink puts dark type on a dark ground for
+     every daytime player. The surface is unconditional, so the ink is too. */
+  color: #dcebf2;
+  overflow-y: auto;
+}
+html[data-skin="deep"] .hx-head {
+  text-align: center;
+}
+html[data-skin="deep"] .hx-back {
+  position: fixed;
+  left: 1rem;
+  top: calc(env(safe-area-inset-top) + 0.5rem);
+  z-index: 2;
+  background: none;
+  border: 0;
+  color: inherit;
+  font-size: 1.3rem;
+  padding: 0.4rem 0.6rem;
+  cursor: pointer;
+}
+html[data-skin="deep"] .hx-title {
+  font-family: var(--font-display, Georgia, serif);
+  font-size: 1.5rem;
+  margin: 0.1rem 0 0;
+}
+
+/* ---- the two banners ---- */
+html[data-skin="deep"] .hx-tabs {
+  display: flex;
+  gap: 0.4rem;
+  margin-top: 0.3rem;
+}
+html[data-skin="deep"] .hx-tab {
+  padding: 0.5rem 1rem;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--hx-banner) 45%, transparent);
+  background: none;
+  color: inherit;
+  font-size: 0.92rem;
+  cursor: pointer;
+  transition: background 200ms ease, border-color 200ms ease;
+}
+html[data-skin="deep"] .hx-tab.is-on {
+  background: color-mix(in srgb, var(--hx-banner) 18%, transparent);
+  border-color: var(--hx-banner);
+  color: var(--hx-banner);
+}
+html[data-skin="deep"] .hx-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.45rem;
+  width: 100%;
+  max-width: 30rem;
+}
+html[data-skin="deep"] .hx-blurb {
+  margin: 0;
+  font-size: 0.82rem;
+  opacity: 0.8;
+  text-align: center;
+}
+
+/* ---- the egg ---- */
+html[data-skin="deep"] .hx-stage,
+html[data-skin="deep"] .hx-egg-wrap {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: min(46vw, 178px);
+  aspect-ratio: 419 / 560;
+}
+/* Isolation lives on .hx-half, NOT here. Each half already isolates so its own
+   hard-light tint blends against its own shell; isolating the wrapper as well
+   made it a group the water could not blend through, which painted a hard
+   rectangle of dead caustic around the egg the moment the water column landed. */
+html[data-skin="deep"] .hx-stage { isolation: isolate; }
+html[data-skin="deep"] .hx-egg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  filter: drop-shadow(0 14px 26px rgba(0, 0, 0, 0.75));
+}
+html[data-skin="deep"] .hx-stage .hx-egg {
+  position: relative;
+}
+html[data-skin="deep"] .hx-halo {
+  position: absolute;
+  width: 72%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  filter: blur(34px);
+  opacity: 0.34;
+  transition: background 260ms linear;
+}
+html[data-skin="deep"] .hx-idle,
+html[data-skin="deep"] .hx-idle-halo {
+  animation: hx-breathe 3.4s ease-in-out infinite;
+}
+@keyframes hx-breathe {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-5px) scale(1.02); }
+}
+
+/* seams: a thin cross of light over the shell, brightening with the charge */
+html[data-skin="deep"] .hx-seams {
+  position: absolute;
+  inset: 22% 34%;
+  background:
+    linear-gradient(to bottom, transparent, currentColor 46%, transparent),
+    linear-gradient(to right, transparent, currentColor 50%, transparent);
+  background-size: 2px 100%, 100% 2px;
+  background-position: center, center;
+  background-repeat: no-repeat;
+  opacity: 0;
+  filter: blur(0.4px);
+  transition: color 260ms linear;
+}
+/* on the door the seam is the pity tell, so its opacity is set inline */
+html[data-skin="deep"] .hx-idle-seams { opacity: unset; }
+
+/* 1 · descend — epic and legendary only. An unexpected fall is itself the
+   first tell, before any colour: weak (epic-or-better), escalating into the
+   exact tell at commit, and it never lies. */
+@keyframes hx-descend {
+  from { opacity: 0; transform: translateY(-42vh) scale(0.72); }
+  to { opacity: 1; transform: none; }
+}
+html[data-skin="deep"] .is-descend .hx-egg-wrap {
+  animation: hx-descend var(--hx-descend) var(--emph-decel, cubic-bezier(0.2, 0, 0, 1)) both;
+}
+html[data-skin="deep"] .hx-silt {
+  position: absolute;
+  inset: auto 0 6%;
+  height: 30%;
+  pointer-events: none;
+}
+html[data-skin="deep"] .hx-silt-dot {
+  position: absolute;
+  top: 0;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: #8ba3b8;
+  opacity: 0.8;
+  animation: hx-silt 1.2s ease-in both;
+}
+@keyframes hx-silt {
+  from { opacity: 0.8; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(40px); }
+}
+
+/* 2 · charge */
+html[data-skin="deep"] .is-charge .hx-half { animation: hx-tremble var(--hx-charge) ease-in both; }
+html[data-skin="deep"] .is-charge .hx-seams { animation: hx-seam var(--hx-charge) ease-in both; }
+html[data-skin="deep"] .is-charge .hx-halo { animation: hx-charge-halo var(--hx-charge) ease-in both; }
+@keyframes hx-tremble {
+  0% { transform: translate(0, 0) scale(1); }
+  60% { transform: translate(1px, -1px) scale(1.02); }
+  75% { transform: translate(-2px, 1px) scale(1.03); }
+  88% { transform: translate(2px, 1px) scale(1.04); }
+  100% { transform: translate(0, 0) scale(1.05); }
+}
+@keyframes hx-seam { from { opacity: 0; } to { opacity: 0.95; } }
+@keyframes hx-charge-halo {
+  from { opacity: 0.2; transform: scale(0.86); }
+  to { opacity: 0.6; transform: scale(1.08); }
+}
+
+/* 3 · commit — the colour arrives, and the shell strains against it */
+html[data-skin="deep"] .is-commit .hx-half { animation: hx-strain var(--hx-commit) cubic-bezier(0.3, 0, 0.2, 1) both; }
+html[data-skin="deep"] .is-commit .hx-halo { animation: hx-commit-halo var(--hx-commit) cubic-bezier(0.3, 0, 0.2, 1) both; }
+html[data-skin="deep"] .is-commit .hx-seams { opacity: 1; animation: hx-seam-flare var(--hx-commit) ease-out both; }
+@keyframes hx-strain {
+  0% { transform: scale(1.05); }
+  70% { transform: scale(1.13) rotate(-1deg); }
+  100% { transform: scale(1.09); }
+}
+@keyframes hx-commit-halo {
+  from { opacity: 0.6; transform: scale(1.08); }
+  to { opacity: 0.95; transform: scale(1.55); }
+}
+@keyframes hx-seam-flare {
+  from { filter: blur(0.4px) brightness(1); }
+  to { filter: blur(1.4px) brightness(2.2); }
+}
+
+/* The tier's colour, clipped to the egg's own silhouette by masking with the
+   very same image. hard-light keeps the shell's texture and specular readable
+   underneath instead of flooding it to a flat swatch. */
+html[data-skin="deep"] .hx-tint {
+  position: absolute;
+  inset: 0;
+  background: var(--hx-color);
+  mix-blend-mode: hard-light;
+  opacity: 0.72;
+  -webkit-mask-image: var(--hx-egg);
+  mask-image: var(--hx-egg);
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  animation: hx-tint var(--hx-commit) ease-out both;
+  pointer-events: none;
+}
+@keyframes hx-tint { from { opacity: 0; } to { opacity: 0.72; } }
+/* Once the halves start rotating, the isolated blend group they each sit in
+   shows its own box edges through hard-light. By then the shell is fully the
+   tier's colour anyway, so plain compositing looks identical and leaves no
+   rectangle behind it. */
+html[data-skin="deep"] .is-open .hx-tint,
+html[data-skin="deep"] .is-rise .hx-tint {
+  mix-blend-mode: normal;
+  opacity: 0.55;
+  animation: none;
+}
+
+/* 4 · hold — legendary only. Everything stops. In a skin whose whole language
+   is calm, a held silence is the loudest instrument available, and it costs
+   nothing to build: pausing holds each animation at its current value rather
+   than restarting it. There is deliberately no haptic on this beat. */
+html[data-skin="deep"] .is-hold .hx-half,
+html[data-skin="deep"] .is-hold .hx-halo,
+html[data-skin="deep"] .is-hold .hx-seams,
+html[data-skin="deep"] .is-hold .hx-tint { animation-play-state: paused; }
+html[data-skin="deep"] .is-hold .hx-halo { opacity: 0.55; transition: opacity 400ms linear; }
+html[data-skin="deep"] .is-hold .hx-seams { filter: blur(1.4px) brightness(1.1); transition: filter 400ms linear; }
+
+/* 5 · open — a hinge, not a shatter. The same shell rendered twice and clipped
+   into halves that part and swing, so the skin's two loud moments share one
+   gesture: a shell being opened, never a thing exploding. It is also
+   geometrically the ceremony's concretion split, so a later 3D pass drops in. */
+html[data-skin="deep"] .hx-half {
+  position: absolute;
+  inset: 0;
+  /* the tint inside must blend against THIS half's shell, not the water */
+  isolation: isolate;
+}
+html[data-skin="deep"] .hx-egg-top { clip-path: inset(0 0 52% 0); transform-origin: 50% 52%; }
+html[data-skin="deep"] .hx-egg-bottom { clip-path: inset(48% 0 0 0); transform-origin: 50% 48%; }
+html[data-skin="deep"] .is-open .hx-egg-top,
+html[data-skin="deep"] .is-rise .hx-egg-top { animation: hx-hinge-top var(--hx-open) var(--emph-decel, cubic-bezier(0.2, 0, 0, 1)) both; }
+html[data-skin="deep"] .is-open .hx-egg-bottom,
+html[data-skin="deep"] .is-rise .hx-egg-bottom { animation: hx-hinge-bottom var(--hx-open) var(--emph-decel, cubic-bezier(0.2, 0, 0, 1)) both; }
+@keyframes hx-hinge-top { to { transform: translateY(-14%) rotate(-9deg); opacity: 0.9; } }
+@keyframes hx-hinge-bottom { to { transform: translateY(8%) rotate(4deg); opacity: 0.9; } }
+html[data-skin="deep"] .hx-seam-spill {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 76%;
+  aspect-ratio: 1;
+  translate: -50% -50%;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--hx-color) 0%, transparent 68%);
+  filter: blur(14px);
+  animation: hx-spill var(--hx-open) ease-out both;
+  pointer-events: none;
+}
+@keyframes hx-spill {
+  from { opacity: 0; transform: scale(0.1); }
+  to { opacity: 0.9; transform: scale(1); }
+}
+
+html[data-skin="deep"] .hx-flash {
+  position: fixed;
+  inset: 0;
+  /* Centred on the egg, not a flat fill: a full-viewport white sheet lifts the
+     dark water to grey for as long as it lasts, which reads as a fade rather
+     than a burst. The warm tint is the skin's only warm light. */
+  background: radial-gradient(60% 40% at 50% 45%, #fff 0%, rgba(255, 217, 138, 0.6) 38%, transparent 72%);
+  animation: hx-flash 460ms ease-out both;
+  pointer-events: none;
+}
+@keyframes hx-flash {
+  0% { opacity: 0; }
+  10% { opacity: 0.5; }
+  55% { opacity: 0; }
+  100% { opacity: 0; }
+}
+html[data-skin="deep"] .hx-pillar {
+  position: fixed;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: min(38vw, 190px);
+  translate: -50% 0;
+  background: linear-gradient(to top, transparent, var(--hx-color) 42%, transparent);
+  filter: blur(16px);
+  opacity: 0.5;
+  animation: hx-pillar 2s ease-out both;
+  pointer-events: none;
+}
+@keyframes hx-pillar {
+  0% { opacity: 0; transform: scaleX(0.2); }
+  18% { opacity: 0.7; transform: scaleX(1); }
+  100% { opacity: 0.16; transform: scaleX(0.9); }
+}
+html[data-skin="deep"] .hx-rays {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+html[data-skin="deep"] .hx-ray {
+  position: absolute;
+  left: -9px;
+  bottom: 0;
+  width: 18px;
+  height: 62vh;
+  /* wide where it leaves the egg, nothing by the tip — a rectangle of even
+     width reads as a drawn line, not as light */
+  clip-path: polygon(0 100%, 100% 100%, 50% 0);
+  transform-origin: 50% 100%;
+  opacity: 0;
+  filter: blur(4px);
+  mix-blend-mode: screen;
+  animation: hx-ray 900ms ease-out both;
+}
+@keyframes hx-ray {
+  0% { opacity: 0; scale: 0.2 0.3; }
+  30% { opacity: 0.62; scale: 1 1; }
+  100% { opacity: 0; scale: 1 1.25; }
+}
+
+/* 6 · rise — the ceremony's canonical treasure motion, not a card sliding up */
+html[data-skin="deep"] .hx-prize {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: min(46vw, 190px);
+  animation: hx-prize-rise var(--hx-rise) var(--emph-decel, cubic-bezier(0.2, 0, 0, 1)) both;
+  filter: drop-shadow(0 0 52px var(--hx-color)) drop-shadow(0 16px 16px rgba(0, 0, 0, 0.75));
+  pointer-events: none;
+}
+html[data-skin="deep"] .hx-prize img { width: 100%; object-fit: contain; }
+@keyframes hx-prize-rise {
+  0% { opacity: 0; transform: translate(-50%, 26%) scale(0.42); }
+  55% { opacity: 1; }
+  100% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+
+/* ---- the prize card ---- */
+/* Paints its own ground and ink rather than inheriting them: the reveal is the
+   only thing on screen while it runs, and a card whose text colour depends on
+   an ancestor goes black-on-black the moment it is mounted anywhere else. */
+html[data-skin="deep"] .hx-reveal {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: radial-gradient(120% 90% at 50% 45%, #0b1a2a 0%, #04080f 70%);
+  color: #dcebf2; /* see .hx — the water here is dark in every theme */
+  cursor: pointer;
+}
+html[data-skin="deep"] .hx-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 1.5rem 1.9rem 1.2rem;
+  border-radius: 20px;
+  border: 1px solid color-mix(in srgb, var(--hx-color) 60%, transparent);
+  background: linear-gradient(180deg, rgba(10, 22, 36, 0.94), rgba(4, 8, 15, 0.96));
+  box-shadow: 0 0 60px color-mix(in srgb, var(--hx-color) 45%, transparent);
+  animation: hx-card 620ms var(--emph-decel, cubic-bezier(0.2, 0, 0, 1)) both;
+}
+@keyframes hx-card {
+  from { opacity: 0; transform: translateY(26px) scale(0.9); }
+  to { opacity: 1; transform: none; }
+}
+html[data-skin="deep"] .hx-tier {
+  font-size: 0.72rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--hx-color);
+}
+html[data-skin="deep"] .hx-thumb {
+  width: min(42vw, 170px);
+  height: min(42vw, 170px);
+  object-fit: contain;
+  filter: drop-shadow(0 0 26px color-mix(in srgb, var(--hx-color) 55%, transparent));
+}
+/* In flow, unlike the ceremony's cameo — and his EDITION, like everywhere
+   else, so a three-hundred-hour Inky arrives at his own reveal bigger than a
+   hatchling does. This is a hero shot, so the floor is generous. */
+html[data-skin="deep"] .hx-inky {
+  position: relative;
+  width: max(96px, calc(clamp(130px, 38vw, 220px) * var(--inky-scale, 1)));
+  filter: drop-shadow(0 0 30px color-mix(in srgb, var(--hx-color) 45%, transparent))
+    drop-shadow(0 10px 16px rgba(0, 0, 0, 0.6));
+  animation: cer-bounce 900ms var(--spring) 1;
+  pointer-events: none;
+}
+html[data-skin="deep"] .hx-swatch {
+  display: inline-block;
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+}
+html[data-skin="deep"] .hx-name {
+  font-family: var(--font-display, Georgia, serif);
+  font-size: 1.45rem;
+}
+html[data-skin="deep"] .hx-slot,
+html[data-skin="deep"] .hx-new,
+html[data-skin="deep"] .hx-pity {
+  font-size: 0.8rem;
+  opacity: 0.72;
+}
+html[data-skin="deep"] .hx-pity { color: var(--hx-color); opacity: 1; }
+html[data-skin="deep"] .hx-tap {
+  margin-top: 0.5rem;
+  font-size: 0.74rem;
+  opacity: 0.45;
+}
+html[data-skin="deep"] .hx-tap-skip {
+  position: fixed;
+  bottom: calc(env(safe-area-inset-bottom) + 1.4rem);
+  left: 0;
+  right: 0;
+  text-align: center;
+}
+
+/* ---- the ten's opening: the water knows before you do ---- */
+html[data-skin="deep"] .hx-aura {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  align-content: center;
+  justify-items: center;
+  gap: 0.8rem 0.4rem;
+  padding: 2rem;
+  background:
+    radial-gradient(70% 50% at 50% 50%, color-mix(in srgb, var(--hx-color) 34%, transparent), transparent 72%),
+    radial-gradient(120% 90% at 50% 45%, #0b1a2a 0%, #04080f 70%);
+}
+html[data-skin="deep"] .hx-aura-cell {
+  width: min(14vw, 62px);
+  aspect-ratio: 419 / 560;
+  border-radius: 50% 50% 46% 46% / 60% 60% 40% 40%;
+  background: color-mix(in srgb, var(--hx-color) 26%, #0d1b2a);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--hx-color) 40%, transparent);
+  animation: hx-aura-settle 420ms var(--emph-decel, cubic-bezier(0.2, 0, 0, 1)) both;
+}
+@keyframes hx-aura-settle {
+  from { opacity: 0; transform: translateY(-30px) scale(0.8); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---- the run's summary ---- */
+html[data-skin="deep"] .hx-summary {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  gap: 0.6rem;
+  padding: 2rem 1rem;
+  overflow-y: auto;
+  background: radial-gradient(120% 90% at 50% 45%, #0b1a2a 0%, #04080f 70%);
+  color: #dcebf2; /* see .hx */
+  text-align: center;
+}
+html[data-skin="deep"] .hx-summary-title {
+  font-family: var(--font-display, Georgia, serif);
+  font-size: 1.25rem;
+  margin: 0;
+}
+html[data-skin="deep"] .hx-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  gap: 0.55rem;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  width: min(94vw, 460px);
+}
+html[data-skin="deep"] .hx-cell {
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--hx-color) 55%, transparent);
+  background: rgba(9, 19, 32, 0.8);
+}
+html[data-skin="deep"] .hx-cell button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.2rem;
+  width: 100%;
+  padding: 0.55rem 0.3rem;
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+}
+html[data-skin="deep"] .hx-cell img { width: 46px; height: 46px; object-fit: contain; }
+html[data-skin="deep"] .hx-cell .hx-swatch { width: 40px; height: 40px; }
+html[data-skin="deep"] .hx-cell-name { font-size: 0.72rem; }
+html[data-skin="deep"] .hx-summary-note { font-size: 0.8rem; opacity: 0.7; margin: 0; }
+html[data-skin="deep"] .hx-summary-actions { display: flex; gap: 0.6rem; margin-top: 0.4rem; }
+/* Load-bearing, not a nicety: without it a run is a trap. */
+html[data-skin="deep"] .hx-skipall {
+  position: fixed;
+  right: 1rem;
+  top: calc(env(safe-area-inset-top) + 0.5rem);
+  z-index: 3;
+  padding: 0.45rem 0.9rem;
+  border-radius: 999px;
+  border: 1px solid rgba(220, 235, 242, 0.35);
+  background: rgba(4, 8, 15, 0.6);
+  color: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+/* ---- the door ---- */
+html[data-skin="deep"] .hx-purse {
+  display: flex;
+  gap: 0.8rem;
+  align-items: baseline;
+  font-size: 0.95rem;
+  margin: 0.2rem 0 0;
+}
+html[data-skin="deep"] .hx-found { font-size: 0.82rem; opacity: 0.78; }
+html[data-skin="deep"] .hx-left { font-size: 0.84rem; opacity: 0.92; margin: 0; text-align: center; }
+html[data-skin="deep"] .hx-pity-note { font-size: 0.8rem; opacity: 0.78; margin: 0; text-align: center; }
+html[data-skin="deep"] .hx-done-line { font-size: 0.9rem; margin: 0.4rem 0; text-align: center; }
+html[data-skin="deep"] .hx-link {
+  background: none;
+  border: 0;
+  color: var(--sk-hero-glow, #3fe0c8);
+  font: inherit;
+  cursor: pointer;
+  padding: 0 0 0 0.4rem;
+}
+html[data-skin="deep"] .hx-actions { display: flex; gap: 0.6rem; margin-top: 0.4rem; }
+html[data-skin="deep"] .hx-draw,
+html[data-skin="deep"] .hx-done {
+  padding: 0.7rem 1.15rem;
+  border-radius: 999px;
+  border: 1px solid rgba(63, 224, 200, 0.5);
+  background: rgba(63, 224, 200, 0.12);
+  color: inherit;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+html[data-skin="deep"] .hx-draw:disabled { opacity: 0.55; cursor: default; }
+html[data-skin="deep"] .hx-short { font-size: 0.8rem; opacity: 0.8; margin: 0.1rem 0 0; text-align: center; }
+
+/* the eight at the top of a banner — dimmed once they are yours */
+html[data-skin="deep"] .hx-crown {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.35rem;
+  list-style: none;
+  padding: 0;
+  margin: 0.5rem 0 0;
+}
+html[data-skin="deep"] .hx-crown-cell {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  border: 1px solid rgba(220, 235, 242, 0.18);
+  background: rgba(9, 19, 32, 0.6);
+}
+html[data-skin="deep"] .hx-crown-cell img { max-width: 34px; max-height: 34px; object-fit: contain; }
+html[data-skin="deep"] .hx-crown-cell .hx-swatch { width: 24px; height: 24px; }
+html[data-skin="deep"] .hx-crown-cell.is-owned { opacity: 0.32; }
+
+html[data-skin="deep"] .hx-odds,
+html[data-skin="deep"] .hx-policy {
+  max-width: 30rem;
+  font-size: 0.72rem;
+  opacity: 0.7;
+  line-height: 1.5;
+  text-align: center;
+  margin: 0.7rem 0 0;
+}
+html[data-skin="deep"] .hx-policy { margin-top: 0.3rem; }
+
+/* Reduced motion: the reveal IS the card, from frame one — but every haptic
+   beat still fires (see HatcheryRun's calm path). The rarity still reads,
+   because it was never carried by movement: the card's rim, its tier label and
+   the thumb's glow all carry it. */
+@media (prefers-reduced-motion: reduce) {
+  html[data-skin="deep"] .hx-egg,
+  html[data-skin="deep"] .hx-egg-top,
+  html[data-skin="deep"] .hx-egg-bottom,
+  html[data-skin="deep"] .hx-halo,
+  html[data-skin="deep"] .hx-seams,
+  html[data-skin="deep"] .hx-seam-spill,
+  html[data-skin="deep"] .hx-egg-wrap,
+  html[data-skin="deep"] .hx-card,
+  html[data-skin="deep"] .hx-prize,
+  html[data-skin="deep"] .hx-inky,
+  html[data-skin="deep"] .hx-silt-dot,
+  html[data-skin="deep"] .hx-aura-cell,
+  html[data-skin="deep"] .hx-tab,
+  html[data-skin="deep"] .hx-tint,
+  html[data-skin="deep"] .hx-ray,
+  html[data-skin="deep"] .hx-pillar {
+    animation: none !important;
+  }
+  /* a cut carries none of the motion a glide does */
+  html[data-skin="deep"] .hx-egg-wrap { transition: none !important; }
+  /* killing only the ANIMATION left a static colour pillar on screen for every
+     epic and legendary, plus twenty invisible rays */
+  html[data-skin="deep"] .hx-pillar { opacity: 0; }
+  html[data-skin="deep"] .hx-rays { display: none; }
+  html[data-skin="deep"] .hx-flash { display: none; }
+}
+
+/* ---- the Hatchery door, as a banner screen ------------------------------
+   Laid out like the gacha screens it answers to: a rail of banners down the
+   left, the chosen one filling the rest, and the draw big along the bottom.
+   Adapted to a portrait phone rather than copied — the rail is two tall tiles,
+   not eight, and the art panel is a band rather than a full-bleed splash. */
+html[data-skin="deep"] .hxb {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  width: 100%;
+  max-width: 34rem;
+  margin: 0 auto;
+}
+html[data-skin="deep"] .hxb-top {
+  display: flex;
+  justify-content: flex-end;
+}
+html[data-skin="deep"] .hxb-purse {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.32rem 0.85rem;
+  border-radius: 999px;
+  border: 1px solid rgba(220, 235, 242, 0.22);
+  background: rgba(4, 8, 15, 0.6);
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+html[data-skin="deep"] .hxb-body {
+  display: grid;
+  grid-template-columns: 68px 1fr;
+  gap: 0.6rem;
+  align-items: start;
+}
+html[data-skin="deep"] .hxb-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+html[data-skin="deep"] .hxb-tile {
+  display: grid;
+  place-items: center;
+  gap: 2px;
+  padding: 0.45rem 0.2rem;
+  border-radius: 12px;
+  border: 1px solid rgba(220, 235, 242, 0.18);
+  background: rgba(9, 19, 32, 0.7);
+  color: inherit;
+  cursor: pointer;
+  transition: border-color 180ms ease, background 180ms ease;
+}
+html[data-skin="deep"] .hxb-tile img,
+html[data-skin="deep"] .hxb-tile .hx-swatch {
+  width: 38px;
+  height: 38px;
+  object-fit: contain;
+}
+html[data-skin="deep"] .hxb-tile-name { font-size: 0.62rem; opacity: 0.75; }
+html[data-skin="deep"] .hxb-tile.is-on {
+  border-color: var(--hx-banner);
+  background: color-mix(in srgb, var(--hx-banner) 16%, rgba(9, 19, 32, 0.7));
+}
+html[data-skin="deep"] .hxb-tile.is-on .hxb-tile-name { opacity: 1; color: var(--hx-banner); }
+
+html[data-skin="deep"] .hxb-main { min-width: 0; }
+html[data-skin="deep"] .hxb-art {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  min-height: 160px;
+  padding: 0.8rem;
+  border-radius: 14px;
+  overflow: hidden;
+  background:
+    radial-gradient(90% 120% at 78% 30%, color-mix(in srgb, var(--hx-banner) 34%, transparent), transparent 70%),
+    linear-gradient(160deg, rgba(13, 27, 42, 0.95), rgba(4, 8, 15, 0.95));
+  border: 1px solid color-mix(in srgb, var(--hx-banner) 34%, transparent);
+}
+html[data-skin="deep"] .hxb-egg {
+  position: absolute;
+  right: -6%;
+  bottom: -12%;
+  width: 45%;
+  opacity: 0.9;
+  filter: drop-shadow(0 10px 20px rgba(0, 0, 0, 0.6));
+  pointer-events: none;
+}
+html[data-skin="deep"] .hxb-titles { position: relative; max-width: 68%; }
+html[data-skin="deep"] .hxb-kicker {
+  font-size: 0.6rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--hx-banner);
+  opacity: 0.9;
+}
+html[data-skin="deep"] .hxb-name {
+  font-family: var(--font-display, Georgia, serif);
+  font-size: 1.6rem;
+  margin: 0.1rem 0 0.2rem;
+}
+html[data-skin="deep"] .hxb-blurb { margin: 0; font-size: 0.76rem; opacity: 0.82; line-height: 1.4; }
+
+html[data-skin="deep"] .hxb-progress {
+  margin: 0.55rem 0 0.3rem;
+  font-size: 0.78rem;
+  opacity: 0.8;
+}
+html[data-skin="deep"] .hxb-featured {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 0.3rem;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+html[data-skin="deep"] .hxb-feat {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--hx-color) 55%, transparent);
+  background: rgba(9, 19, 32, 0.7);
+}
+html[data-skin="deep"] .hxb-feat img,
+html[data-skin="deep"] .hxb-feat .hx-swatch { width: 78%; height: 78%; object-fit: contain; }
+html[data-skin="deep"] .hxb-feat .hx-swatch { border-radius: 50%; }
+html[data-skin="deep"] .hxb-feat.is-owned { opacity: 0.34; }
+html[data-skin="deep"] .hxb-feat-got {
+  position: absolute;
+  right: 2px;
+  bottom: 0;
+  font-size: 0.6rem;
+  color: var(--sk-hero-glow, #3fe0c8);
+}
+
+html[data-skin="deep"] .hxb-left { margin: 0.5rem 0 0; font-size: 0.82rem; }
+html[data-skin="deep"] .hxb-pity { margin: 0.15rem 0 0; font-size: 0.76rem; opacity: 0.75; }
+html[data-skin="deep"] .hxb-pity-bar {
+  height: 3px;
+  margin-top: 0.3rem;
+  border-radius: 2px;
+  background: rgba(220, 235, 242, 0.14);
+  overflow: hidden;
+}
+html[data-skin="deep"] .hxb-pity-bar span {
+  display: block;
+  height: 100%;
+  background: var(--sk-hero-glow, #3fe0c8);
+}
+html[data-skin="deep"] .hxb-done-line { margin: 0.5rem 0 0; font-size: 0.88rem; }
+
+/* the draw, big, along the bottom — this is what the screen is for */
+html[data-skin="deep"] .hxb-actions {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr;
+  gap: 0.6rem;
+  margin-top: 0.2rem;
+}
+html[data-skin="deep"] .hxb-draw {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 0.75rem 0.6rem;
+  border-radius: 14px;
+  border: 1px solid rgba(63, 224, 200, 0.5);
+  background: rgba(63, 224, 200, 0.12);
+  color: inherit;
+  cursor: pointer;
+}
+html[data-skin="deep"] .hxb-draw.is-ten {
+  border-color: var(--sk-deep-lure, #ffd98a);
+  background: color-mix(in srgb, #ffd98a 16%, transparent);
+}
+html[data-skin="deep"] .hxb-draw-n { font-size: 0.95rem; }
+html[data-skin="deep"] .hxb-draw-cost { font-size: 0.78rem; opacity: 0.8; font-variant-numeric: tabular-nums; }
+html[data-skin="deep"] .hxb-draw:disabled { opacity: 0.5; cursor: default; }
+html[data-skin="deep"] .hxb-short { margin: 0.1rem 0 0; font-size: 0.76rem; opacity: 0.75; text-align: center; }
+
+html[data-skin="deep"] .hxb-odds { margin-top: 0.3rem; font-size: 0.72rem; opacity: 0.6; }
+html[data-skin="deep"] .hxb-odds summary { cursor: pointer; }
+html[data-skin="deep"] .hxb-odds p { margin: 0.4rem 0 0; line-height: 1.5; }
+
+/* The Hatchery's door, from the den — a named bar directly under the header
+   rather than a glyph in its corner. As an icon it went unfound: the den's own
+   shelf is pearls and shells, so nothing about it suggests that hats live one
+   tap away. */
+html[data-skin="deep"] .den-hatchery-btn {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  width: calc(100% - 2rem);
+  margin: 0.15rem 1rem 0.4rem;
+  padding: 0.7rem 0.9rem;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--sk-deep-lure, #ffd98a) 45%, transparent);
+  background: linear-gradient(
+    100deg,
+    color-mix(in srgb, var(--sk-deep-lure, #ffd98a) 16%, transparent),
+    rgba(9, 19, 32, 0.7)
+  );
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+html[data-skin="deep"] .den-hatchery-star {
+  font-size: 1.35rem;
+  line-height: 1;
+  color: var(--sk-deep-lure, #ffd98a);
+}
+html[data-skin="deep"] .den-hatchery-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+html[data-skin="deep"] .den-hatchery-title {
+  font-family: var(--font-display, Georgia, serif);
+  font-size: 1.02rem;
+}
+html[data-skin="deep"] .den-hatchery-sub { font-size: 0.72rem; opacity: 0.72; }
+html[data-skin="deep"] .den-hatchery-go { font-size: 1.2rem; opacity: 0.6; }
+
+/* ---- the Hatchery, on the home screen -----------------------------------
+   Sized like the thing it is. The draw is the only way to an accessory now, so
+   it sits under the tools with the purse on it and the run's real contents as
+   art — can I draw, and what is still in there. */
+html[data-skin="deep"] .sk-hatchery-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  width: calc(100% - 2rem);
+  margin: 0.2rem 1rem 0.5rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--sk-deep-lure, #ffd98a) 42%, transparent);
+  background: linear-gradient(
+    100deg,
+    color-mix(in srgb, var(--sk-deep-lure, #ffd98a) 15%, transparent),
+    rgba(9, 19, 32, 0.55)
+  );
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+html[data-skin="deep"] .sk-hatchery-head {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+html[data-skin="deep"] .sk-hatchery-title {
+  font-family: var(--font-display, Georgia, serif);
+  font-size: 1.05rem;
+  line-height: 1.15;
+}
+html[data-skin="deep"] .sk-hatchery-sub {
+  font-size: 0.7rem;
+  opacity: 0.72;
+}
+html[data-skin="deep"] .sk-hatchery-art {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+html[data-skin="deep"] .sk-hatchery-art img {
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+}
+html[data-skin="deep"] .sk-hatchery-swatch {
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  margin: 0 3px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+}
+html[data-skin="deep"] .sk-hatchery-purse {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  flex-shrink: 0;
+  padding: 0.25rem 0.6rem;
+  border-radius: 999px;
+  background: rgba(4, 8, 15, 0.55);
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+html[data-skin="deep"] .sk-hatchery-purse i {
+  color: var(--sk-deep-lure, #ffd98a);
+  font-style: normal;
+}
+
+
+/* ==== the reveal, v2 — the water becomes a place ==========================
+   Retimed so every tier spends its BACK half on the payoff (the tell used to
+   land at 76% of a common; it now lands at 50%), and given a camera, three
+   parallax planes and a real water column. It is also CHEAPER at the peak than
+   what it replaces: the rays lose 20 gaussian blurs to one static mask, and the
+   caustic net and the ray fan are never on screen together. */
+/* ---- the camera ---------------------------------------------------------
+   ONE transform on ONE wrapper. .hx-reveal itself stays untransformed on
+   purpose: a transform there would make it the containing block for every
+   position:fixed descendant, .hx-tap-skip included, and the skip hint would
+   breathe 4.5% larger at the push-in peak. The card and the hint live OUTSIDE
+   .hx-cam for the same reason.
+
+   .hx-flash, .hx-rays, .hx-pillar and .hx-prize MUST move from position:fixed
+   to position:absolute in the same commit. .hx-cam IS a transformed ancestor,
+   so a fixed descendant re-anchors to its scaled box. Geometry resolves
+   identically (.hx-reveal is already fixed inset:0), so the failure is silent. */
+html[data-skin="deep"] .hx-cam {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;       /* .hx-reveal is the tap-to-skip surface, frame one */
+  will-change: transform;
+}
+/* ONE RULE, three selectors — not three rules. `animation` is a shorthand, and
+   a second rule of equal-or-higher specificity replaces the whole list, which
+   restarts the animation at the phase change and pops. Keeping it one rule
+   makes the computed value identical by construction. */
+html[data-skin="deep"] .is-charge .hx-cam,
+html[data-skin="deep"] .is-commit .hx-cam,
+html[data-skin="deep"] .is-hold   .hx-cam { animation: hx-push var(--hx-charge) linear both; }
+html[data-skin="deep"] .is-open   .hx-cam {
+  animation: hx-swell calc(var(--hx-open) * 0.85) var(--hx-arrest) calc(var(--hx-open) * 0.07) both;
+}
+html[data-skin="deep"] .is-rise .hx-cam,
+html[data-skin="deep"] .is-card .hx-cam { animation: hx-settle-cam var(--hx-rise) var(--hx-settle) both; }
+@keyframes hx-push       { from { transform: scale(1); }     to { transform: scale(1.045); } }
+@keyframes hx-settle-cam { from { transform: scale(1.045); } to { transform: scale(1); } }
+/* 26% out, 74% back — water damps asymmetrically. The 7%-of-open DELAY is the
+   whole effect: the medium swells AFTER the ring has left the seam, so the egg
+   displaces water instead of merely glowing at it. `both` holds the backwards
+   fill at scale(1.045) through the delay, so it joins the push with no step. */
+@keyframes hx-swell {
+  0%   { transform: scale(1.045); }
+  26%  { transform: scale(1.082); }
+  100% { transform: scale(1.045); }
+}
+
+/* THE INHALE — on `scale:`, which is an INDEPENDENT transform property, so it
+   multiplies with the camera's `transform:` instead of replacing it. The
+   release is on the same property with its own duration, so hold -> open is
+   continuous: the transition simply reverses. (Declaring the inhale as an
+   ANIMATION would lose here — animation origin outranks transition origin, and
+   hx-swell's 0% would snap the frame back to 1.0 on the break.) */
+html[data-skin="deep"] .hx-cam { scale: 1; }
+html[data-skin="deep"] .is-hold .hx-cam {
+  scale: 0.982;
+  transition: scale calc(var(--hx-hold) * 0.66) cubic-bezier(0.36, 0, 0.66, 1);
+}
+html[data-skin="deep"] .is-open .hx-cam,
+html[data-skin="deep"] .is-rise .hx-cam,
+html[data-skin="deep"] .is-card .hx-cam {
+  scale: 1;
+  transition: scale calc(var(--hx-open) * 0.45) cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+
+/* ---- the two parallax planes ----
+   A STATIC per-plane scale gives parallax only in proportion to the scale
+   RATIO (~1.07x here) — it is not enough. Each plane gets its own keyframe
+   instead. Net deltas: far +2.2%, mid +4.5%, near +10.3%, so the near plane
+   moves 4.7x the far one. Two extra composited transforms on elements that
+   already exist — and deliberately NOT a --hx-cam custom property feeding
+   calc() into six descendants, which is a main-thread style recalc per frame
+   for six elements on a 2018 phone.
+   .hx-far is overscanned 4% so its 0.978 counter-scale can never expose an
+   edge inside .hx-reveal's overflow:hidden. */
+html[data-skin="deep"] .hx-far  { position: absolute; inset: -4%; will-change: transform; }
+html[data-skin="deep"] .hx-fore { position: absolute; inset: 0;   will-change: transform; }
+html[data-skin="deep"] .is-charge .hx-far,
+html[data-skin="deep"] .is-commit .hx-far,
+html[data-skin="deep"] .is-hold   .hx-far  { animation: hx-par-far  var(--hx-charge) linear both; }
+html[data-skin="deep"] .is-charge .hx-fore,
+html[data-skin="deep"] .is-commit .hx-fore,
+html[data-skin="deep"] .is-hold   .hx-fore { animation: hx-par-near var(--hx-charge) linear both; }
+html[data-skin="deep"] .is-open .hx-far,
+html[data-skin="deep"] .is-rise .hx-far,
+html[data-skin="deep"] .is-card .hx-far {
+  animation: hx-par-far-back calc(var(--hx-open) + var(--hx-rise)) var(--hx-settle) both;
+}
+html[data-skin="deep"] .is-open .hx-fore,
+html[data-skin="deep"] .is-rise .hx-fore,
+html[data-skin="deep"] .is-card .hx-fore {
+  animation: hx-par-near-back calc(var(--hx-open) + var(--hx-rise)) var(--hx-settle) both;
+}
+@keyframes hx-par-far       { from { transform: scale(1); }     to { transform: scale(0.978); } }
+@keyframes hx-par-near      { from { transform: scale(1); }     to { transform: scale(1.055); } }
+@keyframes hx-par-far-back  { from { transform: scale(0.978); } to { transform: scale(1); } }
+@keyframes hx-par-near-back { from { transform: scale(1.055); } to { transform: scale(1); } }
+
+/* ---- the murk ----
+   .hx-reveal's own radial gradient is LEFT ALONE. This is an additive,
+   overscanned, breathing core on top of it, so if the murk is ever missing
+   (reduced motion, a brief reveal, a mount failure) the ground is exactly
+   today's ground and there is never a bare frame. A volume moves; a backdrop
+   does not, and today's reveal ground does not move for eight seconds. */
+html[data-skin="deep"] .hx-murk {
+  position: absolute;
+  inset: -8%;
+  background: radial-gradient(56% 40% at 50% 42%,
+    rgba(23, 58, 84, 0.55) 0%, rgba(13, 34, 52, 0.22) 46%, transparent 74%);
+  animation: hx-murk-breathe 26s ease-in-out infinite alternate;
+  will-change: transform;
+  pointer-events: none;
+}
+@keyframes hx-murk-breathe {
+  from { transform: scale(1) translateY(0); }
+  to   { transform: scale(1.055) translateY(-1%); }
+}
+
+/* ---- the light, far above you ----
+   Retargeted verbatim from .studio-door-rings (deep.css:2750). Cores anchored
+   ABOVE the frame at 50% -7% / -15% / -4%: that is what makes it a surface you
+   are under rather than a vignette. Hardcoded to the NIGHT --sk-ray (#9fd8e8 =
+   159,216,232) because by day that token is #ffffff, and this overlay is the
+   abyss in every theme — same reason .hx hardcodes its own ink at :2957. */
+html[data-skin="deep"] .hx-surface {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(44% 24% at 50% -7%,
+      rgba(159, 216, 232, 0.30) 0%, rgba(159, 216, 232, 0.12) 42%, transparent 78%),
+    radial-gradient(150% 32% at 50% -15%,
+      rgba(159, 216, 232, 0.15) 0%, rgba(159, 216, 232, 0.07) 30%,
+      rgba(159, 216, 232, 0.02) 52%, transparent 76%),
+    radial-gradient(64% 42% at 50% -4%,
+      rgba(63, 224, 200, 0.05), transparent 76%);
+  animation: hx-surface-breathe 24s ease-in-out infinite alternate;
+  pointer-events: none;
+}
+@keyframes hx-surface-breathe {
+  from { transform: translateY(0)    scale(1);    opacity: 0.86; }
+  to   { transform: translateY(10px) scale(1.05); opacity: 1; }
+}
+
+/* ---- the caustic net ----
+   BAKED ONCE. feTurbulence is per-pixel CPU Perlin in WebKit with no GPU path;
+   a full-screen animated caustic at DPR 2 is ~1.8M px of noise per frame.
+   Rasterised into a data: URI (the pattern proven at styles.css:10385) and
+   moved only by transform. NEVER animate baseFrequency, seed or a displacement
+   scale.
+
+   Getting a NET rather than clouds takes the two primitives after the noise.
+   feColorMatrix throws away the RGB, paints a fixed pale teal (0.66,0.94,0.90)
+   and routes the noise's RED channel into ALPHA with a 2.4 gain and a -1.15
+   bias, so alpha is zero below R=0.479 and full at R=0.896. feComponentTransfer
+   gamma 2.6 then crushes what is left into thin filaments.
+   color-interpolation-filters='sRGB' is REQUIRED: the default is linearRGB and
+   the matrix behaves differently under it.
+   TUNING: if the net reads as CLOUDS, raise the bias toward -1.35. If it reads
+   as SCRATCHES, lower the gamma toward 2.0.
+
+   NO BLEND MODE. The recipe everyone writes stacks two nets at soft-light,
+   which is a MIDTONE CONTRAST operator: over #04080f-#0b1a2a water it moves the
+   result by about two 8-bit levels, for two full-screen blend groups at the
+   most expensive moment the app has. Plain alpha compositing lifts a filament
+   by 30-34 levels at a third of the cost. .hx-tint made this same call in the
+   other direction at :3165.
+
+   460 and 620 are both wider than any phone (440pt is the widest viewport).
+   The door's own note at :2786 records why: a tile narrower than the screen
+   repeats across it and the eye finds the columns instantly.
+   stitchTiles nudges baseFrequency to the nearest tiling value; 460 x 0.0152 =
+   6.99 and 460 x 0.0304 = 13.98, so the snap here is ~0.1%. */
+html[data-skin="deep"] .hx-caustics {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  /* strongest just under the surface, gone by mid-depth. On the WRAPPER, which
+     never transforms, so it rasters once — and so the falloff stays anchored to
+     the screen while the tile slides through it. */
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 26%, rgba(0,0,0,0.55) 52%, transparent 84%);
+          mask-image: linear-gradient(180deg, #000 0%, #000 26%, rgba(0,0,0,0.55) 52%, transparent 84%);
+  animation: hx-caustic-in 900ms ease-out both;
+}
+@keyframes hx-caustic-in { from { opacity: 0; } to { opacity: 1; } }
+
+html[data-skin="deep"] .hx-caustic-a,
+html[data-skin="deep"] .hx-caustic-b {
+  position: absolute;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='460' height='460'%3E%3Cfilter id='c' x='0' y='0' width='100%25' height='100%25' color-interpolation-filters='sRGB'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.0152 0.0304' numOctaves='2' seed='7' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.66 0 0 0 0 0.94 0 0 0 0 0.90 2.4 0 0 0 -1.15'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='gamma' exponent='2.6' amplitude='1' offset='0'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23c)'/%3E%3C/svg%3E");
+  will-change: transform;
+}
+/* A: vertical, one tile height per cycle. One tile of overhang on the LEADING
+   edge only — a diagonal drift would have cost three full screens of layer. */
+html[data-skin="deep"] .hx-caustic-a {
+  left: 0; right: 0; bottom: 0; top: -460px;
+  background-size: 460px 460px;
+  opacity: 0.16;
+  animation: hx-caustic-a 17s linear infinite;
+}
+/* B: the SAME tile scaled up, travelling HORIZONTALLY, and living in .hx-fore
+   so it crawls OVER the shell. That is the whole reason there are two: the egg
+   is one photograph for every tier, and a light net moving across it is the
+   cheapest way to make a still photo read as a lit object underwater.
+   Orthogonal axes plus 17s vs 26s means the interference never re-forms. */
+html[data-skin="deep"] .hx-caustic-b {
+  top: 0; bottom: 0; right: 0; left: -620px;
+  background-size: 620px 520px;
+  opacity: 0.10;
+  animation: hx-caustic-b 26s linear infinite;
+}
+@keyframes hx-caustic-a { from { transform: translate3d(0, 0, 0); }     to { transform: translate3d(0, 460px, 0); } }
+@keyframes hx-caustic-b { from { transform: translate3d(0, 0, 0); }     to { transform: translate3d(620px, 0, 0); } }
+
+/* the net and the ray fan NEVER coexist. This fade runs across commit and the
+   layers are UNMOUNTED at open (see HatcheryRun's phase gate), so by the time
+   the frame gets expensive there are two fewer full-screen surfaces on it. */
+html[data-skin="deep"] .is-commit .hx-caustics,
+html[data-skin="deep"] .is-hold   .hx-caustics {
+  animation: hx-caustic-out calc(var(--hx-commit) * 0.8) ease-in both;
+}
+@keyframes hx-caustic-out { from { opacity: 1; } to { opacity: 0; } }
+
+/* ---- marine snow, three depth buckets ----
+   Uniform particles read as confetti. Contrast falls with distance BEFORE
+   brightness does, so far flakes are small, dim, slow and SHARP; near ones are
+   big, bright, fast and slightly out of focus. The fall is LINEAR because snow
+   is AT terminal velocity — it has been falling forever. Every flake carries a
+   NEGATIVE delay so the field is mid-flight at mount.
+   The background lives ONLY on the child <i>. Putting it on both leaves a
+   stationary dot behind every drifting one. */
+html[data-skin="deep"] .hx-snow { position: absolute; inset: -12% 0 -30%; pointer-events: none; }
+html[data-skin="deep"] .hx-flake {
+  position: absolute;
+  top: 0;
+  animation: hx-flake-fall var(--f-dur) linear var(--f-delay) infinite;
+}
+html[data-skin="deep"] .hx-flake > i {
+  display: block;
+  width: var(--f-size);
+  height: var(--f-size);
+  border-radius: 50%;
+  background: #9fd8e8;                /* the night --sk-ray: by night the silt glows */
+  opacity: var(--f-op);
+  animation: hx-flake-sway var(--f-sway) var(--hx-sway) var(--f-sdelay) infinite alternate;
+}
+html[data-skin="deep"] .hx-snow-near > .hx-flake > i { filter: blur(0.8px); }
+@keyframes hx-flake-fall { from { transform: translateY(0); }    to { transform: translateY(132vh); } }
+@keyframes hx-flake-sway { from { transform: translateX(-7px); } to { transform: translateX(7px); } }
+
+/* 1 . descend — a dense shell sinking through water it is heavier than.
+   THE PERCENTAGES AND THE POSITIONS ARE TUNED AGAINST EACH OTHER — do not move
+   one without re-deriving the others. Segment A ends at slope 2 (y = x^2), so
+   d_A = v * T_A / 2; segment B is linear at v; segment C enters at slope 2, so
+   d_C = v * T_C / 2. Solving 0.07v + 0.50v + 0.08v = 45.4vh gives v = 67.8vh
+   per unit duration, hence -44 / -39.2 / -5.4 / +1.4 / 0. The joins are
+   velocity-continuous; a stop moved by hand puts a visible hitch exactly where
+   the eye is looking.
+   Overshoot 1.4vh on 45.4vh = 3.1%. The return takes 1.58x the departure past
+   rest. Water damps hard: ONE overshoot, never two.
+
+   The fall is on `translate:` and the perspective on `scale:` — two properties,
+   two animations, two curves, ONE element. That ordering matters: the computed
+   matrix is translate * rotate * scale * transform, so a fall written into
+   `transform:` would be MULTIPLIED by the 0.70 scale and travel 30.8vh instead
+   of 44. Putting the fall on the outermost property makes it exact. */
+@keyframes hx-sink {
+  0%   { translate: 0 -44vh;   animation-timing-function: var(--hx-accel); }
+  14%  { translate: 0 -39.2vh; animation-timing-function: linear; }
+  64%  { translate: 0 -5.4vh;  animation-timing-function: var(--hx-arrest); }
+  84%  { translate: 0 1.4vh;   animation-timing-function: var(--hx-settle); }
+  100% { translate: 0 0; }
+}
+/* Perspective is not position: an object approaching the lens grows as 1/z, so
+   it accelerates in APPARENT size while travelling at constant speed. */
+@keyframes hx-approach {
+  0%   { scale: 0.70; opacity: 0; }
+  16%  { opacity: 1; }
+  100% { scale: 1; opacity: 1; }
+}
+html[data-skin="deep"] .is-descend .hx-egg-wrap {
+  animation:
+    hx-sink     var(--hx-descend) linear both,
+    hx-approach var(--hx-descend) cubic-bezier(0.4, 0, 0.62, 0.5) both;
+}
+/* `linear` at the shorthand level PRECISELY BECAUSE every segment supplies its
+   own timing function — a shorthand curve here is applied to each interval and
+   destroys the tuning. */
+
+/* 2 . charge — the rock quickens.
+   Stops at 38/62/78/90/100 => gaps 38, 24, 16, 12, 10: genuinely accelerating.
+   Amplitude grows 0.6px -> 2.4px and each excursion COUNTER-ROTATES, because a
+   body rocks about its centre of buoyancy rather than translating.
+   The 100% frame is matrix-identical to hx-strain's 0% (scale(1.05), no
+   translate, no rotate) so commit joins with no pop. */
+@keyframes hx-tremble {
+  0%   { transform: translate(0, 0)          rotate(0deg)    scale(1); }
+  38%  { transform: translate(0.6px, -0.6px) rotate(0.35deg) scale(1.012); }
+  62%  { transform: translate(-1.4px, 0.5px) rotate(-0.6deg) scale(1.024); }
+  78%  { transform: translate(1.8px, -0.8px) rotate(0.9deg)  scale(1.034); }
+  90%  { transform: translate(-2.4px, 0.7px) rotate(-1.2deg) scale(1.043); }
+  100% { transform: translate(0, 0)          rotate(0deg)    scale(1.05); }
+}
+
+/* silt, as a displacement field. Vertical is LINEAR (a 3px particle is at
+   terminal velocity inside one frame); the lateral is an impulse then drag,
+   SIGNED by which side of centre the dot is on and scaled by how far out it
+   sits, so the middle dot barely moves and the outermost is shoved 22px. That
+   makes it a FIELD, not a burst: every dot's vertical component is downward on
+   every frame. Silt falls. It never becomes confetti.
+   Contrast, not opacity, carries distance on the far bucket — reduced opacity
+   reads as transparency, reduced contrast reads as DISTANCE. */
+html[data-skin="deep"] .hx-silt-dot {
+  position: absolute;
+  top: 0;
+  width: var(--s-size);
+  height: var(--s-size);
+  animation: hx-silt calc(var(--hx-charge) * var(--s-t)) linear var(--s-delay) both;
+}
+html[data-skin="deep"] .hx-silt-dot > i {
+  display: block;
+  width: 100%; height: 100%;
+  border-radius: 50%;
+  background: #8ba3b8;
+  opacity: var(--s-op);
+  filter: var(--s-filter, none);
+  animation: hx-silt-drift calc(var(--hx-charge) * var(--s-t)) var(--hx-hinge) var(--s-delay) both;
+}
+@keyframes hx-silt       { from { transform: translateY(0); }  to { transform: translateY(var(--s-fall)); } }
+@keyframes hx-silt-drift { from { transform: translateX(0); }  to { transform: translateX(var(--s-x)); } }
+html[data-skin="deep"] .hx-silt-dot > i { animation-name: hx-silt-drift, hx-silt-fade; }
+@keyframes hx-silt-fade  { from { opacity: var(--s-op); } to { opacity: 0; } }
+
+/* 3 . commit — the tell arrives ACROSS its beat.
+   These two were the counter-example to the header's claim at :2929 that no
+   rule here hardcodes a duration, and they are the ACTUAL colour tell. At a
+   fixed 260ms the colour snapped at the front of the beat and left the rest to
+   scale and brightness alone. At 0.55 it arrives across 495ms of legendary's
+   900ms commit, and the remaining 405ms is the player sitting with it. */
+html[data-skin="deep"] .hx-halo  { transition: background calc(var(--hx-commit) * 0.55) linear; }
+html[data-skin="deep"] .hx-seams { transition: color      calc(var(--hx-commit) * 0.55) linear; }
+
+/* THE HELD SILENCE OPENS WITH A TWO-ELEMENT POP TODAY, and it is the beat all
+   three proposals wanted to double.
+   `.is-commit` and `.is-hold` are mutually exclusive classes on .hx-reveal, so
+   the moment the phase flips the .is-commit rules stop matching and hx-strain
+   (ending scale(1.09)) and hx-commit-halo (ending scale(1.55), opacity 0.95)
+   are DROPPED OUTRIGHT — the shell snaps back to scale(1) and the halo to
+   0.34/scale(1) on the first frame of the "everything stops" beat. And
+   `animation-play-state: paused` at :3180 cannot pause an animation that is no
+   longer applied: it is a no-op today.
+   Verified against deep.css:3127-3129 vs :3180-3183.
+   The fix is to extend the selectors, so `both` holds the strained pose. */
+html[data-skin="deep"] .is-commit .hx-half,
+html[data-skin="deep"] .is-hold   .hx-half  { animation: hx-strain var(--hx-commit) var(--hx-load) both; }
+html[data-skin="deep"] .is-commit .hx-halo,
+html[data-skin="deep"] .is-hold   .hx-halo  { animation: hx-commit-halo var(--hx-commit) var(--hx-load) both; }
+html[data-skin="deep"] .is-commit .hx-seams,
+html[data-skin="deep"] .is-hold   .hx-seams { opacity: 1; animation: hx-seam-flare var(--hx-commit) ease-out both; }
+
+/* 4 . hold — THE EGG STOPS. THE WATER DOES NOT.
+   Kept as belt-and-braces now that `both` does the holding. DO NOT add
+   .hx-murk, .hx-surface, .hx-caustic-a/-b, .hx-flake or .hx-cam to this list:
+   a total freeze at 1600ms reads as a crashed animation on a phone, and a held
+   object inside a moving medium reads as the instant before something happens.
+   That difference costs nothing but which selectors go here. */
+html[data-skin="deep"] .is-hold .hx-half,
+html[data-skin="deep"] .is-hold .hx-halo,
+html[data-skin="deep"] .is-hold .hx-seams,
+html[data-skin="deep"] .is-hold .hx-tint { animation-play-state: paused; }
+/* was a flat 400ms, which would have consumed epic's whole new 600ms hold and
+   left no stillness in the held-silence beat at all. 0.78 rather than 0.55 so
+   the step into hx-halo-out below is +0.10 instead of +0.33. */
+html[data-skin="deep"] .is-hold .hx-halo  { opacity: 0.78; transition: opacity calc(var(--hx-hold) * 0.3) linear; }
+html[data-skin="deep"] .is-hold .hx-seams { filter: blur(1.4px) brightness(1.1); transition: filter calc(var(--hx-hold) * 0.3) linear; }
+
+/* THE HALO ALSO POPS AT OPEN TODAY: no .is-open rule matches it, so it snaps
+   from hx-commit-halo's 0.95/scale(1.55) to its base 0.34/scale(1) in one
+   frame. Masked by the flash on legendary, naked on epic, rare and common.
+   Turning the pop into a dissolve costs one keyframe.
+   0.88 is a compromise start: -0.07 from the no-hold path, +0.10 from the
+   held path. Both are under the flash and the wave. */
+html[data-skin="deep"] .is-open .hx-halo,
+html[data-skin="deep"] .is-rise .hx-halo {
+  animation: hx-halo-out calc(var(--hx-open) * 0.7) var(--hx-arrest) both;
+}
+@keyframes hx-halo-out {
+  0%   { opacity: 0.88; transform: scale(1.55); }
+  14%  { opacity: 0.95; transform: scale(1.78); }
+  100% { opacity: 0;    transform: scale(2.4); }
+}
+
+/* 5 . open — a hinge, not a shatter, and now with somewhere to go.
+   THE 0% IS WRITTEN OUT, and it fixes a live pop: with only a `to {}` the
+   implicit 0% is the element's UNDERLYING value, i.e. no transform — so the
+   halves snapped from commit's scale(1.09) back to 1.0 in a single frame,
+   one frame before they opened. Naming it makes the shell RELAX as it gives.
+   COUPLED to hx-strain's 100% at :3133: change one, change both.
+
+   MASS ASYMMETRY. The cap is a light lid; the bowl is a heavy vessel that
+   fills with water. The cap leads; the bowl lags 9% of the beat and travels
+   little more than half as far. Then through the whole rise the cap DRIFTS UP
+   on the buoy curve and the bowl SINKS on the sink curve — today both halves
+   hold their end frame for the entire rise, and a shell frozen in mid-water
+   while a prize floats past it is the loudest "this is CSS" moment in the
+   shipping reveal.
+   The hinge owns `transform:`; the drift uses `translate:`/`rotate:`, which
+   compose with it rather than replacing it. The fade is its own name so that
+   neither of the other two has to carry opacity. All three are declared in ONE
+   rule with .is-open and .is-rise on the same selector list, so the phase
+   change cannot restart them. */
+html[data-skin="deep"] .is-open .hx-egg-top,
+html[data-skin="deep"] .is-rise .hx-egg-top {
+  animation:
+    hx-hinge-top var(--hx-open) var(--hx-hinge) both,
+    hx-drift-up  var(--hx-rise) var(--hx-buoy)  var(--hx-open) both,
+    hx-shell-dim var(--hx-rise) linear          var(--hx-open) both;
+}
+html[data-skin="deep"] .is-open .hx-egg-bottom,
+html[data-skin="deep"] .is-rise .hx-egg-bottom {
+  animation:
+    hx-hinge-bottom var(--hx-open) var(--hx-hinge) calc(var(--hx-open) * 0.09) both,
+    hx-drift-down   calc(var(--hx-rise) * 0.91) var(--hx-sink) calc(var(--hx-open) * 1.09) both,
+    hx-shell-dim    calc(var(--hx-rise) * 0.91) linear         calc(var(--hx-open) * 1.09) both;
+}
+@keyframes hx-hinge-top {
+  0%   { transform: translateY(0)    rotate(0deg)   scale(1.09); }
+  100% { transform: translateY(-23%) rotate(-15deg) scale(1); }
+}
+@keyframes hx-hinge-bottom {
+  0%   { transform: translateY(0)   rotate(0deg)  scale(1.09); }
+  100% { transform: translateY(13%) rotate(7deg)  scale(1); }
+}
+@keyframes hx-drift-up   { 0% { translate: 0 0; rotate: 0deg; } 100% { translate: 0 -9%; rotate: -11deg; } }
+@keyframes hx-drift-down { 0% { translate: 0 0; rotate: 0deg; } 100% { translate: 0 14%; rotate: 8deg; } }
+@keyframes hx-shell-dim  { 0% { opacity: 1; } 100% { opacity: 0.16; } }
+
+/* the seam spill: light arrives fast, the mechanical wave travels. Shortened
+   to 55% of open, and given a decay so it does not hold a blurred bloom under
+   the whole payoff. */
+html[data-skin="deep"] .hx-seam-spill { animation: hx-spill calc(var(--hx-open) * 0.55) ease-out both; }
+@keyframes hx-spill {
+  0%   { opacity: 0;   transform: scale(0.1); }
+  45%  { opacity: 0.9; transform: scale(1); }
+  100% { opacity: 0.3; transform: scale(1.4); }
+}
+
+/* the pressure ring — .inky-burst's recipe (:2004): "a thin bright edge
+   travelling outwards is the one shape the bloom can't swallow."
+   The radius grows LINEARLY: a pressure front in water propagates at
+   essentially constant speed, and what decays is its amplitude, as 1/r — so
+   the fade lives entirely in the opacity stops. Ease-out on a shockwave is the
+   tell that it was drawn rather than propagated.
+   NO mix-blend-mode: for a near-white source the screen-vs-normal delta is
+   a * Cb * (1 - Cs), which at Cs ~ 0.95 is under half a percent. The blend
+   group would buy nothing.
+   `translate:` and `scale:`, never `transform:` — an animated transform
+   REPLACES a centring one, which this file has recorded four times
+   (:861, :1372, :1556, :1872). */
+html[data-skin="deep"] .hx-wave {
+  position: absolute;
+  left: 50%;
+  top: calc(50% - 5px);              /* the seam, 48% of the shell's height */
+  width: min(46vw, 178px);
+  aspect-ratio: 1;
+  translate: -50% -50%;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, #eafffb 82%, var(--hx-color));
+  box-shadow:
+    0 0 16px 2px color-mix(in srgb, var(--hx-color) 55%, transparent),
+    inset 0 0 14px 2px color-mix(in srgb, var(--hx-color) 40%, transparent);
+  animation: hx-wave calc(var(--hx-open) * 0.72) linear both;
+  pointer-events: none;
+}
+@keyframes hx-wave {
+  0%   { opacity: 0;    scale: 0.12; }
+  8%   { opacity: 0.85; }
+  45%  { opacity: 0.30; }
+  100% { opacity: 0;    scale: 2.5; }
+}
+
+/* the flash SCATTERS: the radial grows as it dies, so it reads as light
+   dispersing through a medium rather than a lamp switching off. Duration was a
+   hardcoded 460ms; 0.55 of a 950ms open is 523ms, so the constant was well
+   chosen — it just never scaled. Still centred on the egg, never a flat sheet:
+   a full-viewport white fill lifts the dark water to grey and reads as a fade
+   rather than a burst. */
+html[data-skin="deep"] .hx-flash {
+  position: absolute;                 /* was fixed — see the camera note */
+  animation: hx-flash calc(var(--hx-open) * 0.55) ease-out both;
+}
+@keyframes hx-flash {
+  0%   { opacity: 0;    scale: 0.86; }
+  14%  { opacity: 0.52; scale: 1; }
+  62%  { opacity: 0.06; scale: 1.10; }
+  100% { opacity: 0;    scale: 1.14; }
+}
+
+html[data-skin="deep"] .hx-rays { position: absolute; }   /* was fixed */
+html[data-skin="deep"] .hx-ray {
+  left: -13px;                        /* was -9 */
+  width: 26px;                        /* was 18 — the mask ramp needs room */
+  /* GONE: filter: blur(4px).
+     The background is linear-gradient(to top, color 0%, color 42%, transparent),
+     so the TIP is already soft. The blur only ever softened the two long
+     clip-path edges — and a static mask does that at raster time and BETTER: a
+     proper falloff instead of a gaussian that also smeared the tip.
+     At DPR 2 this was ~2.8M px of gaussian per frame across 20 rays, at the
+     single most expensive moment the app has. */
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 46%, #000 54%, transparent 100%);
+          mask-image: linear-gradient(to right, transparent 0%, #000 46%, #000 54%, transparent 100%);
+  /* mix-blend-mode: screen is KEPT. Over bare water the delta is small, but
+     twenty rays radiate from ONE origin and every one of them crosses every
+     other near the egg: under screen the overlaps accumulate toward a hot
+     core, under normal they converge to a flat saturated disc. They also cross
+     .hx-flash (0.52 white) and .hx-pillar (0.72 tier colour), where the delta
+     in the blue channel reaches ~16 levels for a gold ray. The cost is paid
+     down by CUTTING THE COUNT instead: 20/12/6 -> 14/9/5. See the perf budget
+     for the exact conditions under which to drop the blend too. */
+  will-change: transform, opacity;    /* absent today */
+  animation: hx-ray calc(var(--hx-open) + var(--hx-rise) * 0.8) ease-out both;
+}
+/* hx-ray was a hardcoded 900ms. At legendary's CURRENT 1820ms open+rise the
+   light already goes out before the treasure arrives — a live bug, not just a
+   scaling problem. */
+@keyframes hx-ray {
+  0%   { opacity: 0;    scale: 0.2 0.3; }
+  18%  { opacity: 0.58; scale: 1 1; }
+  62%  { opacity: 0.42; scale: 1 1.12; }
+  100% { opacity: 0;    scale: 1 1.3; }
+}
+
+html[data-skin="deep"] .hx-pillar {
+  position: absolute;                 /* was fixed */
+  width: min(46vw, 230px);            /* was min(38vw, 190px) — the mask eats 60% */
+  /* GONE: filter: blur(16px). The vertical softness was always in the
+     gradient; the full-height gaussian only ever softened the left and right
+     edges, which a horizontal mask plus three more stops does for free. */
+  background: linear-gradient(to top,
+    transparent 0%,
+    color-mix(in srgb, var(--hx-color) 88%, transparent) 30%,
+    var(--hx-color) 46%,
+    color-mix(in srgb, var(--hx-color) 40%, transparent) 68%,
+    transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 30%, #000 70%, transparent 100%);
+          mask-image: linear-gradient(to right, transparent 0%, #000 30%, #000 70%, transparent 100%);
+  will-change: transform, opacity;
+  animation: hx-pillar calc(var(--hx-open) + var(--hx-rise)) ease-out both;
+}
+
+html[data-skin="deep"] .hx-bubbles {
+  position: absolute;
+  left: 50%;
+  top: calc(50% - 5px);               /* the seam sits ~5px above the egg's centre */
+  width: 0; height: 0;
+  pointer-events: none;
+}
+/* NEVER x and y in the same keyframe: the outer span rises, the inner <i>
+   wobbles on its own, non-commensurate clock. */
+html[data-skin="deep"] .hx-bub {
+  position: absolute;
+  left: calc(var(--b-x) - var(--b-size) / 2);
+  bottom: 0;
+  width: var(--b-size);
+  height: var(--b-size);
+  animation: hx-bub-rise var(--b-dur) var(--hx-bubble) var(--b-delay) both;
+}
+@keyframes hx-bub-rise {
+  0%   { opacity: 0;   transform: translateY(0) scale(1); }
+  6%   { opacity: 0.9; }
+  92%  { opacity: 0.9; }                        /* death is FAST and lives in
+                                                   the last 8% of the path */
+  100% { opacity: 0;   transform: translateY(var(--b-travel)) scale(1.13); }
+                                                /* it GROWS as it rises:
+                                                   pressure drops with depth */
+}
+/* only bubbles >= 9px wobble at all. Small ones travel dead straight, and
+   mixing straight-risers with wobblers is what sells the field. */
+html[data-skin="deep"] .hx-bub.is-wob > i {
+  animation: hx-bub-wobble var(--b-wob) var(--hx-sway) var(--b-wdelay) infinite alternate;
+}
+@keyframes hx-bub-wobble {
+  from { transform: translateX(calc(var(--b-amp) * -1)); }
+  to   { transform: translateX(var(--b-amp)); }
+}
+/* A BUBBLE IS A RING, NOT A DISC. What you see is the specular on the near
+   wall, a dimmer counter-highlight where light went through the sphere and
+   came back out, and a bright rim where the surface turns away. The interior
+   must be DARKER than the water behind it is bright — a filled white circle
+   reads as a dot at every size. No border, no box-shadow, no filter, no blend.
+   Foam-white in EVERY tier: they are gas, not tier light, which keeps them
+   entirely outside the --hx-color contract. */
+html[data-skin="deep"] .hx-bub > i {
+  display: block;
+  width: 100%; height: 100%;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 34% 27%,
+      rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0.34) 16%, transparent 30%),
+    radial-gradient(circle at 68% 76%,
+      rgba(190, 232, 238, 0.42) 0%, transparent 24%),
+    radial-gradient(circle,
+      transparent 0%, transparent 56%,
+      rgba(214, 246, 250, 0.60) 74%, rgba(214, 246, 250, 0.16) 90%, transparent 100%);
+}
+
+/* 6 . rise — the ceremony's canonical treasure motion, not a card sliding up.
+   Same four-segment construction and the same velocity-matching as the sink:
+   0.08v + 0.52v + 0.08v = 83.5% of the element's height gives v = 122.8, hence
+   +30 / +20.2 / -43.7 / -53.5 / -50. Overshoot 3.5% of height = 4.4% of
+   travel; the return takes 1.58x the departure past rest.
+   SLOWER to get going than the egg sank, deliberately: a rising body drags a
+   comparable volume of water with it, so its effective inertia is far larger.
+   That the two curves differ IN THAT DIRECTION is the physical argument for
+   having two of them.
+
+   The centring stays INSIDE `transform:` as a single list. transform's
+   functions apply right-to-left, so translate(-50%, y) scale(s) scales first
+   and the translate is NOT multiplied by it. Splitting the centring onto
+   `translate:` and the travel onto `transform:` would invert that (the computed
+   matrix is translate * rotate * scale * transform) and compress the travel by
+   the animating scale. */
+html[data-skin="deep"] .hx-prize {
+  position: absolute;                 /* was fixed */
+  left: 50%;
+  top: 50%;
+  width: min(46vw, 190px);
+  filter: drop-shadow(0 0 46px var(--hx-color)) drop-shadow(0 16px 16px rgba(0, 0, 0, 0.75));
+  /* deep.css:676-691, marked do-not-delete: iOS gives the ANIMATED element a
+     compositing layer the size of its own box and then CLIPS THE FILTER TO IT.
+     This element has animated a transform under two drop-shadows since it was
+     written and has never carried the fix — the bug is in shipping builds, it
+     has just only been on screen for 1200ms at a time. */
+  will-change: filter;
+  animation: hx-prize-rise var(--hx-rise) linear both;
+  pointer-events: none;
+}
+@keyframes hx-prize-rise {
+  0%   { opacity: 0; transform: translate(-50%, 30%)    scale(0.40);
+         animation-timing-function: var(--hx-accel); }
+  16%  { transform: translate(-50%, 20.2%)  scale(0.52);
+         animation-timing-function: linear; }
+  22%  { opacity: 1; }                /* was 55%: the object was a smear, then a card */
+  68%  { transform: translate(-50%, -43.7%) scale(0.94);
+         animation-timing-function: var(--hx-arrest); }
+  84%  { transform: translate(-50%, -53.5%) scale(1.02);
+         animation-timing-function: var(--hx-settle); }
+  100% { opacity: 1; transform: translate(-50%, -50%)   scale(1); }
+}
+/* a buoyant object does not rise straight — vortex shedding, the same
+   instability that makes bubbles wobble. On `translate:` so it composes with
+   the parent's transform instead of fighting it, and at 0.62x the rise so the
+   two are non-commensurate and the path never visibly loops. The amplitude
+   scales with the parent's own scale, which is correct: it is further away at
+   the start. */
+html[data-skin="deep"] .hx-prize > img,
+html[data-skin="deep"] .hx-prize > .hx-swatch {
+  animation: hx-prize-sway calc(var(--hx-rise) * 0.62) var(--hx-sway) infinite alternate;
+}
+@keyframes hx-prize-sway { from { translate: -5px 0; } to { translate: 5px 0; } }
+
+/* secondary motion LAGS. Light through water blooms BEHIND a moving body; a
+   filter that arrives with the object is a sticker. Starts 9% late, runs 6%
+   long. Blurred once on a bounded 250px box, animated only on transform and
+   opacity — never full-screen. */
+html[data-skin="deep"] .hx-prize-halo {
+  position: absolute;
+  left: 50%; top: 50%;
+  width: min(60vw, 250px);
+  aspect-ratio: 1;
+  translate: -50% -50%;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--hx-color) 0%, transparent 66%);
+  filter: blur(28px);
+  animation: hx-prize-halo calc(var(--hx-rise) * 1.06) var(--hx-buoy) calc(var(--hx-rise) * 0.09) both;
+  pointer-events: none;
+}
+@keyframes hx-prize-halo {
+  0%   { opacity: 0;    transform: translateY(60%) scale(0.5); }
+  40%  { opacity: 0.46; }
+  100% { opacity: 0.32; transform: translateY(0) scale(1); }
+}
+
+/* --spring is cubic-bezier(0.34, 1.56, 0.64, 1): a MEASURED 9.75% overshoot
+   peaking at t=0.582, with a snappy symmetric return. That is an air/rubber
+   spring, and cer-bounce (:1140) already carries its own squash-and-stretch
+   excursion in its keyframes — so today the last motion in the whole reveal is
+   a double spring. --hx-settle has no overshoot; the keyframes keep theirs. */
+html[data-skin="deep"] .hx-inky {
+  animation: cer-bounce calc(var(--hx-rise) * 0.62) var(--hx-settle) 1;
+  will-change: filter;                /* two drop-shadows under an animated transform */
+}
+
+/* At 7.55s the skip stops being an escape hatch and becomes a normal input, so
+   the cut deserves the same care as the timeline it replaces. The water closes
+   over 200ms while the card opens at its normal 620ms. On `opacity` via a
+   TRANSITION, so it never collides with the settle animation on `transform`. */
+html[data-skin="deep"] .hx-reveal.is-skipped .hx-cam {
+  opacity: 0;
+  transition: opacity 200ms ease-in;
+}
+/* the hint earns prominence as the run lengthens instead of sitting at a flat
+   0.45 for eight seconds — and goes to full at the one beat most likely to
+   read as frozen. Both are ANIMATIONS: a plain `opacity` declaration would
+   lose to the first one, since animation origin outranks author origin. */
+html[data-skin="deep"] .hx-tap-skip { animation: hx-hint 1200ms ease-out both; }
+html[data-skin="deep"] .is-hold .hx-tap-skip { animation: hx-hint-hold 260ms linear both; }
+@keyframes hx-hint      { from { opacity: 0.22; } to { opacity: 0.55; } }
+@keyframes hx-hint-hold { from { opacity: 0.55; } to { opacity: 0.72; } }
+@media (prefers-reduced-motion: reduce) {
+  html[data-skin="deep"] .hx-egg,
+  html[data-skin="deep"] .hx-egg-top,
+  html[data-skin="deep"] .hx-egg-bottom,
+  html[data-skin="deep"] .hx-halo,
+  html[data-skin="deep"] .hx-seams,
+  html[data-skin="deep"] .hx-seam-spill,
+  html[data-skin="deep"] .hx-egg-wrap,
+  html[data-skin="deep"] .hx-card,
+  html[data-skin="deep"] .hx-prize,
+  html[data-skin="deep"] .hx-inky,
+  html[data-skin="deep"] .hx-silt-dot,
+  html[data-skin="deep"] .hx-aura-cell,
+  html[data-skin="deep"] .hx-tab,
+  html[data-skin="deep"] .hx-tint,
+  html[data-skin="deep"] .hx-ray,
+  html[data-skin="deep"] .hx-pillar,
+  /* --- new. The two-element rig means the CHILD must be named as well as the
+         parent: killing only the outer animation leaves 22 flakes swaying in
+         place and 32 bubbles wobbling on the seam, which is worse than the
+         field running. --- */
+  html[data-skin="deep"] .hx-cam,
+  html[data-skin="deep"] .hx-far,
+  html[data-skin="deep"] .hx-fore,
+  html[data-skin="deep"] .hx-murk,
+  html[data-skin="deep"] .hx-surface,
+  html[data-skin="deep"] .hx-caustics,
+  html[data-skin="deep"] .hx-caustic-a,
+  html[data-skin="deep"] .hx-caustic-b,
+  html[data-skin="deep"] .hx-flake,
+  html[data-skin="deep"] .hx-flake > i,
+  html[data-skin="deep"] .hx-silt-dot > i,
+  html[data-skin="deep"] .hx-bub,
+  html[data-skin="deep"] .hx-bub > i,
+  html[data-skin="deep"] .hx-wave,
+  html[data-skin="deep"] .hx-prize > img,
+  html[data-skin="deep"] .hx-prize > .hx-swatch,
+  html[data-skin="deep"] .hx-prize-halo,
+  html[data-skin="deep"] .hx-tap-skip {
+    animation: none !important;
+  }
+  /* a cut carries none of the motion a glide does */
+  html[data-skin="deep"] .hx-egg-wrap { transition: none !important; translate: none; scale: none; }
+  /* the inhale and the release are TRANSITIONS, not animations */
+  html[data-skin="deep"] .hx-cam { transition: none !important; }
+  html[data-skin="deep"] .is-hold .hx-halo,
+  html[data-skin="deep"] .is-hold .hx-seams { transition: none !important; }
+
+  /* killing only the ANIMATION left a static colour pillar on screen for every
+     epic and legendary, plus twenty invisible rays */
+  html[data-skin="deep"] .hx-pillar { opacity: 0; }
+  html[data-skin="deep"] .hx-rays { display: none; }
+  html[data-skin="deep"] .hx-flash { display: none; }
+  /* --- new, same lesson: OFF, not merely stopped. A stopped caustic is a grey
+         stain across the card; a stopped snow field is a dot lattice; a stopped
+         bubble cluster is 32 rings sitting on the seam forever. --- */
+  html[data-skin="deep"] .hx-caustics,
+  html[data-skin="deep"] .hx-snow,
+  html[data-skin="deep"] .hx-bubbles,
+  html[data-skin="deep"] .hx-wave,
+  html[data-skin="deep"] .hx-prize-halo { display: none; }
+
+  /* A HELD TRANSFORM IS NOT "NO MOTION" — it is a permanently mis-sized frame.
+     A full-screen scale is exactly the class of motion that triggers vestibular
+     symptoms, and it moves EVERYTHING at once rather than one object, so the
+     camera planes are reset rather than merely stopped. */
+  html[data-skin="deep"] .hx-cam,
+  html[data-skin="deep"] .hx-far,
+  html[data-skin="deep"] .hx-fore,
+  html[data-skin="deep"] .hx-murk { transform: none !important; scale: none !important; }
+
+  /* The surface STAYS, and is the one exception. It is a static gradient that
+     paints identically whether or not it is animating, and it is the only thing
+     telling a calm player their card is underwater rather than in a dark box.
+     It simply must not move. */
+  html[data-skin="deep"] .hx-surface { opacity: 0.86; transform: none; }
+}
+html[data-skin="deep"] .hx-reveal {
+  /* --- water motion ---------------------------------------------------
+     --emph-decel is cubic-bezier(0.05, 0.7, 0.1, 1): initial tangent 14x the
+     average, 45% of the travel spent by 5% of the time, 70% by 14%. That is a
+     UI snap, and a snap is the one thing water cannot do. In water a body
+     reaches terminal velocity in ~150ms and then travels at CONSTANT speed.
+
+     NOTE: no single cubic-bezier can hold a flat plateau — the control points
+     are global, so shortening the entry ramp steepens the middle. The plateau
+     lives in the KEYFRAMES (hx-sink, hx-prize-rise), which switch timing
+     function per segment. These tokens are the segment shapes. */
+
+  /* accelerate from rest under constant force: y = x^2 exactly (verified:
+     at t=0.5 the curve is at x=0.500, y=0.250). Exit slope 2.0, which is what
+     the velocity-matching in hx-sink / hx-prize-rise is derived from. */
+  --hx-accel:  cubic-bezier(0.333, 0, 0.667, 0.333);
+  /* drag arrest: enters at 2x the segment average and decays to rest.
+     Entry slope 2.0, exit slope 0. */
+  --hx-arrest: cubic-bezier(0.18, 0.36, 0.4, 1);
+  /* the return leg of a single damped overshoot: at rest at BOTH ends, so it
+     joins the arrest with no hitch and lands with no bounce. */
+  --hx-settle: cubic-bezier(0.32, 0, 0.28, 1);
+  /* a heavy thing being let go and settling — the shell's water-filled bowl. */
+  --hx-sink:   cubic-bezier(0.28, 0.06, 0.6, 0.9);
+  /* a light thing that has to shift water before it moves — the cap. */
+  --hx-buoy:   cubic-bezier(0.34, 0.08, 0.5, 0.94);
+  /* a pressure release braked by drag. Initial tangent 3.75x (against
+     --emph-decel's 14x); measured at 30fps on legendary's 950ms open, the
+     shell is 11.8% open on frame 1 where today it is 47%. */
+  --hx-hinge:  cubic-bezier(0.08, 0.3, 0.34, 1);
+  /* a bubble is EJECTED, not released. Entry tangent 2.63x, and the EXIT
+     tangent is exactly 1.0 (y2 == x2) — it leaves the frame at the speed it
+     has been travelling, which is what terminal velocity means. */
+  --hx-bubble: cubic-bezier(0.16, 0.42, 0.7, 0.7);
+  /* lateral: symmetric in and out. A sway eased like a fall reads as a fall. */
+  --hx-sway:   cubic-bezier(0.45, 0, 0.55, 1);
+  /* elastic loading: zero initial velocity, a long build, then a give.
+     The shipping cubic-bezier(0.3, 0, 0.2, 1) starts moving immediately,
+     which reads as a push rather than a pressure. */
+  --hx-load:   cubic-bezier(0.55, 0, 0.25, 1);
+}

@@ -1,0 +1,66 @@
+/**
+ * Hatchery preview harness — a dev page for LOOKING at the reveal and the door,
+ * both of which otherwise need a wallet, a star and a lucky roll to reach.
+ *
+ *   /hatch-preview.html?app=1                    the REAL Hatchery, stars forced
+ *   /hatch-preview.html?rarity=legendary&key=crown
+ *   /hatch-preview.html?door=1&banner=curio
+ *   /hatch-preview.html?rarity=epic&pace=brief   (a mid-run reveal)
+ *
+ * Dev only: vite serves it, `npm run build` emits index.html alone.
+ */
+import { StrictMode, useState } from "react";
+import { createRoot } from "react-dom/client";
+import type { BannerId } from "../src/skins/deep/banners.ts";
+import type { Draw, Rarity } from "../src/skins/deep/gacha.ts";
+import { Hatchery } from "../src/skins/deep/Hatchery.tsx";
+import { HatcheryDoor } from "../src/skins/deep/HatcheryDoor.tsx";
+import { Reveal } from "../src/skins/deep/HatcheryRun.tsx";
+import { usePreviewStats } from "../src/state/usePreviewStats.ts";
+import "../src/skins/skins.css";
+import "../src/skins/deep.css";
+
+const q = new URLSearchParams(location.search);
+const rarity = (q.get("rarity") ?? "legendary") as Rarity;
+const banner = (q.get("banner") ?? "crest") as BannerId;
+const key = q.get("key") ?? "crown";
+
+const draw: Draw = {
+  banner,
+  key,
+  rarity,
+  guaranteed: q.get("pity") === "1",
+  slid: false,
+};
+
+document.documentElement.setAttribute("data-skin", "deep");
+document.body.style.background = "#04080f";
+
+// the app harness runs against a forced purse so a draw is always affordable
+if (q.get("app") === "1") {
+  usePreviewStats.getState().set({ starsOn: true, stars: Number(q.get("stars") ?? 39) });
+}
+
+function Harness() {
+  const [b, setB] = useState<BannerId>(banner);
+  if (q.get("app") === "1") return <Hatchery onClose={() => location.reload()} />;
+  if (q.get("door") === "1") {
+    return (
+      <div className="hx">
+        <HatcheryDoor banner={b} onBanner={setB} onRun={() => {}} />
+      </div>
+    );
+  }
+  return <Reveal draw={draw} brief={q.get("pace") === "brief"} solo onDone={() => location.reload()} />;
+}
+
+// Stamped so the shot script can time beats from the MOUNT rather than from
+// page load: a vite dev page settles its network long after React is running,
+// which had every screenshot landing a beat or two late.
+(window as unknown as { __mountedAt: number }).__mountedAt = performance.now();
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <Harness />
+  </StrictMode>,
+);

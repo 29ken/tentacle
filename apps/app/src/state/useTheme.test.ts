@@ -22,14 +22,12 @@ describe("resolveTheme", () => {
 describe("widgetSkinFor", () => {
   it("follows the app's skin on auto", () => {
     expect(widgetSkinFor("auto", "deep")).toBe("deep");
-    expect(widgetSkinFor("auto", "nocturne")).toBe("nocturne");
     expect(widgetSkinFor("auto", "classic")).toBe("classic");
   });
 
   it("pins the widget's own look regardless of the app's skin", () => {
     expect(widgetSkinFor("classic", "deep")).toBe("classic");
     expect(widgetSkinFor("deep", "classic")).toBe("deep");
-    expect(widgetSkinFor("deep", "atelier")).toBe("deep");
   });
 });
 

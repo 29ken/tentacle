@@ -1002,7 +1002,8 @@ export function SettingsView({
                 />
               </div>
               <div className="row" style={{ gap: 8 }}>
-                {[0, 100, 500, 2000].map((n) => (
+                {/* nothing, one draw, a ten, the whole collection */}
+                {[0, 160, 1600, 6240].map((n) => (
                   <button key={n} className="tonal" onClick={() => setPreview({ glimmers: n })} style={{ flex: 1 }}>
                     {n}
                   </button>

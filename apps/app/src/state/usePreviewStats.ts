@@ -18,8 +18,8 @@
  * because "give me 350 glimmers" is a thing you want to be able to say.
  *
  * There are two switches, not one. `on` fakes the RECORD (hours, streak,
- * today); `walletOn` fakes only the PURSE. They are independent so the shop
- * can be tried out on a real player's account.
+ * today); `walletOn` fakes only the PURSE. They are independent so the Hatchery
+ * can be tried on a real player's account with only the money dialled up.
  */
 import { create } from "zustand";
 import { canStore } from "./canStore.ts";
@@ -44,6 +44,7 @@ export function clampGlimmers(n: number): number {
   if (!Number.isFinite(n)) return 0;
   return Math.max(0, Math.min(999_999, Math.round(n)));
 }
+
 
 export interface PreviewState {
   /** Off by default; the record dials below do nothing until this is on. */
