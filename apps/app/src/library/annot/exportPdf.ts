@@ -220,6 +220,53 @@ export interface PageBox {
 }
 
 /**
+ * A crop, as fractions 0..1 of the page it applies to — `x`/`y` the top-left corner, `w`/`h`
+ * the kept extent. Fractions rather than pixels for the same reason pixel anchors are: the
+ * same rectangle then means the same thing at thumbnail, screen and export resolution.
+ */
+export interface PageCrop {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * One page of a composed document: a SOURCE page of the original (1-BASED, as pdf.js numbers
+ * them), optionally cropped. A list of these is the whole plan for an output file — its order
+ * is the output order, a source page may appear twice (a duplicate) or not at all (deleted).
+ * This is the organizer's currency, and `exportAnnotatedPdf` consumes it directly.
+ */
+export interface ExportPlanPage {
+  src: number;
+  crop?: PageCrop;
+}
+
+/**
+ * Whether a crop keeps the whole page (to within a thousandth — a handle nudged and put back
+ * is not a crop). Such a crop is dropped from a plan so the page is emitted exactly as it is.
+ */
+export function isFullPage(c: PageCrop | undefined): boolean {
+  return !c || (c.x < 0.001 && c.y < 0.001 && c.w > 0.999 && c.h > 0.999);
+}
+
+/**
+ * The crop as a device-pixel rectangle of a rendered page, at least 1×1 and clamped to the
+ * surface — a rounding that ran a pixel past the edge would otherwise ask for pixels the
+ * page does not have.
+ */
+export function cropPx(
+  box: PageBox,
+  c: PageCrop,
+): { x: number; y: number; width: number; height: number } {
+  const x = Math.min(box.width - 1, Math.max(0, Math.round(c.x * box.width)));
+  const y = Math.min(box.height - 1, Math.max(0, Math.round(c.y * box.height)));
+  const width = Math.max(1, Math.min(box.width - x, Math.round(c.w * box.width)));
+  const height = Math.max(1, Math.min(box.height - y, Math.round(c.h * box.height)));
+  return { x, y, width, height };
+}
+
+/**
  * The pixel size a page of the given intrinsic size (PDF points) is exported at.
  *
  * Scales UP as well as down, unlike the scan pipeline's cap. That is the point: a page's
@@ -707,6 +754,16 @@ export interface ExportPageSource {
   renderPage(n: number, px: PageBox): Promise<ExportCanvas>;
   /** Encode a drawn surface as JPEG bytes. */
   encodeJpeg(canvas: ExportCanvas, quality: number): Promise<Uint8Array>;
+  /**
+   * Cut `rect` (device pixels of `canvas`) out into a fresh surface. Only asked for when a
+   * plan page carries a crop, and a source without it makes such a plan THROW rather than
+   * quietly emitting the uncropped page — a page cropped to hide a stray system, delivered
+   * whole, is the wrong file. Called AFTER the marks are drawn, so the ink is cut with the page.
+   */
+  cropPage?(
+    canvas: ExportCanvas,
+    rect: { x: number; y: number; width: number; height: number },
+  ): Promise<ExportCanvas>;
 }
 
 export interface ExportOptions {
@@ -726,6 +783,13 @@ export interface ExportOptions {
    * SOURCE page number), so leaving a page out never shifts another page's ink.
    */
   pages?: number[];
+  /**
+   * The full page plan — order, repeats, omissions AND crops — from the organizer. Takes
+   * precedence over `pages`, which is the same thing without crops. Marks are drawn on the
+   * SOURCE page before it is cut, so a duplicate carries its page's ink twice and a crop
+   * clips the ink exactly where it clips the page.
+   */
+  plan?: ExportPlanPage[];
   /**
    * Whether to burn the marks into the pages. Defaults to TRUE — this is the "marked PDF"
    * export, and the default has to be the thing it is named for.
@@ -764,6 +828,37 @@ export function resolveExportPages(pages: number[] | undefined, total: number): 
 }
 
 /**
+ * Resolve the pages to write from a `plan` (preferred) or a bare `pages` list, into one
+ * validated plan: every source page in 1..total, every crop a real sub-rectangle of its page.
+ *
+ * The same rule as `resolveExportPages` for the same reason: a plan entry that names a page
+ * the document lacks, or a crop that reaches outside it, is a caller bug, and an error is the
+ * only outcome that does not renumber or misframe the pages after it. A crop that keeps the
+ * whole page is normalised away (`isFullPage`), so "cropped to nothing" and "not cropped"
+ * produce identical bytes.
+ */
+export function resolveExportPlan(
+  plan: ExportPlanPage[] | undefined,
+  pages: number[] | undefined,
+  total: number,
+): ExportPlanPage[] {
+  if (!plan) return resolveExportPages(pages, total).map((src) => ({ src }));
+  if (plan.length === 0) throw new Error("exportAnnotatedPdf: no pages in the plan");
+  return plan.map((p) => {
+    if (!Number.isInteger(p.src) || p.src < 1 || p.src > total) {
+      throw new Error(`exportAnnotatedPdf: page ${p.src} is outside 1..${total}`);
+    }
+    const c = p.crop;
+    if (!c || isFullPage(c)) return { src: p.src };
+    const finite = [c.x, c.y, c.w, c.h].every((v) => Number.isFinite(v));
+    if (!finite || c.x < 0 || c.y < 0 || c.w <= 0 || c.h <= 0 || c.x + c.w > 1.000001 || c.y + c.h > 1.000001) {
+      throw new Error(`exportAnnotatedPdf: page ${p.src} has a crop outside the page`);
+    }
+    return { src: p.src, crop: { x: c.x, y: c.y, w: c.w, h: c.h } };
+  });
+}
+
+/**
  * Render every page — or just the ones `opts.pages` names — burn `doc`'s marks into each
  * (unless `opts.marks` is false), and return finished PDF bytes.
  *
@@ -795,15 +890,15 @@ export async function exportAnnotatedPdf(
   // The pages actually being written — every page, unless the picker narrowed it. Progress is
   // reported against THIS length, not the document's: exporting four pages of forty counts
   // 1/4 … 4/4, because that is the work the user is waiting on.
-  const chosen = resolveExportPages(opts.pages, total);
+  const chosen = resolveExportPlan(opts.plan, opts.pages, total);
   const withMarks = opts.marks ?? true;
 
   const encoded: JpegPage[] = [];
   for (let i = 0; i < chosen.length; i++) {
-    const n = chosen[i];
+    const { src: n, crop } = chosen[i] as ExportPlanPage;
     const intrinsic = await src.pageSize(n);
     const box = exportPageSize(intrinsic.width, intrinsic.height, longEdge);
-    const canvas = await src.renderPage(n, box);
+    let canvas = await src.renderPage(n, box);
     // A clean export never asks for the context at all: the rendered page is the whole
     // output, and there is nothing to draw on it.
     const ctx = withMarks ? canvas.getContext("2d") : null;
@@ -811,6 +906,19 @@ export async function exportAnnotatedPdf(
       // `marksOnPage` is 0-BASED (it matches `Anchor.page`), pdf.js is 1-based. The
       // conversion happens here, once, rather than at each call site.
       drawMarksOnPage(ctx, marksOnPage(doc, n - 1), { width: canvas.width, height: canvas.height });
+    }
+    if (crop) {
+      // The ink is already on the full page, so cutting the page cuts the ink with it: a mark
+      // half outside the crop ends exactly where the new page edge is. The full-page surface
+      // is released the moment the cut is taken, for the same reason the loop releases every
+      // page below — on iOS it stays charged against the process until then.
+      if (!src.cropPage) {
+        throw new Error(`exportAnnotatedPdf: page ${n} is cropped but the source cannot crop`);
+      }
+      const full = canvas;
+      canvas = await src.cropPage(full, cropPx({ width: full.width, height: full.height }, crop));
+      full.width = 0;
+      full.height = 0;
     }
     encoded.push({
       jpeg: await src.encodeJpeg(canvas, quality),

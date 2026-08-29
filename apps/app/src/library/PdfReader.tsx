@@ -4,10 +4,11 @@ import { base64FromBytes, hashBytes, useImports } from "../state/useImports.ts";
 import { loadPdf, type PdfDoc } from "./pdfjs.ts";
 import { discardCanvas, discardCanvasesIn } from "./canvasMemory.ts";
 import { askSheetName } from "./nameOnSave.ts";
-import { jpegPagesToPdf, type JpegPage } from "./scan/pdfEncode.ts";
 import { PageOrganizer, type PageOp } from "./reader/PageOrganizer.tsx";
-import { ExportPagePicker } from "./reader/ExportPagePicker.tsx";
-import { CropEditor } from "./reader/CropEditor.tsx";
+import { marksForCopy } from "./reader/copyMarks.ts";
+import { pushMarks } from "../api/marks.ts";
+import { accountScope } from "../state/accountScope.ts";
+import { useLibraryFolders } from "../state/useLibraryFolders.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { useReaderPrefs } from "../state/useReaderPrefs.ts";
 import {
@@ -16,20 +17,24 @@ import {
   canUndo,
   marksOnPage,
   removeMarks,
+  saveDoc,
+  serializeDoc,
   spliceMarks,
+  storageFor,
   useAnnot,
   type MarkSplice,
 } from "./annot/markDoc.ts";
 import { simplify, sweepDiscs, toPath } from "./annot/inkGeom.ts";
 import { PRECISE_ERASE_SCALE, isCuttable, precisionErase } from "./annot/erasePrecise.ts";
 import {
+  cropPx,
   drawMarksOnPage,
   ERASE_RADIUS_FRACTION,
   exportAnnotatedPdf,
   exportPageSize,
   EXPORT_JPEG_QUALITY,
-  EXPORT_LONG_EDGE_PX,
   HIGHLIGHTER_ALPHA,
+  isFullPage,
   HIGHLIGHTER_COLOR,
   HIGHLIGHTER_WIDTH_FRACTION,
   hitMarkPixel,
@@ -53,6 +58,7 @@ import {
   type ExportCanvas,
   type ExportPageSource,
   type PageBox,
+  type PageCrop,
 } from "./annot/exportPdf.ts";
 import { type InkMark, type Mark, type MarkPt, type StampSymbol, type TapeMark, type TextMark } from "./annot/types.ts";
 import { fountainOutline, simplifyStroke } from "./annot/fountain.ts";
@@ -740,14 +746,16 @@ export function PdfReader({
   const [performanceMode, setPerformanceMode] = useState(false);
   const performanceModeRef = useRef(false);
   performanceModeRef.current = performanceMode;
-  /** The page number whose crop editor is open (null = closed). Crop is non-destructive: the
-   *  editor hands back a rect and `composeCopy` bakes it into a NEW PDF (shared or saved as a
-   *  copy) — the open document is never modified in place. */
-  const [cropPage, setCropPage] = useState<number | null>(null);
-  /** Whether the page organizer (reorder / duplicate / delete / export selected) is open. */
-  const [organizeOpen, setOrganizeOpen] = useState(false);
-  /** Whether the export page picker is open — the "which pages?" step in front of Export PDF. */
-  const [exportPickOpen, setExportPickOpen] = useState(false);
+  /**
+   * The page organizer — reorder / duplicate / delete / crop, then export or save a copy — or
+   * null while closed. It is the ONE surface for a scan's pages: crop lives inside it (on the
+   * selection) and so does the flattened export. `export` opens it with its export sheet
+   * already raised, which is what the ⚙ menu's "Export PDF…" and the dock's ↗ do — "send my
+   * teacher the marked part" stays a couple of taps, with the pages the file will contain
+   * visible behind the sheet. Everything it does is non-destructive: the open document is
+   * never modified in place; every output is a NEW file.
+   */
+  const [organize, setOrganize] = useState<{ export: boolean } | null>(null);
   /**
    * The "book" page-turn stage: the layer of cloned pages, on top of the reader, in which a turn
    * actually happens. The turn itself is `reader/pageFlip.ts`'s — this reader only owns the node it
@@ -5262,50 +5270,118 @@ export function PdfReader({
     });
 
   /**
-   * Build a NEW PDF from a plan of source pages — reordered, duplicated, dropped, and/or
-   * cropped (see `PageOp`). Non-destructive: it never touches the open document, it produces
-   * bytes the caller shares or saves as a copy. Same rasterise-and-JPEG trade the annotated
-   * export makes (a scan is already a photograph, so nothing meaningful is lost), which is what
-   * buys page surgery with no PDF writer. One page at a time to bound memory on a phone.
+   * Everything `exportAnnotatedPdf` needs from this reader — page sizes, renders, the cut for
+   * a crop, JPEG encoding — with every pdf.js call THROUGH the reader's per-page queue (see
+   * `queue`). That is not caution: pdf.js hands out one PDFPageProxy per page, and rendering
+   * it concurrently with the reader's own render makes one of the two silently lose its
+   * decoded image objects and come out BLANK — which in an export means a blank page in the
+   * file the student emails their teacher, discovered by the teacher.
    */
-  const composeCopy = async (
-    ops: PageOp[],
+  const exportSource = (doc: PdfDoc): ExportPageSource => {
+    /** Run a job in a page's queue and get its result back. */
+    const queued = <T,>(n: number, job: () => Promise<T>): Promise<T> =>
+      new Promise<T>((resolve, reject) => {
+        queue(n, async () => {
+          try {
+            resolve(await job());
+          } catch (err) {
+            reject(err);
+          }
+        });
+      });
+    return {
+      pageCount: numPages,
+      pageSize: (n) =>
+        queued(n, async () => {
+          const vp = (
+            await withDeadline(doc.getPage(n), RENDER_DEADLINE_MS, `export measure(${n})`)
+          ).getViewport({ scale: 1 });
+          return { width: vp.width, height: vp.height };
+        }),
+      renderPage: (n, px) =>
+        queued(n, async () => {
+          const pg = await withDeadline(doc.getPage(n), RENDER_DEADLINE_MS, `export getPage(${n})`);
+          // Same reasoning as the reader's own path: pdf.js's decoded image objects do
+          // not survive a previous render, so start from a clean page state.
+          pg.cleanup();
+          try {
+            const base = pg.getViewport({ scale: 1 });
+            const canvas = document.createElement("canvas");
+            canvas.width = px.width;
+            canvas.height = px.height;
+            const ctx = canvas.getContext("2d");
+            if (ctx) {
+              const vp = pg.getViewport({ scale: px.width / base.width });
+              const exportTask = pg.render({ canvas, canvasContext: ctx, viewport: vp });
+              await withDeadline(exportTask.promise, RENDER_DEADLINE_MS, `export render(${n})`, () =>
+                exportTask.cancel(),
+              );
+            }
+            return canvas as unknown as ExportCanvas;
+          } finally {
+            // …and give it back AFTER, or exporting an N-page document holds N pages'
+            // worth of full-resolution decodes (~35MB each) at once and the tab is
+            // OOM-killed partway through — taking the export and any unsaved
+            // annotations with it.
+            try {
+              pg.cleanup();
+            } catch {
+              /* best effort */
+            }
+          }
+        }),
+      cropPage: async (full, r) => {
+        const cut = document.createElement("canvas");
+        cut.width = r.width;
+        cut.height = r.height;
+        cut
+          .getContext("2d")
+          ?.drawImage(full as unknown as HTMLCanvasElement, r.x, r.y, r.width, r.height, 0, 0, r.width, r.height);
+        return cut as unknown as ExportCanvas;
+      },
+      encodeJpeg: (canvas, quality) => canvasToJpeg(canvas as unknown as HTMLCanvasElement, quality),
+    };
+  };
+
+  /**
+   * Rasterise a page plan — order, repeats, crops, with or without the marks — into PDF bytes.
+   * NON-DESTRUCTIVE: the open document is never touched; the bytes go to the share sheet or
+   * into the Library as a NEW entry. Same rasterise-and-JPEG trade the marked export has
+   * always made (a scan is already a photograph, so nothing meaningful is lost), which is
+   * what buys page surgery with no PDF writer; one page at a time, to bound memory on a phone.
+   *
+   * IT THROWS RATHER THAN SWALLOWING A FAILURE. The organizer is the surface the user is
+   * looking at when this runs, and it covers the reader's own note strip — so a failure has
+   * to reach the caller to be shown at all.
+   */
+  const composePlan = async (
+    plan: PageOp[],
+    marks: boolean,
     onProgress?: (done: number, total: number) => void,
   ): Promise<Uint8Array> => {
-    if (ops.length === 0) throw new Error("no pages to export");
-    const pages: JpegPage[] = [];
+    const doc = docRef.current;
+    if (!doc || numPages === 0) throw new Error("nothing to export");
+    setExportNote(null);
+    setExporting({ done: 0, total: plan.length });
     try {
-      for (let i = 0; i < ops.length; i++) {
-        const op = ops[i];
-        const full = await renderPageCanvas(op.src, EXPORT_LONG_EDGE_PX);
-        let out = full;
-        const c = op.crop;
-        if (c && (c.w < 1 || c.h < 1 || c.x > 0 || c.y > 0)) {
-          const sx = Math.round(c.x * full.width);
-          const sy = Math.round(c.y * full.height);
-          const sw = Math.max(1, Math.round(c.w * full.width));
-          const sh = Math.max(1, Math.round(c.h * full.height));
-          const cropped = document.createElement("canvas");
-          cropped.width = sw;
-          cropped.height = sh;
-          const cctx = cropped.getContext("2d");
-          if (cctx) cctx.drawImage(full, sx, sy, sw, sh, 0, 0, sw, sh);
-          full.width = 0; // release the full-page surface (iOS keeps it charged until GC)
-          full.height = 0;
-          out = cropped;
-        }
-        const jpeg = await canvasToJpeg(out, EXPORT_JPEG_QUALITY);
-        pages.push({ jpeg, width: out.width, height: out.height });
-        out.width = 0;
-        out.height = 0;
-        onProgress?.(i + 1, ops.length);
-      }
-      return jpegPagesToPdf(pages);
+      return await exportAnnotatedPdf(markDoc, exportSource(doc), {
+        quality: EXPORT_JPEG_QUALITY,
+        plan,
+        marks,
+        onProgress: (done, total) => {
+          setExporting({ done, total });
+          onProgress?.(done, total);
+        },
+      });
     } finally {
-      // Same reconcile `runExport` ends with, and for the same reason: composing walks
-      // pages with pdf.js cleanups around each render, so any on-screen canvas rendered
-      // beside it is no longer trustworthy. Dropping the claims makes the reader redraw
-      // (or swap in the page's known-good JPEG) instead of leaving a page white.
+      setExporting(null);
+      // The export left a clean page state behind it, so let the reader redraw what is on
+      // screen rather than trusting canvases that were rendered around it. DELIBERATE under
+      // the persistent-img design: for raster-backed pages this reconcile swaps the on-screen
+      // canvas for its JPEG img (renderPlan's "attach-img") rather than re-rendering — the
+      // JPEG holds known-good pixels of the same render, whereas an unclaimed canvas the
+      // export's pg.cleanup() churned around is exactly the thing this clear says not to
+      // trust. Img-backed pages themselves are immune to that churn and reconcile no-ops.
       renderedRef.current.clear();
       reconcile();
     }
@@ -5315,24 +5391,35 @@ export function PdfReader({
    * Deliver composed bytes: `share` hands the PDF to the OS sheet (Save to Files / mail /
    * AirDrop — the user's "export to wherever"); `library` adds it as a NEW entry (a copy —
    * the original is untouched, so page surgery is never destructive). Returns a status line.
+   *
+   * A Library copy is filed beside its original and opens with the original's marks on it —
+   * carried over as MARKS (re-anchored to the plan's pages, see `copyMarks.ts`), not burned
+   * in, because a document in the Library is one you keep annotating. That is what makes the
+   * organizer's marked tiles honest for this output as well as for the export.
    */
   const deliverComposed = async (
-    ops: PageOp[],
+    plan: PageOp[],
     bytes: Uint8Array,
-    suffix: string,
+    suffix: "marked" | "pages",
     mode: "share" | "library",
   ): Promise<string> => {
     if (mode === "share") {
+      // The file is named for which it is — `-marked` or `-pages` — so the two are telling
+      // apart in a share sheet or a Files folder.
       const file = new File([new Uint8Array(bytes)], `${fileStem(docName, "score")}-${suffix}.pdf`, {
         type: "application/pdf",
       });
       const how = await shareOrSaveFile(file);
-      return how === "shared" ? "Shared PDF" : "Saved PDF";
+      const what = suffix === "marked" ? "marked PDF" : "PDF";
+      const note = how === "shared" ? `Shared ${what}` : `Saved ${what}`;
+      setExportNote(note); // for after the organizer closes
+      return note;
     }
     // Save a copy into the Library. Intrinsic size (PDF points) of the first output page is the
-    // annotation reference frame the copy will normalise against, so derive it from op 1.
+    // annotation reference frame the copy will normalise against, so derive it from the plan's
+    // first page — cut down by its crop, if it has one.
     const doc = docRef.current;
-    const first = ops[0];
+    const first = plan[0];
     let iw = 612;
     let ih = 792;
     if (doc && first) {
@@ -5353,46 +5440,68 @@ export function PdfReader({
         title,
         source: "edit",
         byteSize: bytes.length,
-        pageCount: ops.length,
+        pageCount: plan.length,
         intrinsicW: iw,
         intrinsicH: ih,
       },
       base64FromBytes(bytes),
     );
-    return row ? "Saved a copy to your Library" : "Couldn’t save the copy";
-  };
-
-  /** A small thumbnail of page `n` as a data URL, for the organizer gallery. */
-  const renderThumb = async (n: number): Promise<string | null> => {
+    if (!row) return "Couldn’t save the copy";
+    // Beside its original. Best-effort: a copy at the top level still beats no copy.
     try {
-      const c = await renderPageCanvas(n, 260);
-      const u = c.toDataURL("image/jpeg", 0.6);
-      c.width = 0;
-      c.height = 0;
-      return u;
+      const folders = useLibraryFolders.getState();
+      const folder = folders.membership[`scan:${importId}`];
+      if (folder) folders.assign(`scan:${id}`, folder);
     } catch {
-      return null;
+      /* filing is a nicety */
     }
+    // With its marks — the ones on the pages the plan kept, re-anchored to where those pages
+    // now sit. Written under the copy's own id, for this account, exactly where the reader
+    // will look when the copy is opened.
+    const copied = marksForCopy(markDoc, plan, id);
+    if (copied.marks.length > 0) {
+      const owner = accountScope.owner();
+      await saveDoc(copied, storageFor(owner));
+      // …and straight to the account. Opening a score only PULLS, so without this push the
+      // copy would open blank on the other device until it was edited here. Best-effort:
+      // the marks are on this device either way, and the next edit of the copy pushes them.
+      if (owner) {
+        void pushMarks(id, serializeDoc(copied), copied.rev).catch(() => {
+          /* offline, or the account is gone — the local write above stands */
+        });
+      }
+    }
+    return "Saved a copy to your Library";
   };
 
   /**
-   * A thumbnail of page `n` for the export picker — WITH its marks burned in when `marks` is
-   * true, the bare page (plain `renderThumb`) when the picker's switch has turned them off.
-   *
-   * Separate from `renderThumb` because the two galleries are pictures of different things.
-   * The organizer composes a copy of the ORIGINAL pages (`composeCopy` draws no marks), so a
-   * marked-up thumbnail there would promise ink the output does not contain. The export
-   * picker is choosing pages of the FLATTENED file, so its tiles must show exactly what
-   * `exportAnnotatedPdf` will write — which is why it goes through the same `drawMarksOnPage`
-   * the flattener uses rather than a second, drifting implementation.
+   * A small thumbnail of source page `n` for the organizer — cut to `crop` as the plan cuts
+   * it, WITH its marks when `marks` is true, the bare page when the export sheet's switch has
+   * turned them off. Through the same `drawMarksOnPage` the flattener uses, in the same
+   * draw-then-cut order, so a tile is a small picture of exactly the page the output will
+   * hold rather than a second, drifting implementation.
    */
-  const renderExportThumb = async (n: number, marks: boolean): Promise<string | null> => {
-    if (!marks) return renderThumb(n);
+  const renderThumb = async (n: number, crop: PageCrop | undefined, marks: boolean): Promise<string | null> => {
     try {
-      const c = await renderPageCanvas(n, 260);
-      const ctx = c.getContext("2d");
-      // `marksOnPage` is 0-based (it matches `Anchor.page`); pdf.js pages are 1-based.
-      if (ctx) drawMarksOnPage(ctx, marksOnPage(markDoc, n - 1), { width: c.width, height: c.height });
+      // A cropped tile is rendered larger first, so the kept region still lands at ~260px.
+      const cut = crop && !isFullPage(crop) ? crop : undefined;
+      const longEdge = cut ? Math.min(1200, Math.round(260 / Math.max(cut.w, cut.h))) : 260;
+      let c = await renderPageCanvas(n, longEdge);
+      if (marks) {
+        const ctx = c.getContext("2d");
+        // `marksOnPage` is 0-based (it matches `Anchor.page`); pdf.js pages are 1-based.
+        if (ctx) drawMarksOnPage(ctx, marksOnPage(markDoc, n - 1), { width: c.width, height: c.height });
+      }
+      if (cut) {
+        const r = cropPx(c, cut);
+        const part = document.createElement("canvas");
+        part.width = r.width;
+        part.height = r.height;
+        part.getContext("2d")?.drawImage(c, r.x, r.y, r.width, r.height, 0, 0, r.width, r.height);
+        c.width = 0;
+        c.height = 0;
+        c = part;
+      }
       const u = c.toDataURL("image/jpeg", 0.6);
       c.width = 0;
       c.height = 0;
@@ -5415,163 +5524,23 @@ export function PdfReader({
     }
   };
 
-  /** Compose + deliver a page plan, wiring the reader's progress indicator. Used by both modals. */
-  const exportPlan = async (
-    ops: PageOp[],
-    mode: "share" | "library",
+  /** Organizer "Export PDF": compose the plan, marks or not, and hand the file to the share sheet. */
+  const exportPlanToShare = async (
+    plan: PageOp[],
+    marks: boolean,
     onProgress: (done: number, total: number) => void,
   ): Promise<string> => {
-    const bytes = await composeCopy(ops, onProgress);
-    return deliverComposed(ops, bytes, "pages", mode);
+    const bytes = await composePlan(plan, marks, onProgress);
+    return deliverComposed(plan, bytes, marks ? "marked" : "pages", "share");
   };
 
-  /** Crop-editor callback: build the page plan for the chosen scope, then compose + deliver. */
-  const exportCrop = async (
-    crop: { x: number; y: number; w: number; h: number },
-    scope: "page" | "document",
-    mode: "share" | "library",
+  /** Organizer "Save copy": the plan's pages CLEAN into the Library, the marks carried as marks. */
+  const savePlanAsCopy = async (
+    plan: PageOp[],
     onProgress: (done: number, total: number) => void,
   ): Promise<string> => {
-    const target = cropPage ?? 1;
-    const ops: PageOp[] =
-      scope === "page"
-        ? [{ src: target, crop }]
-        : Array.from({ length: numPages }, (_, i) => ({
-            src: i + 1,
-            crop: i + 1 === target ? crop : undefined,
-          }));
-    const bytes = await composeCopy(ops, onProgress);
-    return deliverComposed(ops, bytes, "cropped", mode);
-  };
-
-  /**
-   * Rasterise + flatten the chosen pages and hand the file to the OS share sheet.
-   *
-   * The renders go through the SAME per-page queue the reader uses (see `queue`). That is
-   * not caution: pdf.js hands out one PDFPageProxy per page, and rendering it concurrently
-   * with the reader's own render makes one of the two silently lose its decoded image
-   * objects and come out BLANK — which in an export means a blank page in the file the
-   * student emails their teacher, discovered by the teacher.
-   *
-   * `pages` is the picker's selection (1-based, ascending); omitted means the whole document.
-   * `marks` is its "Include annotations" switch: true flattens the ink in (the marked PDF the
-   * button has always produced), false writes the same pages clean. The file is named for
-   * which it is — `-marked` or `-pages` — so the two are telling apart in a share sheet or a
-   * Files folder, and the clean one lines up with the organizer's own `-pages` copies.
-   *
-   * IT THROWS RATHER THAN SWALLOWING A FAILURE. The picker is the surface the user is looking
-   * at when this runs, and it covers the reader's own note strip — so a failure has to reach
-   * the caller to be shown at all. The note is still set on success, for after it closes.
-   */
-  const runExport = async (pages?: number[], marks = true): Promise<string> => {
-    const doc = docRef.current;
-    if (!doc || numPages === 0) throw new Error("nothing to export");
-    setExportNote(null);
-    setExporting({ done: 0, total: pages?.length ?? numPages });
-    try {
-      /** Run a job in a page's queue and get its result back. */
-      const queued = <T,>(n: number, job: () => Promise<T>): Promise<T> =>
-        new Promise<T>((resolve, reject) => {
-          queue(n, async () => {
-            try {
-              resolve(await job());
-            } catch (err) {
-              reject(err);
-            }
-          });
-        });
-
-      const source: ExportPageSource = {
-        pageCount: numPages,
-        pageSize: (n) =>
-          queued(n, async () => {
-            const vp = (
-              await withDeadline(doc.getPage(n), RENDER_DEADLINE_MS, `export measure(${n})`)
-            ).getViewport({ scale: 1 });
-            return { width: vp.width, height: vp.height };
-          }),
-        renderPage: (n, px) =>
-          queued(n, async () => {
-            const pg = await withDeadline(
-              doc.getPage(n),
-              RENDER_DEADLINE_MS,
-              `export getPage(${n})`,
-            );
-            // Same reasoning as the reader's own path: pdf.js's decoded image objects do
-            // not survive a previous render, so start from a clean page state.
-            pg.cleanup();
-            try {
-              const base = pg.getViewport({ scale: 1 });
-              const canvas = document.createElement("canvas");
-              canvas.width = px.width;
-              canvas.height = px.height;
-              const ctx = canvas.getContext("2d");
-              if (ctx) {
-                const vp = pg.getViewport({ scale: px.width / base.width });
-                const exportTask = pg.render({ canvas, canvasContext: ctx, viewport: vp });
-                await withDeadline(
-                  exportTask.promise,
-                  RENDER_DEADLINE_MS,
-                  `export render(${n})`,
-                  () => exportTask.cancel(),
-                );
-              }
-              return canvas as unknown as ExportCanvas;
-            } finally {
-              // …and give it back AFTER, or exporting an N-page document holds N pages'
-              // worth of full-resolution decodes (~35MB each) at once and the tab is
-              // OOM-killed partway through — taking the export and any unsaved
-              // annotations with it.
-              try {
-                pg.cleanup();
-              } catch {
-                /* best effort */
-              }
-            }
-          }),
-        encodeJpeg: (canvas, quality) =>
-          new Promise<Uint8Array>((resolve, reject) => {
-            (canvas as unknown as HTMLCanvasElement).toBlob(
-              (blob) => {
-                if (!blob) {
-                  reject(new Error("couldn't encode a page"));
-                  return;
-                }
-                blob.arrayBuffer().then((b) => resolve(new Uint8Array(b)), reject);
-              },
-              "image/jpeg",
-              quality,
-            );
-          }),
-      };
-
-      const bytes = await exportAnnotatedPdf(markDoc, source, {
-        quality: EXPORT_JPEG_QUALITY,
-        pages,
-        marks,
-        onProgress: (done, total) => setExporting({ done, total }),
-      });
-      const suffix = marks ? "marked" : "pages";
-      const file = new File([new Uint8Array(bytes)], `${fileStem(docName, "score")}-${suffix}.pdf`, {
-        type: "application/pdf",
-      });
-      const how = await shareOrSaveFile(file);
-      const what = marks ? "marked PDF" : "PDF";
-      const note = how === "shared" ? `Shared ${what}` : `Saved ${what}`;
-      setExportNote(note);
-      return note;
-    } finally {
-      setExporting(null);
-      // The export left a clean page state behind it, so let the reader redraw what is on
-      // screen rather than trusting canvases that were rendered around it. DELIBERATE under
-      // the persistent-img design: for raster-backed pages this reconcile swaps the on-screen
-      // canvas for its JPEG img (renderPlan's "attach-img") rather than re-rendering — the
-      // JPEG holds known-good pixels of the same render, whereas an unclaimed canvas the
-      // export's pg.cleanup() churned around is exactly the thing this clear says not to
-      // trust. Img-backed pages themselves are immune to that churn and reconcile no-ops.
-      renderedRef.current.clear();
-      reconcile();
-    }
+    const bytes = await composePlan(plan, false, onProgress);
+    return deliverComposed(plan, bytes, "pages", "library");
   };
 
   /**
@@ -6009,27 +5978,19 @@ export function PdfReader({
             <span style={menuHintStyle}>taps won’t show the bars</span>
           </button>
 
+          {/* One row for the pages — reorder, duplicate, delete AND crop happen inside it, on a
+              selection. A separate "Crop page N…" row implied crop was a different kind of
+              thing from the other page surgery, and it never was. */}
           <button
             style={menuActionRowStyle}
             disabled={numPages === 0}
             onClick={() => {
               setSettingsOpen(false);
-              setCropPage(page);
-            }}
-          >
-            <span style={menuActionLabelStyle}>Crop page {numPages > 1 ? page : ""}…</span>
-            <span style={menuChevronStyle}>›</span>
-          </button>
-
-          <button
-            style={menuActionRowStyle}
-            disabled={numPages === 0}
-            onClick={() => {
-              setSettingsOpen(false);
-              setOrganizeOpen(true);
+              setOrganize({ export: false });
             }}
           >
             <span style={menuActionLabelStyle}>Organize pages…</span>
+            <span style={menuHintStyle}>reorder · crop · duplicate</span>
             <span style={menuChevronStyle}>›</span>
           </button>
 
@@ -6038,7 +5999,7 @@ export function PdfReader({
             disabled={exporting !== null || numPages === 0}
             onClick={() => {
               setSettingsOpen(false);
-              setExportPickOpen(true);
+              setOrganize({ export: true });
             }}
           >
             <span style={menuActionLabelStyle}>Export PDF…</span>
@@ -6221,9 +6182,9 @@ export function PdfReader({
               style={exportBtnStyle}
               disabled={exporting !== null}
               // The dock's ↗ and the menu's "Export PDF…" are the same action and go to the same
-              // place: the page picker. Sending one straight to the exporter would make the
-              // choice depend on which button you happened to reach for.
-              onClick={() => setExportPickOpen(true)}
+              // place: the organizer, export sheet up. Sending one straight to the exporter would
+              // make the choice depend on which button you happened to reach for.
+              onClick={() => setOrganize({ export: true })}
             >
               {exporting ? `${exporting.done}/${exporting.total}` : "↗"}
             </button>
@@ -6263,34 +6224,18 @@ export function PdfReader({
         </p>
       )}
 
-      {/* Page surgery — separate full-screen modals (their own portals), so the reader's delicate
-          gesture surface is never behind them. Both are non-destructive: they output a copy. */}
-      {organizeOpen && numPages > 0 && (
+      {/* The pages screen — a full-screen modal in its own portal, so the reader's delicate
+          gesture surface is never behind it. Non-destructive: every output is a new file. */}
+      {organize && numPages > 0 && (
         <PageOrganizer
           pageCount={numPages}
-          renderThumb={renderThumb}
-          onExport={exportPlan}
-          onClose={() => setOrganizeOpen(false)}
-        />
-      )}
-      {cropPage !== null && (
-        <CropEditor
-          page={cropPage}
-          renderPreview={renderPreview}
-          onExport={exportCrop}
-          onClose={() => setCropPage(null)}
-        />
-      )}
-      {/* "Which pages?" in front of the flattened export. Same portal treatment as the two
-          editors above, and for the same reason: it must not sit over a live gesture surface. */}
-      {exportPickOpen && numPages > 0 && (
-        <ExportPagePicker
-          pageCount={numPages}
           markedPages={markedPages}
-          renderThumb={renderExportThumb}
-          progress={exporting}
-          onConfirm={runExport}
-          onClose={() => setExportPickOpen(false)}
+          renderThumb={renderThumb}
+          renderPreview={renderPreview}
+          initialExport={organize.export}
+          onExport={exportPlanToShare}
+          onSaveCopy={savePlanAsCopy}
+          onClose={() => setOrganize(null)}
         />
       )}
 

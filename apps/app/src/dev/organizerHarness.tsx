@@ -2,10 +2,10 @@
  * DEV HARNESS ONLY — mount the real `PageOrganizer` with no reader around it.
  *
  * There is no jsdom in this project, so the organizer's drag gesture (hold to lift, the carried
- * copy tracking the finger, live reorder, edge auto-scroll) can only be observed in a real
- * engine. `/organizer-harness.html?pages=N` mounts it over N numbered stand-in thumbnails; drive
- * it with `probeOrganizerDrag.mjs`. Vite serves extra root HTML in dev but never builds it, so
- * this can't leak into the app.
+ * copy tracking the finger, live reorder, edge auto-scroll) and its Select mode can only be
+ * observed in a real engine. `/organizer-harness.html?pages=N` mounts it over N numbered
+ * stand-in thumbnails; drive it with `probeOrganizerDrag.mjs`. Vite serves extra root HTML in
+ * dev but never builds it, so this can't leak into the app.
  */
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -18,8 +18,10 @@ const PAGES = Number(params.get("pages") ?? 24);
 
 declare global {
   interface Window {
-    /** The last export the organizer asked for — its page order, as the probe reads it back. */
+    /** The last plan the organizer asked to output — its page order, as the probe reads it back. */
     __organizerOps?: PageOp[];
+    /** …and whether that was an export (with/without marks) or a saved copy. */
+    __organizerOutput?: { kind: "export"; marks: boolean } | { kind: "copy" };
   }
 }
 
@@ -52,10 +54,18 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <PageOrganizer
       pageCount={PAGES}
+      markedPages={new Set()}
       renderThumb={async (n) => thumb(n)}
-      onExport={async (ops) => {
-        window.__organizerOps = ops;
-        return `harness: ${ops.length} pages`;
+      renderPreview={async (n) => thumb(n)}
+      onExport={async (plan, marks) => {
+        window.__organizerOps = plan;
+        window.__organizerOutput = { kind: "export", marks };
+        return `harness: exported ${plan.length} pages`;
+      }}
+      onSaveCopy={async (plan) => {
+        window.__organizerOps = plan;
+        window.__organizerOutput = { kind: "copy" };
+        return `harness: saved ${plan.length} pages`;
       }}
       onClose={() => {}}
     />
