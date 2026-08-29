@@ -17,6 +17,10 @@ import { Hatchery } from "../src/skins/deep/Hatchery.tsx";
 import { HatcheryDoor } from "../src/skins/deep/HatcheryDoor.tsx";
 import { Reveal } from "../src/skins/deep/HatcheryRun.tsx";
 import { usePreviewStats } from "../src/state/usePreviewStats.ts";
+// styles.css first, as main.tsx loads it: it carries --ui-scale, the tablet
+// rung that grows the whole rem layer, so without it this harness renders a
+// tablet at phone type sizes and every measurement off it is 6-10% small.
+import "../src/styles.css";
 import "../src/skins/skins.css";
 import "../src/skins/deep.css";
 
