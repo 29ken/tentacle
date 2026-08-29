@@ -18,6 +18,7 @@ import {
   type PartSlot,
 } from "./parts.ts";
 import { COLORWAYS, type SavedLook } from "./useInkyLook.ts";
+import { BOOSTS } from "./boosts.ts";
 
 /** Where a prize goes when it is worn. Colourways are not a face part, so they
  *  carry their own tag rather than being squeezed into PartSlot. */
@@ -52,6 +53,10 @@ const named = (parts: PartOption[], id: string): string => parts.find((p) => p.i
 /** Describe one pool key. Unknown keys degrade to the key itself, never throw —
  *  a prize that cannot be named is still a prize the player just won. */
 export function prizeOf(key: string): Prize {
+  // A potion is not worn and has no slot; its blurb IS its description, and it
+  // is generated from the table rather than typed a second time.
+  const b = BOOSTS[key];
+  if (b) return { key, name: b.name, slot: b.blurb, thumb: "", wear: null, swatch: null };
   const colon = key.indexOf(":");
   if (colon > 0) {
     const slot = key.slice(0, colon);

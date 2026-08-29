@@ -4765,3 +4765,88 @@ html[data-skin="deep"] .hx-reveal {
      which reads as a push rather than a pressure. */
   --hx-load:   cubic-bezier(0.55, 0, 0.25, 1);
 }
+
+/* ---- the pared-back door -------------------------------------------------
+   17 words closed, from 47. Everything that used to be a sentence is now a
+   number, a chip or a bar: the slot tag is computed from the pool, the chips
+   caption themselves, and the guarantee is the bar's own label. */
+html[data-skin="deep"] .hxb-h1 {
+  font-family: var(--font-display, Georgia, serif);
+  font-size: 1.5rem;
+  margin: 0 0 0.5rem;
+}
+html[data-skin="deep"] .hxb-purse em {
+  font-style: normal;
+  opacity: 0.55;
+}
+html[data-skin="deep"] .hxb-slots {
+  margin: 0.1rem 0 0;
+  font-size: 0.78rem;
+  opacity: 0.8;
+}
+
+/* the featured strip and the count share a row: position captions the number,
+   so the word "found" is gone */
+html[data-skin="deep"] .hxb-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+html[data-skin="deep"] .hxb-row .hxb-featured {
+  flex: 1;
+  grid-template-columns: repeat(8, 1fr);
+}
+html[data-skin="deep"] .hxb-count {
+  flex-shrink: 0;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+}
+
+/* chips, not a sentence and certainly not a bulleted list */
+html[data-skin="deep"] .hxb-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  list-style: none;
+  padding: 0;
+  margin: 0.55rem 0 0;
+}
+html[data-skin="deep"] .hxb-chip {
+  padding: 0.16rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--hx-color, #7d8fa0) 55%, transparent);
+  background: color-mix(in srgb, var(--hx-color, #7d8fa0) 12%, transparent);
+  color: var(--hx-color, #dcebf2);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+html[data-skin="deep"] .hxb-chip.is-done {
+  border-color: rgba(220, 235, 242, 0.3);
+  background: none;
+  color: #dcebf2;
+}
+
+/* The bar never unmounts and this row holds a fixed height in every state, so
+   the draw buttons cannot jump under a thumb mid-session. */
+html[data-skin="deep"] .hxb-pity-row {
+  min-height: 34px;
+  margin-top: 0.6rem;
+}
+html[data-skin="deep"] .hxb-pity-row .hxb-pity {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.74rem;
+  opacity: 0.7;
+}
+
+html[data-skin="deep"] .hxb-odds-table {
+  width: 100%;
+  max-width: 15rem;
+  border-collapse: collapse;
+  margin: 0.4rem 0;
+  font-variant-numeric: tabular-nums;
+}
+html[data-skin="deep"] .hxb-odds-table td { padding: 1px 0; }
+html[data-skin="deep"] .hxb-odds-table td:last-child { text-align: right; }

@@ -43,7 +43,7 @@ try {
     if (m.type() === "error" || m.type() === "warning") errors.push(`${m.type()}: ${m.text()}`);
   });
 
-  await page.goto(`http://localhost:${PORT}/hatch-preview.html?app=1&stars=39`);
+  await page.goto(`http://localhost:${PORT}/hatch-preview.html?app=1&g=5000`);
   await page.waitForSelector(".hx", { timeout: 20_000 });
   await page.waitForTimeout(600);
 

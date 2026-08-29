@@ -67,10 +67,6 @@ export function Hatchery({ onClose }: { onClose: () => void }) {
         <Run draws={run} onClose={() => setRun(null)} />
       ) : (
         <>
-          <header className="hx-head">
-            <span className="sk-label">The Deep</span>
-            <h1 className="hx-title">The Hatchery</h1>
-          </header>
           <HatcheryDoor banner={banner} onBanner={setBanner} onRun={setRun} />
         </>
       )}

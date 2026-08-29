@@ -92,6 +92,7 @@ export const SCOPED_BASES = [
   // The Hatchery's collection, which is also its star ledger. Personal data
   // under the sign-out contract: a signed-out account must leave no bucket a
   // recycled username could inherit on a shared device.
+  "tentacle.deep.gacha.v3",
   "tentacle.deep.gacha.v2",
   // …and the pre-release bucket it replaces, kept here for one release so any
   // left on a tester's device is purged, moved on rename and adopted on first

@@ -68,6 +68,7 @@ import { pendingCeremonies, useDeepState } from "./deep/deepState.ts";
 import { useGlimmerBalance } from "./deep/useGlimmerBalance.ts";
 import { HatcheryBar } from "./deep/HatcheryBar.tsx";
 import { DailyLadder } from "./deep/DailyLadder.tsx";
+import { useHatcheryLedger } from "./deep/useHatcheryLedger.ts";
 
 /** Lazy like the den was: the reveal carries its own art and easings. */
 const Hatchery = lazy(() => import("./deep/Hatchery.tsx").then((m) => ({ default: m.Hatchery })));
@@ -171,6 +172,8 @@ export function SkinHome(props: SkinHomeProps) {
   const [collectionOpen, setCollectionOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [hatcheryOpen, setHatcheryOpen] = useState(false);
+  // the two monotone writes that keep the derived purse honest (see the hook)
+  useHatcheryLedger();
 
   // Inky answers the PLAYING, not just the poke: a graded run recorded since
   // the last home visit earns one unprompted celebration on arrival — that is

@@ -2,7 +2,7 @@
  * Hatchery preview harness — a dev page for LOOKING at the reveal and the door,
  * both of which otherwise need a wallet, a star and a lucky roll to reach.
  *
- *   /hatch-preview.html?app=1                    the REAL Hatchery, stars forced
+ *   /hatch-preview.html?app=1                    the REAL Hatchery, purse forced
  *   /hatch-preview.html?rarity=legendary&key=crown
  *   /hatch-preview.html?door=1&banner=curio
  *   /hatch-preview.html?rarity=epic&pace=brief   (a mid-run reveal)
@@ -38,7 +38,7 @@ document.body.style.background = "#04080f";
 
 // the app harness runs against a forced purse so a draw is always affordable
 if (q.get("app") === "1") {
-  usePreviewStats.getState().set({ starsOn: true, stars: Number(q.get("stars") ?? 39) });
+  usePreviewStats.getState().set({ walletOn: true, glimmers: Number(q.get("g") ?? 5000) });
 }
 
 function Harness() {

@@ -158,11 +158,37 @@ export function pickerOrder<T extends { id: string }>(
     .map((x) => x.o);
 }
 
+/**
+ * What the Hatchery's potions and refinement need in order to price a day.
+ *
+ * The whole feature turns on ONE signature change: earnedOnDay used to take
+ * only milliseconds and had no idea which day it was looking at, so a boost
+ * that was active between two dates could not survive a recompute. The purse is
+ * derived — every day bucket is re-priced on every render, on every device, for
+ * ever — so a boost has to be a property OF THE DAY, not of "now". With the day
+ * key in hand, every past and future recompute agrees by construction.
+ */
+export interface EarnCtx {
+  /** Days a short-charge rescued: a [10,15) minute day pays the full DAILY. */
+  short: ReadonlySet<string>;
+  /** day -> refine points worn while practising it, 0…REFINE_CAP. */
+  worn: Readonly<Record<string, number>>;
+}
+
+export const NO_EARN_CTX: EarnCtx = { short: new Set(), worn: {} };
+
 /** What one day at the instrument is worth: the day's reward once you reach
- *  fifteen minutes, then more for every further stretch you play. */
-export function earnedOnDay(ms: number): number {
-  if (!(ms >= DAILY_AT_MS)) return 0; // a day you barely opened is not a day
-  return DAILY + Math.floor((ms - DAILY_AT_MS) / STEP_MS) * PER_STEP;
+ *  fifteen minutes, then more for every further stretch you play — plus one
+ *  glimmer per refine point worn that day.
+ *
+ *  A short-charge day pays the flat DAILY and NOTHING else: no step bonus and
+ *  no refine bonus. That is what stops the charge being farmable — twelve
+ *  minutes earns the same twenty as fifteen while also burning a charge, so
+ *  farming is strictly worse than simply practising. */
+export function earnedOnDay(ms: number, day = "", ctx: EarnCtx = NO_EARN_CTX): number {
+  if (!(ms >= DAILY_AT_MS)) return day && ctx.short.has(day) ? DAILY : 0;
+  const base = DAILY + Math.floor((ms - DAILY_AT_MS) / STEP_MS) * PER_STEP;
+  return base + (day ? (ctx.worn[day] ?? 0) : 0);
 }
 
 /**
@@ -226,9 +252,16 @@ export function prevDay(key: string): string {
  * A streak longer than the retained record reads as one that starts where the
  * record does — the same shortened-window shrink balanceOf already clamps for.
  */
-export function streakOn(daily: Record<string, number>, day: string): number {
+export function streakOn(
+  daily: Record<string, number>,
+  day: string,
+  ctx: EarnCtx = NO_EARN_CTX,
+): number {
   let n = 0;
-  for (let d = dayNum(day); earnedOnDay(daily[dayOfNum(d)] ?? 0) > 0; d--) n++;
+  // A day a short charge rescued has EARNED, so it keeps the run alive — which
+  // is the whole point of the charge: the twelve-minute day before dinner
+  // should not cost a child their week.
+  for (let d = dayNum(day); earnedOnDay(daily[dayOfNum(d)] ?? 0, dayOfNum(d), ctx) > 0; d--) n++;
   return n;
 }
 
@@ -253,10 +286,14 @@ export interface DailyReward {
  * when they look at the strip, and it is what makes the strip identical
  * before and after the minutes land except for one pip filling in.
  */
-export function dailyReward(daily: Record<string, number>, today: string): DailyReward {
-  const run = streakOn(daily, today);
+export function dailyReward(
+  daily: Record<string, number>,
+  today: string,
+  ctx: EarnCtx = NO_EARN_CTX,
+): DailyReward {
+  const run = streakOn(daily, today, ctx);
   const done = run > 0;
-  const nth = done ? run : streakOn(daily, prevDay(today)) + 1;
+  const nth = done ? run : streakOn(daily, prevDay(today), ctx) + 1;
   return {
     nth,
     rung: ((nth - 1) % STREAK_LADDER.length) + 1,
@@ -266,9 +303,9 @@ export function dailyReward(daily: Record<string, number>, today: string): Daily
 }
 
 /** Every day the record shows real practice on, oldest first, as day numbers. */
-function earningDays(daily: Record<string, number>): number[] {
+function earningDays(daily: Record<string, number>, ctx: EarnCtx): number[] {
   return Object.entries(daily)
-    .filter(([, ms]) => earnedOnDay(ms) > 0)
+    .filter(([key, ms]) => earnedOnDay(ms, key, ctx) > 0)
     .map(([key]) => dayNum(key))
     .filter((n) => Number.isFinite(n))
     .sort((a, b) => a - b);
@@ -276,13 +313,13 @@ function earningDays(daily: Record<string, number>): number[] {
 
 /** Everything practice has earned, over every day the studio still remembers:
  *  each day's own reward, plus the ladder that day's place in the run pays. */
-export function earnedGlimmers(totals: StudioTotals): number {
+export function earnedGlimmers(totals: StudioTotals, ctx: EarnCtx = NO_EARN_CTX): number {
   const daily = totals.daily ?? {};
   let out = 0;
-  for (const ms of Object.values(daily)) out += earnedOnDay(ms);
+  for (const [day, ms] of Object.entries(daily)) out += earnedOnDay(ms, day, ctx);
   let run = 0;
   let prev = NaN;
-  for (const d of earningDays(daily)) {
+  for (const d of earningDays(daily, ctx)) {
     run = d === prev + 1 ? run + 1 : 1;
     prev = d;
     out += streakBonus(run);
@@ -293,19 +330,25 @@ export function earnedGlimmers(totals: StudioTotals): number {
 /**
  * What one draw from the Hatchery costs.
  *
- * Glimmers are now the app's ONE purse: accessories are no longer sold, so the
- * only thing practice buys is a draw. That is what the shop's prices used to
- * do, and what they still do is set RARITY (see rarityOf) — a 90-glimmer crown
- * is Legendary because it was always the dearest thing on the shelf.
+ * Glimmers are the app's ONE purse: accessories are no longer sold, so the only
+ * thing practice buys is a draw. What the old prices still do is set RARITY (a
+ * 90-glimmer crown is Legendary because it was always the dearest thing on the
+ * shelf).
+ *
+ * 130 rather than 160 because the pool now holds potions as well as parts: at a
+ * measured 19.35% potion share, a draw that yields a COSMETIC still effectively
+ * costs 161, so the crown chase is not one draw slower for the dilution.
  */
-export const PULL_COST = 160;
+export const PULL_COST = 130;
 
 /**
- * Ten draws. Never a discount: `TEN_COST === 10 * PULL_COST` is what keeps
- * `spentOnDraws === PULL_COST * won.length` true, and that identity is the
- * whole reason the purse can be derived rather than banked.
  */
-export const TEN_COST = PULL_COST * 10;
+/** Five draws. Never a discount — the receipt is stamped per draw, so a
+ *  discounted pull would be re-billed at full price on the next recompute.
+ *  Five and not ten because ten draws is ten weeks of practice: the multi-draw
+ *  cinematic was built for a cadence this economy cannot supply. */
+export const MULTI = 5;
+export const MULTI_COST = PULL_COST * MULTI;
 
 /** What the unlocked set cost.
  *
@@ -317,22 +360,28 @@ export function spentGlimmers(unlocked: string[]): number {
   return unlocked.reduce((n, id) => n + priceOf(id), 0);
 }
 
-/**
- * What the Hatchery has taken.
- *
- * One draw, one part you did not own, so the receipt IS the collection:
- * `PULL_COST * won.length`. A list unions cleanly across devices where a
- * running total cannot, which is what lets the purse stay derived.
- */
-export function spentOnDraws(won: string[]): number {
-  return PULL_COST * won.length;
-}
-
 /** Earned, less what was bought back when buying existed, less what has been
  *  drawn. Never below zero: a shortened restore window can only shrink the
  *  earn side, and a purse cannot go into debt. */
-export function balanceOf(totals: StudioTotals, unlocked: string[], won: string[] = []): number {
-  return Math.max(0, earnedGlimmers(totals) - spentGlimmers(unlocked) - spentOnDraws(won));
+/**
+ * Earned, less what was bought back when buying existed, less what the Hatchery
+ * has taken. Never below zero.
+ *
+ * `high` is a FLOOR on the earn side, and it is load-bearing rather than
+ * belt-and-braces: day buckets prune at 800 days and the account mirror carries
+ * 60, while the draw log is permanent. Without it a fresh install restores a
+ * couple of months of earnings against a lifetime of draws and derives a purse
+ * of exactly zero, for ever.
+ */
+export function balanceOf(
+  totals: StudioTotals,
+  unlocked: string[],
+  spentDraws = 0,
+  ctx: EarnCtx = NO_EARN_CTX,
+  high = 0,
+): number {
+  const earned = Math.max(high, earnedGlimmers(totals, ctx));
+  return Math.max(0, earned - spentGlimmers(unlocked) - spentDraws);
 }
 
 /**
@@ -342,8 +391,8 @@ export function balanceOf(totals: StudioTotals, unlocked: string[], won: string[
  * hide. Never below zero: dial in less than has already been spent and the
  * answer is an empty purse, not a debt.
  */
-export function forcedBalance(dialled: number, unlocked: string[], won: string[] = []): number {
-  return Math.max(0, dialled - spentGlimmers(unlocked) - spentOnDraws(won));
+export function forcedBalance(dialled: number, unlocked: string[], spentDraws = 0): number {
+  return Math.max(0, dialled - spentGlimmers(unlocked) - spentDraws);
 }
 
 interface Wallet {

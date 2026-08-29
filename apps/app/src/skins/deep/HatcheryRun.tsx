@@ -43,6 +43,7 @@ import {
   tapLight,
 } from "../../ui/haptics.ts";
 import { RARITIES, type Draw, type Rarity } from "./gacha.ts";
+import { isBoost } from "./boosts.ts";
 import egg from "./img/egg.webp";
 import { InkyImage, looksFor } from "./InkyHero.tsx";
 import { prizeFace, prizeOf } from "./prize.ts";
@@ -579,11 +580,21 @@ export function Reveal({
             <span className="hx-thumb hx-swatch" style={{ background: prize.swatch ?? look.color }} />
           )}
           <span className="hx-name">{prize.name}</span>
-          <span className="hx-slot">{prize.slot}</span>
-          <span className="hx-new">New — ready to wear</span>
+          {!isBoost(draw.key) && <span className="hx-slot">{prize.slot}</span>}
+          {/* Three outcomes, one line. A duplicate is never nothing: it says
+              what it refines. A potion says what it does. */}
+          <span className="hx-new">
+            {isBoost(draw.key)
+              ? prize.slot
+              : draw.copies > 0
+                ? `Copy ${draw.copies + 1} — refines ${prize.slot}`
+                : "New"}
+          </span>
           {draw.guaranteed && <span className="hx-pity">Guaranteed</span>}
           {solo ? (
             <div className="hx-summary-actions">
+              {/* a potion is not worn, so it is not offered */}
+              {prize.wear && (
               <button
                 className="hx-done"
                 onClick={(e) => {
@@ -598,6 +609,7 @@ export function Reveal({
               >
                 Wear it now
               </button>
+              )}
               <button className="hx-done" onClick={onDone}>
                 Done
               </button>

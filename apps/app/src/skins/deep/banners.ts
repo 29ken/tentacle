@@ -30,8 +30,6 @@ export interface Banner {
   id: BannerId;
   /** As the door names it. */
   name: string;
-  /** One sentence, and it is the whole membership rule. */
-  blurb: string;
   /** The door's idle accent. Both come from the skin's own palette and neither
    *  collides with a tier colour. */
   accent: string;
@@ -56,14 +54,12 @@ export const BANNERS: Record<BannerId, Banner> = {
   crest: {
     id: "crest",
     name: "The Crest",
-    blurb: "His eyes, his cheeks, and every hat on the shelf.",
     accent: "#ffd98a", // the skin's only warm light
     pool: poolFor("crest"),
   },
   curio: {
     id: "curio",
     name: "The Curio",
-    blurb: "Everything else — his smile, the things he wears on his face, and every colour he comes in.",
     accent: "#ff9ac4",
     pool: poolFor("curio"),
   },
@@ -89,10 +85,6 @@ export function remainingByTier(b: Banner, owned: Set<string>): Record<Rarity, n
   const out: Record<Rarity, number> = { common: 0, rare: 0, epic: 0, legendary: 0 };
   for (const k of remaining(b, owned)) out[rarityOf(k)] += 1;
   return out;
-}
-
-export function hasLeft(b: Banner, r: Rarity, owned: Set<string>): boolean {
-  return tierOf(b, r).some((k) => !owned.has(k));
 }
 
 export function isComplete(b: Banner, owned: Set<string>): boolean {
