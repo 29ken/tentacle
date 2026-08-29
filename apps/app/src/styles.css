@@ -7192,9 +7192,12 @@ html:not(.dark) .app-shell.shell-account .panel {
      page fills top to bottom, instead of floating a phone-height column between
      two voids. Centring it (what this used to do) only moved the void: half
      above the clock, half under the trail.
-     Shares track each block's natural height (header 3 : tools 1 : set 6) so they
-     grow together and nothing reads as stretched — the earlier version that
-     handed the whole slack to the trail alone was too spread out. */
+     The header and the tool row do NOT take a share: both are fixed-content
+     blocks, so growing them only opened voids INSIDE their own box (a gap over
+     the clock and under the leave pills) rather than making anything bigger.
+     They size to their content — the tools grow by their tiles' own dvh
+     min-height instead — and the trail, which genuinely deepens step by step,
+     takes the slack. */
   justify-content: flex-start;
   /* Generous on a tall screen — the clock and the Anytime strip are the only
      things above the path — but spent first when height is short. */
@@ -7209,12 +7212,14 @@ html:not(.dark) .app-shell.shell-account .panel {
 .studio-head {
   display: flex;
   flex-direction: column;
-  /* Takes the biggest share of a tall screen's slack (see .studio) and spends it
-     as air around its two rows, so it grows into a roomier card rather than a
-     phone-sized card with a gap over it. Shrink allowed: on a short screen it
-     gives its slack back and stops at its own content. */
-  flex: 3 1 auto;
-  justify-content: center;
+  /* Sized to its own content — never a share of a tall screen's slack. Growing
+     it (what this used to do) could only pad the card out from the inside:
+     `justify-content: center` split the extra height into a band above the
+     clock row and another below the leave pills, which on an iPad in portrait
+     read as a box with two holes in it. Shrink still allowed for a short
+     screen. */
+  flex: 0 1 auto;
+  justify-content: flex-start;
   gap: clamp(8px, 1.4dvh, 14px);
   padding: clamp(10px, 1.6dvh, 16px) 16px;
   border: 1px solid var(--md-outline-variant);
@@ -7387,6 +7392,16 @@ html:not(.dark) .app-shell.shell-account .panel {
   padding-top: clamp(8px, 1.2dvh, 12px);
   border-top: 1px solid var(--md-outline-variant);
 }
+/* The two ways to stop, kept together as one block so they wrap as a PAIR.
+   Basis 240px: on a phone that can't sit beside the greeting, so the pair drops
+   to its own full-width line and splits it in half — two real buttons rather
+   than two afterthoughts trailing a sentence. On a tablet it shares the row and
+   grows into the leftover. */
+.studio-head-actions {
+  display: flex;
+  flex: 1 1 240px;
+  gap: 8px;
+}
 .studio-live,
 .studio-break {
   display: inline-flex;
@@ -7443,52 +7458,80 @@ html:not(.dark) .app-shell.shell-account .panel {
 .studio-anytime {
   display: flex;
   flex-direction: column;
-  /* Smallest share of a tall screen's slack — a label and one row of chips, so it
-     only needs a little air under the chips (see .studio). */
-  flex: 1 0 auto;
-  justify-content: center;
-  gap: 10px;
-}
-.studio-chips {
-  display: flex;
-  flex-wrap: wrap;
+  /* Its own content's height — the tiles below carry the growth themselves, so
+     there is never a band of air between this label and its row (see .studio). */
+  flex: 0 0 auto;
   gap: 8px;
 }
+/* One row, always. Equal columns (flex 1 1 0) rather than wrapping chips: the
+   shelf then reads as a set of places you can go — the same card language as
+   the trail underneath it — instead of a filter bar that happens to sit above
+   the set. */
+.studio-chips {
+  display: flex;
+  align-items: stretch;
+  gap: clamp(6px, 1.7vw, 10px);
+}
+/* Tiles deepen with the screen (dvh), which is how the shelf takes its share of
+   a tall display without anything being stretched: on an iPad the tiles are
+   simply bigger, and on a short landscape phone they fall back to a tap-target
+   floor. */
 .studio-tool {
-  display: inline-flex;
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 7px;
-  padding: 6px 14px 6px 6px;
+  justify-content: center;
+  flex: 1 1 0;
+  min-width: 0;
+  gap: clamp(5px, 0.9dvh, 9px);
+  min-height: clamp(74px, 11dvh, 112px);
+  padding: clamp(8px, 1.2dvh, 12px) 5px;
   border: 1px solid var(--md-outline-variant);
-  border-radius: var(--shape-full);
+  border-radius: var(--shape-l);
   background: var(--md-surface-container-low);
   color: var(--md-on-surface);
-  font-size: 0.82rem;
-  font-weight: 600;
   cursor: pointer;
-  transition: transform 200ms var(--spring), border-color 200ms;
+  transition: transform 200ms var(--spring), border-color 200ms, background 160ms;
 }
 .studio-tool:active {
-  transform: scale(0.96);
+  transform: scale(0.97);
 }
 @media (hover: hover) {
   .studio-tool:hover {
     border-color: var(--md-on-surface);
+    background: var(--md-surface-container);
   }
 }
+/* The same mint disc the trail's steps wear, so a tool and a step read as the
+   same kind of thing. */
 .studio-tool-icon {
   display: grid;
   place-items: center;
   flex: none;
-  width: 28px;
-  height: 28px;
+  width: clamp(34px, 8.8vw, 46px);
+  height: clamp(34px, 8.8vw, 46px);
   border-radius: 50%;
   background: var(--hc, var(--mint-container));
   color: var(--on-hc, var(--on-mint-container));
 }
 .studio-tool-icon svg {
-  width: 16px;
-  height: 16px;
+  width: clamp(17px, 4.4vw, 23px);
+  height: clamp(17px, 4.4vw, 23px);
+}
+/* Centred under its disc, allowed two lines. Hyphenation is the last resort for
+   the one label that can't break at a space ("Fundamentals") when five tools
+   share a small phone's width — a hyphen beats a clipped word. */
+.studio-tool-label {
+  /* Bounded by the tile. `align-items: center` alone lets a flex item size to
+     its own content and simply hang over both edges — a wide label then never
+     wraps, because nothing ever tells it it doesn't fit. */
+  max-width: 100%;
+  font-size: clamp(0.62rem, 2.7vw, 0.8rem);
+  font-weight: 600;
+  line-height: 1.15;
+  text-align: center;
+  overflow-wrap: break-word;
+  hyphens: auto;
 }
 
 /* --- the path -----------------------------------------------------------
@@ -7499,13 +7542,15 @@ html:not(.dark) .app-shell.shell-account .panel {
 
    Colour is the app's existing mint/ink/surface set throughout; the emphasis
    is size and the dashed line, not a new hue. */
-/* Takes the largest share of a tall screen's slack, spent on the trail inside it
-   (see .studio) — a share, not the lot: absorbing all of it here was the version
-   that pulled the path away from the Anytime strip and read as too spread out. */
+/* The only block that takes a tall screen's slack (see .studio), and it spends
+   it on the trail inside — where the STEPS deepen. It can afford to be the only
+   one: the header and the tool row could only have turned their share into air
+   inside their own boxes, whereas the path genuinely has more of itself to
+   show. */
 .studio-set {
   display: flex;
   flex-direction: column;
-  flex: 6 1 auto;
+  flex: 1 1 auto;
   /* Shrinkable below its content: the trail inside carries the overflow (it
      scrolls itself as a last resort), so a long set squeezes here instead of
      pushing the page past one screen. */
@@ -7773,33 +7818,24 @@ html:not(.dark) .app-shell.shell-account .panel {
 }
 
 /* Short screens in any orientation (SE-class phones, any landscape phone):
-   denser chrome, so the one-screen budget is spent on the set. The tool chips
-   drop their wrap for one sideways-scrollable rail — every tool stays
-   reachable, at a fixed one-row cost — and the week/all-time meta line yields
-   its height to the trail (the big clock still carries the number that
-   matters). */
+   denser chrome, so the one-screen budget is spent on the set. The tiles keep
+   their shape and simply shallow out — they're equal columns of one row at any
+   width, so there is nothing to pan and no reason to scroll sideways — and the
+   week/all-time meta line yields its height to the trail (the big clock still
+   carries the number that matters). */
 @media (max-height: 700px) {
   .studio-tool {
-    padding: 4px 11px 4px 4px;
-    font-size: 0.78rem;
+    gap: 4px;
+    min-height: 62px;
+    padding: 6px 4px;
   }
   .studio-tool-icon {
-    width: 24px;
-    height: 24px;
+    width: 28px;
+    height: 28px;
   }
-  .studio-tool svg {
-    width: 14px;
-    height: 14px;
-  }
-  .studio-chips {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    /* Chip labels must not wrap once the row can pan. */
-    white-space: nowrap;
-    margin: 0 -16px;
-    padding: 0 16px;
-    scrollbar-width: none;
+  .studio-tool-icon svg {
+    width: 15px;
+    height: 15px;
   }
   .studio-head-meta {
     display: none;
@@ -8120,29 +8156,37 @@ html:not(.dark) .app-shell.shell-account .panel {
   }
 }
 
-/* "Take a break" and "Leave studio" — the two quiet pills that end the mint
-   studio header (StudioView.tsx). Same shape on purpose: they're the pair of
-   ways to stop, so neither should out-shout the other. */
+/* "Take a break" and "Leave studio" — the pair of ways to stop, at the end of
+   the studio header (StudioView.tsx). Same shape on purpose: neither should
+   out-shout the other. Sized as buttons, not as text links: they were 0.85rem
+   pills hugging their own labels, which left the two most consequential
+   controls on the page smaller than the greeting beside them. Equal halves of
+   their row (flex 1 1 0) with a tap-height floor. */
 .studio-break-btn,
 .studio-leave-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 2px;
-  padding: 7px 14px;
+  justify-content: center;
+  flex: 1 1 0;
+  min-width: 0;
+  gap: 8px;
+  min-height: clamp(38px, 5.2dvh, 48px);
+  padding: 0 12px;
   border: none;
   border-radius: var(--shape-full);
-  background: color-mix(in srgb, var(--on-mint-container) 12%, transparent);
+  background: color-mix(in srgb, var(--on-mint-container) 14%, transparent);
   color: inherit;
-  font-size: 0.85rem;
-  font-weight: 600;
+  font-size: clamp(0.84rem, 3.3vw, 0.98rem);
+  font-weight: 700;
+  white-space: nowrap;
   cursor: pointer;
   transition: transform 200ms var(--spring), background 140ms;
 }
 .studio-break-btn svg,
 .studio-leave-btn svg {
-  width: 16px;
-  height: 16px;
+  flex: none;
+  width: 18px;
+  height: 18px;
 }
 .studio-break-btn:active,
 .studio-leave-btn:active {
