@@ -8,8 +8,10 @@ Run standalone:  python -m app.scoring.score_pipeline scores/twinkle.musicxml
 
 from __future__ import annotations
 
+import bisect
 import copy
 import dataclasses
+import itertools
 import math
 import os
 import re
@@ -21,6 +23,7 @@ from music21 import (
     bar,
     chord,
     converter,
+    duration,
     dynamics,
     expressions,
     key,
@@ -167,10 +170,13 @@ def parse_score(
     ``part_index`` selects which instrument part to read (default: the soloist —
     see :func:`_select_part`).
 
-    ``ornaments=True`` spells trills / mordents / turns out into the notes they sound.
-    Opt-in, and deliberately OFF for grading: this same stream is what the player is
-    marked against, so realizing a trill would demand they play all eight notes of it.
-    The listen-only preview turns it on so an ornament is actually heard.
+    ``ornaments=True`` spells trills / mordents / turns out into the notes they sound,
+    paced by the clock (see ``TRILL_NOTE_SEC``), and gives grace notes the time they
+    steal from the note they lean on. Opt-in, and deliberately OFF for grading: this
+    same stream is what the player is marked against, so realizing a trill would demand
+    they play all eight notes of it. The listen-only preview turns it on so an ornament
+    is actually heard. Grace notes are left out of the graded stream either way — see
+    the loop in :func:`_parse_score_uncached`.
     """
     path = str(musicxml_path)
     cached = _parse_score_cached(path, _mtime(path), annotate_expressive, part_index, ornaments)
@@ -192,22 +198,141 @@ def _parse_score_cached(
         )
 
 
-def _realize_ornament(element, key_sig):
-    """The notes a trill / mordent / turn actually sounds — or None if the note carries no
-    ornament (or music21 can't realize it, e.g. an ornament on a chord).
+# Ornament pacing. A trill or a grace note is a physical gesture, so its speed lives in
+# SECONDS, not in note values: a trill is about as fast in an Adagio as in an Allegro.
+# music21 realizes a trill as fixed 32nds (an eighth of a quarter) whatever the tempo —
+# at quarter = 60 that is 8 notes a second and at 40 barely 5, a slow wobble rather than
+# a trill. So every realized ornament is re-paced from the tempo in force at its beat.
+TRILL_NOTE_SEC = 0.08     # one note of the alternation: ~12 a second, a comfortable trill
+ORNAMENT_NOTE_SEC = 0.08  # the quick notes of a mordent / turn are at most this long
+GRACE_NOTE_SEC = 0.08     # a crushed (acciaccatura) grace note
+DEFAULT_BPM = 120.0       # what an unmarked score plays at (see ``get_tempo_bpm``)
+
+
+def _beats(seconds: float, bpm: float) -> float:
+    """How many quarter-note beats ``seconds`` lasts at ``bpm``."""
+    return seconds * bpm / 60.0
+
+
+def _realize_ornament(element, key_sig, bpm: float, dur_beats: float, in_force=None):
+    """The notes a trill / mordent / turn actually sounds, as ``(pitch_name, hz,
+    duration_beats)`` triples filling exactly ``dur_beats`` — or None if the note carries
+    no ornament (or music21 can't realize it, e.g. an ornament on a chord).
 
     Realizing is deliberately OPT-IN (see ``parse_score``): the same expected-note stream
     grades the player, and a trill spelled out as eight notes is eight notes they'd then be
     expected to play. The listen-only preview asks for it; scoring does not.
+
+    ``bpm`` is the tempo at the note, which sets how FAST the ornament runs (see
+    ``TRILL_NOTE_SEC``); ``dur_beats`` is the time the note actually has — its written
+    value, less anything a grace note took from its head. ``in_force`` is the bar's
+    accidentals at the note (see :func:`_respell_ornament`).
     """
     exprs = getattr(element, "expressions", None) or []
-    if not any(isinstance(e, expressions.Ornament) for e in exprs):
+    if dur_beats <= 0 or not any(isinstance(e, expressions.Ornament) for e in exprs):
         return None
+    # Pace the ornament by the clock, not the note value. On a COPY: ``element`` belongs
+    # to the cached parse, which must stay pristine.
+    src = copy.deepcopy(element)
+    quick = _beats(ORNAMENT_NOTE_SEC, bpm)
+    for e in src.expressions:
+        ql = getattr(e, "quarterLength", None)
+        if ql is not None and ql > quick:
+            e.quarterLength = quick
     try:
-        out = expressions.realizeOrnaments(element, keySig=key_sig)
+        out = expressions.realizeOrnaments(src, keySig=key_sig)
     except Exception:
         return None  # an ornament music21 won't realize — sound the plain note
-    return out if out and len(out) > 1 else None
+    if not out or len(out) <= 1:
+        return None
+    if in_force is not None:
+        out = _respell_ornament(out, element, in_force)
+    if any(isinstance(e, expressions.Trill) for e in exprs):
+        return _trill_notes(out[0], out[1], bpm, dur_beats)
+    # music21 spans the WRITTEN value; fit the figure to the time the note has.
+    written = sum(float(n.quarterLength) for n in out)
+    scale = dur_beats / written if written > 0 else 1.0
+    return [
+        (n.nameWithOctave, round(n.pitch.frequency, 3), float(n.quarterLength) * scale)
+        for n in out
+    ]
+
+
+def _trill_notes(main, aux, bpm: float, dur_beats: float) -> list[tuple[str, float, float]]:
+    """A trill as equal notes alternating ``main`` and ``aux`` at ``TRILL_NOTE_SEC``
+    apiece, filling ``dur_beats`` exactly. music21's realization supplies the pair, so
+    the auxiliary carries the key's (or the bar's, or the trill's own) accidental. An odd
+    count, so the trill ends back on the principal note the way a played one resolves,
+    never hanging on the upper neighbour."""
+    seconds = dur_beats * 60.0 / bpm
+    count = max(3, round(seconds / TRILL_NOTE_SEC))
+    if count % 2 == 0:
+        count += 1
+    each = dur_beats / count
+    pair = (
+        (main.nameWithOctave, round(main.pitch.frequency, 3)),
+        (aux.nameWithOctave, round(aux.pitch.frequency, 3)),
+    )
+    return [(name, hz, each) for name, hz in itertools.islice(itertools.cycle(pair), count)]
+
+
+def _grace_beats(grace, bpm: float) -> float:
+    """How long a grace note sounds, in beats at ``bpm``. A crushed acciaccatura is
+    ``GRACE_NOTE_SEC`` by the clock. An appoggiatura is worth its written value — but only
+    an explicit ``slash="no"`` reads as one: music21 imports a bare ``<grace/>`` as slashed,
+    so a plain grace mark is taken as the crushed kind."""
+    d = grace.duration
+    if getattr(d, "slash", True) is False:
+        try:
+            ql = float(duration.convertTypeToQuarterLength(d.type, d.dots))
+            if ql > 0:
+                return ql
+        except Exception:
+            pass
+    return _beats(GRACE_NOTE_SEC, bpm)
+
+
+def _alter_of(accidental) -> float:
+    return float(accidental.alter) if accidental is not None else 0.0
+
+
+def _respell_ornament(realized, element, in_force):
+    """Re-spell an ornament's notes with the accidentals in force in its bar.
+
+    music21 builds a trill/mordent/turn's auxiliary note from the KEY SIGNATURE alone
+    (``Trill.resolveOrnamentalPitches`` transposes by an interval sized off the key), so a
+    bar that had already sounded an E-flat still trilled D against an E NATURAL — the
+    ornament ignoring an accidental printed two notes to its left. Notation says an
+    accidental holds for the rest of the bar at that octave, and the notes an ornament
+    sounds are no exception, so the auxiliary follows it.
+
+    ``in_force`` maps (step, octave) -> the accidental last sounded at that pitch in this
+    bar (None = natural), which already folds in the key signature: music21 gives every
+    parsed note the accidental its MusicXML ``alter`` implies, printed or not.
+
+    An ornament carrying its OWN accidental mark (MusicXML ``<accidental-mark>``, e.g. a
+    trill drawn with a natural over it) is the composer overriding exactly this rule, so
+    those are left exactly as music21 realized them.
+    """
+    marked = any(
+        getattr(e, "accidental", None) is not None
+        for e in (getattr(element, "expressions", None) or [])
+        if isinstance(e, expressions.Ornament)
+    )
+    if marked:
+        return realized
+    for sub in realized:
+        p = getattr(sub, "pitch", None)
+        if p is None or p.octave is None:
+            continue
+        key_ = (p.step, p.octave)
+        if key_ not in in_force:
+            continue
+        want = in_force[key_]
+        if _alter_of(want) == _alter_of(p.accidental):
+            continue
+        p.accidental = copy.deepcopy(want) if want is not None else None
+    return realized
 
 
 def _parse_score_uncached(
@@ -291,13 +416,65 @@ def _parse_score_uncached(
                 break
         return vel
 
-    # The key decides which note a trill/mordent leans on, so realizing needs it.
+    # The key decides which note a trill/mordent leans on, so realizing needs it...
     key_sig = None
     if ornaments:
         try:
             key_sig = solo.recurse().getElementsByClass(key.KeySignature).first()
         except Exception:
             key_sig = None
+    # ...and the tempo decides how FAST it runs (see TRILL_NOTE_SEC). The map is in the
+    # notes' own beat space (offsets are global in every flattened stream of a score).
+    tempo_map: tuple[tuple[float, float], ...] = ()
+    if ornaments:
+        try:
+            tempo_map = _get_tempo_map_uncached(musicxml_path, file_mtime)
+        except Exception:
+            tempo_map = ()
+
+    def bpm_at(beat: float) -> float:
+        """The quarter-note bpm in force at this beat. An unmarked score runs at
+        DEFAULT_BPM — the same figure ``get_tempo_bpm`` hands the player."""
+        bpm = tempo_map[0][1] if tempo_map else DEFAULT_BPM
+        for off, value in tempo_map:
+            if off <= beat + 1e-6:
+                bpm = value
+            else:
+                break
+        return bpm
+
+    # …and so does the bar, which the key signature can't tell us: an accidental printed
+    # earlier in the bar holds for the rest of it, ornaments included (see
+    # _respell_ornament). Every sounded pitch in time order, to read that off.
+    sounded: list[tuple[float, tuple]] = []
+    if ornaments:
+        try:
+            # Sorted by offset ALONE: two voices can share one, and pitches don't
+            # sort against each other.
+            sounded = sorted(
+                ((float(el.offset), tuple(el.pitches)) for el in flat.notes),
+                key=lambda item: item[0],
+            )
+        except Exception:
+            sounded = []
+    sounded_at = [off for off, _ in sounded]
+
+    def accidentals_at(beat: float) -> dict[tuple[str, int], m21pitch.Accidental | None]:
+        """The accidental in force at each (step, octave) by `beat`, within its bar."""
+        bar_start = 0.0
+        for off, _ in bounds:
+            if off <= beat + 1e-6:
+                bar_start = off
+            else:
+                break
+        lo = bisect.bisect_left(sounded_at, bar_start - 1e-6)
+        hi = bisect.bisect_right(sounded_at, beat + 1e-6)
+        in_force: dict[tuple[str, int], m21pitch.Accidental | None] = {}
+        for _, pitches in sounded[lo:hi]:
+            for p in pitches:
+                if p.octave is not None:
+                    in_force[(p.step, p.octave)] = p.accidental
+        return in_force
 
     def articulation_for(element, beat: float) -> str:
         # Staccatissimo/Spiccato subclass Staccato in music21, so this catches them too.
@@ -326,54 +503,97 @@ def _parse_score_uncached(
 
     expected: list[ExpectedNote] = []
     idx = 0
+
+    def emit(
+        pitch_name: str,
+        hz: float,
+        beat: float,
+        dur: float,
+        measure: int | None,
+        art: str,
+        vel: float | None,
+        chord_names: list[str] | None = None,
+        chord_hzs: list[float] | None = None,
+    ) -> None:
+        nonlocal idx
+        expected.append(
+            ExpectedNote(
+                index=idx,
+                pitch_name=pitch_name,
+                target_hz=hz,
+                beat_start=beat,
+                duration_beats=dur,
+                is_rest=False,
+                chord_names=chord_names or [],
+                chord_hzs=chord_hzs or [],
+                measure=measure,
+                articulation=art,
+                velocity=vel,
+            )
+        )
+        idx += 1
+
+    def emit_element(el, beat: float, dur: float, measure, art: str, vel) -> None:
+        """A Note or Chord element as one expected note."""
+        if isinstance(el, chord.Chord):
+            # A double stop / chord — every simultaneous pitch, sorted low->high; the
+            # primary mirrors the lowest pitch.
+            pitches = sorted(el.pitches, key=lambda p: p.frequency)
+            names = [p.nameWithOctave for p in pitches]
+            hzs = [round(p.frequency, 3) for p in pitches]
+            emit(names[0], hzs[0], beat, dur, measure, art, vel, names, hzs)
+        else:
+            emit(el.nameWithOctave, round(el.pitch.frequency, 3), beat, dur, measure, art, vel)
+
+    # Grace notes waiting for the note they lean on (the Listen stream only — see below).
+    graces: list = []
+
+    def sound_graces(beat: float, budget: float, measure, vel) -> None:
+        """Sound the pending grace notes back to back from ``beat`` — a crushed one at
+        GRACE_NOTE_SEC, an appoggiatura at its written value — squeezed to fit ``budget``
+        so a run of them can't swallow the note they lean on. Slurred into what follows."""
+        wants = [_grace_beats(g, bpm_at(beat)) for g in graces]
+        total = sum(wants)
+        if total > budget > 0:
+            wants = [w * budget / total for w in wants]
+        off = beat
+        for g, w in zip(graces, wants):
+            emit_element(g, off, w, measure, "legato", vel)
+            off += w
+        graces.clear()
+
+    def lean_back() -> None:
+        """Grace notes with nothing after them to lean on (a rest, the end of the piece)
+        take their time from the tail of the note before, if it runs right up to them.
+        With no such note they stay unheard, as they always were."""
+        beat = float(graces[0].offset)
+        prev = expected[-1] if expected else None
+        if prev is None or prev.is_rest or abs(prev.beat_start + prev.duration_beats - beat) > 1e-6:
+            graces.clear()
+            return
+        wants = sum(_grace_beats(g, bpm_at(beat)) for g in graces)
+        take = min(wants, prev.duration_beats / 2)
+        prev.duration_beats -= take
+        sound_graces(prev.beat_start + prev.duration_beats, take, prev.measure, prev.velocity)
+
     for element in sounding.notesAndRests:
         beat_start = float(element.offset)
         duration_beats = float(element.quarterLength)
         measure = measure_for(beat_start)
 
-        if isinstance(element, note.Note):
-            # A trill/mordent/turn is ONE written note that sounds as many. Spell it out so
-            # the preview actually plays the ornament instead of a plain long note. music21
-            # preserves the total duration, so nothing after it shifts.
-            realized = _realize_ornament(element, key_sig) if ornaments else None
-            if realized:
-                art = articulation_for(element, beat_start)
-                vel = velocity_for(beat_start)
-                off = beat_start
-                for sub in realized:
-                    sub_dur = float(sub.quarterLength)
-                    expected.append(
-                        ExpectedNote(
-                            index=idx,
-                            pitch_name=sub.nameWithOctave,
-                            target_hz=round(sub.pitch.frequency, 3),
-                            beat_start=off,
-                            duration_beats=sub_dur,
-                            is_rest=False,
-                            measure=measure,
-                            articulation=art,
-                            velocity=vel,
-                        )
-                    )
-                    idx += 1
-                    off += sub_dur
-                continue
+        if getattr(element.duration, "isGrace", False):
+            # A grace note has no time of its own — it steals from a neighbour. The GRADED
+            # stream leaves it out: zero-length, it could never be matched, and sitting on
+            # its main note's beat it took that note's onset in the anchor match, so the
+            # note the player DID play was marked missed. Like a trill, a grace note is an
+            # ornament nobody is graded on. Listening realizes it against the next note.
+            if ornaments and isinstance(element, (note.Note, chord.Chord)):
+                graces.append(element)
+            continue
 
-            expected.append(
-                ExpectedNote(
-                    index=idx,
-                    pitch_name=element.nameWithOctave,
-                    target_hz=round(element.pitch.frequency, 3),
-                    beat_start=beat_start,
-                    duration_beats=duration_beats,
-                    is_rest=False,
-                    measure=measure,
-                    articulation=articulation_for(element, beat_start),
-                    velocity=velocity_for(beat_start),
-                )
-            )
-            idx += 1
-        elif isinstance(element, note.Rest):
+        if isinstance(element, note.Rest):
+            if graces:
+                lean_back()
             expected.append(
                 ExpectedNote(
                     index=idx,
@@ -386,27 +606,48 @@ def _parse_score_uncached(
                 )
             )
             idx += 1
-        elif isinstance(element, chord.Chord):
-            # A double stop / chord — every simultaneous pitch, sorted low->high.
-            pitches = sorted(element.pitches, key=lambda p: p.frequency)
-            names = [p.nameWithOctave for p in pitches]
-            hzs = [round(p.frequency, 3) for p in pitches]
-            expected.append(
-                ExpectedNote(
-                    index=idx,
-                    pitch_name=names[0],          # primary mirrors the lowest pitch
-                    target_hz=hzs[0],
-                    beat_start=beat_start,
-                    duration_beats=duration_beats,
-                    is_rest=False,
-                    chord_names=names,
-                    chord_hzs=hzs,
-                    measure=measure,
-                    articulation=articulation_for(element, beat_start),
-                    velocity=velocity_for(beat_start),
+            continue
+
+        if not isinstance(element, (note.Note, chord.Chord)):
+            continue
+
+        art = articulation_for(element, beat_start)
+        vel = velocity_for(beat_start)
+
+        if graces:
+            # The grace notes take the HEAD of this note: they sound on its beat and the
+            # note itself arrives a moment late and shorter, so nothing after it shifts.
+            # A group gets at most half the note.
+            before = len(expected)
+            sound_graces(beat_start, duration_beats / 2, measure, vel)
+            stolen = sum(n.duration_beats for n in expected[before:])
+            beat_start += stolen
+            duration_beats -= stolen
+
+        if isinstance(element, note.Note):
+            # A trill/mordent/turn is ONE written note that sounds as many. Spell it out so
+            # the preview actually plays the ornament instead of a plain long note — paced
+            # by the clock (see TRILL_NOTE_SEC), spelled with the bar's accidentals (see
+            # _respell_ornament) and fitted to the note's time exactly, so nothing after
+            # it shifts.
+            realized = (
+                _realize_ornament(
+                    element, key_sig, bpm_at(beat_start), duration_beats, accidentals_at(beat_start)
                 )
+                if ornaments
+                else None
             )
-            idx += 1
+            if realized:
+                off = beat_start
+                for name, hz, sub_dur in realized:
+                    emit(name, hz, off, sub_dur, measure, art, vel)
+                    off += sub_dur
+                continue
+
+        emit_element(element, beat_start, duration_beats, measure, art, vel)
+
+    if graces:
+        lean_back()  # graces after the last note: onto its tail
 
     # Validate what the upload claims before anything downstream sizes an array
     # by it (see MAX_SCORE_BEATS). Raising here surfaces as the route's 400
