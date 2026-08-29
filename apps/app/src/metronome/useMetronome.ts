@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { gatedDestination } from "../audio/silentGate.ts";
+import { useA4 } from "../state/useA4.ts";
 
 /**
  * Shared metronome engine — the sample-accurate audio scheduler behind both the
@@ -203,6 +204,36 @@ function playCount(ctx: AudioContext, when: number, sample: CountSample, gain: n
 }
 
 /**
+ * The pitch of a tonal voice's tick at the player's A4 reference.
+ *
+ * Both tonal voices are real notes on the A440 grid — "click" sounds E5/A5/E6,
+ * "beep" G5/C6/G6 — so on fixed frequencies a player tuned to 442 heard every
+ * beat ~8 cents flat of their own A, beating against an open string. Scale them
+ * by the shared reference (state/useA4) so the click sits IN the player's tuning,
+ * like every other pitch the app sounds. The "wood" voice is a filtered noise
+ * burst rather than a pitch, so its band stays put.
+ */
+export function tickHz(
+  sound: "beep" | "click",
+  tier: "accent" | "sub" | "normal",
+  a4: number,
+): number {
+  const at440 =
+    sound === "beep"
+      ? tier === "accent"
+        ? 1568
+        : tier === "sub"
+          ? 784
+          : 1047
+      : tier === "accent"
+        ? 1320
+        : tier === "sub"
+          ? 660
+          : 880;
+  return at440 * (a4 / 440);
+}
+
+/**
  * Play one tick for `sound` at `level` ("sub" for subdivision ticks).
  *
  * Exported so the live play-along metronome (see live/accompaniment.ts) can sound
@@ -212,12 +243,15 @@ export function playTick(ctx: AudioContext, when: number, sound: SoundId, level:
   if (level === 0) return;
   const gain = level === "sub" ? LEVEL_GAIN.sub : LEVEL_GAIN[level];
   const tier = level === "sub" ? "sub" : level === 2 ? "accent" : "normal";
+  // Read the reference per tick rather than per mount, so changing A4 mid-session
+  // retunes the very next click — the way the tuner retunes a held tone.
+  const a4 = useA4.getState().a4;
   if (sound === "beep") {
-    tonalClick(ctx, when, tier === "accent" ? 1568 : tier === "sub" ? 784 : 1047, gain, "sine");
+    tonalClick(ctx, when, tickHz("beep", tier, a4), gain, "sine");
   } else if (sound === "wood") {
     woodClick(ctx, when, gain, tier === "accent" ? 2200 : tier === "sub" ? 1200 : 1600);
   } else {
-    tonalClick(ctx, when, tier === "accent" ? 1320 : tier === "sub" ? 660 : 880, gain, "square");
+    tonalClick(ctx, when, tickHz("click", tier, a4), gain, "square");
   }
 }
 
