@@ -10,6 +10,7 @@ import { copiesOf, ownedSet, roll, sinceLegendary, toPity, useGacha, type Draw, 
 import { MULTI, MULTI_COST, PULL_COST, useGlimmers } from "./glimmers.ts";
 import { dayKey } from "../../state/studioTime.ts";
 import { useGamification } from "../../state/useGamification.ts";
+import { usePreviewStats } from "../../state/usePreviewStats.ts";
 import { BOOSTS } from "./boosts.ts";
 import { currentGlimmers, useGlimmerBalance } from "./useGlimmerBalance.ts";
 
@@ -62,6 +63,10 @@ export function drawRun(bannerId: BannerId, n: number): Draw[] {
     out.push(got);
   }
   if (keys.length > 0) useGacha.getState().grant(keys, dayKey(), PULL_COST); // ONE write
+  // Under the testing dial the dial IS the purse, so a draw writes it down —
+  // the tester sees N, draws, and sees N minus what it cost.
+  const pv = usePreviewStats.getState();
+  if (pv.walletOn && keys.length > 0) pv.set({ glimmers: Math.max(0, pv.glimmers - keys.length * PULL_COST) });
   // An XP potion is paid the moment it lands. Banked, like a quest's XP, and
   // merged the same way (max) — the one place a potion touches a banked number,
   // because XP has always been banked and is read in a dozen places.

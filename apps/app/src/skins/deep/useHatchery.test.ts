@@ -41,9 +41,17 @@ describe("the purse the door reads", () => {
   });
 
   it("never goes negative", () => {
-    purse(10);
+    // a REAL purse (no dial): nothing earned, one draw recorded — empty, not in debt
+    usePreviewStats.setState({ walletOn: false });
     useGacha.setState({ ...emptyGacha(), draws: [{ i: "x", k: "crown", t: "2026-01-01T00:00:00.000Z", d: "", c: 130 }] });
     expect(currentGlimmers()).toBe(0);
+  });
+
+  it("the testing dial is the purse, and a draw writes it down", () => {
+    purse(300);
+    expect(currentGlimmers()).toBe(300);
+    drawRun("crest", 1);
+    expect(currentGlimmers()).toBe(300 - PULL_COST);
   });
 
   it("honours the earned floor, so a pruned history cannot zero the purse", () => {

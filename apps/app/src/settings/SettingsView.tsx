@@ -844,6 +844,7 @@ export function SettingsView({
   const previewOn = usePreviewStats((s) => s.on);
   const walletOn = usePreviewStats((s) => s.walletOn);
   const glimmers = usePreviewStats((s) => s.glimmers);
+  const [resetArmed, setResetArmed] = useState(false);
   const setPreview = usePreviewStats((s) => s.set);
   const setStreakOverride = useStreakOverride((s) => s.setValue);
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
@@ -1027,10 +1028,18 @@ export function SettingsView({
               Forget everything drawn and owned, and put Inky back in his own look. Cannot be undone.
             </span>
           </div>
+          {/* Two taps, not window.confirm: WKWebView only shows a JS confirm
+              when the host implements it, and a swallowed confirm returns false
+              — which read as "the reset does nothing". */}
           <button
             className="tonal"
             onClick={() => {
-              if (!window.confirm("Forget every accessory and every draw? This cannot be undone.")) return;
+              if (!resetArmed) {
+                setResetArmed(true);
+                window.setTimeout(() => setResetArmed(false), 4000);
+                return;
+              }
+              setResetArmed(false);
               useGacha.getState().reset();
               useGlimmers.getState().reset(); // setState alone would not persist, and the purchases would be back on reload
               const look = useInkyLook.getState();
@@ -1040,7 +1049,7 @@ export function SettingsView({
               look.setPart("cosmetic", null);
             }}
           >
-            Reset the Hatchery
+            {resetArmed ? "Tap again to reset" : "Reset the Hatchery"}
           </button>
         </div>
         <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>

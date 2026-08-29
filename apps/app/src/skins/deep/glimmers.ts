@@ -353,7 +353,13 @@ export function balanceOf(
   // window. Quests and badges are added outside it: they never shrink, so
   // folding them under the max would let a stale high swallow new income.
   const earned = Math.max(high, earnedGlimmers(totals, ctx)) + loopGlimmers(loop);
-  return Math.max(0, earned - spentGlimmers(unlocked) - spentDraws);
+  // `unlocked` is what was BOUGHT while the shop existed. The shop is gone, and
+  // those purchases were made under a different derivation (often with the
+  // testing dial), so charging for them now is a second phantom debt: a tester
+  // wearing a beanie and an eyepatch owed 90 against a 130-glimmer welcome.
+  // The parts stay owned; the receipt is not carried forward.
+  void unlocked;
+  return Math.max(0, earned - spentDraws);
 }
 
 /**
@@ -363,8 +369,11 @@ export function balanceOf(
  * hide. Never below zero: dial in less than has already been spent and the
  * answer is an empty purse, not a debt.
  */
-export function forcedBalance(dialled: number, unlocked: string[], spentDraws = 0): number {
-  return Math.max(0, dialled - spentGlimmers(unlocked) - spentDraws);
+export function forcedBalance(dialled: number): number {
+  // The dial IS the purse. Subtracting the spend from it meant "give me 130"
+  // showed 0 to anyone who had ever drawn; instead a draw writes the dial down
+  // (useHatchery.drawRun), so the tester sees N, draws, and sees N - 130.
+  return Math.max(0, Math.floor(dialled));
 }
 
 interface Wallet {

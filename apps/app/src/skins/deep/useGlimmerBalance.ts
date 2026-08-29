@@ -96,7 +96,7 @@ export function currentGlimmers(): number {
   const preview = usePreviewStats.getState();
   const spent = spentOnDraws(g.draws);
   return preview.walletOn
-    ? forcedBalance(preview.glimmers, unlocked, spent)
+    ? forcedBalance(preview.glimmers)
     : balanceOf(
         totals,
         unlocked,
@@ -128,7 +128,7 @@ export function useGlimmerBalance(): number {
   const dialled = usePreviewStats((s) => s.glimmers);
   const spent = spentOnDraws(draws);
   return forced
-    ? forcedBalance(dialled, unlocked, spent)
+    ? forcedBalance(dialled)
     : balanceOf(totals, unlocked, spent, earnCtx(totals, draws, worn), high, {
         questsDone,
         badges: Object.keys(badges),

@@ -133,14 +133,19 @@ describe("spending glimmers", () => {
     expect(useGlimmers.getState().buy("not-a-thing", 9999)).toBe(false);
   });
 
-  it("nets spending off the balance, and cannot be driven negative", () => {
-    const t = days({ "2026-08-01": 45 * MIN }); // 20 + 3 steps
+  it("no longer charges for what was bought while the shop existed", () => {
+    // The shop is gone. Purchases stay OWNED, but their prices are not carried
+    // into today's purse: a tester wearing a beanie and an eyepatch owed 90
+    // against a 130-glimmer welcome, and the clamp turned that into "you have
+    // 0" with no error anywhere. Spend now comes from draws alone.
+    const t = days({ "2026-06-01": 30 * MIN });
     const before = balanceOf(t, []);
-    expect(before).toBe(DAILY + 3 * PER_STEP);
-    useGlimmers.getState().buy("moustache", before);
-    const after = balanceOf(t, useGlimmers.getState().unlocked);
-    expect(after).toBe(before - PRICES.moustache);
-    expect(after).toBeGreaterThanOrEqual(0);
+    useGlimmers.getState().buy("moustache", 9999); // the shop's own gate is not what is under test
+    expect(useGlimmers.getState().owns("moustache")).toBe(true);
+    expect(balanceOf(t, useGlimmers.getState().unlocked)).toBe(before);
+    // draws are what spend
+    expect(balanceOf(t, [], 130)).toBe(Math.max(0, before - 130));
+    expect(balanceOf(t, [], 100_000)).toBe(0);
   });
 
   it("unions rather than replaces when the account's set arrives", () => {
@@ -162,13 +167,13 @@ describe("spending glimmers", () => {
     expect([...prices].sort((a, b) => a - b)).toEqual(prices);
   });
 
-  it("spends a hand-set balance down, and never past empty", () => {
-    // a set amount stands in for what practice EARNED, so buying still visibly
-    // costs — a flat "you have N" would hide the one thing you are testing
-    expect(forcedBalance(300, [])).toBe(300);
-    expect(forcedBalance(300, ["crown"])).toBe(300 - priceOf("crown"));
-    // set less than has already been spent and the purse is empty, not in debt
-    expect(forcedBalance(10, ["crown"])).toBe(0);
+  it("a hand-set balance IS the purse", () => {
+    // Subtracting spend from the dial meant "give me 130" showed 0 to anyone
+    // who had ever drawn. The dial is now absolute, and a draw writes it down
+    // instead (useHatchery.drawRun) — the tester sees N, draws, sees N - 130.
+    expect(forcedBalance(300)).toBe(300);
+    expect(forcedBalance(10.7)).toBe(10);
+    expect(forcedBalance(-5)).toBe(0);
   });
 
   it("leaves a row you own outright exactly as it was drawn", () => {
