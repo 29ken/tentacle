@@ -200,7 +200,7 @@ function ToolButton({ tool, onLaunch }: { tool: Tool; onLaunch: (tool: Tool) => 
       <span className="studio-tool-icon" aria-hidden="true">
         {tool.icon}
       </span>
-      {tool.label}
+      <span className="studio-tool-label">{tool.label}</span>
     </button>
   );
 }
@@ -397,22 +397,25 @@ export function StudioView(props: StudioViewProps) {
             </span>
           )}
           {shared && <span className={`studio-vis vis-${visibility}`}>{VIS_LABEL[visibility]}</span>}
-          {/* Step away on purpose, rather than waiting out the idle detector. */}
-          {!onBreak && (
-            <button className="studio-break-btn" onClick={startBreak}>
-              <PauseIcon />
-              Take a break
+          {/* The two ways to stop, wrapped as one block so they travel together:
+              beside the greeting where the header is wide, and as a single
+              full-width pair of buttons where it isn't — instead of two small
+              pills dealt onto the end of a sentence. */}
+          <div className="studio-head-actions">
+            {/* Step away on purpose, rather than waiting out the idle detector. */}
+            {!onBreak && (
+              <button className="studio-break-btn" onClick={startBreak}>
+                <PauseIcon />
+                Take a break
+              </button>
+            )}
+            {/* Called through a lambda, not passed straight in: leave() reads its
+                first argument as the reason a session ended, not as a click. */}
+            <button className="studio-leave-btn" onClick={() => leave()}>
+              <ArrowLeftIcon />
+              Leave studio
             </button>
-          )}
-          {/* Leaving sits beside taking a break — the two ways to stop, matched
-              pills at the end of the header, instead of one buried at the very
-              bottom of the room where you had to scroll the whole set to find it. */}
-          {/* Called through a lambda, not passed straight in: leave() reads its
-              first argument as the reason a session ended, not as a click. */}
-          <button className="studio-leave-btn" onClick={() => leave()}>
-            <ArrowLeftIcon />
-            Leave studio
-          </button>
+          </div>
         </div>
       </header>
 
