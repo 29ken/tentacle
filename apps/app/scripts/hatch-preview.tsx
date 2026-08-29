@@ -17,6 +17,7 @@ import { Hatchery } from "../src/skins/deep/Hatchery.tsx";
 import { HatcheryDoor } from "../src/skins/deep/HatcheryDoor.tsx";
 import { Reveal } from "../src/skins/deep/HatcheryRun.tsx";
 import { usePreviewStats } from "../src/state/usePreviewStats.ts";
+import "../src/skins/skins.css";
 import "../src/skins/deep.css";
 
 const q = new URLSearchParams(location.search);

@@ -47,6 +47,24 @@ try {
   await page.waitForSelector(".hx", { timeout: 20_000 });
   await page.waitForTimeout(600);
 
+  // COMPOSITION CHECK. The real Hatchery is opened from the den, whose root
+  // (.sk-collection) is fixed, inset:0 and OPAQUE. Mounting the Hatchery alone
+  // — as this probe first did — cannot catch it being painted over. Stand a den
+  // up behind it and ask the document what is actually on top.
+  const stack = await page.evaluate(() => {
+    const den = document.createElement("div");
+    den.className = "sk-collection den";
+    den.setAttribute("data-probe-den", "1");
+    document.body.insertBefore(den, document.body.firstChild);
+    const hx = document.querySelector(".hx");
+    const r = hx.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.width / 2, r.height / 2);
+    const denZ = getComputedStyle(den).zIndex;
+    const hxZ = getComputedStyle(hx).zIndex;
+    return { denZ, hxZ, topIsHatchery: !!hit && !!hit.closest(".hx") };
+  });
+  console.log("STACKING:", JSON.stringify(stack));
+
   const purse = await page.textContent(".hxb-purse").catch(() => "(none)");
   const buttons = await page.$$eval(".hxb-draw", (els) =>
     els.map((e) => ({ text: e.textContent.trim(), disabled: e.disabled })),

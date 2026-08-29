@@ -2936,7 +2936,15 @@ html[data-skin="deep"] .studio {
 html[data-skin="deep"] .hx {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  /* ABOVE the den, which is what launches it.
+     Both are portalled to <body>, and the den's root (.sk-collection,
+     skins.css) is fixed, inset:0, stacked at 80, with an OPAQUE
+     background — so at 60 the Hatchery mounted correctly and was painted over
+     completely by the screen it had just been opened from. It read as "the
+     Hatchery doesn't open to anything". Sits above .cer (90) and .den-lift (95)
+     too: nothing inside the den should ever paint over a running draw.
+     deep.test.ts asserts this ordering so it cannot regress. */
+  z-index: 96;
   display: flex;
   flex-direction: column;
   align-items: center;
