@@ -7,8 +7,8 @@
  */
 import { useEffect, useState } from "react";
 import { dayOf, streakDays, type PracticeRun } from "../state/history.ts";
-import { levelFromXp, type Glyph, type QuestProgress } from "../state/quests.ts";
-import type { AchievementDef, AchievementProgress } from "../state/achievements.ts";
+import { QUEST_GLIMMERS, levelFromXp, type Glyph, type QuestProgress } from "../state/quests.ts";
+import { TIER_GLIMMERS, type AchievementDef, type AchievementProgress } from "../state/achievements.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useHistory } from "../state/useHistory.ts";
 
@@ -509,7 +509,9 @@ export function QuestCard({ q }: { q: QuestProgress }) {
       </span>
       <span className="quest-meta mono">
         {q.progress}/{q.def.target}
-        <em>+{q.def.xp} XP</em>
+        <em>
+          +{q.def.xp} XP · ✦{QUEST_GLIMMERS}
+        </em>
       </span>
     </li>
   );
@@ -547,10 +549,13 @@ export function Badge({
         </span>
       </span>
       <span className="badge-title">{def.title}</span>
+      {/* Locked badges carry their price in glimmers; an earned one carries
+          the day it was earned instead — the reward is already in the purse,
+          and a figure there would read as something still to collect. */}
       <span className="badge-blurb">
         {unlocked
           ? new Date(unlockedDate).toLocaleDateString(undefined, { month: "short", day: "numeric" })
-          : def.blurb}
+          : `${def.blurb} · ✦${TIER_GLIMMERS[def.tier]}`}
       </span>
       {bar && (
         <span
