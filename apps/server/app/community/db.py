@@ -276,6 +276,10 @@ def init_db(conn: db_pg.Conn) -> None:
             updated_at  TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_classrooms_owner ON classrooms(owner_id, id DESC);
+        -- Whether the class's practice board (students ranked by this week's
+        -- minutes) is shown to its members. The teacher's switch; on unless they
+        -- turn it off. Mirrored in migrations/0009_classroom_leaderboard.sql.
+        ALTER TABLE classrooms ADD COLUMN IF NOT EXISTS show_leaderboard BOOLEAN NOT NULL DEFAULT TRUE;
         -- Who is in a classroom and in what role. The teacher (owner) gets an
         -- 'active' 'teacher' row at creation; everyone who joins by code starts as a
         -- 'pending' 'student' whose request the teacher then approves (-> 'active')

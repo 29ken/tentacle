@@ -82,6 +82,9 @@ export const SCOPED_BASES = [
   // classroom/PartTurnIn). Assignment ids are global, so unscoped this handed the
   // next student on a shared device the previous one's copy, annotations included.
   "tentacle.classparts.v1",
+  // class id → when this account last opened it (classroom/classSeen), which is
+  // what the class card's "new" count measures from. Per-student by definition.
+  "tentacle.classseen.v1",
   // The Deep skin's ceremony ledger (adoption date, collected honors, one-time
   // story beats) — personal progress, so it must not leak across accounts.
   "tentacle.deep.v1",

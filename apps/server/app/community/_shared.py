@@ -607,10 +607,13 @@ class AssignmentEdit(BaseModel):
 
 
 class ClassroomEdit(BaseModel):
-    """Rename a class. Its own model rather than reusing ClassroomCreate so a
-    future editable field (description, say) doesn't force `name` on every call."""
+    """Edit a class's settings. Its own model rather than reusing ClassroomCreate
+    so each field is optional and absent means "leave it alone"."""
 
     name: str | None = Field(default=None, min_length=1, max_length=MAX_CLASS_NAME)
+    # Whether the class's practice board (students ranked by this week's minutes)
+    # is shown to its members — the teacher's switch.
+    show_leaderboard: bool | None = None
 
 
 class MemberRoleIn(BaseModel):
@@ -797,6 +800,13 @@ def _profile(
         # Owner-only, and a BOOLEAN rather than the year: the app needs to know
         # whether it may say something meant for a grown-up, not how old anyone is.
         private["is_adult"] = _is_adult(user)
+        # Owner-only too: the age gate's verdict, so the app can keep a
+        # school-consented child ('pending') off the social surfaces the server
+        # would refuse them anyway (follow, the public boards, search) instead of
+        # showing a button that 403s.
+        private["consent_status"] = (
+            user["consent_status"] if "consent_status" in user.keys() else "none"
+        )
     return {
         **_mini_user(user),
         **private,
@@ -1656,6 +1666,15 @@ def _assignments_payload(
     ]
 
 
+def _board_on(classroom: sqlite3.Row) -> bool:
+    """Whether the class's practice board is on. A row from before the column
+    (or a test double without it) reads as on — the default."""
+    try:
+        return bool(classroom["show_leaderboard"])
+    except (KeyError, IndexError):
+        return True
+
+
 def _classroom_detail(conn: sqlite3.Connection, classroom: sqlite3.Row, user: sqlite3.Row) -> dict:
     member = _membership(conn, classroom["id"], user["id"])
     role = member["role"] if member is not None else "student"
@@ -1726,6 +1745,7 @@ def _classroom_detail(conn: sqlite3.Connection, classroom: sqlite3.Row, user: sq
         "topics": topics,
         "posts": posts,
         "assignments": _assignments_payload(conn, classroom["id"], user["id"]),
+        "show_leaderboard": _board_on(classroom),
     }
 
 
@@ -1753,6 +1773,7 @@ def _classroom_summary(
         "owner": _mini_user(owner),
         "member_count": member_count,
         "assignment_count": assignment_count,
+        "show_leaderboard": _board_on(classroom),
     }
     # A teacher's class card shows how many join requests are waiting.
     if role == "teacher":

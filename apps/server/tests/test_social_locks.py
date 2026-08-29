@@ -1,0 +1,85 @@
+"""The social reads are signed-in only, and never list an account that hasn't
+cleared the age gate.
+
+Player search used to be a directory (an empty query listed the newest
+members), and the global practice board, profiles and follower lists were
+readable by anyone on the open web — names, handles, faces and weekly minutes
+of every player, children included. These tests hold the new line: sign in to
+read any of it, nobody browses, and a school-consented under-13 — admitted to
+classwork by their teacher, to nothing social — is neither findable nor ranked
+outside their class.
+"""
+from __future__ import annotations
+
+from test_class_students import ADULT, _class, _join_and_approve, _today
+from test_community import client, register  # noqa: F401 - fixtures
+
+CHILD = _today().year - 11  # an honest 11-year-old: consent_status 'pending'
+
+
+def test_search_needs_sign_in_and_never_browses(client):
+    auth, _ = register(client, "anna.violin", display_name="Anna K")
+    register(client, "ben")
+    assert client.get("/community/users", params={"q": "anna"}).status_code == 401
+    found = client.get("/community/users", params={"q": "@anna"}, headers=auth).json()["users"]
+    assert [u["username"] for u in found] == ["anna.violin"]
+    # An empty query is not a directory — even signed in, even with members to list.
+    assert client.get("/community/users", headers=auth).json()["users"] == []
+    assert client.get("/community/users", params={"q": "  @ "}, headers=auth).json()["users"] == []
+
+
+def test_profiles_and_follow_lists_need_sign_in(client):
+    auth, _ = register(client, "anna")
+    for path in (
+        "/community/users/anna",
+        "/community/users/anna/followers",
+        "/community/users/anna/following",
+        "/community/leaderboard",
+        "/community/leaderboard?scope=friends",
+    ):
+        assert client.get(path).status_code == 401, path
+        assert client.get(path, headers=auth).status_code == 200, path
+
+
+def test_the_owner_sees_their_own_consent_status(client):
+    auth, me = register(client, "anna")
+    assert me["consent_status"] == "granted"
+    other, _ = register(client, "ben")
+    # …and nobody else's: it's private, like is_adult and the email.
+    assert "consent_status" not in client.get("/community/users/anna", headers=other).json()
+
+
+def test_a_school_consented_child_is_neither_findable_nor_ranked(client):
+    teacher = register(client, "director", birth_year=ADULT, role="teacher")[0]
+    cls = _class(client, teacher)
+    kid_auth, kid = register(client, "kid", display_name="Kid Fiddler", birth_year=CHILD)
+    assert kid["consent_status"] == "pending"
+    _join_and_approve(client, teacher, cls, kid_auth, "kid")
+    # School consent admits the child to classwork: practice minutes are recorded…
+    r = client.put(
+        "/community/me/practice-minutes",
+        json={"minutes": {_today().isoformat(): 30}},
+        headers=kid_auth,
+    )
+    assert r.status_code == 200, r.text
+    # …but the child is not on the public board, under either scope…
+    for scope in ("global", "friends"):
+        board = client.get(f"/community/leaderboard?scope={scope}", headers=teacher).json()
+        assert "kid" not in [e["username"] for e in board["entries"]], scope
+    # …not even on their own view of it…
+    mine = client.get("/community/leaderboard", headers=kid_auth).json()["entries"]
+    assert "kid" not in [e["username"] for e in mine]
+    # …and no search finds them, by handle or by name.
+    for q in ("kid", "fiddler"):
+        assert client.get("/community/users", params={"q": q}, headers=teacher).json()["users"] == []
+
+
+def test_an_adult_is_ranked_as_before(client):
+    auth, _ = register(client, "anna", birth_year=ADULT)
+    client.put(
+        "/community/me/practice-minutes",
+        json={"minutes": {_today().isoformat(): 12}},
+        headers=auth,
+    )
+    entries = client.get("/community/leaderboard", headers=auth).json()["entries"]
+    assert [(e["username"], e["is_me"]) for e in entries] == [("anna", True)]

@@ -58,6 +58,12 @@ export interface Profile extends CommunityUser {
    *  on an account that was never age-gated: read it as "not known to be an adult"
    *  and fail closed, which is what the support note does. */
   is_adult?: boolean;
+  /** The age gate's verdict — PRIVATE, own profile only. "pending" is an under-13
+   *  a school admitted to classwork (see the server's classroom_user) but to
+   *  nothing social: the app hides Follow and the public boards for them, since
+   *  the server would refuse the one and leave them off the other. Absent on an
+   *  older server → read as granted. */
+  consent_status?: "granted" | "pending" | "none";
 }
 
 /** Everything the inbox knows how to render. The server stores the FACTS, not a
@@ -163,6 +169,9 @@ export interface ClassroomSummary {
   assignment_count: number;
   /** For a teacher's own class card: how many join requests are waiting. */
   pending_count?: number;
+  /** Whether classmates can see the class practice board (the teacher's switch).
+   *  Absent from an older server → on. */
+  show_leaderboard?: boolean;
 }
 
 export interface ClassroomMember {
@@ -499,6 +508,9 @@ export interface ClassroomDetail {
   /** Stream announcements, newest first. Absent from an older server. */
   posts?: StreamPost[];
   assignments: Assignment[];
+  /** Whether classmates can see the class practice board (the teacher's switch).
+   *  Absent from an older server → on. */
+  show_leaderboard?: boolean;
 }
 
 /**
@@ -1159,8 +1171,8 @@ export const community = {
    *  `window` "week" sums the calendar week so far, from Monday — the same days the
    *  home screen's "This week" counts, rather than a rolling 7. Day keys are the
    *  device's LOCAL days, so `weekStart` carries the viewer's own Monday (without it
-   *  the server falls back to a UTC one, which is a day out far from UTC). Public
-   *  read for the global board. */
+   *  the server falls back to a UTC one, which is a day out far from UTC).
+   *  Signed-in only, and only accounts past the age gate are ranked. */
   leaderboard(
     token: string | null,
     scope: "global" | "friends" = "global",
@@ -1170,6 +1182,21 @@ export const community = {
     const start = window === "week" && weekStart ? `&start=${encodeURIComponent(weekStart)}` : "";
     return request<{ scope: string; window: string; entries: LeaderboardEntry[] }>(
       `/community/leaderboard?scope=${scope}&window=${window}${start}`,
+      token,
+    );
+  },
+
+  /** This week's practice board for ONE class — its students ranked by minutes
+   *  since Monday, readable by every member. `enabled` is false when the teacher
+   *  has switched the board off (entries then come back empty, not an error). */
+  classLeaderboard(
+    token: string,
+    id: number,
+    weekStart?: string,
+  ): Promise<{ enabled: boolean; week_start: string; entries: LeaderboardEntry[] }> {
+    const start = weekStart ? `?start=${encodeURIComponent(weekStart)}` : "";
+    return request<{ enabled: boolean; week_start: string; entries: LeaderboardEntry[] }>(
+      `/community/classrooms/${id}/leaderboard${start}`,
       token,
     );
   },
@@ -1371,6 +1398,20 @@ export const community = {
       token,
       { method: "PATCH", body },
     );
+  },
+
+  /** Edit a class's settings (teacher only): its name, or whether classmates can
+   *  see each other on the class practice board. Absent fields are left alone;
+   *  code, roster and assignments are untouched either way. */
+  editClassroom(
+    token: string,
+    id: number,
+    patch: { name?: string; show_leaderboard?: boolean },
+  ): Promise<ClassroomDetail> {
+    return request<ClassroomDetail>(`/community/classrooms/${id}`, token, {
+      method: "PATCH",
+      body: patch,
+    });
   },
 
   /** Rename a class (teacher only) — code, roster and assignments untouched. */
