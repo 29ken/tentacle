@@ -308,22 +308,36 @@ export function Den({
           <span className="sk-label">The Deep</span>
           <h1 className="sk-collection-title">The Den</h1>
         </div>
-        {/* The draw lives off the den rather than on the home screen: the hoard,
-            the shop and the Hatchery are three things practice was worth, in two
-            purses, and keeping them one tap apart stops the shelf from becoming
-            a shop front. The star is the Hatchery's own purse — ✦ already means
-            glimmers in the field. */}
-        <button
-          className="sk-iconbtn den-hatchery-btn"
-          aria-label="The Hatchery"
-          onClick={() => {
-            tapLight();
-            setHatchery(true);
-          }}
-        >
-          ★
-        </button>
       </header>
+
+      {/* The draw lives off the den rather than on the home screen: the hoard,
+          the shop and the Hatchery are three things practice was worth, in two
+          purses, and keeping them one tap apart stops the shelf from becoming a
+          shop front.
+          A NAMED bar directly under the header, not a glyph in its corner: as an
+          icon nobody found it, and the den's own shelf holds pearls and shells,
+          so a player looking for a hat has no reason to guess that a ★ up in the
+          header is where the hats are. The star is the Hatchery's own purse; ✦
+          already means glimmers in the field. */}
+      <button
+        className="den-hatchery-btn"
+        aria-label="Open the Hatchery"
+        onClick={() => {
+          tapLight();
+          setHatchery(true);
+        }}
+      >
+        <span className="den-hatchery-star" aria-hidden="true">
+          ★
+        </span>
+        <span className="den-hatchery-text">
+          <span className="den-hatchery-title">The Hatchery</span>
+          <span className="den-hatchery-sub">Draw for hats, eyes and colours</span>
+        </span>
+        <span className="den-hatchery-go" aria-hidden="true">
+          ›
+        </span>
+      </button>
 
       {/* The shelf: real objects in one WebGL context, with DOM hit targets on
           the very same screen fractions (see denLayout). */}

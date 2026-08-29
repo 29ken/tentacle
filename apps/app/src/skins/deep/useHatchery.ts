@@ -51,7 +51,7 @@ export interface Hatchery {
  * button was rendered with, and the loop stops the moment the banner runs dry —
  * so a ten against three remaining parts charges three stars, not ten.
  */
-function drawRun(bannerId: BannerId, n: number): Draw[] {
+export function drawRun(bannerId: BannerId, n: number): Draw[] {
   const b = BANNERS[bannerId];
   let stars = currentStars();
   const g = useGacha.getState();

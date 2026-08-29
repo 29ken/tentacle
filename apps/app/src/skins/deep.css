@@ -3569,3 +3569,227 @@ html[data-skin="deep"] .hx-policy { margin-top: 0.3rem; }
   html[data-skin="deep"] .hx-rays { display: none; }
   html[data-skin="deep"] .hx-flash { display: none; }
 }
+
+/* ---- the Hatchery door, as a banner screen ------------------------------
+   Laid out like the gacha screens it answers to: a rail of banners down the
+   left, the chosen one filling the rest, and the draw big along the bottom.
+   Adapted to a portrait phone rather than copied — the rail is two tall tiles,
+   not eight, and the art panel is a band rather than a full-bleed splash. */
+html[data-skin="deep"] .hxb {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  width: 100%;
+  max-width: 34rem;
+  margin: 0 auto;
+}
+html[data-skin="deep"] .hxb-top {
+  display: flex;
+  justify-content: flex-end;
+}
+html[data-skin="deep"] .hxb-purse {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.32rem 0.85rem;
+  border-radius: 999px;
+  border: 1px solid rgba(220, 235, 242, 0.22);
+  background: rgba(4, 8, 15, 0.6);
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+html[data-skin="deep"] .hxb-body {
+  display: grid;
+  grid-template-columns: 68px 1fr;
+  gap: 0.6rem;
+  align-items: start;
+}
+html[data-skin="deep"] .hxb-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+html[data-skin="deep"] .hxb-tile {
+  display: grid;
+  place-items: center;
+  gap: 2px;
+  padding: 0.45rem 0.2rem;
+  border-radius: 12px;
+  border: 1px solid rgba(220, 235, 242, 0.18);
+  background: rgba(9, 19, 32, 0.7);
+  color: inherit;
+  cursor: pointer;
+  transition: border-color 180ms ease, background 180ms ease;
+}
+html[data-skin="deep"] .hxb-tile img,
+html[data-skin="deep"] .hxb-tile .hx-swatch {
+  width: 38px;
+  height: 38px;
+  object-fit: contain;
+}
+html[data-skin="deep"] .hxb-tile-name { font-size: 0.62rem; opacity: 0.75; }
+html[data-skin="deep"] .hxb-tile.is-on {
+  border-color: var(--hx-banner);
+  background: color-mix(in srgb, var(--hx-banner) 16%, rgba(9, 19, 32, 0.7));
+}
+html[data-skin="deep"] .hxb-tile.is-on .hxb-tile-name { opacity: 1; color: var(--hx-banner); }
+
+html[data-skin="deep"] .hxb-main { min-width: 0; }
+html[data-skin="deep"] .hxb-art {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  min-height: 160px;
+  padding: 0.8rem;
+  border-radius: 14px;
+  overflow: hidden;
+  background:
+    radial-gradient(90% 120% at 78% 30%, color-mix(in srgb, var(--hx-banner) 34%, transparent), transparent 70%),
+    linear-gradient(160deg, rgba(13, 27, 42, 0.95), rgba(4, 8, 15, 0.95));
+  border: 1px solid color-mix(in srgb, var(--hx-banner) 34%, transparent);
+}
+html[data-skin="deep"] .hxb-egg {
+  position: absolute;
+  right: -6%;
+  bottom: -12%;
+  width: 45%;
+  opacity: 0.9;
+  filter: drop-shadow(0 10px 20px rgba(0, 0, 0, 0.6));
+  pointer-events: none;
+}
+html[data-skin="deep"] .hxb-titles { position: relative; max-width: 68%; }
+html[data-skin="deep"] .hxb-kicker {
+  font-size: 0.6rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--hx-banner);
+  opacity: 0.9;
+}
+html[data-skin="deep"] .hxb-name {
+  font-family: var(--font-display, Georgia, serif);
+  font-size: 1.6rem;
+  margin: 0.1rem 0 0.2rem;
+}
+html[data-skin="deep"] .hxb-blurb { margin: 0; font-size: 0.76rem; opacity: 0.82; line-height: 1.4; }
+
+html[data-skin="deep"] .hxb-progress {
+  margin: 0.55rem 0 0.3rem;
+  font-size: 0.78rem;
+  opacity: 0.8;
+}
+html[data-skin="deep"] .hxb-featured {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 0.3rem;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+html[data-skin="deep"] .hxb-feat {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--hx-color) 55%, transparent);
+  background: rgba(9, 19, 32, 0.7);
+}
+html[data-skin="deep"] .hxb-feat img,
+html[data-skin="deep"] .hxb-feat .hx-swatch { width: 78%; height: 78%; object-fit: contain; }
+html[data-skin="deep"] .hxb-feat .hx-swatch { border-radius: 50%; }
+html[data-skin="deep"] .hxb-feat.is-owned { opacity: 0.34; }
+html[data-skin="deep"] .hxb-feat-got {
+  position: absolute;
+  right: 2px;
+  bottom: 0;
+  font-size: 0.6rem;
+  color: var(--sk-hero-glow, #3fe0c8);
+}
+
+html[data-skin="deep"] .hxb-left { margin: 0.5rem 0 0; font-size: 0.82rem; }
+html[data-skin="deep"] .hxb-pity { margin: 0.15rem 0 0; font-size: 0.76rem; opacity: 0.75; }
+html[data-skin="deep"] .hxb-pity-bar {
+  height: 3px;
+  margin-top: 0.3rem;
+  border-radius: 2px;
+  background: rgba(220, 235, 242, 0.14);
+  overflow: hidden;
+}
+html[data-skin="deep"] .hxb-pity-bar span {
+  display: block;
+  height: 100%;
+  background: var(--sk-hero-glow, #3fe0c8);
+}
+html[data-skin="deep"] .hxb-done-line { margin: 0.5rem 0 0; font-size: 0.88rem; }
+
+/* the draw, big, along the bottom — this is what the screen is for */
+html[data-skin="deep"] .hxb-actions {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr;
+  gap: 0.6rem;
+  margin-top: 0.2rem;
+}
+html[data-skin="deep"] .hxb-draw {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 0.75rem 0.6rem;
+  border-radius: 14px;
+  border: 1px solid rgba(63, 224, 200, 0.5);
+  background: rgba(63, 224, 200, 0.12);
+  color: inherit;
+  cursor: pointer;
+}
+html[data-skin="deep"] .hxb-draw.is-ten {
+  border-color: var(--sk-deep-lure, #ffd98a);
+  background: color-mix(in srgb, #ffd98a 16%, transparent);
+}
+html[data-skin="deep"] .hxb-draw-n { font-size: 0.95rem; }
+html[data-skin="deep"] .hxb-draw-cost { font-size: 0.78rem; opacity: 0.8; font-variant-numeric: tabular-nums; }
+html[data-skin="deep"] .hxb-draw:disabled { opacity: 0.5; cursor: default; }
+html[data-skin="deep"] .hxb-short { margin: 0.1rem 0 0; font-size: 0.76rem; opacity: 0.75; text-align: center; }
+
+html[data-skin="deep"] .hxb-odds { margin-top: 0.3rem; font-size: 0.72rem; opacity: 0.6; }
+html[data-skin="deep"] .hxb-odds summary { cursor: pointer; }
+html[data-skin="deep"] .hxb-odds p { margin: 0.4rem 0 0; line-height: 1.5; }
+
+/* The Hatchery's door, from the den — a named bar directly under the header
+   rather than a glyph in its corner. As an icon it went unfound: the den's own
+   shelf is pearls and shells, so nothing about it suggests that hats live one
+   tap away. */
+html[data-skin="deep"] .den-hatchery-btn {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  width: calc(100% - 2rem);
+  margin: 0.15rem 1rem 0.4rem;
+  padding: 0.7rem 0.9rem;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--sk-deep-lure, #ffd98a) 45%, transparent);
+  background: linear-gradient(
+    100deg,
+    color-mix(in srgb, var(--sk-deep-lure, #ffd98a) 16%, transparent),
+    rgba(9, 19, 32, 0.7)
+  );
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+html[data-skin="deep"] .den-hatchery-star {
+  font-size: 1.35rem;
+  line-height: 1;
+  color: var(--sk-deep-lure, #ffd98a);
+}
+html[data-skin="deep"] .den-hatchery-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+html[data-skin="deep"] .den-hatchery-title {
+  font-family: var(--font-display, Georgia, serif);
+  font-size: 1.02rem;
+}
+html[data-skin="deep"] .den-hatchery-sub { font-size: 0.72rem; opacity: 0.72; }
+html[data-skin="deep"] .den-hatchery-go { font-size: 1.2rem; opacity: 0.6; }
