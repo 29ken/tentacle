@@ -58,6 +58,15 @@ export interface Celebration {
 export interface Persisted {
   xp: number;
   awarded: string[]; // quest award keys ("YYYY-MM-DD:quest-id")
+  /**
+   * Daily quests cleared, ever — what the purse is paid on (QUEST_GLIMMERS).
+   *
+   * A COUNT rather than a derivation over `awarded`, because that list is
+   * capped at the last hundred keys: deriving from it would quietly un-earn a
+   * player's oldest quests as the cap rolled, and a purse must never shrink.
+   * Monotonic and merged with a max, exactly like `xp` and `bestStreak`.
+   */
+  questsDone: number;
   unlocked: Record<string, string>; // achievement id → ISO unlock date
   totals: LifetimeTotals;
   bestStreak: number;
@@ -77,6 +86,7 @@ function emptyPersisted(): Persisted {
   return {
     xp: 0,
     awarded: [],
+    questsDone: 0,
     unlocked: {},
     totals: emptyTotals(),
     bestStreak: 0,
@@ -102,6 +112,7 @@ export function mergePersisted(a: Persisted, b: Persisted): Persisted {
   return {
     xp: Math.max(a.xp, b.xp),
     awarded: [...new Set([...a.awarded, ...b.awarded])].sort().slice(-MAX_AWARD_KEYS),
+    questsDone: Math.max(a.questsDone, b.questsDone),
     unlocked,
     totals: mergeTotals(a.totals, b.totals),
     bestStreak: Math.max(a.bestStreak, b.bestStreak),
@@ -180,6 +191,7 @@ export function gamifySnapshot(s: Persisted): Persisted {
   return {
     xp: s.xp,
     awarded: s.awarded,
+    questsDone: s.questsDone,
     unlocked: s.unlocked,
     totals: s.totals,
     bestStreak: s.bestStreak,
@@ -246,13 +258,17 @@ export const useGamification = create<GamifyState>((set, get) => ({
         });
     }
 
-    // Daily quests: pay XP exactly once per (day, quest).
+    // Daily quests: pay XP and glimmers exactly once per (day, quest). Only
+    // TODAY's keys are ever re-checked, and today's are the newest in the list,
+    // so the hundred-key cap can never resurrect a quest to be paid twice.
     const awarded = [...s.awarded];
+    let questsDone = s.questsDone;
     for (const q of questProgress(dailyQuests(dayOf(now.toISOString())), runs, now)) {
       if (q.done && !awarded.includes(q.awardKey)) {
         awarded.push(q.awardKey);
         track("practice_completed", { kind: "quest" });
         xp += q.def.xp;
+        questsDone += 1;
         fresh.push({
           kind: "quest",
           title: "Quest complete!",
@@ -283,6 +299,7 @@ export const useGamification = create<GamifyState>((set, get) => ({
       lastSync !== s.lastSync ||
       bestStreak !== s.bestStreak ||
       awarded.length !== s.awarded.length ||
+      questsDone !== s.questsDone ||
       Object.keys(unlocked).length !== Object.keys(s.unlocked).length ||
       freezes !== s.freezes ||
       freezeMonth !== s.freezeMonth ||
@@ -292,6 +309,7 @@ export const useGamification = create<GamifyState>((set, get) => ({
     const next: Persisted = {
       xp,
       awarded: awarded.slice(-MAX_AWARD_KEYS),
+      questsDone,
       unlocked,
       totals,
       bestStreak,
