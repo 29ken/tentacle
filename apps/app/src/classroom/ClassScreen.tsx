@@ -15,8 +15,9 @@
  * works offline" means: Stream, Classwork and People all come back from disk
  * together, and a mutation's returned detail is written straight back through.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { community, type ClassroomDetail } from "../api/community.ts";
+import { markClassSeen } from "./classSeen.ts";
 import type { LibraryScore } from "../api/client.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { useCachedResource } from "../state/resourceCache.ts";
@@ -62,6 +63,14 @@ export function ClassroomScreen({
   const cls = detail.data;
   const setCls = detail.setData;
   const savedCopy = useSavedCopy(detail.error, cls !== undefined);
+
+  // Opening the class is what "seen" means — the card's "new" count measures
+  // from here. Stamped once the detail is in hand, so a load that never landed
+  // doesn't count as having read anything.
+  const loaded = cls !== undefined;
+  useEffect(() => {
+    if (loaded) markClassSeen(classId);
+  }, [classId, loaded]);
 
   const [tab, setTab] = useState<ClassTab>("stream");
   const [renaming, setRenaming] = useState(false);

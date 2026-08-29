@@ -11,7 +11,7 @@
  */
 import { useState } from "react";
 import { createPortal } from "react-dom";
-import { community, type ClassroomSummary } from "../api/community.ts";
+import { community, type ClassroomDetail, type ClassroomSummary } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useCachedResource } from "../state/resourceCache.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
@@ -21,8 +21,12 @@ import {
   ClassAvatar,
   OfflineEmptyNote,
   SavedCopyNote,
+  classKey,
+  localToday,
   useSavedCopy,
 } from "./shared.tsx";
+import { classCardLabel, classCardStatus } from "./classCardStatus.ts";
+import { classSeenAt } from "./classSeen.ts";
 
 export { ClassroomScreen } from "./ClassScreen.tsx";
 
@@ -88,33 +92,7 @@ export function ClassroomsTab({
             c.status === "pending" ? (
               <PendingClassCard key={c.id} token={token} cls={c} onChanged={classes.refresh} />
             ) : (
-              <button key={c.id} className="class-card" onClick={() => onOpen(c.id)}>
-                <span className="class-card-banner">
-                  <span className="class-card-name">{c.name}</span>
-                  <span className="class-card-owner">
-                    {c.role === "teacher" ? "You teach this class" : c.owner.display_name}
-                  </span>
-                </span>
-                <span className="class-card-avatar" aria-hidden="true">
-                  <ClassAvatar name={c.name} size={64} />
-                </span>
-                <span className="class-card-body">
-                  {c.role === "teacher" && (c.pending_count ?? 0) > 0 && (
-                    <span
-                      className="chip"
-                      style={{ background: "var(--accent-community)", color: "#fff", borderColor: "transparent" }}
-                    >
-                      {c.pending_count} {c.pending_count === 1 ? "request" : "requests"}
-                    </span>
-                  )}
-                </span>
-                <span className="class-card-footer">
-                  <span className="hint" style={{ margin: 0 }}>
-                    {c.member_count} {c.member_count === 1 ? "member" : "members"} ·{" "}
-                    {c.assignment_count} {c.assignment_count === 1 ? "assignment" : "assignments"}
-                  </span>
-                </span>
-              </button>
+              <ClassCard key={c.id} token={token} cls={c} onOpen={onOpen} />
             ),
           )}
         </div>
@@ -153,6 +131,66 @@ export function ClassroomsTab({
         />
       )}
     </>
+  );
+}
+
+/**
+ * One openable class. Beyond its name the card reads the class's own detail —
+ * the same cached, durable record the class screen paints from — to say what's
+ * due this week and what's new since the class was last opened, so the board is
+ * a status, not just a doorway. The fetch is shared with the class screen (one
+ * key, one TTL), so opening the class afterwards paints from a fresh cache.
+ */
+function ClassCard({
+  token,
+  cls,
+  onOpen,
+}: {
+  token: string;
+  cls: ClassroomSummary;
+  onOpen: (id: number) => void;
+}) {
+  const detail = useCachedResource<ClassroomDetail>(
+    classKey(cls.id),
+    () => community.getClassroom(token, cls.id),
+    { persist: true },
+  );
+  const status = classCardStatus(detail.data, localToday(), classSeenAt(cls.id));
+  const label = classCardLabel(status);
+  // Something unseen gets the accent (like a teacher's waiting requests); work
+  // that's merely due is a plain chip — a reminder, not an alert.
+  const alert = { background: "var(--accent-community)", color: "#fff", borderColor: "transparent" };
+  return (
+    <button className="class-card" onClick={() => onOpen(cls.id)}>
+      <span className="class-card-banner">
+        <span className="class-card-name">{cls.name}</span>
+        <span className="class-card-owner">
+          {cls.role === "teacher" ? "You teach this class" : cls.owner.display_name}
+        </span>
+      </span>
+      <span className="class-card-avatar" aria-hidden="true">
+        <ClassAvatar name={cls.name} size={64} />
+      </span>
+      <span className="class-card-body">
+        {cls.role === "teacher" && (cls.pending_count ?? 0) > 0 && (
+          <span className="chip" style={alert}>
+            {cls.pending_count} {cls.pending_count === 1 ? "request" : "requests"}
+          </span>
+        )}
+        {label && (
+          <span className="chip" style={status.fresh > 0 ? alert : undefined}>
+            {status.fresh > 0 ? "● " : ""}
+            {label}
+          </span>
+        )}
+      </span>
+      <span className="class-card-footer">
+        <span className="hint" style={{ margin: 0 }}>
+          {cls.member_count} {cls.member_count === 1 ? "member" : "members"} ·{" "}
+          {cls.assignment_count} {cls.assignment_count === 1 ? "assignment" : "assignments"}
+        </span>
+      </span>
+    </button>
   );
 }
 
