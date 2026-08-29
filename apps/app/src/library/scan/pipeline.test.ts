@@ -9,6 +9,7 @@ import {
   type JpegEncoder,
 } from "./pipeline.ts";
 import { pdfPageBox } from "./pdfEncode.ts";
+import { pixelDiff } from "./pixelDiff.ts";
 import { applyHomography, outputSizeFor, solveHomography } from "./perspective.ts";
 
 /** A plain grey image — the pixels are irrelevant here; every assertion is about
@@ -515,7 +516,7 @@ describe("processedPage / ScanProcessing", () => {
     const img = musicPhoto(320, 240, 1.2);
     const a = processedPage(img, rectQuad(320, 240), 320, 240);
     const b = processedPage(img, rectQuad(320, 240), 320, 240, { enhance: "original" });
-    expect(a.data).toEqual(b.data);
+    expect(pixelDiff(a.data, b.data)).toBe("");
   });
 
   it("deskew leaves an undecided page bit-identical to deskew:false", () => {
@@ -524,7 +525,7 @@ describe("processedPage / ScanProcessing", () => {
     const img = image(320, 240);
     const off = processedPage(img, rectQuad(320, 240), 320, 240, {});
     const on = processedPage(img, rectQuad(320, 240), 320, 240, { deskew: true });
-    expect(on.data).toEqual(off.data);
+    expect(pixelDiff(on.data, off.data)).toBe("");
   });
 
   it("deskew + document enhance turns the lamp-lit skewed photo into a level white scan", () => {

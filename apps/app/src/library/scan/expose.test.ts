@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RgbaImage } from "./geom.ts";
 import { exposeForPaper, paperGain } from "./expose.ts";
+import { pixelDiff } from "./pixelDiff.ts";
 
 function makeImage(width: number, height: number, at: (x: number, y: number) => [number, number, number]): RgbaImage {
   const data = new Uint8ClampedArray(width * height * 4);
@@ -43,7 +44,7 @@ describe("exposeForPaper", () => {
     const img = underexposedPage(232);
     const before = img.data.slice();
     expect(exposeForPaper(img)).toBe(1);
-    expect(img.data).toEqual(before);
+    expect(pixelDiff(img.data, before)).toBe("");
   });
 
   it("preserves hue: a red stamp stays red, scaled not shifted", () => {
@@ -83,6 +84,6 @@ describe("exposeForPaper", () => {
     const img = underexposedPage(140);
     const before = img.data.slice();
     expect(paperGain(img)).toBeGreaterThan(1.4);
-    expect(img.data).toEqual(before);
+    expect(pixelDiff(img.data, before)).toBe("");
   });
 });
