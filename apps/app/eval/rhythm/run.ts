@@ -16,9 +16,15 @@
  *       Replay rhythm bundles exported from the app (Play live → Save rhythm
  *       data) with current — or overridden — constants. This is how one phone
  *       session becomes an endlessly re-tunable corpus.
+ *
+ *   synth <manifest.json> [--set key=val ...]
+ *       Grade synthetic takes minted by the server's scripts/rhythm_matrix.py
+ *       on their KNOWN click grid (no tempo fit — the app grades against its
+ *       own metronome). One `@@{json}` line per take, for the Python driver.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import {
+  CUE_DELAY_MS,
   clockCorrectionMs,
   detectOnsets,
   matchOnsetTimings,
@@ -26,9 +32,11 @@ import {
   DEFAULT_ONSET_CONFIG,
   type Onset,
   type OnsetConfig,
+  type OnsetCue,
   type RawFrame,
 } from "../../src/live/onsets.ts";
-import { summarizeTiming } from "../../src/live/liveMetrics.ts";
+import { MIN_RHYTHM_COVERAGE, summarizeTiming } from "../../src/live/liveMetrics.ts";
+import { timingCredit } from "../../src/scoring/grade.ts";
 import type { PlayTimeline } from "../../src/live/timeline.ts";
 import { decodeAudio, framesFromSamples, msFramesToBeats } from "./pipeline.ts";
 import { parseScore, toTimeline } from "./musicxml.ts";
@@ -281,6 +289,135 @@ function cmdMkBundle(audio: string, scorePath: string, out: string) {
   console.log(`wrote ${out} (bpm=${fit.bpm})`);
 }
 
+interface SynthVariant {
+  name: string;
+  wav: string;
+  bpm: number;
+  /** Audio-ms of the grid's beat 0 (the count-in ends here). */
+  t0Ms: number;
+  countInBeats: number;
+  beatsPerMeasure: number;
+  a4?: number;
+  timeline: PlayTimeline["notes"];
+  /** True onset offset vs the click grid per timeline note (null = rest). */
+  truthAbsMs: (number | null)[];
+}
+
+/** Which onset each timed note was matched to, by re-deriving the matcher's
+ *  arithmetic (the matcher only returns numbers). Cue per note, null if untimed. */
+function attributeCues(
+  tl: PlayTimeline,
+  onsets: readonly Onset[],
+  timings: readonly (number | null)[],
+  clockMs: number,
+  cueDelay: Readonly<Record<OnsetCue, number>>,
+): (OnsetCue | null)[] {
+  const beatMs = 60000 / tl.bpm;
+  let cursor = 0;
+  return tl.notes.map((n, i) => {
+    const t = timings[i];
+    if (t == null) return null;
+    for (let j = cursor; j < onsets.length; j++) {
+      const off = onsets[j].beat * beatMs - n.beatStart * beatMs - cueDelay[onsets[j].cue] - clockMs;
+      if (Math.abs(Math.round(off) - t) < 1) {
+        cursor = j; // chord siblings share the onset, so don't advance past it
+        return onsets[j].cue;
+      }
+    }
+    return null;
+  });
+}
+
+function gradeSynthTake(v: SynthVariant, cfg: Partial<OnsetConfig>, cueDelay: Readonly<Record<OnsetCue, number>>) {
+  const { frames } = loadAudioFrames(v.wav);
+  const beatMs = 60000 / v.bpm;
+  const beatFrames = msFramesToBeats(frames, v.bpm, v.t0Ms);
+  const tl: PlayTimeline = {
+    title: v.name, bpm: v.bpm, notes: v.timeline,
+    totalBeats: v.timeline.reduce((mx, n) => Math.max(mx, n.beatStart + n.durationBeats), 0),
+    beatsPerMeasure: v.beatsPerMeasure, pickupBeats: 0,
+  };
+  const onsets = detectOnsets(beatFrames, cfg);
+  const click = measureClickOffsetMs(beatFrames, v.countInBeats, beatMs);
+  const clock = clockCorrectionMs(click);
+  const timings = matchOnsetTimings(tl, v.a4 ?? 440, onsets, clock, cueDelay);
+  const cues = attributeCues(tl, onsets, timings, clock, cueDelay);
+  const playable = tl.notes.map((n, i) => (n.isRest ? -1 : i)).filter((i) => i >= 0);
+  const timed = playable.map((i) => timings[i]).filter((t): t is number => t != null);
+  // Mirrors liveParts: every synthetic note sounds, so heard == playable.
+  const covered = timed.length / playable.length >= MIN_RHYTHM_COVERAGE;
+  const rhythm =
+    timed.length && covered
+      ? Math.round((timed.reduce((s, t) => s + timingCredit(t), 0) / timed.length) * 10) / 10
+      : null;
+  const summary = summarizeTiming(timings, tl.notes.map((n) => n.beatStart));
+  return { tl, onsets, click, clock, timings, cues, playable, timed, rhythm, summary };
+}
+
+/**
+ * Grade synthetic takes from a manifest (the server's scripts/rhythm_matrix.py
+ * mints them from tests/synth with by-construction timing truth). The audio is
+ * re-stamped onto the KNOWN click grid — no `fitGrid`, because the app never
+ * fits: it grades against its own metronome — and run through the full chain
+ * (detectOnsets → count-in clock → matchOnsetTimings → liveParts' rhythm). One
+ * `@@` JSON line per take so the driver can pair it with the server's grade of
+ * the same audio.
+ *
+ * `--calibrate <name>`: CUE_DELAY_MS is the PHONE's per-cue lag (real bow
+ * transitions, a real mic). Synthetic notes change pitch in one sample and
+ * attack in 20 ms, so each cue sits at its own distance from the truth here.
+ * The named take (played exactly on the click) measures that distance per cue
+ * and every take is then graded with the measured delays — the same procedure
+ * that produced the phone constants, applied to this pipeline. Both sets are
+ * reported so the difference is visible, not hidden.
+ */
+function cmdSynth(manifestPath: string, cfg: Partial<OnsetConfig>, calibrate: string | null) {
+  const m = JSON.parse(readFileSync(manifestPath, "utf8")) as { variants: SynthVariant[] };
+  let cueDelay: Readonly<Record<OnsetCue, number>> = CUE_DELAY_MS;
+  if (calibrate) {
+    const ref = m.variants.find((v) => v.name === calibrate);
+    if (!ref) throw new Error(`--calibrate: no take named ${calibrate} in the manifest`);
+    const r = gradeSynthTake(ref, cfg, CUE_DELAY_MS);
+    const raw: Record<OnsetCue, number[]> = { attack: [], pitch: [], reattack: [] };
+    r.timings.forEach((t, i) => {
+      const cue = r.cues[i];
+      const truth = ref.truthAbsMs[i];
+      if (t == null || cue == null || truth == null) return;
+      // Undo the phone constant + clock to get where this cue REALLY fired.
+      raw[cue].push(t + CUE_DELAY_MS[cue] + r.clock - truth);
+    });
+    const med = (xs: number[]) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
+    const measured = { ...CUE_DELAY_MS };
+    for (const cue of Object.keys(raw) as OnsetCue[]) {
+      if (raw[cue].length >= 3) measured[cue] = Math.round(med(raw[cue]));
+    }
+    cueDelay = measured;
+    console.log("@@" + JSON.stringify({
+      calibration: { phone: CUE_DELAY_MS, synthetic: measured,
+        samples: Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, v.length])) },
+    }));
+  }
+  for (const v of m.variants) {
+    const r = gradeSynthTake(v, cfg, cueDelay);
+    console.log(
+      "@@" +
+        JSON.stringify({
+          name: v.name,
+          playable: r.playable.length,
+          timed: r.timed.length,
+          rhythm: r.rhythm,
+          clickMs: r.click,
+          clockMs: r.clock,
+          onsets: r.onsets.length,
+          onsetCues: r.onsets.map((o) => o.cue),
+          timings: r.timings,
+          cues: r.cues,
+          summary: r.summary,
+        }),
+    );
+  }
+}
+
 const argv = process.argv.slice(2);
 const cmd = argv[0];
 const flag = (name: string) => {
@@ -295,7 +432,8 @@ else if (cmd === "shift") cmdShift(argv[1], flag("exp") as "late150" | "alt120" 
 else if (cmd === "sweep") cmdSweep(argv[1], flag("score"));
 else if (cmd === "bundle") cmdBundle(argv.slice(1).filter((a) => a.endsWith(".json")), overrides, verbose);
 else if (cmd === "mkbundle") cmdMkBundle(argv[1], flag("score")!, flag("out") ?? "out.json");
+else if (cmd === "synth") cmdSynth(argv[1], overrides, flag("calibrate"));
 else {
-  console.log("usage: run.sh baseline|shift|sweep|bundle ... (see header of run.ts)");
+  console.log("usage: run.sh baseline|shift|sweep|bundle|synth ... (see header of run.ts)");
   process.exit(1);
 }
