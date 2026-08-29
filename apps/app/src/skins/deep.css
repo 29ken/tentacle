@@ -2933,6 +2933,23 @@ html[data-skin="deep"] .studio {
    is still coming — so the commit rules are deliberately louder than the open
    rules that follow them. There is no beat anywhere in here that shows one tier
    and resolves to another. */
+/* ONE MEASURE for every fixed-size piece of the cinematic.
+   Each of these used to be `min(<n>vw, <px>)`: a cap in device pixels, chosen
+   on a phone, that a tablet then never exceeded — so the egg stayed 178px in
+   the middle of a 1194x834 iPad, and the whole screen read as a phone screen
+   left running on the wrong device. Two changes fix that class of bug:
+     · vMIN, not vw — the short side is what a centred cinematic is actually
+       bounded by, so nothing can overflow when the device turns landscape;
+     · caps that are roughly twice the phone value, so a tablet grows into its
+       screen instead of stopping at a phone's ceiling.
+   The floors and the phone-size values are unchanged by construction: on a
+   390x844 phone 46vmin is 179px, which is what min(46vw, 178px) already gave. */
+html[data-skin="deep"] {
+  /* NOT --hx-egg: HatcheryRun sets that one inline, per reveal, to the
+     shell's own url(). A width reading it computes to nothing. */
+  --hx-shell: clamp(150px, 46vmin, 340px);
+  --hx-ray-w: clamp(26px, 6.7vmin, 48px);
+}
 html[data-skin="deep"] .hx {
   position: fixed;
   inset: 0;
@@ -2951,7 +2968,8 @@ html[data-skin="deep"] .hx {
   /* safe center: a tall door on a short phone must still scroll to its top */
   justify-content: safe center;
   gap: 0.5rem;
-  padding: calc(env(safe-area-inset-top) + 2.6rem) 1.25rem calc(env(safe-area-inset-bottom) + 1rem);
+  padding: calc(env(safe-area-inset-top) + 2.6rem) clamp(1.25rem, 3vw, 2.5rem)
+    calc(env(safe-area-inset-bottom) + 1rem);
   background: radial-gradient(120% 90% at 50% 42%, #0b1a2a 0%, #04080f 68%);
   /* NOT --md-on-surface: The Deep by day is bright water and sets that token to
      a dark ink (#12262b, :33). This overlay paints its own dark water in every
@@ -3023,7 +3041,7 @@ html[data-skin="deep"] .hx-egg-wrap {
   position: relative;
   display: grid;
   place-items: center;
-  width: min(46vw, 178px);
+  width: var(--hx-shell);
   aspect-ratio: 419 / 560;
 }
 /* Isolation lives on .hx-half, NOT here. Each half already isolates so its own
@@ -3243,7 +3261,7 @@ html[data-skin="deep"] .hx-pillar {
   left: 50%;
   top: 0;
   bottom: 0;
-  width: min(38vw, 190px);
+  width: min(46vw, calc(var(--hx-shell) * 1.29));
   translate: -50% 0;
   background: linear-gradient(to top, transparent, var(--hx-color) 42%, transparent);
   filter: blur(16px);
@@ -3266,9 +3284,10 @@ html[data-skin="deep"] .hx-rays {
 }
 html[data-skin="deep"] .hx-ray {
   position: absolute;
-  left: -9px;
+  /* half its own width, whatever the screen made that */
+  left: calc(var(--hx-ray-w) / -2);
   bottom: 0;
-  width: 18px;
+  width: var(--hx-ray-w);
   height: 62vh;
   /* wide where it leaves the egg, nothing by the tip — a rectangle of even
      width reads as a drawn line, not as light */
@@ -3290,7 +3309,7 @@ html[data-skin="deep"] .hx-prize {
   position: fixed;
   left: 50%;
   top: 50%;
-  width: min(46vw, 190px);
+  width: var(--hx-shell);
   animation: hx-prize-rise var(--hx-rise) var(--emph-decel, cubic-bezier(0.2, 0, 0, 1)) both;
   filter: drop-shadow(0 0 52px var(--hx-color)) drop-shadow(0 16px 16px rgba(0, 0, 0, 0.75));
   pointer-events: none;
@@ -3340,8 +3359,8 @@ html[data-skin="deep"] .hx-tier {
   color: var(--hx-color);
 }
 html[data-skin="deep"] .hx-thumb {
-  width: min(42vw, 170px);
-  height: min(42vw, 170px);
+  width: clamp(140px, 42vmin, 300px);
+  height: clamp(140px, 42vmin, 300px);
   object-fit: contain;
   filter: drop-shadow(0 0 26px color-mix(in srgb, var(--hx-color) 55%, transparent));
 }
@@ -3350,7 +3369,7 @@ html[data-skin="deep"] .hx-thumb {
    hatchling does. This is a hero shot, so the floor is generous. */
 html[data-skin="deep"] .hx-inky {
   position: relative;
-  width: max(96px, calc(clamp(130px, 38vw, 220px) * var(--inky-scale, 1)));
+  width: max(96px, calc(clamp(130px, 38vmin, 340px) * var(--inky-scale, 1)));
   filter: drop-shadow(0 0 30px color-mix(in srgb, var(--hx-color) 45%, transparent))
     drop-shadow(0 10px 16px rgba(0, 0, 0, 0.6));
   animation: cer-bounce 900ms var(--spring) 1;
@@ -3358,8 +3377,8 @@ html[data-skin="deep"] .hx-inky {
 }
 html[data-skin="deep"] .hx-swatch {
   display: inline-block;
-  width: 84px;
-  height: 84px;
+  width: clamp(84px, 20vmin, 150px);
+  height: clamp(84px, 20vmin, 150px);
   border-radius: 50%;
   border: 2px solid rgba(255, 255, 255, 0.35);
 }
@@ -3402,7 +3421,7 @@ html[data-skin="deep"] .hx-aura {
     radial-gradient(120% 90% at 50% 45%, #0b1a2a 0%, #04080f 70%);
 }
 html[data-skin="deep"] .hx-aura-cell {
-  width: min(14vw, 62px);
+  width: clamp(44px, 14vmin, 104px);
   aspect-ratio: 419 / 560;
   border-radius: 50% 50% 46% 46% / 60% 60% 40% 40%;
   background: color-mix(in srgb, var(--hx-color) 26%, #0d1b2a);
@@ -3436,12 +3455,14 @@ html[data-skin="deep"] .hx-summary-title {
 }
 html[data-skin="deep"] .hx-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(clamp(84px, 12vmin, 132px), 1fr));
   gap: 0.55rem;
   list-style: none;
   padding: 0;
   margin: 0;
-  width: min(94vw, 460px);
+  /* the inner clamp is the tablet's allowance; the outer min keeps a phone
+     at the 94vw it always had */
+  width: min(94vw, clamp(460px, 70vmin, 880px));
 }
 html[data-skin="deep"] .hx-cell {
   border-radius: 12px;
@@ -3460,8 +3481,12 @@ html[data-skin="deep"] .hx-cell button {
   color: inherit;
   cursor: pointer;
 }
-html[data-skin="deep"] .hx-cell img { width: 46px; height: 46px; object-fit: contain; }
-html[data-skin="deep"] .hx-cell .hx-swatch { width: 40px; height: 40px; }
+html[data-skin="deep"] .hx-cell img {
+  width: clamp(46px, 8vmin, 84px);
+  height: clamp(46px, 8vmin, 84px);
+  object-fit: contain;
+}
+html[data-skin="deep"] .hx-cell .hx-swatch { width: clamp(40px, 7vmin, 76px); height: clamp(40px, 7vmin, 76px); }
 html[data-skin="deep"] .hx-cell-name { font-size: 0.72rem; }
 html[data-skin="deep"] .hx-summary-note { font-size: 0.8rem; opacity: 0.7; margin: 0; }
 html[data-skin="deep"] .hx-summary-actions { display: flex; gap: 0.6rem; margin-top: 0.4rem; }
@@ -4401,7 +4426,7 @@ html[data-skin="deep"] .hx-wave {
   position: absolute;
   left: 50%;
   top: calc(50% - 5px);              /* the seam, 48% of the shell's height */
-  width: min(46vw, 178px);
+  width: var(--hx-shell);            /* the ring IS the shell's edge */
   aspect-ratio: 1;
   translate: -50% -50%;
   border-radius: 50%;
@@ -4438,8 +4463,8 @@ html[data-skin="deep"] .hx-flash {
 
 html[data-skin="deep"] .hx-rays { position: absolute; }   /* was fixed */
 html[data-skin="deep"] .hx-ray {
-  left: -13px;                        /* was -9 */
-  width: 26px;                        /* was 18 — the mask ramp needs room */
+  left: calc(var(--hx-ray-w) / -2);   /* was -13 */
+  width: var(--hx-ray-w);             /* 26px on a phone — the mask ramp needs room */
   /* GONE: filter: blur(4px).
      The background is linear-gradient(to top, color 0%, color 42%, transparent),
      so the TIP is already soft. The blur only ever softened the two long
@@ -4472,7 +4497,9 @@ html[data-skin="deep"] .hx-ray {
 
 html[data-skin="deep"] .hx-pillar {
   position: absolute;                 /* was fixed */
-  width: min(46vw, 230px);            /* was min(38vw, 190px) — the mask eats 60% */
+  /* the mask eats 60%, so the pillar runs 1.29x the shell — but the 46vw
+     term stays: on a phone THAT is what binds (179px, not the cap) */
+  width: min(46vw, calc(var(--hx-shell) * 1.29));
   /* GONE: filter: blur(16px). The vertical softness was always in the
      gradient; the full-height gaussian only ever softened the left and right
      edges, which a horizontal mask plus three more stops does for free. */
@@ -4564,7 +4591,7 @@ html[data-skin="deep"] .hx-prize {
   position: absolute;                 /* was fixed */
   left: 50%;
   top: 50%;
-  width: min(46vw, 190px);
+  width: var(--hx-shell);             /* what it just came out of */
   filter: drop-shadow(0 0 46px var(--hx-color)) drop-shadow(0 16px 16px rgba(0, 0, 0, 0.75));
   /* deep.css:676-691, marked do-not-delete: iOS gives the ANIMATED element a
      compositing layer the size of its own box and then CLIPS THE FILTER TO IT.
@@ -4606,7 +4633,7 @@ html[data-skin="deep"] .hx-prize > .hx-swatch {
 html[data-skin="deep"] .hx-prize-halo {
   position: absolute;
   left: 50%; top: 50%;
-  width: min(60vw, 250px);
+  width: calc(var(--hx-shell) * 1.3); /* 233px on a phone */
   aspect-ratio: 1;
   translate: -50% -50%;
   border-radius: 50%;
@@ -4850,3 +4877,153 @@ html[data-skin="deep"] .hxb-odds-table {
 }
 html[data-skin="deep"] .hxb-odds-table td { padding: 1px 0; }
 html[data-skin="deep"] .hxb-odds-table td:last-child { text-align: right; }
+
+/* ---- the Hatchery on a screen bigger than a phone -----------------------
+   The Hatchery is a full-screen overlay, but everything inside it was capped
+   at phone measures — a 34rem column, a 68px rail, an egg that stopped at
+   178px — so an iPad showed a phone's Hatchery floating in the middle of a
+   sheet of water: 46% of the width and 60% of the height in landscape.
+
+   Three passes, and they stack:
+     1 · SHAPE, at any height: the door fills the width and the height it is
+         given, and the splash absorbs the slack.
+     2 · SIZE, only when the screen is also tall enough to spend it: type and
+         controls step up to tablet scale.
+     3 · LAYOUT, on a wide screen: the rail, a full-height splash and the
+         numbers beside it — the shape the gacha screens this door answers to
+         were drawn for.
+   Splitting 1 from 2 is what keeps a LANDSCAPE PHONE honest: 932x430 passes
+   the width test and the layout suits it, but tablet type on a 430px-tall
+   screen pushed the draw buttons off the bottom. */
+@media (min-width: 700px) {
+  /* The door fills the height it is given rather than floating centred in it:
+     `.hx` is a column flex, so one grow on the door and one on the splash send
+     every spare pixel to the banner art. Centring is right on a phone, where
+     the content is nearly as tall as the screen; on a tablet it left a third of
+     the water empty above the purse and another third below the odds. */
+  html[data-skin="deep"] .hxb {
+    flex: 1 1 auto;
+    width: 100%;
+    max-width: min(46rem, 92vw);
+    gap: 0.8rem;
+  }
+  /* stretch, not the base rule's `start`: the panel has to be as tall as the
+     body for the splash inside it to have anything to grow into */
+  html[data-skin="deep"] .hxb-body { flex: 1 1 auto; min-height: 0; align-items: stretch; }
+  html[data-skin="deep"] .hxb-main { display: flex; flex-direction: column; }
+  html[data-skin="deep"] .hxb-art { flex: 1 1 auto; min-height: clamp(160px, 30vh, 360px); }
+  /* Centred rather than bled off the corner. The phone's splash is a wide
+     band, where an egg cropped by the corner reads as depth; a panel this tall
+     crops it through its own middle instead, which reads as a broken image.
+     max-height is what keeps it whole in the short wide panel a landscape
+     phone gets: on a replaced element it scales the width down with it rather
+     than squashing. */
+  html[data-skin="deep"] .hxb-egg {
+    top: 50%;
+    right: 4%;
+    bottom: auto;
+    width: min(54%, 46vh);
+    max-height: 86%;
+    translate: 0 -50%;
+  }
+}
+
+/* 2 · the size step. Height is in the query on purpose — see above.
+   `--ui-scale` (styles.css) already grows the rem layer 6% at this width, so
+   what is left here is the handful of sizes set in px or in rem by hand. */
+@media (min-width: 700px) and (min-height: 640px) {
+  html[data-skin="deep"] .hxb-h1 { font-size: 2rem; }
+  html[data-skin="deep"] .hxb-purse { padding: 0.4rem 1rem; font-size: 1.12rem; }
+  html[data-skin="deep"] .hxb-body { grid-template-columns: 92px 1fr; gap: 0.9rem; }
+  html[data-skin="deep"] .hxb-tile { padding: 0.7rem 0.3rem; border-radius: 16px; }
+  html[data-skin="deep"] .hxb-tile img,
+  html[data-skin="deep"] .hxb-tile .hx-swatch { width: 54px; height: 54px; }
+  html[data-skin="deep"] .hxb-tile-name { font-size: 0.72rem; }
+  html[data-skin="deep"] .hxb-art { padding: 1.2rem; border-radius: 20px; }
+  html[data-skin="deep"] .hxb-name { font-size: 2.3rem; }
+  html[data-skin="deep"] .hxb-slots { font-size: 0.92rem; }
+  html[data-skin="deep"] .hxb-feat { border-radius: 12px; }
+  html[data-skin="deep"] .hxb-count { font-size: 1rem; }
+  html[data-skin="deep"] .hxb-chip { padding: 0.24rem 0.7rem; font-size: 0.84rem; }
+  html[data-skin="deep"] .hxb-pity-row { min-height: 40px; }
+  html[data-skin="deep"] .hxb-pity-row .hxb-pity { font-size: 0.88rem; }
+  html[data-skin="deep"] .hxb-actions { gap: 0.9rem; }
+  html[data-skin="deep"] .hxb-draw { padding: 1.05rem 0.8rem; border-radius: 18px; }
+  html[data-skin="deep"] .hxb-draw-n { font-size: 1.2rem; }
+  html[data-skin="deep"] .hxb-draw-cost { font-size: 0.92rem; }
+  html[data-skin="deep"] .hxb-odds { font-size: 0.84rem; }
+
+  /* the run, at the size of the door it came from */
+  html[data-skin="deep"] .hx-name { font-size: 1.9rem; }
+  html[data-skin="deep"] .hx-tier { font-size: 0.86rem; }
+  html[data-skin="deep"] .hx-slot,
+  html[data-skin="deep"] .hx-new,
+  html[data-skin="deep"] .hx-pity { font-size: 0.95rem; }
+  html[data-skin="deep"] .hx-card { padding: 2rem 2.6rem 1.6rem; border-radius: 26px; }
+  html[data-skin="deep"] .hx-summary-title { font-size: 1.6rem; }
+  html[data-skin="deep"] .hx-cell-name { font-size: 0.82rem; }
+  html[data-skin="deep"] .hx-done { padding: 0.85rem 1.5rem; font-size: 1.05rem; }
+}
+
+/* 3 · the door, laid out for a wide screen.
+   `.hxb-body` becomes `display: contents` so the rail and the panel lift into
+   the door's own grid — it is a plain div with no role, unlike `.hxb-main`
+   (role="tabpanel", the target of every tile's aria-controls), which stays a
+   real box and gets its own two-column grid inside.
+
+   The title and the purse deliberately share row 1: the h1 is left-aligned
+   text and `.hxb-top` right-aligns the purse, so one row holds both and the
+   header stops costing two. */
+@media (min-width: 900px) and (orientation: landscape) {
+  /* the 2.6rem the phone reserves above the door is for the ✕ sitting on its
+     own line; here the title clears the ✕ sideways instead, which is 32px of
+     height back — the difference between a landscape phone scrolling and not */
+  html[data-skin="deep"] .hx { padding-top: calc(env(safe-area-inset-top) + 0.6rem); }
+  html[data-skin="deep"] .hxb-h1 { padding-left: 2.6rem; }
+  html[data-skin="deep"] .hxb {
+    display: grid;
+    max-width: min(78rem, 96vw);
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
+    column-gap: 1.2rem;
+    row-gap: 0.7rem;
+  }
+  html[data-skin="deep"] .hxb-top,
+  html[data-skin="deep"] .hxb-h1 { grid-column: 1 / -1; grid-row: 1; align-self: center; }
+  html[data-skin="deep"] .hxb-h1 { margin: 0; }
+
+  html[data-skin="deep"] .hxb-body { display: contents; }
+  html[data-skin="deep"] .hxb-rail { grid-column: 1; grid-row: 2 / span 3; }
+  html[data-skin="deep"] .hxb-main {
+    grid-column: 2;
+    grid-row: 2;
+    display: grid;
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+    /* rows 1 and 5 are spacers: they centre the three blocks of the right-hand
+       column against the splash beside them, which is what stops a tall screen
+       from opening a hole between the chips and the guarantee bar. The blocks
+       are siblings, so a wrapper would mean touching the door's DOM for a
+       layout only this width ever sees. */
+    grid-template-rows: minmax(0, 1fr) auto auto auto minmax(0, 1fr);
+    column-gap: 1.2rem;
+  }
+  /* the splash owns the height it is given; the floor follows the viewport so
+     a landscape phone is not asked for 260px it does not have */
+  html[data-skin="deep"] .hxb-art {
+    grid-column: 1;
+    grid-row: 1 / -1;
+    min-height: min(260px, 40vh);
+    height: 100%;
+  }
+  html[data-skin="deep"] .hxb-name { font-size: 2.7rem; }
+  html[data-skin="deep"] .hxb-row { grid-column: 2; grid-row: 2; margin-top: 0; }
+  html[data-skin="deep"] .hxb-row .hxb-count { align-self: start; }
+  html[data-skin="deep"] .hxb-chips { grid-column: 2; grid-row: 3; }
+  html[data-skin="deep"] .hxb-pity-row { grid-column: 2; grid-row: 4; }
+  html[data-skin="deep"] .hxb-actions { grid-column: 2; grid-row: 3; margin-top: 0; }
+  html[data-skin="deep"] .hxb-odds { grid-column: 2; grid-row: 4; margin-top: 0; }
+
+  /* eight in a row across a third of the screen is a strip of stamps; two rows
+     of four are the size the tiles are drawn at */
+  html[data-skin="deep"] .hxb-row .hxb-featured { grid-template-columns: repeat(4, 1fr); }
+}
