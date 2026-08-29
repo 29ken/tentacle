@@ -6,6 +6,19 @@ import { discardCanvas, discardCanvasesIn } from "./canvasMemory.ts";
 import { askSheetName } from "./nameOnSave.ts";
 import { PageOrganizer, type PageOp } from "./reader/PageOrganizer.tsx";
 import { marksForCopy } from "./reader/copyMarks.ts";
+import {
+  composePlans,
+  cropFitScale,
+  cropRenderBox,
+  identityPlan,
+  isIdentityPlan,
+  keptSize,
+  planFor,
+  planSignature,
+  remapBookmarks,
+  savePlan,
+  type PlanPage,
+} from "./reader/pagePlan.ts";
 import { pushMarks } from "../api/marks.ts";
 import { accountScope } from "../state/accountScope.ts";
 import { useLibraryFolders } from "../state/useLibraryFolders.ts";
@@ -609,7 +622,46 @@ export function PdfReader({
   // so renderPage can bump the LRU and the build pass can decide whether the surviving rasters
   // are still valid for the current layout. Null until the load effect resolves.
   const entryRef = useRef<ReaderCacheEntry | null>(null);
+  /**
+   * How many pages the reader SHOWS. That is the arrangement's length when this scan has one
+   * (see `plan`), not the file's page count — every page number in this component, in the
+   * filmstrip, in the bookmarks and in the "3 / 12" counter is a DISPLAY page.
+   */
   const [numPages, setNumPages] = useState(0);
+  /**
+   * How this scan is arranged — reordered, duplicated, trimmed — or null for "as scanned".
+   *
+   * The file on disk is never rewritten (see `reader/pagePlan.ts` for why: its id is the hash
+   * of its own bytes, and seven stores hang off that id). Only the handful of places that ask
+   * pdf.js for a page translate, through `srcOf`; marks stay keyed to the page of the FILE
+   * they were drawn on, so no arrangement can move or destroy a marking.
+   */
+  const [plan, setPlan] = useState<PlanPage[] | null>(null);
+  /** The live plan for the synchronous render/pointer paths, which cannot wait for a render. */
+  const planRef = useRef<PlanPage[] | null>(null);
+  planRef.current = plan;
+  /** Pages the FILE has — the ceiling every plan is resolved against. */
+  const sourcePagesRef = useRef(0);
+  /** The file's page (1-based) and crop behind display page `n` (1-based). */
+  const viewOf = (n: number): PlanPage => planRef.current?.[n - 1] ?? { src: n };
+  /** The file's page behind display page `n` — what every `doc.getPage` call must ask for. */
+  const srcOf = (n: number): number => viewOf(n).src;
+  /** 0-based, for the mark document: `Anchor.page` is a page of the FILE. */
+  const srcIndexOf = (displayIndex: number): number => srcOf(displayIndex + 1) - 1;
+  /**
+   * Take up this scan's stored arrangement, now that the file's page count is known.
+   *
+   * The ref is written BEFORE the state: the layout effect and the render jobs it starts read
+   * `planRef` synchronously, and a build that ran against "no arrangement" would ask pdf.js
+   * for the wrong pages and cache them under the arrangement's key.
+   */
+  const adoptPlan = (sourceCount: number): void => {
+    sourcePagesRef.current = sourceCount;
+    const arranged = planFor(importId, sourceCount);
+    planRef.current = arranged;
+    setPlan(arranged);
+    setNumPages(arranged ? arranged.length : sourceCount);
+  };
   const [page, setPage] = useState(1);
   // Last known page. Only a fallback for before the layout has been measured —
   // everything that matters reads currentPage(), which is derived from live scroll.
@@ -1006,7 +1058,12 @@ export function PdfReader({
    */
   const liveStrokeRef = useRef<{
     pointerId: number;
+    /** The page of the FILE the ink belongs to — what its anchor is written against. */
     page: number;
+    /** The DISPLAY page it is being drawn on: which overlay owns the live `<path>`, and the
+     *  identity a move must match. An arrangement can show one page of the file twice, and a
+     *  stroke started on one of those copies must not be extended by a move over the other. */
+    display: number;
     points: MarkPt[];
     /** Per-point pressure, aligned with `points` — populated for every stroke, used only when the
      *  captured tool is the fountain pen. */
@@ -1142,6 +1199,54 @@ export function PdfReader({
     () => new Set(Array.from(marksByPage.keys(), (p) => p + 1)),
     [marksByPage],
   );
+  /**
+   * The same set in DISPLAY pages — what the organizer's gallery is numbered in.
+   *
+   * `markedPages` counts pages of the FILE, and on an arranged sheet those are two different
+   * numberings: the organizer would badge the wrong tiles and, worse, decide whether to ask
+   * "duplicate with or without annotations?" about the wrong page. A page the arrangement
+   * already shows clean has no marks to speak of, whatever the file holds.
+   */
+  const markedDisplayPages = useMemo(() => {
+    const out = new Set<number>();
+    const shown = plan?.length ?? numPages;
+    for (let i = 1; i <= shown; i++) {
+      const view = plan?.[i - 1] ?? { src: i };
+      if (view.marks !== false && markedPages.has(view.src)) out.add(i);
+    }
+    return out;
+  }, [plan, numPages, markedPages]);
+  /**
+   * One frame per DISPLAY page: which page of the file its marks come from, the box those
+   * marks are measured in, and — for a trimmed page — the window of that box on screen.
+   *
+   * MARKS ARE NEVER TRANSFORMED. Ink is stored as fractions of the page of the FILE it was
+   * drawn on, and it stays that way through any arrangement: a trimmed page is drawn by
+   * handing the overlay the WHOLE page's box and an SVG `viewBox` over the kept rectangle, so
+   * the browser does the cut. That is not a shortcut, it is what keeps the memo contract these
+   * overlays depend on (see the portal below): re-framing every mark per render would hand
+   * each page a fresh array on every edit and re-render the whole document's overlays inside
+   * the pointerup flush. Memoised on the plan and the geometry, both of which change rarely.
+   */
+  const overlayFrames = useMemo(
+    () =>
+      pageGeom.map((box, i) => {
+        const view = plan?.[i] ?? { src: i + 1 };
+        const crop = view.crop;
+        // The box the marks live in: the whole page, of which the wrapper shows `crop`.
+        const full = crop ? { width: box.width / crop.w, height: box.height / crop.h } : box;
+        return {
+          srcIndex: view.src - 1,
+          box: full,
+          viewBox: crop
+            ? `${crop.x * full.width} ${crop.y * full.height} ${box.width} ${box.height}`
+            : undefined,
+          // A page duplicated "without annotations" shows none, exactly as it exports.
+          marks: view.marks !== false,
+        };
+      }),
+    [pageGeom, plan],
+  );
   const openScore = useAnnot((s) => s.open);
   const applyMarks = useAnnot((s) => s.apply);
   const undoMarks = useAnnot((s) => s.undo);
@@ -1150,6 +1255,8 @@ export function PdfReader({
   const bookmarks = useBookmarks((s) => s.pages);
   const openBookmarks = useBookmarks((s) => s.open);
   const toggleBookmark = useBookmarks((s) => s.toggle);
+  /** Only re-arranging the pages replaces the whole set — see `applyArrangement`. */
+  const replaceBookmarks = useBookmarks((s) => s.replace);
 
   // Performance recordings hang off the same content hash (see recordings.ts); opening the
   // store here (idempotent) lets the top-bar 🎙 show a take count without mounting the panel.
@@ -1377,7 +1484,7 @@ export function PdfReader({
       entryRef.current = cached;
       rasterRef.current = cached.rasters;
       setError(null);
-      setNumPages(cached.numPages);
+      adoptPlan(cached.numPages);
       setLoading(false);
       return () => {
         cancelled = true;
@@ -1420,7 +1527,7 @@ export function PdfReader({
         const entry = putReaderDoc(importId, doc, doc.numPages);
         entryRef.current = entry;
         rasterRef.current = entry.rasters;
-        setNumPages(doc.numPages);
+        adoptPlan(doc.numPages);
         setLoading(false);
       } catch (e) {
         if (!cancelled) {
@@ -1541,7 +1648,12 @@ export function PdfReader({
     // size. A same-signature remount (leaving Library and coming back) keeps every blob, so those
     // pages restore instantly instead of re-decoding. First decode has layoutKey "" so this clears
     // an already-empty map and records the signature.
-    const layoutKey = layoutSignature(hostW, hostH, horizontal, dpr);
+    // The ARRANGEMENT is part of the layout: display page 3 is different pixels once the pages
+    // have been reordered, so an arrangement change must retire the cached rasters exactly the
+    // way a rotation does. Unarranged scans keep their existing key, and their cache with it.
+    const layoutKey =
+      layoutSignature(hostW, hostH, horizontal, dpr) +
+      (planRef.current ? `:a${planSignature(planRef.current)}` : "");
     const entry = entryRef.current;
     if (entry) {
       if (entry.layoutKey !== layoutKey) {
@@ -1580,6 +1692,9 @@ export function PdfReader({
     retryRef.current.clear();
     blankRendersRef.current.clear();
     noRasterRef.current.clear(); // …and a different size is a different JPEG (see `noRasterRef`)
+    // Every page number below counts what the reader SHOWS — the arrangement's length when this
+    // scan has one, the file's page count when it does not.
+    const shown = planRef.current?.length ?? doc.numPages;
     const storedPages = openLayout(importId, diskKey)
       .then((stored) => {
         // Adopt the listing the MOMENT it lands rather than waiting for the loop below to
@@ -1591,7 +1706,7 @@ export function PdfReader({
         diskPagesRef.current = stored;
         for (const n of diskRestoreTargets(
           pageRef.current,
-          doc.numPages,
+          shown,
           KEEP_WINDOW,
           (p) => stored.has(p),
           (p) => rasterRef.current.has(p),
@@ -1608,15 +1723,20 @@ export function PdfReader({
     void (async () => {
       let screen: HTMLDivElement | null = null;
       const geom: PageBox[] = [];
-      for (let n = 1; n <= doc.numPages; n++) {
+      // Wrappers are built for the pages the reader SHOWS, which is the arrangement's length.
+      for (let n = 1; n <= shown; n++) {
         if (cancelled) return;
         let aspect = Math.SQRT2; // A4 fallback if a page's size can't be read
+        const view = viewOf(n);
         try {
           // Deadlined: this loop runs once per page before ANY of them exist on screen, so a
           // single await that never settles is a score that never appears at all.
-          const measured = await withDeadline(doc.getPage(n), RENDER_DEADLINE_MS, `measure(${n})`);
+          const measured = await withDeadline(doc.getPage(view.src), RENDER_DEADLINE_MS, `measure(${n})`);
           const base = measured.getViewport({ scale: 1 });
-          aspect = base.height / base.width;
+          // A cropped page is a page of a different shape: the wrapper has to be the KEPT
+          // rectangle, or the trimmed margins would still take up their space on screen.
+          const c = view.crop;
+          aspect = c ? (base.height * c.h) / (base.width * c.w) : base.height / base.width;
         } catch {
           /* keep the fallback */
         }
@@ -1672,7 +1792,7 @@ export function PdfReader({
           // the page), so a zoomed page-turn has something to read as "one page ended, the next
           // begins", paired with the rubber-band gap the pan reveals at that edge.
           // Framed on three sides inside a spread: the gutter is a fold, not two page edges.
-          boxShadow: pageEdgeShadow(pageSide(n, perScreen, cover, doc.numPages)),
+          boxShadow: pageEdgeShadow(pageSide(n, perScreen, cover, shown)),
         } as CSSProperties);
         // The canvas host fills the wrapper and is the ONLY node the renderer replaces.
         const canvasHost = document.createElement("div");
@@ -1754,7 +1874,7 @@ export function PdfReader({
       // does not know about, and the reconcile below would then draw the wrong window and leave
       // the page actually on glass blank until the next touch.
       rebuildingRef.current = false;
-      const landed = Math.min(doc.numPages, currentPage());
+      const landed = Math.min(shown, currentPage());
       pageRef.current = landed;
       setPage((prev) => (prev === landed ? prev : landed));
       // Draw what belongs on screen now; every scroll re-runs the same pass.
@@ -1990,7 +2110,7 @@ export function PdfReader({
     if (!doc) return null;
     if (renderedRef.current.has(n) || inFlightRef.current.has(n)) return null;
     return new Promise<ImageBitmap | null>((resolve) => {
-      queue(n, async () => {
+      queue(srcOf(n), async () => {
         // Re-check inside the queue: the reader may have claimed this page while we waited.
         if (renderedRef.current.has(n) || inFlightRef.current.has(n)) return resolve(null);
         let canvas: HTMLCanvasElement | null = null;
@@ -1998,14 +2118,19 @@ export function PdfReader({
         try {
           // Deadlined like the live path: a thumbnail that never settles holds one of the
           // strip's two job slots for the session, and two of those stop it dead.
-          pg = await withDeadline(doc.getPage(n), RENDER_DEADLINE_MS, `thumb getPage(${n})`);
+          const view = viewOf(n);
+          pg = await withDeadline(doc.getPage(view.src), RENDER_DEADLINE_MS, `thumb getPage(${n})`);
           pg.cleanup();
           const base = pg.getViewport({ scale: 1 });
-          const scale = THUMB_MAX_PX / Math.max(base.width, base.height);
-          const vp = pg.getViewport({ scale });
+          // The filmstrip shows the pages as the reader shows them, trims included — a tile of
+          // the untrimmed page would not be a picture of the page it scrolls to.
+          const kept = keptSize(base.width, base.height, view.crop);
+          const scale = THUMB_MAX_PX / Math.max(kept.w, kept.h);
+          const cut = cropRenderBox(base.width, base.height, view.crop, scale);
+          const vp = pg.getViewport({ scale, offsetX: cut.offsetX, offsetY: cut.offsetY });
           canvas = document.createElement("canvas");
-          canvas.width = Math.max(1, Math.round(vp.width));
-          canvas.height = Math.max(1, Math.round(vp.height));
+          canvas.width = cut.width;
+          canvas.height = cut.height;
           const ctx = canvas.getContext("2d");
           if (!ctx) return resolve(null);
           const thumbTask = pg.render({ canvas, canvasContext: ctx, viewport: vp });
@@ -2120,7 +2245,16 @@ export function PdfReader({
     );
   };
 
-  /** Run a page's work after whatever was already queued for that page. */
+  /**
+   * Run a page's work after whatever was already queued for that page.
+   *
+   * KEYED BY THE FILE'S PAGE, never by the display page. What this protects is one pdf.js
+   * `PDFPageProxy`, and an arrangement can put the same one on screen twice: a duplicated page
+   * shows at two display positions, and rendering both at once makes one of the two lose its
+   * decoded image objects and come out BLANK — the same failure two concurrent renders of one
+   * page have always caused, reachable now without leaving the document. Callers holding a
+   * display page pass `srcOf(n)`.
+   */
   const queue = (n: number, job: () => Promise<void>): void => {
     const prev = chainRef.current.get(n) ?? Promise.resolve();
     chainRef.current.set(
@@ -2457,7 +2591,7 @@ export function PdfReader({
     renderedRef.current.add(n);
     inFlightRef.current.add(n);
     const epoch = decodeEpochRef.current; // this job belongs to THIS decode — see `decodeEpochRef`
-    queue(n, async () => {
+    queue(srcOf(n), async () => {
       /**
        * THE OUTER FINALLY IS LOAD-BEARING — see it at the bottom of this job.
        *
@@ -2559,7 +2693,8 @@ export function PdfReader({
             renderedRef.current.delete(n);
             return;
           }
-          pg = await withDeadline(doc.getPage(n), RENDER_DEADLINE_MS, `getPage(${n})`);
+          const view = viewOf(n);
+          pg = await withDeadline(doc.getPage(view.src), RENDER_DEADLINE_MS, `getPage(${n})`);
           // Last chance before the expensive part: getPage can itself await a network/worker fetch,
           // and a pinch that began — or a `release(n)` that landed — during it must not be answered
           // with a rasterisation. This is the await the reported repro sits in: the swipe to page 5
@@ -2571,15 +2706,15 @@ export function PdfReader({
           pg.cleanup();
           const base = pg.getViewport({ scale: 1 });
           // Fit the page to its slot, then back off if that would exceed the platform's
-          // canvas budget (see MAX_CANVAS_PX) — a softer page beats a blank one.
-          let scale = (cssW / base.width) * dpr;
-          const px = base.width * scale * (base.height * scale);
-          if (px > MAX_CANVAS_PX) scale *= Math.sqrt(MAX_CANVAS_PX / px);
-          const vp = pg.getViewport({ scale });
+          // canvas budget (see MAX_CANVAS_PX) — a softer page beats a blank one. A trimmed
+          // page fits by its KEPT width, and is drawn by pushing the rest off the canvas.
+          const scale = cropFitScale(base.width, base.height, view.crop, cssW * dpr, MAX_CANVAS_PX);
+          const cut = cropRenderBox(base.width, base.height, view.crop, scale);
+          const vp = pg.getViewport({ scale, offsetX: cut.offsetX, offsetY: cut.offsetY });
           const canvas = document.createElement("canvas");
           orphan = canvas; // ours until it is attached below
-          canvas.width = Math.ceil(vp.width);
-          canvas.height = Math.ceil(vp.height);
+          canvas.width = cut.width;
+          canvas.height = cut.height;
           Object.assign(canvas.style, { width: "100%", height: "100%", display: "block" });
           const ctx = canvas.getContext("2d");
           if (!ctx) throw new Error("no 2d context");
@@ -2825,7 +2960,7 @@ export function PdfReader({
    */
   const prerenderPage = (n: number, token: { stop: boolean }): Promise<PrerenderResult> =>
     new Promise<PrerenderResult>((resolve) => {
-      queue(n, async () => {
+      queue(srcOf(n), async () => {
         const at = diskRef.current;
         const doc = docRef.current;
         const wrapper = wrappersRef.current[n - 1];
@@ -2860,7 +2995,8 @@ export function PdfReader({
           const dpr = dprRef.current;
           // Deadlined like the live path: the walk is strictly one page at a time, so one
           // await that never settles ends the whole background pass for the session.
-          pg = await withDeadline(doc.getPage(n), RENDER_DEADLINE_MS, `walk getPage(${n})`);
+          const view = viewOf(n);
+          pg = await withDeadline(doc.getPage(view.src), RENDER_DEADLINE_MS, `walk getPage(${n})`);
           if (token.stop) {
             resolve("not-now");
             return;
@@ -2869,13 +3005,12 @@ export function PdfReader({
           // not survive a previous render, and a page drawn without this comes out white.
           pg.cleanup();
           const base = pg.getViewport({ scale: 1 });
-          let scale = (cssW / base.width) * dpr;
-          const px = base.width * scale * (base.height * scale);
-          if (px > MAX_CANVAS_PX) scale *= Math.sqrt(MAX_CANVAS_PX / px);
-          const vp = pg.getViewport({ scale });
+          const scale = cropFitScale(base.width, base.height, view.crop, cssW * dpr, MAX_CANVAS_PX);
+          const cut = cropRenderBox(base.width, base.height, view.crop, scale);
+          const vp = pg.getViewport({ scale, offsetX: cut.offsetX, offsetY: cut.offsetY });
           canvas = document.createElement("canvas");
-          canvas.width = Math.ceil(vp.width);
-          canvas.height = Math.ceil(vp.height);
+          canvas.width = cut.width;
+          canvas.height = cut.height;
           const ctx = canvas.getContext("2d");
           if (!ctx) throw new Error("no 2d context");
           const task = pg.render({ canvas, canvasContext: ctx, viewport: vp });
@@ -3281,7 +3416,7 @@ export function PdfReader({
      */
     const doc = docRef.current;
     if (!doc) return;
-    queue(n, async () => {
+    queue(srcOf(n), async () => {
       // Re-check: the doc may have been closed while this waited its turn on the chain.
       if (docRef.current !== doc) return;
       try {
@@ -3291,7 +3426,7 @@ export function PdfReader({
         // EVER: the page is marked in flight at request time, its render never even starts, and
         // `renderPlan` answers "skip" from then on.
         const stale = await withDeadline(
-          doc.getPage(n),
+          doc.getPage(srcOf(n)),
           RENDER_DEADLINE_MS,
           `cleanup getPage(${n})`,
         );
@@ -4003,12 +4138,19 @@ export function PdfReader({
    * numbers, so it stays correct through scroll position, safe-area insets and any
    * transform — and needs no invalidation when the page is re-laid out.
    */
-  const pointOn = (e: ReactPointerEvent<SVGSVGElement>): MarkPt => {
+  const pointOn = (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>): MarkPt => {
     const r = e.currentTarget.getBoundingClientRect();
-    return {
+    const p = {
       x: r.width > 0 ? (e.clientX - r.left) / r.width : 0,
       y: r.height > 0 ? (e.clientY - r.top) / r.height : 0,
     };
+    // On a TRIMMED page the element is the kept rectangle, but a mark is a fraction of the
+    // whole page of the file — the frame every mark on that page is already stored in, and
+    // the one the overlay draws in (see `overlayFrames`). Converting here, at the single
+    // point where a screen position becomes a page position, is what keeps every anchor,
+    // every ink point and every eraser hit-test in one coordinate system.
+    const crop = viewOf(pageIndex + 1).crop;
+    return crop ? { x: crop.x + p.x * crop.w, y: crop.y + p.y * crop.h } : p;
   };
 
   const addAt = (m: Mark): void => applyMarks((d) => addMark(d, m));
@@ -4017,7 +4159,7 @@ export function PdfReader({
    *  hole in the middle of one — see `inkGeom.hitTest` for why that is the right unit. */
   const eraseWholeAt = (pageIndex: number, p: MarkPt, box: PageBox): void => {
     const aspect = pageAspect(box);
-    const hits = marksOnPage(markDoc, pageIndex)
+    const hits = marksOnPage(markDoc, srcIndexOf(pageIndex))
       .filter((m) => hitMarkPixel(m, p, ERASE_RADIUS_FRACTION, aspect))
       .map((m) => m.id);
     if (hits.length > 0) applyMarks((d) => removeMarks(d, hits), eraseGestureRef.current);
@@ -4042,7 +4184,7 @@ export function PdfReader({
     const discs = sweepDiscs(from, p, radius, aspect);
     if (discs.length === 0) return;
     const edits: MarkSplice[] = [];
-    for (const mark of marksOnPage(markDoc, pageIndex)) {
+    for (const mark of marksOnPage(markDoc, srcIndexOf(pageIndex))) {
       const a = mark.anchor;
       if (a.kind !== "pixel") continue;
       if (!isCuttable(mark)) {
@@ -4171,15 +4313,15 @@ export function PdfReader({
     drawFingerRef.current = secondFingerNavigates(e.pointerType, !penModeNow())
       ? { id: e.pointerId, x: e.clientX, y: e.clientY }
       : null;
-    const p = pointOn(e);
+    const p = pointOn(pageIndex, e);
 
     if (tool === "stamp") {
-      addAt({ id: newId(), kind: "stamp", symbol: stampSymbol, anchor: { kind: "pixel", page: pageIndex, ...p }, layer: AUTHOR_LAYER, at: Date.now() });
+      addAt({ id: newId(), kind: "stamp", symbol: stampSymbol, anchor: { kind: "pixel", page: srcIndexOf(pageIndex), ...p }, layer: AUTHOR_LAYER, at: Date.now() });
       return;
     }
     if (tool === "text") {
       setTextDraft("");
-      setPendingText({ page: pageIndex, x: p.x, y: p.y });
+      setPendingText({ page: srcIndexOf(pageIndex), x: p.x, y: p.y });
       return;
     }
     if (tool === "eraser") {
@@ -4197,7 +4339,8 @@ export function PdfReader({
     // NOW so a mid-stroke palette change cannot reclassify a line already being drawn.
     liveStrokeRef.current = {
       pointerId: e.pointerId,
-      page: pageIndex,
+      page: srcIndexOf(pageIndex),
+      display: pageIndex,
       points: [p],
       pressures: [pressureOf(e)],
       tool,
@@ -4286,7 +4429,7 @@ export function PdfReader({
     if (action === "erase") {
       // Only while the finger/pen is down — `buttons` is 0 for a hover, and erasing on hover
       // would delete marks a mouse merely passed over.
-      if (e.buttons !== 0) eraseAt(pageIndex, pointOn(e), box);
+      if (e.buttons !== 0) eraseAt(pageIndex, pointOn(pageIndex, e), box);
       return;
     }
     if (action !== "draw") return; // a stamp/text tap has nothing to extend on move
@@ -4294,15 +4437,15 @@ export function PdfReader({
     // Only the pointer that STARTED the stroke may extend it. A concurrent finger (blocked at
     // pointerdown, so it owns no stroke of its own) still emits moves over this SVG, and without
     // the id check its coordinates would be spliced into the pen's line.
-    if (!s || s.pointerId !== e.pointerId || s.page !== pageIndex) return;
+    if (!s || s.pointerId !== e.pointerId || s.display !== pageIndex) return;
     // Append to the ref and repaint the live path straight in the DOM — no setState, so no
     // re-render, so no dropped frames and no pointercancel. This is the core of the mid-stroke fix.
     if (s.tool === "tape" && tapeStraight) {
       // Straight tape is a single segment from where the finger landed to where it is now, so the
       // preview redraws as a line rather than following the drag.
-      s.points = [s.points[0] as MarkPt, pointOn(e)];
+      s.points = [s.points[0] as MarkPt, pointOn(pageIndex, e)];
     } else {
-      s.points.push(pointOn(e));
+      s.points.push(pointOn(pageIndex, e));
       s.pressures.push(pressureOf(e));
     }
     paintLive(pageIndex, box);
@@ -4321,7 +4464,7 @@ export function PdfReader({
   const discardLiveStroke = (): void => {
     const s = liveStrokeRef.current;
     liveStrokeRef.current = null;
-    if (s) livePathsRef.current.get(s.page)?.setAttribute("d", "");
+    if (s) livePathsRef.current.get(s.display)?.setAttribute("d", "");
   };
 
   /**
@@ -4338,7 +4481,7 @@ export function PdfReader({
     const s = liveStrokeRef.current;
     liveStrokeRef.current = null;
     // Clear the live path in the DOM; the committed mark (if any) renders from the document below.
-    if (s) livePathsRef.current.get(s.page)?.setAttribute("d", "");
+    if (s) livePathsRef.current.get(s.display)?.setAttribute("d", "");
     if (!s) return;
     const origin = s.points[0];
     if (!origin) return;
@@ -5475,7 +5618,19 @@ export function PdfReader({
   };
 
   /**
-   * A small thumbnail of source page `n` for the organizer — cut to `crop` as the plan cuts
+   * Resolve one of the organizer's pages against the arrangement already in force.
+   *
+   * The organizer is a gallery of what the reader SHOWS, so every page number it hands back is
+   * a display page and every crop it sets is a fraction of the page as displayed. One
+   * `composePlans` resolves both into the file's own terms — which is the only place this
+   * translation happens for the organizer, and why exporting an already-arranged sheet needs
+   * no special case anywhere else.
+   */
+  const resolveDisplay = (op: PageOp): PageOp =>
+    composePlans(planRef.current ?? identityPlan(sourcePagesRef.current), [op])[0] ?? op;
+
+  /**
+   * A small thumbnail of DISPLAY page `n` for the organizer — cut to `crop` as the plan cuts
    * it, WITH its marks when `marks` is true, the bare page when the export sheet's switch has
    * turned them off. Through the same `drawMarksOnPage` the flattener uses, in the same
    * draw-then-cut order, so a tile is a small picture of exactly the page the output will
@@ -5483,14 +5638,16 @@ export function PdfReader({
    */
   const renderThumb = async (n: number, crop: PageCrop | undefined, marks: boolean): Promise<string | null> => {
     try {
+      const view = resolveDisplay(crop ? { src: n, crop } : { src: n });
       // A cropped tile is rendered larger first, so the kept region still lands at ~260px.
-      const cut = crop && !isFullPage(crop) ? crop : undefined;
+      const cut = view.crop && !isFullPage(view.crop) ? view.crop : undefined;
       const longEdge = cut ? Math.min(1200, Math.round(260 / Math.max(cut.w, cut.h))) : 260;
-      let c = await renderPageCanvas(n, longEdge);
-      if (marks) {
+      let c = await renderPageCanvas(view.src, longEdge);
+      // A page the arrangement already shows clean stays clean in the gallery too.
+      if (marks && view.marks !== false) {
         const ctx = c.getContext("2d");
         // `marksOnPage` is 0-based (it matches `Anchor.page`); pdf.js pages are 1-based.
-        if (ctx) drawMarksOnPage(ctx, marksOnPage(markDoc, n - 1), { width: c.width, height: c.height });
+        if (ctx) drawMarksOnPage(ctx, marksOnPage(markDoc, view.src - 1), { width: c.width, height: c.height });
       }
       if (cut) {
         const r = cropPx(c, cut);
@@ -5511,10 +5668,26 @@ export function PdfReader({
     }
   };
 
-  /** A larger preview of page `n` as a data URL, for the crop editor. */
+  /** A larger preview of DISPLAY page `n` as a data URL, for the crop editor — trimmed as the
+   *  reader trims it, so a second crop is drawn against the page the organizer is showing. */
   const renderPreview = async (n: number): Promise<string | null> => {
     try {
-      const c = await renderPageCanvas(n, 1500);
+      const view = resolveDisplay({ src: n });
+      const cut = view.crop && !isFullPage(view.crop) ? view.crop : undefined;
+      let c = await renderPageCanvas(
+        view.src,
+        cut ? Math.min(2600, Math.round(1500 / Math.max(cut.w, cut.h))) : 1500,
+      );
+      if (cut) {
+        const r = cropPx(c, cut);
+        const part = document.createElement("canvas");
+        part.width = r.width;
+        part.height = r.height;
+        part.getContext("2d")?.drawImage(c, r.x, r.y, r.width, r.height, 0, 0, r.width, r.height);
+        c.width = 0;
+        c.height = 0;
+        c = part;
+      }
       const u = c.toDataURL("image/jpeg", 0.82);
       c.width = 0;
       c.height = 0;
@@ -5524,24 +5697,78 @@ export function PdfReader({
     }
   };
 
+  /** The organizer's answer in the file's own terms — display pages resolved, crops composed. */
+  const resolvePlan = (ops: PageOp[]): PageOp[] =>
+    composePlans(planRef.current ?? identityPlan(sourcePagesRef.current), ops);
+
   /** Organizer "Export PDF": compose the plan, marks or not, and hand the file to the share sheet. */
   const exportPlanToShare = async (
-    plan: PageOp[],
+    ops: PageOp[],
     marks: boolean,
     onProgress: (done: number, total: number) => void,
   ): Promise<string> => {
-    const bytes = await composePlan(plan, marks, onProgress);
-    return deliverComposed(plan, bytes, marks ? "marked" : "pages", "share");
+    const resolved = resolvePlan(ops);
+    const bytes = await composePlan(resolved, marks, onProgress);
+    return deliverComposed(resolved, bytes, marks ? "marked" : "pages", "share");
   };
 
   /** Organizer "Save copy": the plan's pages CLEAN into the Library, the marks carried as marks. */
   const savePlanAsCopy = async (
-    plan: PageOp[],
+    ops: PageOp[],
     onProgress: (done: number, total: number) => void,
   ): Promise<string> => {
-    const bytes = await composePlan(plan, false, onProgress);
-    return deliverComposed(plan, bytes, "pages", "library");
+    const resolved = resolvePlan(ops);
+    const bytes = await composePlan(resolved, false, onProgress);
+    return deliverComposed(resolved, bytes, "pages", "library");
   };
+
+  /**
+   * Organizer "Save to this sheet": keep the arrangement, for this scan, from now on.
+   *
+   * NOTHING IS REWRITTEN. The plan is stored beside the scan and the reader rebuilt to read
+   * through it (`reader/pagePlan.ts` says why that beats new bytes). The three things that
+   * would otherwise be quietly wrong afterwards are handled here, in this order:
+   *   • the pages the reader is holding — rasters, their object URLs, the disk listing — are
+   *     all about the OLD arrangement, so they go, and the document is rebuilt from scratch;
+   *   • bookmarks are display page numbers, so each is re-resolved through the page it was
+   *     actually put on (`remapBookmarks`), and one whose page was deleted is dropped;
+   *   • the Library's page count for this scan is now the arrangement's length.
+   * Marks need nothing at all: they are keyed to the page of the FILE they were drawn on,
+   * which is exactly what an arrangement does not change.
+   */
+  const commitArrangement = (resolved: PageOp[]): string => {
+    const before = planRef.current ?? identityPlan(sourcePagesRef.current);
+    if (resolved.length === 0) return "Keep at least one page.";
+    savePlan(importId, resolved, sourcePagesRef.current);
+    const next = isIdentityPlan(resolved, sourcePagesRef.current) ? null : resolved;
+    planRef.current = next;
+    setPlan(next);
+    setNumPages(resolved.length);
+    replaceBookmarks(remapBookmarks(before, resolved, bookmarks));
+    useImports.getState().setPageCount(importId, resolved.length);
+    // The reader is holding pixels for a document it is no longer showing.
+    rasterRef.current.clear();
+    dropAllRasterUrls();
+    renderedRef.current.clear();
+    diskPagesRef.current = new Set();
+    bumpDecode();
+    return next
+      ? `Saved — this sheet is now ${resolved.length} page${resolved.length === 1 ? "" : "s"}`
+      : "Back to the pages as scanned";
+  };
+
+  /** Organizer "Save to this sheet": its gallery is DISPLAY pages, so resolve before committing. */
+  const applyArrangement = (ops: PageOp[]): string => commitArrangement(resolvePlan(ops));
+
+  /**
+   * Organizer "Restore original": the scan as it was scanned.
+   *
+   * Deliberately NOT routed through `applyArrangement`: composing "show every page in order"
+   * with the arrangement in force reproduces that arrangement (it is written in ITS display
+   * pages, where the order is 1..n by definition). Restoring has to name the FILE's pages,
+   * which is the one plan nothing needs to resolve.
+   */
+  const restoreOriginalPages = (): string => commitArrangement(identityPlan(sourcePagesRef.current));
 
   /**
    * Identity-STABLE plumbing for the mark overlays, so `memo(MarkOverlay)` can actually bail.
@@ -5709,15 +5936,16 @@ export function PdfReader({
         shallow prop-compare per page, and an edit re-renders exactly the page it landed on.
         The DOM cost is one empty <svg> inside wrappers that already exist per page.
       */}
-      {pageGeom.map((box, i) => {
+      {overlayFrames.map((frame, i) => {
         const host = overlayHostsRef.current[i];
         if (!host) return null;
         return createPortal(
           <MarkOverlay
             key={i}
             pageIndex={i}
-            box={box}
-            marks={marksByPage.get(i) ?? noMarks}
+            box={frame.box}
+            viewBox={frame.viewBox}
+            marks={frame.marks ? (marksByPage.get(frame.srcIndex) ?? noMarks) : noMarks}
             tool={tool}
             inkColor={inkColor}
             inkWidthScale={inkWidthScale}
@@ -6229,12 +6457,15 @@ export function PdfReader({
       {organize && numPages > 0 && (
         <PageOrganizer
           pageCount={numPages}
-          markedPages={markedPages}
+          markedPages={markedDisplayPages}
           renderThumb={renderThumb}
           renderPreview={renderPreview}
           initialExport={organize.export}
+          arranged={plan !== null}
           onExport={exportPlanToShare}
           onSaveCopy={savePlanAsCopy}
+          onApply={applyArrangement}
+          onRestoreOriginal={restoreOriginalPages}
           onClose={() => setOrganize(null)}
         />
       )}
@@ -6275,6 +6506,7 @@ export function PdfReader({
 const MarkOverlay = memo(function MarkOverlay({
   pageIndex,
   box,
+  viewBox,
   marks,
   tool,
   inkColor,
@@ -6287,7 +6519,14 @@ const MarkOverlay = memo(function MarkOverlay({
   onLeave,
 }: {
   pageIndex: number;
+  /** The box the MARKS are measured in — always the whole page of the file, trimmed or not. */
   box: PageBox;
+  /**
+   * The part of that box this page actually shows, for a trimmed page ("x y w h", in `box`
+   * units). Omitted means the whole page. The SVG does the cut, so the marks themselves stay
+   * in the file's coordinates and their arrays keep their identity — see `overlayFrames`.
+   */
+  viewBox?: string;
   marks: Mark[];
   tool: Tool;
   inkColor: string;
@@ -6305,7 +6544,7 @@ const MarkOverlay = memo(function MarkOverlay({
     <svg
       width="100%"
       height="100%"
-      viewBox={`0 0 ${box.width} ${box.height}`}
+      viewBox={viewBox ?? `0 0 ${box.width} ${box.height}`}
       preserveAspectRatio="none"
       style={{
         position: "absolute",

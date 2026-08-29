@@ -82,6 +82,12 @@ interface BookmarksState {
   open: (scoreId: string, storage?: BookmarkStorage) => void;
   /** Add or remove a page. No-op when no document is open. */
   toggle: (page: number, storage?: BookmarkStorage) => void;
+  /**
+   * Replace the whole set — for re-arranging a scan's pages, where every bookmark has to be
+   * re-resolved to the page it was actually put on (see `reader/pagePlan.ts`'s
+   * `remapBookmarks`). Not an edit the reader offers: a bookmark is added one at a time.
+   */
+  replace: (pages: readonly number[], storage?: BookmarkStorage) => void;
 }
 
 export const useBookmarks = create<BookmarksState>((set, get) => ({
@@ -95,6 +101,13 @@ export const useBookmarks = create<BookmarksState>((set, get) => ({
     const { scoreId, pages } = get();
     if (!scoreId) return;
     const next = toggleIn(pages, page);
+    storage.setItem(bookmarkKey(scoreId), JSON.stringify(next));
+    set({ pages: next });
+  },
+  replace: (pages, storage = defaultStorage) => {
+    const { scoreId } = get();
+    if (!scoreId) return;
+    const next = [...new Set(pages)].filter((p) => Number.isInteger(p) && p > 0).sort((a, b) => a - b);
     storage.setItem(bookmarkKey(scoreId), JSON.stringify(next));
     set({ pages: next });
   },

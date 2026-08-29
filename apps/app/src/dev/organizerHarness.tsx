@@ -20,8 +20,12 @@ declare global {
   interface Window {
     /** The last plan the organizer asked to output — its page order, as the probe reads it back. */
     __organizerOps?: PageOp[];
-    /** …and whether that was an export (with/without marks) or a saved copy. */
-    __organizerOutput?: { kind: "export"; marks: boolean } | { kind: "copy" };
+    /** …and what it was for: an export (with/without marks), a copy, or the sheet itself. */
+    __organizerOutput?:
+      | { kind: "export"; marks: boolean }
+      | { kind: "copy" }
+      | { kind: "apply" }
+      | { kind: "restore" };
   }
 }
 
@@ -66,6 +70,15 @@ createRoot(document.getElementById("root")!).render(
         window.__organizerOps = plan;
         window.__organizerOutput = { kind: "copy" };
         return `harness: saved ${plan.length} pages`;
+      }}
+      onApply={(plan) => {
+        window.__organizerOps = plan;
+        window.__organizerOutput = { kind: "apply" };
+        return `harness: sheet is now ${plan.length} pages`;
+      }}
+      onRestoreOriginal={() => {
+        window.__organizerOutput = { kind: "restore" };
+        return "harness: back to the original pages";
       }}
       onClose={() => {}}
     />
