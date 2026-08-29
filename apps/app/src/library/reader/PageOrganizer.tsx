@@ -498,7 +498,11 @@ const tileStyle = (selected: boolean, carried: boolean): CSSProperties => ({
   position: "relative",
   aspectRatio: "3 / 4",
   borderRadius: 8,
-  overflow: "hidden",
+  // `clip`, not `hidden`: the thumbnail still gets rounded off, but the tile stays a plain box
+  // rather than a scroll container. As a scroll container its aspect-ratio height stopped
+  // counting toward the grid's row sizing (both engines), so the rows shrank to fit the
+  // gallery and the pages overlapped each other — and the drop hit-test with them.
+  overflow: "clip",
   background: "#fff",
   border: selected ? "2px solid #4c9aff" : "1px solid rgba(255,255,255,.18)",
   opacity: carried ? 0.3 : 1,
