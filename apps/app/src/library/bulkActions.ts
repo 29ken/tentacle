@@ -8,6 +8,8 @@ import { useDownloads } from "../state/useDownloads.ts";
 import { useGeneratedSheets } from "./generatedSheets.ts";
 import { useImports } from "../state/useImports.ts";
 import { useLibraryFolders } from "../state/useLibraryFolders.ts";
+import { composeArrangedScan } from "./scanCompose.ts";
+import { copyPlan, storedPlanPages } from "./reader/pagePlan.ts";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 import { deviceStorage, parseDoc, serializeDoc } from "./annot/markDoc.ts";
 import { liveParentId } from "./folderNest.ts";
@@ -69,9 +71,22 @@ async function fileForDoc(doc: LibraryDoc): Promise<File | null> {
   if (doc.kind === "pdf" && doc.scan) {
     const base64 = await useImports.getState().readBase64(doc.scan.id);
     if (!base64) return null;
-    return new File([bytesFromBase64(base64)], `${fileStem(doc.title, "scan")}.pdf`, {
-      type: "application/pdf",
-    });
+    const bytes = bytesFromBase64(base64);
+    const name = `${fileStem(doc.title, "scan")}.pdf`;
+    // A scan the player has re-arranged is shared as they arranged it — otherwise this button
+    // and the reader's own "Export PDF" would answer differently about the same sheet, and this
+    // one would send back the pages they deleted. An unarranged scan is still shared as its
+    // actual bytes: the original file, losslessly, with nothing rasterised.
+    const plan = storedPlanPages(doc.scan.id);
+    if (plan) {
+      try {
+        const arranged = await composeArrangedScan(bytes, plan);
+        if (arranged) return new File([new Uint8Array(arranged)], name, { type: "application/pdf" });
+      } catch {
+        /* couldn't rasterise (memory, a broken decode) — the file itself still beats nothing */
+      }
+    }
+    return new File([bytes], name, { type: "application/pdf" });
   }
   if (!doc.score) return null;
   const url = api.libraryMusicXmlUrl(doc.score);
@@ -171,6 +186,9 @@ async function duplicateDoc(doc: LibraryDoc, folderId: string | null): Promise<b
   if (!row) return false;
 
   await copyMarks(doc.scan.id, id);
+  // …and how its pages are arranged, so the copy opens the way the sheet it was copied from
+  // does rather than reverting to the pages as scanned.
+  copyPlan(doc.scan.id, id);
   if (folderId) useLibraryFolders.getState().assign(`scan:${id}`, folderId);
   return true;
 }
