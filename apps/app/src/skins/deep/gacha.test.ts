@@ -169,11 +169,12 @@ describe("the ledger is a join semilattice", () => {
 
   it("merges the worn map by per-key max and the earned floor upward", () => {
     const m = mergeGacha(
-      { draws: a, worn: { "2026-08-01": 2 }, earnedHigh: 900 },
-      { draws: b, worn: { "2026-08-01": 4, "2026-08-02": 1 }, earnedHigh: 400 },
+      { draws: a, worn: { "2026-08-01": 2 }, earnedHigh: 900, opened: ["2026-08-01"] },
+      { draws: b, worn: { "2026-08-01": 4, "2026-08-02": 1 }, earnedHigh: 400, opened: ["2026-08-01", "2026-08-02"] },
     );
     expect(m.worn).toEqual({ "2026-08-01": 4, "2026-08-02": 1 });
     expect(m.earnedHigh).toBe(900);
+    expect(m.opened).toEqual(["2026-08-01", "2026-08-02"]); // a set: the shared day is one day
     expect(m.draws).toHaveLength(4);
   });
 });

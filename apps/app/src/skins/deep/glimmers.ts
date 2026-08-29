@@ -7,7 +7,7 @@
  *
  *   • the day        — fifteen minutes at the instrument earns DAILY, and every
  *                      further stretch earns more (earnedOnDay);
- *   • the run of days — an unbroken streak climbs STREAK_LADDER (streakBonus);
+ *   • turning up — a day the app was opened pays OPEN_REWARD (openGlimmers);
  *   • the day's quests — QUEST_GLIMMERS each, so a day cleared is sixty;
  *   • the medal cabinet — TIER_GLIMMERS, once per badge, for the long haul.
  *
@@ -56,6 +56,18 @@ export const STEP_MIN = 10;
 /** …pays this. Practice keeps paying: more time at the instrument is the
  *  behaviour we actually want, and idle time was never billed to begin with. */
 export const PER_STEP = 5;
+/**
+ * The most a day at the instrument can pay. With OPEN_REWARD that makes a day
+ * worth SEVENTY at most: twenty for turning up, fifty for the time. Reached at
+ * DAILY_AT_MIN + 7 * STEP_MIN = 85 minutes; practising past that is its own
+ * reward, and an uncapped step would have let a long day outweigh a week.
+ */
+export const DAY_CAP = 50;
+/** What opening the app pays, once a day, whether or not you practise. */
+export const OPEN_REWARD = 20;
+/** The first open ever pays a full draw, so a new player can pull on day one
+ *  rather than discovering the Hatchery and then waiting a week for it. */
+export const WELCOME = 130;
 
 const DAILY_AT_MS = DAILY_AT_MIN * 60_000;
 const STEP_MS = STEP_MIN * 60_000;
@@ -197,143 +209,29 @@ export const NO_EARN_CTX: EarnCtx = { short: new Set(), worn: {} };
  *  farming is strictly worse than simply practising. */
 export function earnedOnDay(ms: number, day = "", ctx: EarnCtx = NO_EARN_CTX): number {
   if (!(ms >= DAILY_AT_MS)) return day && ctx.short.has(day) ? DAILY : 0;
-  const base = DAILY + Math.floor((ms - DAILY_AT_MS) / STEP_MS) * PER_STEP;
+  const base = Math.min(DAY_CAP, DAILY + Math.floor((ms - DAILY_AT_MS) / STEP_MS) * PER_STEP);
   return base + (day ? (ctx.worn[day] ?? 0) : 0);
 }
 
 /**
- * The daily reward ladder — what an unbroken run of practice days pays ON TOP
- * of each day's own reward.
+ * What turning up has paid.
  *
- * A day only counts if it earned, i.e. the fifteen minutes are in, so the
- * ladder pays for exactly the thing the economy already pays for: coming back
- * and playing. Seven rungs and then it repeats — a week is a length a child
- * can see the end of, and the seventh is the one worth coming back for.
- *
- * THESE SEVEN NUMBERS ARE THE KNOB. The whole balance of the streak is here:
- * a minimum week is 7 * DAILY = 140 glimmers, and the ladder adds 115 on top,
- * which turns "roughly a draw a week" into "a draw and most of another" for a
- * player who does not miss. Tune the array, not the code around it.
- *
- * It stays DERIVED like everything else in this file: a pure function of the
- * studio's own daily record. Nothing is claimed, nothing is banked, a missed
- * day loses its place with no bookkeeping to get wrong — and it is retroactive
- * by construction, so a player who has been practising for months opens the
- * app already holding what their record was always worth.
+ * A day the app was opened pays OPEN_REWARD, and the first one ever pays a
+ * whole draw. That is the daily reward, and it is the ONE thing in this purse
+ * that is not derived from practice — it is a set of day keys the device wrote
+ * when the home screen mounted, union-merged like everything else in the log.
+ * It is deliberately not a streak: a missed day costs nothing but that day.
  */
-export const STREAK_LADDER = [0, 5, 10, 15, 20, 25, 40];
-
-/** What the `nth` day (1-based) of an unbroken run pays on top of the day. */
-export function streakBonus(nth: number): number {
-  return nth >= 1 ? STREAK_LADDER[(nth - 1) % STREAK_LADDER.length] : 0;
+export function openGlimmers(opened: string[]): number {
+  const days = new Set(opened.filter((d) => typeof d === "string" && d.length === 10));
+  if (days.size === 0) return 0;
+  return WELCOME + (days.size - 1) * OPEN_REWARD;
 }
 
-const DAY_MS = 86_400_000;
-
-/**
- * A day key as a day NUMBER, so "the day before" is minus one.
- *
- * The keys are local calendar days (studioTime.dayKey) stored as YYYY-MM-DD,
- * and the string is the identity — read and written back through UTC they
- * round-trip exactly, which is all the arithmetic below needs. NaN for a key
- * that is not a date, so junk in the record cannot join a streak.
- */
-function dayNum(key: string): number {
-  return Math.round(Date.parse(`${key}T00:00:00Z`) / DAY_MS);
-}
-
-function dayOfNum(n: number): string {
-  return new Date(n * DAY_MS).toISOString().slice(0, 10);
-}
-
-/** The day before `key`. Exact where `dayKey(now - 24h)` is not: on the two
- *  days a year the local clock jumps, that subtraction can land back on the
- *  same day or skip one, and a streak must not turn on daylight saving. */
-export function prevDay(key: string): string {
-  return dayOfNum(dayNum(key) - 1);
-}
-
-/**
- * How many days the unbroken run ENDING on `day` is — 0 when that day has not
- * earned yet, so today's rung only lands once today's fifteen minutes are in.
- *
- * ponytail: walks back one day at a time. The record keeps MAX_DAILY_DAYS
- * buckets, so this is bounded by the streak itself and stops at the first gap.
- * A streak longer than the retained record reads as one that starts where the
- * record does — the same shortened-window shrink balanceOf already clamps for.
- */
-export function streakOn(
-  daily: Record<string, number>,
-  day: string,
-  ctx: EarnCtx = NO_EARN_CTX,
-): number {
-  let n = 0;
-  // A day a short charge rescued has EARNED, so it keeps the run alive — which
-  // is the whole point of the charge: the twelve-minute day before dinner
-  // should not cost a child their week.
-  for (let d = dayNum(day); earnedOnDay(daily[dayOfNum(d)] ?? 0, dayOfNum(d), ctx) > 0; d--) n++;
-  return n;
-}
-
-export interface DailyReward {
-  /** Which day of the unbroken run today is — or would become, if the day's
-   *  minutes are not in yet. 1-based. */
-  nth: number;
-  /** Its place in the seven-day cycle, 1-based, which is the pip to light. */
-  rung: number;
-  /** Whether today has earned yet. */
-  done: boolean;
-  /** What today's place on the ladder pays on top of the day's own reward. */
-  bonus: number;
-}
-
-/**
- * Where today stands on the ladder.
- *
- * Answers the same question either way round: if today's fifteen minutes are
- * in, today IS the run's last day; if they are not, today is the day after
- * yesterday's run — the rung still to be had. That is what a player is asking
- * when they look at the strip, and it is what makes the strip identical
- * before and after the minutes land except for one pip filling in.
- */
-export function dailyReward(
-  daily: Record<string, number>,
-  today: string,
-  ctx: EarnCtx = NO_EARN_CTX,
-): DailyReward {
-  const run = streakOn(daily, today, ctx);
-  const done = run > 0;
-  const nth = done ? run : streakOn(daily, prevDay(today), ctx) + 1;
-  return {
-    nth,
-    rung: ((nth - 1) % STREAK_LADDER.length) + 1,
-    done,
-    bonus: streakBonus(nth),
-  };
-}
-
-/** Every day the record shows real practice on, oldest first, as day numbers. */
-function earningDays(daily: Record<string, number>, ctx: EarnCtx): number[] {
-  return Object.entries(daily)
-    .filter(([key, ms]) => earnedOnDay(ms, key, ctx) > 0)
-    .map(([key]) => dayNum(key))
-    .filter((n) => Number.isFinite(n))
-    .sort((a, b) => a - b);
-}
-
-/** Everything practice has earned, over every day the studio still remembers:
- *  each day's own reward, plus the ladder that day's place in the run pays. */
+/** Everything practice has earned, over every day the studio still remembers. */
 export function earnedGlimmers(totals: StudioTotals, ctx: EarnCtx = NO_EARN_CTX): number {
-  const daily = totals.daily ?? {};
   let out = 0;
-  for (const [day, ms] of Object.entries(daily)) out += earnedOnDay(ms, day, ctx);
-  let run = 0;
-  let prev = NaN;
-  for (const d of earningDays(daily, ctx)) {
-    run = d === prev + 1 ? run + 1 : 1;
-    prev = d;
-    out += streakBonus(run);
-  }
+  for (const [day, ms] of Object.entries(totals.daily ?? {})) out += earnedOnDay(ms, day, ctx);
   return out;
 }
 
@@ -381,12 +279,14 @@ export interface LoopEarnings {
   questsDone: number;
   /** Achievement ids unlocked (the keys of useGamification.unlocked). */
   badges: string[];
+  /** Days the app was opened (useGacha.opened). */
+  opened: string[];
 }
 
-export const NO_LOOP: LoopEarnings = { questsDone: 0, badges: [] };
+export const NO_LOOP: LoopEarnings = { questsDone: 0, badges: [], opened: [] };
 
 export function loopGlimmers(loop: LoopEarnings = NO_LOOP): number {
-  return questGlimmers(loop.questsDone) + achievementGlimmers(loop.badges);
+  return questGlimmers(loop.questsDone) + achievementGlimmers(loop.badges) + openGlimmers(loop.opened);
 }
 
 /**

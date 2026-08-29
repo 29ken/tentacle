@@ -9,6 +9,9 @@ import { useTheme, type ThemeMode, type WidgetStyle } from "../state/useTheme.ts
 import { SKINS } from "../skins/index.ts";
 import { useHomeLayout, type HomeLayout } from "../state/useHomeLayout.ts";
 import { usePreviewStats } from "../state/usePreviewStats.ts";
+import { useGacha } from "../skins/deep/gacha.ts";
+import { useGlimmers } from "../skins/deep/glimmers.ts";
+import { useInkyLook } from "../skins/deep/useInkyLook.ts";
 import { useStreakOverride } from "../state/useStreakOverride.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useHistory } from "../state/useHistory.ts";
@@ -1003,7 +1006,7 @@ export function SettingsView({
               </div>
               <div className="row" style={{ gap: 8 }}>
                 {/* nothing, one draw, a ten, the whole collection */}
-                {[0, 160, 1600, 6240].map((n) => (
+                {[0, 130, 650, 5070].map((n) => (
                   <button key={n} className="tonal" onClick={() => setPreview({ glimmers: n })} style={{ flex: 1 }}>
                     {n}
                   </button>
@@ -1011,6 +1014,34 @@ export function SettingsView({
               </div>
             </>
           )}
+        </div>
+        {/* Testing: start the Hatchery over. Clears every draw, every worn day,
+            the earned floor, the opened days, and the shop's old purchases, and
+            undresses Inky so he is not wearing a ghost. The next sync pushes the
+            empty state; a second device that still holds the old log would
+            union it straight back, because the ledger is append-only by design. */}
+        <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+          <div className="settings-row-text">
+            <span className="settings-row-title">Reset the Hatchery</span>
+            <span className="settings-row-sub">
+              Forget everything drawn and owned, and put Inky back in his own look. Cannot be undone.
+            </span>
+          </div>
+          <button
+            className="tonal"
+            onClick={() => {
+              if (!window.confirm("Forget every accessory and every draw? This cannot be undone.")) return;
+              useGacha.getState().reset();
+              useGlimmers.setState({ unlocked: [] });
+              const look = useInkyLook.getState();
+              look.resetFace();
+              look.setColorway("ink");
+              look.setPart("hat", null);
+              look.setPart("cosmetic", null);
+            }}
+          >
+            Reset the Hatchery
+          </button>
         </div>
         <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
           <div className="settings-row-text">

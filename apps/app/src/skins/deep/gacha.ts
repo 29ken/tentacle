@@ -299,10 +299,18 @@ export interface GachaState {
    * double-pay — there is no "have I credited this yet" to get wrong.
    */
   earnedHigh: number;
+  /** Days the app was opened, as day keys. The daily reward is paid off this
+   *  set (glimmers.openGlimmers). A set, so it unions like the draws do. */
+  opened: string[];
 }
 
 export function emptyGacha(): GachaState {
-  return { draws: [], worn: {}, earnedHigh: 0 };
+  return { draws: [], worn: {}, earnedHigh: 0, opened: [] };
+}
+
+function dayList(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  return [...new Set(v.filter((x): x is string => typeof x === "string" && /^\d{4}-\d{2}-\d{2}$/.test(x)))].sort();
 }
 
 const LEGACY_T = "0000-01-01T00:00:00.000Z";
@@ -349,6 +357,7 @@ export function normalizeGacha(data: unknown): GachaState {
     draws: mergeDraws(fresh as DrawRec[], legacy),
     worn: clampWorn(d.worn),
     earnedHigh: typeof d.earnedHigh === "number" && Number.isFinite(d.earnedHigh) ? Math.max(0, d.earnedHigh) : 0,
+    opened: dayList(d.opened),
   };
 }
 
@@ -359,6 +368,7 @@ export function mergeGacha(a: GachaState, b: GachaState): GachaState {
     draws: mergeDraws(a.draws, b.draws),
     worn,
     earnedHigh: Math.max(a.earnedHigh, b.earnedHigh),
+    opened: dayList([...a.opened, ...b.opened]),
   };
 }
 
@@ -426,6 +436,10 @@ interface GachaStore extends GachaState {
   markWorn: (day: string, points: number) => void;
   /** Raise the earned floor. Never lowered, never written from the preview. */
   bumpEarned: (n: number) => void;
+  /** Today was opened. Idempotent. */
+  markOpened: (day: string) => void;
+  /** Testing: forget every draw, every worn day, the floor and the opened days. */
+  reset: () => void;
   hydrate: (s: GachaState) => void;
 }
 
@@ -461,6 +475,18 @@ export const useGacha = create<GachaStore>((set, get) => ({
     const cur = get();
     if (!(n > cur.earnedHigh)) return;
     const next = { ...cur, earnedHigh: n };
+    save(next);
+    set(next);
+  },
+  markOpened: (day) => {
+    const cur = get();
+    if (cur.opened.includes(day)) return;
+    const next = { ...cur, opened: dayList([...cur.opened, day]) };
+    save(next);
+    set(next);
+  },
+  reset: () => {
+    const next = emptyGacha();
     save(next);
     set(next);
   },

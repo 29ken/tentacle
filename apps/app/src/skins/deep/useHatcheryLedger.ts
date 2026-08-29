@@ -18,6 +18,8 @@
  *     clamp turns the deficit silently into "you have 0". So each day records
  *     the rate it was earned at. Past days keep it; today's change moves today
  *     and nothing else.
+ *   · `opened` — the daily reward is for opening the app, which no practice
+ *     record can tell us, so the day is written when the home screen mounts.
  *   · `earnedHigh` — the earn side is a ROLLING WINDOW (buckets prune at 800
  *     days, the account mirror carries 60) while the draw log is PERMANENT.
  *     Without a floor, a fresh install restores two months of earnings against
@@ -49,6 +51,8 @@ export function useHatcheryLedger(): void {
 
   useEffect(() => {
     const today = dayKey();
+    // turning up is the daily reward: the home screen mounting IS the open
+    useGacha.getState().markOpened(today);
     const ms = totals.daily?.[today] ?? 0;
     // only a day that has actually been practised records a rate
     if (ms > 0) {

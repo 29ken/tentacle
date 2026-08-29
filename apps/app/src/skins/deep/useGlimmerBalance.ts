@@ -70,7 +70,7 @@ export function earnCtx(totals: StudioTotals, draws: ReturnType<typeof useGacha.
 /** What the day's quests and the medal cabinet have paid. */
 export function loopEarnings(): LoopEarnings {
   const g = useGamification.getState();
-  return { questsDone: g.questsDone, badges: Object.keys(g.unlocked) };
+  return { questsDone: g.questsDone, badges: Object.keys(g.unlocked), opened: useGacha.getState().opened };
 }
 
 export function currentGlimmers(): number {
@@ -97,6 +97,7 @@ export function useGlimmerBalance(): number {
   const draws = useGacha((s) => s.draws);
   const worn = useGacha((s) => s.worn);
   const high = useGacha((s) => s.earnedHigh);
+  const opened = useGacha((s) => s.opened);
   const questsDone = useGamification((s) => s.questsDone);
   // The badge set, subscribed to by identity: sync() only ever replaces this
   // object when a badge actually unlocks, so the fold below re-runs then and
@@ -115,5 +116,6 @@ export function useGlimmerBalance(): number {
     : balanceOf(totals, unlocked, spent, earnCtx(totals, draws, worn), high, {
         questsDone,
         badges: Object.keys(badges),
+        opened,
       });
 }
