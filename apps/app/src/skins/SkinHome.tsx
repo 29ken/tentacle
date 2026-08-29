@@ -78,7 +78,6 @@ import { useStudioSession } from "../state/useStudioSession.ts";
 // collection. Lazy here is half the split — the other half is vite.config.ts's
 // manualChunks carving three.js out of the preloaded "vendor" chunk, without
 // which this dynamic import is silently undone at bundle time (the Firebase trap).
-const Den = lazy(() => import("./deep/Den.tsx").then((m) => ({ default: m.Den })));
 
 interface SkinHomeProps {
   onOpenTuner: () => void;
@@ -317,11 +316,14 @@ export function SkinHome(props: SkinHomeProps) {
 
   const openCollection = () => {
     tapLight();
-    // The den is Inky's own room — his hoard, his ledge, him on it. With no
-    // account there is no Inky to visit, so the door asks you in first. (Signed
-    // in and merely still restoring, the den is theirs — it waits for the
-    // account exactly like this screen does.)
-    if (skin === "deep" && !signedIn) return props.onSignIn();
+    // In The Deep the collection IS the Hatchery now: the den is gone, and what
+    // a player collects is what they draw. With no account there is no Inky and
+    // nothing to draw for, so the door asks you in first.
+    if (skin === "deep") {
+      if (!signedIn) return props.onSignIn();
+      setHatcheryOpen(true);
+      return;
+    }
     setCollectionOpen(true);
   };
 
@@ -564,14 +566,12 @@ export function SkinHome(props: SkinHomeProps) {
         </Suspense>
       )}
 
-      {collectionOpen &&
-        (skin === "deep" ? (
-          <Suspense fallback={null}>
-            <Den stats={stats} onClose={() => setCollectionOpen(false)} />
-          </Suspense>
-        ) : (
-          <SkinCollection skin={skin} stats={stats} onClose={() => setCollectionOpen(false)} />
-        ))}
+      {/* The Deep has no collection screen any more — the den is gone and the
+          Hatchery is what "your collection" means here. The other skins keep
+          theirs. */}
+      {collectionOpen && skin !== "deep" && (
+        <SkinCollection skin={skin} stats={stats} onClose={() => setCollectionOpen(false)} />
+      )}
     </div>
   );
 }
