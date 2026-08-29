@@ -254,12 +254,15 @@ export function questGlimmers(questsDone: number): number {
  * longer ship pays nothing rather than throwing, the same posture parse() takes
  * with a dropped accessory.
  */
+const BADGE_VALUE: ReadonlyMap<string, number> = new Map(
+  ACHIEVEMENTS.map((a) => [a.id, TIER_GLIMMERS[a.tier]]),
+);
+
 export function achievementGlimmers(badges: string[]): number {
   let out = 0;
-  for (const id of new Set(badges)) {
-    const def = ACHIEVEMENTS.find((a) => a.id === id);
-    if (def) out += TIER_GLIMMERS[def.tier];
-  }
+  // Built once at module load rather than scanned per badge: this runs on every
+  // render of every screen that shows the purse, and the cabinet is ~40 long.
+  for (const id of new Set(badges)) out += BADGE_VALUE.get(id) ?? 0;
   return out;
 }
 

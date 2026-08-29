@@ -67,6 +67,21 @@ export function earnCtx(totals: StudioTotals, draws: ReturnType<typeof useGacha.
   return { short: shortDays(totals, chargesOf(draws, "short")), worn };
 }
 
+/**
+ * The earn context, as a screen reads it.
+ *
+ * Exists so a screen cannot quietly disagree with the purse: a short charge
+ * rescues a [10,15) minute day and refine points top a day up, and any caller
+ * that reaches for earnedOnDay without this shows a day as unearned that the
+ * balance has already paid for.
+ */
+export function useEarnCtx(): EarnCtx {
+  const totals = useStudioSession((s) => s.totals);
+  const draws = useGacha((s) => s.draws);
+  const worn = useGacha((s) => s.worn);
+  return earnCtx(totals, draws, worn);
+}
+
 /** What the day's quests and the medal cabinet have paid. */
 export function loopEarnings(): LoopEarnings {
   const g = useGamification.getState();

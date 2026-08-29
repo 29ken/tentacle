@@ -14,15 +14,22 @@ import { useStudioSession } from "../../state/useStudioSession.ts";
 import { dayKey } from "../../state/studioTime.ts";
 import { DAILY_AT_MIN, DAY_CAP, OPEN_REWARD, WELCOME, earnedOnDay } from "./glimmers.ts";
 import { useGacha } from "./gacha.ts";
+import { useEarnCtx } from "./useGlimmerBalance.ts";
 
 export function DailyLadder() {
   const daily = useStudioSession((s) => s.totals.daily);
   const opened = useGacha((s) => s.opened);
   const today = dayKey();
 
+  // Through the same context the purse reads. Without it the strip contradicts
+  // the money on exactly the days the potions are for: a short charge rescues a
+  // [10,15) minute day and refine points top a day up, and both are invisible
+  // here while the balance has already paid them.
+  const ctx = useEarnCtx();
+
   const first = opened.length <= 1 && opened[0] === today;
   const open = first ? WELCOME : OPEN_REWARD;
-  const played = earnedOnDay(daily?.[today] ?? 0, today);
+  const played = earnedOnDay(daily?.[today] ?? 0, today, ctx);
   const done = played >= DAY_CAP;
 
   const sub = done
