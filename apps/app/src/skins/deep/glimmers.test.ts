@@ -13,6 +13,11 @@ import {
   pickerOrder,
   priceOf,
   spentGlimmers,
+  STREAK_LADDER,
+  dailyReward,
+  prevDay,
+  streakBonus,
+  streakOn,
   useGlimmers,
 } from "./glimmers.ts";
 import { emptyTotals } from "../../state/studioTime.ts";
@@ -48,17 +53,21 @@ describe("earning glimmers", () => {
   });
 
   it("adds up every day the studio remembers", () => {
-    expect(earnedGlimmers(days({ a: 15 * MIN, b: 25 * MIN, c: 2 * MIN }))).toBe(
-      DAILY + (DAILY + PER_STEP),
-    );
+    // two apart, so no ladder rung beyond each run's own first day
+    const record = { "2026-06-01": 15 * MIN, "2026-06-03": 25 * MIN, "2026-06-05": 2 * MIN };
+    expect(earnedGlimmers(days(record))).toBe(DAILY + (DAILY + PER_STEP));
     expect(earnedGlimmers(emptyTotals())).toBe(0);
   });
 
   it("is retroactive by construction — nothing is stamped or banked", () => {
     // a record already in the studio's buckets is already worth its glimmers
     const history: Record<string, number> = {};
-    for (let i = 0; i < 30; i++) history[`d${i}`] = 30 * MIN;
-    expect(earnedGlimmers(days(history))).toBe(30 * (DAILY + PER_STEP));
+    let ladder = 0;
+    for (let i = 0; i < 30; i++) {
+      history[`2026-06-${String(i + 1).padStart(2, "0")}`] = 30 * MIN;
+      ladder += streakBonus(i + 1); // an unbroken month climbs the ladder too
+    }
+    expect(earnedGlimmers(days(history))).toBe(30 * (DAILY + PER_STEP) + ladder);
   });
 
   it("pays for PRACTICE, never for treasures — the den is prestige", () => {
@@ -175,5 +184,130 @@ describe("spending glimmers", () => {
     expect(order[0]).toBe("ink"); // the free one is already yours
     const prices = order.slice(1).map((id) => priceOf(key(id)));
     expect([...prices].sort((a, b) => a - b)).toEqual(prices);
+  });
+});
+
+describe("the daily reward ladder", () => {
+  const full = DAILY_AT_MIN * MIN; // a day that earns
+  const short = 5 * MIN; // a day that does not
+
+  it("pays nothing for the first day and climbs from there", () => {
+    expect(streakBonus(1)).toBe(0);
+    expect(streakBonus(2)).toBe(STREAK_LADDER[1]);
+    expect(streakBonus(7)).toBe(STREAK_LADDER[6]);
+  });
+
+  it("repeats after seven, so an unbroken run keeps paying", () => {
+    expect(streakBonus(8)).toBe(streakBonus(1));
+    expect(streakBonus(14)).toBe(streakBonus(7));
+  });
+
+  it("is nothing before the run starts", () => {
+    expect(streakBonus(0)).toBe(0);
+    expect(streakBonus(-3)).toBe(0);
+  });
+
+  it("counts the run ending on a given day", () => {
+    const daily = { "2026-06-08": full, "2026-06-09": full, "2026-06-10": full };
+    expect(streakOn(daily, "2026-06-10")).toBe(3);
+    expect(streakOn(daily, "2026-06-09")).toBe(2);
+  });
+
+  it("does not count a day that has not earned yet", () => {
+    expect(streakOn({ "2026-06-09": full, "2026-06-10": short }, "2026-06-10")).toBe(0);
+  });
+
+  it("stops at a gap — a missed day starts a new run", () => {
+    const daily = { "2026-06-07": full, "2026-06-09": full, "2026-06-10": full };
+    expect(streakOn(daily, "2026-06-10")).toBe(2);
+  });
+
+  it("crosses a month boundary", () => {
+    expect(streakOn({ "2026-06-30": full, "2026-07-01": full }, "2026-07-01")).toBe(2);
+  });
+
+  it("adds the ladder to what the days themselves earned", () => {
+    const daily = { "2026-06-08": full, "2026-06-09": full, "2026-06-10": full };
+    expect(earnedGlimmers(days(daily))).toBe(
+      3 * DAILY + streakBonus(1) + streakBonus(2) + streakBonus(3),
+    );
+  });
+
+  it("restarts the ladder after a missed day", () => {
+    const broken = { "2026-06-08": full, "2026-06-09": full, "2026-06-11": full };
+    const unbroken = { "2026-06-08": full, "2026-06-09": full, "2026-06-10": full };
+    expect(earnedGlimmers(days(broken))).toBeLessThan(earnedGlimmers(days(unbroken)));
+    expect(earnedGlimmers(days(broken))).toBe(
+      3 * DAILY + streakBonus(1) + streakBonus(2) + streakBonus(1),
+    );
+  });
+
+  it("ignores a short day entirely — it neither pays nor bridges", () => {
+    const daily = { "2026-06-08": full, "2026-06-09": short, "2026-06-10": full };
+    expect(earnedGlimmers(days(daily))).toBe(2 * DAILY + 2 * streakBonus(1));
+  });
+
+  it("does not let junk in the record join a streak", () => {
+    const daily = { "2026-06-09": full, "not-a-day": full, "2026-06-10": full };
+    expect(streakOn(daily, "2026-06-10")).toBe(2);
+    expect(Number.isFinite(earnedGlimmers(days(daily)))).toBe(true);
+  });
+
+  it("leaves an empty record alone", () => {
+    expect(earnedGlimmers(emptyTotals())).toBe(0);
+    expect(streakOn({}, "2026-06-10")).toBe(0);
+  });
+});
+
+describe("where today stands on the ladder", () => {
+  const full = DAILY_AT_MIN * MIN;
+  const short = 5 * MIN;
+
+  it("names the day before, across a month and a year", () => {
+    expect(prevDay("2026-06-10")).toBe("2026-06-09");
+    expect(prevDay("2026-07-01")).toBe("2026-06-30");
+    expect(prevDay("2026-01-01")).toBe("2025-12-31");
+  });
+
+  it("reads today as the run's last day once the minutes are in", () => {
+    const daily = { "2026-06-09": full, "2026-06-10": full };
+    expect(dailyReward(daily, "2026-06-10")).toMatchObject({ nth: 2, rung: 2, done: true });
+  });
+
+  it("reads today as the rung still to be had before the minutes are in", () => {
+    const daily = { "2026-06-09": full, "2026-06-10": short };
+    expect(dailyReward(daily, "2026-06-10")).toMatchObject({ nth: 2, rung: 2, done: false });
+  });
+
+  it("shows the same rung before and after the day lands", () => {
+    const before = dailyReward({ "2026-06-09": full }, "2026-06-10");
+    const after = dailyReward({ "2026-06-09": full, "2026-06-10": full }, "2026-06-10");
+    expect(before.rung).toBe(after.rung);
+    expect(before.bonus).toBe(after.bonus);
+    expect(before.done).toBe(false);
+    expect(after.done).toBe(true);
+  });
+
+  it("starts a fresh run after a missed day", () => {
+    const daily = { "2026-06-01": full, "2026-06-02": full };
+    expect(dailyReward(daily, "2026-06-10")).toMatchObject({ nth: 1, rung: 1, bonus: 0 });
+  });
+
+  it("wraps past seven — day eight is rung one of the next week", () => {
+    const daily: Record<string, number> = {};
+    for (let i = 1; i <= 8; i++) daily[`2026-06-0${i}`] = full;
+    expect(dailyReward(daily, "2026-06-08")).toMatchObject({ nth: 8, rung: 1, done: true });
+  });
+
+  it("pays the week's best on the seventh", () => {
+    const daily: Record<string, number> = {};
+    for (let i = 1; i <= 7; i++) daily[`2026-06-0${i}`] = full;
+    const r = dailyReward(daily, "2026-06-07");
+    expect(r.rung).toBe(7);
+    expect(r.bonus).toBe(Math.max(...STREAK_LADDER));
+  });
+
+  it("is day one on an empty record", () => {
+    expect(dailyReward({}, "2026-06-10")).toMatchObject({ nth: 1, rung: 1, done: false, bonus: 0 });
   });
 });

@@ -3876,6 +3876,65 @@ html[data-skin="deep"] .sk-hatchery-purse i {
   font-style: normal;
 }
 
+/* ---- the daily reward ladder --------------------------------------------
+   Above the Hatchery, because it is where the glimmers come from. Seven pips,
+   the run so far filled, today's outlined — a readout, never a button. */
+html[data-skin="deep"] .sk-ladder {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  width: calc(100% - 2rem);
+  margin: 0.5rem 1rem 0;
+  padding: 0.6rem 0.85rem 0.7rem;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(9, 19, 32, 0.4);
+}
+html[data-skin="deep"] .sk-ladder-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  min-width: 0;
+}
+html[data-skin="deep"] .sk-ladder-title {
+  font-family: var(--font-display, Georgia, serif);
+  font-size: 0.95rem;
+  flex-shrink: 0;
+}
+html[data-skin="deep"] .sk-ladder-sub {
+  font-size: 0.7rem;
+  opacity: 0.72;
+  min-width: 0;
+}
+html[data-skin="deep"] .sk-ladder-track {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+html[data-skin="deep"] .sk-ladder-pip {
+  flex: 1;
+  padding: 0.22rem 0;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(4, 8, 15, 0.4);
+  font-size: 0.64rem;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  opacity: 0.5;
+}
+html[data-skin="deep"] .sk-ladder-pip.is-done {
+  border-color: color-mix(in srgb, var(--sk-deep-lure, #ffd98a) 55%, transparent);
+  background: color-mix(in srgb, var(--sk-deep-lure, #ffd98a) 22%, transparent);
+  color: var(--sk-deep-lure, #ffd98a);
+  opacity: 1;
+}
+html[data-skin="deep"] .sk-ladder-pip.is-next {
+  border-color: color-mix(in srgb, var(--sk-deep-lure, #ffd98a) 55%, transparent);
+  border-style: dashed;
+  opacity: 0.9;
+}
+
 
 /* ==== the reveal, v2 — the water becomes a place ==========================
    Retimed so every tier spends its BACK half on the payoff (the tell used to

@@ -165,10 +165,128 @@ export function earnedOnDay(ms: number): number {
   return DAILY + Math.floor((ms - DAILY_AT_MS) / STEP_MS) * PER_STEP;
 }
 
-/** Everything practice has earned, over every day the studio still remembers. */
+/**
+ * The daily reward ladder — what an unbroken run of practice days pays ON TOP
+ * of each day's own reward.
+ *
+ * A day only counts if it earned, i.e. the fifteen minutes are in, so the
+ * ladder pays for exactly the thing the economy already pays for: coming back
+ * and playing. Seven rungs and then it repeats — a week is a length a child
+ * can see the end of, and the seventh is the one worth coming back for.
+ *
+ * THESE SEVEN NUMBERS ARE THE KNOB. The whole balance of the streak is here:
+ * a minimum week is 7 * DAILY = 140 glimmers, and the ladder adds 115 on top,
+ * which turns "roughly a draw a week" into "a draw and most of another" for a
+ * player who does not miss. Tune the array, not the code around it.
+ *
+ * It stays DERIVED like everything else in this file: a pure function of the
+ * studio's own daily record. Nothing is claimed, nothing is banked, a missed
+ * day loses its place with no bookkeeping to get wrong — and it is retroactive
+ * by construction, so a player who has been practising for months opens the
+ * app already holding what their record was always worth.
+ */
+export const STREAK_LADDER = [0, 5, 10, 15, 20, 25, 40];
+
+/** What the `nth` day (1-based) of an unbroken run pays on top of the day. */
+export function streakBonus(nth: number): number {
+  return nth >= 1 ? STREAK_LADDER[(nth - 1) % STREAK_LADDER.length] : 0;
+}
+
+const DAY_MS = 86_400_000;
+
+/**
+ * A day key as a day NUMBER, so "the day before" is minus one.
+ *
+ * The keys are local calendar days (studioTime.dayKey) stored as YYYY-MM-DD,
+ * and the string is the identity — read and written back through UTC they
+ * round-trip exactly, which is all the arithmetic below needs. NaN for a key
+ * that is not a date, so junk in the record cannot join a streak.
+ */
+function dayNum(key: string): number {
+  return Math.round(Date.parse(`${key}T00:00:00Z`) / DAY_MS);
+}
+
+function dayOfNum(n: number): string {
+  return new Date(n * DAY_MS).toISOString().slice(0, 10);
+}
+
+/** The day before `key`. Exact where `dayKey(now - 24h)` is not: on the two
+ *  days a year the local clock jumps, that subtraction can land back on the
+ *  same day or skip one, and a streak must not turn on daylight saving. */
+export function prevDay(key: string): string {
+  return dayOfNum(dayNum(key) - 1);
+}
+
+/**
+ * How many days the unbroken run ENDING on `day` is — 0 when that day has not
+ * earned yet, so today's rung only lands once today's fifteen minutes are in.
+ *
+ * ponytail: walks back one day at a time. The record keeps MAX_DAILY_DAYS
+ * buckets, so this is bounded by the streak itself and stops at the first gap.
+ * A streak longer than the retained record reads as one that starts where the
+ * record does — the same shortened-window shrink balanceOf already clamps for.
+ */
+export function streakOn(daily: Record<string, number>, day: string): number {
+  let n = 0;
+  for (let d = dayNum(day); earnedOnDay(daily[dayOfNum(d)] ?? 0) > 0; d--) n++;
+  return n;
+}
+
+export interface DailyReward {
+  /** Which day of the unbroken run today is — or would become, if the day's
+   *  minutes are not in yet. 1-based. */
+  nth: number;
+  /** Its place in the seven-day cycle, 1-based, which is the pip to light. */
+  rung: number;
+  /** Whether today has earned yet. */
+  done: boolean;
+  /** What today's place on the ladder pays on top of the day's own reward. */
+  bonus: number;
+}
+
+/**
+ * Where today stands on the ladder.
+ *
+ * Answers the same question either way round: if today's fifteen minutes are
+ * in, today IS the run's last day; if they are not, today is the day after
+ * yesterday's run — the rung still to be had. That is what a player is asking
+ * when they look at the strip, and it is what makes the strip identical
+ * before and after the minutes land except for one pip filling in.
+ */
+export function dailyReward(daily: Record<string, number>, today: string): DailyReward {
+  const run = streakOn(daily, today);
+  const done = run > 0;
+  const nth = done ? run : streakOn(daily, prevDay(today)) + 1;
+  return {
+    nth,
+    rung: ((nth - 1) % STREAK_LADDER.length) + 1,
+    done,
+    bonus: streakBonus(nth),
+  };
+}
+
+/** Every day the record shows real practice on, oldest first, as day numbers. */
+function earningDays(daily: Record<string, number>): number[] {
+  return Object.entries(daily)
+    .filter(([, ms]) => earnedOnDay(ms) > 0)
+    .map(([key]) => dayNum(key))
+    .filter((n) => Number.isFinite(n))
+    .sort((a, b) => a - b);
+}
+
+/** Everything practice has earned, over every day the studio still remembers:
+ *  each day's own reward, plus the ladder that day's place in the run pays. */
 export function earnedGlimmers(totals: StudioTotals): number {
+  const daily = totals.daily ?? {};
   let out = 0;
-  for (const ms of Object.values(totals.daily ?? {})) out += earnedOnDay(ms);
+  for (const ms of Object.values(daily)) out += earnedOnDay(ms);
+  let run = 0;
+  let prev = NaN;
+  for (const d of earningDays(daily)) {
+    run = d === prev + 1 ? run + 1 : 1;
+    prev = d;
+    out += streakBonus(run);
+  }
   return out;
 }
 
