@@ -654,13 +654,15 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
       sigTick(t, sigK);
     }
 
-    // the lens
+    // the lens. NO IDLE SWAY. A camera that is always faintly moving on some
+    // axis has no true rest state, and a moving hold read as nervous rather
+    // than confident — the fix is stillness, broken only by the shake an
+    // actual impact earns and by the phase table's own moves.
     const shake = shakeAt(trauma, t);
     camera.position.z = homeZ + cur.dolly;
     camera.rotation.z = cur.roll + shake.roll;
-    // a slow float, so the shot is never dead still — plus the shake
-    camera.position.x = Math.sin(t * 0.34) * 0.16 + shake.x;
-    camera.position.y = Math.cos(t * 0.29) * 0.12 + shake.y;
+    camera.position.x = shake.x;
+    camera.position.y = shake.y;
     if (camera instanceof THREE.PerspectiveCamera && Math.abs(camera.fov - cur.fov) > 0.01) {
       camera.fov = cur.fov;
       camera.updateProjectionMatrix();
