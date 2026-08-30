@@ -13,6 +13,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { HIT_LAST_MS } from "./three/orbTiming.ts";
 import type { OrbHandle } from "./three/orbScene.ts";
+import { grainDataUrl } from "./grainTexture.ts";
 
 type Mod = typeof import("./three/orbScene.ts");
 
@@ -80,6 +81,12 @@ export function Approach({
   return (
     <div className="hx-approach" style={{ ["--hx-color" as string]: best }}>
       <div className="hx-gl" ref={host} aria-hidden="true" />
+      {ok !== false && !flood && (
+        <>
+          <div className="hx-vignette" aria-hidden="true" />
+          <div className="hx-grain" aria-hidden="true" style={{ backgroundImage: `url(${grainDataUrl()})` }} />
+        </>
+      )}
       {ok === false && fallback}
       {flood && <div className="hx-flood" aria-hidden="true" />}
     </div>

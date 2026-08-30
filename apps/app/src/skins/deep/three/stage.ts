@@ -24,6 +24,68 @@ export const DEEP = {
   gold: 0xe2b256,
 } as const;
 
+/**
+ * THE ONE POST PASS. Chromatic aberration and a colour grade, fused into a
+ * single fragment shader rather than chained EffectComposer passes.
+ *
+ * WHY ONE PASS, HAND-ROLLED. EffectComposer ping-pongs between TWO HalfFloat
+ * render targets even for a single ShaderPass, and each additional pass is a
+ * full-screen store+reload on a tile-based GPU (every iPhone) — the cost
+ * scales with width x height x dpr^2. A chain of three passes (aberration,
+ * vignette, grain) is four full-screen draws on 16-bit-float targets. This is
+ * ONE plain 8-bit target and one draw: roughly a sixth of the bandwidth for
+ * the same visual budget. Vignette and grain move to free CSS overlays
+ * instead (deep.css .hx-vignette / .hx-grain) — a CSS radial-gradient and a
+ * blended tiling noise texture cost nothing per frame, because the compositor
+ * paints them, not the GPU's render pipeline. Chromatic aberration is the one
+ * effect that cannot be faked that way: it has to sample the actual rendered
+ * pixels, offset per channel, so it stays the one thing left in WebGL.
+ *
+ * ABERRATION IS RADIAL AND ZERO AT REST. A constant offset everywhere is the
+ * tell of an amateur pass; a real lens aberrates more toward the edges and
+ * is sharp at the centre. `uAberration` is driven per frame by the scene
+ * (near zero always, spiking only on the impact frame) rather than a fixed
+ * constant, which is what turns it from a filter into a FELT hit.
+ */
+const POST_VERT = `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = vec4(position.xy, 0.0, 1.0);
+}
+`;
+const POST_FRAG = `
+uniform sampler2D tDiffuse;
+uniform float uAberration;
+uniform vec3 uGrade;
+uniform float uGradeAmount;
+varying vec2 vUv;
+void main() {
+  vec2 dir = vUv - 0.5;
+  float dist = length(dir);
+  vec2 off = dir * uAberration * dist;
+  vec3 color = vec3(
+    texture2D(tDiffuse, vUv - off).r,
+    texture2D(tDiffuse, vUv).g,
+    texture2D(tDiffuse, vUv + off).b
+  );
+  // the grade lifts brights toward the tier colour and leaves shadows alone —
+  // smoothstep on luma so it never muddies the dark water the scene sits in
+  float lum = dot(color, vec3(0.299, 0.587, 0.114));
+  vec3 graded = color + uGrade * (0.22 * uGradeAmount * smoothstep(0.12, 0.75, lum));
+  gl_FragColor = vec4(graded, 1.0);
+}
+`;
+
+export interface PostUniforms {
+  /** 0 at rest. A radial chromatic split, edges only, strongest ~0.02-0.05. */
+  aberration: { value: number };
+  /** The colour the grade lifts toward — the tier colour, usually. */
+  grade: { value: THREE.Color };
+  /** 0-1, how hard the grade is mixed in. */
+  gradeAmount: { value: number };
+}
+
 /** Frames to watch before deciding the device cannot hold the pixel ratio. */
 const PROBE_FRAMES = 24;
 
@@ -59,6 +121,8 @@ export interface StageOpts {
    *  shelf where it would just darken the ends. */
   fog?: boolean;
   snow?: boolean;
+  /** The one post pass — chromatic aberration + grade. See PostUniforms. */
+  post?: boolean;
 }
 
 export interface Stage {
@@ -71,6 +135,8 @@ export interface Stage {
   /** Render a single frame now (used after imperative scene changes). */
   renderOnce(): void;
   dispose(): void;
+  /** Live-mutable post-pass uniforms — set only when `opts.post` was true. */
+  post?: PostUniforms;
 }
 
 export function prefersReducedMotion(): boolean {
@@ -163,6 +229,33 @@ export function createStage(host: HTMLElement, opts: StageOpts = {}): Stage | nu
 
   const snow = opts.snow === false ? () => {} : addSnow(scene);
 
+  // THE POST PASS. One plain (not HalfFloat) render target, one fullscreen
+  // quad drawn with an orthographic camera that exactly frames it in NDC —
+  // the standard cheap idiom for "draw this shader over the whole canvas"
+  // without hand-rolling raw WebGL calls.
+  let target: THREE.WebGLRenderTarget | null = null;
+  let postScene: THREE.Scene | null = null;
+  let postCamera: THREE.OrthographicCamera | null = null;
+  let postUniforms: PostUniforms | undefined;
+  if (opts.post) {
+    target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.UnsignedByteType });
+    postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    postScene = new THREE.Scene();
+    postUniforms = {
+      aberration: { value: 0 },
+      grade: { value: new THREE.Color(0xffffff) },
+      gradeAmount: { value: 0 },
+    };
+    const mat = new THREE.ShaderMaterial({
+      vertexShader: POST_VERT,
+      fragmentShader: POST_FRAG,
+      uniforms: { tDiffuse: { value: target.texture }, ...postUniforms },
+      depthTest: false,
+      depthWrite: false,
+    });
+    postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat));
+  }
+
   const size = () => {
     const w = host.clientWidth || 1;
     const h = host.clientHeight || 1;
@@ -179,6 +272,11 @@ export function createStage(host: HTMLElement, opts: StageOpts = {}): Stage | nu
       camera.aspect = aspect;
     }
     camera.updateProjectionMatrix();
+    // the target must match the CANVAS's backing-store size (css size * dpr),
+    // which is what renderer.getDrawingBufferSize reports — getSize() alone
+    // stays in CSS pixels and would sample the composite at a quarter
+    // resolution on a 2x/3x screen
+    target?.setSize(Math.round(w * dpr), Math.round(h * dpr));
   };
   size();
   const ro = new ResizeObserver(size);
@@ -208,7 +306,14 @@ export function createStage(host: HTMLElement, opts: StageOpts = {}): Stage | nu
     const t = (now - t0) / 1000;
     snow(t);
     userUpdate?.(t, dt);
-    renderer.render(scene, camera);
+    if (target && postScene && postCamera) {
+      renderer.setRenderTarget(target);
+      renderer.render(scene, camera);
+      renderer.setRenderTarget(null);
+      renderer.render(postScene, postCamera);
+    } else {
+      renderer.render(scene, camera);
+    }
     if (probed < PROBE_FRAMES && wasLast > 0) {
       probeSum += now - wasLast;
       if (++probed === PROBE_FRAMES && probeSum / PROBE_FRAMES > frameMs * 1.6 && dpr > 2) {
@@ -246,12 +351,20 @@ export function createStage(host: HTMLElement, opts: StageOpts = {}): Stage | nu
     const t = (performance.now() - t0) / 1000;
     snow(t);
     userUpdate?.(t, 1 / 30);
-    renderer.render(scene, camera);
+    if (target && postScene && postCamera) {
+      renderer.setRenderTarget(target);
+      renderer.render(scene, camera);
+      renderer.setRenderTarget(null);
+      renderer.render(postScene, postCamera);
+    } else {
+      renderer.render(scene, camera);
+    }
   };
 
   return {
     scene,
     camera,
+    post: postUniforms,
     world: () => ({ w: worldW, h: worldH }),
     start(update) {
       userUpdate = update;
@@ -286,6 +399,9 @@ export function createStage(host: HTMLElement, opts: StageOpts = {}): Stage | nu
       });
       renderer.dispose();
       canvas.remove();
+      target?.dispose();
+      const postMat = (postScene?.children[0] as THREE.Mesh | undefined)?.material;
+      if (postMat && !Array.isArray(postMat)) postMat.dispose();
     },
   };
 }

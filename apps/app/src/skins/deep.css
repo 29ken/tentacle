@@ -5315,6 +5315,40 @@ html[data-skin="deep"] .hx-gl {
   pointer-events: none;
 }
 
+/* ---- the free half of the premium pass — vignette and grain -------------
+   Chromatic aberration has to sample the real rendered pixels (stage.ts's
+   post pass); these two do not, so they are DOM overlays instead and cost
+   nothing per frame — the compositor paints them, not the GPU render loop.
+   Both sit ABOVE .hx-gl (later in the DOM) and neither takes the tap. */
+html[data-skin="deep"] .hx-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 50%, transparent 40%, rgba(0, 0, 0, 0.52) 100%);
+  animation: hx-vignette-breathe 5.2s ease-in-out infinite;
+}
+@keyframes hx-vignette-breathe {
+  0%, 100% { opacity: 0.85; }
+  50% { opacity: 1; }
+}
+html[data-skin="deep"] .hx-grain {
+  position: absolute;
+  inset: -4%;
+  pointer-events: none;
+  background-repeat: repeat;
+  background-size: 96px 96px;
+  mix-blend-mode: overlay;
+  opacity: 0.05;
+  animation: hx-grain-shift 220ms steps(4) infinite;
+}
+@keyframes hx-grain-shift {
+  0% { background-position: 0 0; }
+  25% { background-position: 39px -21px; }
+  50% { background-position: -24px 43px; }
+  75% { background-position: 55px 29px; }
+  100% { background-position: 0 0; }
+}
+
 /* ---- the approach: five orbs through the ring ---------------------------
    The flood is the CUT. It has to be covering the frame at the instant the
    opener's canvas is torn down and the reveal's is created, which is why it
@@ -5515,6 +5549,8 @@ html[data-skin="deep"] .hx-shock {
   html[data-skin="deep"] .hx-core,
   html[data-skin="deep"] .hx-beam,
   html[data-skin="deep"] .hx-summoner,
+  html[data-skin="deep"] .hx-vignette,
+  html[data-skin="deep"] .hx-grain,
   html[data-skin="deep"] .hx-flood,
   html[data-skin="deep"] .hx-flood::before,
   html[data-skin="deep"] .hx-seam,
@@ -5527,6 +5563,8 @@ html[data-skin="deep"] .hx-shock {
   html[data-skin="deep"] .hx-cast,
   html[data-skin="deep"] .hx-shock,
   html[data-skin="deep"] .hx-summoner,
+  html[data-skin="deep"] .hx-vignette,
+  html[data-skin="deep"] .hx-grain,
   html[data-skin="deep"] .hx-flood,
   html[data-skin="deep"] .hx-flood::before,
   html[data-skin="deep"] .hx-seam,

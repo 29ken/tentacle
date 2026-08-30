@@ -15,6 +15,7 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { GateHandle, GatePhase, GateOpts } from "./three/gateScene.ts";
+import { grainDataUrl } from "./grainTexture.ts";
 
 type Mod = typeof import("./three/gateScene.ts");
 
@@ -92,6 +93,12 @@ export function Gate3D({
   return (
     <>
       <div className="hx-gl" ref={host} aria-hidden="true" />
+      {ok !== false && (
+        <>
+          <div className="hx-vignette" aria-hidden="true" />
+          <div className="hx-grain" aria-hidden="true" style={{ backgroundImage: `url(${grainDataUrl()})` }} />
+        </>
+      )}
       {ok === false && fallback}
       {children}
     </>

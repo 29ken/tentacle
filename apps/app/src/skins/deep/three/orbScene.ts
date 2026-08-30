@@ -47,6 +47,8 @@
 import * as THREE from "three";
 import { createStage } from "./stage.ts";
 import { glowTexture } from "./gateScene.ts";
+import { Spring } from "./spring.ts";
+import { decayTrauma, shakeAt } from "./trauma.ts";
 import {
   AZIMUTH_BEATS,
   CAM_Z,
@@ -89,7 +91,7 @@ const beats = (t: number, list: readonly (readonly [number, number, number])[]):
 };
 
 export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
-  const stage = createStage(host, { unlit: true, snow: false, fogDensity: 0.02, fov: 62, fps: 60, dpr: 3 });
+  const stage = createStage(host, { unlit: true, snow: false, fogDensity: 0.02, fov: 62, fps: 60, dpr: 3, post: true });
   if (!stage) return null;
   const { scene, camera } = stage;
   const glow = glowTexture();
@@ -113,6 +115,23 @@ export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
   }
   ring.position.z = RING_Z;
   scene.add(ring);
+
+  /* the impact flash — a lens-filling additive disc, invisible until the
+     instant the best orb reaches the camera, then a hard one-frame pulse.
+     Sits ON the camera rather than in the tunnel, because a flash has to
+     read as the LENS being hit, not an object appearing in the scene. */
+  const flashMat = new THREE.SpriteMaterial({
+    map: glow,
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    depthTest: false,
+  });
+  const flash = new THREE.Sprite(flashMat);
+  flash.scale.setScalar(0.001);
+  scene.add(flash);
 
   /* The tunnel it hangs in — and the thing the orbit moves AGAINST. Parallax
      is the only evidence a camera is travelling; swinging one around empty
@@ -187,11 +206,28 @@ export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
   const packAim = new THREE.Vector3();
   const fwd = new THREE.Vector3();
   const rel = new THREE.Vector3();
+  // THE CAMERA HAS WEIGHT. `pos` above stays the ideal path — the sum of
+  // beats that gives the orbit its slow-then-quick, slow-then-quick shape —
+  // and these three springs CHASE it rather than being read directly. A
+  // spring chasing a moving target lags, and lags harder while the target is
+  // still accelerating, which is exactly the overshoot-and-correct a real
+  // operator's camera has and a value read straight off a curve never does.
+  const camX = new Spring(0);
+  const camY = new Spring(0);
+  const camZ = new Spring(9);
+  let settleKicked = false;
+  let trauma = 0;
+  let hitstop = 0;
+  let hit = false;
+  let flashOpacity = 1;
 
   let t = 0;
   let flared = -1;
 
-  stage.start((_now, dt) => {
+  stage.start((_now, rawDt) => {
+    const dt = hitstop > 0 ? rawDt * 0.04 : rawDt;
+    if (hitstop > 0) hitstop = Math.max(0, hitstop - rawDt);
+    trauma = decayTrauma(trauma, dt);
     t += dt;
     const flown = travelled(t);
 
@@ -207,8 +243,12 @@ export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
       // rotating, part eased so it accelerates into the run-in
       const ang = o.a + ORB_SPIN * (0.35 * k + 0.65 * e);
       const r = ORB_RADIUS * (1 - e * 0.94);
-      o.g.position.x = Math.cos(ang) * r;
-      o.g.position.y = Math.sin(ang) * r * 0.8;
+      // a small organic wander on top of the spiral, each orb its own phase,
+      // so five paths that share one formula still read as five INDIVIDUAL
+      // flight paths rather than one rigid shape rotated five times
+      const wob = 0.14 * (1 - e * 0.8);
+      o.g.position.x = Math.cos(ang) * r + Math.sin(t * 1.7 + o.a * 3.1) * wob;
+      o.g.position.y = Math.sin(ang) * r * 0.8 + Math.cos(t * 1.4 + o.a * 2.3) * wob * 0.7;
     }
 
     /* 2 · THE CAMERA ORBITS the pack — azimuth, radius and height each on
@@ -223,7 +263,21 @@ export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
     // them, arriving just before the first one lands
     const settle = beat(t, SETTLE_AT, SETTLE_DUR);
     pos.lerpVectors(orbit, front, settle);
-    camera.position.copy(pos);
+    // ANTICIPATION. The instant the final rush begins, the spring gets a
+    // shove AWAY from where it is about to be asked to go — a real operator
+    // gathers themselves before a fast move, they do not simply accelerate
+    // into it from a standing start.
+    if (!settleKicked && t >= SETTLE_AT) {
+      settleKicked = true;
+      camZ.kick(9);
+      camY.kick(-1.4);
+    }
+    const shake = shakeAt(trauma, t);
+    camera.position.set(
+      camX.update(pos.x, dt, 130, 15) + shake.x,
+      camY.update(pos.y, dt, 130, 15) + shake.y,
+      camZ.update(pos.z, dt, 110, 14),
+    );
 
     /* 3 · it aims at whatever is in front of it — self-correcting framing */
     let n = 0;
@@ -245,7 +299,7 @@ export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
     camera.lookAt(aimed);
     // a breath of roll. lookAt levels the horizon exactly, every frame, which
     // is the one thing no operator ever manages and the eye reads as a rig.
-    camera.rotateZ(Math.sin(t * 0.42) * 0.035 * (1 - settle));
+    camera.rotateZ(Math.sin(t * 0.42) * 0.035 * (1 - settle) + shake.roll);
     if (camera instanceof THREE.PerspectiveCamera) {
       // the lens breathes on its own beat, offset from all the others
       const fov = 62 + 9 * beat(t, 0.8, 1.4) - 7 * beat(t, 2.6, 1.6) + 10 * settle;
@@ -274,6 +328,26 @@ export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
         o.halo.scale.setScalar(2.4 + swell * 26);
         o.core.scale.setScalar(0.7 + swell * 11);
       }
+      // THE IMPACT. Fires once, the instant the best orb reaches the lens —
+      // the same plane the DOM's flood is timed against (orbTiming.ts's
+      // HIT_LAST_MS solves for exactly this: when this orb's world Z reaches
+      // the camera's parked Z), so the shake and the DOM colour take-over
+      // land on the same frame without the two having to share state.
+      if (o.last && !hit && d < 0.35) {
+        hit = true;
+        trauma = 1;
+        hitstop = 0.1;
+        flashMat.color.copy(best);
+      }
+    }
+
+    // the flash: a hard pulse that decays fast, well inside the flood's own
+    // 500ms fade — it is the impact FRAME, not the takeover itself
+    if (hit) {
+      flashOpacity = Math.max(0, flashOpacity - dt * 5.5);
+      flash.scale.setScalar(6.5);
+      flash.position.copy(camera.position).addScaledVector(fwd, 2);
+      flashMat.opacity = flashOpacity;
     }
 
     /* 5 · the ring flares in the colour of whichever orb is threading it,
@@ -288,6 +362,12 @@ export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
     ringMat.opacity = Math.max(0.5 + settle * 0.45, ringMat.opacity - dt * 0.9);
     if (settle > 0.02) ringMat.color.lerp(best, Math.min(1, dt * 2.6 * settle));
     ring.rotation.z += dt * 0.25;
+
+    if (stage.post) {
+      stage.post.aberration.value = 0.008 + trauma * 0.06;
+      stage.post.gradeAmount.value = 0.15 + settle * 0.25 + trauma * 0.35;
+      stage.post.grade.value.lerp(best, Math.min(1, dt * 3));
+    }
   });
 
   return { dispose: () => stage.dispose() };

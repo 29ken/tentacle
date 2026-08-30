@@ -15,20 +15,39 @@
  * scene composites like a long exposure and there is no lighting pass, no
  * shadow map, and no sorting artefact to glitch on a phone GPU.
  *
- * NO POST-PROCESSING. UnrealBloomPass is three render targets and a blur
- * pyramid per frame, which is the wrong budget on a 2018 iPhone. The glow is
- * done the cheap way it is done in games of this age: every bright thing
- * carries a soft additive billboard behind it, so brightness blooms because
- * there is literally more light there.
+ * NO POST-PROCESSING PYRAMID. UnrealBloomPass is three render targets and a
+ * blur pyramid per frame, which is the wrong budget on a 2018 iPhone. The
+ * glow is done the cheap way it is done in games of this age: every bright
+ * thing carries a soft additive billboard behind it, so brightness blooms
+ * because there is literally more light there. The scene DOES run one post
+ * pass (stage.ts's `post` option) — chromatic aberration plus a rarity grade,
+ * fused into a single shader rather than chained — because that one effect
+ * cannot be faked in CSS; everything else premium (vignette, grain) is a free
+ * DOM overlay instead. See stage.ts's PostUniforms doc for why it's one pass.
  *
  * THE PHASE TABLE IS TARGETS, NOT KEYFRAMES. Each phase names where the scene
  * should be — tunnel speed, ring brightness, core size, beam, camera roll —
  * and every frame eases the live values toward them. A phase change can
  * therefore never pop, which is what the DOM version had to spend a rule per
  * phase per element to guarantee.
+ *
+ * THE CAMERA HAS WEIGHT NOW, NOT JUST EASING. Three additions, layered on
+ * the phase table rather than replacing it:
+ *   · the dolly and roll ride a spring (spring.ts), not a critically-damped
+ *     ease — a spring overshoots and corrects, which is what a real camera's
+ *     mass does and a keyframed ease-to-a-stop never does;
+ *   · ANTICIPATION is the same spring kicked backward the instant a big move
+ *     is asked for, so it visibly dips before it commits — no separate
+ *     anticipation keyframe to author or desync from a retimed move;
+ *   · IMPACT gets a decaying trauma shake (trauma.ts) and, on a legendary
+ *     only, a genuine hitstop — a few frames where dt is scaled toward zero,
+ *     so the whole scene actually holds rather than merely slowing its own
+ *     eases.
  */
 import * as THREE from "three";
 import { createStage, type Stage } from "./stage.ts";
+import { Spring } from "./spring.ts";
+import { decayTrauma, shakeAt } from "./trauma.ts";
 
 export type GatePhase = "descend" | "charge" | "commit" | "hold" | "open" | "rise" | "card";
 
@@ -180,8 +199,12 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
     fov: 66,
     fps: 60,
     dpr: 3,
+    post: true,
   });
   if (!stage) return null;
+  // how big a deal this pull is: three=0, four=1, five=2 — the streak, the
+  // shake and the hitstop all scale off this rather than a fresh prop
+  const weight = opts.rings >= 7 ? 2 : opts.rings >= 5 ? 1 : 0;
 
   const { scene, camera } = stage;
   scene.background = null;
@@ -497,6 +520,28 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
   shock.visible = false;
   scene.add(shock);
 
+  /* the anamorphic streak — a thin horizontal shaft crossing the core, the
+     single highest-leverage "cinema, not screensaver" tell the research
+     turned up. Reserved for four-star and up: overusing a lens artefact this
+     recognisable on every common pull is what makes it read as a filter
+     rather than a camera. Reuses the vertical beam's own texture rotated 90°,
+     so it costs nothing new to load. */
+  const streakMat = new THREE.MeshBasicMaterial({
+    map: beamTexture(),
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  // (22, 0.5) is ALREADY the horizontal shape - 22 wide along local X, 0.5
+  // tall along local Y - so it needs no rotation. A 90deg rotation.z would
+  // swap those and put it right on top of the existing VERTICAL beam.
+  const streak = new THREE.Mesh(new THREE.PlaneGeometry(22, 0.5), streakMat);
+  streak.position.z = -8.6;
+  scene.add(streak);
+
   /* ---- the loop ---------------------------------------------------------- */
 
   const homeZ = 6;
@@ -507,9 +552,24 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
   let lit = false;
   let shockT = -1;
   let sigK = 0;
+  let trauma = 0;
+  // 0 outside a hitstop; while >0 it counts DOWN in scene-seconds and dt is
+  // scaled toward near-zero, which freezes everything driven by this loop —
+  // camera, gate, rings, prize — in the one motion true hitstop needs
+  let hitstop = 0;
   const cur: Target = { ...TARGETS.descend };
+  const dolly = new Spring(0);
+  const roll = new Spring(0);
 
-  stage.start((t, dt) => {
+  stage.start((rawT, rawDt) => {
+    // THE HITSTOP. A held frame is dt scaled toward zero for a handful of
+    // real seconds of hitstop time, not a single skipped frame — at 60fps a
+    // one-frame hold is 16ms and unfelt; three or four held FEELS held.
+    const dt = hitstop > 0 ? rawDt * 0.04 : rawDt;
+    const t = rawT;
+    if (hitstop > 0) hitstop = Math.max(0, hitstop - rawDt);
+    trauma = decayTrauma(trauma, dt);
+
     const to = TARGETS[phase];
     // the tunnel's own speed reacts fastest; the lens is heavier than the water
     cur.speed = ease(cur.speed, to.speed, 3.4, dt);
@@ -517,8 +577,10 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
     cur.spread = ease(cur.spread, to.spread, 3.2, dt);
     cur.core = ease(cur.core, to.core, 4.5, dt);
     cur.beam = ease(cur.beam, to.beam, 5, dt);
-    cur.dolly = ease(cur.dolly, to.dolly, 2.6, dt);
-    cur.roll = ease(cur.roll, to.roll, 2.2, dt);
+    dolly.update(to.dolly, dt, 70, 11);
+    roll.update(to.roll, dt, 60, 10);
+    cur.dolly = dolly.value;
+    cur.roll = roll.value;
     cur.fov = ease(cur.fov, to.fov, 2.4, dt);
     cur.motes = ease(cur.motes, to.motes, 3, dt);
 
@@ -550,6 +612,15 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
     beamMat.opacity = cur.beam * 0.9;
     beam.scale.set(1, 1, 1);
     beam.position.y = 9 - 4 * cur.beam;
+
+    // the streak flares with the core and fades a little faster — a lens
+    // artefact should feel like it is reacting to the light, not glued to it
+    if (weight > 0) {
+      const streakOn = phase === "open" || phase === "rise";
+      const streakTo = streakOn ? (weight === 2 ? 1 : 0.6) : 0;
+      streakMat.opacity = ease(streakMat.opacity, streakTo, 6, dt);
+      streak.scale.set(1 + 0.4 * Math.sin(t * 5.3), 1, 1);
+    }
 
     // the shockwave: fired once, on the colour turn
     if (shockT >= 0) {
@@ -584,14 +655,26 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
     }
 
     // the lens
+    const shake = shakeAt(trauma, t);
     camera.position.z = homeZ + cur.dolly;
-    camera.rotation.z = cur.roll;
-    // a slow float, so the shot is never dead still
-    camera.position.x = Math.sin(t * 0.34) * 0.16;
-    camera.position.y = Math.cos(t * 0.29) * 0.12;
+    camera.rotation.z = cur.roll + shake.roll;
+    // a slow float, so the shot is never dead still — plus the shake
+    camera.position.x = Math.sin(t * 0.34) * 0.16 + shake.x;
+    camera.position.y = Math.cos(t * 0.29) * 0.12 + shake.y;
     if (camera instanceof THREE.PerspectiveCamera && Math.abs(camera.fov - cur.fov) > 0.01) {
       camera.fov = cur.fov;
       camera.updateProjectionMatrix();
+    }
+
+    // THE ONE POST PASS. Aberration stays near the floor at rest and rides
+    // the same trauma the shake does, so the two impact cues land on the
+    // same frame instead of two independently-tuned pulses drifting apart.
+    // The grade is the tier colour, mixed in once lit and a little harder
+    // while trauma is still hot.
+    if (stage.post) {
+      stage.post.aberration.value = 0.006 + trauma * 0.05;
+      stage.post.gradeAmount.value = lit ? 0.35 + trauma * 0.4 : 0;
+      if (lit) stage.post.grade.value.copy(tier);
     }
   });
 
@@ -599,6 +682,24 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
     setPhase(p) {
       if (p === phase) return;
       phase = p;
+
+      // ANTICIPATION. The dolly's own spring, kicked the WRONG way the
+      // instant a big move is asked for — the spring's dynamics do the
+      // "dips back, then commits" shape on their own, so this never drifts
+      // out of sync with however the move itself gets retimed later.
+      if (p === "commit") dolly.kick(3.2);
+      if (p === "open") dolly.kick(4.5 + weight * 1.6);
+
+      // IMPACT. A trauma bump on the turn and a bigger one on the break,
+      // scaled by how big a deal this pull is; only a legendary's break
+      // earns a genuine hitstop — spending it on every four-star would wear
+      // it out fast enough to feel like a tic instead of a hit.
+      if (p === "commit") trauma = Math.max(trauma, 0.28 + weight * 0.1);
+      if (p === "open") {
+        trauma = Math.max(trauma, 0.5 + weight * 0.25);
+        if (weight === 2) hitstop = 0.085;
+      }
+
       // THE COLOUR COMMITS ONCE. Everything that carries the tell changes in
       // the same frame and never changes again — there is no beat where the
       // gate is gold and settles to purple.
@@ -609,6 +710,7 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
         coreMat.color.lerpColors(tier, new THREE.Color(0xffffff), 0.45);
         haloMat.color.copy(tier);
         beamMat.color.lerpColors(tier, new THREE.Color(0xffffff), 0.6);
+        streakMat.color.lerpColors(tier, new THREE.Color(0xffffff), 0.55);
         if (scene.fog) (scene.fog as THREE.FogExp2).color.setHex(WATER);
         shockT = 0;
         shockMat.color.lerpColors(tier, new THREE.Color(0xffffff), 0.5);
