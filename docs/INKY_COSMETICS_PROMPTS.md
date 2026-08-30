@@ -247,10 +247,21 @@ perches like a prop. Each item line in §6.4 says which it is.
 ### 4.5 Extras
 
 > Every object on this sheet is a small accessory worn on the face of a toy character. Each is a
-> physical object — vinyl, metal, cloth — not a painted mark, so each has real thickness, a soft top
-> highlight and a soft shadow under its lower edge. Each seen dead-on from the front. No face, no
-> head, no ears, no strap disappearing behind anything. Anything that would be held or clipped shows
-> only the part visible from the front.
+> physical object — vinyl, metal, cloth, glass — so each has real thickness, a soft top highlight and
+> a soft shadow under its lower edge. Each seen dead-on from the front, drawn entirely on its own: no
+> face, no head, no skin, no ears behind it, and no strap disappearing behind anything. Anything that
+> would be held or clipped shows only the part visible from the front.
+
+### 4.5b The painted marks (sheet X1 only)
+
+Scar, War Paint and Note Tattoo are paint, not objects. Given the block above they come back with a
+bevel and a drop shadow they must never have, so they get their own sheet and this block instead:
+
+> Every object on this sheet is a painted mark worn on the face of a toy character — **paint, not an
+> object**. Each is drawn flat with soft edges: no thickness, no rim highlight, no bevel and no shadow
+> beneath it, exactly as if brushed straight onto smooth vinyl. **The paint density and edge softness
+> are the same in every one.** Each is seen dead-on and drawn entirely on its own — no face, no head,
+> no skin behind it. Each spans roughly the width of both eyes together.
 
 Two placement notes, because the code positions these blind: an item over the **eyes** is drawn across
 the full eye span (about 2.4× the width of one eye, centred); an item at the **mouth** is drawn about
@@ -335,7 +346,7 @@ python3 apps/app/scripts/split-sprite-sheet.py M1.png --rows 2 --cols 4 --width 
 **Sheet M2** — 3 × 2 · 1536 × 1024 (6 cells): `kiss · sing · fangs · hum · bubble · gleam`
 
 ```bash
-python3 apps/app/scripts/split-sprite-sheet.py M2.png --rows 2 --cols 3 --width 250 --ar 0.60,1.35,0.52,0.57,1.10,0.55 \
+python3 apps/app/scripts/split-sprite-sheet.py M2.png --rows 2 --cols 3 --width 250 --ar 0.60,1.35,0.52,0.57,0.60,0.55 \
   --names pt-mouth-kiss,pt-mouth-sing,pt-mouth-fangs,pt-mouth-hum,pt-mouth-bubble,pt-mouth-gleam \
   --out apps/app/src/skins/deep/img
 ```
@@ -376,18 +387,23 @@ block in §7 with that item's line from §6.4.
 The eyewear is wide and short, so it stacks as full-width rows in a **portrait** canvas rather than a
 grid — the cells then match the objects' proportions.
 
-**Sheet X1** — 5 rows × 1 · 1024 × 1536: `scar · warpaint · tears · monocle · tattoo`
-**Sheet X2** — 5 rows × 1 · 1024 × 1536: `shades · bandit · sleepmask · starshades · domino`
-**Sheet X3** — 3 rows × 1 · 1024 × 1536: `groucho · snorkel · vrvisor`
+**Paint and objects do not share a sheet.** Three extras — Scar, War Paint and Note Tattoo — are
+painted marks, and §4.5's block insists every object has real thickness, a top highlight and a
+shadow. Asking for both in one frame is asking the sheet to contradict itself, so the marks get
+their own sheet and their own block (§4.5b).
+
+**Sheet X1** — 3 rows × 1 · 1024 × 1536 · **paint block**: `scar · warpaint · tattoo`
+**Sheet X2** — 5 rows × 1 · 1024 × 1536: `tears · monocle · shades · bandit · sleepmask`
+**Sheet X3** — 5 rows × 1 · 1024 × 1536: `starshades · domino · groucho · snorkel · vrvisor`
 **Sheet X4** — 3 × 2 · 1536 × 1024: `bandaid · sweat · clownnose · goatee · whiskers · pacifier`
 **Sheet X5** — 2 × 2 · 1024 × 1024: `beard · lolly · pipe · goldchain`
 
 ```bash
-python3 apps/app/scripts/split-sprite-sheet.py X1.png --rows 5 --cols 1 --width 300 --ar 0.45,0.30,1.30,0.75,0.40 \
-  --names pt-cos-scar,pt-cos-warpaint,pt-cos-tears,pt-cos-monocle,pt-cos-tattoo \
+python3 apps/app/scripts/split-sprite-sheet.py X1.png --rows 3 --cols 1 --width 300 --ar 0.45,0.30,0.40 \
+  --names pt-cos-scar,pt-cos-warpaint,pt-cos-tattoo \
   --out apps/app/src/skins/deep/img
-# X2: --rows 5 --cols 1 --ar 0.38,0.35,0.40,0.50,0.42  pt-cos-shades,pt-cos-bandit,pt-cos-sleepmask,pt-cos-starshades,pt-cos-domino
-# X3: --rows 3 --cols 1 --ar 0.75,0.85,0.35  pt-cos-groucho,pt-cos-snorkel,pt-cos-vrvisor
+# X2: --rows 5 --cols 1 --ar 1.30,0.75,0.38,0.35,0.40  pt-cos-tears,pt-cos-monocle,pt-cos-shades,pt-cos-bandit,pt-cos-sleepmask
+# X3: --rows 5 --cols 1 --ar 0.50,0.42,0.75,0.85,0.35  pt-cos-starshades,pt-cos-domino,pt-cos-groucho,pt-cos-snorkel,pt-cos-vrvisor
 # X4: --rows 2 --cols 3 --ar 0.35,1.45,1.00,1.00,0.25,0.90  pt-cos-bandaid,pt-cos-sweat,pt-cos-clownnose,pt-cos-goatee,pt-cos-whiskers,pt-cos-pacifier
 # X5: --rows 2 --cols 2 --ar 1.20,1.30,0.80,0.40  pt-cos-beard,pt-cos-lolly,pt-cos-pipe,pt-cos-goldchain
 ```
@@ -467,7 +483,7 @@ Each row: **file id · display name · price · rarity**.
 
 ### 6.2 Mouths — 14 new · Curio · key `mouth:<id>`
 
-**Target h ÷ w:** cat 0.30 · pout 0.55 · frown 0.32 · bite 0.24 · gasp 1.20 · tooth 0.52 · laugh 0.65 · whistle 1.00 · kiss 0.60 · sing 1.35 · fangs 0.52 · hum 0.57 · bubble 1.10 · gleam 0.55
+**Target h ÷ w:** cat 0.30 · pout 0.55 · frown 0.32 · bite 0.24 · gasp 1.20 · tooth 0.52 · laugh 0.65 · whistle 1.00 · kiss 0.60 · sing 1.35 · fangs 0.52 · hum 0.57 · bubble 0.60 · gleam 0.55
 
 | # | id | Name | Price | Rarity |
 |---|---|---|---:|---|
@@ -498,7 +514,7 @@ Each row: **file id · display name · price · rarity**.
 10. **sing** — An opera mouth: a tall white vinyl ring shaped like a smooth upright oval, slightly wider at the bottom than the top, enclosing a deep matte-black opening, with a soft dusty-rose tongue just visible at the very bottom.
 11. **fangs** — A wide grin: a raised white vinyl lip ring around a matte-black opening, with two small pointed white fangs hanging down from the upper lip, evenly spaced either side of centre.
 12. **hum** — A closed contented smile: one thick white vinyl arc curving gently upward, with a small flat matte-black eighth note floating just off its upper-right end, tilted slightly. The note is part of the same piece.
-13. **bubble** — A small closed white vinyl smile with a large translucent pale bubble blown from its centre, rising above and in front of the mouth, glassy with a soft white rim highlight, a faint pink-blue iridescence and a see-through middle.
+13. **bubble** — A closed white vinyl smile, drawn full size and completely unobstructed, with one small translucent bubble floating just clear of its upper-right end — about a third the width of the mouth, sitting entirely outside the mouth's outline, never overlapping or covering any part of it. The bubble is glassy, with a soft white rim highlight, a faint pink-blue iridescence and a see-through middle. The mouth is the subject and must read as a complete mouth on its own; the bubble is a small detail beside it.
 14. **gleam** — A confident wide grin: a raised white vinyl lip ring around a matte-black opening, a row of three chunky white teeth along the top, and a small four-point white star sparkle sitting on the leftmost tooth.
 
 ### 6.3 Cheeks — 12 new · Crest · key `cheek:<id>`
@@ -630,21 +646,21 @@ Each row: **file id · display name · price · rarity**.
 | 25 | `tinyviolin` | Tiny Violin | 70 | legendary | mouth | **solo** |
 
 1. **bandaid** — One small adhesive plaster in warm pale beige with a lighter rectangular pad in the centre and two rows of tiny holes, lying flat and tilted about 20° from horizontal. Mouth-width, thin.
-2. **scar** — A small stitched scar: one short vertical dark line with three short cross-stitches across it, in muted plum. Drawn across the full eye span, offset so it lands over the right eye only.
+2. **scar** — A small stitched scar painted flat: one short vertical dark line with three short cross-stitches across it, in muted plum. Drawn across the full eye span, sitting off to the right so it would fall over one eye only. Flat paint — no thickness, no shadow.
 3. **sweat** — One large anime-style sweat drop: a translucent pale-blue teardrop, round at the bottom and pointed at the top, glossy with a white rim highlight and a see-through centre. Small.
 4. **clownnose** — One round clown nose: a perfect glossy sphere in bright vermilion red with a soft white catchlight in the upper left. Small, mouth-width, with real depth — it sticks out.
 5. **goatee** — A small pointed goatee: a soft tuft of dark charcoal hair below the mouth, wider at the top and tapering to a rounded point, with a thin matching moustache line above it. About a mouth wide.
 6. **whiskers** — Six thin cat whiskers, three sweeping out to each side from a central gap, in soft cream-white with slightly tapered ends and a gentle upward curve. About twice a mouth wide, and very flat — it must not reach toward the eyes.
-7. **warpaint** — A single wide painted band across the face at eye level, in deep teal with slightly ragged brushed edges, wider than the eye span and tapering at both ends.
+7. **warpaint** — A single wide brushed band of deep teal paint, drawn alone on nothing, with slightly ragged brush edges and a taper at both ends. Wider than the eye span, and flat — no thickness, no shadow.
 8. **pacifier** — A baby's pacifier: a round pale-pink shield with a small ring handle standing out from its centre, and a soft cream rubber teat just visible at the bottom. Mouth-width.
 9. **tears** — Two streaming tears: two translucent pale-blue ribbons of water running straight down, each starting narrow and widening slightly, glossy with white rim highlights, spaced the width of two eyes apart. Across the full eye span, taller than it is wide.
 10. **monocle** — A monocle: one circular lens in pale translucent glass ringed with a thick warm gold frame, with a short gold chain hanging from its lower-right edge in a loose curve. Across the eye span, weighted so the lens sits over the right eye.
-11. **beard** — A full rounded beard: a broad soft mass of dark charcoal hair covering the lower face, curved along the top where it meets the cheeks, tapering to a soft rounded point at the bottom, with a matching moustache across the top. About a mouth wide and clearly taller than wide.
+11. **beard** — A full rounded beard, drawn on its own with nothing behind it: a broad soft mass of dark charcoal hair, curved along its top edge where it would meet the cheeks, tapering to a soft rounded point at the bottom, with a matching moustache across the top. About a mouth wide and clearly taller than wide.
 12. **lolly** — A round swirl lollipop held in the mouth: a flat disc with a red-and-white spiral, glossy with a soft white highlight, on a short white paper stick angling down and to the right. Mouth-width.
-13. **tattoo** — A small flat music-note tattoo inked across the bridge between the eyes: one beamed pair of eighth notes in soft matte indigo, tilted, with two tiny dots beside it. Across the eye span, narrow and low.
+13. **tattoo** — A small inked tattoo drawn flat: one beamed pair of eighth notes in soft matte indigo, tilted, with two tiny dots beside them. Narrow and low, about the eye span wide. Flat ink — no thickness, no shadow.
 14. **shades** — A pair of sunglasses: two wide rounded rectangular lenses in near-black smoked glass with a slight blue sheen, joined by a short flat bridge, thick matte-black frames, short arms turning back at the outer corners. Across the full eye span.
 15. **bandit** — A bandit's eye mask: a single wide band of matte black cloth across the eyes with two rounded eye holes cut out of it, softly waved upper and lower edges, tapering at both ends. Across the full eye span.
-16. **sleepmask** — A sleep mask pushed over the eyes: a soft rounded band of deep violet satin with a lighter piped edge, two small closed-eye arcs stitched onto it in cream thread, and a thin elastic strap disappearing at both ends. Across the full eye span.
+16. **sleepmask** — A sleep mask, drawn on its own: a soft rounded band of deep violet satin with a lighter piped edge, two small closed-eye arcs stitched onto it in cream thread, and a thin elastic strap disappearing at both ends. Across the full eye span.
 17. **pipe** — A bubble pipe: a small pale-cream bowl on a short curved stem angling down to the left, with three small translucent bubbles floating up and to the right of the bowl. Mouth-width.
 18. **starshades** — Novelty sunglasses with five-point star-shaped lenses: two chunky rounded stars in translucent rose-pink glass joined by a short gold bridge, with thin gold frames tracing each star's outline. Across the full eye span.
 19. **domino** — A masquerade mask: a scalloped eye mask in deep violet with a soft gold filigree scroll pattern along its upper edge, two almond eye holes, and three tiny gold beads at each outer corner. Across the full eye span.
@@ -745,6 +761,16 @@ Flags worth knowing:
 
 A named cell that came back empty is printed as a **MISS** and makes the exit code non-zero — re-run
 just that item solo from §6.
+
+**Re-run, or rewrite?** Solo only helps when the *sheet* caused the problem: a cell that came back
+empty, or a neighbour crowding it. If the solo reproduces the same result, the prompt is the bug and
+re-rolling will never fix it — edit the item line instead. The tell is exact repetition.
+
+The pattern that bites is asking for one element **in front of** another. "A large bubble rising in
+front of the mouth" returns a bubble with a mouth hidden behind it; the model did as it was told.
+Name the subject, make the extra small, and put it *clear of* the subject's edge — "a small note
+floating just off its upper-right end, never overlapping it", which produced a clean Hum first
+time.
 
 **Then:** the files are already `.webp`, tight-cropped and correctly named, so they drop straight into
 `apps/app/src/skins/deep/img/`. The glob picks them up — no import to add. Names the loader expects
