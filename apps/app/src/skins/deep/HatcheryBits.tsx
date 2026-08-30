@@ -8,22 +8,27 @@ import { RARITIES, type Rarity } from "./gacha.ts";
 import { isBoost } from "./boosts.ts";
 import { prizeOf } from "./prize.ts";
 
-export const RANK: Record<Rarity, number> = { common: 0, rare: 1, epic: 2, legendary: 3 };
+export const RANK: Record<Rarity, number> = { three: 0, four: 1, five: 2 };
+/** How many stars a tier draws. The names ARE the counts. */
+export const STARS: Record<Rarity, number> = { three: 3, four: 4, five: 5 };
 /** Rarest first — the order a results grid and a rates sheet read in. */
 export const TIER_ORDER: Rarity[] = [...RARITIES].reverse();
 
 /**
- * The star stamp. One sparkle per rung — ✦, to rhyme with the purse — so the
- * ladder reads Common ✦ … Legendary ✦✦✦✦ the way 3★/4★/5★ does. With `stamp`
- * on, the stars land one at a time, 70ms apart; a Common still stamps its one,
- * with the same tick, because consistency is what makes the fourth feel earned.
+ * The star stamp — three, four or five sparkles. ✦ rather than ★, to rhyme
+ * with the purse, but the count is the tier's own name.
+ *
+ * With `stamp` on they land one at a time, 110ms apart, and the LAST one of a
+ * 5★ lands late and hard: the four before it are a countdown to it. A 3★
+ * stamps its three with the same tick, because a ceremony that only happens
+ * for the good ones teaches the child to dread the others.
  */
 export function Stars({ rarity, stamp = false }: { rarity: Rarity; stamp?: boolean }) {
-  const n = RANK[rarity] + 1;
+  const n = STARS[rarity];
   return (
-    <span className={`hx-stars${stamp ? " is-stamp" : ""}`} role="img" aria-label={`${n} of 4 stars`}>
+    <span className={`hx-stars${stamp ? " is-stamp" : ""} is-${rarity}`} role="img" aria-label={`${n} stars`}>
       {Array.from({ length: n }, (_, i) => (
-        <i key={i} style={{ animationDelay: `${i * 70}ms` }} aria-hidden="true">
+        <i key={i} style={{ animationDelay: `${i * 110 + (i === n - 1 && n === 5 ? 260 : 0)}ms` }} aria-hidden="true">
           ✦
         </i>
       ))}

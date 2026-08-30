@@ -4672,7 +4672,7 @@ html[data-skin="deep"] .hxs-row img,
 html[data-skin="deep"] .hxs-row .hx-swatch { width: 26px; height: 26px; object-fit: contain; border-radius: 50%; }
 html[data-skin="deep"] .hxs-row .hx-flask { font-size: 18px; }
 html[data-skin="deep"] .hxs-row-name { color: color-mix(in srgb, var(--hx-color) 70%, #2a2620); font-weight: 600; }
-html[data-skin="deep"] .hxs-row.is-common .hxs-row-name { color: inherit; font-weight: 400; }
+html[data-skin="deep"] .hxs-row.is-three .hxs-row-name { color: inherit; font-weight: 400; }
 html[data-skin="deep"] .hxs-row .hx-stars { font-size: 0.68rem; }
 html[data-skin="deep"] .hxs-row-tag { font-size: 0.72rem; opacity: 0.75; font-variant-numeric: tabular-nums; }
 html[data-skin="deep"] .hxs-row-g { grid-column: 2 / -1; font-size: 0.66rem; letter-spacing: 0.08em; text-transform: uppercase; color: #8a5a12; }
@@ -4780,8 +4780,8 @@ html[data-skin="deep"] .hx-pips em { margin-left: 0.3rem; font-style: normal; co
   to { transform: translate(20%, 10%) rotate(14deg); opacity: 0.85; }
 }
 /* the rise, per tier: an epic turns as it comes up */
-html[data-skin="deep"] .is-epic .hx-prize img,
-html[data-skin="deep"] .is-epic .hx-prize .hx-swatch { animation: hx-turn var(--hx-rise) ease-out both; }
+html[data-skin="deep"] .is-four .hx-prize img,
+html[data-skin="deep"] .is-four .hx-prize .hx-swatch { animation: hx-turn var(--hx-rise) ease-out both; }
 @keyframes hx-turn { from { transform: rotate(-14deg); } to { transform: rotate(0); } }
 
 /* the results grid: one row of portrait cards */
@@ -4803,9 +4803,8 @@ html[data-skin="deep"] .hx-cell {
   box-shadow: 0 0 calc(6px + 8px * var(--hx-glow)) color-mix(in srgb, var(--hx-color) 50%, transparent);
   animation: hx-cell-in 520ms var(--emph-decel, cubic-bezier(0.2, 0, 0, 1)) both;
 }
-html[data-skin="deep"] .hx-cell.is-rare { --hx-glow: 1; }
-html[data-skin="deep"] .hx-cell.is-epic { --hx-glow: 2; }
-html[data-skin="deep"] .hx-cell.is-legendary { --hx-glow: 3; }
+html[data-skin="deep"] .hx-cell.is-four { --hx-glow: 2; }
+html[data-skin="deep"] .hx-cell.is-five { --hx-glow: 3.4; }
 @keyframes hx-cell-in {
   0% { opacity: 0; transform: translateY(-40px) scale(0.9); }
   60% { opacity: 1; transform: translateY(4px) scale(1.02); filter: brightness(1.8); }
@@ -5008,6 +5007,289 @@ html[data-skin="deep"] .hx-mote {
   to { opacity: 0.9; translate: calc(var(--x) * -1) -42vh; }
 }
 
+/* ---- the 5★ meter -------------------------------------------------------
+   Twenty-five dots do not fit a phone. The bar carries what the dots could
+   not: a mark at the draw the odds start climbing, so soft pity is a visible
+   place on a track rather than folklore. */
+html[data-skin="deep"] .hxb-bar {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(220, 235, 242, 0.14);
+  overflow: hidden;
+}
+html[data-skin="deep"] .hxb-bar-ramp {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  border-left: 1px dashed rgba(226, 178, 86, 0.75);
+  background: linear-gradient(90deg, rgba(226, 178, 86, 0.16), rgba(226, 178, 86, 0.34));
+}
+html[data-skin="deep"] .hxb-bar-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: var(--hx-banner);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--hx-banner) 60%, transparent);
+  transition: width 420ms var(--emph-decel, cubic-bezier(0.2, 0, 0, 1));
+}
+html[data-skin="deep"] .hxb-bar.is-hot .hxb-bar-fill {
+  background: var(--sk-deep-lure, #ffd98a);
+  animation: hxb-bar-hot 1.4s ease-in-out infinite;
+}
+@keyframes hxb-bar-hot { 50% { box-shadow: 0 0 16px var(--sk-deep-lure, #ffd98a); } }
+
+/* ---- every 5★ has its own gate ------------------------------------------
+   Wuthering Waves gives each 5★ a bespoke convene clip. Nine treatments over
+   ONE four-element DOM shape (HatcheryRun.SIGNATURE), mounted from the held
+   silence through the rise. Each is gradients and circles only — a signature
+   must never be the thing that draws an edge across the payoff. */
+html[data-skin="deep"] .hx-sig {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+html[data-skin="deep"] .hx-sig i {
+  position: absolute;
+  display: block;
+}
+
+/* crown — a coronet of light descends and settles as a halo */
+html[data-skin="deep"] .is-sig-coronet i:nth-child(1) {
+  width: calc(var(--hx-gate) * 0.56);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  /* a notched band, not a plain ring: the points are what say "crown" */
+  border: 4px solid currentColor;
+  border-style: solid dashed;
+  box-shadow: 0 0 26px currentColor, inset 0 0 26px currentColor;
+  animation: hx-coronet 2.6s var(--emph-decel, cubic-bezier(0.2, 0, 0, 1)) both,
+    hx-sig-turn 30s linear infinite;
+}
+@keyframes hx-coronet {
+  0% { opacity: 0; scale: 2.2; translate: 0 -34vh; }
+  55% { opacity: 1; scale: 1; translate: 0 0; }
+  100% { opacity: 0.7; scale: 1.05; translate: 0 0; }
+}
+html[data-skin="deep"] .is-sig-coronet i:nth-child(n + 2) {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 12px currentColor;
+  animation: hx-coronet-mote 2.2s ease-in infinite;
+}
+html[data-skin="deep"] .is-sig-coronet i:nth-child(2) { animation-delay: 0.1s; translate: -60px 0; }
+html[data-skin="deep"] .is-sig-coronet i:nth-child(3) { animation-delay: 0.7s; translate: 10px 0; }
+html[data-skin="deep"] .is-sig-coronet i:nth-child(4) { animation-delay: 1.3s; translate: 62px 0; }
+@keyframes hx-coronet-mote {
+  from { opacity: 0; transform: translateY(-26vh); }
+  35% { opacity: 1; }
+  to { opacity: 0; transform: translateY(6vh); }
+}
+
+/* headphones — sound rings beating outward, on the beat */
+html[data-skin="deep"] .is-sig-pulse i {
+  width: calc(var(--hx-gate) * 0.4);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  opacity: 0;
+  animation: hx-sig-pulse 1.5s cubic-bezier(0.1, 0.6, 0.3, 1) infinite;
+}
+html[data-skin="deep"] .is-sig-pulse i:nth-child(2) { animation-delay: 0.37s; }
+html[data-skin="deep"] .is-sig-pulse i:nth-child(3) { animation-delay: 0.74s; }
+html[data-skin="deep"] .is-sig-pulse i:nth-child(4) { animation-delay: 1.11s; }
+@keyframes hx-sig-pulse {
+  0% { opacity: 0.9; scale: 0.4; border-width: 3px; }
+  100% { opacity: 0; scale: 2.4; border-width: 1px; }
+}
+
+/* top hat — a stage cone, and the water goes dark around it */
+html[data-skin="deep"] .is-sig-spotlight i:nth-child(1) {
+  left: 50%;
+  top: -12%;
+  width: 120vw;
+  height: 92%;
+  translate: -50% 0;
+  background: linear-gradient(to bottom, color-mix(in srgb, currentColor 55%, #fff) 0%, transparent 92%);
+  clip-path: polygon(46% 0, 54% 0, 88% 100%, 12% 100%);
+  filter: blur(6px);
+  animation: hx-sig-cone 900ms var(--emph-decel, cubic-bezier(0.2, 0, 0, 1)) both;
+}
+@keyframes hx-sig-cone { from { opacity: 0; scale: 0.6 1; } to { opacity: 0.85; scale: 1; } }
+html[data-skin="deep"] .is-sig-spotlight i:nth-child(2) {
+  inset: -20%;
+  background: radial-gradient(closest-side, transparent 40%, rgba(0, 0, 0, 0.72) 100%);
+  animation: hx-sig-fade 900ms ease-out both;
+}
+@keyframes hx-sig-fade { from { opacity: 0; } to { opacity: 1; } }
+html[data-skin="deep"] .is-sig-spotlight i:nth-child(n + 3) { display: none; }
+
+/* captain — an eight-point rose, slowly turning */
+html[data-skin="deep"] .is-sig-compass i:nth-child(1) {
+  width: calc(var(--hx-gate) * 1.15);
+  aspect-ratio: 1;
+  background: conic-gradient(
+    from 0deg,
+    currentColor 0 2deg, transparent 2deg 43deg,
+    currentColor 43deg 47deg, transparent 47deg 88deg,
+    currentColor 88deg 92deg, transparent 92deg 133deg,
+    currentColor 133deg 137deg, transparent 137deg 178deg,
+    currentColor 178deg 182deg, transparent 182deg 223deg,
+    currentColor 223deg 227deg, transparent 227deg 268deg,
+    currentColor 268deg 272deg, transparent 272deg 313deg,
+    currentColor 313deg 317deg, transparent 317deg 360deg
+  );
+  -webkit-mask-image: radial-gradient(closest-side, transparent 26%, #000 40%, #000 78%, transparent 100%);
+  mask-image: radial-gradient(closest-side, transparent 26%, #000 40%, #000 78%, transparent 100%);
+  opacity: 0.55;
+  animation: hx-sig-turn 22s linear infinite, hx-sig-fade 700ms ease-out both;
+}
+@keyframes hx-sig-turn { to { rotate: 360deg; } }
+html[data-skin="deep"] .is-sig-compass i:nth-child(2) {
+  width: calc(var(--hx-gate) * 0.72);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 1px dashed currentColor;
+  opacity: 0.6;
+  animation: hx-sig-turn 16s linear infinite reverse;
+}
+html[data-skin="deep"] .is-sig-compass i:nth-child(n + 3) { display: none; }
+
+/* sun hat — a warm disc rising behind, with wide soft rays */
+html[data-skin="deep"] .is-sig-sunbloom i:nth-child(1) {
+  width: calc(var(--hx-gate) * 0.85);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff 0%, currentColor 48%, transparent 72%);
+  filter: blur(6px);
+  animation: hx-sig-sun 2.4s var(--emph-decel, cubic-bezier(0.2, 0, 0, 1)) both;
+}
+@keyframes hx-sig-sun {
+  from { opacity: 0; translate: 0 30vh; scale: 0.6; }
+  to { opacity: 0.75; translate: 0 0; scale: 1; }
+}
+html[data-skin="deep"] .is-sig-sunbloom i:nth-child(2) {
+  width: 170vw;
+  aspect-ratio: 1;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0 6deg, color-mix(in srgb, currentColor 40%, transparent) 6deg 12deg,
+    transparent 12deg 36deg, color-mix(in srgb, currentColor 40%, transparent) 36deg 44deg,
+    transparent 44deg 72deg, color-mix(in srgb, currentColor 40%, transparent) 72deg 78deg,
+    transparent 78deg 108deg, color-mix(in srgb, currentColor 40%, transparent) 108deg 116deg,
+    transparent 116deg 144deg, color-mix(in srgb, currentColor 40%, transparent) 144deg 150deg,
+    transparent 150deg 180deg, color-mix(in srgb, currentColor 40%, transparent) 180deg 188deg,
+    transparent 188deg 216deg, color-mix(in srgb, currentColor 40%, transparent) 216deg 222deg,
+    transparent 222deg 252deg, color-mix(in srgb, currentColor 40%, transparent) 252deg 260deg,
+    transparent 260deg 288deg, color-mix(in srgb, currentColor 40%, transparent) 288deg 294deg,
+    transparent 294deg 324deg, color-mix(in srgb, currentColor 40%, transparent) 324deg 332deg,
+    transparent 332deg 360deg
+  );
+  -webkit-mask-image: radial-gradient(closest-side, #000 10%, transparent 62%);
+  mask-image: radial-gradient(closest-side, #000 10%, transparent 62%);
+  opacity: 0.4;
+  animation: hx-sig-turn 40s linear infinite, hx-sig-fade 1.2s ease-out both;
+}
+html[data-skin="deep"] .is-sig-sunbloom i:nth-child(n + 3) { display: none; }
+
+/* glasses — two lens flares sweeping across */
+html[data-skin="deep"] .is-sig-flare i:nth-child(1),
+html[data-skin="deep"] .is-sig-flare i:nth-child(2) {
+  left: 0;
+  width: 100%;
+  height: 3px;
+  background: linear-gradient(90deg, transparent, #fff 42%, currentColor 50%, #fff 58%, transparent);
+  filter: blur(2px);
+  animation: hx-sig-flare 1.9s ease-in-out infinite;
+}
+html[data-skin="deep"] .is-sig-flare i:nth-child(1) { top: 44%; }
+html[data-skin="deep"] .is-sig-flare i:nth-child(2) { top: 56%; animation-delay: 0.42s; }
+@keyframes hx-sig-flare {
+  0% { opacity: 0; transform: translateX(-46%) scaleX(0.4); }
+  40% { opacity: 0.95; }
+  100% { opacity: 0; transform: translateX(46%) scaleX(1.2); }
+}
+html[data-skin="deep"] .is-sig-flare i:nth-child(n + 3) {
+  width: calc(var(--hx-gate) * 0.3);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff 0%, transparent 66%);
+  animation: hx-sig-flare-dot 1.9s ease-in-out infinite;
+}
+html[data-skin="deep"] .is-sig-flare i:nth-child(3) { translate: -46px 0; }
+html[data-skin="deep"] .is-sig-flare i:nth-child(4) { translate: 46px 0; animation-delay: 0.42s; }
+@keyframes hx-sig-flare-dot { 0%, 100% { opacity: 0.1; } 45% { opacity: 0.7; } }
+
+/* eyepatch — a black disc with a burning rim */
+html[data-skin="deep"] .is-sig-eclipse i:nth-child(1) {
+  width: calc(var(--hx-gate) * 0.46);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #04080f;
+  box-shadow: 0 0 26px 6px currentColor, inset 0 0 12px rgba(0, 0, 0, 0.9);
+  animation: hx-sig-eclipse 2.4s var(--emph-decel, cubic-bezier(0.2, 0, 0, 1)) both;
+}
+@keyframes hx-sig-eclipse {
+  from { opacity: 0; scale: 1.6; }
+  to { opacity: 1; scale: 1; }
+}
+html[data-skin="deep"] .is-sig-eclipse i:nth-child(2) {
+  width: calc(var(--hx-gate) * 0.9);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, transparent 52%, color-mix(in srgb, currentColor 55%, transparent) 62%, transparent 82%);
+  animation: hx-sig-corona 3.4s ease-in-out infinite;
+}
+@keyframes hx-sig-corona { 50% { scale: 1.12; opacity: 0.7; } }
+html[data-skin="deep"] .is-sig-eclipse i:nth-child(n + 3) { display: none; }
+
+/* rose — colour blooming outward in petals */
+html[data-skin="deep"] .is-sig-bloom i {
+  width: calc(var(--hx-gate) * 0.62);
+  aspect-ratio: 1;
+  border-radius: 60% 60% 60% 0;
+  background: radial-gradient(circle at 70% 70%, currentColor 0%, transparent 70%);
+  opacity: 0;
+  animation: hx-sig-bloom 2.8s ease-out infinite;
+}
+html[data-skin="deep"] .is-sig-bloom i:nth-child(1) { rotate: 0deg; }
+html[data-skin="deep"] .is-sig-bloom i:nth-child(2) { rotate: 90deg; animation-delay: 0.2s; }
+html[data-skin="deep"] .is-sig-bloom i:nth-child(3) { rotate: 180deg; animation-delay: 0.4s; }
+html[data-skin="deep"] .is-sig-bloom i:nth-child(4) { rotate: 270deg; animation-delay: 0.6s; }
+@keyframes hx-sig-bloom {
+  0% { opacity: 0; scale: 0.2; }
+  40% { opacity: 0.65; }
+  100% { opacity: 0; scale: 1.5; }
+}
+
+/* pebble — rings on water, from a stone dropped in */
+html[data-skin="deep"] .is-sig-ripple i {
+  width: calc(var(--hx-gate) * 0.34);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  /* SQUASHED: rings on a water surface seen at an angle. Circular ones are
+     indistinguishable from the gate's own rings, which is what the first pass
+     drew — a signature that looks like the thing it decorates is not one. */
+  scale: 1 0.32;
+  opacity: 0;
+  animation: hx-sig-ripple 2.6s cubic-bezier(0.1, 0.7, 0.3, 1) infinite;
+}
+html[data-skin="deep"] .is-sig-ripple i:nth-child(2) { animation-delay: 0.5s; }
+html[data-skin="deep"] .is-sig-ripple i:nth-child(3) { animation-delay: 1s; }
+html[data-skin="deep"] .is-sig-ripple i:nth-child(4) { animation-delay: 1.5s; }
+@keyframes hx-sig-ripple {
+  0% { opacity: 0.9; scale: 0.3 0.1; border-width: 3px; }
+  100% { opacity: 0; scale: 3.4 1.1; border-width: 0.5px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html[data-skin="deep"] .hxb-hero,
   html[data-skin="deep"] .hxb-hero::before,
@@ -5024,6 +5306,8 @@ html[data-skin="deep"] .hx-mote {
   html[data-skin="deep"] .hx-summoner,
   html[data-skin="deep"] .hx-summoner-img,
   html[data-skin="deep"] .hx-mote,
+  html[data-skin="deep"] .hx-sig i,
+  html[data-skin="deep"] .hxb-bar-fill,
   html[data-skin="deep"] .hx-wash,
   html[data-skin="deep"] .hx-art,
   html[data-skin="deep"] .hx-badge,

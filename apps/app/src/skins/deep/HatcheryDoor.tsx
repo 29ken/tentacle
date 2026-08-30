@@ -12,26 +12,28 @@
  *   · the rules line on the banner's face with its numbers in the accent
  *     (WuWa), the base rates kept OFF the face and inside Rates, exactly as
  *     both games do;
- *   · the name plate bottom-right of the art: icon square, name, sparkle stars
- *     (WuWa's 4-point glyph, which rhymes with ✦), and NEW where they put UP!;
+ *   · the name plate bottom-right of the art: icon square, name, three to five
+ *     sparkle stars (WuWa's 4-point glyph, which rhymes with ✦), and NEW where
+ *     they put UP!;
  *   · two round icon buttons bottom-left for Rates and History, and the two
  *     pull pills bottom-right, ×5 on the far right, the cost inside the pill
  *     and only the cost turning warning-coloured when short (Genshin's orange
  *     ×10). The button never hides.
  *
- * And the one place this deliberately beats the reference: the pity meters.
- * Hard pity is twelve here, so it can be DRAWN — a row of dots, the twelfth a
- * star. Both games make you count a history table.
+ * And the one place this deliberately beats the reference: the two meters.
+ * Both games make you count a history table to know where you stand. Here the
+ * 4★ floor is five dots and the 5★ counter is a bar that MARKS where the odds
+ * start climbing, so the soft pity is visible rather than folklore.
  *
  * The featured art is Inky wearing the featured part: the Path if the player
- * named one, else an unowned Legendary that changes daily. It is this skin's
+ * named one, else an unowned 5★ that changes daily. It is this skin's
  * splash art, and it needs no new asset. There is no rate-up behind it.
  */
 import { useState } from "react";
 import { dayKey } from "../../state/studioTime.ts";
 import { tapLight } from "../../ui/haptics.ts";
 import { BANNERS, BANNER_IDS, crown, type BannerId } from "./banners.ts";
-import { PITY_AT, RARE_FLOOR, rarityOf, type Draw } from "./gacha.ts";
+import { FOUR_FLOOR, PITY_AT, PITY_RAMP, rarityOf, type Draw } from "./gacha.ts";
 import { Art, Stars } from "./HatcheryBits.tsx";
 import { LOOK } from "./HatcheryRun.tsx";
 import { Log, Rates } from "./HatcherySheets.tsx";
@@ -45,17 +47,17 @@ type Sheet = "rates" | "log" | null;
 /** The face a banner wears on its tab — its rarest piece. */
 const signature = (id: BannerId): string => crown(BANNERS[id])[0];
 
-/** The banner's face today: the Path if named, else one unowned Legendary — a
+/** The banner's face today: the Path if named, else one unowned 5★ — a
  *  different one each day, so the art moves without a rate-up behind it. */
 function featuredOf(path: string | null, crowns: { key: string; owned: boolean }[]): string {
   if (path) return path;
-  const fresh = crowns.filter((c) => !c.owned && rarityOf(c.key) === "legendary");
+  const fresh = crowns.filter((c) => !c.owned && rarityOf(c.key) === "five");
   if (fresh.length === 0) return crowns[0].key;
   const day = Math.floor(Date.parse(dayKey()) / 86_400_000);
   return fresh[day % fresh.length].key;
 }
 
-/** A row of dots: `at` filled, the last one a star. */
+/** A row of dots: `at` filled, the last one a star. For a short counter. */
 function Dots({ n, at, label, left }: { n: number; at: number; label: string; left: number }) {
   return (
     <div className="hxb-dots" role="img" aria-label={`${label} within ${left}`}>
@@ -64,6 +66,26 @@ function Dots({ n, at, label, left }: { n: number; at: number; label: string; le
         {Array.from({ length: n }, (_, i) => (
           <i key={i} className={`${i < at ? "is-on" : ""}${i === n - 1 ? " is-last" : ""}`} />
         ))}
+      </span>
+      <span className="hxb-dots-n">{left <= 1 ? "next" : `in ${left}`}</span>
+    </div>
+  );
+}
+
+/**
+ * The 5★ meter. Twenty-five dots do not fit a phone, so the long counter is a
+ * bar — and the bar can say something the dots could not: where the odds start
+ * climbing. The lit segment is the soft-pity zone, and the marker crossing
+ * into it is the thing worth seeing.
+ */
+function PityBar({ at, left }: { at: number; left: number }) {
+  const rampFrom = PITY_AT - PITY_RAMP.length;
+  return (
+    <div className="hxb-dots" role="img" aria-label={`5 star within ${left}`}>
+      <span className="hxb-dots-label">5★</span>
+      <span className={`hxb-bar${at >= rampFrom ? " is-hot" : ""}`}>
+        <i className="hxb-bar-ramp" style={{ left: `${(100 * rampFrom) / PITY_AT}%` }} />
+        <i className="hxb-bar-fill" style={{ width: `${(100 * at) / PITY_AT}%` }} />
       </span>
       <span className="hxb-dots-n">{left <= 1 ? "next" : `in ${left}`}</span>
     </div>
@@ -93,9 +115,9 @@ export function HatcheryDoor({
   const feat = featuredOf(h.path, h.crown);
   const featRarity = rarityOf(feat);
   const featOwned = h.crown.some((c) => c.key === feat && c.owned);
+  const sinceFour = FOUR_FLOOR - 1 - h.toFour;
   const worn = prizeFace({ face, colorway, updatedAt: null }, feat);
   const look = looksFor(worn.face, worn.colorway, true);
-  const sinceRare = RARE_FLOOR - 1 - h.toRare;
 
   return (
     <div className="hxb" style={{ ["--hx-banner" as string]: h.banner.accent }}>
@@ -140,7 +162,7 @@ export function HatcheryDoor({
         <div className="hxb-hero-text">
           <span className="hxb-kicker">{h.banner.name}</span>
           <p className="hxb-rule">
-            Rare+ every <b>{RARE_FLOOR}</b> · Legendary within <b>{PITY_AT}</b>
+            4★ every <b>{FOUR_FLOOR}</b> · 5★ within <b>{PITY_AT}</b>
           </p>
         </div>
         <InkyImage key={feat} className="hxb-inky" src={look.src} parts={look.parts} />
@@ -163,15 +185,15 @@ export function HatcheryDoor({
       </div>
 
       <div className="hxb-meters">
-        <Dots n={PITY_AT} at={h.since} label="Legendary" left={h.toPity + 1} />
-        <Dots n={RARE_FLOOR} at={sinceRare} label="Rare+" left={h.toRare + 1} />
+        <PityBar at={h.since} left={h.toPity + 1} />
+        <Dots n={FOUR_FLOOR} at={sinceFour} label="4★" left={h.toFour + 1} />
       </div>
 
       <div className="hxb-row">
-        <ul className="hxb-featured" aria-label="Also in this banner — tap a Legendary to wish for it">
+        <ul className="hxb-featured" aria-label="Also in this banner — tap a 5 star to wish for it">
           {h.crown.map((c) => {
             const r = rarityOf(c.key);
-            const can = r === "legendary" && !c.owned;
+            const can = r === "five" && !c.owned;
             const on = h.path === c.key;
             return (
               <li

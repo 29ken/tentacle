@@ -7,9 +7,9 @@
  * guarantee fires every twelve draws for ever — an economy break with no crash
  * and no failing test.
  *
- * NO POTION IS LEGENDARY, and that is structural rather than a special case: it
- * is what makes the twelve-draw guarantee always hand over a PART. A legendary
- * consumable resolving the counter after a seven-second cinematic is exactly the
+ * NO POTION IS 5★, and that is structural rather than a special case: it is
+ * what makes the 5★ guarantee always hand over a PART. A consumable resolving
+ * a twenty-five-draw counter after a nine-second cinematic is exactly the
  * letdown the counter exists to prevent.
  *
  * THE REFUSALS THAT SHAPE THIS TABLE:
@@ -35,7 +35,7 @@ export type BoostKind = "short" | "rest" | "xp" | "glim";
 
 export interface Boost {
   name: string;
-  /** Never "legendary" — see the header. */
+  /** Never "five" — see the header. */
   rarity: Rarity;
   kind: BoostKind;
   /** short/rest: charges, counted in practice days. xp and glim: paid once, at the draw. */
@@ -47,56 +47,56 @@ export interface Boost {
 export const BOOSTS: Record<string, Boost> = {
   "potion:driftTea": {
     name: "Drift Tea",
-    rarity: "common",
+    rarity: "three",
     kind: "short",
     n: 1,
     blurb: "1 short day",
   },
   "potion:sparkTea": {
     name: "Spark Tea",
-    rarity: "common",
+    rarity: "three",
     kind: "xp",
     n: 40,
     blurb: "+40 XP",
   },
   "potion:tideCharm": {
     name: "Tide Charm",
-    rarity: "rare",
+    rarity: "four",
     kind: "short",
     n: 3,
     blurb: "3 short days",
   },
   "potion:inkBrew": {
     name: "Ink Brew",
-    rarity: "rare",
+    rarity: "four",
     kind: "xp",
     n: 120,
     blurb: "+120 XP",
   },
   "potion:restShell": {
     name: "Rest Shell",
-    rarity: "rare",
+    rarity: "four",
     kind: "rest",
     n: 1,
     blurb: "1 rest day",
   },
   "potion:sunPearl": {
     name: "Sun Pearl",
-    rarity: "epic",
+    rarity: "four",
     kind: "short",
     n: 6,
     blurb: "6 short days",
   },
   "potion:moonPearl": {
     name: "Moon Pearl",
-    rarity: "epic",
+    rarity: "four",
     kind: "xp",
     n: 400,
     blurb: "+400 XP",
   },
   "potion:anchor": {
     name: "Anchor",
-    rarity: "epic",
+    rarity: "four",
     kind: "rest",
     n: 3,
     blurb: "3 rest days",
@@ -106,21 +106,21 @@ export const BOOSTS: Record<string, Boost> = {
   // every glimmer still traces back to a day the child practised for the draw.
   "potion:glimmerVial": {
     name: "Glimmer Vial",
-    rarity: "common",
+    rarity: "three",
     kind: "glim",
     n: 20,
     blurb: "+20 ✦",
   },
   "potion:glimmerFlask": {
     name: "Glimmer Flask",
-    rarity: "rare",
+    rarity: "four",
     kind: "glim",
     n: 50,
     blurb: "+50 ✦",
   },
   "potion:glimmerJar": {
     name: "Glimmer Jar",
-    rarity: "epic",
+    rarity: "four",
     kind: "glim",
     n: 100,
     blurb: "+100 ✦",
@@ -132,10 +132,11 @@ export const isBoost = (k: string): boolean => k in BOOSTS;
 /** How often a draw of a given tier hands over a potion rather than a part.
  *  Legendary is zero, which is what makes the guarantee structural. */
 export const BOOST_SHARE: Record<Rarity, number> = {
-  common: 0.25,
-  rare: 0.2,
-  epic: 0.15,
-  legendary: 0,
+  three: 0.3,
+  // low on purpose: the 4★ is the tier the every-five guarantee hands over, and
+  // a guarantee that pays a potion is a guarantee that pays nothing to wear
+  four: 0.12,
+  five: 0,
 };
 
 export function potionsAt(r: Rarity): string[] {

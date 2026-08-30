@@ -5,7 +5,7 @@
  * one key to reach two or three copies, which is a year of drawing; ranking the
  * SLOT means every spare eye counts toward the eyes. Coupon-collecting the five
  * Curio mouths takes ~23 draws (four or five months at roughly a draw a week)
- * against ~45-70 for a specific key. The Hat slot is all epic and legendary, so
+ * against ~45-70 for a specific key. The Hat slot is all 4★ and 5★, so
  * it refines slowly — which is right: a spare crown should be an event.
  *
  * RANK 0 PAYS NOTHING. Owning one of everything gives no edge, so a completionist
@@ -99,7 +99,7 @@ export function refinePoints(look: SavedLook, draws: DrawRec[], unlocked: string
  * draws' worth of a 5★ dupe); this deliberately pays less than half a draw,
  * so overflow is a consolation and not a reason to draw.
  */
-export const REBATE: Record<Rarity, number> = { common: 13, rare: 26, epic: 39, legendary: 65 };
+export const REBATE: Record<Rarity, number> = { three: 13, four: 32, five: 65 };
 
 /** The last rung: spares past this are overflow. */
 export const SPARE_MAX = SPARE_AT[SPARE_AT.length - 1];
@@ -145,8 +145,8 @@ export function ledgerRows(draws: DrawRec[], unlocked: string[]): LedgerRow[] {
     if (!(t - prev <= 50)) run += 1; // NaN-safe: anything unparseable starts a run
     prev = t;
     const rarity = rarityOf(d.k);
-    const guaranteed = rarity === "legendary" && since + 1 >= PITY_AT;
-    since = rarity === "legendary" ? 0 : since + 1;
+    const guaranteed = rarity === "five" && since + 1 >= PITY_AT;
+    since = rarity === "five" ? 0 : since + 1;
     let had = 0;
     let rebate = 0;
     const slot = slotOf(d.k);

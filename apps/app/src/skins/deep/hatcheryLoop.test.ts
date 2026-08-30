@@ -33,7 +33,11 @@ describe("a brand-new player", () => {
     expect(WELCOME).toBeGreaterThanOrEqual(PULL_COST);
     const got = drawRun("crest", 1);
     expect(got).toHaveLength(1);
-    expect(currentGlimmers()).toBe(WELCOME - PULL_COST);
+    // A glimmer potion pays straight back in, so the purse is not simply
+    // WELCOME - PULL_COST: it is that, plus whatever the draw itself paid.
+    // Asserting the flat number made this test fail one run in five.
+    const paid = potionGlimmers(useGacha.getState().draws);
+    expect(currentGlimmers()).toBe(WELCOME - PULL_COST + paid);
   });
 
   it("is paid the open reward each further day, once per day", () => {

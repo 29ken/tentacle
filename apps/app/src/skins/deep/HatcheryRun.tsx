@@ -32,7 +32,8 @@
  * a starting condition. So descend and charge are one length for every
  * rarity, the shell glows a neutral white-blue through both, and the colour
  * arrives once, at commit. Everything after commit — the hold, the break, the
- * rise — is where a legendary earns its extra four seconds.
+ * rise — is where a 5★ earns its extra four seconds, and where its own
+ * signature plays.
  *
  * THERE IS NO EGG. Wuthering Waves' convene is a GATE: rings of light form,
  * a beam drops through them, the camera pushes in, a flash, the item. Under
@@ -54,7 +55,7 @@ import {
 import { RARITIES, useGacha, type Draw, type Rarity } from "./gacha.ts";
 import { BOOSTS, isBoost, type BoostKind } from "./boosts.ts";
 import { MULTI, useGlimmers } from "./glimmers.ts";
-import { Art, RANK, Stars } from "./HatcheryBits.tsx";
+import { Art, RANK, STARS, Stars } from "./HatcheryBits.tsx";
 import { InkyImage, looksFor } from "./InkyHero.tsx";
 import { prizeFace, prizeOf } from "./prize.ts";
 import { RANK_NAME, SPARE_AT, rankOf, slotOf, sparesIn } from "./refine.ts";
@@ -67,7 +68,7 @@ import { useInkyLook } from "./useInkyLook.ts";
  * The six beat lengths are handed to CSS as custom properties beside
  * --hx-color, so the timeline IS the durations and no rule hardcodes a number.
  * Descend and charge are IDENTICAL down the table — see the header.
- * Time to card: common 3180 · rare 3920 · epic 4750 · legendary 6450 ms.
+ * Time to card: 3★ 4300 · 4★ 5600 · 5★ 9000 ms. Nothing advances itself.
  */
 export interface TierLook {
   label: string;
@@ -77,6 +78,7 @@ export interface TierLook {
   rings: number;
   /** Bubbles shed as the prize rises. */
   bubbles: number;
+  /** Star colour for the tier — Genshin and WuWa both use blue/purple/gold. */
   pillar: boolean;
   flash: boolean;
   /** Whether the payoff is Inky wearing it rather than the part sprite. */
@@ -90,26 +92,40 @@ export interface TierLook {
 }
 
 export const LOOK: Record<Rarity, TierLook> = {
-  common: {
-    label: "Common", color: "#3fe0c8", rays: 0, rings: 3, bubbles: 8,
+  three: {
+    label: "3-Star", color: "#5aa7e6", rays: 0, rings: 3, bubbles: 8,
     pillar: false, flash: false, inky: false,
-    descend: 500, charge: 700, commit: 640, hold: 0, open: 720, rise: 620,
+    descend: 700, charge: 900, commit: 850, hold: 0, open: 950, rise: 900,
   },
-  rare: {
-    label: "Rare", color: "#6aa8ff", rays: 5, rings: 4, bubbles: 11,
-    pillar: false, flash: false, inky: false,
-    descend: 500, charge: 700, commit: 720, hold: 250, open: 800, rise: 950,
-  },
-  epic: {
-    label: "Epic", color: "#8b7cf0", rays: 9, rings: 5, bubbles: 14,
+  four: {
+    label: "4-Star", color: "#b07be0", rays: 8, rings: 5, bubbles: 12,
     pillar: true, flash: false, inky: true,
-    descend: 500, charge: 700, commit: 820, hold: 600, open: 880, rise: 1250,
+    descend: 700, charge: 900, commit: 950, hold: 500, open: 1050, rise: 1500,
   },
-  legendary: {
-    label: "Legendary", color: "#e2b256", rays: 14, rings: 7, bubbles: 16,
+  five: {
+    label: "5-Star", color: "#e2b256", rays: 16, rings: 8, bubbles: 18,
     pillar: true, flash: true, inky: true,
-    descend: 500, charge: 700, commit: 900, hold: 1600, open: 950, rise: 1800,
+    descend: 800, charge: 1100, commit: 1200, hold: 2000, open: 1300, rise: 2600,
   },
+};
+
+/**
+ * EVERY 5★ HAS ITS OWN GATE. Wuthering Waves gives each 5★ resonator a bespoke
+ * convene clip; nine of these are nine CSS treatments over one four-element
+ * DOM shape, mounted from the held silence through the rise. Each says
+ * something about the thing being won, and none of them touches the colour
+ * rule or the timing — a signature decorates the payoff, it never IS the tell.
+ */
+export const SIGNATURE: Record<string, string> = {
+  crown: "coronet",       // a ring of light descends and settles as a halo
+  headphones: "pulse",    // sound rings beating outward, on the beat
+  tophat: "spotlight",    // a hard stage cone; the water goes dark around it
+  captain: "compass",     // an eight-point rose, slowly turning
+  straw: "sunbloom",      // a warm sun disc rising behind, wide soft rays
+  glasses: "flare",       // two lens flares sweeping across the frame
+  eyepatch: "eclipse",    // a black disc with a burning rim
+  "color:rose": "bloom",  // colour blooming outward in petals
+  "color:pebble": "ripple", // rings on water, from a stone dropped in
 };
 
 /* Before the colour arrives the gate is a neutral white-blue (#cfe3f5, set on
@@ -117,13 +133,15 @@ export const LOOK: Record<Rarity, TierLook> = {
    even on a common whose own colour is close to the water's teal — Genshin's
    "whiter trail before it turns gold". `is-lit` on the root is the turn. */
 
-/** Mid-run reveals play at this fraction of their full timeline, and drop the
- *  descent and the held silence entirely. One scalar, so the tier table stays
- *  one row per rarity. */
-const PACE_BRIEF = 0.44;
-/** How long a mid-run card sits before it advances itself — long enough for
- *  the star stamp to finish, because the stamp IS the ceremony. */
-const CARD_DWELL_BRIEF = 520;
+/**
+ * Mid-run reveals play at this fraction of their full timeline and drop the
+ * descent, but they KEEP the held silence — one scalar, so the tier table
+ * stays one row per rarity.
+ *
+ * 0.65 rather than the old 0.44: the reveal no longer advances itself, so the
+ * pace is the child's, and a beat too quick to read was the complaint.
+ */
+const PACE_BRIEF = 0.65;
 /** Reduced motion: every beat still fires, only the timings collapse. */
 const CALM_MS = { start: 0, end: 90, open: 150, card: 260 };
 
@@ -134,7 +152,7 @@ function beatsOf(look: TierLook, pace: number, brief: boolean) {
   const D = brief ? 0 : Math.round(look.descend * pace);
   const C = Math.round(look.charge * pace);
   const M = Math.round(look.commit * pace);
-  const H = brief ? 0 : Math.round(look.hold * pace);
+  const H = Math.round(look.hold * pace);
   const O = Math.round(look.open * pace);
   const R = Math.round(look.rise * pace);
   return { D, C, M, H, O, R, total: D + C + M + H + O + R };
@@ -419,30 +437,34 @@ export function Reveal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // A mid-run card advances itself, so a ten does not need ten taps.
-  useEffect(() => {
-    if (phase !== "card" || !brief) return;
-    const t = window.setTimeout(onDone, CARD_DWELL_BRIEF);
-    return () => window.clearTimeout(t);
-  }, [phase, brief, onDone]);
+  // NOTHING ADVANCES ITSELF. Every card waits for a tap — the run is the
+  // child's to walk through, and a card that dismissed itself after 520ms was
+  // gone before a five-year-old had read the name. "Reveal all" is still there
+  // for anyone who wants the grid now, so this is a pace, not a toll.
 
   // The star stamp, felt: one tick per star as it lands, and the fourth star
   // of a legendary lands with weight. The timings match .is-stamp in CSS.
   useEffect(() => {
     if (phase !== "card" || calm) return;
-    const n = RANK[draw.rarity] + 1;
+    const n = STARS[draw.rarity];
+    // matches Stars() in HatcheryBits: 110ms apart, and a 5★'s last star waits
+    // an extra 260ms so the tick under it lands alone
     const ts = Array.from({ length: n }, (_, i) =>
-      window.setTimeout(() => (i === 3 ? impactMedium() : selectionChanged()), 140 + i * 70),
+      window.setTimeout(
+        () => (i === n - 1 && n === 5 ? impactMedium() : selectionChanged()),
+        160 + i * 110 + (i === n - 1 && n === 5 ? 260 : 0),
+      ),
     );
     return () => ts.forEach(clearTimeout);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
 
-  // A legendary's payoff cannot be tapped away: from the colour turn until
-  // the prize is up, a tap does nothing. Before the turn it skips (the card
-  // still carries the colour, so the tell is never hidden); after, it skips.
+  // A 5★'s turn cannot be tapped away: from the colour arriving to the end of
+  // the held silence, a tap does nothing. Before it, a tap skips (the card
+  // still carries the colour, so the tell is never hidden); after it, the
+  // signature and the rise can be skipped like anything else.
   // "Reveal all" is untouched — a run is never a trap.
-  const locked = draw.rarity === "legendary" && (phase === "commit" || phase === "hold" || phase === "open");
+  const locked = draw.rarity === "five" && (phase === "commit" || phase === "hold");
 
   const prize = prizeOf(draw.key);
   const potion = isBoost(draw.key);
@@ -453,6 +475,8 @@ export function Reveal({
   const wornLook = worn ? looksFor(worn.face, worn.colorway, true) : null;
   // the summoner: the player's own Inky, exactly as they have him
   const mine = looksFor(face, colorway);
+  // this 5★'s own gate, if it has one
+  const sig = draw.rarity === "five" ? SIGNATURE[draw.key] : undefined;
 
   // Nine mid-run reveals never mount the water column — it is the one thing in
   // here that costs per-frame work, and a brief reveal is over before a player
@@ -521,6 +545,14 @@ export function Reveal({
       {/* the gate, with Inky at its foot; the shaft drops through it at open */}
       {phase !== "card" && (
         <Gate rings={look.rings}>
+          {sig && (phase === "hold" || phase === "open" || phase === "rise") && (
+            <div className={`hx-sig is-sig-${sig}`} aria-hidden="true">
+              <i />
+              <i />
+              <i />
+              <i />
+            </div>
+          )}
           <div className="hx-summoner">
             <InkyImage className="hx-summoner-img" src={mine.src} parts={mine.parts} />
           </div>

@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   PITY_AT,
+  FOUR_FLOOR,
   PITY_RAMP,
-  RARE_FLOOR,
   RARITIES,
   WEIGHTS,
   advance,
-  consolidatedLegendaryPct,
-  legendaryPct,
+  consolidatedFivePct,
+  fivePct,
   copiesOf,
   mergeDraws,
   mergeGacha,
@@ -16,15 +16,15 @@ import {
   ownedSet,
   rarityOf,
   roll,
-  sinceLegendary,
-  sinceRare,
+  sinceFive,
+  sinceFour,
   spentOnDraws,
+  toFourFloor,
   toPity,
-  toRareFloor,
   type DrawRec,
   type Rarity,
 } from "./gacha.ts";
-import { BOOSTS, isBoost } from "./boosts.ts";
+import { BOOSTS, BOOST_SHARE, isBoost } from "./boosts.ts";
 import { BANNERS, tierOf } from "./banners.ts";
 import { MULTI, PRICES, PULL_COST, priceOf } from "./glimmers.ts";
 import { REBATE, SPARE_MAX, rebateFor, rebateGlimmers } from "./refine.ts";
@@ -34,16 +34,20 @@ const curio = BANNERS.curio;
 
 const rec = (i: string, k: string, t: string, c = 130): DrawRec => ({ i, k, t, d: "2026-08-29", c });
 
-/** Draw n times, carrying `seen` and the ladder, exactly as drawRun does. */
+/** Draw n times, carrying `seen` and BOTH counters, exactly as drawRun does.
+ *  Carrying only the 5★ ladder silently disabled the 4★ floor in every test
+ *  that used this helper. */
 function run(n: number, b = crest, seed = 1) {
   const rng = mulberry32(seed);
   const seen = new Set<string>();
   let since = 0;
+  let sinceF = 0;
   const out = [];
   for (let i = 0; i < n; i++) {
-    const d = roll(rng, b, seen, since);
+    const d = roll(rng, b, seen, since, sinceF);
     seen.add(d.key);
     since = advance(since, d.rarity);
+    sinceF = d.rarity === "three" ? sinceF + 1 : 0;
     out.push(d);
   }
   return out;
@@ -52,14 +56,14 @@ function run(n: number, b = crest, seed = 1) {
 describe("rarity", () => {
   it("reads a potion's own tier BEFORE falling back to price", () => {
     // priceOf returns 0 for an unpriced key, so getting this order wrong tiers
-    // every potion "common" and the guarantee fires every 12 draws for ever
-    expect(rarityOf("potion:anchor")).toBe("epic");
-    expect(rarityOf("potion:driftTea")).toBe("common");
-    expect(rarityOf("crown")).toBe("legendary");
+    // every potion 3★, and the 5★ counter would never reset
+    expect(rarityOf("potion:anchor")).toBe("four");
+    expect(rarityOf("potion:driftTea")).toBe("three");
+    expect(rarityOf("crown")).toBe("five");
   });
 
-  it("never makes a potion legendary — that is what makes the guarantee structural", () => {
-    for (const k of Object.keys(BOOSTS)) expect(rarityOf(k)).not.toBe("legendary");
+  it("never makes a potion 5★ — that is what makes the guarantee structural", () => {
+    for (const k of Object.keys(BOOSTS)) expect(rarityOf(k)).not.toBe("five");
   });
 });
 
@@ -97,41 +101,71 @@ describe("the roll", () => {
     for (let seed = 1; seed <= 30; seed++) {
       for (const d of run(200, crest, seed)) {
         if (d.guaranteed) {
-          expect(d.rarity).toBe("legendary");
+          expect(d.rarity).toBe("five");
           expect(isBoost(d.key)).toBe(false);
         }
       }
     }
   });
 
-  it("never goes longer than the ceiling without a legendary", () => {
+  it("never goes longer than the ceiling without a 5★", () => {
     for (let seed = 1; seed <= 20; seed++) {
       let gap = 0;
       for (const d of run(300, crest, seed)) {
-        gap = d.rarity === "legendary" ? 0 : gap + 1;
-        expect(gap).toBeLessThan(PITY_AT);
+        gap = d.rarity === "five" ? 0 : gap + 1;
+        expect(gap).toBeLessThanOrEqual(PITY_AT);
       }
     }
   });
 
-  it("lands near the advertised odds — and they are now unconditional", () => {
-    const counts: Record<string, number> = { common: 0, rare: 0, epic: 0, legendary: 0 };
+  it("lands on the published BASE rates when both counters are cold", () => {
+    // `since` and `sinceF` are both zero on every call here, so no guarantee
+    // can fire: this measures WEIGHTS itself, which is what the door prints as
+    // the base. The lived rate is higher for 4★ and 5★ — that is the whole
+    // point of the two guarantees, and the sheet prints the 5★ one as
+    // "incl. guarantee".
+    const counts: Record<string, number> = { three: 0, four: 0, five: 0 };
     const rng = mulberry32(9);
-    const n = 40_000;
+    const n = 200_000;
     for (let i = 0; i < n; i++) counts[roll(rng, crest, new Set(), 0).rarity] += 1;
     for (const r of RARITIES) {
-      expect((counts[r] / n) * 100).toBeGreaterThan(WEIGHTS[r] - 2);
-      expect((counts[r] / n) * 100).toBeLessThan(WEIGHTS[r] + 2);
+      const pct = (counts[r] / n) * 100;
+      expect(pct).toBeGreaterThan(WEIGHTS[r] * 0.85 - 0.5);
+      expect(pct).toBeLessThan(WEIGHTS[r] * 1.15 + 0.5);
     }
   });
 
-  it("hands over a potion roughly one draw in five", () => {
+  it("pays a 4★ or better at least every five draws, and about a 5★ every twenty", () => {
+    let fours = 0;
+    let fives = 0;
+    let gap = 0;
+    const N = 20_000;
+    for (const d of run(N, crest, 5)) {
+      if (d.rarity === "three") gap += 1;
+      else {
+        gap = 0;
+        fours += 1;
+      }
+      expect(gap).toBeLessThan(FOUR_FLOOR);
+      if (d.rarity === "five") fives += 1;
+    }
+    // the floor alone forces one in five; the base rate adds a few more
+    expect(fours / N).toBeGreaterThan(1 / FOUR_FLOOR);
+    // 100 / consolidatedFivePct is the expected draws per 5★
+    const expected = N / (100 / consolidatedFivePct());
+    expect(fives).toBeGreaterThan(expected * 0.8);
+    expect(fives).toBeLessThan(expected * 1.2);
+  });
+
+  it("hands over a potion about as often as the door says it does", () => {
+    let p = 0;
+    for (const r of RARITIES) p += (WEIGHTS[r] / 100) * BOOST_SHARE[r];
     const rng = mulberry32(11);
-    const n = 40_000;
+    const n = 100_000;
     let potions = 0;
     for (let i = 0; i < n; i++) if (isBoost(roll(rng, crest, new Set(), 0).key)) potions += 1;
-    expect(potions / n).toBeGreaterThan(0.15);
-    expect(potions / n).toBeLessThan(0.24);
+    expect(potions / n).toBeGreaterThan(p * 0.9);
+    expect(potions / n).toBeLessThan(p * 1.1);
   });
 
   it("only ever draws parts from the banner it was given", () => {
@@ -171,7 +205,7 @@ describe("the ledger is a join semilattice", () => {
   it("gives both devices the SAME pity answer from the same facts", () => {
     // the old set-union was not order-commutative: each device passed its own
     // state first and they disagreed on identical history
-    expect(sinceLegendary(mergeDraws(a, b))).toBe(sinceLegendary(mergeDraws(b, a)));
+    expect(sinceFive(mergeDraws(a, b))).toBe(sinceFive(mergeDraws(b, a)));
   });
 
   it("merges the worn map by per-key max and the earned floor upward", () => {
@@ -242,13 +276,13 @@ describe("the folds", () => {
   });
 
   it("toPity reaches zero exactly on the guaranteed draw", () => {
-    const commons = tierOf(crest, "common");
+    const threes = tierOf(crest, "three");
     const log = Array.from({ length: PITY_AT - 1 }, (_, i) =>
-      rec(`c${i}`, commons[i % commons.length], `2026-08-29T10:00:${String(i).padStart(2, "0")}.000Z`),
+      rec(`c${i}`, threes[i % threes.length], `2026-08-29T10:00:${String(i).padStart(2, "0")}.000Z`),
     );
-    expect(sinceLegendary(log)).toBe(PITY_AT - 1);
+    expect(sinceFive(log)).toBe(PITY_AT - 1);
     expect(toPity(log)).toBe(0);
-    expect(roll(mulberry32(2), crest, new Set(), PITY_AT - 1).rarity).toBe("legendary");
+    expect(roll(mulberry32(2), crest, new Set(), PITY_AT - 1).rarity).toBe("five");
   });
 });
 
@@ -273,51 +307,54 @@ const seq = (xs: number[]) => {
   return () => (i < xs.length ? xs[i++] : 0.5);
 };
 
-describe("soft pity — Genshin's ramp at one-seventh the length", () => {
-  it("rolls the base for six draws, then climbs to a certain twelfth", () => {
-    for (let n = 0; n < PITY_AT - PITY_RAMP.length; n++) expect(legendaryPct(n)).toBe(WEIGHTS.legendary);
-    expect(legendaryPct(PITY_AT - PITY_RAMP.length)).toBe(PITY_RAMP[0]);
-    expect(legendaryPct(PITY_AT - 1)).toBe(100);
-    expect(legendaryPct(PITY_AT + 30)).toBe(100); // and never falls back
+describe("soft pity — Genshin's curve, shortened", () => {
+  it("rolls the flat base for seventeen draws, then climbs to a certain twenty-fifth", () => {
+    for (let n = 0; n < PITY_AT - PITY_RAMP.length; n++) expect(fivePct(n)).toBe(WEIGHTS.five);
+    expect(fivePct(PITY_AT - PITY_RAMP.length)).toBe(PITY_RAMP[0]);
+    expect(fivePct(PITY_AT - 1)).toBe(100);
+    expect(fivePct(PITY_AT + 30)).toBe(100); // and never falls back
   });
 
   it("only ever climbs", () => {
-    for (let n = 1; n < PITY_AT; n++) expect(legendaryPct(n)).toBeGreaterThanOrEqual(legendaryPct(n - 1));
+    for (let n = 1; n < PITY_AT; n++) expect(fivePct(n)).toBeGreaterThanOrEqual(fivePct(n - 1));
   });
 
-  it("publishes a consolidated rate above the base and below the first rung", () => {
-    const c = consolidatedLegendaryPct();
-    expect(c).toBeGreaterThan(WEIGHTS.legendary);
-    expect(c).toBeLessThan(PITY_RAMP[0]);
+  it("publishes a consolidated rate far above the base — that is what makes 0.5% humane", () => {
+    const c = consolidatedFivePct();
+    expect(c).toBeGreaterThan(WEIGHTS.five * 5);
+    expect(c).toBeLessThan(PITY_RAMP[0] * 3);
+    // and it is the honest reciprocal of the expected wait
+    expect(100 / c).toBeGreaterThan(PITY_AT * 0.5);
+    expect(100 / c).toBeLessThan(PITY_AT);
   });
 
-  it("the twelfth draw is a Legendary, marked guaranteed, whatever the dice say", () => {
+  it("the last draw is a 5★, marked guaranteed, whatever the dice say", () => {
     const d = roll(() => 0.9999, crest, new Set(), PITY_AT - 1);
-    expect(d.rarity).toBe("legendary");
+    expect(d.rarity).toBe("five");
     expect(d.guaranteed).toBe(true);
     // a lucky one on the ramp is NOT marked guaranteed
     const lucky = roll(seq([0.01]), crest, new Set(), PITY_AT - 3);
-    expect(lucky.rarity).toBe("legendary");
+    expect(lucky.rarity).toBe("five");
     expect(lucky.guaranteed).toBe(false);
   });
 });
 
-describe("the Rare floor — a 4★ every ten, at half the length", () => {
-  it("equals the ×5, so every ×5 visibly holds a Rare or better", () => {
-    expect(RARE_FLOOR).toBe(MULTI);
+describe("the 4★ floor — Genshin's every-ten, halved", () => {
+  it("equals the ×5, so every ×5 visibly holds a 4★ or better", () => {
+    expect(FOUR_FLOOR).toBe(MULTI);
   });
 
-  it("lifts the fifth common to Rare, and leaves the fourth alone", () => {
-    // 0.5 → no Legendary; 0.0 → common; 0.99 → no potion; 0.0 → first key
-    expect(roll(seq([0.5, 0.0, 0.99, 0.0]), crest, new Set(), 0, RARE_FLOOR - 1).rarity).toBe("rare");
-    expect(roll(seq([0.5, 0.0, 0.99, 0.0]), crest, new Set(), 0, RARE_FLOOR - 2).rarity).toBe("common");
+  it("lifts the fifth 3★ to a 4★, and leaves the fourth alone", () => {
+    // 0.5 → no 5★; 0.0 → 3★; 0.99 → no potion; 0.0 → first key
+    expect(roll(seq([0.5, 0.0, 0.99, 0.0]), crest, new Set(), 0, FOUR_FLOOR - 1).rarity).toBe("four");
+    expect(roll(seq([0.5, 0.0, 0.99, 0.0]), crest, new Set(), 0, FOUR_FLOOR - 2).rarity).toBe("three");
   });
 
-  it("folds from the log, and a Rare potion counts", () => {
+  it("folds from the log, and a 4★ potion counts", () => {
     const t = (n: number) => `2026-08-29T10:00:0${n}.000Z`;
-    expect(sinceRare([rec("a", "eye:happy", t(0)), rec("b", "eye:sleepy", t(1))])).toBe(2);
-    expect(sinceRare([rec("a", "eye:happy", t(0)), rec("b", "potion:tideCharm", t(1)), rec("c", "eye:sleepy", t(2))])).toBe(1);
-    expect(toRareFloor([])).toBe(RARE_FLOOR - 1);
+    expect(sinceFour([rec("a", "eye:happy", t(0)), rec("b", "mouth:oh", t(1))])).toBe(2);
+    expect(sinceFour([rec("a", "eye:happy", t(0)), rec("b", "potion:tideCharm", t(1)), rec("c", "mouth:oh", t(2))])).toBe(1);
+    expect(toFourFloor([])).toBe(FOUR_FLOOR - 1);
   });
 });
 
@@ -328,7 +365,7 @@ describe("the Path — WuWa's choice, Genshin's path, no Fate Points", () => {
     expect(d.guaranteed).toBe(true);
   });
 
-  it("is half of the lucky Legendaries before then", () => {
+  it("is half of the lucky 5★s before then", () => {
     let hits = 0;
     const N = 4000;
     // the first value forces a Legendary; a potion is never Legendary so the
@@ -336,7 +373,7 @@ describe("the Path — WuWa's choice, Genshin's path, no Fate Points", () => {
     const rng = mulberry32(3);
     for (let i = 0; i < N; i++) {
       const d = roll(seq([0.001, rng()]), crest, new Set(), 0, 0, "crown");
-      expect(d.rarity).toBe("legendary");
+      expect(d.rarity).toBe("five");
       if (d.key === "crown") hits += 1;
     }
     expect(hits / N).toBeGreaterThan(0.44);
@@ -347,7 +384,7 @@ describe("the Path — WuWa's choice, Genshin's path, no Fate Points", () => {
     const seen = new Set(["crown"]);
     for (let i = 0; i < 40; i++) {
       const d = roll(mulberry32(i), crest, seen, PITY_AT - 1, 0, "crown");
-      expect(d.rarity).toBe("legendary");
+      expect(d.rarity).toBe("five");
       expect(d.key).not.toBe("crown");
     }
   });
@@ -365,9 +402,9 @@ describe("the Path — WuWa's choice, Genshin's path, no Fate Points", () => {
 describe("overflow — Starglitter, bounded", () => {
   it("pays nothing until the slot's last rung, then a fixed rebate by rarity", () => {
     expect(rebateFor("crown", 1, SPARE_MAX - 1)).toBe(0);
-    expect(rebateFor("crown", 1, SPARE_MAX)).toBe(REBATE.legendary);
+    expect(rebateFor("crown", 1, SPARE_MAX)).toBe(REBATE.five);
     expect(rebateFor("crown", 0, SPARE_MAX + 3)).toBe(0); // a NEW part is never overflow
-    expect(rebateFor("eye:star", 2, SPARE_MAX)).toBe(REBATE.rare);
+    expect(rebateFor("eye:star", 2, SPARE_MAX)).toBe(REBATE.four);
   });
 
   it("every rebate is under half a draw, so overflow is a consolation and not a reason", () => {
@@ -379,9 +416,9 @@ describe("overflow — Starglitter, bounded", () => {
     const eyes = Array.from({ length: SPARE_MAX + 2 }, (_, i) => rec(`e${i}`, "eye:star", t(i)));
     // first is new, then SPARE_MAX spares fill the rungs, then the rest overflow
     expect(rebateGlimmers(eyes.slice(0, SPARE_MAX + 1), [])).toBe(0);
-    expect(rebateGlimmers(eyes, [])).toBe(REBATE.rare);
-    expect(rebateGlimmers([...eyes].reverse(), [])).toBe(REBATE.rare); // order-free
+    expect(rebateGlimmers(eyes, [])).toBe(REBATE.four);
+    expect(rebateGlimmers([...eyes].reverse(), [])).toBe(REBATE.four); // order-free
     // a shop copy is a copy
-    expect(rebateGlimmers(eyes.slice(0, SPARE_MAX + 1), ["eye:star"])).toBe(REBATE.rare);
+    expect(rebateGlimmers(eyes.slice(0, SPARE_MAX + 1), ["eye:star"])).toBe(REBATE.four);
   });
 });

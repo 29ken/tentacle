@@ -2,7 +2,7 @@
  * Screenshot the Hatchery at each beat, so the cinematic can be judged without
  * playing the game.
  *
- *   node scripts/hatch-shots.mjs --rarity legendary --out /tmp/shots
+ *   node scripts/hatch-shots.mjs --rarity five --out /tmp/shots
  *   node scripts/hatch-shots.mjs --door --out /tmp/shots
  *
  * The beats are DERIVED from the same tier table the component animates from
@@ -22,7 +22,7 @@ const arg = (n, d) => {
   const i = process.argv.indexOf(`--${n}`);
   return i === -1 ? d : process.argv[i + 1];
 };
-const rarity = arg("rarity", "legendary");
+const rarity = arg("rarity", "five");
 const key = arg("key", "crown");
 const banner = arg("banner", "crest");
 const out = arg("out", "/tmp/hatch");
@@ -30,10 +30,9 @@ const door = process.argv.includes("--door");
 
 /** Mirrors LOOK in src/skins/deep/HatcheryRun.tsx. */
 const LOOK = {
-  common: { descend: 500, charge: 700, commit: 640, hold: 0, open: 720, rise: 620 },
-  rare: { descend: 500, charge: 700, commit: 720, hold: 250, open: 800, rise: 950 },
-  epic: { descend: 500, charge: 700, commit: 820, hold: 600, open: 880, rise: 1250 },
-  legendary: { descend: 500, charge: 700, commit: 900, hold: 1600, open: 950, rise: 1800 },
+  three: { descend: 700, charge: 900, commit: 850, hold: 0, open: 950, rise: 900 },
+  four: { descend: 700, charge: 900, commit: 950, hold: 500, open: 1050, rise: 1500 },
+  five: { descend: 800, charge: 1100, commit: 1200, hold: 2000, open: 1300, rise: 2600 },
 };
 
 /** (name, ms-from-mount) at the midpoint of each phase that this tier has. */

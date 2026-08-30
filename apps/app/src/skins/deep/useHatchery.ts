@@ -6,7 +6,7 @@
  * and the pools are arithmetic, and this is the part that needs stores.
  */
 import { BANNERS, crown, other, remaining, remainingByTier, type Banner, type BannerId } from "./banners.ts";
-import { copiesOf, ownedSet, roll, sinceLegendary, sinceRare, toPity, toRareFloor, useGacha, type Draw, type Rarity } from "./gacha.ts";
+import { copiesOf, ownedSet, roll, sinceFive, sinceFour, toPity, toFourFloor, useGacha, type Draw, type Rarity } from "./gacha.ts";
 import { rebateFor, slotOf, sparesIn } from "./refine.ts";
 import { MULTI, MULTI_COST, PULL_COST, useGlimmers } from "./glimmers.ts";
 import { dayKey } from "../../state/studioTime.ts";
@@ -30,11 +30,11 @@ export interface Hatchery {
   canPull: boolean;
   canPullMulti: boolean;
   toPity: number;
-  /** Draws until a Rare-or-better is certain. */
-  toRare: number;
-  /** Draws since the last Legendary — what the dots show. */
+  /** Draws until a 4★-or-better is certain. */
+  toFour: number;
+  /** Draws since the last 5★ — what the dots show. */
   since: number;
-  /** The Legendary being drawn for, if it is on this banner and still unowned. */
+  /** The 5★ being drawn for, if it is on this banner and still unowned. */
   path: string | null;
   setPath: (key: string | null) => void;
   pull: () => Draw[];
@@ -57,8 +57,8 @@ export function drawRun(bannerId: BannerId, n: number): Draw[] {
   const g = useGacha.getState();
   const unlocked = useGlimmers.getState().unlocked;
   const seen = ownedSet(unlocked, g.draws);
-  let since = sinceLegendary(g.draws);
-  let sinceR = sinceRare(g.draws);
+  let since = sinceFive(g.draws);
+  let sinceF = sinceFour(g.draws);
   const path = g.path && !seen.has(g.path) ? g.path : null;
   // spares per slot as the run proceeds, so a fifth copy in one run is billed
   // the same as a fifth copy across five days
@@ -66,7 +66,7 @@ export function drawRun(bannerId: BannerId, n: number): Draw[] {
   const out: Draw[] = [];
   const keys: string[] = [];
   for (let i = 0; i < n && purse >= PULL_COST; i++) {
-    const got = roll(Math.random, b, seen, since, sinceR, path);
+    const got = roll(Math.random, b, seen, since, sinceF, path);
     // copies held BEFORE this one, so the card can say "new" or name the rank
     got.copies = copiesOf(g.draws, unlocked, got.key) + keys.filter((k) => k === got.key).length;
     const slot = slotOf(got.key);
@@ -77,8 +77,8 @@ export function drawRun(bannerId: BannerId, n: number): Draw[] {
     }
     seen.add(got.key);
     keys.push(got.key);
-    since = got.rarity === "legendary" ? 0 : since + 1;
-    sinceR = got.rarity === "common" ? sinceR + 1 : 0;
+    since = got.rarity === "five" ? 0 : since + 1;
+    sinceF = got.rarity === "three" ? sinceF + 1 : 0;
     purse -= PULL_COST;
     out.push(got);
   }
@@ -121,8 +121,8 @@ export function useHatchery(id: BannerId): Hatchery {
     canPull: purse >= PULL_COST,
     canPullMulti: purse >= MULTI_COST,
     toPity: toPity(draws),
-    toRare: toRareFloor(draws),
-    since: sinceLegendary(draws),
+    toFour: toFourFloor(draws),
+    since: sinceFive(draws),
     path: path && banner.pool.includes(path) && !owned.has(path) ? path : null,
     setPath,
     pull: () => drawRun(id, 1),

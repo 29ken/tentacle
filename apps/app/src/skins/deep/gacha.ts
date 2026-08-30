@@ -55,58 +55,80 @@ const KEY = "tentacle.deep.gacha.v3";
  *  purge, the rename and first-run adoption still reach them. */
 const KEY_OLD = ["tentacle.deep.gacha.v1", "tentacle.deep.gacha.v2"];
 
-export type Rarity = "common" | "rare" | "epic" | "legendary";
+/**
+ * Three tiers, named the way every gacha names them.
+ *
+ * The four-tier ladder (common/rare/epic/legendary) is gone: 3★/4★/5★ is what
+ * Genshin and Wuthering Waves both use, it is what the star stamp draws, and
+ * three rungs is one fewer thing for a child to learn.
+ */
+export type Rarity = "three" | "four" | "five";
 
-export const RARITIES: Rarity[] = ["common", "rare", "epic", "legendary"];
+/** Commonest first. `RANK` (HatcheryBits) turns one into 3, 4 or 5 stars. */
+export const RARITIES: Rarity[] = ["three", "four", "five"];
 
 /**
- * Drop weights, in percent. The published legend RENDERS from this table.
+ * BASE drop weights, in percent — before the guarantees. The published legend
+ * RENDERS from this table.
  *
- * Since the pool can no longer exhaust, these ARE the odds — the old caveat
- * ("while all four shelves have something on them") is gone with the slide.
+ * 0.5% for a 5★ is deliberately brutal, and it is Genshin's own number to
+ * within a tenth (0.6%). What makes it humane rather than cruel is the pair of
+ * guarantees below: a 4★-or-better every five draws, and a 5★ that becomes
+ * certain. Read the base rate alone and the top tier looks unreachable; read
+ * it with PITY_RAMP and a 5★ arrives about every twenty draws.
  */
 export const WEIGHTS: Record<Rarity, number> = {
-  common: 52,
-  rare: 26,
-  epic: 15,
-  legendary: 7,
+  three: 94,
+  four: 5.5,
+  five: 0.5,
 };
 
-/** Draws without a Legendary before the next one is guaranteed. */
-export const PITY_AT = 12;
+/**
+ * Draws without a 5★ before the next one is guaranteed.
+ *
+ * THIS NUMBER IS THE ECONOMY. At 130 ✦ a draw and 20–70 ✦ a day, a child draws
+ * one to four times a week, so twenty-five draws is six to twenty-five weeks —
+ * and the ramp below means the average is nearer twenty draws. Raise it and a
+ * 5★ becomes a thing that happens to other people; lower it and 0.5% stops
+ * meaning anything at all, because every 5★ comes from the counter instead.
+ */
+export const PITY_AT = 25;
 
 /**
- * Legendary odds, in percent, on each draw past the base — Genshin's soft pity
- * at one-seventh the length. The first six draws roll at WEIGHTS.legendary;
- * from the seventh the odds climb every draw until the twelfth is certain.
- * Indexed from draw PITY_AT - PITY_RAMP.length + 1. The door renders it — both
- * games hide this curve, and it is the one thing their players build trackers
- * to reverse-engineer.
+ * SOFT PITY. 5★ odds in percent on each draw past the base — Genshin's curve,
+ * shortened. The first seventeen draws roll at the flat 0.5%; from the
+ * eighteenth the odds climb every draw until the twenty-fifth is certain.
+ * Indexed from draw PITY_AT - PITY_RAMP.length + 1.
+ *
+ * THE DOOR RENDERS THIS TABLE. Genshin and WuWa both publish a base and a
+ * consolidated rate and hide the curve between them, which is precisely the
+ * thing their players build spreadsheets and trackers to recover. There is no
+ * reason to hide it from a child.
  */
-export const PITY_RAMP = [25, 40, 55, 70, 85, 100];
+export const PITY_RAMP = [3, 8, 16, 30, 50, 75, 90, 100];
 
-/** Odds of a Legendary on the next draw, given draws since the last. */
-export function legendaryPct(since: number): number {
+/** Odds of a 5★ on the next draw, given draws since the last. */
+export function fivePct(since: number): number {
   const i = since - (PITY_AT - PITY_RAMP.length);
-  return i < 0 ? WEIGHTS.legendary : PITY_RAMP[Math.min(i, PITY_RAMP.length - 1)];
+  return i < 0 ? WEIGHTS.five : PITY_RAMP[Math.min(i, PITY_RAMP.length - 1)];
 }
 
-/** The Legendary rate with the ramp folded in — the "incl. guarantee" figure
- *  both games print beside the base. 100 over the expected draws per Legendary. */
-export function consolidatedLegendaryPct(): number {
+/** The 5★ rate with the ramp folded in — the "incl. guarantee" figure both
+ *  games print beside the base. 100 over the expected draws per 5★. */
+export function consolidatedFivePct(): number {
   let alive = 1;
   let expect = 0;
   for (let n = 0; alive > 1e-9 && n < PITY_AT; n++) {
-    const p = legendaryPct(n) / 100;
+    const p = fivePct(n) / 100;
     expect += alive * p * (n + 1);
     alive *= 1 - p;
   }
   return Math.round((100 / expect) * 10) / 10;
 }
 
-/** Draws without a Rare-or-better before one is guaranteed. Equal to the ×5,
- *  so every ×5 visibly holds at least one — the "4★ every ten" rule. */
-export const RARE_FLOOR = 5;
+/** Draws without a 4★-or-better before one is guaranteed. Equal to the ×5, so
+ *  every ×5 visibly holds at least one — Genshin's "4★ every ten", halved. */
+export const FOUR_FLOOR = 5;
 
 /**
  * A part's rarity comes from its price; a potion carries its own.
@@ -119,10 +141,11 @@ export function rarityOf(key: string): Rarity {
   const b = BOOSTS[key];
   if (b) return b.rarity;
   const p = priceOf(key);
-  if (p <= 20) return "common";
-  if (p <= 35) return "rare";
-  if (p <= 50) return "epic";
-  return "legendary";
+  // 12 parts at 3★, 18 at 4★, 9 at 5★ — and every tier is non-empty on BOTH
+  // banners, which banners.test.ts asserts.
+  if (p >= 50) return "five";
+  if (p >= 25) return "four";
+  return "three";
 }
 
 const isPart = (k: string): boolean => k in PRICES;
@@ -210,27 +233,27 @@ export function copiesOf(draws: DrawRec[], unlocked: string[], k: string): numbe
   return n;
 }
 
-/** Draws since the last Legendary. `draws` is K-sorted and K is `t`-first, so
- *  the fold is chronological and both devices get the same answer. */
-export function sinceLegendary(draws: DrawRec[]): number {
+/** Draws since the last 5★. `draws` is K-sorted and K is `t`-first, so the
+ *  fold is chronological and both devices get the same answer. */
+export function sinceFive(draws: DrawRec[]): number {
   let n = 0;
-  for (const d of draws) n = rarityOf(d.k) === "legendary" ? 0 : n + 1;
+  for (const d of draws) n = rarityOf(d.k) === "five" ? 0 : n + 1;
   return n;
 }
 
 export function toPity(draws: DrawRec[]): number {
-  return Math.max(0, PITY_AT - 1 - sinceLegendary(draws));
+  return Math.max(0, PITY_AT - 1 - sinceFive(draws));
 }
 
-/** Draws since the last Rare-or-better. */
-export function sinceRare(draws: DrawRec[]): number {
+/** Draws since the last 4★-or-better. */
+export function sinceFour(draws: DrawRec[]): number {
   let n = 0;
-  for (const d of draws) n = rarityOf(d.k) === "common" ? n + 1 : 0;
+  for (const d of draws) n = rarityOf(d.k) === "three" ? n + 1 : 0;
   return n;
 }
 
-export function toRareFloor(draws: DrawRec[]): number {
-  return Math.max(0, RARE_FLOOR - 1 - sinceRare(draws));
+export function toFourFloor(draws: DrawRec[]): number {
+  return Math.max(0, FOUR_FLOOR - 1 - sinceFour(draws));
 }
 
 /** Every charge of a kind the player has ever drawn, in order. */
@@ -271,7 +294,7 @@ export interface Draw {
   banner: BannerId;
   key: string;
   rarity: Rarity;
-  /** True only when the guarantee, not the roll, produced this Legendary. */
+  /** True only when the guarantee, not the roll, produced this 5★. */
   guaranteed: boolean;
   /** Copies held BEFORE this one — 0 means it is new. */
   copies: number;
@@ -290,21 +313,13 @@ export function mulberry32(seed: number): () => number {
   };
 }
 
-/** The tier of one draw: the Legendary ramp first, then the rest of the bag
- *  in the published proportions, then the Rare floor. */
-function tierAt(rng: () => number, since: number, sinceR: number): { tier: Rarity; guaranteed: boolean } {
-  const gold = legendaryPct(since);
-  if (rng() * 100 < gold) return { tier: "legendary", guaranteed: gold >= 100 };
-  let r = rng() * (WEIGHTS.common + WEIGHTS.rare + WEIGHTS.epic);
-  let tier: Rarity = "epic";
-  for (const t of ["common", "rare"] as const) {
-    r -= WEIGHTS[t];
-    if (r < 0) {
-      tier = t;
-      break;
-    }
-  }
-  if (tier === "common" && sinceR + 1 >= RARE_FLOOR) tier = "rare";
+/** The tier of one draw: the 5★ ramp first, then the rest of the bag in the
+ *  published proportions, then the 4★ floor. */
+function tierAt(rng: () => number, since: number, sinceF: number): { tier: Rarity; guaranteed: boolean } {
+  const gold = fivePct(since);
+  if (rng() * 100 < gold) return { tier: "five", guaranteed: gold >= 100 };
+  let tier: Rarity = rng() * (WEIGHTS.three + WEIGHTS.four) < WEIGHTS.three ? "three" : "four";
+  if (tier === "three" && sinceF + 1 >= FOUR_FLOOR) tier = "four";
   return { tier, guaranteed: false };
 }
 
@@ -322,12 +337,12 @@ export function roll(
   b: Banner,
   seen: Set<string>,
   since: number,
-  sinceR = 0,
+  sinceF = 0,
   path: string | null = null,
 ): Draw {
-  const { tier, guaranteed } = tierAt(rng, since, sinceR);
+  const { tier, guaranteed } = tierAt(rng, since, sinceF);
 
-  // A potion is never legendary, so the guarantee ALWAYS hands over a part.
+  // A potion is never 5★, so the guarantee ALWAYS hands over a part.
   // Structural, not a special case.
   if (BOOST_SHARE[tier] > 0 && rng() < BOOST_SHARE[tier]) {
     const bag = potionsAt(tier);
@@ -340,11 +355,11 @@ export function roll(
   const shelf = tierOf(b, tier);
   const fresh = shelf.filter((k) => !seen.has(k));
 
-  // THE PATH. The player named the Legendary they are drawing for: the
-  // guarantee hands it over, and a lucky Legendary before then is it half the
-  // time. WuWa's Beginner's Choice and Genshin's Epitomized Path with the Fate
-  // Points set to zero — there is no loss state to carry, and nothing to lose.
-  if (tier === "legendary" && path && fresh.includes(path) && (guaranteed || rng() < 0.5)) {
+  // THE PATH. The player named the 5★ they are drawing for: the guarantee
+  // hands it over, and a lucky 5★ before then is it half the time. WuWa's
+  // Beginner's Choice and Genshin's Epitomized Path with the Fate Points set
+  // to zero — there is no loss state to carry, and nothing to lose.
+  if (tier === "five" && path && fresh.includes(path) && (guaranteed || rng() < 0.5)) {
     return { banner: b.id, key: path, rarity: tier, guaranteed, copies: 0, rebate: 0 };
   }
 
@@ -354,7 +369,7 @@ export function roll(
 
 /** Advance the ladder given what a draw produced. What sinceLegendary folds. */
 export function advance(since: number, got: Rarity): number {
-  return got === "legendary" ? 0 : since + 1;
+  return got === "five" ? 0 : since + 1;
 }
 
 /* ---- the store ----------------------------------------------------------- */

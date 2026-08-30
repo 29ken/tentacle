@@ -16,16 +16,15 @@ import { useState, type ReactNode } from "react";
 import { BANNERS, BANNER_IDS, tierOf, type BannerId } from "./banners.ts";
 import { BOOSTS, BOOST_SHARE, isBoost, potionsAt } from "./boosts.ts";
 import {
+  FOUR_FLOOR,
   PITY_AT,
   PITY_RAMP,
-  RARE_FLOOR,
   RARITIES,
   WEIGHTS,
-  consolidatedLegendaryPct,
-  legendaryPct,
+  consolidatedFivePct,
   ownedSet,
+  toFourFloor,
   toPity,
-  toRareFloor,
   useGacha,
 } from "./gacha.ts";
 import { DAILY, DAILY_AT_MIN, useGlimmers } from "./glimmers.ts";
@@ -73,7 +72,7 @@ export function Rates({ banner, onClose }: { banner: BannerId; onClose: () => vo
             <Stars rarity={r} />
             <b>{LOOK[r].label}</b>
             <span>
-              {WEIGHTS[r]}%{r === "legendary" && ` · incl. guarantee ${consolidatedLegendaryPct()}%`}
+              {WEIGHTS[r]}%{r === "five" && ` · incl. guarantee ${consolidatedFivePct()}%`}
             </span>
           </header>
           <ul className="hxs-items">
@@ -98,28 +97,28 @@ export function Rates({ banner, onClose }: { banner: BannerId; onClose: () => vo
       <section className="hxs-rules">
         <h3>Guarantees</h3>
         <p>
-          A Rare or better every <b>{RARE_FLOOR}</b>. A Legendary within <b>{PITY_AT}</b> — the odds climb from
-          draw {rampFrom}:
+          A 4★ or better every <b>{FOUR_FLOOR}</b> draws. A 5★ within <b>{PITY_AT}</b>: draws 1–{rampFrom - 1} roll
+          the flat {WEIGHTS.five}%, then the odds climb every draw —
         </p>
-        <ol className="hxs-ramp" aria-label="Legendary odds by draw">
-          {Array.from({ length: PITY_AT }, (_, i) => (
-            <li key={i} className={i >= rampFrom - 1 ? "is-ramp" : ""}>
-              <b>{i + 1}</b>
-              {legendaryPct(i)}%
+        <ol className="hxs-ramp" aria-label="5 star odds by draw">
+          {PITY_RAMP.map((pct, i) => (
+            <li key={i} className="is-ramp">
+              <b>{rampFrom + i}</b>
+              {pct}%
             </li>
           ))}
         </ol>
         <p>
-          Tap a Legendary on the door to wish for it: the guarantee hands it over, and a lucky Legendary before
-          then is it half the time.
+          Tap a 5★ on the door to wish for it: the guarantee hands it over, and a lucky 5★ before then is it half
+          the time.
         </p>
         <h3>Copies</h3>
         <p>
           New parts first. A copy refines its slot: {SPARE_AT.join(" · ")} spares. Wear refined gear for up to +
-          {REFINE_CAP} ✦ a day. Past the last rung a copy pays ✦ {REBATE.common}–{REBATE.legendary}.
+          {REFINE_CAP} ✦ a day. Past the last rung a copy pays ✦ {REBATE.three}–{REBATE.five}.
         </p>
         <h3>Potions</h3>
-        <p>About 1 draw in {potionOdds()}. Never Legendary.</p>
+        <p>About 1 draw in {potionOdds()}. Never 5★.</p>
         <p className="hxs-vow">
           Practice only — {DAILY_AT_MIN} minutes is {DAILY} ✦. No money, ever.
         </p>
@@ -138,7 +137,7 @@ export function Log({ onClose }: { onClose: () => void }) {
   const rows = ledgerRows(draws, unlocked);
   // newest first; a potion belongs to no banner, so it shows under every filter
   const shown = rows.filter((r) => only === "all" || isBoost(r.rec.k) || bannerOf(r.rec.k) === only).reverse();
-  const legendaries = rows.filter((r) => r.rarity === "legendary").length;
+  const fives = rows.filter((r) => r.rarity === "five").length;
 
   return (
     <Sheet title="History" onClose={onClose}>
@@ -147,13 +146,13 @@ export function Log({ onClose }: { onClose: () => void }) {
           <b>{draws.length}</b> draws
         </span>
         <span>
-          <b>{legendaries}</b> Legendary
+          <b>{fives}</b> 5★
         </span>
         <span>
-          Legendary within <b>{toPity(draws) + 1}</b>
+          5★ within <b>{toPity(draws) + 1}</b>
         </span>
         <span>
-          Rare+ within <b>{toRareFloor(draws) + 1}</b>
+          4★ within <b>{toFourFloor(draws) + 1}</b>
         </span>
       </div>
       <div className="hxs-filter" role="tablist" aria-label="Banner">
