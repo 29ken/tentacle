@@ -343,11 +343,11 @@ python3 apps/app/scripts/split-sprite-sheet.py M1.png --rows 2 --cols 4 --width 
   --out apps/app/src/skins/deep/img
 ```
 
-**Sheet M2** — 3 × 2 · 1536 × 1024 (6 cells): `kiss · sing · fangs · hum · bubble · gleam`
+**Sheet M2** — 3 × 2 · 1536 × 1024 (6 cells): `kiss · sing · fangs · hum · chirp · gleam`
 
 ```bash
-python3 apps/app/scripts/split-sprite-sheet.py M2.png --rows 2 --cols 3 --width 250 --ar 0.60,1.35,0.52,0.57,0.60,0.55 \
-  --names pt-mouth-kiss,pt-mouth-sing,pt-mouth-fangs,pt-mouth-hum,pt-mouth-bubble,pt-mouth-gleam \
+python3 apps/app/scripts/split-sprite-sheet.py M2.png --rows 2 --cols 3 --width 250 --ar 0.60,1.35,0.52,0.57,0.85,0.55 \
+  --names pt-mouth-kiss,pt-mouth-sing,pt-mouth-fangs,pt-mouth-hum,pt-mouth-chirp,pt-mouth-gleam \
   --out apps/app/src/skins/deep/img
 ```
 
@@ -483,7 +483,7 @@ Each row: **file id · display name · price · rarity**.
 
 ### 6.2 Mouths — 14 new · Curio · key `mouth:<id>`
 
-**Target h ÷ w:** cat 0.30 · pout 0.55 · frown 0.32 · bite 0.24 · gasp 1.20 · tooth 0.52 · laugh 0.65 · whistle 1.00 · kiss 0.60 · sing 1.35 · fangs 0.52 · hum 0.57 · bubble 0.60 · gleam 0.55
+**Target h ÷ w:** cat 0.30 · pout 0.55 · frown 0.32 · bite 0.24 · gasp 1.20 · tooth 0.52 · laugh 0.65 · whistle 1.00 · kiss 0.60 · sing 1.35 · fangs 0.52 · hum 0.57 · chirp 0.85 · gleam 0.55
 
 | # | id | Name | Price | Rarity |
 |---|---|---|---:|---|
@@ -499,7 +499,7 @@ Each row: **file id · display name · price · rarity**.
 | 10 | `sing` | Sing | 30 | rare |
 | 11 | `fangs` | Fangs | 30 | rare |
 | 12 | `hum` | Hum | 30 | rare |
-| 13 | `bubble` | Bubble | 35 | rare |
+| 13 | `chirp` | Chirp | 35 | rare |
 | 14 | `gleam` | Gleam | 40 | epic |
 
 1. **cat** — A closed cat mouth: two soft white vinyl arcs meeting at a raised point in the centre, making a wide flattened “w” that curves up at both outer ends. Solid white, no black opening.
@@ -514,7 +514,7 @@ Each row: **file id · display name · price · rarity**.
 10. **sing** — An opera mouth: a tall white vinyl ring shaped like a smooth upright oval, slightly wider at the bottom than the top, enclosing a deep matte-black opening, with a soft dusty-rose tongue just visible at the very bottom.
 11. **fangs** — A wide grin: a raised white vinyl lip ring around a matte-black opening, with two small pointed white fangs hanging down from the upper lip, evenly spaced either side of centre.
 12. **hum** — A closed contented smile: one thick white vinyl arc curving gently upward, with a small flat matte-black eighth note floating just off its upper-right end, tilted slightly. The note is part of the same piece.
-13. **bubble** — A closed white vinyl smile, drawn full size and completely unobstructed, with one small translucent bubble floating just clear of its upper-right end — about a third the width of the mouth, sitting entirely outside the mouth's outline, never overlapping or covering any part of it. The bubble is glassy, with a soft white rim highlight, a faint pink-blue iridescence and a see-through middle. The mouth is the subject and must read as a complete mouth on its own; the bubble is a small detail beside it.
+13. **chirp** — A small open triangular mouth: a raised white vinyl rim around a matte-black triangular opening, flat along the top and coming to a soft rounded point at the bottom, like a tiny beak caught mid-sound. Small and neat — about half the width of a smile, and the only triangle in the set.
 14. **gleam** — A confident wide grin: a raised white vinyl lip ring around a matte-black opening, a row of three chunky white teeth along the top, and a small four-point white star sparkle sitting on the leftmost tooth.
 
 ### 6.3 Cheeks — 12 new · Crest · key `cheek:<id>`
@@ -769,8 +769,13 @@ re-rolling will never fix it — edit the item line instead. The tell is exact r
 The pattern that bites is asking for one element **in front of** another. "A large bubble rising in
 front of the mouth" returns a bubble with a mouth hidden behind it; the model did as it was told.
 Name the subject, make the extra small, and put it *clear of* the subject's edge — "a small note
-floating just off its upper-right end, never overlapping it", which produced a clean Hum first
-time.
+floating just off its upper-right end, never overlapping it", which produced a clean Hum first time.
+
+**And sometimes the answer is to cut the part.** That Bubble was the only mouth of twenty-one that
+needed a *second object* to read at all, which is why every rewrite traded one fault for another: a
+bubble big enough to see covers the mouth it came from, and one small enough not to reads as an
+unrelated speck. Every other mouth is a single shape. When an item keeps fighting the format, the
+format is usually right — Bubble became **Chirp**, a small open triangle, and the trouble went away.
 
 **Then:** the files are already `.webp`, tight-cropped and correctly named, so they drop straight into
 `apps/app/src/skins/deep/img/`. The glob picks them up — no import to add. Names the loader expects
