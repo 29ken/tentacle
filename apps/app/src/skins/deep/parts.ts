@@ -63,6 +63,22 @@ export const EYE_PARTS: PartOption[] = [
   { id: "star", name: "Starry" },
   { id: "dot", name: "Dot" },
   { id: "wink", name: "Wink" },
+  { id: "content", name: "Content" },
+  { id: "shy", name: "Shy" },
+  { id: "squint", name: "Squint" },
+  { id: "dizzy", name: "Dizzy" },
+  { id: "bright", name: "Bright" },
+  { id: "teary", name: "Teary" },
+  { id: "fierce", name: "Fierce" },
+  { id: "pixel", name: "Pixel" },
+  { id: "heart", name: "Heart" },
+  { id: "moon", name: "Moon" },
+  { id: "clef", name: "Clef" },
+  { id: "goldleaf", name: "Gold Leaf" },
+  { id: "prism", name: "Prism" },
+  { id: "nacre", name: "Nacre" },
+  { id: "lantern", name: "Lantern" },
+  { id: "galaxy", name: "Galaxy" },
 ];
 
 export const MOUTH_PARTS: PartOption[] = [
@@ -74,6 +90,20 @@ export const MOUTH_PARTS: PartOption[] = [
   { id: "smirk", name: "Smirk" },
   { id: "tongue", name: "Tongue" },
   { id: "wavy", name: "Unsure" },
+  { id: "cat", name: "Cat" },
+  { id: "pout", name: "Pout" },
+  { id: "frown", name: "Frown" },
+  { id: "bite", name: "Bite" },
+  { id: "gasp", name: "Gasp" },
+  { id: "tooth", name: "Tooth" },
+  { id: "laugh", name: "Laugh" },
+  { id: "whistle", name: "Whistle" },
+  { id: "kiss", name: "Kiss" },
+  { id: "sing", name: "Sing" },
+  { id: "fangs", name: "Fangs" },
+  { id: "hum", name: "Hum" },
+  { id: "chirp", name: "Chirp" },
+  { id: "gleam", name: "Gleam" },
 ];
 
 export const CHEEK_PARTS: PartOption[] = [
@@ -83,6 +113,18 @@ export const CHEEK_PARTS: PartOption[] = [
   { id: "lume", name: "Lume" },
   { id: "sparkle", name: "Sparkle" },
   { id: "swirl", name: "Swirl" },
+  { id: "bubbles", name: "Bubbles" },
+  { id: "hearts", name: "Hearts" },
+  { id: "stars", name: "Stars" },
+  { id: "stripes", name: "Stripes" },
+  { id: "teardrop", name: "Teardrop" },
+  { id: "scales", name: "Scales" },
+  { id: "spots", name: "Spots" },
+  { id: "reef", name: "Reef" },
+  { id: "notes", name: "Notes" },
+  { id: "circuit", name: "Circuit" },
+  { id: "pearl", name: "Pearl" },
+  { id: "rune", name: "Rune" },
 ];
 
 /**
@@ -105,6 +147,44 @@ const HATS: Record<string, { name: string; w: number; bottom: number }> = {
   captain: { name: "Captain", w: 0.5, bottom: 0.265 },
   flower: { name: "Flower", w: 0.24, bottom: 0.255 },
   straw: { name: "Sun hat", w: 0.66, bottom: 0.3 },
+
+  /* THE TWENTY-EIGHT BELOW ARE A FIRST PASS AND WANT A LOOK ON A DEVICE.
+     Each pair is reasoned rather than measured: the seat comes from what the
+     item's own brief says it does to a head — perches on the crown, sits low
+     across the whole top, straddles the sides — and the width is pitched
+     against the eight above, whose numbers WERE measured. That gets a hat
+     into the right neighbourhood; whether it reads as worn rather than
+     balanced on top is a judgement no arithmetic here can make. */
+  bandana: { name: "Bandana", w: 0.6, bottom: 0.3 },
+  bow: { name: "Bow", w: 0.3, bottom: 0.245 },
+  visor: { name: "Visor", w: 0.62, bottom: 0.305 },
+  cap: { name: "Cap", w: 0.54, bottom: 0.29 },
+  beret: { name: "Beret", w: 0.46, bottom: 0.265 },
+  bucket: { name: "Bucket hat", w: 0.62, bottom: 0.3 },
+  earmuffs: { name: "Earmuffs", w: 0.72, bottom: 0.4 },
+  catears: { name: "Cat ears", w: 0.56, bottom: 0.285 },
+  propeller: { name: "Propeller cap", w: 0.44, bottom: 0.26 },
+  ushanka: { name: "Ushanka", w: 0.6, bottom: 0.3 },
+  chef: { name: "Chef's hat", w: 0.4, bottom: 0.25 },
+  finhat: { name: "Shark fin", w: 0.36, bottom: 0.255 },
+  mushroom: { name: "Mushroom cap", w: 0.62, bottom: 0.3 },
+  wizard: { name: "Wizard hat", w: 0.6, bottom: 0.295 },
+  cowboy: { name: "Cowboy hat", w: 0.62, bottom: 0.29 },
+  mortarboard: { name: "Mortarboard", w: 0.62, bottom: 0.285 },
+  santa: { name: "Santa hat", w: 0.5, bottom: 0.275 },
+  tricorn: { name: "Tricorn", w: 0.62, bottom: 0.285 },
+  antlers: { name: "Antlers", w: 0.66, bottom: 0.29 },
+  laurel: { name: "Laurel", w: 0.62, bottom: 0.315 },
+  knight: { name: "Knight's helm", w: 0.54, bottom: 0.315 },
+  // the highest seat of all thirty-six: a halo hovers, but parts.test.ts holds
+  // every hat to the dome (y > 0.2) so it cannot float free of his head
+  halo: { name: "Halo", w: 0.44, bottom: 0.215 },
+  nautilus: { name: "Nautilus", w: 0.46, bottom: 0.26 },
+  anemone: { name: "Anemone", w: 0.6, bottom: 0.29 },
+  wig: { name: "Maestro wig", w: 0.72, bottom: 0.36 },
+  jellyhat: { name: "Jelly crown", w: 0.58, bottom: 0.33 },
+  metronome: { name: "Metronome", w: 0.34, bottom: 0.25 },
+  diver: { name: "Diving helm", w: 0.66, bottom: 0.36 },
 };
 
 export const HAT_PARTS: PartOption[] = Object.entries(HATS).map(([id, h]) => ({ id, name: h.name }));
@@ -258,6 +338,27 @@ const MOUTH_W: Record<string, number> = {
   smirk: 0.167,
   tongue: 0.162,
   wavy: 0.2,
+
+  /* Seeded off the shipped art: each new mouth's drawn aspect placed against
+     the eight above, which pair an aspect with a width that works. hum and
+     chirp are then pulled IN from what that gives (0.158 and 0.151), because
+     both carry ink at the top of their box and the mouth layer draws AFTER
+     the eyes — at a smile's width their upper corner lands inside the right
+     eye and paints over it. */
+  cat: 0.196,
+  pout: 0.16,
+  frown: 0.195,
+  bite: 0.209,
+  gasp: 0.112,
+  tooth: 0.156,
+  laugh: 0.138,
+  whistle: 0.117,
+  kiss: 0.16,
+  sing: 0.112,
+  fangs: 0.16,
+  hum: 0.14,
+  chirp: 0.14,
+  gleam: 0.155,
 };
 
 /** Same again for the cheeks, seeded off his own gold dot. Freckles get extra:
@@ -269,6 +370,22 @@ const CHEEK_W_BY_ID: Record<string, number> = {
   lume: 0.0905,
   sparkle: 0.085,
   swirl: 0.093,
+
+  /* Same seeding as the mouths. A cluster (bubbles, stars, reef) gets a
+     little more room than a single mark (pearl, teardrop), exactly as freckles
+     already does above. */
+  bubbles: 0.105,
+  hearts: 0.1,
+  stars: 0.105,
+  stripes: 0.095,
+  teardrop: 0.075,
+  scales: 0.105,
+  spots: 0.1,
+  reef: 0.105,
+  notes: 0.1,
+  circuit: 0.095,
+  pearl: 0.085,
+  rune: 0.09,
 };
 
 /** His body with the painted face erased, ready to be given a new one. */
