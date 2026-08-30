@@ -222,8 +222,22 @@ export function earnedOnDay(ms: number, day = "", ctx: EarnCtx = NO_EARN_CTX): n
  * when the home screen mounted, union-merged like everything else in the log.
  * It is deliberately not a streak: a missed day costs nothing but that day.
  */
+/**
+ * A real calendar day, not merely a ten-character string.
+ *
+ * `opened` is union-merged out of the synced log, so it is untrusted input on
+ * exactly the same footing as questsDone — and this is the one earner paid PER
+ * ENTRY, so a length check alone let any ten characters mint OPEN_REWARD. The
+ * round-trip also rejects a well-shaped impossibility like 2026-13-45.
+ */
+function isDayKey(d: unknown): d is string {
+  if (typeof d !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+  const t = Date.parse(`${d}T00:00:00Z`);
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === d;
+}
+
 export function openGlimmers(opened: string[]): number {
-  const days = new Set(opened.filter((d) => typeof d === "string" && d.length === 10));
+  const days = new Set(opened.filter(isDayKey));
   if (days.size === 0) return 0;
   return WELCOME + (days.size - 1) * OPEN_REWARD;
 }
@@ -310,11 +324,15 @@ export function loopGlimmers(loop: LoopEarnings = NO_LOOP): number {
 export const PULL_COST = 130;
 
 /**
+ * Five draws. Never a discount — the receipt is stamped per draw, so a
+ * discounted pull would be re-billed at full price on the next recompute.
+ *
+ * Five and not ten because of what a day can now pay: OPEN_REWARD + DAY_CAP +
+ * a day's three quests is 130, exactly one draw, so ×5 is five perfect days
+ * and ×10 would be a fortnight of them. (The old note here said ten draws was
+ * ten WEEKS — true before the day paid for turning up and before quests were
+ * priced, and badly stale after.)
  */
-/** Five draws. Never a discount — the receipt is stamped per draw, so a
- *  discounted pull would be re-billed at full price on the next recompute.
- *  Five and not ten because ten draws is ten weeks of practice: the multi-draw
- *  cinematic was built for a cadence this economy cannot supply. */
 export const MULTI = 5;
 export const MULTI_COST = PULL_COST * MULTI;
 
