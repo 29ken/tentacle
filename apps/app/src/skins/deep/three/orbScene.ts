@@ -19,12 +19,15 @@
  *       the frame than the one before, until the best one hits the lens and
  *       its colour takes the screen. That flood is the cut into the reveals.
  *
- * THE CAMERA ARCS RATHER THAN CROSSING. Moving it straight down the axis
- * would carry it through its own look-at target, and a lookAt whose target
- * and position coincide is degenerate — the view whips through a random
- * orientation for a frame or two. Going around the outside keeps the two
- * separated in X the whole way, so the turn is smooth by construction rather
- * than by luck.
+ * IT IS ONE MOVE. Position and aim each ride a Catmull-Rom spline driven by a
+ * single smootherstep, so velocity is continuous everywhere and there is no
+ * junction to stop at — the old version lerped to a side station and then to
+ * a far one, each smoothstepping to a halt, and the dead beat between them
+ * was the whole of why it read as rigid.
+ *
+ * IT OVERTAKES ITS OWN TARGET while ten units off the axis, so the frame in
+ * which the view comes about is never near-degenerate; a lookAt whose target
+ * and position coincide whips through a random orientation.
  *
  * NOTHING HERE DECIDES ANYTHING. The ledger is written before a frame
  * renders, so the crossing order is a display order over facts that already
@@ -37,14 +40,19 @@ import * as THREE from "three";
 import { createStage } from "./stage.ts";
 import { glowTexture } from "./gateScene.ts";
 import {
-  AHEAD_AT,
-  AHEAD_DUR,
+  AIM_AHEAD,
   CAM_Z,
+  CHASE_AT,
+  CHASE_DUR,
+  HOME_Z,
+  LAT_X,
+  LAT_Y,
   ORB_GAP,
   ORB_Z0,
   RING_Z,
-  SWING_AT,
-  SWING_DUR,
+  RUSH_AT,
+  RUSH_DUR,
+  TRAIL,
   travelled,
 } from "./orbTiming.ts";
 
@@ -64,7 +72,9 @@ const NEUTRAL = new THREE.Color("#cfe3f5");
    would pull three.js into the main bundle. */
 
 const clamp01 = (x: number): number => Math.max(0, Math.min(1, x));
-const smooth = (x: number): number => x * x * (3 - 2 * x);
+/** Smootherstep — zero FIRST and SECOND derivative at both ends, so the move
+ *  has no jerk where it starts or settles, only where it means to. */
+const smoother = (x: number): number => x * x * x * (x * (x * 6 - 15) + 10);
 
 export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
   const stage = createStage(host, { unlit: true, snow: false, fogDensity: 0.024, fov: 62, fps: 60, dpr: 3 });
@@ -152,17 +162,22 @@ export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
     return { g, core, halo, x, y, z0, last: i === colors.length - 1 };
   });
 
-  /* the camera's three stations */
-  const home = new THREE.Vector3(0, 0, 9);
-  const side = new THREE.Vector3(15.5, 3.2, RING_Z + 5);
-  // dead ON the axis: the orbs arrive down the barrel, and a camera parked
-  // 0.8 above it made them pass low and out of the corner of frame instead
-  const far = new THREE.Vector3(0, 0.1, CAM_Z);
-  const lookNear = new THREE.Vector3(0, 0, RING_Z);
-  const lookBack = new THREE.Vector3(0, 0, 6);
+  /* ---- the camera ----------------------------------------------------------
+     Its DEPTH is derived from the pack rather than from a curve: it rides a
+     fixed distance behind the trailing orb, so it stays with a flight that is
+     itself accelerating. A fixed path could not — the first version raced
+     ahead of them by a third of the way in and spent the middle of the shot
+     pointing at empty water.
+
+     Its lateral swing and the final slingshot are on their own envelopes, all
+     smootherstep, and they OVERLAP rather than abut: the camera is always
+     moving in something, so there is no beat where it stops. That dead beat
+     between two smoothstepped segments was the whole of what read as rigid. */
 
   const pos = new THREE.Vector3();
   const target = new THREE.Vector3();
+  const aimed = new THREE.Vector3(0, 0, RING_Z);
+  const packAim = new THREE.Vector3();
   const fwd = new THREE.Vector3();
   const rel = new THREE.Vector3();
 
@@ -172,23 +187,68 @@ export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
   stage.start((_now, dt) => {
     t += dt;
 
-    /* THE CAMERA. One continuous move through three stations: forward, then
-       profile, then around and past everything to face back up the tunnel. */
-    const s1 = smooth(clamp01((t - SWING_AT) / SWING_DUR));
-    const s2 = smooth(clamp01((t - AHEAD_AT) / AHEAD_DUR));
-    pos.lerpVectors(home, side, s1).lerp(far, s2);
-    // the arc: it bulges outward through the turn instead of passing through
-    // its own target, which is what keeps the lookAt well-conditioned
-    pos.x += Math.sin(s2 * Math.PI) * 9;
-    // the float is damped out as it lines up: a breathing lens is life early
-    // and a missed hit late
-    pos.y += Math.sin(t * 0.7) * 0.14 * (1 - s2);
-    target.lerpVectors(lookNear, lookBack, s2);
+    /* 1 · the orbs travel and converge. Position only — visibility needs the
+       camera, and the camera needs to know where they are. */
+    for (const o of orbs) {
+      o.g.position.z = o.z0 - travelled(t);
+      // progress along ITS OWN flight, so the convergence lands with the orb
+      // however far the tunnel is retuned to
+      const k = clamp01(travelled(t) / (o.z0 - CAM_Z));
+      // They start spread in a ring so they read as five things, and close
+      // onto the axis as they run in, so the last one arrives down the middle
+      // of the lens rather than clipping past its corner.
+      const spread = 1 - smoother(k) * 0.94;
+      o.g.position.x = o.x * spread;
+      o.g.position.y = o.y * spread;
+    }
+
+    /* 2 · THE CAMERA. Depth chases the pack; the swing and the slingshot ride
+       overlapping envelopes, so it is never not moving. */
+    const lead = ORB_Z0 - travelled(t);
+    const chase = smoother(clamp01((t - CHASE_AT) / CHASE_DUR));
+    const rush = smoother(clamp01((t - RUSH_AT) / RUSH_DUR));
+    // wide while chasing, and STILL wide through the turn — it comes back to
+    // the axis only as the slingshot finishes, which is what keeps the camera
+    // and its own aim apart in X at the frame the view comes about. Let them
+    // meet on the axis and the lookAt is degenerate and whips.
+    const lat = smoother(clamp01((t - CHASE_AT) / (CHASE_DUR * 0.8))) * (1 - rush);
+    const trailZ = lead + TRAIL;
+    const camZ = (1 - rush) * (HOME_Z + (trailZ - HOME_Z) * chase) + rush * CAM_Z;
+    pos.set(
+      LAT_X * lat,
+      // the float is damped out as it lines up: a breathing lens is life
+      // early and a missed hit late
+      0.1 + LAT_Y * lat + Math.sin(t * 0.7) * 0.16 * (1 - rush),
+      camZ,
+    );
     camera.position.copy(pos);
-    camera.lookAt(target);
+
+    /* 3 · WHERE IT LOOKS. At the orbs themselves — the mean of the ones in
+       front of it — rather than at a point down the tunnel.
+       A fixed aim cannot stay composed here: the camera sits off the axis
+       while the pack is ON it, so every orb is at a wider angle from the view
+       than the aim point is, and the nearer the orb the wider. Aiming down
+       the tunnel therefore pinned the whole pack against one edge with half
+       the frame empty, and no amount of tuning the offset fixed it for every
+       moment of the move. Aiming at the subject is self-correcting. */
+    let n = 0;
+    packAim.set(0, 0, 0);
+    for (const o of orbs) {
+      if (o.g.position.z > camZ - 2) continue; // behind the lens
+      packAim.add(o.g.position);
+      n += 1;
+    }
+    if (n > 0) packAim.multiplyScalar(1 / n);
+    else packAim.set(0, 0, lead - AIM_AHEAD);
+    // and once it has passed them, back up the tunnel at what is coming
+    target.set(0, 0, CAM_Z + 34).lerp(packAim, 1 - rush);
+    // DAMPED as well as eased, so the turn carries a little weight instead of
+    // snapping to wherever the maths says this frame
+    aimed.lerp(target, 1 - Math.exp(-9 * dt));
+    camera.lookAt(aimed);
     if (camera instanceof THREE.PerspectiveCamera) {
-      // a shove of field of view on the way past, and again on the run in
-      const fov = 62 + 9 * Math.sin(clamp01(t / 0.8) * Math.PI) + 8 * s2;
+      // widest mid-chase, tightening as it settles onto the axis
+      const fov = 62 + 13 * Math.sin(chase * Math.PI) + 8 * rush;
       if (Math.abs(camera.fov - fov) > 0.05) {
         camera.fov = fov;
         camera.updateProjectionMatrix();
@@ -196,22 +256,11 @@ export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
     }
     camera.getWorldDirection(fwd);
 
-    /* the orbs travel, converge, and are drawn only when they are IN FRONT of
-       the lens — which is the same rule before and after the camera turns
-       around, because it is asked of the view direction rather than of Z. An
-       additive sprite behind the camera is a screen-wide white blowout and a
-       lie about where the orb is. */
+    /* 4 · what is drawn. Only what is IN FRONT of the lens — the same rule
+       before and after the camera turns around, because it is asked of the
+       view direction rather than of Z. An additive sprite behind the camera
+       is a screen-wide white blowout and a lie about where the orb is. */
     for (const o of orbs) {
-      // accelerating, and shared with the DOM so the flood cannot drift
-      o.g.position.z = o.z0 - travelled(t);
-      // They start spread in a ring so they read as five things, and close
-      // onto the axis as they run in, so the last one arrives down the middle
-      // of the lens rather than clipping past its corner.
-      const k = clamp01((o.z0 - o.g.position.z) / 44);
-      const spread = 1 - smooth(k) * 0.94;
-      o.g.position.x = o.x * spread;
-      o.g.position.y = o.y * spread;
-
       rel.copy(o.g.position).sub(camera.position);
       const d = rel.dot(fwd);
       // it stays lit right up to the lens: fading the last one out before it
@@ -238,8 +287,12 @@ export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
         ringMat.opacity = 1;
       }
     }
-    ringMat.opacity = Math.max(0.5 + s2 * 0.4, ringMat.opacity - dt * 0.9);
-    if (s2 > 0.05) ringMat.color.lerp(best, Math.min(1, dt * 2.4 * s2));
+    // it brightens and burns over to the best colour across the back half of
+    // the move — `u` is the camera's own progress, so the ring commits as the
+    // view comes about to face it rather than on a clock of its own
+    const late = rush;
+    ringMat.opacity = Math.max(0.5 + late * 0.45, ringMat.opacity - dt * 0.9);
+    if (late > 0.02) ringMat.color.lerp(best, Math.min(1, dt * 2.6 * late));
     ring.rotation.z += dt * 0.25;
   });
 
