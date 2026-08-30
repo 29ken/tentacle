@@ -312,3 +312,28 @@ describe("the daily reward — for turning up", () => {
     expect(openGlimmers(["not a day", "", "2026-06-01"])).toBe(WELCOME);
   });
 });
+
+describe("the daily reward cannot be minted", () => {
+  it("pays nothing for a ten-character string that is not a day", () => {
+    // The length check this replaces let any ten characters through, and this
+    // is the one earner paid PER ENTRY.
+    expect(openGlimmers(["not a day!"])).toBe(0);
+    expect(openGlimmers(["aaaaaaaaaa", "bbbbbbbbbb", "cccccccccc"])).toBe(0);
+  });
+
+  it("rejects a well-shaped impossibility", () => {
+    expect(openGlimmers(["2026-13-45"])).toBe(0);
+    expect(openGlimmers(["2026-02-30"])).toBe(0);
+  });
+
+  it("still pays the real days beside the junk", () => {
+    expect(openGlimmers(["2026-06-01", "zzzzzzzzzz", "2026-06-02"])).toBe(
+      WELCOME + OPEN_REWARD,
+    );
+  });
+
+  it("takes a leap day that genuinely exists", () => {
+    expect(openGlimmers(["2028-02-29"])).toBe(WELCOME);
+    expect(openGlimmers(["2027-02-29"])).toBe(0); // 2027 is not a leap year
+  });
+});
