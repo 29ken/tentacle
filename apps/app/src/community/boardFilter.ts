@@ -36,6 +36,25 @@ export function filterBoard<T extends Named>(entries: T[], term: string): Ranked
   return term ? rows.filter((r) => matchesPlayer(r.entry, term)) : rows;
 }
 
+/**
+ * "All my classes": several class boards as one. A player's weekly minutes are
+ * the same number on every board they're on, so the union is exact — dedupe by
+ * handle, rank by minutes. A class whose teacher switched its board off simply
+ * doesn't contribute; only when every class is off is the merged board off too.
+ */
+export function mergeBoards<T extends { username: string; minutes: number }>(
+  boards: { enabled: boolean; entries: T[] }[],
+): { enabled: boolean; entries: T[] } {
+  const on = boards.filter((b) => b.enabled);
+  if (boards.length > 0 && on.length === 0) return { enabled: false, entries: [] };
+  const byHandle = new Map<string, T>();
+  for (const b of on) for (const e of b.entries) if (!byHandle.has(e.username)) byHandle.set(e.username, e);
+  const entries = [...byHandle.values()].sort(
+    (a, b) => b.minutes - a.minutes || a.username.localeCompare(b.username),
+  );
+  return { enabled: true, entries };
+}
+
 /** Lookup results worth showing under the board: players the board doesn't
  *  already list, and never the viewer. */
 export function notOnBoard<T extends { username: string; is_me?: boolean }>(
