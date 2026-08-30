@@ -83,7 +83,7 @@ try {
     await one.click();
     await page.waitForTimeout(900);
     const hasReveal = await page.$(".hx-reveal");
-    const hasEgg = await page.$(".hx-egg-wrap");
+    const hasEgg = await page.$(".hx-gate");
     const hasCard = await page.$(".hx-card");
     console.log(`AFTER CLICK: reveal=${!!hasReveal} egg=${!!hasEgg} card=${!!hasCard}`);
     await page.screenshot({ path: join(out, "2-after-click.png") });

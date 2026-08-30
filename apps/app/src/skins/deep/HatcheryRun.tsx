@@ -1,14 +1,14 @@
 /**
  * The Hatchery's cinematic — one reveal, a run of them, and what a run came to.
  *
- * The tell is COLOUR, and it lands a beat BEFORE the egg opens. That ordering
+ * The tell is COLOUR, and it lands a beat BEFORE the gate opens. That ordering
  * is the whole trick: the player knows what is coming while it is still coming.
  * Everything else scales off that one signal — the descent, the ray count, the
  * pillar, the flash, the held silence, and how long the prize takes to rise.
  *
  * Two refusals live in here and must stay:
  *   · No near-miss. --hx-color commits ONCE, to the true tier, and never
- *     changes. There is no beat where the egg glows gold and settles to purple.
+ *     changes. There is no beat where the gate glows gold and settles to purple.
  *     Manufacturing a loss the player never had is the definitional dark
  *     pattern of gacha animation.
  *   · A ten tells you the good news UP FRONT. The run's best rarity floods the
@@ -21,7 +21,7 @@
  *
  * THE WATER IS A PLACE, not a backdrop. A camera pushes in across the charge
  * and three parallax planes move at different rates behind and in front of the
- * shell; a surface hangs far above, murk breathes, a caustic net drifts, and
+ * gate; a surface hangs far above, murk breathes, a caustic net drifts, and
  * marine snow falls in three depth buckets — all of it already mid-motion on
  * the first frame, because a particle field that switches on at t=0 is the
  * clearest "this is CSS" tell there is.
@@ -34,11 +34,15 @@
  * arrives once, at commit. Everything after commit — the hold, the break, the
  * rise — is where a legendary earns its extra four seconds.
  *
- * A legendary has two ways to open (Genshin's split-into-two 5★): the hinge,
- * or the shell cracking clean in half. Chosen once, per reveal, and it never
- * touches the colour rule.
+ * THERE IS NO EGG. Wuthering Waves' convene is a GATE: rings of light form,
+ * a beam drops through them, the camera pushes in, a flash, the item. Under
+ * water that is a tide gate — rings of light in the water above the player's
+ * own Inky, a shaft of light from the surface, and the prize rising up the
+ * shaft. Nothing opens, so nothing can seam: the old two-halves shell drew a
+ * hard line across itself at every hinge, and no amount of tuning removes a
+ * clip-path's edge. Every shape in the gate is a circle with a glow.
  */
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   impactMedium,
   notifySuccess,
@@ -51,7 +55,6 @@ import { RARITIES, useGacha, type Draw, type Rarity } from "./gacha.ts";
 import { BOOSTS, isBoost, type BoostKind } from "./boosts.ts";
 import { MULTI, useGlimmers } from "./glimmers.ts";
 import { Art, RANK, Stars } from "./HatcheryBits.tsx";
-import egg from "./img/egg.webp";
 import { InkyImage, looksFor } from "./InkyHero.tsx";
 import { prizeFace, prizeOf } from "./prize.ts";
 import { RANK_NAME, SPARE_AT, rankOf, slotOf, sparesIn } from "./refine.ts";
@@ -70,7 +73,9 @@ export interface TierLook {
   label: string;
   color: string;
   rays: number;
-  /** The vent on the break — a sealed shell letting its trapped gas go. */
+  /** Rings in the gate. */
+  rings: number;
+  /** Bubbles shed as the prize rises. */
   bubbles: number;
   pillar: boolean;
   flash: boolean;
@@ -86,31 +91,31 @@ export interface TierLook {
 
 export const LOOK: Record<Rarity, TierLook> = {
   common: {
-    label: "Common", color: "#3fe0c8", rays: 0, bubbles: 8,
+    label: "Common", color: "#3fe0c8", rays: 0, rings: 3, bubbles: 8,
     pillar: false, flash: false, inky: false,
     descend: 500, charge: 700, commit: 640, hold: 0, open: 720, rise: 620,
   },
   rare: {
-    label: "Rare", color: "#6aa8ff", rays: 5, bubbles: 11,
+    label: "Rare", color: "#6aa8ff", rays: 5, rings: 4, bubbles: 11,
     pillar: false, flash: false, inky: false,
     descend: 500, charge: 700, commit: 720, hold: 250, open: 800, rise: 950,
   },
   epic: {
-    label: "Epic", color: "#8b7cf0", rays: 9, bubbles: 14,
+    label: "Epic", color: "#8b7cf0", rays: 9, rings: 5, bubbles: 14,
     pillar: true, flash: false, inky: true,
     descend: 500, charge: 700, commit: 820, hold: 600, open: 880, rise: 1250,
   },
   legendary: {
-    label: "Legendary", color: "#e2b256", rays: 14, bubbles: 16,
+    label: "Legendary", color: "#e2b256", rays: 14, rings: 7, bubbles: 16,
     pillar: true, flash: true, inky: true,
     descend: 500, charge: 700, commit: 900, hold: 1600, open: 950, rise: 1800,
   },
 };
 
-/** The shell before the colour arrives: white-blue, the same at every tier, so
- *  the turn at commit is visible even on a common (whose own colour is close
- *  to the water's teal). Genshin's "whiter trail before it turns gold". */
-const NEUTRAL = "#cfe3f5";
+/* Before the colour arrives the gate is a neutral white-blue (#cfe3f5, set on
+   .hx-gate in CSS), the same at every tier, so the turn at commit is visible
+   even on a common whose own colour is close to the water's teal — Genshin's
+   "whiter trail before it turns gold". `is-lit` on the root is the turn. */
 
 /** Mid-run reveals play at this fraction of their full timeline, and drop the
  *  descent and the held silence entirely. One scalar, so the tier table stays
@@ -146,7 +151,7 @@ function Rays({ n, color }: { n: number; color: string }) {
         <span
           key={i}
           className="hx-ray"
-          // Bright at the centre and still bright past the egg's edge before it
+          // Bright at the centre and still bright past the gate's edge before it
           // goes. Running the gradient the other way puts all the light under
           // the shell, where none of it shows.
           style={{
@@ -259,52 +264,26 @@ function Bubbles({ n, half }: { n: number; half: "back" | "front" }) {
   );
 }
 
-/** Nine dots of silt on the landing — a displacement FIELD, not a burst. The
- *  vertical component is downward on every dot on every frame; only the lateral
- *  kick is signed, by which side of centre the dot sits, and scaled by how far
- *  out it is. Silt falls; it is never confetti. */
-function Silt() {
-  const dots = useMemo(
-    () =>
-      Array.from({ length: 9 }, (_, i) => {
-        const left = 12 + i * 9; // 12 … 84%
-        const off = (left - 48) / 36; // -1 … +1, signed by which side of centre
-        const k = i % 3; // 0 near, 1 mid, 2 far
-        return {
-          left,
-          size: [3, 2, 1.2][k],
-          op: [0.62, 0.46, 0.3][k],
-          fall: [46, 34, 24][k],
-          t: [0.78, 0.9, 1.05][k],
-          x: off * [22, 15, 9][k],
-          far: k === 2,
-          delay: (i % 4) * 0.06,
-        };
-      }),
-    [],
-  );
+/**
+ * The tide gate: rings of light in the water, a core, and whatever stands in
+ * it. Ring i of n spans 24%…86% of the gate; every other ring is dashed so the
+ * slow turn reads. The colour is the gate's `color`, so one transition on one
+ * element is the whole colour turn.
+ */
+function Gate({ rings, children }: { rings: number; children?: ReactNode }) {
   return (
-    <div className="hx-silt" aria-hidden="true">
-      {dots.map((d, i) => (
-        <span
-          key={i}
-          className="hx-silt-dot"
-          style={
-            {
-              left: `${d.left}%`,
-              ["--s-size"]: `${d.size}px`,
-              ["--s-op"]: d.op,
-              ["--s-fall"]: `${d.fall}px`,
-              ["--s-t"]: d.t,
-              ["--s-x"]: `${d.x.toFixed(1)}px`,
-              ["--s-delay"]: `${d.delay}s`,
-              ...(d.far ? { ["--s-filter"]: "saturate(0.5) contrast(0.7)" } : {}),
-            } as CSSProperties
-          }
-        >
-          <i />
-        </span>
-      ))}
+    <div className="hx-gate" aria-hidden="true">
+      <div className="hx-rings">
+        {Array.from({ length: rings }, (_, i) => (
+          <i
+            key={i}
+            className={`hx-ring${i % 2 ? " is-dash" : ""}`}
+            style={{ ["--i"]: i, ["--n"]: rings, ["--s"]: (0.24 + (0.62 * i) / (rings - 1)).toFixed(3) } as CSSProperties}
+          />
+        ))}
+      </div>
+      <div className="hx-core" />
+      {children}
     </div>
   );
 }
@@ -334,12 +313,10 @@ export function Reveal({
   const timers = useRef<number[]>([]);
   const scrubOpen = useRef(false);
   /** The shell actually broke. A skip from `charge` must not vent bubbles from
-   *  an egg that never opened. */
+   *  a gate that never opened. */
   const opened = useRef(false);
   const face = useInkyLook((s) => s.face);
   const colorway = useInkyLook((s) => s.colorway);
-  /** A legendary's second way of opening. Decided once, before a frame. */
-  const [crack] = useState(() => draw.rarity === "legendary" && Math.random() < 0.5);
 
   const clear = () => {
     timers.current.forEach(clearTimeout);
@@ -474,6 +451,8 @@ export function Reveal({
   // otherwise the flat colourway sprite would show him WITHOUT the prize on.
   const worn = look.inky ? prizeFace({ face, colorway, updatedAt: null }, draw.key) : null;
   const wornLook = worn ? looksFor(worn.face, worn.colorway, true) : null;
+  // the summoner: the player's own Inky, exactly as they have him
+  const mine = looksFor(face, colorway);
 
   // Nine mid-run reveals never mount the water column — it is the one thing in
   // here that costs per-frame work, and a brief reveal is over before a player
@@ -498,7 +477,7 @@ export function Reveal({
 
   return (
     <div
-      className={`hx-reveal is-${phase} is-${draw.rarity}${crack ? " is-crack" : ""}`}
+      className={`hx-reveal is-${phase} is-${draw.rarity}${lit ? " is-lit" : ""}`}
       style={vars}
       role="button"
       tabIndex={0}
@@ -539,33 +518,17 @@ export function Reveal({
         <div className="hx-pillar" aria-hidden="true" />
       )}
 
-      {/* The egg is one photograph for every tier, so the rarity is painted ONTO
-          it: .hx-tint is a sheet of the tier's colour masked by the egg's own
-          alpha, which is what makes a legendary's shell go gold instead of
-          leaving the tell to the halo alone. */}
+      {/* the gate, with Inky at its foot; the shaft drops through it at open */}
       {phase !== "card" && (
-        <div className="hx-egg-wrap" style={{ ["--hx-egg" as string]: `url(${egg})` }} aria-hidden="true">
-          <div className="hx-halo" style={{ background: lit ? look.color : NEUTRAL }} />
-          {/* Two clipped copies of the same shell, so it HINGES rather than
-              exploding — the Deep opens things, it does not detonate them.
-              Each half carries its OWN tint sheet inside it, so the colour
-              travels with the shell: as a sibling overlay it stayed put while
-              the halves swung away, leaving a hard rectangular seam. */}
-          <div className="hx-half hx-egg-top">
-            <img className="hx-egg" src={egg} alt="" />
-            {lit && <div className="hx-tint" />}
+        <Gate rings={look.rings}>
+          <div className="hx-summoner">
+            <InkyImage className="hx-summoner-img" src={mine.src} parts={mine.parts} />
           </div>
-          <div className="hx-half hx-egg-bottom">
-            <img className="hx-egg" src={egg} alt="" />
-            {lit && <div className="hx-tint" />}
-          </div>
-          <div className="hx-seams" style={{ color: lit ? look.color : NEUTRAL }} />
-          {(phase === "open" || phase === "rise") && <div className="hx-seam-spill" />}
-          {phase === "charge" && b.D > 0 && <Silt />}
-        </div>
+          {(phase === "open" || phase === "rise") && <div className="hx-beam" />}
+        </Gate>
       )}
 
-          {/* the near plane, IN FRONT of the shell — this is what sells a
+          {/* the near plane, IN FRONT of the gate — this is what sells a
               volume of water between the lens and the subject */}
           <div className="hx-fore">
             {showCaustics && (
@@ -613,10 +576,10 @@ export function Reveal({
           <div className="hx-plate">
             <span className="hx-name">{prize.name}</span>
             {/* NEW where they put NEW; a copy gets a badge just as bright */}
-            {potion ? null : draw.copies === 0 ? (
-              <span className="hx-badge is-new">New</span>
-            ) : (
+            {potion ? null : draw.copies > 0 ? (
               <span className="hx-badge">Copy {draw.copies + 1}</span>
+            ) : (
+              <span className="hx-badge is-new">New</span>
             )}
           </div>
           <Stars rarity={draw.rarity} stamp={!calm} />
@@ -693,21 +656,25 @@ function Pips({ k }: { k: string }) {
   );
 }
 
-/** The water knows before you do: the run's best rarity floods the column while
- *  the shells settle in. Genshin's ten-pull meteor is the colour of the best of
- *  the batch; telling the child the good news up front is the opposite of
- *  suspense-farming. */
+/** The water knows before you do: the same gate, in the run's best colour,
+ *  with one mote per draw rising into it — Genshin's seven meteors and WuWa's
+ *  colour fixed from the first frame. Telling the child the good news up front
+ *  is the opposite of suspense-farming. */
 function Aura({ best, n }: { best: Rarity; n: number }) {
   return (
     <div className="hx-aura" style={{ ["--hx-color" as string]: LOOK[best].color }} aria-hidden="true">
-      {Array.from({ length: n }, (_, i) => (
-        <span key={i} className="hx-aura-cell" style={{ animationDelay: `${i * 40}ms` }} />
-      ))}
+      <Gate rings={LOOK[best].rings}>
+        <div className="hx-motes">
+          {Array.from({ length: n }, (_, i) => (
+            <i key={i} className="hx-mote" style={{ ["--i"]: i, ["--x"]: `${(i - (n - 1) / 2) * 44}px` } as CSSProperties} />
+          ))}
+        </div>
+      </Gate>
     </div>
   );
 }
 
-const AURA_MS = 700;
+const AURA_MS = 1100;
 
 export function Run({
   draws,
@@ -818,7 +785,7 @@ export function Summary({
   const best = [...draws].sort((a, b) => RANK[b.rarity] - RANK[a.rarity] || kind(a) - kind(b));
   const wearable = best.find((d) => prizeOf(d.key).wear);
   const chips = totals(draws);
-  const fresh = draws.filter((d) => !isBoost(d.key) && d.copies === 0).length;
+  const fresh = draws.filter((d) => !isBoost(d.key) && !(d.copies > 0)).length;
   return (
     <div className="hx-summary">
       <h2 className="hx-summary-title">What the water gave up</h2>
@@ -832,8 +799,8 @@ export function Summary({
               style={{ ["--hx-color" as string]: LOOK[d.rarity].color, animationDelay: `${n * 90}ms` }}
             >
               <button onClick={() => wear(d.key)} disabled={!prize.wear} aria-label={prize.wear ? `Wear ${prize.name}` : prize.name}>
-                <span className={`hx-cell-ribbon${d.copies === 0 && !isBoost(d.key) ? " is-new" : ""}`}>
-                  {isBoost(d.key) ? "Potion" : d.copies === 0 ? "New" : d.rebate > 0 ? `+${d.rebate} ✦` : `Copy ${d.copies + 1}`}
+                <span className={`hx-cell-ribbon${!(d.copies > 0) && !isBoost(d.key) ? " is-new" : ""}`}>
+                  {isBoost(d.key) ? "Potion" : !(d.copies > 0) ? "New" : d.rebate > 0 ? `+${d.rebate} ✦` : `Copy ${d.copies + 1}`}
                 </span>
                 <Art k={d.key} />
                 <Stars rarity={d.rarity} />

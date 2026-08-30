@@ -34,7 +34,8 @@ const draw: Draw = {
   key,
   rarity,
   guaranteed: q.get("pity") === "1",
-  slid: false,
+  copies: Number(q.get("copies") ?? 0),
+  rebate: Number(q.get("rebate") ?? 0),
 };
 
 document.documentElement.setAttribute("data-skin", "deep");

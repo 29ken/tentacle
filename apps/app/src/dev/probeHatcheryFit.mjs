@@ -76,9 +76,9 @@ for (const size of SIZES) {
   });
   const mp = await mctx.newPage();
   await mp.goto(`${BASE}/hatch-preview.html?rarity=epic&key=crown`, { waitUntil: "networkidle" });
-  await mp.waitForSelector(".hx-egg-wrap", { timeout: 20000 });
+  await mp.waitForSelector(".hx-gate", { timeout: 20000 });
   await mp.waitForTimeout(500);
-  rows.push({ screen: "egg", size: size.name, ...(await fill(mp, ".hx-egg-wrap")) });
+  rows.push({ screen: "gate", size: size.name, ...(await fill(mp, ".hx-gate")) });
   await mp.screenshot({
     path: `${OUT}/egg-${size.name}.png`,
     animations: "disabled",
