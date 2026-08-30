@@ -29,11 +29,12 @@
  * named one, else an unowned 5★ that changes daily. It is this skin's
  * splash art, and it needs no new asset. There is no rate-up behind it.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { dayKey } from "../../state/studioTime.ts";
 import { tapLight } from "../../ui/haptics.ts";
 import { BANNERS, BANNER_IDS, crown, type BannerId } from "./banners.ts";
 import { FOUR_FLOOR, PITY_AT, PITY_RAMP, rarityOf, type Draw } from "./gacha.ts";
+import { prewarmGate } from "./Gate3D.tsx";
 import { Art, Stars } from "./HatcheryBits.tsx";
 import { LOOK } from "./HatcheryRun.tsx";
 import { Log, Rates } from "./HatcherySheets.tsx";
@@ -103,6 +104,9 @@ export function HatcheryDoor({
 }) {
   const h = useHatchery(banner);
   const [sheet, setSheet] = useState<Sheet>(null);
+  // Fetch the reveal's 3D engine while the child reads the banner, so Draw
+  // starts on the first frame rather than after a chunk download.
+  useEffect(prewarmGate, []);
   const face = useInkyLook((s) => s.face);
   const colorway = useInkyLook((s) => s.colorway);
 

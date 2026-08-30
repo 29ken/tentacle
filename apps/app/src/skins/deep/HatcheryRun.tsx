@@ -46,11 +46,16 @@
  *
  * THERE IS NO EGG. Wuthering Waves' convene is a GATE: rings of light form,
  * a beam drops through them, the camera pushes in, a flash, the item. Under
- * water that is a tide gate — rings of light in the water above the player's
- * own Inky, a shaft of light from the surface, and the prize rising up the
- * shaft. Nothing opens, so nothing can seam: the old two-halves shell drew a
- * hard line across itself at every hinge, and no amount of tuning removes a
- * clip-path's edge. Every shape in the gate is a circle with a glow.
+ * water that is a tide gate — and since three complaints in a row landed on
+ * the same thing, it is now an actual 3D SCENE (three/gateScene.ts) rather
+ * than circles being scaled. A scaled circle is not perspective: it stays a
+ * perfect circle on the screen plane, every one foreshortens identically, and
+ * nothing is ever behind anything, which the eye reads as flat however well
+ * it is timed. The rings now sit at real Z down a tunnel the camera flies
+ * along, so near ones tower and clip out of frame, far ones stack into a
+ * vanishing point, tilted ones read as ellipses and depth fog dissolves the
+ * far end. The CSS gate remains as the fallback for a device that cannot give
+ * us a GL context.
  */
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
@@ -64,6 +69,7 @@ import {
 import { RARITIES, useGacha, type Draw, type Rarity } from "./gacha.ts";
 import { BOOSTS, isBoost, type BoostKind } from "./boosts.ts";
 import { MULTI, useGlimmers } from "./glimmers.ts";
+import { Gate3D } from "./Gate3D.tsx";
 import { Art, RANK, STARS, Stars } from "./HatcheryBits.tsx";
 import { InkyImage, looksFor } from "./InkyHero.tsx";
 import { prizeFace, prizeOf } from "./prize.ts";
@@ -553,6 +559,10 @@ export function Reveal({
   const mine = looksFor(face, colorway);
   // this 5★'s own gate, if it has one
   const sig = draw.rarity === "five" ? SIGNATURE[draw.key] : undefined;
+  // The flat DOM light — the ray fan and the light pillar — is the CSS gate's
+  // payoff. Drawn over a perspective tunnel it is a set of straight lines that
+  // ignore the vanishing point, so it goes the moment the scene is up.
+  const [gl, setGl] = useState(false);
 
   // Nine mid-run reveals never mount the water column — it is the one thing in
   // here that costs per-frame work, and a brief reveal is over before a player
@@ -612,21 +622,40 @@ export function Reveal({
           </div>
 
       {phase === "open" && look.flash && <div className="hx-flash" aria-hidden="true" />}
-      {(phase === "open" || phase === "rise" || phase === "card") && look.rays > 0 && (
+      {!gl && (phase === "open" || phase === "rise" || phase === "card") && look.rays > 0 && (
         <Rays n={look.rays} color={look.color} />
       )}
-      {(phase === "open" || phase === "rise" || phase === "card") && look.pillar && (
+      {!gl && (phase === "open" || phase === "rise" || phase === "card") && look.pillar && (
         <div className="hx-pillar" aria-hidden="true" />
       )}
 
-      {/* the warp rides OUTSIDE the gate so its rings can fly past the lens
-          without being clipped by the gate's own box */}
-      {(phase === "charge" || phase === "commit") && <Warp />}
-
-      {/* the gate, with Inky at its foot; the shaft drops through it at open */}
+      {/* THE GATE IS A 3D SCENE. A perspective tunnel the camera actually flies
+          down: rings at real Z, depth fog, plankton streaming, the prize
+          rising out of the distance. The CSS gate is kept as the fallback and
+          renders only when a GL context cannot be had — see Gate3D. Inky and
+          the signature stay in the DOM, in FRONT of the canvas, because he is
+          a stack of part layers the child chose and belongs to the page. */}
       {phase !== "card" && (
-        <Gate rings={look.rings}>
-          {sig && (phase === "hold" || phase === "open" || phase === "rise") && (
+        <Gate3D
+          onReady={setGl}
+          phase={phase}
+          opts={{
+            color: look.color,
+            rings: look.rings,
+            thumb: prize.thumb || undefined,
+            swatch: prize.swatch ?? undefined,
+            sig,
+          }}
+          fallback={
+            <>
+              {(phase === "charge" || phase === "commit") && <Warp />}
+              <Gate rings={look.rings}>
+                {(phase === "open" || phase === "rise") && <div className="hx-beam" />}
+              </Gate>
+            </>
+          }
+        >
+          {sig && !gl && (phase === "hold" || phase === "open" || phase === "rise") && (
             <div className={`hx-sig is-sig-${sig}`} aria-hidden="true">
               <i />
               <i />
@@ -641,8 +670,7 @@ export function Reveal({
                 becomes the gate. WuWa's Rover raises a hand; this is that. */}
             {(phase === "charge" || phase === "commit") && <span className="hx-cast" />}
           </div>
-          {(phase === "open" || phase === "rise") && <div className="hx-beam" />}
-        </Gate>
+        </Gate3D>
       )}
 
           {/* the near plane, IN FRONT of the gate — this is what sells a
@@ -664,16 +692,6 @@ export function Reveal({
               container because .hx-prize carries a filter and so forms its own
               stacking context */}
           {showBubbles && <Bubbles n={bub} half="back" />}
-          {phase === "rise" && water && <div className="hx-prize-halo" />}
-          {phase === "rise" && (
-            <div className="hx-prize">
-              {prize.thumb ? (
-                <img src={prize.thumb} alt="" />
-              ) : (
-                <span className="hx-swatch" style={{ background: prize.swatch ?? look.color }} />
-              )}
-            </div>
-          )}
           {showBubbles && <Bubbles n={bub} half="front" />}
         </div>
       )}

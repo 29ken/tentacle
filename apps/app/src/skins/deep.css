@@ -5307,6 +5307,14 @@ html[data-skin="deep"] .is-sig-ripple i:nth-child(4) { animation-delay: 1.5s; }
   100% { opacity: 0; scale: 3.4 1.1; border-width: 0.5px; }
 }
 
+/* the WebGL gate's canvas — behind the DOM overlay, in front of the water
+   plate. It is scenery, so it must never eat the tap that skips. */
+html[data-skin="deep"] .hx-gl {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
 /* ---- the opening is TRAVEL ---------------------------------------------
    Three elements, all of them motion: the dive (the camera falls), the warp
    (the camera flies forward into the gate) and the cast (the gate leaves

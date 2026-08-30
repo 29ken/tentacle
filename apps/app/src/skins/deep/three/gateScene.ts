@@ -1,0 +1,588 @@
+/**
+ * The tide gate, in WebGL — the reveal's cinematic as an actual 3D scene.
+ *
+ * WHY THIS EXISTS. The CSS gate drew circles and scaled them. A scaled circle
+ * is not perspective: every ring stays a perfect circle on the screen's plane,
+ * they all foreshorten identically, and nothing is ever *behind* anything. The
+ * eye reads that instantly as flat, however many of them there are, and no
+ * amount of retiming fixes a missing dimension. Here the rings sit at real Z
+ * along a tunnel, the camera flies down it, and the projection does the work:
+ * near rings tower and clip out of frame, far ones stack into a vanishing
+ * point, tilted ones read as ellipses, and depth fog dissolves the far end.
+ *
+ * EVERYTHING IS ADDITIVE AND UNLIT. This is light in water, not objects under
+ * lamps: MeshBasicMaterial + AdditiveBlending + depthWrite false, so the whole
+ * scene composites like a long exposure and there is no lighting pass, no
+ * shadow map, and no sorting artefact to glitch on a phone GPU.
+ *
+ * NO POST-PROCESSING. UnrealBloomPass is three render targets and a blur
+ * pyramid per frame, which is the wrong budget on a 2018 iPhone. The glow is
+ * done the cheap way it is done in games of this age: every bright thing
+ * carries a soft additive billboard behind it, so brightness blooms because
+ * there is literally more light there.
+ *
+ * THE PHASE TABLE IS TARGETS, NOT KEYFRAMES. Each phase names where the scene
+ * should be — tunnel speed, ring brightness, core size, beam, camera roll —
+ * and every frame eases the live values toward them. A phase change can
+ * therefore never pop, which is what the DOM version had to spend a rule per
+ * phase per element to guarantee.
+ */
+import * as THREE from "three";
+import { createStage, type Stage } from "./stage.ts";
+
+export type GatePhase = "descend" | "charge" | "commit" | "hold" | "open" | "rise" | "card";
+
+export interface GateOpts {
+  /** The tier's colour, as the CSS side knows it. */
+  color: string;
+  /** Rings in the gate proper — the tier's own count. */
+  rings: number;
+  /** The prize's cutout, if it has one. */
+  thumb?: string;
+  /** Fallback colour for a prize with no cutout (a colourway). */
+  swatch?: string;
+  /** This 5★'s own signature (HatcheryRun.SIGNATURE), if it has one. */
+  sig?: string;
+}
+
+export interface GateHandle {
+  setPhase(p: GatePhase): void;
+  dispose(): void;
+}
+
+/** Before the tell lands. Matches NEUTRAL on the CSS side. */
+const NEUTRAL = new THREE.Color("#cfe3f5");
+const WATER = 0x04080f;
+
+/* ---- canvas textures ------------------------------------------------------
+   Generated rather than shipped: three gradients cost nothing to draw once and
+   save three network requests and three files that could go missing. */
+
+function glowTexture(): THREE.Texture {
+  const s = 128;
+  const c = document.createElement("canvas");
+  c.width = c.height = s;
+  const g = c.getContext("2d")!;
+  const grad = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+  grad.addColorStop(0, "rgba(255,255,255,1)");
+  grad.addColorStop(0.28, "rgba(255,255,255,0.55)");
+  grad.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, s, s);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** A soft vertical shaft, bright at the top and feathered at the edges. */
+function beamTexture(): THREE.Texture {
+  const w = 64;
+  const h = 256;
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const g = c.getContext("2d")!;
+  const across = g.createLinearGradient(0, 0, w, 0);
+  across.addColorStop(0, "rgba(255,255,255,0)");
+  across.addColorStop(0.5, "rgba(255,255,255,1)");
+  across.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = across;
+  g.fillRect(0, 0, w, h);
+  const down = g.createLinearGradient(0, 0, 0, h);
+  down.addColorStop(0, "rgba(0,0,0,0)");
+  down.addColorStop(0.35, "rgba(0,0,0,0.35)");
+  down.addColorStop(1, "rgba(0,0,0,1)");
+  g.globalCompositeOperation = "destination-out";
+  g.fillStyle = down;
+  g.fillRect(0, 0, w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/* ---- the phase table ---------------------------------------------------- */
+
+interface Target {
+  /** Tunnel travel, world units a second. */
+  speed: number;
+  /** Ring brightness, 0…1. */
+  rings: number;
+  /** Radius multiplier — the gate blows open at `open`. */
+  spread: number;
+  core: number;
+  beam: number;
+  /** Camera dolly along Z, relative to home. */
+  dolly: number;
+  /** Camera roll, radians — a lens has weight and banks into a move. */
+  roll: number;
+  fov: number;
+  /** Marine snow / plankton streaming past. */
+  motes: number;
+}
+
+const TARGETS: Record<GatePhase, Target> = {
+  // falling: everything streams, nothing has formed yet
+  descend: { speed: 34, rings: 0.05, spread: 1, core: 0, beam: 0, dolly: 0, roll: 0.16, fov: 74, motes: 1 },
+  // the gate forms ahead and we fly at it
+  charge: { speed: 15, rings: 1, spread: 1, core: 0.45, beam: 0, dolly: -1.2, roll: -0.05, fov: 66, motes: 0.7 },
+  // the colour arrives on a front; the lens lurches
+  commit: { speed: 26, rings: 1, spread: 1.05, core: 1, beam: 0, dolly: -2.4, roll: 0.07, fov: 71, motes: 0.5 },
+  // the held silence: the tunnel nearly stops and the core breathes
+  hold: { speed: 1.6, rings: 0.9, spread: 1, core: 1.15, beam: 0, dolly: -2.1, roll: 0, fov: 62, motes: 0.25 },
+  // the gate blows open and the shaft comes down
+  open: { speed: 6, rings: 1, spread: 1.9, core: 1.7, beam: 1, dolly: -3.4, roll: 0.03, fov: 78, motes: 0.6 },
+  // the prize rises; the lens pulls back to let it read
+  rise: { speed: 3, rings: 0.45, spread: 2.2, core: 0.85, beam: 0.8, dolly: 0.6, roll: 0, fov: 60, motes: 0.35 },
+  card: { speed: 2, rings: 0.16, spread: 2.4, core: 0.4, beam: 0.35, dolly: 2.4, roll: 0, fov: 58, motes: 0.2 },
+};
+
+/** Critically damped approach — no overshoot, frame-rate independent. */
+const ease = (cur: number, to: number, k: number, dt: number): number =>
+  cur + (to - cur) * (1 - Math.exp(-k * dt));
+
+/** How far down the tunnel rings live, and where they recycle to. */
+const FAR = -54;
+const NEAR = 6;
+const TUNNEL = 26;
+
+export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null {
+  const stage: Stage | null = createStage(host, {
+    unlit: true,
+    snow: false,
+    fogDensity: 0.032,
+    fov: 66,
+  });
+  if (!stage) return null;
+
+  const { scene, camera } = stage;
+  scene.background = null;
+  const tier = new THREE.Color(opts.color);
+  const glow = glowTexture();
+
+  /* the tunnel — the whole reason this is 3D at all */
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: NEUTRAL.clone(),
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: true,
+  });
+  const ringGeo = new THREE.TorusGeometry(1, 0.012, 6, 96);
+  const tunnel: THREE.Mesh[] = [];
+  for (let i = 0; i < TUNNEL; i++) {
+    const m = new THREE.Mesh(ringGeo, ringMat);
+    m.position.z = FAR + (i * (NEAR - FAR)) / TUNNEL;
+    // A little scatter in radius and tilt is the difference between a tunnel
+    // and a stack of identical hoops: off-axis rings project as ellipses, and
+    // that is what the eye actually reads depth from.
+    const r = 2.1 + ((i * 0.6180339887) % 1) * 1.5;
+    m.scale.setScalar(r);
+    m.rotation.x = (((i * 0.7548776662) % 1) - 0.5) * 0.28;
+    m.rotation.y = (((i * 0.5698402909) % 1) - 0.5) * 0.28;
+    m.userData.r = r;
+    scene.add(m);
+    tunnel.push(m);
+  }
+
+  /* the gate proper — the tier's own rings, held at the vanishing point */
+  const gateMat = new THREE.MeshBasicMaterial({
+    color: NEUTRAL.clone(),
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const gateGeo = new THREE.TorusGeometry(1, 0.022, 8, 128);
+  const gate: THREE.Mesh[] = [];
+  const n = Math.max(2, opts.rings);
+  for (let i = 0; i < n; i++) {
+    const m = new THREE.Mesh(gateGeo, gateMat);
+    const r = 0.75 + (i * 2.3) / (n - 1);
+    m.position.z = -9 - i * 0.35;
+    m.scale.setScalar(r);
+    m.userData.r = r;
+    m.userData.spin = (i % 2 ? 1 : -1) * (0.05 + i * 0.012);
+    scene.add(m);
+    gate.push(m);
+  }
+
+  /* the core, and its bloom */
+  const coreMat = new THREE.SpriteMaterial({
+    map: glow,
+    color: NEUTRAL.clone(),
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const core = new THREE.Sprite(coreMat);
+  core.position.z = -9;
+  scene.add(core);
+  const haloMat = coreMat.clone();
+  haloMat.opacity = 0;
+  const halo = new THREE.Sprite(haloMat);
+  halo.position.z = -9.4;
+  scene.add(halo);
+
+  /* plankton streaming past — the sense of speed at the edges of the eye */
+  const MOTES = 420;
+  const pos = new Float32Array(MOTES * 3);
+  for (let i = 0; i < MOTES; i++) {
+    const a = ((i * 0.6180339887) % 1) * Math.PI * 2;
+    const rad = 1.2 + ((i * 0.7548776662) % 1) * 7;
+    pos[i * 3] = Math.cos(a) * rad;
+    pos[i * 3 + 1] = Math.sin(a) * rad;
+    pos[i * 3 + 2] = FAR + ((i * 0.5698402909) % 1) * (NEAR - FAR);
+  }
+  const moteGeo = new THREE.BufferGeometry();
+  moteGeo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  const moteMat = new THREE.PointsMaterial({
+    map: glow,
+    color: 0xdcebf2,
+    size: 0.12,
+    sizeAttenuation: true,
+    transparent: true,
+    opacity: 0.8,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: true,
+  });
+  const motes = new THREE.Points(moteGeo, moteMat);
+  scene.add(motes);
+
+  /* the shaft of light from the surface */
+  const beamMat = new THREE.MeshBasicMaterial({
+    map: beamTexture(),
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const beam = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 26), beamMat);
+  beam.position.set(0, 9, -9);
+  scene.add(beam);
+
+  /* the prize, rising out of the depth */
+  let prize: THREE.Sprite | null = null;
+  const prizeMat = new THREE.SpriteMaterial({
+    color: opts.thumb ? 0xffffff : new THREE.Color(opts.swatch ?? opts.color),
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    fog: false,
+  });
+  if (opts.thumb) {
+    new THREE.TextureLoader().load(opts.thumb, (tex) => {
+      tex.colorSpace = THREE.SRGBColorSpace;
+      prizeMat.map = tex;
+      prizeMat.needsUpdate = true;
+    });
+  } else {
+    prizeMat.map = glow;
+  }
+  prize = new THREE.Sprite(prizeMat);
+  prize.scale.setScalar(2.2);
+  prize.position.set(0, -1.2, -9);
+  scene.add(prize);
+  const prizeGlowMat = new THREE.SpriteMaterial({
+    map: glow,
+    color: tier,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const prizeGlow = new THREE.Sprite(prizeGlowMat);
+  prizeGlow.scale.setScalar(5);
+  scene.add(prizeGlow);
+
+  /* ---- the signature ------------------------------------------------------
+     Every 5★ gets its own gate. In 3D these are not nine flat overlays but
+     nine objects IN the tunnel, so each one owns depth: the coronet descends
+     through Z, the ripples lie flat on a plane and are seen at an angle, the
+     eclipse actually occludes the core. They live from the held silence on. */
+  const sigGroup = new THREE.Group();
+  sigGroup.position.z = -9;
+  sigGroup.visible = false;
+  scene.add(sigGroup);
+  const sigMat = new THREE.MeshBasicMaterial({
+    color: tier,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  let sigTick: (t: number, k: number) => void = () => {};
+
+  const ringOf = (r: number, tube = 0.03) =>
+    new THREE.Mesh(new THREE.TorusGeometry(r, tube, 8, 96), sigMat);
+
+  switch (opts.sig) {
+    case "coronet": {
+      // a band of light falls through the tunnel and settles as a halo
+      const band = ringOf(1.5, 0.06);
+      sigGroup.add(band);
+      sigTick = (_t, k) => {
+        band.position.y = 8 * (1 - Math.min(1, k * 1.6));
+        band.rotation.x = 1.2 * (1 - Math.min(1, k * 1.6));
+        band.rotation.z += 0.004;
+      };
+      break;
+    }
+    case "pulse": {
+      // sound rings leaving the core, on the beat
+      const rs = [ringOf(0.9), ringOf(0.9), ringOf(0.9)];
+      rs.forEach((r) => sigGroup.add(r));
+      sigTick = (t) =>
+        rs.forEach((r, i) => {
+          const p = ((t * 1.3 + i / rs.length) % 1);
+          r.scale.setScalar(0.5 + p * 3.4);
+          r.position.z = p * 5;
+        });
+      break;
+    }
+    case "spotlight": {
+      // a hard stage cone; the tunnel behind it goes dark
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(3, 14, 40, 1, true), sigMat);
+      cone.position.y = 7;
+      cone.rotation.x = Math.PI;
+      sigGroup.add(cone);
+      sigTick = (_t, k) => {
+        cone.scale.set(0.5 + k * 0.6, 1, 0.5 + k * 0.6);
+      };
+      break;
+    }
+    case "compass": {
+      // an eight-point rose, turning in the plane of the gate
+      const rose = new THREE.Group();
+      for (let i = 0; i < 8; i++) {
+        const spoke = new THREE.Mesh(new THREE.PlaneGeometry(0.09, 5.4), sigMat);
+        spoke.rotation.z = (i * Math.PI) / 4;
+        rose.add(spoke);
+      }
+      rose.add(ringOf(2.1, 0.02));
+      sigGroup.add(rose);
+      sigTick = (t) => {
+        rose.rotation.z = t * 0.16;
+      };
+      break;
+    }
+    case "sunbloom": {
+      // a warm disc rising behind the gate
+      const sun = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: glow, color: tier, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }),
+      );
+      sun.position.z = -3;
+      sigGroup.add(sun);
+      sigTick = (_t, k) => {
+        const m = sun.material as THREE.SpriteMaterial;
+        m.opacity = sigMat.opacity * 0.8;
+        sun.scale.setScalar(4 + k * 6);
+        sun.position.y = -5 + Math.min(1, k * 1.4) * 5;
+      };
+      break;
+    }
+    case "flare": {
+      // two lens streaks crossing the frame
+      const a1 = new THREE.Mesh(new THREE.PlaneGeometry(22, 0.11), sigMat);
+      const a2 = new THREE.Mesh(new THREE.PlaneGeometry(22, 0.07), sigMat);
+      a1.position.z = 2;
+      a2.position.z = 2.4;
+      sigGroup.add(a1, a2);
+      sigTick = (t) => {
+        a1.position.y = Math.sin(t * 1.1) * 1.6;
+        a2.position.y = Math.sin(t * 1.1 + 1.9) * 1.6;
+        a1.rotation.z = 0.06;
+        a2.rotation.z = -0.05;
+      };
+      break;
+    }
+    case "eclipse": {
+      // a dark body that really occludes, with a burning rim
+      const body = new THREE.Mesh(
+        new THREE.SphereGeometry(1.25, 32, 24),
+        new THREE.MeshBasicMaterial({ color: WATER, transparent: true, opacity: 0, depthWrite: true }),
+      );
+      const rim = ringOf(1.3, 0.05);
+      sigGroup.add(body, rim);
+      sigTick = (t, k) => {
+        (body.material as THREE.MeshBasicMaterial).opacity = Math.min(1, k * 2);
+        const b = 1 + Math.sin(t * 2.1) * 0.04;
+        body.scale.setScalar(b);
+        rim.scale.setScalar(b);
+      };
+      break;
+    }
+    case "bloom": {
+      // petals opening outward
+      const petals: THREE.Mesh[] = [];
+      for (let i = 0; i < 5; i++) {
+        const petal = new THREE.Mesh(new THREE.CircleGeometry(1.1, 24, 0, Math.PI / 2.2), sigMat);
+        petal.rotation.z = (i * Math.PI * 2) / 5;
+        petals.push(petal);
+        sigGroup.add(petal);
+      }
+      sigTick = (t) =>
+        petals.forEach((p, i) => {
+          const k2 = (t * 0.5 + i / petals.length) % 1;
+          p.scale.setScalar(0.4 + k2 * 2.6);
+        });
+      break;
+    }
+    case "ripple": {
+      // rings lying FLAT on the water and seen at an angle — the one signature
+      // that must not look like the gate, and in 3D it simply is not one
+      const rs = [ringOf(1, 0.025), ringOf(1, 0.025), ringOf(1, 0.025), ringOf(1, 0.025)];
+      rs.forEach((r) => {
+        r.rotation.x = Math.PI / 2 - 0.18;
+        sigGroup.add(r);
+      });
+      sigGroup.position.y = -1.8;
+      sigTick = (t) =>
+        rs.forEach((r, i) => {
+          const p = (t * 0.55 + i / rs.length) % 1;
+          r.scale.setScalar(0.3 + p * 4.4);
+        });
+      break;
+    }
+    default:
+      break;
+  }
+
+  /* the shockwave that carries the colour */
+  const shockMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const shock = new THREE.Mesh(new THREE.TorusGeometry(1, 0.05, 8, 96), shockMat);
+  shock.position.z = -9;
+  shock.visible = false;
+  scene.add(shock);
+
+  /* ---- the loop ---------------------------------------------------------- */
+
+  const homeZ = 6;
+  camera.position.set(0, 0, homeZ);
+  camera.lookAt(0, 0, -9);
+
+  let phase: GatePhase = "descend";
+  let lit = false;
+  let shockT = -1;
+  let sigK = 0;
+  const cur: Target = { ...TARGETS.descend };
+
+  stage.start((t, dt) => {
+    const to = TARGETS[phase];
+    // the tunnel's own speed reacts fastest; the lens is heavier than the water
+    cur.speed = ease(cur.speed, to.speed, 3.4, dt);
+    cur.rings = ease(cur.rings, to.rings, 5, dt);
+    cur.spread = ease(cur.spread, to.spread, 3.2, dt);
+    cur.core = ease(cur.core, to.core, 4.5, dt);
+    cur.beam = ease(cur.beam, to.beam, 5, dt);
+    cur.dolly = ease(cur.dolly, to.dolly, 2.6, dt);
+    cur.roll = ease(cur.roll, to.roll, 2.2, dt);
+    cur.fov = ease(cur.fov, to.fov, 2.4, dt);
+    cur.motes = ease(cur.motes, to.motes, 3, dt);
+
+    // travel
+    for (const m of tunnel) {
+      m.position.z += cur.speed * dt;
+      if (m.position.z > NEAR) m.position.z = FAR;
+      m.rotation.z += dt * 0.15;
+    }
+    ringMat.opacity = 0.5 * cur.rings + 0.06;
+
+    // the gate breathes, spins slowly, and blows open
+    for (const m of gate) {
+      m.scale.setScalar((m.userData.r as number) * cur.spread);
+      m.rotation.z += (m.userData.spin as number) * dt;
+    }
+    gateMat.opacity = 0.9 * cur.rings;
+
+    const pulse = phase === "hold" ? 1 + Math.sin(t * 4.2) * 0.07 : 1;
+    core.scale.setScalar(2.6 * cur.core * pulse);
+    coreMat.opacity = Math.min(1, cur.core);
+    halo.scale.setScalar(7.5 * cur.core * pulse);
+    haloMat.opacity = 0.34 * cur.core;
+
+    // plankton stream with the tunnel and fade out when the water calms
+    motes.position.z = (motes.position.z + cur.speed * dt * 0.85) % (NEAR - FAR);
+    moteMat.opacity = 0.8 * cur.motes;
+
+    beamMat.opacity = cur.beam * 0.9;
+    beam.scale.set(1, 1, 1);
+    beam.position.y = 9 - 4 * cur.beam;
+
+    // the shockwave: fired once, on the colour turn
+    if (shockT >= 0) {
+      shockT += dt;
+      const k = Math.min(1, shockT / 0.62);
+      shock.visible = k < 1;
+      shock.scale.setScalar(0.4 + k * 13);
+      shockMat.opacity = (1 - k) * 0.9;
+      if (k >= 1) shockT = -1;
+    }
+
+    // the prize rises up the shaft and settles at the gate's mouth
+    if (prize) {
+      const up = phase === "rise" || phase === "card";
+      const y = up ? 0 : -1.6;
+      prize.position.y = ease(prize.position.y, y, 2.4, dt);
+      prize.position.z = ease(prize.position.z, up ? -6.4 : -9, 2, dt);
+      prizeMat.opacity = ease(prizeMat.opacity, up ? 1 : 0, 3.4, dt);
+      prize.scale.setScalar(ease(prize.scale.x, up ? 3.1 : 2.2, 2.4, dt));
+      prizeGlow.position.copy(prize.position);
+      prizeGlow.scale.setScalar(prize.scale.x * 1.9);
+      prizeGlowMat.opacity = prizeMat.opacity * 0.55;
+    }
+
+    // the signature, from the held silence on
+    const sigOn = phase === "hold" || phase === "open" || phase === "rise" || phase === "card";
+    sigK = ease(sigK, sigOn ? 1 : 0, 2.6, dt);
+    sigGroup.visible = sigK > 0.01;
+    if (sigGroup.visible) {
+      sigMat.opacity = sigK * 0.85;
+      sigTick(t, sigK);
+    }
+
+    // the lens
+    camera.position.z = homeZ + cur.dolly;
+    camera.rotation.z = cur.roll;
+    // a slow float, so the shot is never dead still
+    camera.position.x = Math.sin(t * 0.34) * 0.16;
+    camera.position.y = Math.cos(t * 0.29) * 0.12;
+    if (camera instanceof THREE.PerspectiveCamera && Math.abs(camera.fov - cur.fov) > 0.01) {
+      camera.fov = cur.fov;
+      camera.updateProjectionMatrix();
+    }
+  });
+
+  return {
+    setPhase(p) {
+      if (p === phase) return;
+      phase = p;
+      // THE COLOUR COMMITS ONCE. Everything that carries the tell changes in
+      // the same frame and never changes again — there is no beat where the
+      // gate is gold and settles to purple.
+      if (!lit && (p === "commit" || p === "hold" || p === "open" || p === "rise" || p === "card")) {
+        lit = true;
+        ringMat.color.copy(tier);
+        gateMat.color.copy(tier);
+        coreMat.color.lerpColors(tier, new THREE.Color(0xffffff), 0.45);
+        haloMat.color.copy(tier);
+        beamMat.color.lerpColors(tier, new THREE.Color(0xffffff), 0.6);
+        if (scene.fog) (scene.fog as THREE.FogExp2).color.setHex(WATER);
+        shockT = 0;
+        shockMat.color.lerpColors(tier, new THREE.Color(0xffffff), 0.5);
+      }
+    },
+    dispose: () => stage.dispose(),
+  };
+}
