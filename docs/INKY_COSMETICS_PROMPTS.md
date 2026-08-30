@@ -330,8 +330,20 @@ python3 apps/app/scripts/split-sprite-sheet.py E2.png --rows 3 --cols 3 --pair -
 ```
 
 `--pair` writes the mirrored `-r` twin of every `-l` sprite **the sheet did not draw itself**, so the
-14 symmetric eyes are mirrored automatically while `shy` and `fierce` keep their hand-drawn right
-eyes. Two sheets produce all 32 eye files.
+symmetric eyes are mirrored automatically while `shy` and `fierce` keep their hand-drawn right eyes.
+Two sheets produce all 32 eye files.
+
+**A gaze and a brow are opposites, and this cost a bug.** `fierce` is right to converge: two brows
+sloping down toward the middle is the angry V, so its two halves are drawn as a mirrored pair.
+`shy` was written the same way — left pupil pushed right, right pupil pushed left — and rendered
+**cross-eyed**, both pupils aimed at his own nose. A gaze has to be *parallel*: both pupils on the
+same side, or he is not looking away, he is going boss-eyed. So there are three cases, not two:
+
+| Part | Right eye |
+|---|---|
+| symmetric (most) | mirror of the left — `--pair` does it |
+| a brow, a wink (`fierce`) | its own drawn cell, mirrored in meaning |
+| **a gaze (`shy`)** | **the same file as the left**, so the pupils stay parallel |
 
 ### Mouths — 2 sheets
 
