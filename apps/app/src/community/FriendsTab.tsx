@@ -7,13 +7,19 @@
  *   · Friends  — the players you follow (and you).
  *   · Everyone — every consented account on the server.
  *
- * Under it, "Add a friend": a lookup by @handle, not a directory. The server
- * lists nobody for an empty query, so the only way to find a player is to be
- * given their handle — deliberate for an app whose users include children.
+ * One search bar, between the scope chips and the rows, does two things with
+ * the same words. It filters the board — matching rows stay, each with the rank
+ * it holds on the whole board, so "where's Ben among fifty" is a keystroke. And
+ * for whoever it doesn't find there, it's the lookup: players the board doesn't
+ * list come back from the server under "Not on this board", with a Follow
+ * button — which is how a friend gets added, since by definition they aren't on
+ * your Friends board yet. A lookup, not a directory: the server lists nobody for
+ * an empty query, so the way to find someone is to be given their handle.
  *
  * A school-consented under-13 (consent_status "pending") can neither follow
  * nor be listed publicly (the server's classroom_user admits them to classwork
- * and nothing social), so for them the tab is the class board alone.
+ * and nothing social), so for them the tab is the class board alone and the
+ * bar only filters it.
  */
 import { useEffect, useState } from "react";
 import {
@@ -29,6 +35,7 @@ import { CLASSES_KEY } from "../classroom/shared.tsx";
 import { Avatar } from "./Avatar.tsx";
 import { FollowButton } from "./FollowButton.tsx";
 import { LIVE_STUDIOS_ENABLED, LiveStudiosPanel, useLiveStudios } from "./LiveStudios.tsx";
+import { filterBoard, normalizeTerm, notOnBoard } from "./boardFilter.ts";
 
 type Scope = "class" | "friends" | "global";
 
@@ -37,6 +44,10 @@ interface Board {
   /** False when a class's teacher has switched its board off. */
   enabled: boolean;
 }
+
+/** Characters before the lookup asks the server — a one-letter query matches
+ *  half of it. The board filter itself starts at the first keystroke. */
+const LOOKUP_MIN = 2;
 
 export function FriendsTab({
   token,
@@ -104,6 +115,30 @@ export function FriendsTab({
   const entries = board.data?.entries ?? [];
   const boardOff = board.data?.enabled === false;
 
+  // The one search bar. The board filters on every keystroke (it's in hand); the
+  // server lookup waits for typing to settle and for enough letters to be worth it.
+  const [q, setQ] = useState("");
+  const term = normalizeTerm(q);
+  const [settled, setSettled] = useState("");
+  useEffect(() => {
+    const t = window.setTimeout(() => setSettled(term), 250);
+    return () => window.clearTimeout(t);
+  }, [term]);
+  const lookupOn = socialOk && settled.length >= LOOKUP_MIN;
+  const lookup = useCachedResource<Profile[]>(
+    `community:people:${settled}`,
+    () => community.searchUsers(settled, token).then((r) => r.users),
+    { enabled: lookupOn },
+  );
+  const patchFound = (p: Profile) =>
+    lookup.setData((us) => (us ?? []).map((u) => (u.username === p.username ? p : u)));
+
+  const rows = filterBoard(entries, term);
+  // Only once the lookup has answered for what's typed now — stale results for a
+  // shorter query would flash the wrong people under the board.
+  const found = lookupOn && settled === term ? notOnBoard(lookup.data ?? [], entries) : [];
+  const lookupSettled = lookupOn && settled === term && lookup.data !== undefined;
+
   // `enabled` only gates the mount fetch — refresh() would still hit the network,
   // so a pull must skip the live half too while studios are deferred.
   const refresh = () =>
@@ -113,13 +148,20 @@ export function FriendsTab({
       classes.refresh(),
     ]);
 
+  // What an empty board says depends on why it's empty.
   const empty = boardOff
     ? "Your teacher has turned the class board off."
-    : scope === "class"
-      ? "No one in the class has practised this week yet — be the first!"
-      : scope === "friends"
-        ? "No one you follow has practised this week yet. Add a friend below to see their week here."
-        : "No practice logged this week yet — be the first!";
+    : term
+      ? lookupOn
+        ? lookupSettled && found.length === 0
+          ? `No player named “${q.trim()}”.`
+          : null // the lookup's rows (or its spinner-less wait) speak instead
+        : `No one named “${q.trim()}” on this board.`
+      : scope === "class"
+        ? "No one in the class has practised this week yet — be the first!"
+        : scope === "friends"
+          ? "No one you follow has practised this week yet. Find a player above to add them."
+          : "No practice logged this week yet — be the first!";
 
   return (
     <PullToRefresh onRefresh={refresh}>
@@ -161,6 +203,20 @@ export function FriendsTab({
             ))}
           </select>
         )}
+        {scope !== null && (
+          <input
+            type="search"
+            className="people-search"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder={socialOk ? "Find a player by name or @handle" : "Find a classmate"}
+            aria-label={socialOk ? "Find a player by name or @handle" : "Find a classmate"}
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            style={{ marginTop: 8 }}
+          />
+        )}
         <p className="hint leaderboard-caption">
           {scope === "class" && cls
             ? `${cls.name} · practice time this week (resets Monday)`
@@ -180,13 +236,13 @@ export function FriendsTab({
         )}
         {scope !== null &&
           !board.error &&
-          entries.map((e, i) => (
+          rows.map(({ entry: e, rank }) => (
             <button
               key={e.username}
               className={["leaderboard-row", e.is_me ? "is-me" : ""].join(" ")}
               onClick={() => onOpenUser(e.username)}
             >
-              <span className="leaderboard-rank">{i + 1}</span>
+              <span className="leaderboard-rank">{rank}</span>
               <Avatar name={e.display_name} size={36} url={e.avatar} />
               <span className="post-names">
                 <span className="post-display">{e.display_name}</span>
@@ -195,83 +251,35 @@ export function FriendsTab({
               <span className="leaderboard-mins">{formatPractisedTime(e.minutes)}</span>
             </button>
           ))}
-        {scope !== null && !board.error && board.data && entries.length === 0 && (
+        {scope !== null && !board.error && board.data && rows.length === 0 && empty && (
           <p className="hint" style={{ margin: 0 }}>
             {empty}
           </p>
         )}
-      </div>
 
-      {socialOk && <AddFriend token={token} onOpenUser={onOpenUser} />}
+        {/* The lookup's half: players the board doesn't list, each with the
+            follow button — where a friend actually gets added. */}
+        {lookupOn && lookup.error && <p className="form-error">{lookup.error}</p>}
+        {found.length > 0 && (
+          <>
+            <p className="hint" style={{ margin: "12px 0 4px" }}>
+              Not on this board
+            </p>
+            {found.map((u) => (
+              <div className="person-row" key={u.username}>
+                <button className="post-author" onClick={() => onOpenUser(u.username)}>
+                  <Avatar name={u.display_name} size={36} url={u.avatar} />
+                  <span className="post-names">
+                    <span className="post-display">{u.display_name}</span>
+                    <span className="post-handle mono">@{u.username}</span>
+                  </span>
+                </button>
+                <FollowButton token={token} profile={u} onChanged={patchFound} />
+              </div>
+            ))}
+          </>
+        )}
+      </div>
     </PullToRefresh>
-  );
-}
-
-/** Find a player by the handle they gave you, and follow them from the result. */
-function AddFriend({
-  token,
-  onOpenUser,
-}: {
-  token: string;
-  onOpenUser: (username: string) => void;
-}) {
-  const [q, setQ] = useState("");
-  const [dq, setDq] = useState(""); // debounced query that actually keys the fetch
-
-  useEffect(() => {
-    const t = window.setTimeout(() => setDq(q), 250); // debounce typing
-    return () => window.clearTimeout(t);
-  }, [q]);
-
-  // Two characters before asking: a one-letter query matches half the server.
-  const term = dq.trim().replace(/^@/, "");
-  const ready = term.length >= 2;
-  const { data, error, setData } = useCachedResource<Profile[]>(
-    `community:people:${term}`,
-    () => community.searchUsers(term, token).then((r) => r.users),
-    { enabled: ready },
-  );
-  const users = ready ? (data ?? []) : [];
-
-  const patch = (p: Profile) =>
-    setData((us) => (us ?? []).map((u) => (u.username === p.username ? p : u)));
-
-  return (
-    <div className="panel">
-      <div className="row">
-        <strong>Add a friend</strong>
-      </div>
-      <input
-        type="search"
-        className="people-search"
-        value={q}
-        onChange={(e) => setQ(e.target.value)}
-        placeholder="Their @handle"
-        autoCapitalize="none"
-        autoCorrect="off"
-        spellCheck={false}
-      />
-      <p className="hint" style={{ margin: "6px 0 0" }}>
-        Ask them for their handle — it's the @name under theirs on their profile.
-      </p>
-      {ready && error && <p className="form-error">{error}</p>}
-      {users.map((u) => (
-        <div className="person-row" key={u.username}>
-          <button className="post-author" onClick={() => onOpenUser(u.username)}>
-            <Avatar name={u.display_name} size={36} url={u.avatar} />
-            <span className="post-names">
-              <span className="post-display">{u.display_name}</span>
-              <span className="post-handle mono">@{u.username}</span>
-            </span>
-          </button>
-          {!u.is_me && <FollowButton token={token} profile={u} onChanged={patch} />}
-        </div>
-      ))}
-      {ready && data && users.length === 0 && !error && (
-        <p className="hint" style={{ margin: "8px 0 0" }}>
-          No player named @{term}.
-        </p>
-      )}
-    </div>
   );
 }
