@@ -52,6 +52,14 @@ async function pageJpeg(n: number, w: number, h: number): Promise<Uint8Array> {
       ctx.stroke();
     }
   }
+  // A page-identity tally along the bottom margin: `n` heavy squares. The staves and noteheads
+  // above are near-identical from page to page (that is the point — a scan's pages look alike),
+  // which makes "which page is this picture?" unanswerable from a downscaled fingerprint. The
+  // probes that re-arrange pages need exactly that answer, on PIXELS, so each page carries an
+  // unmistakable one where no music is: a 24-wide fingerprint's bottom rows read the count.
+  ctx.fillStyle = "#111";
+  const side = w * 0.06;
+  for (let i = 0; i < n; i++) ctx.fillRect(w * 0.08 + i * side * 1.6, h * 0.94, side, side);
   const blob = await new Promise<Blob | null>((r) => c.toBlob(r, "image/jpeg", 0.85));
   if (!blob) throw new Error("jpeg encode failed");
   return new Uint8Array(await blob.arrayBuffer());

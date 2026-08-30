@@ -5,6 +5,7 @@ import { loadPdf, type PdfDoc } from "./pdfjs.ts";
 import { discardCanvas, discardCanvasesIn } from "./canvasMemory.ts";
 import { askSheetName } from "./nameOnSave.ts";
 import { PageOrganizer, type PageOp } from "./reader/PageOrganizer.tsx";
+import { ExportSheet } from "./reader/ExportSheet.tsx";
 import { marksForCopy } from "./reader/copyMarks.ts";
 import {
   composePlans,
@@ -807,7 +808,13 @@ export function PdfReader({
    * visible behind the sheet. Everything it does is non-destructive: the open document is
    * never modified in place; every output is a NEW file.
    */
-  const [organize, setOrganize] = useState<{ export: boolean } | null>(null);
+  const [organize, setOrganize] = useState(false);
+  /**
+   * "Export PDF…" — a bottom sheet over the reader (`ExportSheet`), not a screen. The file is
+   * the sheet as arranged, so there is nothing to pick here; what goes into it is decided in
+   * the organizer. Raised by the ⚙ row and by the annotation dock's ↗ alike.
+   */
+  const [exportSheet, setExportSheet] = useState(false);
   /**
    * The "book" page-turn stage: the layer of cloned pages, on top of the reader, in which a turn
    * actually happens. The turn itself is `reader/pageFlip.ts`'s — this reader only owns the node it
@@ -1528,6 +1535,12 @@ export function PdfReader({
         entryRef.current = entry;
         rasterRef.current = entry.rasters;
         adoptPlan(doc.numPages);
+        // A fresh decode is a fresh layout, whatever the page count. The rebuild effect runs
+        // the moment the epoch bumps — BEFORE this decode lands — finds no document and bails
+        // with the previous wrappers still up; if the decode then reports the same page count
+        // the reader would never rebuild over it. Ticking the layout here makes the rebuild
+        // follow the decode, not the count (same batch as `adoptPlan`, so one rebuild).
+        setLayoutTick((t) => t + 1);
         setLoading(false);
       } catch (e) {
         if (!cancelled) {
@@ -5433,7 +5446,10 @@ export function PdfReader({
         });
       });
     return {
-      pageCount: numPages,
+      // The FILE's page count, never the display count: a plan names pages of the file, and on
+      // an arranged sheet those run past what is shown ("page 5 is outside 1..4" was the export
+      // of a sheet with its first two pages deleted).
+      pageCount: doc.numPages,
       pageSize: (n) =>
         queued(n, async () => {
           const vp = (
@@ -5589,7 +5605,7 @@ export function PdfReader({
       },
       base64FromBytes(bytes),
     );
-    if (!row) return "Couldn’t save the copy";
+    if (!row) throw new Error("couldn’t store the copy on this device");
     // Beside its original. Best-effort: a copy at the top level still beats no copy.
     try {
       const folders = useLibraryFolders.getState();
@@ -5614,6 +5630,8 @@ export function PdfReader({
         });
       }
     }
+    // The organizer closes on success, so the reader's own note strip is where this is read.
+    setExportNote("Saved a copy to your Library");
     return "Saved a copy to your Library";
   };
 
@@ -5746,15 +5764,44 @@ export function PdfReader({
     setNumPages(resolved.length);
     replaceBookmarks(remapBookmarks(before, resolved, bookmarks));
     useImports.getState().setPageCount(importId, resolved.length);
-    // The reader is holding pixels for a document it is no longer showing.
+    forgetPages();
+    const note = next
+      ? `Saved — this sheet is now ${resolved.length} page${resolved.length === 1 ? "" : "s"}`
+      : "Back to the pages as scanned";
+    setExportNote(note);
+    return note;
+  };
+
+  /**
+   * Forget every picture this reader holds of its pages, and rebuild the document.
+   *
+   * WHY THIS IS ONE FUNCTION AND WHY IT LISTS EVERYTHING: every cache in this component is
+   * keyed by DISPLAY page, and after a re-arrangement display page 3 is different music. The
+   * first version of this cleared the rasters and rebuilt the wrappers — and left the
+   * filmstrip's thumbnail cache alone, which is only ever dropped when a different scan opens.
+   * So the pages were right and the strip still showed the old ones; a tile or two got
+   * regenerated as the player scrolled, and the strip ended up reading 3, 4, 5, 6, 5, 6.
+   * Partial invalidation is how that class of bug happens, so every display-keyed store is
+   * named here, next to the others, where the next one added will be seen to be missing:
+   *   • the page snapshots and their object URLs (`rasterRef`, `rasterUrlRef`);
+   *   • the render claims (`renderedRef`) and the disk listing (`diskPagesRef`);
+   *   • the strip's thumbnails and its in-progress set (`thumbCacheRef`, `thumbPendingRef`).
+   * The DECODED DOCUMENT IS KEPT. Destroying it and re-decoding sounded cleaner — "treat it
+   * as a different document" — and stranded the reader: the layout effect ran while the
+   * re-decode was in flight, found no document and bailed with the old wrappers still up, and
+   * the decode then finished on the SAME page count, so nothing re-ran it. The file's pages
+   * have not changed, only which of them are shown; the epoch bump below rebuilds the layout
+   * synchronously over the document that is already here. The page cache's key carries the
+   * arrangement's signature, so the disk never hands back a page from the old one either.
+   */
+  const forgetPages = (): void => {
+    thumbCacheRef.current.clear();
+    thumbPendingRef.current.clear();
     rasterRef.current.clear();
     dropAllRasterUrls();
     renderedRef.current.clear();
     diskPagesRef.current = new Set();
     bumpDecode();
-    return next
-      ? `Saved — this sheet is now ${resolved.length} page${resolved.length === 1 ? "" : "s"}`
-      : "Back to the pages as scanned";
   };
 
   /** Organizer "Save to this sheet": its gallery is DISPLAY pages, so resolve before committing. */
@@ -6214,7 +6261,7 @@ export function PdfReader({
             disabled={numPages === 0}
             onClick={() => {
               setSettingsOpen(false);
-              setOrganize({ export: false });
+              setOrganize(true);
             }}
           >
             <span style={menuActionLabelStyle}>Organize pages…</span>
@@ -6227,7 +6274,7 @@ export function PdfReader({
             disabled={exporting !== null || numPages === 0}
             onClick={() => {
               setSettingsOpen(false);
-              setOrganize({ export: true });
+              setExportSheet(true);
             }}
           >
             <span style={menuActionLabelStyle}>Export PDF…</span>
@@ -6410,9 +6457,9 @@ export function PdfReader({
               style={exportBtnStyle}
               disabled={exporting !== null}
               // The dock's ↗ and the menu's "Export PDF…" are the same action and go to the same
-              // place: the organizer, export sheet up. Sending one straight to the exporter would
-              // make the choice depend on which button you happened to reach for.
-              onClick={() => setOrganize({ export: true })}
+              // place: the export sheet. Sending one straight to the exporter would make the
+              // annotations choice depend on which button you happened to reach for.
+              onClick={() => setExportSheet(true)}
             >
               {exporting ? `${exporting.done}/${exporting.total}` : "↗"}
             </button>
@@ -6460,13 +6507,20 @@ export function PdfReader({
           markedPages={markedDisplayPages}
           renderThumb={renderThumb}
           renderPreview={renderPreview}
-          initialExport={organize.export}
           arranged={plan !== null}
-          onExport={exportPlanToShare}
           onSaveCopy={savePlanAsCopy}
           onApply={applyArrangement}
           onRestoreOriginal={restoreOriginalPages}
-          onClose={() => setOrganize(null)}
+          onClose={() => setOrganize(false)}
+        />
+      )}
+      {exportSheet && numPages > 0 && (
+        <ExportSheet
+          pageCount={numPages}
+          offerMarks={markedDisplayPages.size > 0}
+          // The whole sheet, as arranged: the identity in DISPLAY pages resolves through the plan.
+          onExport={(marks, onProgress) => exportPlanToShare(identityPlan(numPages), marks, onProgress)}
+          onClose={() => setExportSheet(false)}
         />
       )}
 
