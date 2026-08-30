@@ -177,15 +177,17 @@ export function ringTexture(): THREE.Texture {
   const img = g.createImageData(w, h);
   for (let x = 0; x < w; x++) {
     const u = (x / w) * Math.PI * 2;
-    // irregular stud spacing: three different integer frequencies, so the
-    // peaks never land evenly and never repeat inside one lap
-    let v =
-      0.32 +
-      0.22 * Math.max(0, Math.sin(u * 3 + 0.4)) ** 6 +
-      0.18 * Math.max(0, Math.sin(u * 5 - 1.1)) ** 8 +
-      0.14 * Math.max(0, Math.sin(u * 8 + 2.3)) ** 10 +
-      0.06 * Math.sin(u * 37); // fine shimmer, still an integer multiple
-    v = Math.max(0.08, Math.min(1, v));
+    // TWO wide, soft bumps, not three sharp ones plus a fine shimmer. The
+    // shimmer term (37 cycles around the ring) was the actual cause of the
+    // complained-about "vibration": a dozen-plus of these rings overlap in
+    // depth and move fast, and stacking several copies of a HIGH-frequency
+    // periodic pattern in motion is a textbook moiré/beat-frequency setup —
+    // it does not matter that any one ring looks fine standing still. Low
+    // exponents (**3, not **10) widen each bump instead of pinching it into
+    // a narrow spike, which is also just softer and rounder to look at —
+    // the same direction as everywhere else this pass is headed.
+    let v = 0.34 + 0.28 * Math.max(0, Math.sin(u * 2 + 0.4)) ** 3 + 0.2 * Math.max(0, Math.sin(u * 3 - 1.6)) ** 3;
+    v = Math.max(0.1, Math.min(1, v));
     const b = Math.round(v * 255);
     // UNIFORM down the tube axis, deliberately: a torus's cross-section is a
     // full loop with no edge to fade toward — v=0 and v=1 are the same
@@ -661,6 +663,12 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
   const cur: Target = { ...TARGETS.descend };
   const dolly = new Spring(0);
   const roll = new Spring(0);
+  // the gate's own OWN spring: when it blows open it should overshoot a
+  // touch wide and settle back, not walk straight to its target. Squash-
+  // and-stretch on the thing the camera is actually looking at is the
+  // single biggest lever for "bouncy" over "vibrating" — a flat, no-
+  // overshoot ease on every ring is itself part of what read as mechanical.
+  const spread = new Spring(1);
 
   stage.start((rawT, rawDt) => {
     // THE HITSTOP. A held frame is dt scaled toward zero for a handful of
@@ -675,7 +683,7 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
     // the tunnel's own speed reacts fastest; the lens is heavier than the water
     cur.speed = ease(cur.speed, to.speed, 3.4, dt);
     cur.rings = ease(cur.rings, to.rings, 5, dt);
-    cur.spread = ease(cur.spread, to.spread, 3.2, dt);
+    cur.spread = spread.update(to.spread, dt, 85, 11);
     cur.core = ease(cur.core, to.core, 4.5, dt);
     cur.beam = ease(cur.beam, to.beam, 5, dt);
     dolly.update(to.dolly, dt, 70, 11);
