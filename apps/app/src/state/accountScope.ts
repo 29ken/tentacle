@@ -85,6 +85,9 @@ export const SCOPED_BASES = [
   // class id → when this account last opened it (classroom/classSeen), which is
   // what the class card's "new" count measures from. Per-student by definition.
   "tentacle.classseen.v1",
+  // Which class board the Friends tab shows (one class, or all) — a preference of
+  // the student, not the device.
+  "tentacle.friendsclass.v1",
   // The Deep skin's ceremony ledger (adoption date, collected honors, one-time
   // story beats) — personal progress, so it must not leak across accounts.
   "tentacle.deep.v1",

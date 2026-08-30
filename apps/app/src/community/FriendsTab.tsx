@@ -29,13 +29,14 @@ import {
   type Profile,
 } from "../api/community.ts";
 import { useCachedResource } from "../state/resourceCache.ts";
+import { scopedKey } from "../state/accountScope.ts";
 import { formatPractisedTime, weekDayKeys } from "../state/studioTime.ts";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
 import { CLASSES_KEY } from "../classroom/shared.tsx";
 import { Avatar } from "./Avatar.tsx";
 import { FollowButton } from "./FollowButton.tsx";
 import { LIVE_STUDIOS_ENABLED, LiveStudiosPanel, useLiveStudios } from "./LiveStudios.tsx";
-import { filterBoard, normalizeTerm, notOnBoard } from "./boardFilter.ts";
+import { filterBoard, mergeBoards, normalizeTerm, notOnBoard } from "./boardFilter.ts";
 
 type Scope = "class" | "friends" | "global";
 
@@ -48,6 +49,35 @@ interface Board {
 /** Characters before the lookup asks the server — a one-letter query matches
  *  half of it. The board filter itself starts at the first keystroke. */
 const LOOKUP_MIN = 2;
+
+/** Which class board the Class scope shows: one class by id, or "all" — the
+ *  union of every class's board, the default when there are several. */
+type ClassPick = "all" | number;
+
+/** Remembered per account: the tab remounts on every visit, so plain state
+ *  forgot the pick, and a student in a big orchestra and a small studio who
+ *  narrowed to the studio had to find it again each time. Listed in
+ *  accountScope's SCOPED_BASES so sign-out purges it. */
+const CLASS_PICK_KEY = "tentacle.friendsclass.v1";
+
+function readClassPick(): ClassPick {
+  try {
+    const v = localStorage.getItem(scopedKey(CLASS_PICK_KEY));
+    const n = Number(v);
+    return v && Number.isFinite(n) && n > 0 ? n : "all";
+  } catch {
+    return "all";
+  }
+}
+
+function writeClassPick(p: ClassPick): void {
+  try {
+    if (p === "all") localStorage.removeItem(scopedKey(CLASS_PICK_KEY));
+    else localStorage.setItem(scopedKey(CLASS_PICK_KEY), String(p));
+  } catch {
+    /* storage unavailable: the pick just isn't remembered */
+  }
+}
 
 export function FriendsTab({
   token,
@@ -81,8 +111,17 @@ export function FriendsTab({
   const [picked, setPicked] = useState<Scope | null>(null);
   const scope: Scope | null =
     available.length === 0 ? null : picked && available.includes(picked) ? picked : available[0];
-  const [classId, setClassId] = useState<number | null>(null);
-  const cls = myClasses.find((c) => c.id === classId) ?? myClasses[0];
+  const [classPick, setClassPick] = useState<ClassPick>(() => readClassPick());
+  const pickClass = (p: ClassPick) => {
+    setClassPick(p);
+    writeClassPick(p);
+  };
+  // One class needs no picker and no union; with several, a remembered class that
+  // is no longer yours falls back to all of them.
+  const single = myClasses.length === 1 ? myClasses[0] : undefined;
+  const chosen = single ?? myClasses.find((c) => c.id === classPick);
+  const boardClasses = chosen ? [chosen] : myClasses;
+  const classLabel = chosen ? chosen.name : "All my classes";
 
   const live = useLiveStudios(token);
 
@@ -92,15 +131,18 @@ export function FriendsTab({
   // last week's cached total until the TTL lapses.
   const weekStart = weekDayKeys()[0];
   const boardKey =
-    scope === "class" && cls
-      ? `community:class:${cls.id}:board:${weekStart}`
+    scope === "class"
+      ? `community:class:board:${weekStart}:${boardClasses.map((c) => c.id).join(",")}`
       : `community:leaderboard:${scope ?? "none"}:${weekStart}`;
   const board = useCachedResource<Board>(
     boardKey,
     async () => {
-      if (scope === "class" && cls) {
-        const r = await community.classLeaderboard(token, cls.id, weekStart);
-        return { entries: r.entries, enabled: r.enabled };
+      if (scope === "class") {
+        // One request per class; "all" merges them (see mergeBoards).
+        const boards = await Promise.all(
+          boardClasses.map((c) => community.classLeaderboard(token, c.id, weekStart)),
+        );
+        return mergeBoards(boards.map((r) => ({ entries: r.entries, enabled: r.enabled })));
       }
       const r = await community.leaderboard(
         token,
@@ -150,7 +192,9 @@ export function FriendsTab({
 
   // What an empty board says depends on why it's empty.
   const empty = boardOff
-    ? "Your teacher has turned the class board off."
+    ? chosen
+      ? "Your teacher has turned the class board off."
+      : "Your teachers have turned the class boards off."
     : term
       ? lookupOn
         ? lookupSettled && found.length === 0
@@ -158,7 +202,9 @@ export function FriendsTab({
           : null // the lookup's rows (or its spinner-less wait) speak instead
         : `No one named “${q.trim()}” on this board.`
       : scope === "class"
-        ? "No one in the class has practised this week yet — be the first!"
+        ? chosen
+          ? "No one in the class has practised this week yet — be the first!"
+          : "No one in your classes has practised this week yet — be the first!"
         : scope === "friends"
           ? "No one you follow has practised this week yet. Find a player above to add them."
           : "No practice logged this week yet — be the first!";
@@ -189,13 +235,16 @@ export function FriendsTab({
             ))}
           </div>
         )}
-        {scope === "class" && cls && myClasses.length > 1 && (
+        {scope === "class" && myClasses.length > 1 && (
           <select
             aria-label="Which class"
-            value={cls.id}
-            onChange={(e) => setClassId(Number(e.target.value))}
+            value={chosen ? chosen.id : "all"}
+            onChange={(e) =>
+              pickClass(e.target.value === "all" ? "all" : Number(e.target.value))
+            }
             style={{ marginTop: 8 }}
           >
+            <option value="all">All my classes</option>
             {myClasses.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
@@ -218,8 +267,8 @@ export function FriendsTab({
           />
         )}
         <p className="hint leaderboard-caption">
-          {scope === "class" && cls
-            ? `${cls.name} · practice time this week (resets Monday)`
+          {scope === "class"
+            ? `${classLabel} · practice time this week (resets Monday)`
             : "Practice time · this week (resets Monday)"}
         </p>
         {scope === null && (
