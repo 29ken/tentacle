@@ -346,7 +346,7 @@ python3 apps/app/scripts/split-sprite-sheet.py M1.png --rows 2 --cols 4 --width 
 **Sheet M2** — 3 × 2 · 1536 × 1024 (6 cells): `kiss · sing · fangs · hum · chirp · gleam`
 
 ```bash
-python3 apps/app/scripts/split-sprite-sheet.py M2.png --rows 2 --cols 3 --width 250 --ar 0.60,1.35,0.52,0.57,0.85,0.55 \
+python3 apps/app/scripts/split-sprite-sheet.py M2.png --rows 2 --cols 3 --width 250 --ar 0.60,1.35,0.52,0.57,0.63,0.55 \
   --names pt-mouth-kiss,pt-mouth-sing,pt-mouth-fangs,pt-mouth-hum,pt-mouth-chirp,pt-mouth-gleam \
   --out apps/app/src/skins/deep/img
 ```
@@ -483,7 +483,7 @@ Each row: **file id · display name · price · rarity**.
 
 ### 6.2 Mouths — 14 new · Curio · key `mouth:<id>`
 
-**Target h ÷ w:** cat 0.30 · pout 0.55 · frown 0.32 · bite 0.24 · gasp 1.20 · tooth 0.52 · laugh 0.65 · whistle 1.00 · kiss 0.60 · sing 1.35 · fangs 0.52 · hum 0.57 · chirp 0.85 · gleam 0.55
+**Target h ÷ w:** cat 0.30 · pout 0.55 · frown 0.32 · bite 0.24 · gasp 1.20 · tooth 0.52 · laugh 0.65 · whistle 1.00 · kiss 0.60 · sing 1.35 · fangs 0.52 · hum 0.57 · chirp 0.63 · gleam 0.55
 
 | # | id | Name | Price | Rarity |
 |---|---|---|---:|---|
@@ -514,7 +514,7 @@ Each row: **file id · display name · price · rarity**.
 10. **sing** — An opera mouth: a tall white vinyl ring shaped like a smooth upright oval, slightly wider at the bottom than the top, enclosing a deep matte-black opening, with a soft dusty-rose tongue just visible at the very bottom.
 11. **fangs** — A wide grin: a raised white vinyl lip ring around a matte-black opening, with two small pointed white fangs hanging down from the upper lip, evenly spaced either side of centre.
 12. **hum** — A closed contented smile: one thick white vinyl arc curving gently upward, with a small flat matte-black eighth note floating just off its upper-right end, tilted slightly. The note is part of the same piece.
-13. **chirp** — A small open triangular mouth: a raised white vinyl rim around a matte-black triangular opening, flat along the top and coming to a soft rounded point at the bottom, like a tiny beak caught mid-sound. Small and neat — about half the width of a smile, and the only triangle in the set.
+13. **chirp** — A small open triangular mouth: a raised white vinyl rim around a matte-black triangular opening, flat along the top and coming to a soft rounded point at the bottom, with a small rounded dusty-rose tongue resting in the lower point. Clearly wider than it is tall, and the only triangle in the set.
 14. **gleam** — A confident wide grin: a raised white vinyl lip ring around a matte-black opening, a row of three chunky white teeth along the top, and a small four-point white star sparkle sitting on the leftmost tooth.
 
 ### 6.3 Cheeks — 12 new · Crest · key `cheek:<id>`
