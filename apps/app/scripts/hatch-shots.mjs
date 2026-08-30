@@ -30,9 +30,9 @@ const door = process.argv.includes("--door");
 
 /** Mirrors LOOK in src/skins/deep/HatcheryRun.tsx. */
 const LOOK = {
-  three: { descend: 700, charge: 900, commit: 850, hold: 0, open: 950, rise: 900 },
-  four: { descend: 700, charge: 900, commit: 950, hold: 500, open: 1050, rise: 1500 },
-  five: { descend: 800, charge: 1100, commit: 1200, hold: 2000, open: 1300, rise: 2600 },
+  three: { descend: 900, charge: 1000, commit: 850, hold: 0, open: 950, rise: 900 },
+  four: { descend: 900, charge: 1000, commit: 950, hold: 500, open: 1050, rise: 1500 },
+  five: { descend: 1100, charge: 1300, commit: 1200, hold: 2000, open: 1300, rise: 2600 },
 };
 
 /** (name, ms-from-mount) at the midpoint of each phase that this tier has. */

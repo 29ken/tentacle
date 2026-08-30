@@ -19,6 +19,15 @@
  * Split out of Hatchery.tsx so the door and the cinematic stop sharing one
  * file: the door is a form, this is a timeline.
  *
+ * THE OPENING IS TRAVEL, not a fade. The camera falls — twelve streaks of
+ * water tear past the lens — Inky drops in ahead of it, and when the charge
+ * turns he CASTS: a ring leaves him, and six more rush outward past the lens
+ * with twelve spokes raking between them, so the lens is flying forward into
+ * the gate rather than watching one assemble. Genshin spends its first second
+ * falling through a sky, WuWa pushing through rings, HSR tearing down a warp
+ * tunnel; all three spend it on motion, and a gate that fades up spends it on
+ * nothing.
+ *
  * THE WATER IS A PLACE, not a backdrop. A camera pushes in across the charge
  * and three parallax planes move at different rates behind and in front of the
  * gate; a surface hangs far above, murk breathes, a caustic net drifts, and
@@ -68,7 +77,7 @@ import { useInkyLook } from "./useInkyLook.ts";
  * The six beat lengths are handed to CSS as custom properties beside
  * --hx-color, so the timeline IS the durations and no rule hardcodes a number.
  * Descend and charge are IDENTICAL down the table — see the header.
- * Time to card: 3★ 4300 · 4★ 5600 · 5★ 9000 ms. Nothing advances itself.
+ * Time to card: 3★ 4600 · 4★ 5900 · 5★ 9500 ms. Nothing advances itself.
  */
 export interface TierLook {
   label: string;
@@ -95,17 +104,17 @@ export const LOOK: Record<Rarity, TierLook> = {
   three: {
     label: "3-Star", color: "#5aa7e6", rays: 0, rings: 3, bubbles: 8,
     pillar: false, flash: false, inky: false,
-    descend: 700, charge: 900, commit: 850, hold: 0, open: 950, rise: 900,
+    descend: 900, charge: 1000, commit: 850, hold: 0, open: 950, rise: 900,
   },
   four: {
     label: "4-Star", color: "#b07be0", rays: 8, rings: 5, bubbles: 12,
     pillar: true, flash: false, inky: true,
-    descend: 700, charge: 900, commit: 950, hold: 500, open: 1050, rise: 1500,
+    descend: 900, charge: 1000, commit: 950, hold: 500, open: 1050, rise: 1500,
   },
   five: {
     label: "5-Star", color: "#e2b256", rays: 16, rings: 8, bubbles: 18,
     pillar: true, flash: true, inky: true,
-    descend: 800, charge: 1100, commit: 1200, hold: 2000, open: 1300, rise: 2600,
+    descend: 1100, charge: 1300, commit: 1200, hold: 2000, open: 1300, rise: 2600,
   },
 };
 
@@ -283,6 +292,71 @@ function Bubbles({ n, half }: { n: number; half: "back" | "front" }) {
 }
 
 /**
+ * THE DIVE. Twelve streaks of water tearing past the lens, upward, because the
+ * camera is falling. Genshin opens by falling through a sky and HSR by tearing
+ * down a warp tunnel; both spend their first second on TRAVEL, and a gate that
+ * merely fades up spends it on nothing. Deterministic, and already mid-flight
+ * on the first frame — a streak field seen to start is a streak field that
+ * reads as CSS.
+ */
+function Dive() {
+  const lines = useMemo(
+    () =>
+      Array.from({ length: 22 }, (_, i) => ({
+        left: ((i * 0.6180339887) % 1) * 100,
+        delay: -((i * 0.7548776662) % 1) * 620,
+        len: 12 + ((i * 0.5698402909) % 1) * 30,
+        dur: 380 + ((i * 0.4142135624) % 1) * 260,
+        // near streaks are thicker, brighter and faster — the only depth cue a
+        // line has, and without it twenty-two of them read as rain on a window
+        near: i % 3 === 0,
+      })),
+    [],
+  );
+  return (
+    <div className="hx-dive" aria-hidden="true">
+      {lines.map((l, i) => (
+        <i
+          key={i}
+          className={l.near ? "is-near" : ""}
+          style={
+            {
+              left: `${l.left.toFixed(2)}%`,
+              ["--l-len"]: `${(l.near ? l.len * 1.5 : l.len).toFixed(1)}vh`,
+              ["--l-dur"]: `${Math.round(l.near ? l.dur * 0.7 : l.dur)}ms`,
+              ["--l-delay"]: `${Math.round(l.delay)}ms`,
+            } as CSSProperties
+          }
+        />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * THE WARP. Six rings rushing outward PAST the lens and twelve spokes raking
+ * with them: the camera is flying forward into the gate, which is WuWa's
+ * push-through-the-rings and HSR's tunnel. This is the beat that used to be a
+ * static ring fading up.
+ */
+function Warp() {
+  return (
+    <div className="hx-warp" aria-hidden="true">
+      <div className="hx-warp-rings">
+        {Array.from({ length: 6 }, (_, i) => (
+          <i key={i} style={{ ["--i" as string]: i } as CSSProperties} />
+        ))}
+      </div>
+      <div className="hx-warp-spokes">
+        {Array.from({ length: 12 }, (_, i) => (
+          <i key={i} style={{ ["--i" as string]: i, rotate: `${i * 30}deg` } as CSSProperties} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
  * The tide gate: rings of light in the water, a core, and whatever stands in
  * it. Ring i of n spans 24%…86% of the gate; every other ring is dashed so the
  * slow turn reads. The colour is the gate's `color`, so one transition on one
@@ -372,6 +446,8 @@ export function Reveal({
       scrubOpen.current = true;
       setPhase("charge");
     };
+    // the cast leaves him a third of the way into the charge
+    at(b.D + 0.3 * b.C, () => impactMedium());
     if (b.D > 0) {
       at(b.D, () => {
         tapLight();
@@ -525,6 +601,7 @@ export function Reveal({
           <div className="hx-far">
             {water && <div className="hx-murk" />}
             {water && <div className="hx-surface" />}
+            {phase === "descend" && <Dive />}
             {showCaustics && (
               <div className="hx-caustics is-back">
                 <div className="hx-caustic-a" />
@@ -542,6 +619,10 @@ export function Reveal({
         <div className="hx-pillar" aria-hidden="true" />
       )}
 
+      {/* the warp rides OUTSIDE the gate so its rings can fly past the lens
+          without being clipped by the gate's own box */}
+      {(phase === "charge" || phase === "commit") && <Warp />}
+
       {/* the gate, with Inky at its foot; the shaft drops through it at open */}
       {phase !== "card" && (
         <Gate rings={look.rings}>
@@ -555,6 +636,10 @@ export function Reveal({
           )}
           <div className="hx-summoner">
             <InkyImage className="hx-summoner-img" src={mine.src} parts={mine.parts} />
+            {/* THE CAST. He does not merely stand there while a gate appears
+                around him: at the turn of the charge a ring leaves him and
+                becomes the gate. WuWa's Rover raises a hand; this is that. */}
+            {(phase === "charge" || phase === "commit") && <span className="hx-cast" />}
           </div>
           {(phase === "open" || phase === "rise") && <div className="hx-beam" />}
         </Gate>
@@ -571,6 +656,8 @@ export function Reveal({
             {water && <Snow bucket={SNOW[2]} />}
           </div>
 
+          {/* the colour does not merely fade in: it arrives on a front */}
+          {phase === "commit" && <div className="hx-shock" />}
           {phase === "open" && <div className="hx-wave" />}
           {/* half the vent behind the prize and half in front: bubbles overtake
               it as it rises, which cannot be done with z-index inside one
