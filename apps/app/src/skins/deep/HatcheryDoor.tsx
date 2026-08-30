@@ -34,6 +34,7 @@ import { dayKey } from "../../state/studioTime.ts";
 import { tapLight } from "../../ui/haptics.ts";
 import { BANNERS, BANNER_IDS, crown, type BannerId } from "./banners.ts";
 import { FOUR_FLOOR, PITY_AT, PITY_RAMP, rarityOf, type Draw } from "./gacha.ts";
+import { prewarmApproach } from "./Approach.tsx";
 import { prewarmGate } from "./Gate3D.tsx";
 import { Art, Stars } from "./HatcheryBits.tsx";
 import { LOOK } from "./HatcheryRun.tsx";
@@ -106,7 +107,10 @@ export function HatcheryDoor({
   const [sheet, setSheet] = useState<Sheet>(null);
   // Fetch the reveal's 3D engine while the child reads the banner, so Draw
   // starts on the first frame rather than after a chunk download.
-  useEffect(prewarmGate, []);
+  useEffect(() => {
+    prewarmGate();
+    prewarmApproach();
+  }, []);
   const face = useInkyLook((s) => s.face);
   const colorway = useInkyLook((s) => s.colorway);
 

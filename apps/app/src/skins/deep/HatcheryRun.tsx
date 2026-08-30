@@ -69,6 +69,7 @@ import {
 import { RARITIES, useGacha, type Draw, type Rarity } from "./gacha.ts";
 import { BOOSTS, isBoost, type BoostKind } from "./boosts.ts";
 import { MULTI, useGlimmers } from "./glimmers.ts";
+import { APPROACH_MS, Approach } from "./Approach.tsx";
 import { Gate3D } from "./Gate3D.tsx";
 import { Art, RANK, STARS, Stars } from "./HatcheryBits.tsx";
 import { InkyImage, looksFor } from "./InkyHero.tsx";
@@ -105,6 +106,9 @@ export interface TierLook {
   open: number;
   rise: number;
 }
+
+/** How long the approach's colour survives into the first reveal. */
+const SEAM_MS = 520;
 
 export const LOOK: Record<Rarity, TierLook> = {
   three: {
@@ -793,10 +797,9 @@ function Pips({ k }: { k: string }) {
   );
 }
 
-/** The water knows before you do: the same gate, in the run's best colour,
- *  with one mote per draw rising into it — Genshin's seven meteors and WuWa's
- *  colour fixed from the first frame. Telling the child the good news up front
- *  is the opposite of suspense-farming. */
+/** The CSS opener, kept as the fallback for a device that cannot give us a GL
+ *  context: the gate in the run's best colour with one mote per draw rising
+ *  into it. The real one is Approach — five orbs through the ring. */
 function Aura({ best, n }: { best: Rarity; n: number }) {
   return (
     <div className="hx-aura" style={{ ["--hx-color" as string]: LOOK[best].color }} aria-hidden="true">
@@ -811,7 +814,7 @@ function Aura({ best, n }: { best: Rarity; n: number }) {
   );
 }
 
-const AURA_MS = 1100;
+
 
 export function Run({
   draws,
@@ -828,6 +831,11 @@ export function Run({
   const calm = reducedMotion();
   const [i, setI] = useState(0);
   const [aura, setAura] = useState(many && !calm);
+  // The approach ends on a screen full of the best colour. Without this the
+  // next frame is the reveal's dark water, which is a hard cut from full
+  // saturation to black — the one place a cut is felt as a fault rather than
+  // as an edit. The sheet carries that colour across the seam and dissolves.
+  const [seam, setSeam] = useState(false);
 
   // DRAW ORDER, not best-last. Genshin plays a ten in the order it was drawn
   // and re-sorts only the grid: the surprise lives in the sequence. The best
@@ -844,11 +852,27 @@ export function Run({
   useEffect(() => {
     if (!aura) return;
     impactMedium();
-    const t = window.setTimeout(() => setAura(false), AURA_MS);
+    const t = window.setTimeout(() => {
+      setAura(false);
+      setSeam(true);
+      window.setTimeout(() => setSeam(false), SEAM_MS);
+    }, APPROACH_MS);
     return () => window.clearTimeout(t);
   }, [aura]);
 
-  if (aura) return <Aura best={best} n={draws.length} />;
+  if (aura) {
+    // one colour per draw, BEST LAST — the run builds to it, and the ring
+    // flares in each one as it passes. This is a display order over a ledger
+    // that was already written, so it cannot touch odds or pity.
+    const order = [...draws].sort((a, b) => RANK[a.rarity] - RANK[b.rarity]);
+    return (
+      <Approach
+        colors={order.map((d) => LOOK[d.rarity].color)}
+        best={LOOK[best].color}
+        fallback={<Aura best={best} n={draws.length} />}
+      />
+    );
+  }
   if (i >= draws.length) return <Summary draws={draws} onClose={onClose} again={again} />;
 
   return (
@@ -862,6 +886,9 @@ export function Run({
         // Summary, which would be one prize in a grid built for five
         onDone={() => (many ? setI(i + 1) : onClose())}
       />
+      {seam && (
+        <div className="hx-seam" style={{ ["--hx-color" as string]: LOOK[best].color }} aria-hidden="true" />
+      )}
       {/* Load-bearing, not a nicety: without it a run is a trap — the only way
           out would be tapping through every reveal. */}
       {many && (

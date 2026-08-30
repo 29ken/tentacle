@@ -5315,6 +5315,46 @@ html[data-skin="deep"] .hx-gl {
   pointer-events: none;
 }
 
+/* ---- the approach: five orbs through the ring ---------------------------
+   The flood is the CUT. It has to be covering the frame at the instant the
+   opener's canvas is torn down and the reveal's is created, which is why it
+   is a DOM element and not a quad in the scene — nothing else can span two
+   WebGL contexts without a chance of one clear frame between them. */
+html[data-skin="deep"] .hx-approach {
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(120% 90% at 50% 45%, #0b1a2a 0%, #04080f 70%);
+}
+html[data-skin="deep"] .hx-flood {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 50% 50%, #fff 0%, var(--hx-color) 30%, transparent 72%),
+    var(--hx-color);
+  animation: hx-flood 750ms cubic-bezier(0.4, 0, 0.2, 1) both;
+  pointer-events: none;
+}
+/* the other half of the cut: the colour the approach ended on, dissolving off
+   the first reveal. Without it the seam is full saturation to black in one
+   frame, which reads as a fault rather than as an edit. */
+html[data-skin="deep"] .hx-seam {
+  position: fixed;
+  inset: 0;
+  z-index: 4;
+  background: var(--hx-color);
+  animation: hx-seam-out 520ms ease-out both;
+  pointer-events: none;
+}
+@keyframes hx-seam-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes hx-flood {
+  0% { opacity: 0; transform: scale(0.15); }
+  55% { opacity: 1; transform: scale(1.6); }
+  100% { opacity: 1; transform: scale(3); }
+}
+
 /* ---- the opening is TRAVEL ---------------------------------------------
    Three elements, all of them motion: the dive (the camera falls), the warp
    (the camera flies forward into the gate) and the cast (the gate leaves
@@ -5460,6 +5500,8 @@ html[data-skin="deep"] .hx-shock {
   html[data-skin="deep"] .hx-core,
   html[data-skin="deep"] .hx-beam,
   html[data-skin="deep"] .hx-summoner,
+  html[data-skin="deep"] .hx-flood,
+  html[data-skin="deep"] .hx-seam,
   html[data-skin="deep"] .hx-summoner-img,
   html[data-skin="deep"] .hx-mote,
   html[data-skin="deep"] .hx-sig i,
@@ -5469,6 +5511,8 @@ html[data-skin="deep"] .hx-shock {
   html[data-skin="deep"] .hx-cast,
   html[data-skin="deep"] .hx-shock,
   html[data-skin="deep"] .hx-summoner,
+  html[data-skin="deep"] .hx-flood,
+  html[data-skin="deep"] .hx-seam,
   html[data-skin="deep"] .hxb-bar-fill,
   html[data-skin="deep"] .hx-wash,
   html[data-skin="deep"] .hx-art,

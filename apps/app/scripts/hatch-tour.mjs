@@ -95,10 +95,11 @@ try {
 
   // a ×5, the aura, then straight to the grid
   await page.click(".hxb-draw.is-ten");
-  await page.waitForSelector(".hx-aura", { timeout: 5000 });
-  await page.waitForTimeout(350);
-  await shot("7-aura");
-  await page.waitForSelector(".hx-skipall", { timeout: 5000 });
+  // the opener is the 3D approach, with the CSS aura as its fallback
+  await page.waitForSelector(".hx-approach, .hx-aura", { timeout: 5000 });
+  await page.waitForTimeout(1400);
+  await shot("7-approach");
+  await page.waitForSelector(".hx-skipall", { timeout: 10_000 });
   await page.waitForTimeout(1200);
   await shot("8-reveal");
   await page.click(".hx-skipall");

@@ -58,7 +58,7 @@ const WATER = 0x04080f;
    Generated rather than shipped: three gradients cost nothing to draw once and
    save three network requests and three files that could go missing. */
 
-function glowTexture(): THREE.Texture {
+export function glowTexture(): THREE.Texture {
   const s = 128;
   const c = document.createElement("canvas");
   c.width = c.height = s;
