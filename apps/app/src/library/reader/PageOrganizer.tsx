@@ -21,12 +21,6 @@ interface Item {
   marks?: boolean;
 }
 
-interface Busy {
-  what: "export" | "save";
-  done: number;
-  total: number;
-}
-
 /** The page being carried: which one, and how big its tile was when it lifted. */
 interface Carry {
   key: string;
@@ -58,28 +52,25 @@ const identityItems = (pageCount: number): Item[] =>
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /**
- * The page organizer — the one place a scan's PAGES are handled.
+ * The page organizer — where a scan's PAGES are arranged.
  *
- * WHAT IT IS: a gallery of the document as it will come out. Hold a tile to drag it into a new
- * order; press Select to choose tiles and Duplicate, Delete or Crop them; then Export the
- * arrangement as a PDF (the share sheet) or Save it as a copy in the Library. The grid IS the
- * output — there is no separate "which pages?" step in front of either button, and no "export
- * selected" beside "export all": to leave pages out of the file, delete them here. One rule
- * instead of two overlapping ones.
+ * WHAT IT IS: a gallery of the sheet as the reader shows it. Hold a tile to drag it into a new
+ * order; press Select to choose tiles and Duplicate, Delete or Crop them. It is an EDITOR and
+ * nothing else: there is no export here (that is the reader's own "Export PDF…", which exports
+ * the sheet as arranged) and no permanent buttons along the bottom. Done is the way out, and
+ * Done with changes pending asks the one question that matters — keep them on this sheet, keep
+ * them as a copy, or throw them away.
  *
  * SELECTING IS A MODE, not the resting state. Browsing the pages and dragging them should not
- * turn every stray tap into a tick, and the actions that need a selection (duplicate / delete /
- * crop) only appear once there can be one. Cancel drops the selection; every action ends it.
+ * turn every stray tap into a tick, and the actions that need a selection only appear once
+ * there can be one. Cancel drops the selection; every action ends it.
  *
  * THE TILES CARRY THE MARKS. They are rendered through the same `drawMarksOnPage` the export
- * uses, so a tile is a small picture of the page with what is written on it — you can see
- * which pages you annotated without leaving the sheet. That is honest for both outputs: an
- * export burns the marks in (unless its switch says not to, which strips the tiles too), and a
- * saved copy carries them over as marks you can keep editing (`copyMarks.ts`).
+ * uses, so a tile is a small picture of the page with what is written on it.
  *
- * NON-DESTRUCTIVE. It never edits the open document — every output is a NEW file (shared, or
- * saved to the Library as a copy) so the original is always intact, and Reset puts the gallery
- * back to it.
+ * IT FOLLOWS THE SHEET. `pageCount` is the sheet's current page count; when the sheet changes
+ * underneath an open organizer (Restore original rebuilds it), the gallery is re-based on the
+ * new pages rather than left showing a document that no longer exists.
  *
  * Reorder is a hand-rolled pointer gesture (HTML5 drag-and-drop does not fire in WKWebView),
  * built the same way as the Library grid's (useFolderDrag):
@@ -100,32 +91,26 @@ export function PageOrganizer({
   markedPages,
   renderThumb,
   renderPreview,
-  initialExport = false,
   arranged = false,
-  onExport,
   onSaveCopy,
   onApply,
   onRestoreOriginal,
   onClose,
 }: {
+  /** How many pages the sheet currently shows. Changing it re-bases the gallery. */
   pageCount: number;
-  /** 1-based source pages carrying at least one mark — decides whether "Include annotations"
-   *  is offered on export (on a clean document the two outputs are identical). */
+  /** 1-based pages (of the sheet as shown) carrying at least one mark — decides whether a
+   *  duplicate needs the "with or without annotations?" question. */
   markedPages: ReadonlySet<number>;
-  /** A thumbnail of source page `n`, cut to `crop`, with its marks drawn when `marks` is true. */
+  /** A thumbnail of page `n` (of the sheet as shown), cut to `crop`, marks drawn when `marks`. */
   renderThumb: (n: number, crop: PageCrop | undefined, marks: boolean) => Promise<string | null>;
-  /** A larger picture of source page `n`, for the crop editor. */
+  /** A larger picture of page `n`, for the crop editor. */
   renderPreview: (n: number) => Promise<string | null>;
-  /** Open with the export sheet already raised — the ⚙ menu's "Export PDF…" and the dock's ↗. */
-  initialExport?: boolean;
-  /** Export the plan to the OS share sheet, with or without the marks. Resolves with a status
-   *  line, THROWS on failure (the sheet stays up so the export can be retried). */
-  onExport: (plan: PageOp[], marks: boolean, onProgress: (done: number, total: number) => void) => Promise<string>;
-  /** Save the plan as a new Library document. Resolves with a status line, throws on failure. */
-  onSaveCopy: (plan: PageOp[], onProgress: (done: number, total: number) => void) => Promise<string>;
   /** Whether this sheet is ALREADY arranged — the gallery is then the arrangement, not the scan. */
   arranged?: boolean;
-  /** Keep this arrangement for the sheet itself. Synchronous: no file is written (see
+  /** Keep the arrangement as a NEW Library document. Resolves with a status line, throws on failure. */
+  onSaveCopy: (plan: PageOp[], onProgress: (done: number, total: number) => void) => Promise<string>;
+  /** Keep the arrangement for this sheet itself. Synchronous: no file is written (see
    *  `reader/pagePlan.ts`), so it either takes effect or reports why not. */
   onApply: (plan: PageOp[]) => string;
   /** Drop the arrangement entirely — the scan as it came in. Only offered when there is one. */
@@ -138,17 +123,19 @@ export function PageOrganizer({
   const [thumbs, setThumbs] = useState<Map<string, string>>(new Map());
   const [carry, setCarry] = useState<Carry | null>(null);
   const [status, setStatus] = useState<string | null>(null);
-  const [busy, setBusy] = useState<Busy | null>(null);
-  const [exportOpen, setExportOpen] = useState(initialExport);
-  const [exportError, setExportError] = useState<string | null>(null);
-  /** Whether an export gets the marks. Starts ON: the export has always been the marked PDF. */
-  const [withMarks, setWithMarks] = useState(true);
+  /** A copy being written — the one output here that takes time. */
+  const [busy, setBusy] = useState<{ done: number; total: number } | null>(null);
   const [cropping, setCropping] = useState(false);
   /** Whether the "duplicate with or without your annotations?" chooser is up. */
   const [duplicating, setDuplicating] = useState(false);
+  /** Whether the "Save changes?" sheet is up — Done, with something to decide. */
+  const [closing, setClosing] = useState(false);
+  const [closeError, setCloseError] = useState<string | null>(null);
   const keySeq = useRef(pageCount + 1);
   /** Tiles already attempted (page + crop + mode), so a paused sweep resumes instead of starting over. */
   const attempted = useRef<Set<string>>(new Set());
+  /** The page count the gallery was last built from — see the re-base effect. */
+  const basedOn = useRef(pageCount);
 
   // Gesture state lives in refs: the document-level listeners are installed once per press
   // and must always see the live gesture without re-subscribing on every render.
@@ -161,18 +148,35 @@ export function PageOrganizer({
   const gridEl = useRef<HTMLDivElement | null>(null);
   const ghostEl = useRef<HTMLDivElement | null>(null);
 
-  // The tiles show the marks — except while the export sheet is up with its switch off, when
-  // they show the clean pages the file will contain. Either way a tile is a picture of the output.
-  const tileMarks = exportOpen ? withMarks : true;
   const changed =
     items.length !== pageCount || items.some((it, i) => it.src !== i + 1 || !!it.crop || it.marks === false);
-  const anyMarked = items.some((it) => markedPages.has(it.src) && it.marks !== false);
   const selCount = selected.size;
+  const allSelected = items.length > 0 && selCount === items.length;
   /** Whether anything ticked actually HAS markings — the duplicate chooser is noise otherwise. */
   const selectedMarked = items.some((it) => selected.has(it.key) && markedPages.has(it.src) && it.marks !== false);
-  /** Whether THIS tile is drawn with its marks: both the sheet-wide choice and the page's own. */
-  const itemMarks = (it: Item): boolean => tileMarks && it.marks !== false;
-  const allSelected = items.length > 0 && selCount === items.length;
+  /** Whether THIS tile is drawn with its marks. */
+  const itemMarks = (it: Item): boolean => it.marks !== false;
+
+  /**
+   * Start over from the sheet as it now is.
+   *
+   * Used when the sheet changes underneath the gallery (Restore original rebuilds the reader
+   * with the original pages while this stays open). Every tile is a picture of a page of the
+   * OLD sheet, so the pictures go too — they are re-rendered against the new one.
+   */
+  const rebase = (count: number): void => {
+    basedOn.current = count;
+    setItems(identityItems(count));
+    keySeq.current = count + 1;
+    attempted.current = new Set();
+    setThumbs(new Map());
+    setSelecting(false);
+    setSelected(new Set());
+  };
+  useEffect(() => {
+    if (basedOn.current !== pageCount) rebase(pageCount);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pageCount]);
 
   /**
    * One thumbnail per distinct (page, crop, mode), in gallery order, one at a time — the render
@@ -180,11 +184,9 @@ export function PageOrganizer({
    * would fight the reader for the same pdf.js page objects. A duplicate shares its source's
    * picture. Tiles show their page number until their picture lands.
    *
-   * IT STANDS DOWN WHILE AN OUTPUT RUNS. Both go through pdf.js on the one main thread, and the
-   * export is the thing the user is now waiting on. Depending on `busy` cancels the sweep on the
-   * way in and resumes it — from where it stopped — afterwards. It follows the marks switch the
-   * same way: a tile whose picture for the new mode has not landed shows its page number rather
-   * than the OTHER mode's picture, because a marked tile under a clean export is a lie.
+   * IT STANDS DOWN WHILE A COPY IS WRITTEN. Both go through pdf.js on the one main thread, and
+   * the copy is the thing the user is now waiting on. Depending on `busy` cancels the sweep on
+   * the way in and resumes it — from where it stopped — afterwards.
    */
   useEffect(() => {
     if (busy) return;
@@ -206,7 +208,7 @@ export function PageOrganizer({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, busy, tileMarks]);
+  }, [items, busy]);
 
   // --- selection ---------------------------------------------------------------
 
@@ -491,31 +493,9 @@ export function PageOrganizer({
 
   const reset = (): void => {
     setItems(identityItems(pageCount));
+    keySeq.current = pageCount + 1;
     endSelect();
     setStatus(null);
-  };
-
-  /**
-   * Keep this arrangement for the sheet itself: from now on it opens like this.
-   *
-   * The gallery then becomes the new "as it is" — the items are re-based on the arrangement
-   * that was just applied, so `changed` goes quiet and a second Save has nothing to do.
-   */
-  const applyToSheet = (): void => {
-    const msg = onApply(plan());
-    setItems(identityItems(items.length));
-    keySeq.current = items.length + 1;
-    attempted.current = new Set();
-    setThumbs(new Map());
-    endSelect();
-    setStatus(msg);
-  };
-
-  /** Put the sheet back to the pages as they were scanned. */
-  const restore = (): void => {
-    const msg = onRestoreOriginal();
-    endSelect();
-    setStatus(msg);
   };
 
   const plan = (): PageOp[] =>
@@ -526,44 +506,49 @@ export function PageOrganizer({
       return p;
     });
 
-  // --- outputs -----------------------------------------------------------------------
+  // --- leaving -----------------------------------------------------------------------
 
-  const runExport = async (): Promise<void> => {
+  /** Done: nothing pending closes straight away; changes pending ask what to do with them. */
+  const done = (): void => {
+    if (changed) {
+      setCloseError(null);
+      setClosing(true);
+    } else onClose();
+  };
+
+  /** "Save": this sheet opens with these pages from now on. Synchronous, then gone. */
+  const saveToSheet = (): void => {
+    onApply(plan());
+    onClose();
+  };
+
+  /** "Save as a copy": a new Library document, this sheet untouched. */
+  const saveAsCopy = async (): Promise<void> => {
     if (busy) return;
-    setExportError(null);
-    setStatus(null);
-    setBusy({ what: "export", done: 0, total: items.length });
+    setCloseError(null);
+    setBusy({ done: 0, total: items.length });
     try {
-      const msg = await onExport(plan(), withMarks, (done, total) => setBusy({ what: "export", done, total }));
-      setExportOpen(false); // the file has been handed to the share sheet; the sheet's work is done
-      setStatus(msg);
+      await onSaveCopy(plan(), (done, total) => setBusy({ done, total }));
+      onClose();
     } catch (err) {
-      // Stay open on failure: the likeliest next move is to retry rather than start again.
-      setExportError(err instanceof Error ? `Export failed: ${err.message}` : "Export failed");
+      setCloseError(err instanceof Error ? `Couldn’t save the copy: ${err.message}` : "Couldn’t save the copy");
     } finally {
       setBusy(null);
     }
   };
 
-  const runSave = async (): Promise<void> => {
-    if (busy) return;
-    setStatus(null);
-    setBusy({ what: "save", done: 0, total: items.length });
-    try {
-      setStatus(await onSaveCopy(plan(), (done, total) => setBusy({ what: "save", done, total })));
-    } catch (err) {
-      setStatus(err instanceof Error ? `Failed: ${err.message}` : "Couldn’t save the copy");
-    } finally {
-      setBusy(null);
-    }
+  /** Put the sheet back to the pages as they were scanned. The gallery re-bases via `pageCount`. */
+  const restore = (): void => {
+    setStatus(onRestoreOriginal());
+    endSelect();
   };
 
   const firstSelected = items.find((it) => selected.has(it.key));
   const carriedIdx = carry ? items.findIndex((it) => it.key === carry.key) : -1;
   const carried = carriedIdx >= 0 ? items[carriedIdx] : null;
   const carriedUrl = carried ? thumbs.get(thumbKey(carried.src, carried.crop, itemMarks(carried))) : undefined;
-  const exportLabel =
-    busy?.what === "export" ? `Exporting ${busy.done}/${busy.total}…` : `Export ${plural(items.length, "page")}`;
+  // The bar along the bottom exists only while it has something to say.
+  const barContent = selecting ? "select" : changed ? "reset" : arranged ? "restore" : null;
 
   return createPortal(
     <div style={sheetStyle}>
@@ -584,7 +569,7 @@ export function PageOrganizer({
           </>
         ) : (
           <>
-            <button style={ghostBtnStyle} onClick={onClose} disabled={!!busy} aria-label="Close">
+            <button style={ghostBtnStyle} onClick={done} disabled={!!busy} aria-label="Done">
               Done
             </button>
             <span style={headerTitleStyle}>Organize pages</span>
@@ -653,107 +638,71 @@ export function PageOrganizer({
         </div>
       )}
 
-      <div style={actionsStyle}>
-        {selecting ? (
-          <>
-            <button style={actionBtnStyle} disabled={selCount === 0 || !!busy} onClick={duplicateSelected}>
-              Duplicate{selCount > 0 ? ` (${selCount})` : ""}
-            </button>
-            <button style={actionBtnStyle} disabled={selCount === 0 || !!busy} onClick={deleteSelected}>
-              Delete{selCount > 0 ? ` (${selCount})` : ""}
-            </button>
-            <button style={actionBtnStyle} disabled={selCount === 0 || !!busy} onClick={() => setCropping(true)}>
-              Crop{selCount > 0 ? ` (${selCount})` : ""}
-            </button>
-          </>
-        ) : (
-          <>
-            {/* One step back at a time: first undo what was just done here, then — on a sheet
-                that is already arranged — offer the pages as they were scanned. */}
-            {changed ? (
-              <button style={actionBtnStyle} disabled={!!busy} onClick={reset}>
-                Reset
+      {barContent && (
+        <div style={actionsStyle}>
+          {barContent === "select" && (
+            <>
+              <button style={actionBtnStyle} disabled={selCount === 0 || !!busy} onClick={duplicateSelected}>
+                Duplicate{selCount > 0 ? ` (${selCount})` : ""}
               </button>
-            ) : arranged ? (
-              <button style={actionBtnStyle} disabled={!!busy} onClick={restore}>
-                Restore original
+              <button style={actionBtnStyle} disabled={selCount === 0 || !!busy} onClick={deleteSelected}>
+                Delete{selCount > 0 ? ` (${selCount})` : ""}
               </button>
-            ) : null}
-            <button
-              style={{ ...actionBtnStyle, marginLeft: "auto" }}
-              disabled={!!busy}
-              onClick={() => {
-                setExportError(null);
-                setExportOpen(true);
-              }}
-            >
-              Export PDF…
+              <button style={actionBtnStyle} disabled={selCount === 0 || !!busy} onClick={() => setCropping(true)}>
+                Crop{selCount > 0 ? ` (${selCount})` : ""}
+              </button>
+            </>
+          )}
+          {barContent === "reset" && (
+            <button style={actionBtnStyle} disabled={!!busy} onClick={reset}>
+              Reset
             </button>
-            <button style={actionBtnStyle} disabled={!!busy} onClick={() => void runSave()}>
-              {busy?.what === "save" ? `Saving ${busy.done}/${busy.total}` : "Save a copy"}
+          )}
+          {barContent === "restore" && (
+            <button style={actionBtnStyle} disabled={!!busy} onClick={restore}>
+              Restore original
             </button>
-            {/* The one that changes the sheet you are reading. It writes no file — the pages of
-                the scan are untouched and this is reversible — so it needs no progress and no
-                confirmation, only a clear name. */}
-            <button style={primaryBtnStyle} disabled={!!busy || !changed} onClick={applyToSheet}>
-              Save to this sheet
-            </button>
-          </>
-        )}
-      </div>
+          )}
+        </div>
+      )}
 
       {status && <p style={statusStyle}>{status}</p>}
 
-      {/* The export sheet: the one output choice, then the button. It sits over the gallery
-          rather than replacing it, so the pages going into the file stay in view. */}
-      {exportOpen && (
+      {/* Done with changes pending. Three honest outcomes, and a way back. "Save" changes
+          nothing on disk — the arrangement is kept beside the scan and is reversible — so it
+          needs no confirmation of its own; the question is only which of the three. */}
+      {closing && (
         <>
-          <div style={scrimStyle} onClick={() => !busy && setExportOpen(false)} />
-          <div style={sheetPanelStyle} role="dialog" aria-label="Export PDF">
+          <div style={scrimStyle} onClick={() => !busy && setClosing(false)} />
+          <div style={sheetPanelStyle} role="dialog" aria-label="Save changes">
             <div style={sheetHeadStyle}>
-              <span style={sheetTitleStyle}>Export PDF</span>
-              <span style={headerHintStyle}>
-                {plural(items.length, "page")}
-                {changed ? ", as arranged" : ""}
-              </span>
+              <span style={sheetTitleStyle}>Save changes?</span>
+              <span style={headerHintStyle}>{plural(items.length, "page")}</span>
             </div>
-            {anyMarked && (
-              <div style={optionRowStyle}>
-                <div style={optionTextStyle}>
-                  <span style={optionLabelStyle}>Include annotations</span>
-                  <span style={optionHintStyle}>
-                    {withMarks
-                      ? "Your pen, highlighter, stamps and text are burned into the pages."
-                      : "Pages only — the clean scan, nothing drawn on it."}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={withMarks}
-                  aria-label="Include annotations"
-                  disabled={!!busy}
-                  style={switchStyle(withMarks)}
-                  onClick={() => setWithMarks((v) => !v)}
-                >
-                  <span style={switchKnobStyle(withMarks)} />
-                </button>
-              </div>
-            )}
-            {exportError && <p style={errorStyle}>{exportError}</p>}
-            <button style={sheetPrimaryStyle} disabled={!!busy} onClick={() => void runExport()}>
-              {exportLabel}
+            <p style={optionHintStyle}>
+              This sheet will open with these pages from now on. The scan itself is not changed, and
+              you can restore the original pages at any time.
+            </p>
+            {closeError && <p style={errorStyle}>{closeError}</p>}
+            <button style={sheetPrimaryStyle} disabled={!!busy} onClick={saveToSheet}>
+              Save
             </button>
-            <button style={sheetCancelStyle} disabled={!!busy} onClick={() => setExportOpen(false)}>
-              Cancel
+            <button style={sheetSecondaryStyle} disabled={!!busy} onClick={() => void saveAsCopy()}>
+              {busy ? `Saving copy ${busy.done}/${busy.total}…` : "Save as a copy"}
+            </button>
+            <button style={sheetDestructiveStyle} disabled={!!busy} onClick={onClose}>
+              Discard changes
+            </button>
+            <button style={sheetCancelStyle} disabled={!!busy} onClick={() => setClosing(false)}>
+              Keep editing
             </button>
           </div>
         </>
       )}
 
       {/* "Duplicate this page" is two different requests when the page has ink on it, and only
-          the player knows which — so ask, in the same bottom sheet the export uses. Never shown
-          for pages with nothing written on them: there both answers are the same page. */}
+          the player knows which — so ask, in the same bottom sheet. Never shown for pages with
+          nothing written on them: there both answers are the same page. */}
       {duplicating && (
         <>
           <div style={scrimStyle} onClick={() => setDuplicating(false)} />
@@ -968,13 +917,6 @@ const actionBtnStyle: CSSProperties = {
   cursor: "pointer",
 };
 
-const primaryBtnStyle: CSSProperties = {
-  ...actionBtnStyle,
-  border: "none",
-  background: "#4c9aff",
-  fontWeight: 600,
-};
-
 const ghostBtnStyle: CSSProperties = {
   padding: "6px 10px",
   borderRadius: 8,
@@ -1023,52 +965,7 @@ const sheetHeadStyle: CSSProperties = {
 
 const sheetTitleStyle: CSSProperties = { fontWeight: 600, fontSize: 16 };
 
-const optionRowStyle: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: 12,
-  padding: "6px 0",
-};
-
-const optionTextStyle: CSSProperties = {
-  flex: "1 1 auto",
-  display: "flex",
-  flexDirection: "column",
-  gap: 2,
-  minWidth: 0,
-};
-
-const optionLabelStyle: CSSProperties = { fontSize: 15, fontWeight: 600 };
-
-const optionHintStyle: CSSProperties = { fontSize: 12, color: "rgba(255,255,255,.45)" };
-
-// An iOS-shaped switch, in the sheet's own accent: the row reads as a setting, and the
-// system control is the one every user already knows how to flip.
-const switchStyle = (on: boolean): CSSProperties => ({
-  flex: "0 0 auto",
-  position: "relative",
-  width: 51,
-  height: 31,
-  padding: 0,
-  borderRadius: 16,
-  border: "none",
-  background: on ? "#4c9aff" : "rgba(255,255,255,.22)",
-  cursor: "pointer",
-  transition: "background .18s",
-});
-
-const switchKnobStyle = (on: boolean): CSSProperties => ({
-  position: "absolute",
-  top: 2,
-  left: 2,
-  width: 27,
-  height: 27,
-  borderRadius: "50%",
-  background: "#fff",
-  boxShadow: "0 2px 4px rgba(0,0,0,.35)",
-  translate: on ? "20px 0" : "0 0",
-  transition: "translate .18s",
-});
+const optionHintStyle: CSSProperties = { margin: 0, fontSize: 13, color: "rgba(255,255,255,.55)" };
 
 const sheetPrimaryStyle: CSSProperties = {
   padding: "12px 14px",
@@ -1089,6 +986,19 @@ const sheetSecondaryStyle: CSSProperties = {
   border: "1px solid rgba(255,255,255,.25)",
   background: "transparent",
   color: "#fff",
+  fontSize: 15,
+  fontWeight: 600,
+  cursor: "pointer",
+};
+
+// Throwing the changes away: same shape as the others so it is as easy to hit, red so it is
+// never hit by mistake for "Save".
+const sheetDestructiveStyle: CSSProperties = {
+  padding: "12px 14px",
+  borderRadius: 10,
+  border: "1px solid rgba(255,120,110,.4)",
+  background: "transparent",
+  color: "#ff9a94",
   fontSize: 15,
   fontWeight: 600,
   cursor: "pointer",

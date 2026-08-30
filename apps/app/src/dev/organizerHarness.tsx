@@ -18,14 +18,10 @@ const PAGES = Number(params.get("pages") ?? 24);
 
 declare global {
   interface Window {
-    /** The last plan the organizer asked to output — its page order, as the probe reads it back. */
+    /** The last plan the organizer asked to keep — its page order, as the probe reads it back. */
     __organizerOps?: PageOp[];
-    /** …and what it was for: an export (with/without marks), a copy, or the sheet itself. */
-    __organizerOutput?:
-      | { kind: "export"; marks: boolean }
-      | { kind: "copy" }
-      | { kind: "apply" }
-      | { kind: "restore" };
+    /** …and what it was for: a copy, the sheet itself, or the original pages. */
+    __organizerOutput?: { kind: "copy" } | { kind: "apply" } | { kind: "restore" };
   }
 }
 
@@ -61,11 +57,6 @@ createRoot(document.getElementById("root")!).render(
       markedPages={new Set()}
       renderThumb={async (n) => thumb(n)}
       renderPreview={async (n) => thumb(n)}
-      onExport={async (plan, marks) => {
-        window.__organizerOps = plan;
-        window.__organizerOutput = { kind: "export", marks };
-        return `harness: exported ${plan.length} pages`;
-      }}
       onSaveCopy={async (plan) => {
         window.__organizerOps = plan;
         window.__organizerOutput = { kind: "copy" };
