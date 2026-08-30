@@ -8,82 +8,88 @@
  * undoes the lazy chunking the whole reveal depends on.
  *
  * So the geometry lives here, free of any import, and both sides read it.
- * Retune the camera or the orb speed and the flood retimes itself.
+ * Retune the flight and the flood retimes itself.
  */
 
 /** Where the ring hangs. */
 export const RING_Z = -15;
+
 /**
- * THE FLIGHT ACCELERATES. Distance travelled is A·t^P rather than S·t, so the
+ * THE FLIGHT ACCELERATES. Distance travelled is A*t^P rather than S*t, so the
  * orbs drift out of the lens, gather, and are hauling by the time they come
  * back at it — constant velocity is the one thing that never reads as fast,
  * because there is nothing to compare the speed against.
  *
- * A power law is chosen over an eased curve for one reason: it INVERTS in
- * closed form, so the exact instant each orb reaches the lens is still a
- * formula rather than a search, and the DOM's flood can be timed off it.
+ * A power law rather than an eased curve for one specific reason: it INVERTS
+ * in closed form, so the exact instant each orb reaches the lens is still a
+ * formula, and the DOM's flood is timed off the scene's own geometry rather
+ * than a hand-typed guess that drifts the moment either side is retuned.
  */
-export const ORB_P = 1.45;
-export const ORB_A = 15.3;
+export const ORB_P = 1.35;
+export const ORB_A = 12.62;
 
 /** How far an orb has travelled at time `t`, in world units. */
 export const travelled = (t: number): number => ORB_A * Math.pow(Math.max(0, t), ORB_P);
-/** Where the camera ends up: past the ring, past the flight, facing back.
- *  Deeper than it was, because the chase needed somewhere to happen — the
- *  camera now travels most of this distance with the orbs before overtaking
- *  them, and a short tunnel gave it nowhere to do that. */
-export const CAM_Z = -64;
+
+/**
+ * THE ORBS DO NOT FLY STRAIGHT. Five lights running down five parallel lines
+ * is the motion of a diagram, and nothing in water does it. Each spirals
+ * around the axis as it goes — the whole formation turning while its radius
+ * closes — so every path is a curve that banks rather than a rail.
+ *
+ * SPIN is how far the formation rotates across the flight, in radians.
+ */
+export const ORB_SPIN = 2.4;
+/** How wide the formation starts, before it closes onto the lens axis. */
+export const ORB_RADIUS = 1.6;
+
+/** Where the camera ends up: past the ring, past the flight, facing back. */
+export const CAM_Z = -90;
 /** Spawn: behind the lens, staggered, so they arrive one at a time. */
 export const ORB_Z0 = 16;
-/** Wider than it was: acceleration bunches the arrivals, and five hits inside
- *  a third of a second is one smear rather than five events. */
-export const ORB_GAP = 4.5;
-
-/**
- * THE CAMERA IS ONE MOVE, NOT TWO.
- *
- * It used to be a lerp to a side station followed by a lerp to a far one,
- * each smoothstepped. Smoothstep ends at zero velocity and begins at zero
- * velocity, so the two segments met at a dead stop: the camera visibly halted
- * in mid-flight and set off again, which is the whole of why it read as
- * rigid. There is now a single eased parameter driving a single spline
- * through every waypoint, so velocity is continuous by construction and there
- * is no junction left to stop at.
- *
- * AND IT CHASES THE ORBS, NOT A FIXED PATH. Flying a set curve down the
- * tunnel meant the camera raced ahead of a flight that was itself
- * accelerating: by a third of the way in it was past every orb and the frame
- * was empty water. Its depth is now derived FROM the pack — it rides a fixed
- * distance behind the trailing orb, so it stays with them however the flight
- * is retuned — and only the slingshot at the end is on a clock.
- */
+export const ORB_GAP = 5;
+/** Where the camera starts, and where the orbs first pass it. */
 export const HOME_Z = 9;
-/** How far BEHIND the trailing orb the camera rides while chasing. Closer
- *  than it was, so the pack fills more of the frame than the empty water
- *  around it. */
-export const TRAIL = 20;
-/**
- * How far off the axis it swings for three-quarter view.
- *
- * SMALL, and it has to be. The camera aims down the tunnel while sitting off
- * to one side, so every orb is at a WIDER angle from the view axis than the
- * aim point is — the nearer the orb, the wider. At eleven units off-axis the
- * trailing orb sat 12 degrees out in a frame with 18 degrees of horizontal
- * half-angle, which is what pinned the whole pack against the left edge with
- * half the screen empty. Six keeps the spread inside the frame.
- */
-export const LAT_X = 5;
-export const LAT_Y = 1.6;
-/** How far ahead of the leading orb the camera looks while chasing. Far, for
- *  the same reason: a near aim point swings the view sideways. */
-export const AIM_AHEAD = 20;
 
-/** It sits still while they stream past it, then falls in behind them. */
-export const CHASE_AT = 0.55;
-export const CHASE_DUR = 1.5;
-/** The slingshot: it closes, passes the whole flight and comes about. */
-export const RUSH_AT = 2.45;
-export const RUSH_DUR = 0.6;
+/**
+ * THE CAMERA ORBITS. It does not cut to the front, and it does not take a
+ * straight line to get there: it swings a half-circle around the flight over
+ * four and a half seconds and arrives ahead of them, facing back.
+ *
+ * The azimuth is the SUM OF THREE OVERLAPPING EASES rather than one. A single
+ * ease accelerates once and decelerates once, which is the motion of a
+ * mechanism; an operator finds a move in stages, easing off and picking it up
+ * again. Three beats give three accelerations and three settles, and because
+ * they OVERLAP the angular rate dips between them without ever reaching zero
+ * — a slow-down, never a stop. A stop between two eased segments is precisely
+ * what read as rigid before.
+ *
+ * Each entry is [start, duration, share of the half-turn].
+ */
+export const AZIMUTH_BEATS: readonly (readonly [number, number, number])[] = [
+  [0.7, 1.6, 0.22],
+  [1.9, 1.6, 0.34],
+  [3.1, 1.5, 0.44],
+];
+
+/** Orbit radius and height, each on their own beats, so the arc is a curve in
+ *  three dimensions rather than a flat turntable — and so the camera is
+ *  changing speed in one axis while it eases in another, which is what stops
+ *  the whole move from breathing in unison. */
+export const ORBIT_R0 = 30;
+export const RADIUS_BEATS: readonly (readonly [number, number, number])[] = [
+  [1.2, 1.5, -8],
+  [3.0, 1.6, 6],
+];
+export const HEIGHT_BEATS: readonly (readonly [number, number, number])[] = [
+  [1.0, 1.8, 5],
+  [3.2, 1.6, -6.5],
+];
+
+/** The last push: it leaves the orbit and settles onto the axis at the front,
+ *  arriving just before the first orb does. */
+export const SETTLE_AT = 3.9;
+export const SETTLE_DUR = 0.85;
 
 /** When orb `i` reaches the camera, in seconds — the inverse of `travelled`. */
 export const hitAt = (i: number): number =>

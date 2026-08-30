@@ -22,8 +22,9 @@ export function prewarmApproach(): void {
   if (!warm) warm = import("./three/orbScene.ts");
 }
 
-/** How long the flood takes to own the frame. Matches hx-flood in deep.css. */
-const FLOOD_MS = 520;
+/** How long the flood takes to own the frame. Matches hx-flood in deep.css.
+ *  500 rather than 520 so the whole opener lands on six seconds exactly. */
+const FLOOD_MS = 500;
 /**
  * The flood starts the instant the LAST orb reaches the lens — a moment the
  * scene's own geometry decides, so it is imported rather than guessed. Tuning
