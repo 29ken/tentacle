@@ -42,7 +42,7 @@
  */
 import * as THREE from "three";
 import { createStage } from "./stage.ts";
-import { glowTexture } from "./gateScene.ts";
+import { glowTexture, ringTexture } from "./gateScene.ts";
 import { decayTrauma, shakeAt } from "./trauma.ts";
 import { Track, Vec3Track } from "./keyframe.ts";
 import {
@@ -76,11 +76,15 @@ export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
   if (!stage) return null;
   const { scene, camera } = stage;
   const glow = glowTexture();
+  // shared with gateScene: irregular studs and shimmer around the
+  // circumference, so the ring reads as a magic circle rather than a hoop
+  const rings = ringTexture();
   const colors = opts.colors.map((c) => new THREE.Color(c));
   const best = colors[colors.length - 1] ?? NEUTRAL;
 
   /* the ring they thread */
   const ringMat = new THREE.MeshBasicMaterial({
+    map: rings,
     color: NEUTRAL.clone(),
     transparent: true,
     opacity: 0.55,
@@ -92,6 +96,7 @@ export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
   for (let i = 0; i < 4; i++) {
     const m = new THREE.Mesh(new THREE.TorusGeometry(2.4 + i * 0.5, 0.03, 10, 200), ringMat);
     m.position.z = -i * 0.5;
+    m.rotation.z = ((i * 0.4142135624) % 1) * Math.PI * 2; // phase-shifts the shared texture per ring
     ring.add(m);
   }
   ring.position.z = RING_Z;
@@ -121,6 +126,7 @@ export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
      was never what sold the tunnel; the camera never being broadside to it
      is what does. */
   const tubeMat = new THREE.MeshBasicMaterial({
+    map: rings,
     color: NEUTRAL.clone(),
     transparent: true,
     opacity: 0.15,
@@ -136,6 +142,7 @@ export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
     m.scale.setScalar(2.4 + ((i * 0.618) % 1) * 2.2);
     m.rotation.x = (((i * 0.7548) % 1) - 0.5) * 0.3;
     m.rotation.y = (((i * 0.5698) % 1) - 0.5) * 0.26;
+    m.rotation.z = ((i * 0.4142135624) % 1) * Math.PI * 2;
     scene.add(m);
   }
 

@@ -667,7 +667,9 @@ export function Reveal({
               <i />
             </div>
           )}
-          <div className="hx-summoner">
+          <div
+            className={`hx-summoner is-${draw.rarity}${phase === "open" || phase === "rise" ? " is-reacting" : ""}`}
+          >
             <InkyImage className="hx-summoner-img" src={mine.src} parts={mine.parts} />
             {/* THE CAST. He does not merely stand there while a gate appears
                 around him: at the turn of the charge a ring leaves him and

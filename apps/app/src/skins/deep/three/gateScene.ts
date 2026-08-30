@@ -95,7 +95,42 @@ export function glowTexture(): THREE.Texture {
   const c = document.createElement("canvas");
   c.width = c.height = s;
   const g = c.getContext("2d")!;
-  const grad = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+  const mid = s / 2;
+
+  // DIFFRACTION SPIKES, drawn BEFORE the radial falloff so the falloff still
+  // governs the overall silhouette. This is the single biggest differentiator
+  // between a "cheap" light and an "expensive" one: an expensive one has a
+  // sharp hot core throwing a few bright spikes outward, not a uniformly soft
+  // blob all the way to the centre. Six thin wedges, alternating long/short —
+  // a hexagonal lens iris, not a perfect star, which is what real aperture
+  // blades produce and a symmetric N-pointed star does not.
+  g.save();
+  g.translate(mid, mid);
+  const SPIKES = 6;
+  for (let i = 0; i < SPIKES; i++) {
+    const len = i % 2 === 0 ? mid * 0.98 : mid * 0.62;
+    const half = i % 2 === 0 ? 0.028 : 0.016;
+    g.save();
+    g.rotate((i / SPIKES) * Math.PI * 2);
+    const grad = g.createLinearGradient(0, 0, len, 0);
+    grad.addColorStop(0, "rgba(255,255,255,0.9)");
+    grad.addColorStop(0.35, "rgba(255,255,255,0.22)");
+    grad.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = grad;
+    g.beginPath();
+    g.moveTo(0, 0);
+    g.lineTo(len, -len * half);
+    g.lineTo(len, len * half);
+    g.closePath();
+    g.fill();
+    g.restore();
+  }
+  g.restore();
+
+  // the radial core, composited OVER the spikes with "lighter" so the centre
+  // stays a clean hot point rather than showing the wedges' seams
+  g.globalCompositeOperation = "lighter";
+  const grad = g.createRadialGradient(mid, mid, 0, mid, mid, mid);
   // more stops than the falloff strictly needs: each one is a place the
   // interpolation is re-anchored, so the ramp stays smooth at this size
   grad.addColorStop(0, "rgba(255,255,255,1)");
@@ -106,6 +141,8 @@ export function glowTexture(): THREE.Texture {
   grad.addColorStop(1, "rgba(255,255,255,0)");
   g.fillStyle = grad;
   g.fillRect(0, 0, s, s);
+  g.globalCompositeOperation = "source-over";
+
   const img = g.getImageData(0, 0, s, s);
   const px = img.data;
   for (let i = 3; i < px.length; i += 4) {
@@ -114,6 +151,57 @@ export function glowTexture(): THREE.Texture {
   g.putImageData(img, 0, 0);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.magFilter = THREE.LinearFilter;
+  t.generateMipmaps = true;
+  return t;
+}
+
+/**
+ * A tileable strip of brightness variation for a ring's circumference — the
+ * thing that turns a torus into a "magic circle" rather than a hoop. Several
+ * bright studs at irregular spacing (not evenly divided, which would read as
+ * a gear) plus fine high-frequency shimmer, all built from SUMMED SINES AT
+ * INTEGER MULTIPLES of the base frequency, which is what guarantees the
+ * pattern tiles with no seam: every term completes a whole number of cycles
+ * across the strip's width by construction, so wrapping it around a torus's
+ * circumference (wrapS = RepeatWrapping) never shows a join.
+ */
+export function ringTexture(): THREE.Texture {
+  const w = 1024;
+  const h = 32;
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const g = c.getContext("2d")!;
+  const img = g.createImageData(w, h);
+  for (let x = 0; x < w; x++) {
+    const u = (x / w) * Math.PI * 2;
+    // irregular stud spacing: three different integer frequencies, so the
+    // peaks never land evenly and never repeat inside one lap
+    let v =
+      0.32 +
+      0.22 * Math.max(0, Math.sin(u * 3 + 0.4)) ** 6 +
+      0.18 * Math.max(0, Math.sin(u * 5 - 1.1)) ** 8 +
+      0.14 * Math.max(0, Math.sin(u * 8 + 2.3)) ** 10 +
+      0.06 * Math.sin(u * 37); // fine shimmer, still an integer multiple
+    v = Math.max(0.08, Math.min(1, v));
+    const b = Math.round(v * 255);
+    // UNIFORM down the tube axis, deliberately: a torus's cross-section is a
+    // full loop with no edge to fade toward — v=0 and v=1 are the same
+    // point — so every row gets the same value rather than a fade that would
+    // only make sense on a flat ribbon.
+    for (let y = 0; y < h; y++) {
+      const i = (y * w + x) * 4;
+      img.data[i] = img.data[i + 1] = img.data[i + 2] = 255;
+      img.data[i + 3] = b;
+    }
+  }
+  g.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = THREE.RepeatWrapping;
+  t.wrapT = THREE.RepeatWrapping;
   t.minFilter = THREE.LinearMipmapLinearFilter;
   t.magFilter = THREE.LinearFilter;
   t.generateMipmaps = true;
@@ -210,9 +298,16 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
   scene.background = null;
   const tier = new THREE.Color(opts.color);
   const glow = glowTexture();
+  // ONE ring texture, shared by every torus in this scene: irregular studs
+  // and fine shimmer around the circumference, the thing that turns a hoop
+  // into a magic circle instead of a wireframe silhouette. Materials still
+  // stay per-group (tunnel vs gate) so their opacity/colour tell can differ,
+  // but they all sample the same 1024x32 canvas — one generation, not four.
+  const rings = ringTexture();
 
   /* the tunnel — the whole reason this is 3D at all */
   const ringMat = new THREE.MeshBasicMaterial({
+    map: rings,
     color: NEUTRAL.clone(),
     transparent: true,
     opacity: 0,
@@ -229,11 +324,15 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
     m.position.z = FAR + (i * (NEAR - FAR)) / TUNNEL;
     // A little scatter in radius and tilt is the difference between a tunnel
     // and a stack of identical hoops: off-axis rings project as ellipses, and
-    // that is what the eye actually reads depth from.
+    // that is what the eye actually reads depth from. The Z scatter ALSO
+    // phase-shifts the shared stud texture ring to ring — a texture fixed to
+    // rotated local UVs shows its pattern at a different world angle purely
+    // from the mesh's own transform, with no second texture needed.
     const r = 2.1 + ((i * 0.6180339887) % 1) * 1.5;
     m.scale.setScalar(r);
     m.rotation.x = (((i * 0.7548776662) % 1) - 0.5) * 0.28;
     m.rotation.y = (((i * 0.5698402909) % 1) - 0.5) * 0.28;
+    m.rotation.z = ((i * 0.4142135624) % 1) * Math.PI * 2;
     m.userData.r = r;
     scene.add(m);
     tunnel.push(m);
@@ -241,6 +340,7 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
 
   /* the gate proper — the tier's own rings, held at the vanishing point */
   const gateMat = new THREE.MeshBasicMaterial({
+    map: rings,
     color: NEUTRAL.clone(),
     transparent: true,
     opacity: 0,
@@ -254,6 +354,7 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
     const m = new THREE.Mesh(gateGeo, gateMat);
     const r = 0.75 + (i * 2.3) / (n - 1);
     m.position.z = -9 - i * 0.35;
+    m.rotation.z = ((i * 0.5698402909) % 1) * Math.PI * 2;
     m.scale.setScalar(r);
     m.userData.r = r;
     m.userData.spin = (i % 2 ? 1 : -1) * (0.05 + i * 0.012);

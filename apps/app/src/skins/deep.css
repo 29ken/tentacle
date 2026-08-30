@@ -3152,11 +3152,25 @@ html[data-skin="deep"] .hx-card {
   from { opacity: 0; transform: translateY(26px) scale(0.9); }
   to { opacity: 1; transform: none; }
 }
+/* THE RARITY STAMP. Research into ZZZ/HSR-tier pull craft turned up the same
+   point twice: what reads as "premium UI" is mostly CONSISTENCY of kinetic
+   typography — every beat gets its own committed overshoot entrance, not one
+   hero effect surrounded by things that merely fade. The tier label used to
+   ride the card's own fade-and-scale as part of one blob; it now punches in
+   on its own beat, a moment after the card, with a hard overshoot and a
+   settle — a rarity STAMP, not a caption. */
 html[data-skin="deep"] .hx-tier {
   font-size: 0.72rem;
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--hx-color);
+  display: inline-block;
+  animation: hx-stamp-in 420ms 120ms var(--spring) both;
+}
+@keyframes hx-stamp-in {
+  0% { opacity: 0; transform: scale(2.2) translateY(-4px); letter-spacing: 0.4em; }
+  60% { opacity: 1; }
+  100% { opacity: 1; transform: none; letter-spacing: 0.16em; }
 }
 html[data-skin="deep"] .hx-thumb {
   width: clamp(140px, 42vmin, 300px);
@@ -3185,6 +3199,12 @@ html[data-skin="deep"] .hx-swatch {
 html[data-skin="deep"] .hx-name {
   font-family: var(--font-display, Georgia, serif);
   font-size: 1.45rem;
+  display: inline-block;
+  animation: hx-name-in 460ms 260ms var(--spring) both;
+}
+@keyframes hx-name-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.85); }
+  to { opacity: 1; transform: none; }
 }
 html[data-skin="deep"] .hx-slot,
 html[data-skin="deep"] .hx-new,
@@ -3379,6 +3399,8 @@ html[data-skin="deep"] .hx-policy { margin-top: 0.3rem; }
    the thumb's glow all carry it. */
 @media (prefers-reduced-motion: reduce) {
   html[data-skin="deep"] .hx-card,
+html[data-skin="deep"] .hx-tier,
+html[data-skin="deep"] .hx-name,
 html[data-skin="deep"] .hx-prize,
 html[data-skin="deep"] .hx-inky,
 html[data-skin="deep"] .hx-aura-cell,
@@ -4988,8 +5010,26 @@ html[data-skin="deep"] .hx-summoner {
   72% { translate: -50% 3vh; scale: 1.06; }
   100% { opacity: 1; translate: -50% 0; scale: 1; }
 }
-html[data-skin="deep"] .hx-summoner-img { width: 100%; animation: hx-summon-bob 3.2s ease-in-out infinite; }
-@keyframes hx-summon-bob { 50% { transform: translateY(-5px); } }
+html[data-skin="deep"] .hx-summoner-img { width: 100%; }
+/* HE REACTS, HE DOES NOT IDLE. A permanent infinite bob was the same tell
+   the camera's own idle sway was: something always faintly moving denies the
+   frame a true rest state. He now holds still until the moment the tier is
+   decided, then reacts ONCE — a nod for a common pull, a genuine jump for a
+   legendary — which is also the "mascot" HSR's Pom-Pom earns its reputation
+   on: the character responds to what you got, rather than performing an
+   idle loop regardless. Amplitude only; the timing is the same beat for
+   every tier, so the reaction itself never twins across rarities. */
+html[data-skin="deep"] .hx-summoner.is-reacting .hx-summoner-img {
+  animation: hx-summon-react 620ms var(--spring) both;
+}
+html[data-skin="deep"] .hx-summoner.is-three.is-reacting .hx-summoner-img { --react-y: -3px; --react-rot: 2deg; }
+html[data-skin="deep"] .hx-summoner.is-four.is-reacting .hx-summoner-img { --react-y: -9px; --react-rot: -4deg; }
+html[data-skin="deep"] .hx-summoner.is-five.is-reacting .hx-summoner-img { --react-y: -18px; --react-rot: 6deg; }
+@keyframes hx-summon-react {
+  0% { transform: translateY(0) rotate(0); }
+  45% { transform: translateY(var(--react-y, -6px)) rotate(var(--react-rot, 3deg)); }
+  100% { transform: translateY(0) rotate(0); }
+}
 /* the ten's opening: the same gate in the batch's colour, and one mote per
    draw rising into it — Genshin's seven meteors, WuWa's fixed colour */
 html[data-skin="deep"] .hx-aura {
