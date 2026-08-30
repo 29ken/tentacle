@@ -11,6 +11,7 @@
  * The CSS opener stays as the fallback, exactly as the gate's does.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { HIT_LAST_MS } from "./three/orbTiming.ts";
 import type { OrbHandle } from "./three/orbScene.ts";
 
 type Mod = typeof import("./three/orbScene.ts");
@@ -21,10 +22,17 @@ export function prewarmApproach(): void {
   if (!warm) warm = import("./three/orbScene.ts");
 }
 
-/** The whole opener, end to end. */
-export const APPROACH_MS = 2600;
-/** When the best colour starts taking the frame — as the last orb crosses. */
-const FLOOD_AT = 1850;
+/** How long the flood takes to own the frame. Matches hx-flood in deep.css. */
+const FLOOD_MS = 520;
+/**
+ * The flood starts the instant the LAST orb reaches the lens — a moment the
+ * scene's own geometry decides, so it is imported rather than guessed. Tuning
+ * the camera or the orb speed retimes the DOM automatically; a hand-typed
+ * number here would silently drift out of step with the shot.
+ */
+const FLOOD_AT = HIT_LAST_MS;
+/** The whole opener, end to end: the impact, then the takeover. */
+export const APPROACH_MS = FLOOD_AT + FLOOD_MS;
 
 export function Approach({
   colors,

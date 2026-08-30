@@ -47,7 +47,7 @@ try {
   // ~200ms each at DPR 2 — so the last frames landed after the opener had
   // already handed over, and the filenames lied about when they were taken.
   const t0 = Date.now();
-  for (const at of [250, 700, 1150, 1500, 1950, 2300]) {
+  for (const at of [300, 900, 1500, 2100, 2600, 2900, 3060, 3200, 3400]) {
     const wait = at - (Date.now() - t0);
     if (wait > 0) await page.waitForTimeout(wait);
     const real = Date.now() - t0;

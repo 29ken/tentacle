@@ -5325,14 +5325,29 @@ html[data-skin="deep"] .hx-approach {
   inset: 0;
   background: radial-gradient(120% 90% at 50% 45%, #0b1a2a 0%, #04080f 70%);
 }
+/* THE ELEMENT NEVER SCALES. Scaling a rectangle up from the middle shows its
+   four edges as hard lines across the frame until it is finally bigger than
+   the viewport — which is precisely the moment the shot is meant to be its
+   cleanest. So the sheet is full-bleed from the first frame and only its
+   OPACITY moves; the burst is a radial gradient inside it that fades to
+   transparent, and a gradient with no edge cannot show one. */
 html[data-skin="deep"] .hx-flood {
   position: absolute;
   inset: 0;
-  background:
-    radial-gradient(circle at 50% 50%, #fff 0%, var(--hx-color) 30%, transparent 72%),
-    var(--hx-color);
-  animation: hx-flood 750ms cubic-bezier(0.4, 0, 0.2, 1) both;
+  background: var(--hx-color);
+  animation: hx-flood 520ms cubic-bezier(0.3, 0, 0.2, 1) both;
   pointer-events: none;
+}
+html[data-skin="deep"] .hx-flood::before {
+  content: "";
+  position: absolute;
+  inset: -50%;
+  background: radial-gradient(circle at 50% 50%, #fff 0%, rgba(255, 255, 255, 0.65) 22%, transparent 58%);
+  animation: hx-flood-core 520ms cubic-bezier(0.2, 0, 0.2, 1) both;
+}
+@keyframes hx-flood-core {
+  0% { transform: scale(0.18); opacity: 1; }
+  100% { transform: scale(1.5); opacity: 0; }
 }
 /* the other half of the cut: the colour the approach ended on, dissolving off
    the first reveal. Without it the seam is full saturation to black in one
@@ -5350,9 +5365,9 @@ html[data-skin="deep"] .hx-seam {
   to { opacity: 0; }
 }
 @keyframes hx-flood {
-  0% { opacity: 0; transform: scale(0.15); }
-  55% { opacity: 1; transform: scale(1.6); }
-  100% { opacity: 1; transform: scale(3); }
+  0% { opacity: 0; }
+  45% { opacity: 1; }
+  100% { opacity: 1; }
 }
 
 /* ---- the opening is TRAVEL ---------------------------------------------
@@ -5501,6 +5516,7 @@ html[data-skin="deep"] .hx-shock {
   html[data-skin="deep"] .hx-beam,
   html[data-skin="deep"] .hx-summoner,
   html[data-skin="deep"] .hx-flood,
+  html[data-skin="deep"] .hx-flood::before,
   html[data-skin="deep"] .hx-seam,
   html[data-skin="deep"] .hx-summoner-img,
   html[data-skin="deep"] .hx-mote,
@@ -5512,6 +5528,7 @@ html[data-skin="deep"] .hx-shock {
   html[data-skin="deep"] .hx-shock,
   html[data-skin="deep"] .hx-summoner,
   html[data-skin="deep"] .hx-flood,
+  html[data-skin="deep"] .hx-flood::before,
   html[data-skin="deep"] .hx-seam,
   html[data-skin="deep"] .hxb-bar-fill,
   html[data-skin="deep"] .hx-wash,
