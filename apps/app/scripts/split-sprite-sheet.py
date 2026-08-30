@@ -190,6 +190,25 @@ def save(cut: np.ndarray, dest: Path, width: int, quality: int, flip: bool = Fal
     return img.width, img.height
 
 
+def parse_ar(spec: str, n: int) -> list[float | None]:
+    """Target height/width per sprite: one value for all, or a list matching --names.
+
+    A generated part can come back the right subject in the wrong PROPORTIONS —
+    an eye lens drawn as a tall egg instead of the near-circle the real art uses
+    — and that is invisible in a contact sheet but obvious the moment it lands
+    on his face at a fixed anchor width. Checking it here turns a subjective
+    "does that look right?" into a number the run reports on its own.
+    """
+    if not spec:
+        return [None] * n
+    parts = [p.strip() for p in spec.split(",") if p.strip()]
+    if len(parts) == 1:
+        return [float(parts[0])] * n
+    if len(parts) != n:
+        raise ValueError(f"--ar has {len(parts)} values for {n} names")
+    return [None if p == "-" else float(p) for p in parts]
+
+
 def mirror_target(name: str, names: list[str]) -> str | None:
     """The `-r` twin to write for a `-l` sprite, or None to leave it alone.
 
@@ -226,6 +245,12 @@ def main() -> int:
         action="store_true",
         help="also write the mirrored -r twin of every -l sprite the sheet did not draw itself",
     )
+    ap.add_argument(
+        "--ar",
+        default="",
+        help="expected height/width — one value for every sprite, or a comma list matching --names ('-' to skip one)",
+    )
+    ap.add_argument("--ar-tol", type=float, default=0.22, help="fractional slack before an aspect warning")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -247,15 +272,30 @@ def main() -> int:
     if len(names) > cells:
         return _fail(f"{len(names)} names for a {args.rows}×{args.cols} sheet ({cells} cells)")
 
+    try:
+        targets = parse_ar(args.ar, len(names))
+    except ValueError as exc:
+        return _fail(str(exc))
+
     found, missed = split(arr, args.rows, args.cols, names, args.pad)
 
     print(f"{args.sheet.name} — {args.rows}×{args.cols}, {len(found)}/{len(names)} cells filled")
+    off_shape: list[str] = []
     for idx, name, cut, (x, y, w, h) in found:
         r, c = divmod(idx, args.cols)
         twin = mirror_target(name, names) if args.pair else None
+
+        flag = ""
+        want = targets[idx]
+        if want:
+            got = h / w
+            if abs(got - want) / want > args.ar_tol:
+                flag = f"  ⚠ h/w {got:.2f}, expected ~{want:.2f}"
+                off_shape.append(f"{name} — drawn {got:.2f}, wanted ~{want:.2f}")
+
         if args.dry_run:
             also = f"  (+ mirrored {twin})" if twin else ""
-            print(f"  r{r + 1}c{c + 1}  {name:<28} {w}×{h} at ({x},{y}){also}")
+            print(f"  r{r + 1}c{c + 1}  {name:<28} {w}×{h} at ({x},{y}){also}{flag}")
             continue
         dest = args.out / f"{name}{args.ext}"
         ow, oh = save(cut, dest, args.width, args.quality)
@@ -264,13 +304,18 @@ def main() -> int:
         if twin:
             save(cut, args.out / f"{twin}{args.ext}", args.width, args.quality, flip=True)
             note = f"  (+ {twin})"
-        print(f"  r{r + 1}c{c + 1}  {name:<28} {w}×{h} → {ow}×{oh}  {size:,}B{note}")
+        print(f"  r{r + 1}c{c + 1}  {name:<28} {w}×{h} → {ow}×{oh}  {size:,}B{note}{flag}")
 
     if missed:
         print(f"\n  MISS ({len(missed)}) — the cell came back empty, re-run these alone:")
         for m in missed:
             print(f"       {m}")
-    return 1 if missed else 0
+    if off_shape:
+        print(f"\n  WRONG SHAPE ({len(off_shape)}) — right subject, wrong proportions:")
+        for s in off_shape:
+            print(f"       {s}")
+        print("       These are written anyway; re-run them solo if the silhouette matters.")
+    return 1 if (missed or off_shape) else 0
 
 
 def _fail(msg: str) -> int:

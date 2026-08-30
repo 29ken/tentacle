@@ -116,6 +116,35 @@ Honest list, with the recovery for each:
 
 ---
 
+## 2b. Proportions — say the silhouette, or you get the wrong one
+
+Subject and **proportions** fail separately. A lens drawn as a tall egg is still recognisably an eye
+on the sheet and only goes wrong once it lands on his face — because the code fixes each part's
+**width** (`MOUTH_W`, `HATS.w`, the eye anchor) and its **height simply follows the art's own
+aspect**. A too-tall lens does not read as a slightly odd eye. It overhangs his brow.
+
+Measured off the shipped sprites (tight alpha bounding boxes):
+
+| Part | Shipped range (h ÷ w) | Reads as |
+|---|---:|---|
+| Eyes | 0.99 – 1.10 | a circle, at most 10% taller than wide |
+| Cheeks | 0.90 – 1.12 | roughly square |
+| Mouths | 0.23 – 1.10 | anything from a flat bar to a tall ring |
+| Hats | 0.51 – 1.33 | mostly wider than tall; the party hat is the one cone |
+| Extras | 0.31 – 0.59 | always wide and short |
+| Whole figure | 0.93 | a touch wider than tall |
+
+**The eyes are the trap.** The lens is very nearly a circle and all sixteen share it, so its shape is
+stated in the slot block rather than per item — with the ratio, the plain-English shape, and an
+explicit list of what it is not. Every other part carries its own target on its line; the per-slot
+values are listed under each catalogue section in §6.
+
+**And it is checked.** Every split command carries `--ar`, which compares what was actually drawn
+against the target and prints **WRONG SHAPE** for anything more than 22% out. The files are still
+written — re-run those solo if the silhouette matters.
+
+---
+
 ## 3. The sheet house block
 
 Paste this at the top of every sheet prompt, filling in the three bracketed values from §5.
@@ -165,12 +194,22 @@ Paste the one matching the sheet, straight after the house block.
 
 ### 4.1 Eyes
 
-> Every object on this sheet is a single eye of a toy character: an upright egg-shaped white vinyl
-> lens, very slightly domed, with a thin soft grey rim shadow around its outer edge, and an expression
-> painted flat onto its front face. **The white lens is identical in every one** — same shape, same
-> proportions, same rim, same finish — and only the painted mark on it changes from object to object.
+> Every object on this sheet is a single eye of a toy character: a smooth white vinyl lens, very
+> slightly domed, with a thin soft grey rim shadow around its outer edge, and an expression painted
+> flat onto its front face.
+>
+> THE LENS SHAPE, which is the thing most often got wrong: it is very nearly a **circle** — a soft
+> rounded disc only about 7% taller than it is wide (height ÷ width ≈ 1.07), with one smooth
+> continuous outline and no taper, no point and no narrow end anywhere. It is NOT an egg, NOT an oval,
+> NOT an almond, NOT a leaf and NOT a pointed teardrop. If in doubt, draw a circle. **The lens is
+> identical in every one** — same shape, same proportions, same rim, same finish — and only the
+> painted mark on it changes from object to object.
+>
 > No eyelashes, no eyebrows, no skin, no socket, no face around them. Each is seen dead-on. Each is
 > the **left** eye (the viewer's left) unless its own line says it is the right.
+
+For the eye sheets, attach `pt-eye-round-l.webp` as well and add *“the lens outline must match the
+shape of this one exactly”* — a reference image pins a silhouette far harder than any wording.
 
 ### 4.2 Mouths
 
@@ -265,7 +304,7 @@ Common tail for every command:
 `content · shy (left) · shy (right) · squint · dizzy · bright · teary · fierce (left) · fierce (right)`
 
 ```bash
-python3 apps/app/scripts/split-sprite-sheet.py E1.png --rows 3 --cols 3 --pair --width 150 \
+python3 apps/app/scripts/split-sprite-sheet.py E1.png --rows 3 --cols 3 --pair --width 150 --ar 1.07 \
   --names pt-eye-content-l,pt-eye-shy-l,pt-eye-shy-r,pt-eye-squint-l,pt-eye-dizzy-l,pt-eye-bright-l,pt-eye-teary-l,pt-eye-fierce-l,pt-eye-fierce-r \
   --out apps/app/src/skins/deep/img
 ```
@@ -274,7 +313,7 @@ python3 apps/app/scripts/split-sprite-sheet.py E1.png --rows 3 --cols 3 --pair -
 `pixel · heart · moon · clef · goldleaf · prism · nacre · lantern · galaxy`
 
 ```bash
-python3 apps/app/scripts/split-sprite-sheet.py E2.png --rows 3 --cols 3 --pair --width 150 \
+python3 apps/app/scripts/split-sprite-sheet.py E2.png --rows 3 --cols 3 --pair --width 150 --ar 1.07 \
   --names pt-eye-pixel-l,pt-eye-heart-l,pt-eye-moon-l,pt-eye-clef-l,pt-eye-goldleaf-l,pt-eye-prism-l,pt-eye-nacre-l,pt-eye-lantern-l,pt-eye-galaxy-l \
   --out apps/app/src/skins/deep/img
 ```
@@ -288,7 +327,7 @@ eyes. Two sheets produce all 32 eye files.
 **Sheet M1** — 4 × 2 · 1536 × 1024 (8 cells): `cat · pout · frown · bite · gasp · tooth · laugh · whistle`
 
 ```bash
-python3 apps/app/scripts/split-sprite-sheet.py M1.png --rows 2 --cols 4 --width 250 \
+python3 apps/app/scripts/split-sprite-sheet.py M1.png --rows 2 --cols 4 --width 250 --ar 0.30,0.55,0.32,0.24,1.20,0.52,0.65,1.00 \
   --names pt-mouth-cat,pt-mouth-pout,pt-mouth-frown,pt-mouth-bite,pt-mouth-gasp,pt-mouth-tooth,pt-mouth-laugh,pt-mouth-whistle \
   --out apps/app/src/skins/deep/img
 ```
@@ -296,7 +335,7 @@ python3 apps/app/scripts/split-sprite-sheet.py M1.png --rows 2 --cols 4 --width 
 **Sheet M2** — 3 × 2 · 1536 × 1024 (6 cells): `kiss · sing · fangs · hum · bubble · gleam`
 
 ```bash
-python3 apps/app/scripts/split-sprite-sheet.py M2.png --rows 2 --cols 3 --width 250 \
+python3 apps/app/scripts/split-sprite-sheet.py M2.png --rows 2 --cols 3 --width 250 --ar 0.60,1.35,0.52,0.45,1.10,0.55 \
   --names pt-mouth-kiss,pt-mouth-sing,pt-mouth-fangs,pt-mouth-hum,pt-mouth-bubble,pt-mouth-gleam \
   --out apps/app/src/skins/deep/img
 ```
@@ -306,7 +345,7 @@ python3 apps/app/scripts/split-sprite-sheet.py M2.png --rows 2 --cols 3 --width 
 **Sheet C1** (12 cells): `bubbles · hearts · stars · stripes · teardrop · scales · spots · reef · notes · circuit · pearl · rune`
 
 ```bash
-python3 apps/app/scripts/split-sprite-sheet.py C1.png --rows 3 --cols 4 --pair --width 100 \
+python3 apps/app/scripts/split-sprite-sheet.py C1.png --rows 3 --cols 4 --pair --width 100 --ar 1.15,1.00,0.95,1.20,1.45,0.85,0.95,1.00,1.20,0.90,1.00,1.05 \
   --names pt-cheek-bubbles-l,pt-cheek-hearts-l,pt-cheek-stars-l,pt-cheek-stripes-l,pt-cheek-teardrop-l,pt-cheek-scales-l,pt-cheek-spots-l,pt-cheek-reef-l,pt-cheek-notes-l,pt-cheek-circuit-l,pt-cheek-pearl-l,pt-cheek-rune-l \
   --out apps/app/src/skins/deep/img
 ```
@@ -321,12 +360,12 @@ One generation, 24 files.
 **Sheet H4** — 2 × 2 · 1024 × 1024: `antlers · laurel · knight · halo`
 
 ```bash
-python3 apps/app/scripts/split-sprite-sheet.py H1.png --rows 2 --cols 3 --width 340 \
+python3 apps/app/scripts/split-sprite-sheet.py H1.png --rows 2 --cols 3 --width 340 --ar 0.45,0.70,0.45,0.72,0.60,0.62 \
   --names pt-hat-bandana,pt-hat-bow,pt-hat-visor,pt-hat-cap,pt-hat-beret,pt-hat-bucket \
   --out apps/app/src/skins/deep/img
-# H2: pt-hat-earmuffs,pt-hat-catears,pt-hat-propeller,pt-hat-ushanka,pt-hat-chef,pt-hat-finhat
-# H3: pt-hat-mushroom,pt-hat-wizard,pt-hat-cowboy,pt-hat-mortarboard,pt-hat-santa,pt-hat-tricorn
-# H4: --rows 2 --cols 2  pt-hat-antlers,pt-hat-laurel,pt-hat-knight,pt-hat-halo
+# H2: --ar 0.55,0.50,0.80,0.72,1.15,1.00  pt-hat-earmuffs,pt-hat-catears,pt-hat-propeller,pt-hat-ushanka,pt-hat-chef,pt-hat-finhat
+# H3: --ar 0.60,1.25,0.68,0.55,0.85,0.60  pt-hat-mushroom,pt-hat-wizard,pt-hat-cowboy,pt-hat-mortarboard,pt-hat-santa,pt-hat-tricorn
+# H4: --rows 2 --cols 2 --ar 0.65,0.40,1.00,0.30  pt-hat-antlers,pt-hat-laurel,pt-hat-knight,pt-hat-halo
 ```
 
 **Solo (6):** `nautilus · anemone · wig · jellyhat · metronome · diver` — use the single-object house
@@ -344,13 +383,13 @@ grid — the cells then match the objects' proportions.
 **Sheet X5** — 2 × 2 · 1024 × 1024: `beard · lolly · pipe · goldchain`
 
 ```bash
-python3 apps/app/scripts/split-sprite-sheet.py X1.png --rows 5 --cols 1 --width 300 \
+python3 apps/app/scripts/split-sprite-sheet.py X1.png --rows 5 --cols 1 --width 300 --ar 0.45,0.30,1.30,0.75,0.40 \
   --names pt-cos-scar,pt-cos-warpaint,pt-cos-tears,pt-cos-monocle,pt-cos-tattoo \
   --out apps/app/src/skins/deep/img
-# X2: --rows 5 --cols 1  pt-cos-shades,pt-cos-bandit,pt-cos-sleepmask,pt-cos-starshades,pt-cos-domino
-# X3: --rows 3 --cols 1  pt-cos-groucho,pt-cos-snorkel,pt-cos-vrvisor
-# X4: --rows 2 --cols 3  pt-cos-bandaid,pt-cos-sweat,pt-cos-clownnose,pt-cos-goatee,pt-cos-whiskers,pt-cos-pacifier
-# X5: --rows 2 --cols 2  pt-cos-beard,pt-cos-lolly,pt-cos-pipe,pt-cos-goldchain
+# X2: --rows 5 --cols 1 --ar 0.38,0.35,0.40,0.50,0.42  pt-cos-shades,pt-cos-bandit,pt-cos-sleepmask,pt-cos-starshades,pt-cos-domino
+# X3: --rows 3 --cols 1 --ar 0.75,0.85,0.35  pt-cos-groucho,pt-cos-snorkel,pt-cos-vrvisor
+# X4: --rows 2 --cols 3 --ar 0.35,1.45,1.00,1.00,0.25,0.90  pt-cos-bandaid,pt-cos-sweat,pt-cos-clownnose,pt-cos-goatee,pt-cos-whiskers,pt-cos-pacifier
+# X5: --rows 2 --cols 2 --ar 1.20,1.30,0.80,0.40  pt-cos-beard,pt-cos-lolly,pt-cos-pipe,pt-cos-goldchain
 ```
 
 **Solo (2):** `scanner · tinyviolin`.
@@ -367,7 +406,7 @@ No split command: these are reference for deriving a luminance curve, not sprite
 **Sheet P1**: `Drift Tea · Spark Tea · Tide Charm · Ink Brew · Rest Shell · Sun Pearl · Moon Pearl · Anchor`
 
 ```bash
-python3 apps/app/scripts/split-sprite-sheet.py P1.png --rows 2 --cols 4 --width 320 \
+python3 apps/app/scripts/split-sprite-sheet.py P1.png --rows 2 --cols 4 --width 320 --ar 0.80,0.95,1.60,1.35,0.85,1.00,1.00,1.30 \
   --names pt-potion-driftTea,pt-potion-sparkTea,pt-potion-tideCharm,pt-potion-inkBrew,pt-potion-restShell,pt-potion-sunPearl,pt-potion-moonPearl,pt-potion-anchor \
   --out apps/app/src/skins/deep/img
 ```
@@ -385,6 +424,8 @@ re-run prompt for any cell that comes back empty.
 Each row: **file id · display name · price · rarity**.
 
 ### 6.1 Eyes — 16 new · Crest · key `eye:<id>`
+
+**Target h ÷ w: 1.07 for every eye** — the lens is shared, so this is stated once in the slot block (§4.1) rather than per item.
 
 | # | id | Name | Price | Rarity |
 |---|---|---|---:|---|
@@ -426,6 +467,8 @@ Each row: **file id · display name · price · rarity**.
 
 ### 6.2 Mouths — 14 new · Curio · key `mouth:<id>`
 
+**Target h ÷ w:** cat 0.30 · pout 0.55 · frown 0.32 · bite 0.24 · gasp 1.20 · tooth 0.52 · laugh 0.65 · whistle 1.00 · kiss 0.60 · sing 1.35 · fangs 0.52 · hum 0.45 · bubble 1.10 · gleam 0.55
+
 | # | id | Name | Price | Rarity |
 |---|---|---|---:|---|
 | 1 | `cat` | Cat | 15 | common |
@@ -452,13 +495,15 @@ Each row: **file id · display name · price · rarity**.
 7. **laugh** — A big wide-open laughing mouth: a raised white vinyl lip ring around a large matte-black opening, widest at the top and rounding off at the bottom, with a soft rounded dusty-rose tongue filling the lower third.
 8. **whistle** — A tiny pursed mouth: a small raised white vinyl ring, almost circular, enclosing a small matte-black hole, the lip thicker all the way round than a normal mouth. Very small — a quarter the width of a smile.
 9. **kiss** — Puckered lips seen head on: a soft white vinyl shape like a rounded heart lying on its side, pinched at the centre, with a small matte-black slit across the middle. Slightly narrower than a smile.
-10. **sing** — An opera mouth: a tall rounded white vinyl ring, egg-shaped and vertical, enclosing a deep matte-black opening, with a soft dusty-rose tongue just visible at the very bottom. Clearly taller than wide.
+10. **sing** — An opera mouth: a tall white vinyl ring shaped like a smooth upright oval, slightly wider at the bottom than the top, enclosing a deep matte-black opening, with a soft dusty-rose tongue just visible at the very bottom.
 11. **fangs** — A wide grin: a raised white vinyl lip ring around a matte-black opening, with two small pointed white fangs hanging down from the upper lip, evenly spaced either side of centre.
 12. **hum** — A closed contented smile: one thick white vinyl arc curving gently upward, with a small flat matte-black eighth note floating just off its upper-right end, tilted slightly. The note is part of the same piece.
 13. **bubble** — A small closed white vinyl smile with a large translucent pale bubble blown from its centre, rising above and in front of the mouth, glassy with a soft white rim highlight, a faint pink-blue iridescence and a see-through middle.
 14. **gleam** — A confident wide grin: a raised white vinyl lip ring around a matte-black opening, a row of three chunky white teeth along the top, and a small four-point white star sparkle sitting on the leftmost tooth.
 
 ### 6.3 Cheeks — 12 new · Crest · key `cheek:<id>`
+
+**Target h ÷ w:** bubbles 1.15 · hearts 1.00 · stars 0.95 · stripes 1.20 · teardrop 1.45 · scales 0.85 · spots 0.95 · reef 1.00 · notes 1.20 · circuit 0.90 · pearl 1.00 · rune 1.05
 
 | # | id | Name | Price | Rarity |
 |---|---|---|---:|---|
@@ -489,6 +534,8 @@ Each row: **file id · display name · price · rarity**.
 12. **rune** — One small glowing sigil: a simple angular symbol of four straight strokes in bright pale teal, drawn with even glowing lines, with a soft outward glow and a fainter circular halo behind it.
 
 ### 6.4 Hats — 28 new · Crest · key `<id>` (bare)
+
+**Target h ÷ w:** bandana 0.45 · bow 0.70 · visor 0.45 · cap 0.72 · beret 0.60 · bucket 0.62 · earmuffs 0.55 · catears 0.50 · propeller 0.80 · ushanka 0.72 · chef 1.15 · finhat 1.00 · mushroom 0.60 · wizard 1.25 · cowboy 0.68 · mortarboard 0.55 · santa 0.85 · tricorn 0.60 · antlers 0.65 · laurel 0.40 · knight 1.00 · halo 0.30 · nautilus 0.95 · anemone 0.75 · wig 0.90 · jellyhat 1.00 · metronome 1.30 · diver 1.00
 
 | # | id | Name | Price | Rarity | Sheet |
 |---|---|---|---:|---|---|
@@ -551,6 +598,8 @@ Each row: **file id · display name · price · rarity**.
 28. **diver** — A brass deep-sea diving helmet: a heavy round helmet in warm aged brass with a large circular front porthole ringed with rivets, two smaller round side ports, and a broad bolted collar at the bottom. The porthole glass is dark green and reflective enough to read as glass, but no face is visible through it. Wide and heavy, sitting low over the whole head.
 
 ### 6.5 Extras — 25 new · Curio · key `<id>` (bare)
+
+**Target h ÷ w:** bandaid 0.35 · scar 0.45 · sweat 1.45 · clownnose 1.00 · goatee 1.00 · whiskers 0.25 · warpaint 0.30 · pacifier 0.90 · tears 1.30 · monocle 0.75 · beard 1.20 · lolly 1.30 · tattoo 0.40 · shades 0.38 · bandit 0.35 · sleepmask 0.40 · pipe 0.80 · starshades 0.50 · domino 0.42 · groucho 0.75 · snorkel 0.85 · vrvisor 0.35 · goldchain 0.40 · scanner 0.45 · tinyviolin 0.80
 
 | # | id | Name | Price | Rarity | Sits on | Sheet |
 |---|---|---|---:|---|---|---|
@@ -629,6 +678,8 @@ Read §4.6 first — reference renders, not sprites. Number these as the materia
 
 ### 6.7 Potions — 8, art gap · key `potion:<id>`
 
+**Target h ÷ w:** driftTea 0.80 · sparkTea 0.95 · tideCharm 1.60 · inkBrew 1.35 · restShell 0.85 · sunPearl 1.00 · moonPearl 1.00 · anchor 1.30
+
 Already in the pool; `prizeOf` returns an empty thumb for every one, so they draw as a grey swatch.
 Not cosmetics, not counted in the 109 — the cheapest visible win in the Hatchery.
 
@@ -678,7 +729,7 @@ sprite instead of becoming three.
 
 ```bash
 # look before writing anything
-python3 apps/app/scripts/split-sprite-sheet.py E1.png --rows 3 --cols 3 --names ... --dry-run
+python3 apps/app/scripts/split-sprite-sheet.py E1.png --rows 3 --cols 3 --ar 1.07 --names ... --dry-run
 ```
 
 Flags worth knowing:
@@ -687,6 +738,7 @@ Flags worth knowing:
 |---|---|
 | `--pair` | also writes the mirrored `-r` twin of every `-l` sprite **the sheet did not draw itself** — so symmetric eyes and cheeks are mirrored automatically, while `shy` and `fierce` keep their hand-drawn right eyes |
 | `--key magenta` | keys out a flat magenta background and despills the soft edge, for when transparency failed |
+| `--ar R` | expected height ÷ width — one value for all, or a comma list matching `--names` (`-` skips one). Prints **WRONG SHAPE** for anything more than `--ar-tol` (default 22%) out, which is how a lens drawn as an egg gets caught by the run rather than by eye |
 | `--width N` | resizes each sprite to N px wide (150 eyes · 100 cheeks · 250 mouths · 340 hats · 300 extras) |
 | `--pad N` | keeps N transparent pixels around the ink; default 0, which is what the anchors expect |
 | `--dry-run` | reports the cells and crops without writing |
