@@ -3165,12 +3165,18 @@ html[data-skin="deep"] .hx-tier {
   text-transform: uppercase;
   color: var(--hx-color);
   display: inline-block;
-  animation: hx-stamp-in 420ms 120ms var(--spring) both;
+  /* ONE overshoot, not two stacked. A three-stop keyframe (an explicit 60%
+     hold) forces the spring easing to cover the 60%->100% span on its own,
+     and a spring covering a SHORT remaining span overshoots harder and
+     snaps back faster than the same spring covering the whole 0%->100% —
+     which read as a jittery double-bounce rather than one settle. Two
+     plain endpoints, and the timing function is the only thing that
+     overshoots — the same pattern .hx-badge-in already uses successfully. */
+  animation: hx-stamp-in 340ms 120ms var(--spring) both;
 }
 @keyframes hx-stamp-in {
-  0% { opacity: 0; transform: scale(2.2) translateY(-4px); letter-spacing: 0.4em; }
-  60% { opacity: 1; }
-  100% { opacity: 1; transform: none; letter-spacing: 0.16em; }
+  from { opacity: 0; transform: scale(1.5); }
+  to { opacity: 1; transform: none; }
 }
 html[data-skin="deep"] .hx-thumb {
   width: clamp(140px, 42vmin, 300px);
@@ -5010,15 +5016,17 @@ html[data-skin="deep"] .hx-summoner {
   72% { translate: -50% 3vh; scale: 1.06; }
   100% { opacity: 1; translate: -50% 0; scale: 1; }
 }
-html[data-skin="deep"] .hx-summoner-img { width: 100%; }
-/* HE REACTS, HE DOES NOT IDLE. A permanent infinite bob was the same tell
-   the camera's own idle sway was: something always faintly moving denies the
-   frame a true rest state. He now holds still until the moment the tier is
-   decided, then reacts ONCE — a nod for a common pull, a genuine jump for a
-   legendary — which is also the "mascot" HSR's Pom-Pom earns its reputation
-   on: the character responds to what you got, rather than performing an
-   idle loop regardless. Amplitude only; the timing is the same beat for
-   every tier, so the reaction itself never twins across rarities. */
+/* HE STILL BREATHES. Cutting his idle bob outright was the wrong lesson
+   drawn from the camera's own idle-sway fix: a camera holding still reads as
+   a confident, chosen frame; a CHARACTER holding perfectly still for four
+   silent seconds reads as frozen, not composed — the two are not the same
+   principle. He goes back to a gentle continuous bob as the baseline, and
+   the reaction below still overrides it for one committed beat at the
+   payoff — the reaction is what changed HIM, not the fact that he moves. */
+html[data-skin="deep"] .hx-summoner-img { width: 100%; animation: hx-summon-bob 3.2s ease-in-out infinite; }
+@keyframes hx-summon-bob { 50% { transform: translateY(-5px); } }
+/* the reaction still wins on specificity while it is present, and the idle
+   bob resumes the instant .is-reacting is removed */
 html[data-skin="deep"] .hx-summoner.is-reacting .hx-summoner-img {
   animation: hx-summon-react 620ms var(--spring) both;
 }
