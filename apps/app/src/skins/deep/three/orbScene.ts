@@ -41,11 +41,11 @@ import {
   AHEAD_DUR,
   CAM_Z,
   ORB_GAP,
-  ORB_SPEED,
   ORB_Z0,
   RING_Z,
   SWING_AT,
   SWING_DUR,
+  travelled,
 } from "./orbTiming.ts";
 
 export interface OrbOpts {
@@ -67,7 +67,7 @@ const clamp01 = (x: number): number => Math.max(0, Math.min(1, x));
 const smooth = (x: number): number => x * x * (3 - 2 * x);
 
 export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
-  const stage = createStage(host, { unlit: true, snow: false, fogDensity: 0.024, fov: 62 });
+  const stage = createStage(host, { unlit: true, snow: false, fogDensity: 0.024, fov: 62, fps: 60, dpr: 3 });
   if (!stage) return null;
   const { scene, camera } = stage;
   const glow = glowTexture();
@@ -85,7 +85,7 @@ export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
   });
   const ring = new THREE.Group();
   for (let i = 0; i < 4; i++) {
-    const m = new THREE.Mesh(new THREE.TorusGeometry(2.4 + i * 0.5, 0.03, 8, 120), ringMat);
+    const m = new THREE.Mesh(new THREE.TorusGeometry(2.4 + i * 0.5, 0.03, 10, 200), ringMat);
     m.position.z = -i * 0.5;
     ring.add(m);
   }
@@ -103,7 +103,7 @@ export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
     depthWrite: false,
     fog: true,
   });
-  const tubeGeo = new THREE.TorusGeometry(1, 0.014, 6, 80);
+  const tubeGeo = new THREE.TorusGeometry(1, 0.014, 8, 140);
   for (let i = 0; i < 30; i++) {
     const m = new THREE.Mesh(tubeGeo, tubeMat);
     m.position.z = RING_Z + 14 - i * 2.6;
@@ -202,11 +202,12 @@ export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
        additive sprite behind the camera is a screen-wide white blowout and a
        lie about where the orb is. */
     for (const o of orbs) {
-      o.g.position.z = o.z0 - t * ORB_SPEED;
+      // accelerating, and shared with the DOM so the flood cannot drift
+      o.g.position.z = o.z0 - travelled(t);
       // They start spread in a ring so they read as five things, and close
       // onto the axis as they run in, so the last one arrives down the middle
       // of the lens rather than clipping past its corner.
-      const k = clamp01((o.z0 - o.g.position.z) / 34);
+      const k = clamp01((o.z0 - o.g.position.z) / 44);
       const spread = 1 - smooth(k) * 0.94;
       o.g.position.x = o.x * spread;
       o.g.position.y = o.y * spread;

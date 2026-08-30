@@ -58,19 +58,46 @@ const WATER = 0x04080f;
    Generated rather than shipped: three gradients cost nothing to draw once and
    save three network requests and three files that could go missing. */
 
+/**
+ * The soft round light everything in here blooms with.
+ *
+ * 512, NOT 128. An orb running at the lens fills the frame, and a 128px
+ * gradient stretched over 1200 device pixels is a visibly stepped, blocky
+ * blob — which is most of what "it looks pixelated" was pointing at. At 512
+ * it is one texture of 1 MB that every sprite in the scene shares.
+ *
+ * AND IT IS DITHERED. An eight-bit radial gradient across half a screen
+ * banks into concentric bands — the eye is far better at spotting a step in a
+ * smooth ramp than a step in detail. A single unit of noise per pixel breaks
+ * the bands up completely and is invisible in itself.
+ */
 export function glowTexture(): THREE.Texture {
-  const s = 128;
+  const s = 512;
   const c = document.createElement("canvas");
   c.width = c.height = s;
   const g = c.getContext("2d")!;
   const grad = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+  // more stops than the falloff strictly needs: each one is a place the
+  // interpolation is re-anchored, so the ramp stays smooth at this size
   grad.addColorStop(0, "rgba(255,255,255,1)");
+  grad.addColorStop(0.12, "rgba(255,255,255,0.92)");
   grad.addColorStop(0.28, "rgba(255,255,255,0.55)");
+  grad.addColorStop(0.46, "rgba(255,255,255,0.24)");
+  grad.addColorStop(0.68, "rgba(255,255,255,0.07)");
   grad.addColorStop(1, "rgba(255,255,255,0)");
   g.fillStyle = grad;
   g.fillRect(0, 0, s, s);
+  const img = g.getImageData(0, 0, s, s);
+  const px = img.data;
+  for (let i = 3; i < px.length; i += 4) {
+    if (px[i] > 0 && px[i] < 255) px[i] = Math.max(0, Math.min(255, px[i] + ((Math.random() * 3) | 0) - 1));
+  }
+  g.putImageData(img, 0, 0);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.magFilter = THREE.LinearFilter;
+  t.generateMipmaps = true;
   return t;
 }
 
@@ -151,6 +178,8 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
     snow: false,
     fogDensity: 0.032,
     fov: 66,
+    fps: 60,
+    dpr: 3,
   });
   if (!stage) return null;
 
@@ -168,7 +197,9 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
     depthWrite: false,
     fog: true,
   });
-  const ringGeo = new THREE.TorusGeometry(1, 0.012, 6, 96);
+  // 160 segments, not 96: a near ring spans the frame, and at 96 its
+  // silhouette is a visible polygon rather than a circle
+  const ringGeo = new THREE.TorusGeometry(1, 0.012, 8, 160);
   const tunnel: THREE.Mesh[] = [];
   for (let i = 0; i < TUNNEL; i++) {
     const m = new THREE.Mesh(ringGeo, ringMat);
@@ -193,7 +224,7 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
-  const gateGeo = new THREE.TorusGeometry(1, 0.022, 8, 128);
+  const gateGeo = new THREE.TorusGeometry(1, 0.022, 10, 200);
   const gate: THREE.Mesh[] = [];
   const n = Math.max(2, opts.rings);
   for (let i = 0; i < n; i++) {
@@ -319,7 +350,7 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
   let sigTick: (t: number, k: number) => void = () => {};
 
   const ringOf = (r: number, tube = 0.03) =>
-    new THREE.Mesh(new THREE.TorusGeometry(r, tube, 8, 96), sigMat);
+    new THREE.Mesh(new THREE.TorusGeometry(r, tube, 10, 180), sigMat);
 
   switch (opts.sig) {
     case "coronet": {
@@ -461,7 +492,7 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
-  const shock = new THREE.Mesh(new THREE.TorusGeometry(1, 0.05, 8, 96), shockMat);
+  const shock = new THREE.Mesh(new THREE.TorusGeometry(1, 0.05, 10, 200), shockMat);
   shock.position.z = -9;
   shock.visible = false;
   scene.add(shock);

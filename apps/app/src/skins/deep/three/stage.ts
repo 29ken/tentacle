@@ -24,7 +24,8 @@ export const DEEP = {
   gold: 0xe2b256,
 } as const;
 
-const FRAME_MS = 1000 / 30;
+/** Frames to watch before deciding the device cannot hold the pixel ratio. */
+const PROBE_FRAMES = 24;
 
 export interface StageOpts {
   /** Skip the object light rig. An additive tunnel is entirely unlit, and
@@ -36,6 +37,19 @@ export interface StageOpts {
   /** Vertical field of view. 38 frames an object; a tunnel wants far wider,
    *  because the sense of speed IS the peripheral rate of travel. */
   fov?: number;
+  /**
+   * Frames a second. 30 is right for scenery that idles for minutes; a
+   * three-second cinematic that plays a few times a day is the one place in
+   * this app worth 60, and at 30 a camera move of this speed strobes.
+   */
+  fps?: number;
+  /**
+   * Device pixel ratio ceiling. 2 loses real sharpness on a 3x iPhone — a
+   * radial glow filling the frame is exactly the content that shows it. The
+   * loop measures itself and drops back to 2 if it cannot hold the rate, so
+   * asking for 3 costs nothing on a device that cannot pay for it.
+   */
+  dpr?: number;
   /** Flat-on projection — screen fractions map linearly to world units, so the
    *  den can place objects at the same coordinates as its DOM hit targets. */
   ortho?: boolean;
@@ -108,7 +122,9 @@ export function createStage(host: HTMLElement, opts: StageOpts = {}): Stage | nu
   } catch {
     return null;
   }
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  const dprCap = opts.dpr ?? 2;
+  let dpr = Math.min(window.devicePixelRatio || 1, dprCap);
+  renderer.setPixelRatio(dpr);
   renderer.setClearColor(0x000000, 0);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -176,15 +192,31 @@ export function createStage(host: HTMLElement, opts: StageOpts = {}): Stage | nu
   let userUpdate: ((t: number, dt: number) => void) | undefined;
   const t0 = performance.now();
 
+  const frameMs = 1000 / (opts.fps ?? 30);
+  // ADAPTIVE RESOLUTION. Asking for 3x is only worth it if the device can
+  // actually hold the frame rate at 3x; if it cannot, a sharp slideshow is
+  // worse than a soft animation. So the first two dozen frames are measured,
+  // and a device that misses the budget drops to 2x once and never again.
+  let probed = 0;
+  let probeSum = 0;
   const frame = (now: number) => {
     raf = requestAnimationFrame(frame);
-    if (now - last < FRAME_MS) return;
+    if (now - last < frameMs) return;
     const dt = Math.min(now - last, 100) / 1000;
+    const wasLast = last;
     last = now;
     const t = (now - t0) / 1000;
     snow(t);
     userUpdate?.(t, dt);
     renderer.render(scene, camera);
+    if (probed < PROBE_FRAMES && wasLast > 0) {
+      probeSum += now - wasLast;
+      if (++probed === PROBE_FRAMES && probeSum / PROBE_FRAMES > frameMs * 1.6 && dpr > 2) {
+        dpr = 2;
+        renderer.setPixelRatio(dpr);
+        size();
+      }
+    }
   };
 
   const play = () => {
