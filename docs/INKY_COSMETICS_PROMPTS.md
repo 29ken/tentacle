@@ -335,7 +335,7 @@ python3 apps/app/scripts/split-sprite-sheet.py M1.png --rows 2 --cols 4 --width 
 **Sheet M2** — 3 × 2 · 1536 × 1024 (6 cells): `kiss · sing · fangs · hum · bubble · gleam`
 
 ```bash
-python3 apps/app/scripts/split-sprite-sheet.py M2.png --rows 2 --cols 3 --width 250 --ar 0.60,1.35,0.52,0.45,1.10,0.55 \
+python3 apps/app/scripts/split-sprite-sheet.py M2.png --rows 2 --cols 3 --width 250 --ar 0.60,1.35,0.52,0.57,1.10,0.55 \
   --names pt-mouth-kiss,pt-mouth-sing,pt-mouth-fangs,pt-mouth-hum,pt-mouth-bubble,pt-mouth-gleam \
   --out apps/app/src/skins/deep/img
 ```
@@ -345,7 +345,7 @@ python3 apps/app/scripts/split-sprite-sheet.py M2.png --rows 2 --cols 3 --width 
 **Sheet C1** (12 cells): `bubbles · hearts · stars · stripes · teardrop · scales · spots · reef · notes · circuit · pearl · rune`
 
 ```bash
-python3 apps/app/scripts/split-sprite-sheet.py C1.png --rows 3 --cols 4 --pair --width 100 --ar 1.15,1.00,0.95,1.20,1.45,0.85,0.95,1.00,1.20,0.90,1.00,1.05 \
+python3 apps/app/scripts/split-sprite-sheet.py C1.png --rows 3 --cols 4 --pair --width 100 --ar 1.15,1.00,0.95,1.20,1.45,0.85,0.95,1.00,1.20,1.15,1.00,1.05 \
   --names pt-cheek-bubbles-l,pt-cheek-hearts-l,pt-cheek-stars-l,pt-cheek-stripes-l,pt-cheek-teardrop-l,pt-cheek-scales-l,pt-cheek-spots-l,pt-cheek-reef-l,pt-cheek-notes-l,pt-cheek-circuit-l,pt-cheek-pearl-l,pt-cheek-rune-l \
   --out apps/app/src/skins/deep/img
 ```
@@ -364,8 +364,8 @@ python3 apps/app/scripts/split-sprite-sheet.py H1.png --rows 2 --cols 3 --width 
   --names pt-hat-bandana,pt-hat-bow,pt-hat-visor,pt-hat-cap,pt-hat-beret,pt-hat-bucket \
   --out apps/app/src/skins/deep/img
 # H2: --ar 0.55,0.50,0.80,0.72,1.15,1.00  pt-hat-earmuffs,pt-hat-catears,pt-hat-propeller,pt-hat-ushanka,pt-hat-chef,pt-hat-finhat
-# H3: --ar 0.60,1.25,0.68,0.55,0.85,0.60  pt-hat-mushroom,pt-hat-wizard,pt-hat-cowboy,pt-hat-mortarboard,pt-hat-santa,pt-hat-tricorn
-# H4: --rows 2 --cols 2 --ar 0.65,0.40,1.00,0.30  pt-hat-antlers,pt-hat-laurel,pt-hat-knight,pt-hat-halo
+# H3: --ar 0.60,0.90,0.52,0.55,0.85,0.60  pt-hat-mushroom,pt-hat-wizard,pt-hat-cowboy,pt-hat-mortarboard,pt-hat-santa,pt-hat-tricorn
+# H4: --rows 2 --cols 2 --ar 0.65,0.40,1.30,0.39  pt-hat-antlers,pt-hat-laurel,pt-hat-knight,pt-hat-halo
 ```
 
 **Solo (6):** `nautilus · anemone · wig · jellyhat · metronome · diver` — use the single-object house
@@ -467,7 +467,7 @@ Each row: **file id · display name · price · rarity**.
 
 ### 6.2 Mouths — 14 new · Curio · key `mouth:<id>`
 
-**Target h ÷ w:** cat 0.30 · pout 0.55 · frown 0.32 · bite 0.24 · gasp 1.20 · tooth 0.52 · laugh 0.65 · whistle 1.00 · kiss 0.60 · sing 1.35 · fangs 0.52 · hum 0.45 · bubble 1.10 · gleam 0.55
+**Target h ÷ w:** cat 0.30 · pout 0.55 · frown 0.32 · bite 0.24 · gasp 1.20 · tooth 0.52 · laugh 0.65 · whistle 1.00 · kiss 0.60 · sing 1.35 · fangs 0.52 · hum 0.57 · bubble 1.10 · gleam 0.55
 
 | # | id | Name | Price | Rarity |
 |---|---|---|---:|---|
@@ -503,7 +503,7 @@ Each row: **file id · display name · price · rarity**.
 
 ### 6.3 Cheeks — 12 new · Crest · key `cheek:<id>`
 
-**Target h ÷ w:** bubbles 1.15 · hearts 1.00 · stars 0.95 · stripes 1.20 · teardrop 1.45 · scales 0.85 · spots 0.95 · reef 1.00 · notes 1.20 · circuit 0.90 · pearl 1.00 · rune 1.05
+**Target h ÷ w:** bubbles 1.15 · hearts 1.00 · stars 0.95 · stripes 1.20 · teardrop 1.45 · scales 0.85 · spots 0.95 · reef 1.00 · notes 1.20 · circuit 1.15 · pearl 1.00 · rune 1.05
 
 | # | id | Name | Price | Rarity |
 |---|---|---|---:|---|
@@ -535,7 +535,7 @@ Each row: **file id · display name · price · rarity**.
 
 ### 6.4 Hats — 28 new · Crest · key `<id>` (bare)
 
-**Target h ÷ w:** bandana 0.45 · bow 0.70 · visor 0.45 · cap 0.72 · beret 0.60 · bucket 0.62 · earmuffs 0.55 · catears 0.50 · propeller 0.80 · ushanka 0.72 · chef 1.15 · finhat 1.00 · mushroom 0.60 · wizard 1.25 · cowboy 0.68 · mortarboard 0.55 · santa 0.85 · tricorn 0.60 · antlers 0.65 · laurel 0.40 · knight 1.00 · halo 0.30 · nautilus 0.95 · anemone 0.75 · wig 0.90 · jellyhat 1.00 · metronome 1.30 · diver 1.00
+**Target h ÷ w:** bandana 0.45 · bow 0.70 · visor 0.45 · cap 0.72 · beret 0.60 · bucket 0.62 · earmuffs 0.55 · catears 0.50 · propeller 0.80 · ushanka 0.72 · chef 1.15 · finhat 1.00 · mushroom 0.60 · wizard 0.90 · cowboy 0.52 · mortarboard 0.55 · santa 0.85 · tricorn 0.60 · antlers 0.65 · laurel 0.40 · knight 1.30 · halo 0.39 · nautilus 0.95 · anemone 0.75 · wig 0.90 · jellyhat 1.00 · metronome 1.30 · diver 1.00
 
 | # | id | Name | Price | Rarity | Sheet |
 |---|---|---|---:|---|---|
