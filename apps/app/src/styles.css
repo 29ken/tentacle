@@ -13582,3 +13582,908 @@ body.lib-dragging .lib-face {
 .pv.is-folded {
   width: auto;
 }
+
+/* ==========================================================================
+   Studio layouts — the practice room's other three shapes
+   ==========================================================================
+   Classic (above) stacks the stat header, the tool shelf and today's trail.
+   These three rearrange the SAME facts, gathered once in StudioView:
+
+     • Focus     — one dial, one action; tools and the room live in a sheet.
+     • Dashboard — a bento of tiles, including the week chart.
+     • Journal   — the visit as a log that grows downward, tools on a dock.
+
+   All three reuse the app's existing surface/outline/mint tokens and the
+   shared .studio-clock, .studio-tool and .studio-head-actions rules, so a skin
+   change reaches them without a second set of colours to maintain. */
+
+/* A segmented control with more options than fit one line (the studio picker's
+   four). Wraps only when it has to, so it stays a single strip on a tablet. */
+.segmented.is-wrap {
+  flex-wrap: wrap;
+  border-radius: var(--shape-l);
+}
+.segmented.is-wrap .segment {
+  flex: 1 1 auto;
+  min-width: 88px;
+}
+
+/* --- Focus ---------------------------------------------------------------
+   The dial is the page. Everything else is either one button or behind the
+   sheet, so the column is centred rather than stacked from the top: with this
+   little on screen, top alignment left the whole lower half empty. */
+.studio-focus-layout {
+  justify-content: space-between;
+  gap: clamp(12px, 2.5dvh, 26px);
+}
+.focus-stage {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(16px, 3.4dvh, 34px);
+  min-height: 0;
+}
+/* Square, and bounded by BOTH axes: a vh-only size overflows a landscape
+   phone, a vw-only one dwarfs an iPad. */
+.focus-dial {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: min(74vw, 46dvh, 340px);
+  aspect-ratio: 1;
+}
+.focus-dial-svg {
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg); /* start the arc at 12 o'clock */
+}
+.focus-dial-track {
+  fill: none;
+  stroke: var(--md-surface-container-high);
+  stroke-width: 5;
+}
+.focus-dial-arc {
+  fill: none;
+  stroke: var(--md-primary);
+  stroke-width: 5;
+  stroke-linecap: round;
+  transition: stroke-dasharray 420ms var(--spring);
+}
+.focus-dial.is-break .focus-dial-arc,
+.focus-dial.is-holding .focus-dial-arc {
+  stroke: var(--md-outline);
+}
+/* The numerals sit inside the ring, not over it: absolute so the SVG keeps
+   the box square whatever the type does. */
+.focus-dial-in {
+  position: absolute;
+  inset: 18%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-align: center;
+}
+.focus-dial-time {
+  display: flex;
+  align-items: baseline;
+  font-size: clamp(2.4rem, 12vw, 4.2rem);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: var(--md-on-surface);
+}
+.focus-dial-time em {
+  margin: 0 0.08em;
+  font-size: 0.42em;
+  font-style: normal;
+  font-weight: 600;
+  opacity: 0.55;
+}
+/* The smaller half of the reading (seconds, or minutes past the hour). */
+.focus-dial-rest {
+  font-size: 0.66em;
+  font-weight: 600;
+  opacity: 0.62;
+}
+.focus-dial.is-break .focus-dial-time,
+.focus-dial.is-holding .focus-dial-time {
+  opacity: 0.55;
+}
+.focus-dial-cap {
+  max-width: 92%;
+  font-size: clamp(0.68rem, 3vw, 0.82rem);
+  line-height: 1.25;
+  color: var(--md-on-surface-variant);
+}
+/* The one action. Sized like a card rather than a button because it is the
+   only thing competing with the dial. */
+.focus-next {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: min(100%, 420px);
+  padding: 16px 18px 18px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-xl);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  text-align: center;
+  cursor: pointer;
+  transition: transform 200ms var(--spring), border-color 200ms;
+}
+.focus-next:active {
+  transform: scale(0.985);
+}
+@media (hover: hover) {
+  .focus-next:hover {
+    border-color: var(--md-primary);
+  }
+}
+.focus-next-kicker {
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+.focus-next-title {
+  font-size: clamp(1.05rem, 4.6vw, 1.3rem);
+  font-weight: 700;
+}
+.focus-next-sub {
+  font-size: 0.8rem;
+  color: var(--md-on-surface-variant);
+}
+.focus-next-go {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 9px 20px;
+  border-radius: var(--shape-full);
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  font-weight: 700;
+}
+.focus-next-go svg {
+  width: 16px;
+  height: 16px;
+}
+.focus-done {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+.focus-done-dot {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 4px;
+  border-radius: 50%;
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+}
+.focus-done-dot svg {
+  width: 20px;
+  height: 20px;
+}
+.focus-done span {
+  font-size: 0.84rem;
+  color: var(--md-on-surface-variant);
+}
+/* The rail: quiet by design. These are the exits, not the point of the page. */
+.focus-rail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding-bottom: 4px;
+}
+.focus-rail-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 8px 14px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-full);
+  background: transparent;
+  color: var(--md-on-surface-variant);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.focus-rail-btn svg {
+  width: 15px;
+  height: 15px;
+}
+.focus-rail-btn:active {
+  background: var(--md-surface-container);
+}
+.focus-rail-btn.is-leave {
+  color: var(--md-on-surface);
+}
+.focus-rail-streak {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--md-on-surface-variant);
+}
+/* The sheet. Fixed to the viewport, above the tab bar — a tab's own stacking
+   context would clip it (see "modal from a tab needs a portal" elsewhere in
+   this file); here the studio fills the screen, so fixed is enough. */
+.focus-sheet-wrap {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+.focus-scrim {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  padding: 0;
+  background: rgb(0 0 0 / 0.42);
+  cursor: pointer;
+}
+.focus-sheet {
+  position: relative;
+  max-height: 78dvh;
+  overflow-y: auto;
+  padding: 14px 16px calc(18px + env(safe-area-inset-bottom));
+  border-radius: var(--shape-xl) var(--shape-xl) 0 0;
+  background: var(--md-surface-container-low);
+  box-shadow: 0 -8px 32px rgb(0 0 0 / 0.28);
+  animation: focus-sheet-up 260ms var(--spring);
+}
+@keyframes focus-sheet-up {
+  from {
+    transform: translateY(14%);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .focus-sheet {
+    animation: none;
+  }
+}
+.focus-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.focus-sheet-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+}
+/* Rows of tiles rather than the lobby's single squeezed strip — the sheet has
+   the width to spend, so the labels stop hyphenating. A grid, not wrapped
+   flex: with four tools, wrapping stretched the odd one out across a whole row
+   of its own, which read as a different, more important kind of thing. */
+.focus-sheet-tools {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 8px;
+}
+
+/* --- Dashboard -----------------------------------------------------------
+   A bento. Tiles are auto-flowing on a two-column grid; the ones that carry a
+   chart or a list claim both columns. */
+.studio-dash {
+  overflow-y: auto;
+  gap: 12px;
+}
+.dash-topbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.dash-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding-bottom: 8px;
+}
+.dash-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container-low);
+}
+.dash-tile-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.dash-tile-title {
+  margin: 0;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+.dash-tile-foot {
+  font-size: 0.72rem;
+  line-height: 1.3;
+  color: var(--md-on-surface-variant);
+}
+.dash-tile.is-week,
+.dash-tile.is-set,
+.dash-tile.is-room {
+  grid-column: 1 / -1;
+}
+.dash-tile.is-clock .studio-clock {
+  font-size: clamp(1.6rem, 8vw, 2.3rem);
+}
+.dash-streak {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 1.9rem;
+  font-weight: 700;
+  line-height: 1;
+}
+/* The week chart. Bars are a share of the week's own best day (weekBars), so
+   the tallest column is always 100% — read it as days against each other. */
+.dash-week {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dash-week-plot {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: clamp(74px, 12dvh, 116px);
+}
+.dash-bar-col {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  min-width: 0;
+}
+.dash-bar-track {
+  display: flex;
+  align-items: flex-end;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+}
+.dash-bar {
+  width: 100%;
+  min-height: 2px;
+  border-radius: var(--shape-s) var(--shape-s) 2px 2px;
+  background: var(--md-surface-container-highest);
+  transition: height 320ms var(--spring);
+}
+.dash-bar-col.is-today .dash-bar {
+  background: var(--md-primary);
+}
+/* A day still to come is an empty slot holding the week's shape, so it gets a
+   baseline rule and a faded initial — never a bar, and never a gap. */
+.dash-bar-col.is-future .dash-bar-track {
+  border-bottom: 2px dotted var(--md-outline-variant);
+}
+.dash-bar-label {
+  font-size: 0.66rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+}
+.dash-bar-col.is-future .dash-bar-label {
+  opacity: 0.45;
+}
+.dash-bar-col.is-today .dash-bar-label {
+  color: var(--md-primary);
+}
+.dash-focus-num {
+  font-size: 1.9rem;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.dash-meters {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dash-meter {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 2px 8px;
+}
+.dash-meter-label {
+  font-size: 0.7rem;
+  color: var(--md-on-surface-variant);
+}
+.dash-meter-val {
+  grid-row: 1;
+  grid-column: 2;
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--md-on-surface-variant);
+}
+.dash-meter-track {
+  grid-column: 1 / -1;
+  height: 5px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+  overflow: hidden;
+}
+.dash-meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--shape-full);
+  background: var(--md-primary);
+  transition: width 320ms var(--spring);
+}
+.dash-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.dash-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--shape-m);
+  background: var(--md-surface-container);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+}
+.dash-step:active {
+  transform: scale(0.99);
+}
+.dash-step.is-next {
+  border-color: var(--md-primary);
+  background: var(--md-surface-container-high);
+}
+.dash-step.is-done {
+  opacity: 0.6;
+}
+.dash-step.is-done .dash-step-title {
+  text-decoration: line-through;
+}
+.dash-step-ico {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+}
+.dash-step-ico svg {
+  width: 15px;
+  height: 15px;
+}
+.dash-step-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.dash-step-title {
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+.dash-step-sub {
+  font-size: 0.72rem;
+  color: var(--md-on-surface-variant);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dash-step > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--md-primary);
+}
+.dash-set-count {
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--md-on-surface-variant);
+}
+.dash-set-edit {
+  align-self: flex-start;
+}
+/* Tools as small squares — the shelf's language at tile scale. Two fixed
+   columns rather than auto-fit: half a phone's width is a hair under two
+   76px tracks, so auto-fit collapsed the shelf into one tall stack. */
+.dash-tools {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.dash-tool {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 3px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-m);
+  background: var(--md-surface-container);
+  color: var(--md-on-surface);
+  cursor: pointer;
+}
+.dash-tool:active {
+  transform: scale(0.97);
+}
+.dash-tool-label {
+  max-width: 100%;
+  font-size: 0.66rem;
+  font-weight: 600;
+  line-height: 1.15;
+  text-align: center;
+  overflow-wrap: break-word;
+  hyphens: auto;
+}
+/* The shelf's disc, at tile scale — the lobby's is sized off the viewport and
+   is far too big for half a tile. */
+.dash-tool .studio-tool-icon {
+  width: 30px;
+  height: 30px;
+}
+.dash-tool .studio-tool-icon svg {
+  width: 15px;
+  height: 15px;
+}
+.dash-tile.is-room {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+/* --- Journal -------------------------------------------------------------
+   A page that grows downward all session, so the header and the dock are
+   fixed furniture and only the log in between scrolls. */
+.studio-journal {
+  gap: 10px;
+}
+.log-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container-low);
+}
+.log-head-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.log-head-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+.log-head-time {
+  font-size: clamp(1.5rem, 7vw, 2rem);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+.log-head-time.is-break,
+.log-head-time.is-holding {
+  opacity: 0.55;
+}
+.log-head-streak {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 700;
+}
+.log-watching {
+  margin: 0;
+  font-size: 0.76rem;
+  text-align: center;
+  color: var(--md-on-surface-variant);
+}
+.log-scroll {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 4px;
+}
+.log-start {
+  margin: 0;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+.studio-log {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* Each row draws the thread down to the next one from its own dot, so the
+   line is exactly as long as the log is — no separate rail to keep in sync. */
+.log-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 0;
+}
+.log-row::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  bottom: -50%;
+  left: calc(var(--log-gutter, 46px) + 14px);
+  width: 2px;
+  background: var(--md-outline-variant);
+}
+.log-row:last-child::before {
+  display: none;
+}
+.log-at {
+  width: var(--log-gutter, 46px);
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: var(--md-on-surface-variant);
+}
+.log-dot {
+  display: grid;
+  place-items: center;
+  position: relative;
+  z-index: 1;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+}
+.log-dot svg {
+  width: 15px;
+  height: 15px;
+}
+.log-row.is-break .log-dot {
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface-variant);
+}
+.log-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.log-label {
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+.log-span {
+  font-size: 0.72rem;
+  color: var(--md-on-surface-variant);
+}
+/* The stretch you're still in. The dot keeps a soft pulse so the log reads as
+   live rather than as a finished report. */
+.log-row.is-live .log-dot::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 2px solid var(--md-primary);
+  animation: log-pulse 2.4s ease-out infinite;
+}
+@keyframes log-pulse {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.86);
+  }
+  70%,
+  100% {
+    opacity: 0;
+    transform: scale(1.2);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .log-row.is-live .log-dot::after {
+    animation: none;
+    opacity: 0.7;
+  }
+}
+.log-next {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 14px;
+  border: 1px dashed var(--md-outline-variant);
+  border-radius: var(--shape-l);
+}
+.log-next-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+.log-next-title {
+  margin: 0;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+.log-next-count {
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--md-on-surface-variant);
+}
+.log-next-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  width: 100%;
+  padding: 13px 14px;
+  border: 0;
+  border-radius: var(--shape-m);
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+}
+.log-next-card:active {
+  transform: scale(0.99);
+}
+.log-next-name {
+  font-size: 1rem;
+  font-weight: 700;
+}
+.log-next-sub {
+  font-size: 0.76rem;
+  color: var(--md-on-surface-variant);
+}
+.log-next-go {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 7px 16px;
+  border-radius: var(--shape-full);
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+.log-next-go svg {
+  width: 15px;
+  height: 15px;
+}
+.log-next-done {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  text-align: center;
+}
+.log-next-done span {
+  font-size: 0.78rem;
+  color: var(--md-on-surface-variant);
+}
+.log-done-dot {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+}
+.log-done-dot svg {
+  width: 17px;
+  height: 17px;
+}
+.log-foot {
+  margin: 0;
+  font-size: 0.74rem;
+  text-align: center;
+  color: var(--md-on-surface-variant);
+}
+/* The dock. Sits on the studio's own bottom edge (the tab bar is below it), so
+   the tools stay under your thumb however long the log gets. */
+.log-dock {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.log-dock::-webkit-scrollbar {
+  display: none;
+}
+.log-dock-btn {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 62px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--shape-m);
+  background: transparent;
+  color: var(--md-on-surface);
+  cursor: pointer;
+}
+.log-dock-btn:active {
+  background: var(--md-surface-container-high);
+}
+.log-dock-ico {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--hc, var(--mint-container));
+  color: var(--on-hc, var(--on-mint-container));
+}
+.log-dock-ico svg {
+  width: 16px;
+  height: 16px;
+}
+.log-dock-label {
+  font-size: 0.64rem;
+  font-weight: 600;
+  white-space: nowrap;
+}

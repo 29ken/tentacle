@@ -13,6 +13,7 @@
  * quality; grading already owns that.
  */
 import type { StudioTimelineEvent } from "../api/student.ts";
+import { dayKey, weekDayKeys, type StudioTotals } from "../state/studioTime.ts";
 
 /** Below this much played time the session is too young to judge — the ring
  *  shows a dash rather than a confident number built on two data points. */
@@ -129,4 +130,76 @@ export function sessionFocus({ activeMs, breakMs, idleMs = 0, events }: FocusInp
 export function clockParts(ms: number): { h: number; m: number; s: number } {
   const total = Math.max(0, Math.floor(ms / 1000));
   return { h: Math.floor(total / 3600), m: Math.floor((total % 3600) / 60), s: total % 60 };
+}
+
+/** One day's column in the Dashboard layout's week chart. */
+export interface DayBar {
+  /** Local calendar day, "YYYY-MM-DD". */
+  day: string;
+  /** Single-letter weekday initial for the axis, in the player's own locale. */
+  label: string;
+  /** Practice time banked that day — always 0 for a day that hasn't happened. */
+  ms: number;
+  /** 0–1, against the week's OWN best day — see weekBars. */
+  height: number;
+  isToday: boolean;
+  /** Later this week: an empty slot holding its place, not a day you missed. */
+  isFuture: boolean;
+}
+
+/** Floor for a day that has any practice on it, so a short day is a visible
+ *  mark rather than a line indistinguishable from a day you didn't play. */
+const MIN_BAR = 0.08;
+
+/**
+ * This week's practice as columns — the whole week, Monday → Sunday.
+ *
+ * Two decisions worth keeping:
+ *
+ *  • All seven days are returned, with the ones still to come flagged
+ *    `isFuture`. Returning only Monday → today (what weekDayKeys gives) made
+ *    the columns rebuild themselves every day: on a Monday the week is one bar
+ *    filling the whole tile, which reads as an enormous practice day rather
+ *    than as a week that has barely started. A fixed seven slots keeps a bar's
+ *    width meaning the same thing on Monday as on Sunday — the caller draws the
+ *    future ones as empty track, so nothing is scored before it happens.
+ *
+ *  • Heights are scaled against the week's own best day, not against a target:
+ *    the app has no daily minutes goal to measure anyone by, and inventing one
+ *    here would turn a chart that reports into a chart that judges. Read it as
+ *    "how do my days compare with each other" — which this data can answer.
+ */
+export function weekBars(totals: StudioTotals, now: Date = new Date()): DayBar[] {
+  const today = dayKey(now);
+  // Monday of the current week, then the seven days from it.
+  const sinceMonday = (now.getDay() + 6) % 7;
+  const days: string[] = [];
+  for (let i = 0; i < 7; i++) {
+    days.push(dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - sinceMonday + i)));
+  }
+  // Only days that have happened can set the scale (a future day has no time).
+  const past = new Set(weekDayKeys(now));
+  const best = days.reduce((m, k) => (past.has(k) ? Math.max(m, totals.daily[k] ?? 0) : m), 0);
+  return days.map((day) => {
+    const isFuture = !past.has(day);
+    const ms = isFuture ? 0 : (totals.daily[day] ?? 0);
+    return {
+      day,
+      label: dayInitial(day),
+      ms,
+      height: best > 0 && ms > 0 ? Math.max(MIN_BAR, ms / best) : 0,
+      isToday: day === today,
+      isFuture,
+    };
+  });
+}
+
+/** The weekday initial for a "YYYY-MM-DD" day, localized ("M", "L", "月"). */
+export function dayInitial(day: string): string {
+  const [y, m, d] = day.split("-").map(Number);
+  // Local midnight on purpose: Date.parse of a bare date string is UTC, which
+  // lands on the previous day for anyone west of Greenwich.
+  const date = new Date(y, (m ?? 1) - 1, d ?? 1);
+  if (Number.isNaN(date.getTime())) return "?";
+  return date.toLocaleDateString(undefined, { weekday: "narrow" });
 }
