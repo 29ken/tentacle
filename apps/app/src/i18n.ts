@@ -76,6 +76,13 @@ const en = {
   "home.classic": "Classic",
   "home.spotlight": "Spotlight",
   "home.hint": "How the home feed below Daily practice is arranged.",
+  "studiolayout.title": "Studio layout",
+  "studiolayout.classic": "Classic",
+  "studiolayout.focus": "Focus",
+  "studiolayout.dashboard": "Dashboard",
+  "studiolayout.journal": "Journal",
+  "studiolayout.hint":
+    "How your practice room is arranged. Classic stacks the clock, tools and today's set; Focus shows one dial and one step, with the tools in a pull-up sheet; Dashboard is a panel of tiles with a week chart; Journal logs the session as it happens, with the tools on a dock.",
   "colorblind.title": "Colorblind palette",
   "colorblind.sub":
     "Recolours the grade scale so in-tune notes read blue rather than green — clearer with red/green colour vision. The shape glyphs (✓ ~ ✕) show either way.",
@@ -117,6 +124,13 @@ const es: Record<MsgKey, string> = {
   "home.classic": "Clásico",
   "home.spotlight": "Destacado",
   "home.hint": "Cómo se organiza el inicio debajo de Práctica diaria.",
+  "studiolayout.title": "Diseño del estudio",
+  "studiolayout.classic": "Clásico",
+  "studiolayout.focus": "Concentración",
+  "studiolayout.dashboard": "Panel",
+  "studiolayout.journal": "Diario",
+  "studiolayout.hint":
+    "Cómo se organiza tu sala de práctica. Clásico apila el reloj, las herramientas y la rutina de hoy; Concentración muestra un solo dial y un paso, con las herramientas en una hoja desplegable; Panel es una cuadrícula de fichas con un gráfico semanal; Diario registra la sesión mientras ocurre, con las herramientas en una barra inferior.",
   "colorblind.title": "Paleta para daltónicos",
   "colorblind.sub":
     "Recolorea la escala de notas para que las notas afinadas se vean azules en vez de verdes — más claro con visión de color rojo/verde. Los símbolos (✓ ~ ✕) se muestran igualmente.",
@@ -156,6 +170,13 @@ const fr: Record<MsgKey, string> = {
   "home.classic": "Classique",
   "home.spotlight": "En vedette",
   "home.hint": "Comment le fil d'accueil sous Pratique quotidienne est organisé.",
+  "studiolayout.title": "Disposition du studio",
+  "studiolayout.classic": "Classique",
+  "studiolayout.focus": "Concentration",
+  "studiolayout.dashboard": "Tableau de bord",
+  "studiolayout.journal": "Journal",
+  "studiolayout.hint":
+    "Comment votre salle de travail est organisée. Classique empile l'horloge, les outils et la séance du jour ; Concentration affiche un seul cadran et une seule étape, les outils dans un panneau coulissant ; Tableau de bord présente des tuiles avec un graphique de la semaine ; Journal consigne la séance au fil du temps, les outils sur une barre en bas.",
   "colorblind.title": "Palette daltonienne",
   "colorblind.sub":
     "Recolore l'échelle de justesse pour que les notes justes apparaissent en bleu plutôt qu'en vert — plus clair en cas de vision rouge/vert. Les symboles (✓ ~ ✕) restent affichés.",
@@ -195,6 +216,13 @@ const de: Record<MsgKey, string> = {
   "home.classic": "Klassisch",
   "home.spotlight": "Spotlight",
   "home.hint": "Wie der Startbereich unter „Tägliche Übung“ angeordnet ist.",
+  "studiolayout.title": "Studio-Layout",
+  "studiolayout.classic": "Klassisch",
+  "studiolayout.focus": "Fokus",
+  "studiolayout.dashboard": "Übersicht",
+  "studiolayout.journal": "Protokoll",
+  "studiolayout.hint":
+    "Wie dein Überaum aufgebaut ist. Klassisch stapelt Uhr, Werkzeuge und das heutige Pensum; Fokus zeigt nur ein Zifferblatt und einen Schritt, die Werkzeuge liegen in einem Auszug; Übersicht ist ein Raster aus Kacheln mit Wochendiagramm; Protokoll schreibt die Session mit, die Werkzeuge sitzen auf einer Leiste unten.",
   "colorblind.title": "Farbenblind-Palette",
   "colorblind.sub":
     "Färbt die Bewertungsskala um, sodass saubere Töne blau statt grün erscheinen — klarer bei Rot-Grün-Sehschwäche. Die Symbole (✓ ~ ✕) werden ohnehin angezeigt.",
@@ -234,6 +262,13 @@ const it: Record<MsgKey, string> = {
   "home.classic": "Classico",
   "home.spotlight": "In evidenza",
   "home.hint": "Come è organizzata la home sotto Pratica quotidiana.",
+  "studiolayout.title": "Layout dello studio",
+  "studiolayout.classic": "Classico",
+  "studiolayout.focus": "Concentrazione",
+  "studiolayout.dashboard": "Pannello",
+  "studiolayout.journal": "Diario",
+  "studiolayout.hint":
+    "Come è organizzata la tua sala di studio. Classico impila orologio, strumenti e la sessione di oggi; Concentrazione mostra un solo quadrante e un passo, con gli strumenti in un pannello a scomparsa; Pannello è una griglia di riquadri con il grafico della settimana; Diario registra la sessione mentre accade, con gli strumenti su una barra in basso.",
   "colorblind.title": "Palette per daltonici",
   "colorblind.sub":
     "Ricolora la scala di valutazione così le note intonate appaiono blu anziché verdi — più chiaro con visione dei colori rosso/verde. I simboli (✓ ~ ✕) restano visibili.",
@@ -273,6 +308,13 @@ const ru: Record<MsgKey, string> = {
   "home.classic": "Классический",
   "home.spotlight": "Акцент",
   "home.hint": "Как устроена главная лента под «Ежедневной практикой».",
+  "studiolayout.title": "Вид студии",
+  "studiolayout.classic": "Классический",
+  "studiolayout.focus": "Фокус",
+  "studiolayout.dashboard": "Панель",
+  "studiolayout.journal": "Журнал",
+  "studiolayout.hint":
+    "Как устроена ваша репетиционная. «Классический» складывает часы, инструменты и сегодняшний набор; «Фокус» показывает один циферблат и один шаг, инструменты — в выдвижной панели; «Панель» — сетка плиток с графиком недели; «Журнал» ведёт запись занятия по ходу дела, инструменты — на нижней панели.",
   "colorblind.title": "Палитра для дальтоников",
   "colorblind.sub":
     "Перекрашивает шкалу оценки, чтобы чистые ноты были синими, а не зелёными — понятнее при красно-зелёном восприятии. Значки (✓ ~ ✕) видны в любом случае.",
@@ -312,6 +354,13 @@ const zh: Record<MsgKey, string> = {
   "home.classic": "经典",
   "home.spotlight": "聚焦",
   "home.hint": "「每日练习」下方的首页内容如何排列。",
+  "studiolayout.title": "练习室布局",
+  "studiolayout.classic": "经典",
+  "studiolayout.focus": "专注",
+  "studiolayout.dashboard": "面板",
+  "studiolayout.journal": "日志",
+  "studiolayout.hint":
+    "你的练习室如何排布。经典：依次排列计时、工具与今日练习；专注：只显示一个表盘和一个步骤，工具收进上拉面板；面板：由卡片组成的网格，含一周练习图表；日志：按时间记录本次练习，工具固定在底部工具条。",
   "colorblind.title": "色盲配色",
   "colorblind.sub":
     "重新为评分色阶配色，使音准的音符显示为蓝色而非绿色——对红绿色觉更清晰。形状符号（✓ ~ ✕）始终显示。",
@@ -351,6 +400,13 @@ const ja: Record<MsgKey, string> = {
   "home.classic": "クラシック",
   "home.spotlight": "スポットライト",
   "home.hint": "「デイリー練習」の下のホームの並び方。",
+  "studiolayout.title": "スタジオのレイアウト",
+  "studiolayout.classic": "クラシック",
+  "studiolayout.focus": "フォーカス",
+  "studiolayout.dashboard": "ダッシュボード",
+  "studiolayout.journal": "ジャーナル",
+  "studiolayout.hint":
+    "練習室の並び方。クラシックは時計・ツール・今日のセットを積み重ねます。フォーカスはダイヤルと次の一歩だけを見せ、ツールは引き出しに収めます。ダッシュボードは週のグラフを含むタイル表示。ジャーナルは練習の経過をそのまま記録し、ツールは下のドックに置きます。",
   "colorblind.title": "色覚サポートの配色",
   "colorblind.sub":
     "採点スケールの配色を変更し、正確な音を緑ではなく青で表示します——赤緑の色覚でも見やすくなります。記号（✓ ~ ✕）は常に表示されます。",
@@ -390,6 +446,13 @@ const ko: Record<MsgKey, string> = {
   "home.classic": "클래식",
   "home.spotlight": "스포트라이트",
   "home.hint": "'매일 연습' 아래 홈 피드의 배치 방식.",
+  "studiolayout.title": "스튜디오 레이아웃",
+  "studiolayout.classic": "클래식",
+  "studiolayout.focus": "집중",
+  "studiolayout.dashboard": "대시보드",
+  "studiolayout.journal": "일지",
+  "studiolayout.hint":
+    "연습실을 어떻게 배치할지 고릅니다. 클래식은 시계와 도구, 오늘의 세트를 차례로 쌓습니다. 집중은 다이얼 하나와 다음 한 단계만 보여 주고 도구는 올려 여는 시트에 넣습니다. 대시보드는 주간 그래프가 있는 타일 격자입니다. 일지는 연습을 시간순으로 기록하고 도구는 아래 독에 둡니다.",
   "colorblind.title": "색맹 팔레트",
   "colorblind.sub":
     "채점 색상을 조정해 음정이 맞는 음표를 초록색 대신 파란색으로 표시합니다 — 적록 색각에서 더 뚜렷합니다. 기호(✓ ~ ✕)는 항상 표시됩니다.",

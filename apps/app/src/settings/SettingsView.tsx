@@ -8,6 +8,7 @@ import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
 import { useTheme, type ThemeMode, type WidgetStyle } from "../state/useTheme.ts";
 import { SKINS } from "../skins/index.ts";
 import { useHomeLayout, type HomeLayout } from "../state/useHomeLayout.ts";
+import { useStudioLayout, type StudioLayout } from "../state/useStudioLayout.ts";
 import { usePreviewStats } from "../state/usePreviewStats.ts";
 import { useStreakOverride } from "../state/useStreakOverride.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
@@ -41,6 +42,15 @@ const MODES: { id: ThemeMode; key: MsgKey }[] = [
 const HOME_LAYOUTS: { id: HomeLayout; key: MsgKey }[] = [
   { id: "classic", key: "home.classic" },
   { id: "spotlight", key: "home.spotlight" },
+];
+
+// The four shapes the practice room can take (see studio/StudioView.tsx). They
+// differ in arrangement and in which widgets they show — never in the numbers.
+const STUDIO_LAYOUT_OPTIONS: { id: StudioLayout; key: MsgKey }[] = [
+  { id: "classic", key: "studiolayout.classic" },
+  { id: "focus", key: "studiolayout.focus" },
+  { id: "dashboard", key: "studiolayout.dashboard" },
+  { id: "journal", key: "studiolayout.journal" },
 ];
 
 // The two looks the home-screen widget can wear, plus "follow the app".
@@ -837,6 +847,8 @@ export function SettingsView({
   const setWidgetStyle = useTheme((s) => s.setWidgetStyle);
   const homeLayout = useHomeLayout((s) => s.layout);
   const setHomeLayout = useHomeLayout((s) => s.setLayout);
+  const studioLayout = useStudioLayout((s) => s.layout);
+  const setStudioLayout = useStudioLayout((s) => s.setLayout);
   const streakOverride = useStreakOverride((s) => s.value);
   const previewOn = usePreviewStats((s) => s.on);
   const walletOn = usePreviewStats((s) => s.walletOn);
@@ -952,6 +964,30 @@ export function SettingsView({
           ))}
         </div>
         <p className="hint">{t("home.hint")}</p>
+        <div className="row" style={{ marginTop: 18 }}>
+          <strong>{t("studiolayout.title")}</strong>
+        </div>
+        {/* Four options, so they wrap onto two rows on a phone rather than
+            squeezing four labels into one segmented strip. */}
+        <div
+          className="segmented is-wrap"
+          role="radiogroup"
+          aria-label={t("studiolayout.title")}
+          style={{ marginTop: 12 }}
+        >
+          {STUDIO_LAYOUT_OPTIONS.map((l) => (
+            <button
+              key={l.id}
+              role="radio"
+              aria-checked={studioLayout === l.id}
+              className={`segment ${studioLayout === l.id ? "segment-active" : ""}`}
+              onClick={() => setStudioLayout(l.id)}
+            >
+              {t(l.key)}
+            </button>
+          ))}
+        </div>
+        <p className="hint">{t("studiolayout.hint")}</p>
         <div className="row" style={{ marginTop: 18 }}>
           <strong>Testing</strong>
         </div>

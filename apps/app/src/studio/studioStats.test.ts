@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StudioTimelineEvent } from "../api/student.ts";
-import { clockParts, FOCUS_MIN_ACTIVE_MS, sessionFocus } from "./studioStats.ts";
+import { clockParts, FOCUS_MIN_ACTIVE_MS, sessionFocus, weekBars } from "./studioStats.ts";
 
 const MIN = 60_000;
 
@@ -129,5 +129,67 @@ describe("clockParts", () => {
 
   it("clamps negatives to zero", () => {
     expect(clockParts(-5_000)).toEqual({ h: 0, m: 0, s: 0 });
+  });
+});
+
+describe("weekBars", () => {
+  // A Thursday, so the week runs Mon 2026-08-24 → Thu 2026-08-27.
+  const thu = new Date(2026, 7, 27, 12, 0, 0);
+
+  it("holds all seven days, flagging the ones still to come", () => {
+    const bars = weekBars({ daily: {}, lifetimeMs: 0 }, thu);
+    expect(bars.map((b) => b.day)).toEqual([
+      "2026-08-24",
+      "2026-08-25",
+      "2026-08-26",
+      "2026-08-27",
+      "2026-08-28",
+      "2026-08-29",
+      "2026-08-30",
+    ]);
+    expect(bars.filter((b) => b.isToday).map((b) => b.day)).toEqual(["2026-08-27"]);
+    expect(bars.filter((b) => b.isFuture).map((b) => b.day)).toEqual([
+      "2026-08-28",
+      "2026-08-29",
+      "2026-08-30",
+    ]);
+  });
+
+  it("keeps seven slots on a Monday, so one day never fills the chart", () => {
+    const mon = new Date(2026, 7, 24, 9, 0, 0);
+    const bars = weekBars({ daily: { "2026-08-24": 40 * MIN }, lifetimeMs: 0 }, mon);
+    expect(bars).toHaveLength(7);
+    expect(bars[0].height).toBe(1);
+    expect(bars.slice(1).every((b) => b.height === 0 && b.isFuture)).toBe(true);
+  });
+
+  it("scales against the week's own best day", () => {
+    const totals = {
+      daily: { "2026-08-24": 60 * MIN, "2026-08-25": 30 * MIN, "2026-08-27": 15 * MIN },
+      lifetimeMs: 105 * MIN,
+    };
+    const bars = weekBars(totals, thu);
+    expect(bars.map((b) => b.height)).toEqual([1, 0.5, 0, 0.25, 0, 0, 0]);
+  });
+
+  it("ignores time stamped on a day that hasn't happened yet", () => {
+    // A clock that jumped forward and back can leave a bucket in the future;
+    // it must not become the scale everything else is measured against.
+    const totals = { daily: { "2026-08-24": 20 * MIN, "2026-08-30": 900 * MIN }, lifetimeMs: 0 };
+    const bars = weekBars(totals, thu);
+    expect(bars[0].height).toBe(1);
+    expect(bars[6]).toMatchObject({ ms: 0, height: 0, isFuture: true });
+  });
+
+  it("gives a day with any practice a visible floor", () => {
+    const totals = { daily: { "2026-08-24": 100 * MIN, "2026-08-25": 30_000 }, lifetimeMs: 0 };
+    const [mon, tue] = weekBars(totals, thu);
+    expect(mon.height).toBe(1);
+    // 30s against 100m would round to a hairline; the floor keeps it readable.
+    expect(tue.height).toBeGreaterThanOrEqual(0.08);
+  });
+
+  it("draws nothing at all for an empty week", () => {
+    expect(weekBars({ daily: {}, lifetimeMs: 0 }, thu).every((b) => b.height === 0)).toBe(true);
   });
 });
