@@ -269,6 +269,21 @@ export function App() {
       return false;
     }
   });
+  // …but it QUEUES BEHIND the guided tour. Both are first-run home-screen
+  // overlays and they used to open in the same commit — the tour's auto-start
+  // checks `welcomeOpen`, never this — so a brand-new player got the tour card
+  // and the sheet card stacked on top of each other. The tour goes first: it is
+  // what explains the app, and "how should pages turn?" only means something
+  // once you know there are scores to turn.
+  //
+  // Latched at mount rather than read live, because the tour's seen flag is
+  // only written when it CLOSES: reading `isTourSeen()` during render would say
+  // "not seen" in every frame before the tour actually mounts, which is exactly
+  // the window the prompt was slipping through. False here also covers the
+  // cases where the tour will never run (already seen, or storage denied —
+  // `isTourSeen()` returns true when it cannot persist), so the prompt never
+  // waits on an overlay that isn't coming.
+  const [tourPending, setTourPending] = useState(() => !isTourSeen());
   const dismissSheetPrompt = () => {
     try {
       localStorage.setItem("tentacle.sheetPrefsSeen", "1");
@@ -986,7 +1001,9 @@ export function App() {
       >
         <OfflineBar />
         <StudioBrowseBar onReturn={returnToStudio} />
-        {showSheetPrompt && <SheetPrefsPrompt onDone={dismissSheetPrompt} />}
+        {showSheetPrompt && !welcomeOpen && !tourPending && (
+          <SheetPrefsPrompt onDone={dismissSheetPrompt} />
+        )}
         <main
           key={tab}
           className={["tab-main", `tab-${tab}`, tab === "home" ? "home-tab" : "", wideTab ? "wide" : ""].join(" ")}
@@ -1024,7 +1041,16 @@ export function App() {
           account that just signed in — held back until the join/greeting flow that
           provoked it has cleared, so it doesn't stack on top of it. */}
       {!welcomeOpen && !greetName && <ClaimAnonPrompt />}
-      {tourOpen && tab === "home" && <Tour onClose={() => setTourOpen(false)} />}
+      {/* Done and Skip both land here (both mark the tour seen), and both
+          release the sheet-music prompt queued behind it. */}
+      {tourOpen && tab === "home" && (
+        <Tour
+          onClose={() => {
+            setTourOpen(false);
+            setTourPending(false);
+          }}
+        />
+      )}
     </>
   );
 }
