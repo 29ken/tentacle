@@ -25,6 +25,7 @@ import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
 import { isoDay, stringStatus, STRING_INTERVAL_CHOICES } from "./stringAge.ts";
 import { Select } from "../ui/Select.tsx";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
+import { usePedalPrefs } from "../library/reader/usePagePedal.ts";
 import { Toggle } from "../ui/Toggle.tsx";
 import { useSessionLock } from "../state/useSessionLock.ts";
 import { useStudioPrefs } from "../state/useStudioPrefs.ts";
@@ -256,6 +257,33 @@ function PageDirectionRow() {
         ]}
         title="Page-turn direction"
       />
+    </div>
+  );
+}
+
+/**
+ * The Bluetooth page-turner pedal, switched on or off.
+ *
+ * WHY THE SWITCH IS HERE AND THE SETUP IS NOT. A page turner is a keyboard (see
+ * `library/reader/pagePedal.ts`), so there is nothing to pair in the app and nothing to configure
+ * for the great majority of pedals — but this is where a player who has just bought one comes
+ * looking, and finding *nothing* reads as "not supported". So the switch and the two facts that
+ * unstick a pedal that seems dead live here; the per-key LEARNING stays in the reader's ⚙, where
+ * you can watch the page turn as you teach it.
+ */
+function PagePedalRow() {
+  const on = usePedalPrefs((s) => s.map.on);
+  const setOn = usePedalPrefs((s) => s.setOn);
+  return (
+    <div className="settings-row">
+      <div className="settings-row-text">
+        <span className="settings-row-title">Page-turner pedal</span>
+        <span className="settings-row-sub">
+          Turn pages with a Bluetooth foot pedal. Pair it in iOS Settings ▸ Bluetooth; if nothing
+          happens, teach it your pedal under ⚙ in the reader.
+        </span>
+      </div>
+      <Toggle checked={on} onChange={setOn} label="Page-turner pedal" />
     </div>
   );
 }
@@ -1073,6 +1101,7 @@ export function SettingsView({
         <LevelRow />
         <SheetSizeRow />
         <PageDirectionRow />
+        <PagePedalRow />
         {onRunSoundCheck && (
           <div className="settings-row">
             <div className="settings-row-text">
