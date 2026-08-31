@@ -110,6 +110,8 @@ import {
   segGroupStyle,
 } from "./reader/readerMenu.tsx";
 import { SheetToolButtons, SheetToolWindows, useSheetTools } from "./reader/sheetTools.tsx";
+import { PedalSettingsPanel } from "./reader/PedalSetup.tsx";
+import { PEDAL_CHAIN_MS, usePagePedal, usePedalPrefs } from "./reader/usePagePedal.ts";
 import {
   fingerDrawLock,
   fingerGesture,
@@ -786,7 +788,9 @@ export function PdfReader({
    *  menu block near the top bar. `settingsView` is which page of it is showing. */
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [recordingsOpen, setRecordingsOpen] = useState(false);
-  const [settingsView, setSettingsView] = useState<"main" | "display">("main");
+  const [settingsView, setSettingsView] = useState<"main" | "display" | "pedal">("main");
+  /** Only for the menu row's "on"/"off" hint — the listener reads the store itself. */
+  const pedalOn = usePedalPrefs((s) => s.map.on);
   /** The floating tuner / metronome windows — see `reader/sheetTools.tsx`. Unlike the menus
    *  above, they are not a popover off the bar: they move, and they stay put over the page. */
   const sheetTools = useSheetTools();
@@ -2257,6 +2261,52 @@ export function PdfReader({
       axisHorizontalRef.current ? { left: target, behavior } : { top: target, behavior },
     );
   };
+
+  /**
+   * A Bluetooth page-turner pedal (and, for free, the arrow keys of any keyboard).
+   *
+   * A pedal press turns a SCREEN, not a page: with a two-page spread open, stepping forward must
+   * land on the next spread rather than shuffle the right-hand leaf into the left-hand slot. So
+   * the step is asked of `screenPairing` — which is also what keeps the lone cover and the odd
+   * last leaf from being skipped past. Out of range is a no-op rather than a clamp, so a foot
+   * resting on the pedal at the end of a piece does not keep re-scrolling the last page.
+   *
+   * Not a warp: the pedal is a page TURN, so it animates like the swipe it stands in for.
+   */
+  const pedalChainRef = useRef({ screen: -1, at: 0 });
+  const pedalTurn = (dir: -1 | 1): void => {
+    const perScreen = perScreenRef.current;
+    const coverAlone = coverAloneRef.current;
+    /**
+     * Where the step counts FROM. Normally the live scroll position — never the settled `page`
+     * state, which lags a turn already under way. But a second press landing while the first turn
+     * is still gliding would read a position halfway between two screens and round back to the
+     * one being left, so two quick presses would advance one page. Inside the window of a turn,
+     * chain from the screen the last press ASKED for instead.
+     */
+    const now = performance.now();
+    const chain = pedalChainRef.current;
+    const screen =
+      chain.screen >= 0 && now - chain.at < PEDAL_CHAIN_MS
+        ? chain.screen
+        : screenOfPage(currentPage(), perScreen, coverAlone);
+    const to =
+      dir === 1
+        ? lastPageOfScreen(screen, perScreen, coverAlone, numPages) + 1
+        : firstPageOfScreen(screen, perScreen, coverAlone) - 1;
+    // Out of range is a no-op rather than a clamp — a foot resting on the pedal at the end of a
+    // piece must not keep re-scrolling the last page — but the chain still stays anchored here,
+    // so the press that comes back the other way steps from the right screen.
+    if (to < 1 || to > numPages) {
+      pedalChainRef.current = { screen, at: now };
+      return;
+    }
+    pedalChainRef.current = { screen: screenOfPage(to, perScreen, coverAlone), at: now };
+    goToPage(to);
+  };
+  // Deaf while a full-screen editor is over the page: the organizer and the export sheet have
+  // their own idea of what a page is, and scrolling the reader behind them helps nobody.
+  usePagePedal({ enabled: numPages > 0 && !organize && !exportSheet, onTurn: pedalTurn });
 
   /**
    * Run a page's work after whatever was already queued for that page.
@@ -6281,11 +6331,21 @@ export function PdfReader({
             <span style={menuChevronStyle}>{exporting ? `${exporting.done}/${exporting.total}` : "›"}</span>
           </button>
 
+          <button style={menuActionRowStyle} onClick={() => setSettingsView("pedal")}>
+            <span style={menuActionLabelStyle}>Page-turner pedal</span>
+            <span style={menuHintStyle}>{pedalOn ? "on" : "off"}</span>
+            <span style={menuChevronStyle}>›</span>
+          </button>
+
           <button style={menuActionRowStyle} onClick={() => setSettingsView("display")}>
             <span style={menuActionLabelStyle}>Display settings</span>
             <span style={menuChevronStyle}>›</span>
           </button>
         </div>
+      )}
+
+      {settingsOpen && chrome && settingsView === "pedal" && (
+        <PedalSettingsPanel onBack={() => setSettingsView("main")} />
       )}
 
       {settingsOpen && chrome && settingsView === "display" && (

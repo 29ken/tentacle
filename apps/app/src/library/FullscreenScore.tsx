@@ -42,7 +42,9 @@ import { SheetToolButtons, SheetToolWindows, useSheetTools } from "./reader/shee
 import { loadScoreSize, saveScoreSize } from "./layout/scoreSize.ts";
 import { isEmptyOverrides, loadOverrides, serializeOverrides } from "./layout/breakOverrides.ts";
 import { loadReaderMode, resolveReaderMode, saveReaderMode } from "./layout/readerMode.ts";
-import { leftPageOfRow, rowOfPage, sharesSpread } from "./layout/spreadRows.ts";
+import { PAGES_PER_ROW, leftPageOfRow, rowOfPage, sharesSpread } from "./layout/spreadRows.ts";
+import { PedalSettingsPanel } from "./reader/PedalSetup.tsx";
+import { PEDAL_CHAIN_MS, usePagePedal, usePedalPrefs } from "./reader/usePagePedal.ts";
 import { pageRangeLabel } from "./layout/pageRange.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { useReaderPrefs } from "../state/useReaderPrefs.ts";
@@ -297,7 +299,9 @@ export function FullscreenScore({
    * record) and everything else moved in here, where it can say what it does.
    */
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsView, setSettingsView] = useState<"main" | "display">("main");
+  const [settingsView, setSettingsView] = useState<"main" | "display" | "pedal">("main");
+  /** Only for the menu row's "on"/"off" hint — the listener reads the store itself. */
+  const pedalOn = usePedalPrefs((s) => s.map.on);
   /** The floating tuner / metronome windows — the scan reader's, from `reader/sheetTools.tsx`.
    *  Not a popover off the bar: they move, and they stay put over the page. */
   const sheetTools = useSheetTools();
@@ -833,6 +837,32 @@ export function FullscreenScore({
     if (playingRef.current) listenRef.current?.stop();
     (perPage ? perPageRef.current : scoreRef.current)?.scrollToPage(n - 1, warp);
   };
+
+  /**
+   * A Bluetooth page-turner pedal — the scan reader's, on an engraved score.
+   *
+   * The step is a SCREEN: with the book open two-up, forward means the next spread, so it moves by
+   * the row rather than by the leaf (`spreadLeft` is already the row's left page). `pageInfo.current`
+   * only settles at the end of a turn, so a second press inside `PEDAL_CHAIN_MS` chains off the page
+   * the first one asked for — otherwise two quick presses would advance one page. Out of range does
+   * nothing rather than clamping, so a foot left on the pedal cannot sit re-scrolling the last page.
+   */
+  const pedalChainRef = useRef({ page: -1, at: 0 });
+  const pedalTurn = (dir: -1 | 1): void => {
+    const step = pageInfo.spread ? PAGES_PER_ROW : 1;
+    const now = performance.now();
+    const chain = pedalChainRef.current;
+    const from =
+      chain.page >= 0 && now - chain.at < PEDAL_CHAIN_MS ? chain.page : spreadLeft;
+    const to = from + dir * step;
+    if (to < 0 || to >= pageInfo.count) {
+      pedalChainRef.current = { page: from, at: now };
+      return;
+    }
+    pedalChainRef.current = { page: to, at: now };
+    goToPage(to + 1);
+  };
+  usePagePedal({ enabled: pageInfo.count > 0, onTurn: pedalTurn });
 
   // --- filmstrip thumbnails ------------------------------------------------------------
   /**
@@ -1557,11 +1587,21 @@ export function FullscreenScore({
             <span style={menuChevronStyle}>↗</span>
           </a>
 
+          <button style={menuActionRowStyle} onClick={() => setSettingsView("pedal")}>
+            <span style={menuActionLabelStyle}>Page-turner pedal</span>
+            <span style={menuHintStyle}>{pedalOn ? "on" : "off"}</span>
+            <span style={menuChevronStyle}>›</span>
+          </button>
+
           <button style={menuActionRowStyle} onClick={() => setSettingsView("display")}>
             <span style={menuActionLabelStyle}>Display settings</span>
             <span style={menuChevronStyle}>›</span>
           </button>
         </div>
+      )}
+
+      {settingsOpen && chrome && settingsView === "pedal" && (
+        <PedalSettingsPanel onBack={() => setSettingsView("main")} />
       )}
 
       {settingsOpen && chrome && settingsView === "display" && (
