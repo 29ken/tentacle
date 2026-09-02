@@ -145,17 +145,29 @@ export const CHEEK_PARTS: PartOption[] = [
  * metronome) keep sitting proud on purpose. The dome is 0.53 of the canvas
  * wide at y=0.23, 0.61 at y=0.31 and 0.64 at y=0.35, and his eyes top out at
  * y≈0.344 — a centre-heavy bottom edge below that starts eating the eyes,
- * which is what caps the hug seats. Every pair was judged on a composite
- * contact sheet of all 36, not arithmetic alone.
+ * which is what caps the hug seats.
+ *
+ * RE-CALIBRATED 2026-09-02 (second pass): every hat was then scored by pixel
+ * overlap against the dome's alpha (crown coverage, side reach at the seat,
+ * eye intrusion) and re-judged at full render size, which caught what the
+ * contact sheet's thumbnails hid — the tophat, crown, captain, cap, propeller
+ * and tricorn all wore visibly narrow at their seat.
+ *
+ * `cx` is the sprite fraction that lands on the face axis, default 0.5. It
+ * exists because a hat's HEAD-CONTACT ink is not always centred in its file:
+ * the santa's fur band sits at 0.42 of its sprite (the pom pulls the artwork
+ * right), so centring the FILE wore the band 0.17 short on his right. The
+ * shift is applied as a fraction of the drawn width, so the size dial scales
+ * it with the art instead of re-uncentring it.
  */
-const HATS: Record<string, { name: string; w: number; bottom: number }> = {
+const HATS: Record<string, { name: string; w: number; bottom: number; cx?: number }> = {
   beanie: { name: "Beanie", w: 0.64, bottom: 0.345 },
-  tophat: { name: "Top hat", w: 0.56, bottom: 0.3 },
-  crown: { name: "Crown", w: 0.5, bottom: 0.27 },
+  tophat: { name: "Top hat", w: 0.64, bottom: 0.315 },
+  crown: { name: "Crown", w: 0.54, bottom: 0.28 },
   // the cups have to reach his sides, so this one is deliberately wider than he is
   headphones: { name: "Headphones", w: 0.7, bottom: 0.4 },
   party: { name: "Party hat", w: 0.3, bottom: 0.26 },
-  captain: { name: "Captain", w: 0.56, bottom: 0.3 },
+  captain: { name: "Captain", w: 0.64, bottom: 0.315 },
   flower: { name: "Flower", w: 0.24, bottom: 0.255 },
   straw: { name: "Sun hat", w: 0.66, bottom: 0.3 },
   // the lowest seat of all: the band's own bottom edge rises toward the knot,
@@ -163,12 +175,12 @@ const HATS: Record<string, { name: string; w: number; bottom: number }> = {
   bandana: { name: "Bandana", w: 0.67, bottom: 0.365 },
   bow: { name: "Bow", w: 0.3, bottom: 0.245 },
   visor: { name: "Visor", w: 0.66, bottom: 0.34 },
-  cap: { name: "Cap", w: 0.62, bottom: 0.33 },
+  cap: { name: "Cap", w: 0.66, bottom: 0.335 },
   beret: { name: "Beret", w: 0.54, bottom: 0.3 },
   bucket: { name: "Bucket hat", w: 0.68, bottom: 0.345 },
   earmuffs: { name: "Earmuffs", w: 0.72, bottom: 0.4 },
   catears: { name: "Cat ears", w: 0.6, bottom: 0.3 },
-  propeller: { name: "Propeller cap", w: 0.54, bottom: 0.315 },
+  propeller: { name: "Propeller cap", w: 0.58, bottom: 0.32 },
   ushanka: { name: "Ushanka", w: 0.66, bottom: 0.33 },
   chef: { name: "Chef's hat", w: 0.5, bottom: 0.3 },
   finhat: { name: "Shark fin", w: 0.4, bottom: 0.28 },
@@ -176,16 +188,16 @@ const HATS: Record<string, { name: string; w: number; bottom: number }> = {
   wizard: { name: "Wizard hat", w: 0.64, bottom: 0.325 },
   cowboy: { name: "Cowboy hat", w: 0.66, bottom: 0.315 },
   mortarboard: { name: "Mortarboard", w: 0.64, bottom: 0.3 },
-  santa: { name: "Santa hat", w: 0.6, bottom: 0.33 },
-  tricorn: { name: "Tricorn", w: 0.66, bottom: 0.315 },
+  santa: { name: "Santa hat", w: 0.62, bottom: 0.335, cx: 0.42 },
+  tricorn: { name: "Tricorn", w: 0.68, bottom: 0.32 },
   antlers: { name: "Antlers", w: 0.68, bottom: 0.315 },
   laurel: { name: "Laurel", w: 0.62, bottom: 0.315 },
-  knight: { name: "Knight's helm", w: 0.62, bottom: 0.34 },
+  knight: { name: "Knight's helm", w: 0.64, bottom: 0.345 },
   // the highest seat of all thirty-six: a halo hovers, but parts.test.ts holds
   // every hat to the dome (y > 0.2) so it cannot float free of his head
   halo: { name: "Halo", w: 0.44, bottom: 0.215 },
   nautilus: { name: "Nautilus", w: 0.52, bottom: 0.3 },
-  anemone: { name: "Anemone", w: 0.64, bottom: 0.325 },
+  anemone: { name: "Anemone", w: 0.64, bottom: 0.325, cx: 0.53 },
   wig: { name: "Maestro wig", w: 0.72, bottom: 0.36 },
   jellyhat: { name: "Jelly crown", w: 0.62, bottom: 0.345 },
   metronome: { name: "Metronome", w: 0.34, bottom: 0.25 },
@@ -480,26 +492,47 @@ function mouthWidth(f: Face): number {
 /**
  * Extras are sized off the face they land on, so a part never hardcodes a size.
  *
- * The eyepatch is nudged off its eye: the strap runs out to one side, so the
- * art's centre is not the PATCH's centre, and centring the file left an eye
- * looking out from under it.
+ * RE-CALIBRATED 2026-09-02: sizing the FILE against the face is not the same
+ * claim as sizing the FEATURE against the face, and the old numbers made
+ * exactly that mistake. The functional geometry below is measured off the
+ * sprites' alpha — the lens interiors are holes in the glasses' ink, and the
+ * patch is the mass that survives eroding the strap away — so the maths can
+ * put the lens ON the eye and the patch OVER it rather than merely putting
+ * the file near the face:
+ *
+ * - glasses: lens centres at 0.2506 / 0.7455 of the file (separation 0.495,
+ *   centres at 0.478 of its height). Sized so the drawn lens separation
+ *   equals his eye separation, each lens (0.32 of the file) lands a shade
+ *   wider than the eye it frames. The old width drew the lenses 21% too
+ *   close and smaller than his eyes, which poked out around the rims.
+ * - eyepatch: the patch mass is 0.504 of the file wide, centred at 0.6465
+ *   (the strap runs off leftward). The old maths applied a healthy 1.6×
+ *   factor to the FILE, which drew the patch itself smaller than the eye
+ *   under it — the white showed all around.
  *
  * Lipstick is the one extra measured against another part rather than the face
  * — it has to cover whatever mouth is on, and the mouths are no longer all one
  * width, so a fixed size either failed to cover "Straight" or swallowed "Oh!".
  */
+const GLASSES = { lensSep: 0.495, lensCy: 0.478, aspect: 0.408 };
+const EYEPATCH = { patchW: 0.504, patchCx: 0.6465 };
+
 function cosmeticLayer(id: string, a: Anchors, f: Face): PartLayer {
   const src = sprite(`pt-cos-${id}`);
   const k = sizeOf(f, "cosmetic");
   switch (id) {
-    case "glasses":
-      return { key: "cosmetic", src, x: a.mid, y: a.eyeY, w: (2 * a.eyeDx + a.eyeW * 1.1) * k, anchor: "center" };
+    case "glasses": {
+      const w = ((2 * a.eyeDx) / GLASSES.lensSep) * k;
+      // the lenses sit a touch above the file's own centre line
+      const y = a.eyeY + (0.5 - GLASSES.lensCy) * (w * GLASSES.aspect);
+      return { key: "cosmetic", src, x: a.mid, y, w, anchor: "center" };
+    }
     case "eyepatch": {
-      const w = a.eyeW * 1.6 * k;
-      return { key: "cosmetic", src, x: a.mid + a.eyeDx - w * 0.094, y: a.eyeY, w, anchor: "center" };
+      const w = ((a.eyeW * 1.6) / EYEPATCH.patchW) * k;
+      return { key: "cosmetic", src, x: a.mid + a.eyeDx + (0.5 - EYEPATCH.patchCx) * w, y: a.eyeY, w, anchor: "center" };
     }
     case "moustache":
-      return { key: "cosmetic", src, x: a.mouthX, y: a.mouthY - 0.038, w: a.mouthW * 1.15 * k, anchor: "center" };
+      return { key: "cosmetic", src, x: a.mouthX, y: a.mouthY - 0.038, w: a.mouthW * 1.45 * k, anchor: "center" };
     default: // lipstick sits on the mouth, and is sized to cover it
       return { key: "cosmetic", src, x: a.mouthX, y: a.mouthY, w: mouthWidth(f) * 1.08 * k, anchor: "center" };
   }
@@ -541,13 +574,16 @@ export function faceLayers(f: Face): PartLayer[] {
   if (f.cosmetic) out.push(cosmeticLayer(f.cosmetic, a, f));
   if (f.hat) {
     const h = HATS[f.hat];
-    // a resized hat keeps its seat and grows upward — it is hung off its brim
+    const w = h.w * sizeOf(f, "hat");
+    // a resized hat keeps its seat and grows upward — it is hung off its brim.
+    // `cx` puts the sprite's head-contact ink (not its file centre) on the face
+    // axis; the shift rides the drawn width so the dial cannot re-uncentre it.
     out.push({
       key: "hat",
       src: sprite(`pt-hat-${f.hat}`),
-      x: a.mid,
+      x: a.mid + (0.5 - (h.cx ?? 0.5)) * w,
       y: h.bottom,
-      w: h.w * sizeOf(f, "hat"),
+      w,
       anchor: "bottom",
     });
   }
