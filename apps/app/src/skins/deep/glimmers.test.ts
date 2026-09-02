@@ -2,6 +2,10 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   DAILY,
   DAILY_AT_MIN,
+  DAY_CAP,
+  OPEN_REWARD,
+  WELCOME,
+  openGlimmers,
   PER_STEP,
   PRICES,
   STEP_MIN,
@@ -13,9 +17,14 @@ import {
   pickerOrder,
   priceOf,
   spentGlimmers,
+  achievementGlimmers,
+  loopGlimmers,
+  questGlimmers,
+  NO_LOOP,
   useGlimmers,
 } from "./glimmers.ts";
 import { emptyTotals } from "../../state/studioTime.ts";
+import { ACHIEVEMENTS, TIER_GLIMMERS } from "../../state/achievements.ts";
 import { CHEEK_PARTS, COSMETIC_PARTS, EYE_PARTS, HAT_PARTS, MOUTH_PARTS } from "./parts.ts";
 import { COLORWAYS } from "./useInkyLook.ts";
 
@@ -48,16 +57,15 @@ describe("earning glimmers", () => {
   });
 
   it("adds up every day the studio remembers", () => {
-    expect(earnedGlimmers(days({ a: 15 * MIN, b: 25 * MIN, c: 2 * MIN }))).toBe(
-      DAILY + (DAILY + PER_STEP),
-    );
+    const record = { "2026-06-01": 15 * MIN, "2026-06-03": 25 * MIN, "2026-06-05": 2 * MIN };
+    expect(earnedGlimmers(days(record))).toBe(DAILY + (DAILY + PER_STEP));
     expect(earnedGlimmers(emptyTotals())).toBe(0);
   });
 
   it("is retroactive by construction — nothing is stamped or banked", () => {
     // a record already in the studio's buckets is already worth its glimmers
     const history: Record<string, number> = {};
-    for (let i = 0; i < 30; i++) history[`d${i}`] = 30 * MIN;
+    for (let i = 0; i < 30; i++) history[`2026-06-${String(i + 1).padStart(2, "0")}`] = 30 * MIN;
     expect(earnedGlimmers(days(history))).toBe(30 * (DAILY + PER_STEP));
   });
 
@@ -125,14 +133,19 @@ describe("spending glimmers", () => {
     expect(useGlimmers.getState().buy("not-a-thing", 9999)).toBe(false);
   });
 
-  it("nets spending off the balance, and cannot be driven negative", () => {
-    const t = days({ "2026-08-01": 45 * MIN }); // 20 + 3 steps
+  it("no longer charges for what was bought while the shop existed", () => {
+    // The shop is gone. Purchases stay OWNED, but their prices are not carried
+    // into today's purse: a tester wearing a beanie and an eyepatch owed 90
+    // against a 130-glimmer welcome, and the clamp turned that into "you have
+    // 0" with no error anywhere. Spend now comes from draws alone.
+    const t = days({ "2026-06-01": 30 * MIN });
     const before = balanceOf(t, []);
-    expect(before).toBe(DAILY + 3 * PER_STEP);
-    useGlimmers.getState().buy("moustache", before);
-    const after = balanceOf(t, useGlimmers.getState().unlocked);
-    expect(after).toBe(before - PRICES.moustache);
-    expect(after).toBeGreaterThanOrEqual(0);
+    useGlimmers.getState().buy("moustache", 9999); // the shop's own gate is not what is under test
+    expect(useGlimmers.getState().owns("moustache")).toBe(true);
+    expect(balanceOf(t, useGlimmers.getState().unlocked)).toBe(before);
+    // draws are what spend
+    expect(balanceOf(t, [], 130)).toBe(Math.max(0, before - 130));
+    expect(balanceOf(t, [], 100_000)).toBe(0);
   });
 
   it("unions rather than replaces when the account's set arrives", () => {
@@ -154,13 +167,13 @@ describe("spending glimmers", () => {
     expect([...prices].sort((a, b) => a - b)).toEqual(prices);
   });
 
-  it("spends a hand-set balance down, and never past empty", () => {
-    // a set amount stands in for what practice EARNED, so buying still visibly
-    // costs — a flat "you have N" would hide the one thing you are testing
-    expect(forcedBalance(300, [])).toBe(300);
-    expect(forcedBalance(300, ["crown"])).toBe(300 - priceOf("crown"));
-    // set less than has already been spent and the purse is empty, not in debt
-    expect(forcedBalance(10, ["crown"])).toBe(0);
+  it("a hand-set balance IS the purse", () => {
+    // Subtracting spend from the dial meant "give me 130" showed 0 to anyone
+    // who had ever drawn. The dial is now absolute, and a draw writes it down
+    // instead (useHatchery.drawRun) — the tester sees N, draws, sees N - 130.
+    expect(forcedBalance(300)).toBe(300);
+    expect(forcedBalance(10.7)).toBe(10);
+    expect(forcedBalance(-5)).toBe(0);
   });
 
   it("leaves a row you own outright exactly as it was drawn", () => {
@@ -175,5 +188,152 @@ describe("spending glimmers", () => {
     expect(order[0]).toBe("ink"); // the free one is already yours
     const prices = order.slice(1).map((id) => priceOf(key(id)));
     expect([...prices].sort((a, b) => a - b)).toEqual(prices);
+  });
+});
+
+describe("what the quests pay", () => {
+  it("is twenty a quest, so a day's three is sixty", () => {
+    expect(questGlimmers(1)).toBe(20);
+    expect(questGlimmers(3)).toBe(60);
+  });
+
+  it("pays nothing for none", () => {
+    expect(questGlimmers(0)).toBe(0);
+  });
+
+  it("cannot be minted by a corrupt count", () => {
+    expect(questGlimmers(-5)).toBe(0);
+    expect(questGlimmers(Number.NaN)).toBe(0);
+    expect(questGlimmers(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(questGlimmers(2.9)).toBe(questGlimmers(2)); // no part-quests
+  });
+});
+
+describe("what the cabinet pays", () => {
+  const idOf = (tier: string) => ACHIEVEMENTS.find((a) => a.tier === tier)!.id;
+
+  it("pays one, ten and twenty by tier", () => {
+    expect(achievementGlimmers([idOf("bronze")])).toBe(1);
+    expect(achievementGlimmers([idOf("silver")])).toBe(10);
+    expect(achievementGlimmers([idOf("gold")])).toBe(20);
+  });
+
+  it("pays a badge once, however the sets merged", () => {
+    const id = idOf("gold");
+    expect(achievementGlimmers([id, id, id])).toBe(20);
+  });
+
+  it("ignores an id we no longer ship rather than throwing", () => {
+    expect(achievementGlimmers(["no-such-badge"])).toBe(0);
+    expect(achievementGlimmers([idOf("silver"), "no-such-badge"])).toBe(10);
+  });
+
+  it("pays nothing for an empty cabinet", () => {
+    expect(achievementGlimmers([])).toBe(0);
+  });
+
+  it("is worth the whole cabinet when every badge is in", () => {
+    const all = ACHIEVEMENTS.map((a) => a.id);
+    const expected = ACHIEVEMENTS.reduce((n, a) => n + TIER_GLIMMERS[a.tier], 0);
+    expect(achievementGlimmers(all)).toBe(expected);
+  });
+});
+
+describe("the purse, with every earner in it", () => {
+  const full = DAILY_AT_MIN * MIN;
+  const gold = ACHIEVEMENTS.find((a) => a.tier === "gold")!.id;
+  const totals = () => days({ "2026-06-10": full });
+
+  it("adds nothing when the rest of the loop is empty", () => {
+    expect(loopGlimmers(NO_LOOP)).toBe(0);
+    expect(loopGlimmers()).toBe(0);
+  });
+
+  it("adds the quests and the cabinet to what practice earned", () => {
+    const loop = { questsDone: 3, badges: [gold], opened: [], potions: 0 };
+    expect(balanceOf(totals(), [], 0, undefined, 0, loop)).toBe(DAILY + 60 + 20);
+  });
+
+  it("leaves the answer alone when no loop earnings are passed", () => {
+    expect(balanceOf(totals(), [])).toBe(DAILY);
+  });
+
+  it("still comes off for a draw", () => {
+    const loop = { questsDone: 30, badges: [], opened: [], potions: 0 };
+    expect(balanceOf(totals(), [], 130, undefined, 0, loop)).toBe(DAILY + 600 - 130);
+  });
+
+  it("adds the loop OUTSIDE the floor, so a stale high cannot swallow it", () => {
+    // A high of 500 stands in for a pruned studio record; the quests are new
+    // income and must land on top of it, not be absorbed by the max.
+    const loop = { questsDone: 3, badges: [], opened: [], potions: 0 };
+    expect(balanceOf(emptyTotals(), [], 0, undefined, 500, loop)).toBe(500 + 60);
+  });
+
+  it("never goes into debt", () => {
+    expect(balanceOf(emptyTotals(), [], 130, undefined, 0, NO_LOOP)).toBe(0);
+  });
+});
+
+describe("the day's ceiling", () => {
+  it("caps what a long day at the instrument can pay", () => {
+    expect(earnedOnDay(85 * MIN)).toBe(DAY_CAP);
+    expect(earnedOnDay(300 * MIN)).toBe(DAY_CAP);
+    expect(earnedOnDay(60 * MIN)).toBeLessThan(DAY_CAP);
+  });
+
+  it("a full day plus the open reward is seventy", () => {
+    expect(DAY_CAP + OPEN_REWARD).toBe(70);
+  });
+});
+
+describe("the daily reward — for turning up", () => {
+  it("pays nothing for a player who has never opened the app", () => {
+    expect(openGlimmers([])).toBe(0);
+  });
+
+  it("pays a whole draw on the first open, then the open reward each day after", () => {
+    expect(openGlimmers(["2026-06-01"])).toBe(WELCOME);
+    expect(openGlimmers(["2026-06-01", "2026-06-02"])).toBe(WELCOME + OPEN_REWARD);
+    expect(openGlimmers(["2026-06-01", "2026-06-02", "2026-06-09"])).toBe(WELCOME + 2 * OPEN_REWARD);
+  });
+
+  it("is not a streak — a missed day costs nothing but that day", () => {
+    const run = openGlimmers(["2026-06-01", "2026-06-02", "2026-06-03"]);
+    const gap = openGlimmers(["2026-06-01", "2026-06-03", "2026-06-09"]);
+    expect(run).toBe(gap);
+  });
+
+  it("cannot be paid twice for one day, however many times it is merged", () => {
+    expect(openGlimmers(["2026-06-01", "2026-06-01", "2026-06-01"])).toBe(WELCOME);
+  });
+
+  it("ignores junk", () => {
+    expect(openGlimmers(["not a day", "", "2026-06-01"])).toBe(WELCOME);
+  });
+});
+
+describe("the daily reward cannot be minted", () => {
+  it("pays nothing for a ten-character string that is not a day", () => {
+    // The length check this replaces let any ten characters through, and this
+    // is the one earner paid PER ENTRY.
+    expect(openGlimmers(["not a day!"])).toBe(0);
+    expect(openGlimmers(["aaaaaaaaaa", "bbbbbbbbbb", "cccccccccc"])).toBe(0);
+  });
+
+  it("rejects a well-shaped impossibility", () => {
+    expect(openGlimmers(["2026-13-45"])).toBe(0);
+    expect(openGlimmers(["2026-02-30"])).toBe(0);
+  });
+
+  it("still pays the real days beside the junk", () => {
+    expect(openGlimmers(["2026-06-01", "zzzzzzzzzz", "2026-06-02"])).toBe(
+      WELCOME + OPEN_REWARD,
+    );
+  });
+
+  it("takes a leap day that genuinely exists", () => {
+    expect(openGlimmers(["2028-02-29"])).toBe(WELCOME);
+    expect(openGlimmers(["2027-02-29"])).toBe(0); // 2027 is not a leap year
   });
 });

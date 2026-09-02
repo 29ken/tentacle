@@ -9,9 +9,9 @@
  *   The Curio — everything else: his smile, the things he wears on his face,
  *               and every colour he comes in.
  *
- * Crest 20 + Curio 19 = 39 = every priced cosmetic, intersection empty. Both
- * hold exactly eight at epic-or-better, which is a fact of the price table and
- * what the door's crown strip is built on.
+ * Crest 20 + Curio 19 = 39 = every priced cosmetic, intersection empty. Every
+ * tier is non-empty on both, which is a fact of the price table and what the
+ * roll's per-tier shelves depend on.
  */
 import { PRICES } from "./glimmers.ts";
 import { rarityOf, type Rarity } from "./gacha.ts";
@@ -30,8 +30,6 @@ export interface Banner {
   id: BannerId;
   /** As the door names it. */
   name: string;
-  /** One sentence, and it is the whole membership rule. */
-  blurb: string;
   /** The door's idle accent. Both come from the skin's own palette and neither
    *  collides with a tier colour. */
   accent: string;
@@ -56,14 +54,12 @@ export const BANNERS: Record<BannerId, Banner> = {
   crest: {
     id: "crest",
     name: "The Crest",
-    blurb: "His eyes, his cheeks, and every hat on the shelf.",
     accent: "#ffd98a", // the skin's only warm light
     pool: poolFor("crest"),
   },
   curio: {
     id: "curio",
     name: "The Curio",
-    blurb: "Everything else — his smile, the things he wears on his face, and every colour he comes in.",
     accent: "#ff9ac4",
     pool: poolFor("curio"),
   },
@@ -86,13 +82,9 @@ export function remaining(b: Banner, owned: Set<string>): string[] {
 }
 
 export function remainingByTier(b: Banner, owned: Set<string>): Record<Rarity, number> {
-  const out: Record<Rarity, number> = { common: 0, rare: 0, epic: 0, legendary: 0 };
+  const out: Record<Rarity, number> = { three: 0, four: 0, five: 0 };
   for (const k of remaining(b, owned)) out[rarityOf(k)] += 1;
   return out;
-}
-
-export function hasLeft(b: Banner, r: Rarity, owned: Set<string>): boolean {
-  return tierOf(b, r).some((k) => !owned.has(k));
 }
 
 export function isComplete(b: Banner, owned: Set<string>): boolean {
@@ -100,7 +92,8 @@ export function isComplete(b: Banner, owned: Set<string>): boolean {
 }
 
 /** The eight things at the top of a banner — its identity, and what the door's
- *  strip shows. Both banners hold exactly eight at epic-or-better. */
+ *  strip shows: every 5★ first, then 4★s to fill the row. The Crest holds five
+ *  5★ and the Curio four, so both fill eight. */
 export function crown(b: Banner): string[] {
-  return [...tierOf(b, "legendary"), ...tierOf(b, "epic")];
+  return [...tierOf(b, "five"), ...tierOf(b, "four")].slice(0, 8);
 }

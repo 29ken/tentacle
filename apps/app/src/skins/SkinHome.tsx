@@ -67,6 +67,8 @@ import { pendingAwards, useDeepAwards } from "./deep/awards.ts";
 import { pendingCeremonies, useDeepState } from "./deep/deepState.ts";
 import { useGlimmerBalance } from "./deep/useGlimmerBalance.ts";
 import { HatcheryBar } from "./deep/HatcheryBar.tsx";
+import { DailyLadder } from "./deep/DailyLadder.tsx";
+import { useHatcheryLedger } from "./deep/useHatcheryLedger.ts";
 
 /** Lazy like the den was: the reveal carries its own art and easings. */
 const Hatchery = lazy(() => import("./deep/Hatchery.tsx").then((m) => ({ default: m.Hatchery })));
@@ -170,6 +172,8 @@ export function SkinHome(props: SkinHomeProps) {
   const [collectionOpen, setCollectionOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [hatcheryOpen, setHatcheryOpen] = useState(false);
+  // the two monotone writes that keep the derived purse honest (see the hook)
+  useHatcheryLedger();
 
   // Inky answers the PLAYING, not just the poke: a graded run recorded since
   // the last home visit earns one unprompted celebration on arrival — that is
@@ -411,6 +415,7 @@ export function SkinHome(props: SkinHomeProps) {
           It sits directly under the tools rather than behind a glyph, because
           as an icon nobody found it — and it is now the only way to an
           accessory, so burying it buries the reward the whole app pays out. */}
+      {skin === "deep" && hasInky && <DailyLadder />}
       {skin === "deep" && hasInky && <HatcheryBar onOpen={() => setHatcheryOpen(true)} />}
 
       <section className="sk-stage">

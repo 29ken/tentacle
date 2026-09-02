@@ -23,8 +23,8 @@ const SHOWN = 6;
 export function HatcheryBar({ onOpen }: { onOpen: () => void }) {
   const balance = useGlimmerBalance();
   const unlocked = useGlimmers((s) => s.unlocked);
-  const won = useGacha((s) => s.won);
-  const owned = ownedSet(unlocked, won);
+  const draws = useGacha((s) => s.draws);
+  const owned = ownedSet(unlocked, draws);
 
   // the best of what is still in the water, across both banners
   const left = BANNER_IDS.flatMap((id) => remaining(BANNERS[id], owned));
@@ -32,19 +32,16 @@ export function HatcheryBar({ onOpen }: { onOpen: () => void }) {
     .filter((k) => !owned.has(k))
     .slice(0, SHOWN);
   const show = best.length > 0 ? best : left.slice(0, SHOWN);
-  const draws = Math.floor(balance / PULL_COST);
-  const done = left.length === 0;
+  const ready = Math.floor(balance / PULL_COST);
 
   return (
     <button className="sk-hatchery-bar" onClick={onOpen} aria-label="Open the Hatchery">
       <span className="sk-hatchery-head">
         <span className="sk-hatchery-title">The Hatchery</span>
         <span className="sk-hatchery-sub">
-          {done
-            ? "Every part is yours"
-            : draws > 0
-              ? `${draws} draw${draws === 1 ? "" : "s"} ready · ${left.length} left in the water`
-              : `${left.length} still in the water`}
+          {/* The pool can no longer exhaust, so there is no "every part is
+              yours" state to render — a duplicate refines the slot instead. */}
+          {ready > 0 ? `${ready} draw${ready === 1 ? "" : "s"} ready` : "Practise to draw"}
         </span>
       </span>
 

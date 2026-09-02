@@ -46,8 +46,8 @@ import {
 
 // v3 added Inky's look to the deep backup. Nothing reads this number — every
 // field is normalized defensively — it's here to date a blob when debugging.
-// v4 added the Hatchery's won parts and its star clock.
-const SNAPSHOT_VERSION = 4;
+// v5 replaced the won set with the Hatchery's append-only draw log.
+const SNAPSHOT_VERSION = 5;
 /** This module's restore channel — anything gated on "the account has landed"
  *  waits for it (see syncStatus). Registered at module load, so a reader that
  *  asks before the first pull even starts still waits. */
@@ -98,7 +98,7 @@ function localSnapshot(): PracticeSnapshot {
         collected: a.collected,
       },
       unlocked: g.unlocked,
-      won: x.won,
+      gacha: { draws: x.draws, worn: x.worn, earnedHigh: x.earnedHigh, opened: x.opened, gen: x.gen, path: x.path },
       look: lookSnapshot(),
     },
   };
@@ -165,7 +165,7 @@ function applySnapshot(s: PracticeSnapshot): void {
   useDeepState.getState().hydrate(s.deep.ledger);
   useDeepAwards.getState().hydrate(s.deep.awards);
   useGlimmers.getState().hydrate(s.deep.unlocked);
-  useGacha.getState().hydrate(s.deep.won);
+  useGacha.getState().hydrate(s.deep.gacha);
   useInkyLook.getState().hydrate(s.deep.look);
 }
 

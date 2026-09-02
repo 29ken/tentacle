@@ -1,10 +1,18 @@
 /**
  * Glimmers — what practice buys.
  *
- * Ken's call: glimmers come from PRACTICE ONLY. Fifteen minutes in a day earns
- * the day's reward, and every further stretch at the instrument earns more, so
- * the thing being paid for is time actually spent playing. Nothing is priced in
- * money, timed, or randomised.
+ * Glimmers come from PLAYING — never from money, and never from merely opening
+ * the app. Four things pay, and they are the four things the app already asks
+ * for, so the purse is one number that every part of the loop feeds:
+ *
+ *   • the day        — fifteen minutes at the instrument earns DAILY, and every
+ *                      further stretch earns more (earnedOnDay);
+ *   • turning up — a day the app was opened pays OPEN_REWARD (openGlimmers);
+ *   • the day's quests — QUEST_GLIMMERS each, so a day cleared is sixty;
+ *   • the medal cabinet — TIER_GLIMMERS, once per badge, for the long haul.
+ *
+ * Time is the floor and quests are the ceiling on purpose: the clock pays for
+ * turning up, and the quests pay for doing something specific with the time.
  *
  * WHAT IS FREE IS EXACTLY THE INKY HE ARRIVES AS (Ken, 2026-08-15): round eyes,
  * the smile he was drawn with, gold cheeks, no hat, no extras, and ink. That is
@@ -34,18 +42,32 @@ import { create } from "zustand";
 import { canStore } from "../../state/canStore.ts";
 import { accountScope, scopedKey } from "../../state/accountScope.ts";
 import type { StudioTotals } from "../../state/studioTime.ts";
+import { QUEST_GLIMMERS } from "../../state/quests.ts";
+import { ACHIEVEMENTS, TIER_GLIMMERS } from "../../state/achievements.ts";
 
 const KEY = "tentacle.deep.glimmers.v1";
 
 /** Minutes in a day that earn the day's reward. */
 export const DAILY_AT_MIN = 15;
 /** What reaching it is worth. */
-export const DAILY = 20;
+export const DAILY = 15;
 /** Past that, every further stretch of this many minutes… */
 export const STEP_MIN = 10;
 /** …pays this. Practice keeps paying: more time at the instrument is the
  *  behaviour we actually want, and idle time was never billed to begin with. */
 export const PER_STEP = 5;
+/**
+ * The most a day at the instrument can pay. With OPEN_REWARD that makes a day
+ * worth SEVENTY at most: twenty for turning up, fifty for the time. Reached at
+ * DAILY_AT_MIN + 7 * STEP_MIN = 85 minutes; practising past that is its own
+ * reward, and an uncapped step would have let a long day outweigh a week.
+ */
+export const DAY_CAP = 50;
+/** What opening the app pays, once a day, whether or not you practise. */
+export const OPEN_REWARD = 20;
+/** The first open ever pays a full draw, so a new player can pull on day one
+ *  rather than discovering the Hatchery and then waiting a week for it. */
+export const WELCOME = 130;
 
 const DAILY_AT_MS = DAILY_AT_MIN * 60_000;
 const STEP_MS = STEP_MIN * 60_000;
@@ -84,6 +106,22 @@ export const PRICES: Record<string, number> = {
   "eye:wink": 20,
   "eye:cool": 25,
   "eye:star": 30,
+  "eye:content": 15,
+  "eye:shy": 15,
+  "eye:squint": 20,
+  "eye:dizzy": 20,
+  "eye:bright": 20,
+  "eye:teary": 25,
+  "eye:fierce": 25,
+  "eye:pixel": 30,
+  "eye:heart": 30,
+  "eye:moon": 30,
+  "eye:clef": 40,
+  "eye:goldleaf": 45,
+  "eye:prism": 45,
+  "eye:nacre": 55,
+  "eye:lantern": 60,
+  "eye:galaxy": 65,
   // mouths — his own smile is free
   "mouth:open": 15,
   "mouth:oh": 15,
@@ -92,12 +130,38 @@ export const PRICES: Record<string, number> = {
   "mouth:smirk": 20,
   "mouth:tongue": 25,
   "mouth:wavy": 25,
+  "mouth:cat": 15,
+  "mouth:pout": 15,
+  "mouth:frown": 15,
+  "mouth:bite": 20,
+  "mouth:gasp": 20,
+  "mouth:tooth": 20,
+  "mouth:laugh": 25,
+  "mouth:whistle": 25,
+  "mouth:kiss": 25,
+  "mouth:sing": 30,
+  "mouth:fangs": 30,
+  "mouth:hum": 30,
+  "mouth:chirp": 35,
+  "mouth:gleam": 40,
   // cheeks — the gold dots are free
   "cheek:blush": 15,
   "cheek:freckles": 20,
   "cheek:lume": 25,
   "cheek:sparkle": 25,
   "cheek:swirl": 30,
+  "cheek:bubbles": 15,
+  "cheek:hearts": 20,
+  "cheek:stars": 20,
+  "cheek:stripes": 20,
+  "cheek:teardrop": 20,
+  "cheek:scales": 25,
+  "cheek:spots": 25,
+  "cheek:reef": 25,
+  "cheek:notes": 30,
+  "cheek:circuit": 30,
+  "cheek:pearl": 35,
+  "cheek:rune": 40,
   // colourways — ink is free
   "color:abyss": 35,
   "color:lume": 35,
@@ -116,6 +180,34 @@ export const PRICES: Record<string, number> = {
   captain: 60,
   headphones: 70,
   crown: 90,
+  bandana: 20,
+  bow: 20,
+  visor: 25,
+  cap: 25,
+  beret: 25,
+  bucket: 30,
+  earmuffs: 30,
+  catears: 30,
+  propeller: 35,
+  ushanka: 35,
+  chef: 35,
+  finhat: 35,
+  mushroom: 40,
+  wizard: 40,
+  cowboy: 40,
+  mortarboard: 40,
+  santa: 45,
+  tricorn: 45,
+  antlers: 45,
+  laurel: 45,
+  knight: 50,
+  halo: 50,
+  nautilus: 55,
+  anemone: 55,
+  wig: 60,
+  jellyhat: 60,
+  metronome: 65,
+  diver: 70,
   // extras
   moustache: 30,
   lips: 30,
@@ -158,36 +250,161 @@ export function pickerOrder<T extends { id: string }>(
     .map((x) => x.o);
 }
 
+/**
+ * What the Hatchery's potions and refinement need in order to price a day.
+ *
+ * The whole feature turns on ONE signature change: earnedOnDay used to take
+ * only milliseconds and had no idea which day it was looking at, so a boost
+ * that was active between two dates could not survive a recompute. The purse is
+ * derived — every day bucket is re-priced on every render, on every device, for
+ * ever — so a boost has to be a property OF THE DAY, not of "now". With the day
+ * key in hand, every past and future recompute agrees by construction.
+ */
+export interface EarnCtx {
+  /** Days a short-charge rescued: a [10,15) minute day pays the full DAILY. */
+  short: ReadonlySet<string>;
+  /** day -> refine points worn while practising it, 0…REFINE_CAP. */
+  worn: Readonly<Record<string, number>>;
+}
+
+export const NO_EARN_CTX: EarnCtx = { short: new Set(), worn: {} };
+
 /** What one day at the instrument is worth: the day's reward once you reach
- *  fifteen minutes, then more for every further stretch you play. */
-export function earnedOnDay(ms: number): number {
-  if (!(ms >= DAILY_AT_MS)) return 0; // a day you barely opened is not a day
-  return DAILY + Math.floor((ms - DAILY_AT_MS) / STEP_MS) * PER_STEP;
+ *  fifteen minutes, then more for every further stretch you play — plus one
+ *  glimmer per refine point worn that day.
+ *
+ *  A short-charge day pays the flat DAILY and NOTHING else: no step bonus and
+ *  no refine bonus. That is what stops the charge being farmable — twelve
+ *  minutes earns the same twenty as fifteen while also burning a charge, so
+ *  farming is strictly worse than simply practising. */
+export function earnedOnDay(ms: number, day = "", ctx: EarnCtx = NO_EARN_CTX): number {
+  if (!(ms >= DAILY_AT_MS)) return day && ctx.short.has(day) ? DAILY : 0;
+  const base = Math.min(DAY_CAP, DAILY + Math.floor((ms - DAILY_AT_MS) / STEP_MS) * PER_STEP);
+  return base + (day ? (ctx.worn[day] ?? 0) : 0);
+}
+
+/**
+ * What turning up has paid.
+ *
+ * A day the app was opened pays OPEN_REWARD, and the first one ever pays a
+ * whole draw. That is the daily reward, and it is the ONE thing in this purse
+ * that is not derived from practice — it is a set of day keys the device wrote
+ * when the home screen mounted, union-merged like everything else in the log.
+ * It is deliberately not a streak: a missed day costs nothing but that day.
+ */
+/**
+ * A real calendar day, not merely a ten-character string.
+ *
+ * `opened` is union-merged out of the synced log, so it is untrusted input on
+ * exactly the same footing as questsDone — and this is the one earner paid PER
+ * ENTRY, so a length check alone let any ten characters mint OPEN_REWARD. The
+ * round-trip also rejects a well-shaped impossibility like 2026-13-45.
+ */
+function isDayKey(d: unknown): d is string {
+  if (typeof d !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+  const t = Date.parse(`${d}T00:00:00Z`);
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === d;
+}
+
+export function openGlimmers(opened: string[]): number {
+  const days = new Set(opened.filter(isDayKey));
+  if (days.size === 0) return 0;
+  return WELCOME + (days.size - 1) * OPEN_REWARD;
 }
 
 /** Everything practice has earned, over every day the studio still remembers. */
-export function earnedGlimmers(totals: StudioTotals): number {
+export function earnedGlimmers(totals: StudioTotals, ctx: EarnCtx = NO_EARN_CTX): number {
   let out = 0;
-  for (const ms of Object.values(totals.daily ?? {})) out += earnedOnDay(ms);
+  for (const [day, ms] of Object.entries(totals.daily ?? {})) out += earnedOnDay(ms, day, ctx);
   return out;
+}
+
+/**
+ * What the daily quests have paid, over every one ever cleared.
+ *
+ * Three quests a day, twenty each, so a day cleared is sixty — the largest
+ * single thing a day can be worth. `questsDone` is guarded rather than trusted:
+ * a corrupt or hand-edited snapshot must not be able to mint a purse.
+ */
+export function questGlimmers(questsDone: number): number {
+  return Number.isFinite(questsDone) ? Math.max(0, Math.floor(questsDone)) * QUEST_GLIMMERS : 0;
+}
+
+/**
+ * What the medal cabinet has paid — once per badge, by tier.
+ *
+ * A pure fold over the unlocked ids, so it is derived outright: a badge cannot
+ * pay twice however many times the set is merged between devices. An id we no
+ * longer ship pays nothing rather than throwing, the same posture parse() takes
+ * with a dropped accessory.
+ */
+const BADGE_VALUE: ReadonlyMap<string, number> = new Map(
+  ACHIEVEMENTS.map((a) => [a.id, TIER_GLIMMERS[a.tier]]),
+);
+
+export function achievementGlimmers(badges: string[]): number {
+  let out = 0;
+  // Built once at module load rather than scanned per badge: this runs on every
+  // render of every screen that shows the purse, and the cabinet is ~40 long.
+  for (const id of new Set(badges)) out += BADGE_VALUE.get(id) ?? 0;
+  return out;
+}
+
+/**
+ * What the rest of the loop has paid: the day's quests and the medal cabinet.
+ *
+ * Bundled like EarnCtx rather than passed as two more positional arguments,
+ * because balanceOf already carries five and the next reader should not have to
+ * count commas to see which zero is which.
+ *
+ * Neither needs the `high` floor the studio fold does: `questsDone` is
+ * monotonic and `badges` is permanent, so unlike the pruning day buckets these
+ * two can only ever grow.
+ */
+export interface LoopEarnings {
+  /** Daily quests cleared, ever (useGamification.questsDone). */
+  questsDone: number;
+  /** Achievement ids unlocked (the keys of useGamification.unlocked). */
+  badges: string[];
+  /** Days the app was opened (useGacha.opened). */
+  opened: string[];
+  /** What the glimmer potions have paid (gacha.potionGlimmers). */
+  potions: number;
+}
+
+export const NO_LOOP: LoopEarnings = { questsDone: 0, badges: [], opened: [], potions: 0 };
+
+export function loopGlimmers(loop: LoopEarnings = NO_LOOP): number {
+  const potions = Number.isFinite(loop.potions) ? Math.max(0, loop.potions) : 0;
+  return questGlimmers(loop.questsDone) + achievementGlimmers(loop.badges) + openGlimmers(loop.opened) + potions;
 }
 
 /**
  * What one draw from the Hatchery costs.
  *
- * Glimmers are now the app's ONE purse: accessories are no longer sold, so the
- * only thing practice buys is a draw. That is what the shop's prices used to
- * do, and what they still do is set RARITY (see rarityOf) — a 90-glimmer crown
- * is Legendary because it was always the dearest thing on the shelf.
+ * Glimmers are the app's ONE purse: accessories are no longer sold, so the only
+ * thing practice buys is a draw. What the old prices still do is set RARITY (a
+ * 90-glimmer crown is Legendary because it was always the dearest thing on the
+ * shelf).
+ *
+ * 130 rather than 160 because the pool now holds potions as well as parts: at a
+ * measured 19.35% potion share, a draw that yields a COSMETIC still effectively
+ * costs 161, so the crown chase is not one draw slower for the dilution.
  */
-export const PULL_COST = 160;
+export const PULL_COST = 130;
 
 /**
- * Ten draws. Never a discount: `TEN_COST === 10 * PULL_COST` is what keeps
- * `spentOnDraws === PULL_COST * won.length` true, and that identity is the
- * whole reason the purse can be derived rather than banked.
+ * Five draws. Never a discount — the receipt is stamped per draw, so a
+ * discounted pull would be re-billed at full price on the next recompute.
+ *
+ * Five and not ten because of what a day can now pay: OPEN_REWARD + DAY_CAP +
+ * a day's three quests is 130, exactly one draw, so ×5 is five perfect days
+ * and ×10 would be a fortnight of them. (The old note here said ten draws was
+ * ten WEEKS — true before the day paid for turning up and before quests were
+ * priced, and badly stale after.)
  */
-export const TEN_COST = PULL_COST * 10;
+export const MULTI = 5;
+export const MULTI_COST = PULL_COST * MULTI;
 
 /** What the unlocked set cost.
  *
@@ -199,22 +416,38 @@ export function spentGlimmers(unlocked: string[]): number {
   return unlocked.reduce((n, id) => n + priceOf(id), 0);
 }
 
-/**
- * What the Hatchery has taken.
- *
- * One draw, one part you did not own, so the receipt IS the collection:
- * `PULL_COST * won.length`. A list unions cleanly across devices where a
- * running total cannot, which is what lets the purse stay derived.
- */
-export function spentOnDraws(won: string[]): number {
-  return PULL_COST * won.length;
-}
-
 /** Earned, less what was bought back when buying existed, less what has been
  *  drawn. Never below zero: a shortened restore window can only shrink the
  *  earn side, and a purse cannot go into debt. */
-export function balanceOf(totals: StudioTotals, unlocked: string[], won: string[] = []): number {
-  return Math.max(0, earnedGlimmers(totals) - spentGlimmers(unlocked) - spentOnDraws(won));
+/**
+ * Earned, less what was bought back when buying existed, less what the Hatchery
+ * has taken. Never below zero.
+ *
+ * `high` is a FLOOR on the earn side, and it is load-bearing rather than
+ * belt-and-braces: day buckets prune at 800 days and the account mirror carries
+ * 60, while the draw log is permanent. Without it a fresh install restores a
+ * couple of months of earnings against a lifetime of draws and derives a purse
+ * of exactly zero, for ever.
+ */
+export function balanceOf(
+  totals: StudioTotals,
+  unlocked: string[],
+  spentDraws = 0,
+  ctx: EarnCtx = NO_EARN_CTX,
+  high = 0,
+  loop: LoopEarnings = NO_LOOP,
+): number {
+  // The floor guards the STUDIO fold, which is the only part on a rolling
+  // window. Quests and badges are added outside it: they never shrink, so
+  // folding them under the max would let a stale high swallow new income.
+  const earned = Math.max(high, earnedGlimmers(totals, ctx)) + loopGlimmers(loop);
+  // `unlocked` is what was BOUGHT while the shop existed. The shop is gone, and
+  // those purchases were made under a different derivation (often with the
+  // testing dial), so charging for them now is a second phantom debt: a tester
+  // wearing a beanie and an eyepatch owed 90 against a 130-glimmer welcome.
+  // The parts stay owned; the receipt is not carried forward.
+  void unlocked;
+  return Math.max(0, earned - spentDraws);
 }
 
 /**
@@ -224,8 +457,11 @@ export function balanceOf(totals: StudioTotals, unlocked: string[], won: string[
  * hide. Never below zero: dial in less than has already been spent and the
  * answer is an empty purse, not a debt.
  */
-export function forcedBalance(dialled: number, unlocked: string[], won: string[] = []): number {
-  return Math.max(0, dialled - spentGlimmers(unlocked) - spentOnDraws(won));
+export function forcedBalance(dialled: number): number {
+  // The dial IS the purse. Subtracting the spend from it meant "give me 130"
+  // showed 0 to anyone who had ever drawn; instead a draw writes the dial down
+  // (useHatchery.drawRun), so the tester sees N, draws, and sees N - 130.
+  return Math.max(0, Math.floor(dialled));
 }
 
 interface Wallet {
@@ -266,6 +502,8 @@ interface WalletStore extends Wallet {
   /** Buy it if `available` covers it. Returns whether it went through. */
   buy: (id: string, available: number) => boolean;
   owns: (id: string) => boolean;
+  /** Testing: forget every purchase. Persists, unlike a bare setState. */
+  reset: () => void;
   /** Adopt the account's set (from the backup) — only ever adds. */
   hydrate: (unlocked: string[]) => void;
 }
@@ -273,6 +511,11 @@ interface WalletStore extends Wallet {
 export const useGlimmers = create<WalletStore>((set, get) => ({
   ...load(),
   owns: (id) => get().unlocked.includes(id),
+  reset: () => {
+    const next = { unlocked: [] };
+    save(next);
+    set(next);
+  },
   hydrate: (incoming) => {
     // union, like every other Deep merge: bought on any device is owned here
     const next = { unlocked: [...new Set([...get().unlocked, ...incoming])].filter((id) => id in PRICES) };

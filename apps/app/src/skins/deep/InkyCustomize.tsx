@@ -41,7 +41,7 @@ import { ArrowLeftIcon } from "../../ui/icons.tsx";
 import { selectionChanged, tapLight } from "../../ui/haptics.ts";
 import { InkyImage, looksFor } from "./InkyHero.tsx";
 import { partKey, pickerOrder, priceOf, useGlimmers } from "./glimmers.ts";
-import { useGacha } from "./gacha.ts";
+import { ownedSet, useGacha } from "./gacha.ts";
 import { useGlimmerBalance } from "./useGlimmerBalance.ts";
 import { COLORWAYS, useInkyLook } from "./useInkyLook.ts";
 import {
@@ -152,14 +152,15 @@ function PartGrid({ cat }: { cat: PartCat }) {
   const chosen = useInkyLook((s) => s.face[cat.slot]);
   const setPart = useInkyLook((s) => s.setPart);
   const unlocked = useGlimmers((s) => s.unlocked);
-  const won = useGacha((s) => s.won);
+  const draws = useGacha((s) => s.draws);
+  const ownedDrawn = ownedSet([], draws);
   const keyOf = (id: string) => partKey(cat.tab, id);
   // free, bought, WON, or already being worn — a look never undresses itself,
   // and a part the Hatchery handed over is owned just as firmly as a bought one
   // (it simply lives in its own ledger, so the glimmer purse keeps meaning
   // "what you paid for")
   const owns = (id: string) =>
-    priceOf(keyOf(id)) === 0 || unlocked.includes(keyOf(id)) || won.includes(keyOf(id)) || chosen === id;
+    priceOf(keyOf(id)) === 0 || unlocked.includes(keyOf(id)) || ownedDrawn.has(keyOf(id)) || chosen === id;
   return (
     <div className="ink-parts" role="radiogroup" aria-label={cat.label}>
       {cat.optional && (
@@ -214,10 +215,11 @@ function ColorGrid() {
   const colorway = useInkyLook((s) => s.colorway);
   const setColorway = useInkyLook((s) => s.setColorway);
   const unlocked = useGlimmers((s) => s.unlocked);
-  const won = useGacha((s) => s.won);
+  const draws = useGacha((s) => s.draws);
+  const ownedDrawn = ownedSet([], draws);
   const keyOf = (id: string) => partKey("color", id);
   const owns = (id: string) =>
-    priceOf(keyOf(id)) === 0 || unlocked.includes(keyOf(id)) || won.includes(keyOf(id)) || colorway === id;
+    priceOf(keyOf(id)) === 0 || unlocked.includes(keyOf(id)) || ownedDrawn.has(keyOf(id)) || colorway === id;
   return (
     <div className="ink-parts" role="radiogroup" aria-label="Colour">
       {pickerOrder(COLORWAYS, owns, keyOf).map((c) => {

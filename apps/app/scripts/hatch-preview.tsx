@@ -2,7 +2,7 @@
  * Hatchery preview harness — a dev page for LOOKING at the reveal and the door,
  * both of which otherwise need a wallet, a star and a lucky roll to reach.
  *
- *   /hatch-preview.html?app=1                    the REAL Hatchery, stars forced
+ *   /hatch-preview.html?app=1                    the REAL Hatchery, purse forced
  *   /hatch-preview.html?rarity=legendary&key=crown
  *   /hatch-preview.html?door=1&banner=curio
  *   /hatch-preview.html?rarity=epic&pace=brief   (a mid-run reveal)
@@ -17,6 +17,10 @@ import { Hatchery } from "../src/skins/deep/Hatchery.tsx";
 import { HatcheryDoor } from "../src/skins/deep/HatcheryDoor.tsx";
 import { Reveal } from "../src/skins/deep/HatcheryRun.tsx";
 import { usePreviewStats } from "../src/state/usePreviewStats.ts";
+// styles.css first, as main.tsx loads it: it carries --ui-scale, the tablet
+// rung that grows the whole rem layer, so without it this harness renders a
+// tablet at phone type sizes and every measurement off it is 6-10% small.
+import "../src/styles.css";
 import "../src/skins/skins.css";
 import "../src/skins/deep.css";
 
@@ -30,7 +34,8 @@ const draw: Draw = {
   key,
   rarity,
   guaranteed: q.get("pity") === "1",
-  slid: false,
+  copies: Number(q.get("copies") ?? 0),
+  rebate: Number(q.get("rebate") ?? 0),
 };
 
 document.documentElement.setAttribute("data-skin", "deep");
@@ -38,7 +43,7 @@ document.body.style.background = "#04080f";
 
 // the app harness runs against a forced purse so a draw is always affordable
 if (q.get("app") === "1") {
-  usePreviewStats.getState().set({ starsOn: true, stars: Number(q.get("stars") ?? 39) });
+  usePreviewStats.getState().set({ walletOn: true, glimmers: Number(q.get("g") ?? 5000) });
 }
 
 function Harness() {

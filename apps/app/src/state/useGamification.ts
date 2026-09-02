@@ -179,6 +179,9 @@ interface GamifyState extends Persisted {
   /** Replace the persisted snapshot wholesale (account sync, after a merge). */
   hydrate: (p: Persisted) => void;
   dismissCelebration: () => void;
+  /** Bank XP a Hatchery potion paid. Merged by max like every other XP, so it
+   *  can be lost to a busier device but never doubled. */
+  addXp: (n: number) => void;
   /** Buy a broken streak back: one freeze per missed day (see restoreOffer). */
   restoreStreak: (offer: RestoreOffer) => void;
   /** Let a broken streak go, and don't ask again for the streak that ended on
@@ -365,6 +368,13 @@ export const useGamification = create<GamifyState>((set, get) => ({
     }),
 
   dismissCelebration: () => set((s) => ({ celebrations: s.celebrations.slice(1) })),
+  addXp: (n) => {
+    if (!(n > 0)) return;
+    const s = get();
+    const next = { ...gamifySnapshot(s), xp: s.xp + Math.floor(n) };
+    save(next);
+    set({ xp: next.xp });
+  },
 }));
 
 accountScope.register({

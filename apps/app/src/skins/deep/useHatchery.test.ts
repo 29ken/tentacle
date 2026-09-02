@@ -1,18 +1,18 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { BANNERS } from "./banners.ts";
-import { useGacha } from "./gacha.ts";
-import { PULL_COST, TEN_COST, useGlimmers } from "./glimmers.ts";
+import { emptyGacha, spentOnDraws, useGacha } from "./gacha.ts";
+import { MULTI, MULTI_COST, PULL_COST, useGlimmers } from "./glimmers.ts";
 import { currentGlimmers } from "./useGlimmerBalance.ts";
 import { drawRun } from "./useHatchery.ts";
 import { usePreviewStats } from "../../state/usePreviewStats.ts";
 import { useStudioSession } from "../../state/useStudioSession.ts";
 import { emptyTotals } from "../../state/studioTime.ts";
+import { isBoost } from "./boosts.ts";
 
 /** Dial the purse straight in — it stands in for what practice EARNED. */
 const purse = (n: number) => usePreviewStats.setState({ walletOn: true, glimmers: n });
 
 beforeEach(() => {
-  useGacha.setState({ won: [] });
+  useGacha.setState(emptyGacha());
   useGlimmers.setState({ unlocked: [] });
   useStudioSession.setState({ totals: emptyTotals() });
   usePreviewStats.setState({ walletOn: false, glimmers: 120 });
@@ -23,73 +23,94 @@ describe("the purse the door reads", () => {
     expect(currentGlimmers()).toBe(0);
   });
 
-  it("comes off by the pull price for every part the Hatchery handed over", () => {
+  it("comes off by what each record says it was charged", () => {
     purse(1000);
-    expect(currentGlimmers()).toBe(1000);
-    useGacha.setState({ won: ["crown", "beanie"] });
+    drawRun("crest", 2);
     expect(currentGlimmers()).toBe(1000 - 2 * PULL_COST);
   });
 
-  it("still counts what was BOUGHT back when the shop existed", () => {
-    // refunding those retroactively would hand a veteran free draws for having
-    // shopped before the rules changed
-    purse(1000);
-    useGlimmers.setState({ unlocked: ["crown"] }); // 90 glimmers, once upon a time
-    expect(currentGlimmers()).toBe(1000 - 90);
+  it("bills a duplicate exactly like any other draw", () => {
+    purse(10_000);
+    // drain the Crest so repeats become possible, then keep going
+    drawRun("crest", 40);
+    const before = useGacha.getState().draws.length;
+    drawRun("crest", 5);
+    const after = useGacha.getState().draws;
+    expect(after.length).toBe(before + 5);
+    expect(spentOnDraws(after)).toBe(after.length * PULL_COST);
   });
 
   it("never goes negative", () => {
-    purse(10);
-    useGacha.setState({ won: ["crown"] });
+    // a REAL purse (no dial): nothing earned, one draw recorded — empty, not in debt
+    usePreviewStats.setState({ walletOn: false });
+    useGacha.setState({ ...emptyGacha(), draws: [{ i: "x", k: "crown", t: "2026-01-01T00:00:00.000Z", d: "", c: 130 }] });
     expect(currentGlimmers()).toBe(0);
+  });
+
+  it("the testing dial is the purse, and a draw writes it down", () => {
+    purse(300);
+    expect(currentGlimmers()).toBe(300);
+    drawRun("crest", 1);
+    expect(currentGlimmers()).toBe(300 - PULL_COST);
+  });
+
+  it("honours the earned floor, so a pruned history cannot zero the purse", () => {
+    // no day buckets at all, but a device once computed 5000 earned
+    useGacha.setState({ ...emptyGacha(), earnedHigh: 5000 });
+    expect(currentGlimmers()).toBe(5000);
   });
 });
 
 describe("drawing", () => {
-  it("a single pull costs exactly the pull price", () => {
+  it("one draw costs exactly the pull price and appends one record", () => {
     purse(PULL_COST);
     const got = drawRun("crest", 1);
     expect(got).toHaveLength(1);
-    expect(useGacha.getState().won).toEqual([got[0].key]);
+    expect(useGacha.getState().draws).toHaveLength(1);
     expect(currentGlimmers()).toBe(0);
   });
 
   it("draws nothing when the purse is one short", () => {
     purse(PULL_COST - 1);
     expect(drawRun("crest", 1)).toHaveLength(0);
-    expect(useGacha.getState().won).toEqual([]);
+    expect(useGacha.getState().draws).toHaveLength(0);
   });
 
-  it("a ten costs ten pulls, never a discount", () => {
-    purse(TEN_COST);
-    expect(TEN_COST).toBe(10 * PULL_COST);
-    const got = drawRun("crest", 10);
-    expect(got).toHaveLength(10);
-    expect(new Set(got.map((d) => d.key)).size).toBe(10);
+  it("a multi costs its parts, never a discount", () => {
+    expect(MULTI_COST).toBe(MULTI * PULL_COST);
+    purse(MULTI_COST);
+    expect(drawRun("crest", MULTI)).toHaveLength(MULTI);
     expect(currentGlimmers()).toBe(0);
   });
 
-  it("stops when the purse runs out mid-run, and bills only what it delivered", () => {
+  it("stops when the purse runs out mid-run and bills only what it delivered", () => {
     purse(PULL_COST * 3 + 20);
-    const got = drawRun("crest", 10);
-    expect(got).toHaveLength(3);
+    expect(drawRun("crest", MULTI)).toHaveLength(3);
     expect(currentGlimmers()).toBe(20);
   });
 
-  it("bills only what it delivered when the BANNER runs dry mid-run", () => {
-    purse(TEN_COST * 2);
-    const crest = BANNERS.crest;
-    useGlimmers.setState({ unlocked: crest.pool.slice(3) }); // all but three
-    const before = currentGlimmers();
-    const got = drawRun("crest", 10);
-    expect(got).toHaveLength(3);
-    expect(currentGlimmers()).toBe(before - 3 * PULL_COST);
+  it("stamps every record with the day and the price in force", () => {
+    purse(1000);
+    drawRun("crest", 2);
+    for (const d of useGacha.getState().draws) {
+      expect(d.c).toBe(PULL_COST);
+      expect(d.d).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(d.i).toBeTruthy();
+    }
   });
 
-  it("never hands over something already owned", () => {
-    purse(PULL_COST * 25);
-    useGlimmers.setState({ unlocked: ["crown"] });
-    const got = drawRun("crest", 19);
-    expect(got.map((d) => d.key)).not.toContain("crown");
+  it("mints distinct ids within one run, even sharing a millisecond", () => {
+    purse(10_000);
+    drawRun("crest", MULTI);
+    const ids = useGacha.getState().draws.map((d) => d.i);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("reports how many copies were held BEFORE each draw", () => {
+    purse(20_000);
+    for (const d of drawRun("crest", 60)) expect(d.copies).toBeGreaterThanOrEqual(0);
+    // once the pool is well drained, some draw must have been a repeat
+    const keys = useGacha.getState().draws.filter((d) => !isBoost(d.k)).map((d) => d.k);
+    expect(keys.length).toBeGreaterThan(new Set(keys).size);
   });
 });

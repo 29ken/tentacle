@@ -1,141 +1,305 @@
 /**
- * The Hatchery — the Deep's one randomised draw.
+ * The Hatchery — the Deep's one randomised draw, on an append-only draw log.
  *
- * WHAT THIS REVERSES. glimmers.ts says "nothing is priced in money, timed, or
- * randomised", and the den's honors were deliberately deterministic. Ken asked
- * for a real pull on 2026-08-29 and that decision stands above the older note;
- * this file is the whole of the randomness, kept in one place so it can be
- * reasoned about — or removed — without unpicking the rest of the skin.
+ * WHAT THIS REVERSES. glimmers.ts once said "nothing is priced in money, timed,
+ * or randomised". Ken asked for a real pull; this file is the whole of the
+ * randomness, kept in one place so it can be reasoned about — or removed —
+ * without unpicking the rest of the skin.
  *
- * THE FOUR MOVES:
- *   1. A draw never returns a duplicate. Every pull hands over a part you do
- *      not already own, by purchase or by draw. Chance decides the ORDER of a
- *      fixed collection, never its quantity.
- *   2. Because of (1) the spend ledger is a set. One star per draw, one new
- *      part per draw, therefore `starsSpent === won.length`. The entire
- *      persisted state is `won: string[]`, which unions across devices under
- *      deepBackup's existing doctrine and folds out the pity ladder.
- *   3. Stars are derived from practice days through a window (stars.ts).
- *   4. Won parts are NOT filed into the glimmer wallet. That is what made the
- *      previous build bill ninety glimmers for a crown it had just given away.
+ * THE LEDGER IS A LOG, NOT A SET. Every draw appends one immutable record
+ * carrying its own id, its key, its time, the local day, and THE PRICE IT WAS
+ * CHARGED. Nothing may ever rewrite a field of an existing record. That single
+ * decision buys everything:
  *
- * THE REFUSAL LIST. These are refusals, not omissions — do not re-add them
- * later reaching for drama:
+ *   · duplicates become expressible at all (a set cannot hold two crowns);
+ *   · the spend is the fold `sum(c)`, so the purse stays DERIVED — and a future
+ *     release can change the price without repricing a single past draw;
+ *   · two devices that both drew offline converge, because merge is union on
+ *     ids with a K-minimum tiebreak: idempotent, commutative and associative,
+ *     i.e. a join semilattice. Re-merging a state with itself is routine here,
+ *     not exceptional — mergeSnapshots runs on every restore AND inside the 409
+ *     retry, and the merged blob is pushed back for the next device to merge
+ *     against its own copy of the same facts.
+ *   · the pity fold becomes order-stable. The old `union(a.won, b.won)` was NOT
+ *     order-commutative — union(["crown","beanie"],["party"]) folds to 2 while
+ *     union(["party"],["crown","beanie"]) folds to 1 on identical facts, and
+ *     each device passes ITS local state first. K gives both devices one total
+ *     order.
  *
- *   · No near-miss / fake-out. --hx-color commits once, to the true tier, and
- *     never changes. Manufacturing a loss the player never had is the
- *     definitional dark pattern of gacha animation.
- *   · No 50/50, no rate-up, no featured-vs-standard, no guaranteed-featured-
- *     next. It exists to convert the feeling of loss into the next purchase.
- *     With no wallet attached you keep the harm and lose even the business
- *     model.
- *   · No duplicates, no shard economy, no dupe refunds. "You practised today
- *     and the draw gave you nothing" is the core harm and it is entirely
- *     avoidable in a finite pool.
- *   · No first-draw or bulk discount. Ten stars buys ten draws — and
- *     TEN_COST === 10 * PULL_COST is what keeps `starsSpent === won.length`.
- *   · No per-banner pity. One shared ladder: independent counters punish
- *     switching banners, which is sunk-cost pressure wearing a mechanic's
- *     clothes.
+ * THE REFUSALS. These are refusals, not omissions:
+ *   · No duplicate while a first copy is still on the shelf. Chance decides the
+ *     ORDER you meet a collection, and only once a tier is fully seen does a
+ *     copy start refining the slot. A duplicate is never nothing — but it is
+ *     worth a rank, never a currency. No shard economy, no dupe refund.
+ *   · No potion mints glimmers. Every glimmer a potion rescues is attached to a
+ *     day the child actually practised.
+ *   · No wall-clock window. Charges are counted in practice days and wait for
+ *     ever, so nothing expires while a child is ill or at school.
+ *   · No draw discount and no free draw. `c` is stamped at mint and never
+ *     recomputed. A self-funding draw is what makes a gacha compulsive.
+ *   · No potion touches odds, pity or luck.
  *   · No timers, no limited banners, no FOMO. Both banners are permanent.
- *   · No money path, ever. Stars come from studio minutes and nothing else.
- *     Belgium and the Netherlands ban money-priced randomised draws outright
+ *   · No money path, ever. Glimmers come from studio minutes and nothing else.
+ *     Belgium and the Netherlands ban money-priced randomised draws outright,
  *     and the audience here includes minors.
- *   · Everything on both banners is also purchasable outright for glimmers.
- *     The draw is never the only road to anything — the Hatchery is a shuffled
- *     deck of 39 cards that deals you one a day, and every card in it is also
- *     on the shop shelf for a known price.
  */
 import { create } from "zustand";
 import { accountScope, scopedKey } from "../../state/accountScope.ts";
 import { canStore } from "../../state/canStore.ts";
-import { hasLeft, isComplete, tierOf, type Banner, type BannerId } from "./banners.ts";
+import { BOOSTS, BOOST_SHARE, isBoost, potionsAt } from "./boosts.ts";
+import { tierOf, type Banner, type BannerId } from "./banners.ts";
 import { PRICES, priceOf } from "./glimmers.ts";
 
-const KEY = "tentacle.deep.gacha.v2";
-/** The pre-release bucket this replaces. Held in SCOPED_BASES for one release
- *  so the sign-out purge, the rename and first-run adoption still reach it. */
-const KEY_V1 = "tentacle.deep.gacha.v1";
-
-export type Rarity = "common" | "rare" | "epic" | "legendary";
-
-export const RARITIES: Rarity[] = ["common", "rare", "epic", "legendary"];
+const KEY = "tentacle.deep.gacha.v3";
+/** Buckets this replaces. Held in SCOPED_BASES for one release so the sign-out
+ *  purge, the rename and first-run adoption still reach them. */
+const KEY_OLD = ["tentacle.deep.gacha.v1", "tentacle.deep.gacha.v2"];
 
 /**
- * Drop weights, in percent. The published legend RENDERS from this table rather
- * than restating it — a number in prose that can drift from the code is the one
- * indefensible bug in a design like this.
+ * Three tiers, named the way every gacha names them.
  *
- * These are not the infinite-pool numbers a free-to-play game uses. Here the
- * earn ceiling is seven draws a week against a twenty-part banner, so a 0.4%
- * legendary would mean the banner exhausts long before the tier ever rolls —
- * the first legendary would arrive on a schedule rather than by luck, which is
- * the opposite of what a draw is for.
+ * The four-tier ladder (common/rare/epic/legendary) is gone: 3★/4★/5★ is what
+ * Genshin and Wuthering Waves both use, it is what the star stamp draws, and
+ * three rungs is one fewer thing for a child to learn.
+ */
+export type Rarity = "three" | "four" | "five";
+
+/** Commonest first. `RANK` (HatcheryBits) turns one into 3, 4 or 5 stars. */
+export const RARITIES: Rarity[] = ["three", "four", "five"];
+
+/**
+ * BASE drop weights, in percent — before the guarantees. The published legend
+ * RENDERS from this table.
+ *
+ * 0.5% for a 5★ is deliberately brutal, and it is Genshin's own number to
+ * within a tenth (0.6%). What makes it humane rather than cruel is the pair of
+ * guarantees below: a 4★-or-better every five draws, and a 5★ that becomes
+ * certain. Read the base rate alone and the top tier looks unreachable; read
+ * it with PITY_RAMP and a 5★ arrives about every twenty draws.
  */
 export const WEIGHTS: Record<Rarity, number> = {
-  common: 52,
-  rare: 26,
-  epic: 15,
-  legendary: 7,
+  three: 94,
+  four: 5.5,
+  five: 0.5,
 };
 
 /**
- * Draws without a Legendary before the next one is guaranteed. Must stay below
- * the smallest banner or the guarantee is theatre — the pool would exhaust
- * before the counter arrived. banners.test.ts asserts it.
+ * Draws without a 5★ before the next one is guaranteed.
+ *
+ * THIS NUMBER IS THE ECONOMY. At 130 ✦ a draw and 20–70 ✦ a day, a child draws
+ * one to four times a week, so twenty-five draws is six to twenty-five weeks —
+ * and the ramp below means the average is nearer twenty draws. Raise it and a
+ * 5★ becomes a thing that happens to other people; lower it and 0.5% stops
+ * meaning anything at all, because every 5★ comes from the counter instead.
  */
-export const PITY_AT = 12;
+export const PITY_AT = 25;
 
 /**
- * A part's rarity is read off what it already costs, so the two ladders can
- * never drift apart: the crown is the most expensive thing in the shop and the
- * rarest thing in the pool for the same reason. There is no second table.
+ * SOFT PITY. 5★ odds in percent on each draw past the base — Genshin's curve,
+ * shortened. The first seventeen draws roll at the flat 0.5%; from the
+ * eighteenth the odds climb every draw until the twenty-fifth is certain.
+ * Indexed from draw PITY_AT - PITY_RAMP.length + 1.
+ *
+ * THE DOOR RENDERS THIS TABLE. Genshin and WuWa both publish a base and a
+ * consolidated rate and hide the curve between them, which is precisely the
+ * thing their players build spreadsheets and trackers to recover. There is no
+ * reason to hide it from a child.
+ */
+export const PITY_RAMP = [3, 8, 16, 30, 50, 75, 90, 100];
+
+/** Odds of a 5★ on the next draw, given draws since the last. */
+export function fivePct(since: number): number {
+  const i = since - (PITY_AT - PITY_RAMP.length);
+  return i < 0 ? WEIGHTS.five : PITY_RAMP[Math.min(i, PITY_RAMP.length - 1)];
+}
+
+/** The 5★ rate with the ramp folded in — the "incl. guarantee" figure both
+ *  games print beside the base. 100 over the expected draws per 5★. */
+export function consolidatedFivePct(): number {
+  let alive = 1;
+  let expect = 0;
+  for (let n = 0; alive > 1e-9 && n < PITY_AT; n++) {
+    const p = fivePct(n) / 100;
+    expect += alive * p * (n + 1);
+    alive *= 1 - p;
+  }
+  return Math.round((100 / expect) * 10) / 10;
+}
+
+/** Draws without a 4★-or-better before one is guaranteed. Equal to the ×5, so
+ *  every ×5 visibly holds at least one — Genshin's "4★ every ten", halved. */
+export const FOUR_FLOOR = 5;
+
+/**
+ * A part's rarity comes from its price; a potion carries its own.
+ *
+ * BOOSTS IS CHECKED FIRST, and it must be: priceOf returns 0 for an unpriced
+ * key, so consulting it first would tier every potion "common", sinceLegendary
+ * would never reset, and the guarantee would fire every twelve draws for ever.
  */
 export function rarityOf(key: string): Rarity {
+  const b = BOOSTS[key];
+  if (b) return b.rarity;
   const p = priceOf(key);
-  if (p <= 20) return "common";
-  if (p <= 35) return "rare";
-  if (p <= 50) return "epic";
-  return "legendary";
+  // 12 parts at 3★, 18 at 4★, 9 at 5★ — and every tier is non-empty on BOTH
+  // banners, which banners.test.ts asserts.
+  if (p >= 50) return "five";
+  if (p >= 25) return "four";
+  return "three";
 }
 
-/** Bought or won — the one set every ownership question is asked of. Pure and
- *  here, so the call sites cannot drift apart. */
-export function ownedSet(unlocked: string[], won: string[]): Set<string> {
-  return new Set([...unlocked, ...won]);
-}
+const isPart = (k: string): boolean => k in PRICES;
+
+/* ---- the record ---------------------------------------------------------- */
 
 /**
- * Draws since the last Legendary, folded out of the collection rather than
- * banked.
- *
- * A counter that RESETS has no correct merge policy: max drags both devices
- * toward the guarantee and hands out legendaries nobody drew for, and
- * last-writer-wins would need a second stamped-artefact mechanism beside
- * `look`. Folding over the union-merged list gives both devices the same answer
- * deterministically, with no new machinery, for one pass over at most 39
- * strings.
+ * One draw. Immutable from the instant it is minted.
  */
-export function sinceLegendary(won: string[]): number {
+export interface DrawRec {
+  /** Identity. Globally unique, and it never carries meaning. */
+  i: string;
+  /** A pool key: an accessory key from PRICES, or a "potion:*" key. */
+  k: string;
+  /** ORDER. Device clock, ISO ms — sorts lexicographically = chronologically,
+   *  the same convention PracticeRun.date already uses. */
+  t: string;
+  /** The LOCAL calendar day the drawing device saw. Load-bearing: `t` is UTC
+   *  and dayKey() follows the player's own clock, so two devices in different
+   *  zones would fold different days out of the same `t`. Recorded, never
+   *  derived. */
+  d: string;
+  /** Glimmers charged, stamped at mint from the PULL_COST in force. The receipt
+   *  is per-record, so a price change never reprices history. NOTHING may
+   *  recompute this. */
+  c: number;
+}
+
+const isDrawRec = (x: unknown): boolean => {
+  const e = x as DrawRec;
+  return (
+    !!e &&
+    typeof e.i === "string" &&
+    typeof e.k === "string" &&
+    (isPart(e.k) || isBoost(e.k)) &&
+    typeof e.t === "string" &&
+    typeof e.d === "string" &&
+    Number.isFinite(e.c)
+  );
+};
+
+/** The total order. Ends in `i`, which is unique, so K is injective on records
+ *  and no two distinct records tie. */
+const K = (e: DrawRec): string => `${e.t}|${e.k}|${e.d}|${e.c}|${e.i}`;
+
+/**
+ * Union on ids; where both sides carry an id, the K-minimum wins.
+ *
+ * Min-on-conflict rather than first-wins costs one comparison and is the
+ * difference between a join and a race: first-wins keeps whichever argument came
+ * first, and mergeSnapshots always passes the local state first, so two devices
+ * disagreeing on one record's content would never converge.
+ */
+export function mergeDraws(a: DrawRec[], b: DrawRec[]): DrawRec[] {
+  const m = new Map<string, DrawRec>();
+  for (const e of [...a, ...b]) {
+    const cur = m.get(e.i);
+    if (!cur || K(e) < K(cur)) m.set(e.i, e);
+  }
+  return [...m.values()].sort((x, y) => (K(x) < K(y) ? -1 : K(x) > K(y) ? 1 : 0));
+}
+
+/* ---- the folds ----------------------------------------------------------- */
+
+/** THE RECEIPT. One draw appended one record carrying the price it was charged,
+ *  so the spend is the fold — no boost, rank or future release may change it. */
+export function spentOnDraws(draws: DrawRec[]): number {
   let n = 0;
-  for (const k of won) n = rarityOf(k) === "legendary" ? 0 : n + 1;
+  for (const d of draws) n += d.c;
   return n;
 }
 
-/** Draws still to go. Reaches 0 ON the guaranteed draw, because roll fires at
- *  `since + 1 >= PITY_AT`. */
-export function toPity(won: string[]): number {
-  return Math.max(0, PITY_AT - 1 - sinceLegendary(won));
+/** Bought or won — the one set every ownership question is asked of. Potions
+ *  are spent, never owned. */
+export function ownedSet(unlocked: string[], draws: DrawRec[]): Set<string> {
+  const s = new Set(unlocked);
+  for (const d of draws) if (isPart(d.k)) s.add(d.k);
+  return s;
 }
+
+/** How many of one key the player holds. A shop purchase counts as a copy. */
+export function copiesOf(draws: DrawRec[], unlocked: string[], k: string): number {
+  let n = unlocked.includes(k) ? 1 : 0;
+  for (const d of draws) if (d.k === k) n += 1;
+  return n;
+}
+
+/** Draws since the last 5★. `draws` is K-sorted and K is `t`-first, so the
+ *  fold is chronological and both devices get the same answer. */
+export function sinceFive(draws: DrawRec[]): number {
+  let n = 0;
+  for (const d of draws) n = rarityOf(d.k) === "five" ? 0 : n + 1;
+  return n;
+}
+
+export function toPity(draws: DrawRec[]): number {
+  return Math.max(0, PITY_AT - 1 - sinceFive(draws));
+}
+
+/** Draws since the last 4★-or-better. */
+export function sinceFour(draws: DrawRec[]): number {
+  let n = 0;
+  for (const d of draws) n = rarityOf(d.k) === "three" ? n + 1 : 0;
+  return n;
+}
+
+export function toFourFloor(draws: DrawRec[]): number {
+  return Math.max(0, FOUR_FLOOR - 1 - sinceFour(draws));
+}
+
+/** Every charge of a kind the player has ever drawn, in order. */
+export function chargesOf(draws: DrawRec[], kind: "short" | "rest"): number {
+  let n = 0;
+  for (const d of draws) {
+    const b = BOOSTS[d.k];
+    if (b && b.kind === kind) n += b.n;
+  }
+  return n;
+}
+
+/** Glimmers the potions have paid over all time. A fold, so it can never
+ *  double-pay however many times the log is merged. */
+export function potionGlimmers(draws: DrawRec[]): number {
+  let n = 0;
+  for (const d of draws) {
+    const b = BOOSTS[d.k];
+    if (b && b.kind === "glim") n += b.n;
+  }
+  return n;
+}
+
+/** XP a potion has paid out over all time — derived beside the banked scalar
+ *  rather than added into it, so it can never double-pay. */
+export function potionXp(draws: DrawRec[]): number {
+  let n = 0;
+  for (const d of draws) {
+    const b = BOOSTS[d.k];
+    if (b && b.kind === "xp") n += b.n;
+  }
+  return n;
+}
+
+/* ---- the roll ------------------------------------------------------------ */
 
 export interface Draw {
   banner: BannerId;
   key: string;
   rarity: Rarity;
-  /** True only when the guarantee, not the roll, produced this Legendary. */
+  /** True only when the guarantee, not the roll, produced this 5★. */
   guaranteed: boolean;
-  /** True when the rolled shelf was empty and the draw stepped to another. */
-  slid: boolean;
+  /** Copies held BEFORE this one — 0 means it is new. */
+  copies: number;
+  /** Glimmers this copy paid because its slot was already fully refined. */
+  rebate: number;
 }
 
 /** Deterministic RNG so the tests can pin an exact sequence. */
@@ -149,127 +313,183 @@ export function mulberry32(seed: number): () => number {
   };
 }
 
-function weightedTier(r: number): Rarity {
-  let acc = 0;
-  for (const tier of RARITIES) {
-    acc += WEIGHTS[tier];
-    if (r * 100 < acc) return tier;
-  }
-  return RARITIES[RARITIES.length - 1];
+/** The tier of one draw: the 5★ ramp first, then the rest of the bag in the
+ *  published proportions, then the 4★ floor. */
+function tierAt(rng: () => number, since: number, sinceF: number): { tier: Rarity; guaranteed: boolean } {
+  const gold = fivePct(since);
+  if (rng() * 100 < gold) return { tier: "five", guaranteed: gold >= 100 };
+  let tier: Rarity = rng() * (WEIGHTS.three + WEIGHTS.four) < WEIGHTS.three ? "three" : "four";
+  if (tier === "three" && sinceF + 1 >= FOUR_FLOOR) tier = "four";
+  return { tier, guaranteed: false };
 }
 
 /**
- * Where a draw goes when its own shelf has nothing new on it. Written out per
- * tier rather than derived from a rank comparator: a comparator sorted by rank
- * DISTANCE slides a rare down to common before up to epic, which is the
- * opposite of the player's favour and exactly the kind of drift a table cannot
- * have. Up first, always.
- */
-const SLIDE: Record<Rarity, Rarity[]> = {
-  common: ["common", "rare", "epic", "legendary"],
-  rare: ["rare", "epic", "legendary", "common"],
-  epic: ["epic", "legendary", "rare", "common"],
-  legendary: ["legendary", "epic", "rare", "common"],
-};
-
-/**
- * One draw. Always returns something the player does not own, or null when the
- * banner is complete — in which case nothing is charged.
+ * One draw. It ALWAYS returns something — the pool can no longer exhaust, which
+ * is what let the slide table, the null return and every "banner complete" gate
+ * be deleted outright.
  *
- * `owned` is unlocked ∪ won: a part BOUGHT in the shop is not something the
- * water can hand you, and excluding only won parts would let a child who saved
- * ninety glimmers for the crown spend a star to be handed it again.
+ * `seen` is unlocked ∪ every key ever drawn. `since` and `sinceR` are the two
+ * counters (sinceLegendary, sinceRare); `path` is the Legendary the player is
+ * drawing for, if they named one.
  */
-export function roll(rng: () => number, b: Banner, owned: Set<string>, since: number): Draw | null {
-  if (isComplete(b, owned)) return null;
+export function roll(
+  rng: () => number,
+  b: Banner,
+  seen: Set<string>,
+  since: number,
+  sinceF = 0,
+  path: string | null = null,
+): Draw {
+  const { tier, guaranteed } = tierAt(rng, since, sinceF);
 
-  const rolled = weightedTier(rng());
-  let tier = rolled;
-  let guaranteed = false;
-
-  // The guarantee fires only where it can actually be paid, and only when the
-  // roll did not already produce one.
-  //   · hasLeft(...) stops a permanent pity-lock: against a legendary shelf
-  //     that is finished, forcing legendary and then sliding down would advance
-  //     the counter with the SLID rarity so it never resets, stamping
-  //     "Guaranteed" on an epic for ever. Frozen instead: `since` keeps
-  //     climbing and the unpaid guarantee is banked for the banner that can
-  //     honour it.
-  //   · tier !== "legendary" stops the lie: a naturally rolled legendary that
-  //     happens to land on the pity draw was not guaranteed.
-  if (tier !== "legendary" && hasLeft(b, "legendary", owned) && since + 1 >= PITY_AT) {
-    tier = "legendary";
-    guaranteed = true;
+  // A potion is never 5★, so the guarantee ALWAYS hands over a part.
+  // Structural, not a special case.
+  if (BOOST_SHARE[tier] > 0 && rng() < BOOST_SHARE[tier]) {
+    const bag = potionsAt(tier);
+    return { banner: b.id, key: bag[(rng() * bag.length) | 0], rarity: tier, guaranteed: false, copies: 0, rebate: 0 };
   }
 
-  let bag: string[] = [];
-  for (const t of SLIDE[tier]) {
-    const left = tierOf(b, t).filter((k) => !owned.has(k));
-    if (left.length > 0) {
-      bag = left;
-      tier = t;
-      break;
-    }
-  }
-  // A slide can only happen when the chosen shelf is finished, so it can never
-  // upgrade a tier as a reward for owning things — and a guarantee that had to
-  // slide was not honoured, so it does not claim to have been.
-  if (tier !== "legendary") guaranteed = false;
+  // NEW FIRST, per tier. While this shelf still holds something never seen,
+  // that is what you get; once the whole shelf has been seen it all goes back
+  // in the bag and a copy refines the slot instead.
+  const shelf = tierOf(b, tier);
+  const fresh = shelf.filter((k) => !seen.has(k));
 
-  return {
-    banner: b.id,
-    key: bag[Math.floor(rng() * bag.length)],
-    rarity: tier,
-    guaranteed,
-    slid: tier !== rolled,
-  };
+  // THE PATH. The player named the 5★ they are drawing for: the guarantee
+  // hands it over, and a lucky 5★ before then is it half the time. WuWa's
+  // Beginner's Choice and Genshin's Epitomized Path with the Fate Points set
+  // to zero — there is no loss state to carry, and nothing to lose.
+  if (tier === "five" && path && fresh.includes(path) && (guaranteed || rng() < 0.5)) {
+    return { banner: b.id, key: path, rarity: tier, guaranteed, copies: 0, rebate: 0 };
+  }
+
+  const bag = fresh.length > 0 ? fresh : shelf;
+  return { banner: b.id, key: bag[(rng() * bag.length) | 0], rarity: tier, guaranteed, copies: 0, rebate: 0 };
 }
 
 /** Advance the ladder given what a draw produced. What sinceLegendary folds. */
 export function advance(since: number, got: Rarity): number {
-  return got === "legendary" ? 0 : since + 1;
+  return got === "five" ? 0 : since + 1;
 }
 
-/* ---- the store ---------------------------------------------------------- */
+/* ---- the store ----------------------------------------------------------- */
 
 export interface GachaState {
+  /** Every draw the Hatchery has made, canonical: one record per id, K-sorted. */
+  draws: DrawRec[];
+  /** day -> refine points worn while practising that day, 0…REFINE_CAP.
+   *  Empty for every player who owns no spare parts. */
+  worn: Record<string, number>;
   /**
-   * Every part the Hatchery has handed over, oldest first. This ONE list is the
-   * whole of the gacha's storage, because it answers three questions at once:
+   * The best lower bound on lifetime earnings any device has computed.
    *
-   *   · what you own from it — it unions across devices, exactly like the
-   *     wallet's `unlocked`;
-   *   · what you have SPENT — one star per draw, and no draw ever yields
-   *     nothing, so `won.length` IS the receipt;
-   *   · where the pity ladder stands — fold over it.
-   *
-   * Deliberately NOT filed into the glimmer wallet's `unlocked`: that set's
-   * whole job is to say what was BOUGHT, and the derived spend it feeds is only
-   * correct while that stays true.
-   *
-   * The ORDER is load-bearing — the pity ladder is folded out of it.
+   * It exists because the earn side is a ROLLING WINDOW while spend is
+   * PERMANENT: day buckets prune at 800 days and the account mirror carries 60,
+   * so without this a fresh install restores a couple of months of earnings
+   * against a full-lifetime draw ledger and derives a purse of exactly zero, for
+   * ever. Written only as max(cur, fold), never as an addition, so it cannot
+   * double-pay — there is no "have I credited this yet" to get wrong.
    */
-  won: string[];
+  earnedHigh: number;
+  /** Days the app was opened, as day keys. The daily reward is paid off this
+   *  set (glimmers.openGlimmers). A set, so it unions like the draws do. */
+  opened: string[];
+  /**
+   * The reset epoch. Everything else in here only ever GROWS under merge —
+   * that is what makes two devices converge — which also means a local wipe
+   * is undone the moment the server's copy is unioned back in. So a reset does
+   * not delete; it starts a new generation. On merge the higher generation
+   * wins outright and the lower one's fields are dropped, so a wipe on one
+   * device is a wipe everywhere. Lexicographic on gen, then the field join:
+   * still idempotent, commutative and associative.
+   */
+  gen: number;
+  /** The Legendary the player is drawing for, or null. A preference, not a
+   *  record: the local one wins on merge. */
+  path: string | null;
 }
 
 export function emptyGacha(): GachaState {
-  return { won: [] };
+  return { draws: [], worn: {}, earnedHigh: 0, opened: [], gen: 0, path: null };
 }
 
-/** Defensive, and it drops any id no longer in PRICES — the same rule the
- *  wallet applies on parse and hydrate, which also means retiring a part
- *  refunds its star instead of leaving an orphan. */
-export function normalizeGacha(data: unknown): GachaState {
-  const list = Array.isArray(data) ? data : (data as { won?: unknown } | null)?.won;
-  if (!Array.isArray(list)) return emptyGacha();
+function dayList(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  return [...new Set(v.filter((x): x is string => typeof x === "string" && /^\d{4}-\d{2}-\d{2}$/.test(x)))].sort();
+}
+
+const LEGACY_T = "0000-01-01T00:00:00.000Z";
+/**
+ * A v2 draw costs NOTHING on migration.
+ *
+ * v2 predates glimmers being the pull currency: its draws were paid in stars
+ * or made with the testing dial, so no glimmers were ever spent on them.
+ * Charging 160 each on migration invented a debt out of nothing — a tester
+ * with eight old parts opened the new build owing 1,280 glimmers against a
+ * 130-glimmer welcome, and the purse clamped to zero for ever. The parts stay
+ * owned; the receipt is empty.
+ */
+const LEGACY_COST = 0;
+
+/**
+ * v2 stored `won` as a SET of bare keys, so one entry IS one draw.
+ *
+ * The id is derived from the KEY rather than from an index or a random value:
+ * `L:crown` is the same string on every device, so re-adopting the same legacy
+ * array twice is a no-op. Index-derived ids would collide non-commutatively
+ * between two devices whose arrays differ in order — and they do differ, since
+ * hydrate concatenates local-first. The cost is that legacy draws sort
+ * alphabetically among themselves, so the pity fold over pre-migration history
+ * is approximate; it self-heals at the next legendary.
+ */
+function fromV2(won: unknown): DrawRec[] {
+  if (!Array.isArray(won)) return [];
   const seen = new Set<string>();
-  const won: string[] = [];
-  for (const x of list) {
-    if (typeof x !== "string" || !(x in PRICES) || seen.has(x)) continue;
+  const out: DrawRec[] = [];
+  for (const x of won) {
+    if (typeof x !== "string" || !isPart(x) || seen.has(x)) continue;
     seen.add(x);
-    won.push(x);
+    out.push({ i: `L:${x}`, k: x, t: LEGACY_T, d: "", c: LEGACY_COST });
   }
-  return { won };
+  return out;
+}
+
+function clampWorn(v: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!v || typeof v !== "object" || Array.isArray(v)) return out;
+  for (const [d, n] of Object.entries(v as Record<string, unknown>)) {
+    if (typeof n === "number" && Number.isFinite(n) && n > 0) out[d] = Math.min(9, Math.round(n));
+  }
+  return out;
+}
+
+export function normalizeGacha(data: unknown): GachaState {
+  const d = (Array.isArray(data) ? { won: data } : (data ?? {})) as Record<string, unknown>;
+  const legacy = fromV2(d.won);
+  const fresh = Array.isArray(d.draws) ? (d.draws as unknown[]).filter(isDrawRec) : [];
+  return {
+    draws: mergeDraws(fresh as DrawRec[], legacy),
+    worn: clampWorn(d.worn),
+    earnedHigh: typeof d.earnedHigh === "number" && Number.isFinite(d.earnedHigh) ? Math.max(0, d.earnedHigh) : 0,
+    opened: dayList(d.opened),
+    gen: typeof d.gen === "number" && Number.isFinite(d.gen) ? Math.max(0, Math.floor(d.gen)) : 0,
+    path: typeof d.path === "string" && isPart(d.path) ? d.path : null,
+  };
+}
+
+export function mergeGacha(a: GachaState, b: GachaState): GachaState {
+  // a newer generation wins wholesale — that is what a reset means
+  if (a.gen !== b.gen) return a.gen > b.gen ? a : b;
+  const worn = { ...a.worn };
+  for (const [d, n] of Object.entries(b.worn)) worn[d] = Math.max(worn[d] ?? 0, n);
+  return {
+    draws: mergeDraws(a.draws, b.draws),
+    worn,
+    earnedHigh: Math.max(a.earnedHigh, b.earnedHigh),
+    opened: dayList([...a.opened, ...b.opened]),
+    gen: a.gen,
+    path: a.path ?? b.path,
+  };
 }
 
 function safeParse(raw: string | null): unknown {
@@ -283,21 +503,27 @@ function safeParse(raw: string | null): unknown {
 
 function load(): GachaState {
   if (!canStore()) return emptyGacha();
+  let state = emptyGacha();
   try {
-    // A v1 bucket held {spent, credit, pulls, pity} denominated in glimmers,
-    // and its won parts were filed into `unlocked` where they still are —
-    // owned, wearable, and (correctly, from here on) costing their shop price.
-    // Nothing carries forward. v1 never reached main, so this loses a tester's
-    // balance and nobody else's.
-    localStorage.removeItem(scopedKey(KEY_V1));
+    state = normalizeGacha(safeParse(localStorage.getItem(scopedKey(KEY))));
+  } catch {
+    /* in-memory only */
+  }
+  // v2's own bucket is adopted, not discarded — it holds real draws.
+  try {
+    const v2 = safeParse(localStorage.getItem(scopedKey("tentacle.deep.gacha.v2")));
+    if (v2) state = mergeGacha(state, normalizeGacha(v2));
   } catch {
     /* ignore */
   }
-  try {
-    return normalizeGacha(safeParse(localStorage.getItem(scopedKey(KEY))));
-  } catch {
-    return emptyGacha();
+  for (const k of KEY_OLD) {
+    try {
+      localStorage.removeItem(scopedKey(k));
+    } catch {
+      /* ignore */
+    }
   }
+  return state;
 }
 
 function save(s: GachaState): void {
@@ -309,27 +535,92 @@ function save(s: GachaState): void {
   }
 }
 
+/** Ids are minted with a run-local index because grant writes several records
+ *  in one call and Date.now() is clamped in some WebViews, so they can share a
+ *  millisecond. A collision INSIDE one run would swallow a prize the child just
+ *  watched land — the only user-visible direction. */
+function newId(i: number): string {
+  let base: string;
+  try {
+    base = crypto.randomUUID();
+  } catch {
+    base = `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
+  }
+  return `${base}-${i.toString(36)}`;
+}
+
 interface GachaStore extends GachaState {
-  /** One write for a whole run. Appends only what is new, in order. */
-  grant: (keys: string[]) => void;
-  hydrate: (won: string[]) => void;
+  /** One write for a whole run. `day` is the drawing device's local day. */
+  grant: (keys: string[], day: string, cost: number) => DrawRec[];
+  /** Today was practised wearing this many refine points. Only ever raises. */
+  markWorn: (day: string, points: number) => void;
+  /** Raise the earned floor. Never lowered, never written from the preview. */
+  bumpEarned: (n: number) => void;
+  /** Today was opened. Idempotent. */
+  markOpened: (day: string) => void;
+  /** Name the Legendary being drawn for, or clear it. */
+  setPath: (key: string | null) => void;
+  /** Testing: forget every draw, every worn day, the floor and the opened days. */
+  reset: () => void;
+  hydrate: (s: GachaState) => void;
 }
 
 export const useGacha = create<GachaStore>((set, get) => ({
   ...load(),
-  grant: (keys) => {
-    const cur = get().won;
-    const add = keys.filter((k) => k in PRICES && !cur.includes(k));
-    if (add.length === 0) return;
-    const next = { won: [...cur, ...add] };
+  grant: (keys, day, cost) => {
+    if (keys.length === 0) return [];
+    const cur = get().draws;
+    // clamped on MINT only — never on merge, which would make the output depend
+    // on input order and break commutativity
+    const last = cur.length > 0 ? Date.parse(cur[cur.length - 1].t) : 0;
+    const at = Math.max(Date.now(), Number.isFinite(last) ? last + 1 : 0);
+    const made = keys.map((k, i) => ({
+      i: newId(i),
+      k,
+      t: new Date(at + i).toISOString(),
+      d: day,
+      c: cost,
+    }));
+    const next = { ...get(), draws: mergeDraws(cur, made) };
+    save(next);
+    set(next);
+    return made;
+  },
+  markWorn: (day, points) => {
+    const cur = get();
+    if (points <= 0 || (cur.worn[day] ?? 0) >= points) return;
+    const next = { ...cur, worn: { ...cur.worn, [day]: points } };
     save(next);
     set(next);
   },
-  // Union, filtered to PRICES. mergeDeepBackups owns the real merge; this only
-  // makes sure a draw taken while the restore was in flight is not thrown away.
-  // Local order first, so the pity fold keeps this device's history.
+  bumpEarned: (n) => {
+    const cur = get();
+    if (!(n > cur.earnedHigh)) return;
+    const next = { ...cur, earnedHigh: n };
+    save(next);
+    set(next);
+  },
+  markOpened: (day) => {
+    const cur = get();
+    if (cur.opened.includes(day)) return;
+    const next = { ...cur, opened: dayList([...cur.opened, day]) };
+    save(next);
+    set(next);
+  },
+  setPath: (key) => {
+    const next = { ...get(), path: key };
+    save(next);
+    set(next);
+  },
+  reset: () => {
+    // a new generation, not an empty one: an empty state would merge to
+    // exactly what the server still holds
+    const next = { ...emptyGacha(), gen: get().gen + 1 };
+    save(next);
+    set(next);
+  },
   hydrate: (incoming) => {
-    const next = normalizeGacha({ won: [...get().won, ...incoming] });
+    const next = mergeGacha(get(), incoming);
     save(next);
     set(next);
   },
@@ -338,11 +629,9 @@ export const useGacha = create<GachaStore>((set, get) => ({
 accountScope.register({
   reload: () => useGacha.setState(load()),
   absorbAnon: (readAnon) => {
-    // What you drew before signing in belongs to you — unless this account has
-    // already drawn something of its own.
-    if (useGacha.getState().won.length > 0) return;
+    if (useGacha.getState().draws.length > 0) return;
     const anon = normalizeGacha(safeParse(readAnon(KEY)));
-    if (anon.won.length === 0) return;
+    if (anon.draws.length === 0) return;
     save(anon);
     useGacha.setState(anon);
   },

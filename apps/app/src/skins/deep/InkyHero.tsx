@@ -344,7 +344,13 @@ export function InkySprite({
     // Given somewhere to go, touching him goes there — no swim, no notes. The
     // gesture is still the poke's (pointerup, drift-tolerant), because that is
     // what a thumb on a moving sprite actually produces.
-    if (onTap) {
+    //
+    // EXCEPT when a growth is waiting. The cue over his head is an invitation
+    // to touch him and watch him grow, and it is only ever spent on the poke
+    // path below — so going straight to onTap left the "!" hanging over him for
+    // ever, since nothing could ever witness the growth. A due growth takes
+    // this tap; the next one goes where it was going.
+    if (onTap && !(growthDue != null && !growing)) {
       tapLight();
       onTap();
       return;

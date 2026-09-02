@@ -22,7 +22,7 @@
  */
 import { emptyAwards, type AwardsState, type PieceProgress } from "./awards.ts";
 import { emptyLedger, type DeepLedger } from "./deepState.ts";
-import { normalizeGacha } from "./gacha.ts";
+import { emptyGacha, mergeGacha, normalizeGacha, type GachaState } from "./gacha.ts";
 import { defaultLook, mergeLook, normalizeLook, type SavedLook } from "./useInkyLook.ts";
 
 export interface DeepBackup {
@@ -31,13 +31,12 @@ export interface DeepBackup {
   /** Accessory ids bought with glimmers. */
   unlocked: string[];
   /**
-   * Accessory ids WON from the Hatchery, oldest first — kept apart from
-   * `unlocked`, which is what was BOUGHT back when accessories were for sale.
-   * This list is also the receipt: one draw, one part, so the glimmers the
-   * Hatchery has taken are PULL_COST * won.length and never need banking. The
-   * order is load-bearing — the pity ladder is folded out of it.
+   * The Hatchery's append-only draw log, plus the two small maps that ride with
+   * it. Every draw carries the price it was charged, so the glimmers the
+   * Hatchery has taken are a fold over the log and never need banking; the
+   * order is load-bearing, because the pity ladder is folded out of it too.
    */
-  won: string[];
+  gacha: GachaState;
   /** His colourway and face, with the stamp that decides which device's
    *  version is the newer one. */
   look: SavedLook;
@@ -48,7 +47,7 @@ export function emptyDeepBackup(): DeepBackup {
     ledger: emptyLedger(),
     awards: emptyAwards(),
     unlocked: [],
-    won: [],
+    gacha: emptyGacha(),
     look: defaultLook(),
   };
 }
@@ -125,10 +124,10 @@ export function normalizeDeepBackup(data: unknown): DeepBackup {
       collected: strList(a.collected),
     },
     unlocked: strList(d.unlocked),
-    // Absent from a blob written before the Hatchery existed, which reads as
-    // "this account has never pulled" — an empty list merges to exactly what the
-    // device already has, and the purse it implies is a full one.
-    won: normalizeGacha(d.won).won,
+    // normalizeGacha adopts a v2 `won` array too, so a blob written before the
+    // draw log still restores every draw it recorded — at the price v2 actually
+    // charged, stamped per record.
+    gacha: normalizeGacha(d.gacha ?? d),
     // Absent from a blob written before looks synced, which reads as "this
     // account has never dressed him" — so the device's own look survives the
     // first merge and is what gets uploaded.
@@ -193,10 +192,11 @@ export function mergeDeepBackups(a: DeepBackup, b: DeepBackup): DeepBackup {
     },
     // Bought on either device, owned on both — nothing is ever repossessed.
     unlocked: union(a.unlocked, b.unlocked),
-    // Won on either device, owned on both — the same rule as `unlocked`, and
-    // the only rule a set can have. A stale device coming back cannot un-win a
-    // hat or refund a star.
-    won: union(a.won, b.won),
+    // A join, not a union: ids merge, the K-minimum wins a conflict, and the
+    // two day-maps take a per-key max. Idempotent, commutative and associative,
+    // so re-merging a state with itself is a no-op — which matters, because that
+    // happens on every restore and inside every 409 retry.
+    gacha: mergeGacha(a.gacha, b.gacha),
     // …but how he is DRESSED is a choice, not a holding: newest wins, whole.
     look: mergeLook(a.look, b.look),
   };

@@ -10,6 +10,9 @@ import { SKINS } from "../skins/index.ts";
 import { useHomeLayout, type HomeLayout } from "../state/useHomeLayout.ts";
 import { useStudioLayout, type StudioLayout } from "../state/useStudioLayout.ts";
 import { usePreviewStats } from "../state/usePreviewStats.ts";
+import { useGacha } from "../skins/deep/gacha.ts";
+import { useGlimmers } from "../skins/deep/glimmers.ts";
+import { useInkyLook } from "../skins/deep/useInkyLook.ts";
 import { useStreakOverride } from "../state/useStreakOverride.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useHistory } from "../state/useHistory.ts";
@@ -881,6 +884,7 @@ export function SettingsView({
   const previewOn = usePreviewStats((s) => s.on);
   const walletOn = usePreviewStats((s) => s.walletOn);
   const glimmers = usePreviewStats((s) => s.glimmers);
+  const [resetArmed, setResetArmed] = useState(false);
   const setPreview = usePreviewStats((s) => s.set);
   const setStreakOverride = useStreakOverride((s) => s.setValue);
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
@@ -1067,7 +1071,7 @@ export function SettingsView({
               </div>
               <div className="row" style={{ gap: 8 }}>
                 {/* nothing, one draw, a ten, the whole collection */}
-                {[0, 160, 1600, 6240].map((n) => (
+                {[0, 130, 650, 5070].map((n) => (
                   <button key={n} className="tonal" onClick={() => setPreview({ glimmers: n })} style={{ flex: 1 }}>
                     {n}
                   </button>
@@ -1075,6 +1079,42 @@ export function SettingsView({
               </div>
             </>
           )}
+        </div>
+        {/* Testing: start the Hatchery over. Clears every draw, every worn day,
+            the earned floor, the opened days, and the shop's old purchases, and
+            undresses Inky so he is not wearing a ghost. The next sync pushes the
+            empty state; a second device that still holds the old log would
+            union it straight back, because the ledger is append-only by design. */}
+        <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+          <div className="settings-row-text">
+            <span className="settings-row-title">Reset the Hatchery</span>
+            <span className="settings-row-sub">
+              Forget everything drawn and owned, and put Inky back in his own look. Cannot be undone.
+            </span>
+          </div>
+          {/* Two taps, not window.confirm: WKWebView only shows a JS confirm
+              when the host implements it, and a swallowed confirm returns false
+              — which read as "the reset does nothing". */}
+          <button
+            className="tonal"
+            onClick={() => {
+              if (!resetArmed) {
+                setResetArmed(true);
+                window.setTimeout(() => setResetArmed(false), 4000);
+                return;
+              }
+              setResetArmed(false);
+              useGacha.getState().reset();
+              useGlimmers.getState().reset(); // setState alone would not persist, and the purchases would be back on reload
+              const look = useInkyLook.getState();
+              look.resetFace();
+              look.setColorway("ink");
+              look.setPart("hat", null);
+              look.setPart("cosmetic", null);
+            }}
+          >
+            {resetArmed ? "Tap again to reset" : "Reset the Hatchery"}
+          </button>
         </div>
         <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
           <div className="settings-row-text">

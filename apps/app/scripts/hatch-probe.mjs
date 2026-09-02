@@ -43,7 +43,7 @@ try {
     if (m.type() === "error" || m.type() === "warning") errors.push(`${m.type()}: ${m.text()}`);
   });
 
-  await page.goto(`http://localhost:${PORT}/hatch-preview.html?app=1&stars=39`);
+  await page.goto(`http://localhost:${PORT}/hatch-preview.html?app=1&g=5000`);
   await page.waitForSelector(".hx", { timeout: 20_000 });
   await page.waitForTimeout(600);
 
@@ -83,7 +83,7 @@ try {
     await one.click();
     await page.waitForTimeout(900);
     const hasReveal = await page.$(".hx-reveal");
-    const hasEgg = await page.$(".hx-egg-wrap");
+    const hasEgg = await page.$(".hx-gate");
     const hasCard = await page.$(".hx-card");
     console.log(`AFTER CLICK: reveal=${!!hasReveal} egg=${!!hasEgg} card=${!!hasCard}`);
     await page.screenshot({ path: join(out, "2-after-click.png") });

@@ -1,50 +1,96 @@
 /**
- * The Hatchery's door, as a banner screen.
+ * The Hatchery's door — WuWa's screen anatomy in portrait, with Genshin's
+ * sheets behind it.
  *
- * Laid out like the gacha screens it is answering to: a rail of banners down
- * the left, the chosen one filling the rest with its name and what it is
- * holding, and the two draw buttons big along the bottom. Adapted to a portrait
- * phone rather than copied — the rail is two tall tiles, not eight.
+ * Both games are landscape-only, so this is a re-flow, not a copy:
+ *   · the whole screen IS the banner (WuWa). No framed card — a Genshin card
+ *     inside a 390px-wide phone leaves the character 200px tall;
+ *   · two art tabs across the top (Genshin's top rail, cut to two). A left
+ *     column steals the width a phone does not have;
+ *   · one purse pill top-right, read-only — there is no "+" because there is
+ *     nothing to buy;
+ *   · the rules line on the banner's face with its numbers in the accent
+ *     (WuWa), the base rates kept OFF the face and inside Rates, exactly as
+ *     both games do;
+ *   · the name plate bottom-right of the art: icon square, name, three to five
+ *     sparkle stars (WuWa's 4-point glyph, which rhymes with ✦), and NEW where
+ *     they put UP!;
+ *   · two round icon buttons bottom-left for Rates and History, and the two
+ *     pull pills bottom-right, ×5 on the far right, the cost inside the pill
+ *     and only the cost turning warning-coloured when short (Genshin's orange
+ *     ×10). The button never hides.
  *
- * Every published number is GENERATED from the tables the roll actually uses:
- * the odds legend renders from WEIGHTS, the counts from remainingByTier. A
- * percentage typed into prose beside a table it does not read is the one
- * indefensible bug in a design like this, so there is no prose number.
+ * And the one place this deliberately beats the reference: the two meters.
+ * Both games make you count a history table to know where you stand. Here the
+ * 4★ floor is five dots and the 5★ counter is a bar that MARKS where the odds
+ * start climbing, so the soft pity is visible rather than folklore.
  *
- * "Still in the water" is the honest replacement for a rate-up. It is strictly
- * more information than any percentage, it sharpens as the collection fills,
- * and the crown is either still in there or it is not.
+ * The featured art is Inky wearing the featured part: the Path if the player
+ * named one, else an unowned 5★ that changes daily. It is this skin's
+ * splash art, and it needs no new asset. There is no rate-up behind it.
  */
-import { RARITIES, WEIGHTS, PITY_AT, type Rarity } from "./gacha.ts";
-import egg from "./img/egg.webp";
-import { LOOK } from "./HatcheryRun.tsx";
-import { prizeOf } from "./prize.ts";
-import { BANNERS, BANNER_IDS, crown, type BannerId } from "./banners.ts";
-import { useHatchery } from "./useHatchery.ts";
+import { useEffect, useState } from "react";
+import { dayKey } from "../../state/studioTime.ts";
 import { tapLight } from "../../ui/haptics.ts";
-import type { Draw } from "./gacha.ts";
+import { BANNERS, BANNER_IDS, crown, type BannerId } from "./banners.ts";
+import { FOUR_FLOOR, PITY_AT, PITY_RAMP, rarityOf, type Draw } from "./gacha.ts";
+import { prewarmApproach } from "./Approach.tsx";
+import { prewarmGate } from "./Gate3D.tsx";
+import { Art, Stars } from "./HatcheryBits.tsx";
+import { LOOK } from "./HatcheryRun.tsx";
+import { Log, Rates } from "./HatcherySheets.tsx";
+import { InkyImage, looksFor } from "./InkyHero.tsx";
+import { prizeFace, prizeOf } from "./prize.ts";
+import { useHatchery } from "./useHatchery.ts";
+import { useInkyLook } from "./useInkyLook.ts";
 
-const TIER_ORDER: Rarity[] = ["legendary", "epic", "rare", "common"];
+type Sheet = "rates" | "log" | null;
 
-/** "4 Legendary · 3 Epic · 2 Rare" — zeroes omitted, because a shelf that is
- *  empty is said once, in the pity line, not four times here. */
-function leftLine(left: Record<Rarity, number>): string {
-  return TIER_ORDER.filter((r) => left[r] > 0)
-    .map((r) => `${left[r]} ${LOOK[r].label}`)
-    .join(" · ");
+/** The face a banner wears on its tab — its rarest piece. */
+const signature = (id: BannerId): string => crown(BANNERS[id])[0];
+
+/** The banner's face today: the Path if named, else one unowned 5★ — a
+ *  different one each day, so the art moves without a rate-up behind it. */
+function featuredOf(path: string | null, crowns: { key: string; owned: boolean }[]): string {
+  if (path) return path;
+  const fresh = crowns.filter((c) => !c.owned && rarityOf(c.key) === "five");
+  if (fresh.length === 0) return crowns[0].key;
+  const day = Math.floor(Date.parse(dayKey()) / 86_400_000);
+  return fresh[day % fresh.length].key;
 }
 
-/** The face a banner wears in the rail — its rarest piece. */
-function signature(id: BannerId): string {
-  return crown(BANNERS[id])[0];
+/** A row of dots: `at` filled, the last one a star. For a short counter. */
+function Dots({ n, at, label, left }: { n: number; at: number; label: string; left: number }) {
+  return (
+    <div className="hxb-dots" role="img" aria-label={`${label} within ${left}`}>
+      <span className="hxb-dots-label">{label}</span>
+      <span className="hxb-dots-row">
+        {Array.from({ length: n }, (_, i) => (
+          <i key={i} className={`${i < at ? "is-on" : ""}${i === n - 1 ? " is-last" : ""}`} />
+        ))}
+      </span>
+      <span className="hxb-dots-n">{left <= 1 ? "next" : `in ${left}`}</span>
+    </div>
+  );
 }
 
-function Thumb({ k, className = "" }: { k: string; className?: string }) {
-  const p = prizeOf(k);
-  return p.thumb ? (
-    <img className={className} src={p.thumb} alt="" aria-hidden="true" />
-  ) : (
-    <span className={`hx-swatch ${className}`} style={{ background: p.swatch ?? "#888" }} aria-hidden="true" />
+/**
+ * The 5★ meter. Twenty-five dots do not fit a phone, so the long counter is a
+ * bar — and the bar can say something the dots could not: where the odds start
+ * climbing. The lit segment is the soft-pity zone, and the marker crossing
+ * into it is the thing worth seeing.
+ */
+function PityBar({ at, left }: { at: number; left: number }) {
+  const rampFrom = PITY_AT - PITY_RAMP.length;
+  return (
+    <div className="hxb-dots" role="img" aria-label={`5 star within ${left}`}>
+      <span className="hxb-dots-label">5★</span>
+      <span className={`hxb-bar${at >= rampFrom ? " is-hot" : ""}`}>
+        <i className="hxb-bar-ramp" style={{ left: `${(100 * rampFrom) / PITY_AT}%` }} />
+        <i className="hxb-bar-fill" style={{ width: `${(100 * at) / PITY_AT}%` }} />
+      </span>
+      <span className="hxb-dots-n">{left <= 1 ? "next" : `in ${left}`}</span>
+    </div>
   );
 }
 
@@ -58,6 +104,15 @@ export function HatcheryDoor({
   onRun: (draws: Draw[]) => void;
 }) {
   const h = useHatchery(banner);
+  const [sheet, setSheet] = useState<Sheet>(null);
+  // Fetch the reveal's 3D engine while the child reads the banner, so Draw
+  // starts on the first frame rather than after a chunk download.
+  useEffect(() => {
+    prewarmGate();
+    prewarmApproach();
+  }, []);
+  const face = useInkyLook((s) => s.face);
+  const colorway = useInkyLook((s) => s.colorway);
 
   const go = (draws: Draw[]) => {
     if (draws.length === 0) return;
@@ -65,23 +120,17 @@ export function HatcheryDoor({
     onRun(draws);
   };
 
-  const odds = RARITIES.filter((r) => r !== "common")
-    .reverse()
-    .map((r) => `${LOOK[r].label} ${WEIGHTS[r]}%`)
-    .join(" · ");
+  const feat = featuredOf(h.path, h.crown);
+  const featRarity = rarityOf(feat);
+  const featOwned = h.crown.some((c) => c.key === feat && c.owned);
+  const sinceFour = FOUR_FLOOR - 1 - h.toFour;
+  const worn = prizeFace({ face, colorway, updatedAt: null }, feat);
+  const look = looksFor(worn.face, worn.colorway, true);
 
   return (
-    <div className="hxb">
-      {/* the purse, where a gacha screen puts it */}
+    <div className="hxb" style={{ ["--hx-banner" as string]: h.banner.accent }}>
       <div className="hxb-top">
-        <span className="hxb-purse">
-          <span aria-hidden="true">✦</span> {h.glimmers}
-        </span>
-      </div>
-
-      <div className="hxb-body">
-        {/* the rail */}
-        <div className="hxb-rail" role="tablist" aria-label="Banner" aria-orientation="vertical">
+        <div className="hxb-tabs" role="tablist" aria-label="Banner">
           {BANNER_IDS.map((id, i) => (
             <button
               key={id}
@@ -90,122 +139,117 @@ export function HatcheryDoor({
               aria-selected={banner === id}
               aria-controls="hx-panel"
               tabIndex={banner === id ? 0 : -1}
-              className={`hxb-tile ${banner === id ? "is-on" : ""}`}
+              className={`hxb-tab${banner === id ? " is-on" : ""}`}
               style={{ ["--hx-banner" as string]: BANNERS[id].accent }}
               onKeyDown={(e) => {
                 const n = BANNER_IDS.length;
-                if (e.key === "ArrowDown") onBanner(BANNER_IDS[(i + 1) % n]);
-                else if (e.key === "ArrowUp") onBanner(BANNER_IDS[(i - 1 + n) % n]);
-                else if (e.key === "Home") onBanner(BANNER_IDS[0]);
-                else if (e.key === "End") onBanner(BANNER_IDS[n - 1]);
+                if (e.key === "ArrowRight" || e.key === "ArrowDown") onBanner(BANNER_IDS[(i + 1) % n]);
+                else if (e.key === "ArrowLeft" || e.key === "ArrowUp") onBanner(BANNER_IDS[(i - 1 + n) % n]);
                 else return;
                 e.preventDefault();
               }}
               onClick={() => onBanner(id)}
             >
-              <Thumb k={signature(id)} />
-              <span className="hxb-tile-name">{BANNERS[id].name.replace(/^The /, "")}</span>
+              <Art k={signature(id)} />
+              <span>{BANNERS[id].name.replace(/^The /, "")}</span>
             </button>
           ))}
         </div>
+        <span className="hxb-purse">
+          <span aria-hidden="true">✦</span> {h.glimmers}
+        </span>
+      </div>
 
-        {/* the chosen banner */}
-        <div className="hxb-main" id="hx-panel" role="tabpanel" aria-labelledby={`hx-tab-${banner}`}>
-          <div className="hxb-art" style={{ ["--hx-banner" as string]: h.banner.accent }}>
-            <img className="hxb-egg" src={egg} alt="" aria-hidden="true" />
-            <div className="hxb-titles">
-              <span className="hxb-kicker">Limited to what the water holds</span>
-              <h2 className="hxb-name">{h.banner.name}</h2>
-              <p className="hxb-blurb">{h.banner.blurb}</p>
-            </div>
-          </div>
-
-          <p className="hxb-progress">
-            {h.found} of {h.total} found
+      <div
+        className="hxb-hero"
+        id="hx-panel"
+        role="tabpanel"
+        aria-labelledby={`hx-tab-${banner}`}
+        style={{ ["--hx-color" as string]: LOOK[featRarity].color }}
+      >
+        <div className="hxb-hero-text">
+          <span className="hxb-kicker">{h.banner.name}</span>
+          <p className="hxb-rule">
+            4★ every <b>{FOUR_FLOOR}</b> · 5★ within <b>{PITY_AT}</b>
           </p>
-
-          {/* what is featured — the eight at the top of this banner */}
-          <ul className="hxb-featured" aria-label="The best of this banner">
-            {h.crown.map((c) => {
-              const p = prizeOf(c.key);
-              return (
-                <li
-                  key={c.key}
-                  className={`hxb-feat ${c.owned ? "is-owned" : ""}`}
-                  style={{ ["--hx-color" as string]: LOOK[c.key === signature(banner) ? "legendary" : "epic"].color }}
-                  aria-label={`${p.name}${c.owned ? " — yours" : ""}`}
-                >
-                  <Thumb k={c.key} />
-                  {c.owned && (
-                    <span className="hxb-feat-got" aria-hidden="true">
-                      ✓
-                    </span>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-
-          {h.complete ? (
-            <p className="hxb-done-line">
-              {h.otherComplete
-                ? "Every part the water had is yours. Your stars keep counting."
-                : "Every part here is yours."}
-              {!h.otherComplete && (
-                <button className="hx-link" onClick={() => onBanner(banner === "crest" ? "curio" : "crest")}>
-                  Try {h.otherName}.
-                </button>
-              )}
-            </p>
+        </div>
+        <InkyImage key={feat} className="hxb-inky" src={look.src} parts={look.parts} />
+        <div className="hxb-plate">
+          <span className="hxb-plate-icon">
+            <Art k={feat} />
+          </span>
+          <span className="hxb-plate-text">
+            <span className="hxb-plate-name">{prizeOf(feat).name}</span>
+            <Stars rarity={featRarity} />
+          </span>
+          {featOwned ? (
+            <span className="hxb-tag is-owned">Yours</span>
+          ) : h.path === feat ? (
+            <span className="hxb-tag is-path">Wishing</span>
           ) : (
-            <>
-              <p className="hxb-left">Still in the water: {leftLine(h.left)}</p>
-              <p className="hxb-pity">
-                {!h.guaranteePayableHere
-                  ? `No Legendary left here — your guarantee is waiting on ${h.otherName}.`
-                  : h.toPity === 0
-                    ? "The next one is guaranteed."
-                    : `${h.toPity} draws to a guaranteed Legendary`}
-              </p>
-              {/* the guarantee, as a bar as well as a number */}
-              {h.guaranteePayableHere && (
-                <div className="hxb-pity-bar" aria-hidden="true">
-                  <span style={{ width: `${100 * (1 - h.toPity / PITY_AT)}%` }} />
-                </div>
-              )}
-            </>
+            <span className="hxb-tag">New</span>
           )}
         </div>
       </div>
 
-      {/* the draw, big, along the bottom */}
-      {!h.complete && (
-        <div className="hxb-actions">
-          <button className="hxb-draw" disabled={!h.canPull} onClick={() => go(h.pull())}>
-            <span className="hxb-draw-n">Draw once</span>
-            <span className="hxb-draw-cost">{h.cost}</span>
-          </button>
-          <button className="hxb-draw is-ten" disabled={!h.canPullTen} onClick={() => go(h.pullTen())}>
-            <span className="hxb-draw-n">{h.tenSize < 10 ? `Draw the last ${h.tenSize}` : "Draw ten"}</span>
-            <span className="hxb-draw-cost">{h.tenSize < 10 ? h.tenSize * h.cost : h.tenCost}</span>
-          </button>
-        </div>
-      )}
-      {!h.canPull && !h.complete && (
-        <p className="hxb-short">Practice earns glimmers. Fifteen minutes a day is twenty, and every further stretch pays more.</p>
-      )}
+      <div className="hxb-meters">
+        <PityBar at={h.since} left={h.toPity + 1} />
+        <Dots n={FOUR_FLOOR} at={sinceFour} label="4★" left={h.toFour + 1} />
+      </div>
 
-      <details className="hxb-odds">
-        <summary>Odds and how this works</summary>
-        <p>
-          Every draw gives you something you don&apos;t own yet. While all four shelves have something on
-          them: {odds}. Once a shelf is empty, its draws go to the nearest shelf that isn&apos;t.
-        </p>
-        <p>
-          Stars come from practice days only — the Hatchery cannot be bought with money, and everything in
-          it is also on the shop&apos;s shelf.
-        </p>
-      </details>
+      <div className="hxb-row">
+        <ul className="hxb-featured" aria-label="Also in this banner — tap a 5 star to wish for it">
+          {h.crown.map((c) => {
+            const r = rarityOf(c.key);
+            const can = r === "five" && !c.owned;
+            const on = h.path === c.key;
+            return (
+              <li
+                key={c.key}
+                className={`hxb-feat is-${r}${c.owned ? " is-owned" : ""}${on ? " is-path" : ""}`}
+                style={{ ["--hx-color" as string]: LOOK[r].color }}
+              >
+                <button
+                  disabled={!can}
+                  aria-pressed={on}
+                  aria-label={`${prizeOf(c.key).name}${c.owned ? " — yours" : can ? " — wish for it" : ""}`}
+                  onClick={() => {
+                    tapLight();
+                    h.setPath(on ? null : c.key);
+                  }}
+                >
+                  <Art k={c.key} />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        <span className="hxb-count">
+          {h.found}/{h.total}
+        </span>
+      </div>
+
+      <div className="hxb-actions">
+        <span className="hxb-icons">
+          <button className="hxb-icon" aria-label="Rates" onClick={() => setSheet("rates")}>
+            i
+          </button>
+          <button className="hxb-icon" aria-label="History" onClick={() => setSheet("log")}>
+            ◷
+          </button>
+        </span>
+        <button className="hxb-draw" disabled={!h.canPull} onClick={() => go(h.pull())}>
+          <span className="hxb-draw-n">Draw ×1</span>
+          <span className={`hxb-draw-cost${h.glimmers < h.cost ? " is-short" : ""}`}>✦ {h.cost}</span>
+        </button>
+        <button className="hxb-draw is-ten" disabled={!h.canPullMulti} onClick={() => go(h.pullMulti())}>
+          <span className="hxb-draw-n">Draw ×{h.multi}</span>
+          <span className={`hxb-draw-cost${h.glimmers < h.multiCost ? " is-short" : ""}`}>✦ {h.multiCost}</span>
+        </button>
+      </div>
+
+      {sheet === "rates" && <Rates banner={banner} onClose={() => setSheet(null)} />}
+      {sheet === "log" && <Log onClose={() => setSheet(null)} />}
     </div>
   );
 }
