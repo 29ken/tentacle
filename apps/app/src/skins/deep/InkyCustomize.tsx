@@ -17,16 +17,20 @@
  * cheek, colourway, hat and extra — is bought with glimmers, which come from
  * practice and practice alone (the den's treasures are prestige, not money).
  *
- * TRY BEFORE YOU BUY (Ken, 2026-08-15): tapping something you have not bought
- * puts it on him instead of buying it, and you can look as long as you like.
+ * TRY IT ON BEFORE IT IS YOURS (Ken, 2026-08-15; back by request 2026-09-02):
+ * tapping something you have not won puts it ON him instead of refusing the
+ * tap, and you can look as long as you like. The Hatchery is the only way to
+ * own it, so trying is the only honest answer to "what would he look like" —
+ * and unlike the old for-sale try-on there is no purchase to disambiguate, so
+ * try-ons STACK: one per slot, dress him in a whole unowned outfit if you like.
  * The try-on is component state and the look store is never touched, so it
  * simply ends when you leave — you cannot walk out of here wearing something
- * you did not pay for, and you cannot be charged for looking.
+ * you did not win, and looking costs nothing.
  *
  * TAKING IT OFF IS THE SAME TAP AS PUTTING IT ON (Ken, 2026-08-20): there is no
  * "take it off" button. Press what you already own in that slot — the ink you
- * were wearing before you tried abyss — and the try-on ends, because that is
- * what you were reaching for anyway.
+ * were wearing before you tried abyss — and that slot's try-on ends, because
+ * that is what you were reaching for anyway.
  *
  * Never a shop in the bad sense: nothing is priced in money, timed, or
  * randomised, and an accessory bought is owned forever.
@@ -148,7 +152,16 @@ function SizeDial({ cat }: { cat: PartCat }) {
  * table simply has no price for those (see PRICES), so they fall out as owned
  * without a special case here.
  */
-function PartGrid({ cat }: { cat: PartCat }) {
+function PartGrid({
+  cat,
+  trying,
+  onTry,
+}: {
+  cat: PartCat;
+  /** the unowned option this slot is wearing on approval, if any */
+  trying: string | null;
+  onTry: (id: string | null) => void;
+}) {
   const chosen = useInkyLook((s) => s.face[cat.slot]);
   const setPart = useInkyLook((s) => s.setPart);
   const unlocked = useGlimmers((s) => s.unlocked);
@@ -171,6 +184,7 @@ function PartGrid({ cat }: { cat: PartCat }) {
           onClick={() => {
             selectionChanged();
             setPart(cat.slot, null);
+            onTry(null); // bare is owned by everyone, so it ends a try-on too
           }}
         >
           <span className="ink-part-none" aria-hidden="true" />
@@ -184,12 +198,22 @@ function PartGrid({ cat }: { cat: PartCat }) {
             key={o.id}
             role="radio"
             aria-checked={chosen === o.id}
-            aria-label={owned ? o.name : `${o.name} — not yours yet, won from the Hatchery`}
-            disabled={!owned}
-            className={["ink-part", chosen === o.id ? "is-on" : "", owned ? "" : "is-locked"].join(" ")}
+            aria-label={owned ? o.name : `${o.name} — not yours yet, tap to try it on`}
+            className={[
+              "ink-part",
+              chosen === o.id ? "is-on" : "",
+              trying === o.id ? "is-trying" : "",
+              owned ? "" : "is-locked",
+            ].join(" ")}
             onClick={() => {
               selectionChanged();
-              setPart(cat.slot, o.id);
+              if (owned) {
+                setPart(cat.slot, o.id);
+                onTry(null); // pressing what is yours is how a try-on comes off
+                return;
+              }
+              // not yours yet: he wears it while you look, and nothing changes hands
+              onTry(o.id);
             }}
           >
             <img className="ink-part-art" src={partThumb(cat.tab, o.id)} alt="" draggable={false} />
@@ -211,7 +235,7 @@ function PartGrid({ cat }: { cat: PartCat }) {
 
 /** The colourways, in the same tile — and on the same terms — as every other
  *  option: ink is his own, the other eight are bought. */
-function ColorGrid() {
+function ColorGrid({ trying, onTry }: { trying: string | null; onTry: (id: string | null) => void }) {
   const colorway = useInkyLook((s) => s.colorway);
   const setColorway = useInkyLook((s) => s.setColorway);
   const unlocked = useGlimmers((s) => s.unlocked);
@@ -229,13 +253,22 @@ function ColorGrid() {
             key={c.id}
             role="radio"
             aria-checked={colorway === c.id}
-            aria-label={owned ? c.name : `${c.name} — not yours yet, won from the Hatchery`}
-            disabled={!owned}
-            className={["ink-part", colorway === c.id ? "is-on" : "", owned ? "" : "is-locked"].join(" ")}
+            aria-label={owned ? c.name : `${c.name} — not yours yet, tap to try it on`}
+            className={[
+              "ink-part",
+              colorway === c.id ? "is-on" : "",
+              trying === c.id ? "is-trying" : "",
+              owned ? "" : "is-locked",
+            ].join(" ")}
             style={{ ["--sw" as string]: c.swatch }}
             onClick={() => {
               selectionChanged();
-              setColorway(c.id);
+              if (owned) {
+                setColorway(c.id);
+                onTry(null); // pressing what is yours is how a try-on comes off
+                return;
+              }
+              onTry(c.id);
             }}
           >
             <span className="ink-part-dot" aria-hidden="true" />
@@ -263,13 +296,39 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
   const [tab, setTab] = useState<Tab>("eye");
   const cat = PART_CATS.find((c) => c.tab === tab) ?? null;
 
-  // What he shows is simply what he wears. Accessories are no longer sold, so
-  // there is no try-on standing in front of his real look and nothing to roll
-  // back — an unowned part is not a purchase you have not made, it is a draw
-  // you have not had.
-  const face = worn;
-  const colorway = wornColorway;
+  // THE TRY-ON (Ken, 2026-08-15; restored 2026-09-02). Tapping something you
+  // have not won puts it ON him rather than refusing the tap: the whole point
+  // of a cosmetic is what it looks like on him, and the draw being random is
+  // all the more reason to let you look first.
+  //
+  // It lives in component state ON PURPOSE — the look store is never touched,
+  // so leaving the sheet is all it takes to put everything back. One try-on
+  // per slot, and they stack: with no purchase to keep unambiguous (the old
+  // one-at-a-time rule existed for its "keep it" button) you can dress him in
+  // a whole outfit of things you might yet win.
+  const [tryOn, setTryOn] = useState<Partial<Record<PartSlot, string>>>({});
+  const [tryColorway, setTryColorway] = useState<string | null>(null);
+  const trySlot = (slot: PartSlot, id: string | null) =>
+    setTryOn((cur) => {
+      const next = { ...cur };
+      if (id === null) delete next[slot];
+      else next[slot] = id;
+      return next;
+    });
+
+  // what he shows: everything you own, plus whatever is on approval
+  const face = { ...worn, ...tryOn };
+  const colorway = tryColorway ?? wornColorway;
   const built = isCustomised(face);
+  const tryingAny = tryColorway !== null || Object.keys(tryOn).length > 0;
+  // the bar names what he has on approval, in rail order, colour last
+  const tryingNames = [
+    ...PART_CATS.flatMap((c) => {
+      const id = tryOn[c.slot];
+      return id ? [c.options.find((o) => o.id === id)?.name ?? id] : [];
+    }),
+    ...(tryColorway ? [COLORWAYS.find((c) => c.id === tryColorway)?.name ?? tryColorway] : []),
+  ];
 
   // ONCE REBUILT, STAY REBUILT (Ken, 2026-08-28). His own parts are cut from
   // his own render, so the photograph and the rebuild are the same picture —
@@ -280,7 +339,9 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
   const [everBuilt, setEverBuilt] = useState(false);
   if (built && !everBuilt) setEverBuilt(true);
   const look = looksFor(face, colorway, everBuilt);
-  const canReset = built;
+  // a try-on alone is enough to reset: a tried colourway is not "customised",
+  // but Reset face still reads as the way back to how he really looks
+  const canReset = built || tryingAny;
   const swatch = COLORWAYS.find((c) => c.id === colorway)?.swatch ?? "#23272d";
 
 
@@ -340,12 +401,29 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
           onClick={() => {
             tapLight();
             resetFace();
+            setTryOn({});
+            setTryColorway(null);
             setEverBuilt(false);
           }}
         >
           Reset face
         </button>
       </div>
+
+      {/* the try-on bar: what he has on approval. Taking one off is a tap on
+          the tile you already own in that slot, so the bar teaches the tap
+          instead of carrying a button of its own — and leaving does the rest. */}
+      {tryingAny && (
+        <div className="ink-tryon" aria-live="polite">
+          <span className="ink-tryon-what">
+            Trying on <strong>{tryingNames.join(", ")}</strong>
+            <small className="ink-tryon-back">
+              Yours to win in the Hatchery &mdash; tap what you own to take one off, and it all comes
+              off when you leave
+            </small>
+          </span>
+        </div>
+      )}
 
       {/* row 1: what to change, each shown as the thing itself */}
       <div className="ink-cat-rail" role="tablist" aria-label="What to change">
@@ -394,10 +472,10 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
         {cat ? (
           <>
             <SizeDial cat={cat} />
-            <PartGrid cat={cat} />
+            <PartGrid cat={cat} trying={tryOn[cat.slot] ?? null} onTry={(id) => trySlot(cat.slot, id)} />
           </>
         ) : (
-          <ColorGrid />
+          <ColorGrid trying={tryColorway} onTry={setTryColorway} />
         )}
       </section>
 
