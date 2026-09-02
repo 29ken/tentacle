@@ -295,6 +295,19 @@ describe("wearing a slot bigger or smaller", () => {
     expect(seat(1.5).w).toBeCloseTo(seat(1).w * 1.5, 6);
   });
 
+  it("scales an off-centre hat's shift with the dial, so the band stays put", () => {
+    // the santa's head-contact ink is left of its file centre (the pom pulls
+    // the art right), so it wears a cx shift — which must ride the drawn
+    // width: an absolute nudge would re-uncentre the band as the dial moves
+    const seat = (k: number) =>
+      faceLayers({ ...DEFAULT_LOOK, hat: "santa", sizes: { ...DEFAULT_SIZES, hat: k } }).find(
+        (l) => l.key === "hat",
+      )!;
+    const [one, big] = [seat(1), seat(1.5)];
+    expect(one.x).toBeGreaterThan(0.499); // shifted right of the axis at all
+    expect((big.x - 0.499) / big.w).toBeCloseTo((one.x - 0.499) / one.w, 6);
+  });
+
   it("counts a moved dial as customised — the photograph cannot show it", () => {
     for (const slot of PART_SLOTS) {
       expect(isCustomised({ ...DEFAULT_LOOK, sizes: { ...DEFAULT_SIZES, [slot]: 1.2 } })).toBe(true);
