@@ -131,58 +131,63 @@ export const CHEEK_PARTS: PartOption[] = [
  * Hats carry their own size and seat: a crown is wide and shallow, a party hat
  * tall, and headphones have to straddle the head rather than perch on it.
  *
- * Both numbers are measured against HIS DOME, not guessed. His silhouette is
- * 0.33 of the canvas wide at y=0.23, 0.57 at y=0.27 and 0.61 at y=0.31, so a
- * hat that seats at y wants a brim near the dome's width THERE — anything
- * narrower perches like a prop balanced on top, which is how every one of
- * these read before this table was re-measured.
+ * RE-SEATED BY EYE, 2026-09-02. The old table sat almost every hat too small
+ * and too high — measured or reasoned to TOUCH the dome, which is not the same
+ * claim as reading WORN. Touching leaves a hat balanced on the crown tip like
+ * a doll's prop (Ken: the bandana "sits on the forehead", the mushroom cap
+ * doesn't fit his head). What actually reads as worn is coverage: the ones
+ * that already looked right (ushanka, bucket, wig) were exactly the ones wide
+ * enough to swallow the crown with their bottom edge LOW on the dome.
+ *
+ * So anything hug- or wrap-shaped (bandana, beanie, caps, helms) now seats at
+ * y 0.30–0.365 at (or a shade over) the dome's width there, so the head goes
+ * visibly INTO the hat; genuine perchers (party hat, flower, bow, halo,
+ * metronome) keep sitting proud on purpose. The dome is 0.53 of the canvas
+ * wide at y=0.23, 0.61 at y=0.31 and 0.64 at y=0.35, and his eyes top out at
+ * y≈0.344 — a centre-heavy bottom edge below that starts eating the eyes,
+ * which is what caps the hug seats. Every pair was judged on a composite
+ * contact sheet of all 36, not arithmetic alone.
  */
 const HATS: Record<string, { name: string; w: number; bottom: number }> = {
-  beanie: { name: "Beanie", w: 0.52, bottom: 0.3 },
-  tophat: { name: "Top hat", w: 0.46, bottom: 0.25 },
-  crown: { name: "Crown", w: 0.4, bottom: 0.225 },
+  beanie: { name: "Beanie", w: 0.64, bottom: 0.345 },
+  tophat: { name: "Top hat", w: 0.56, bottom: 0.3 },
+  crown: { name: "Crown", w: 0.5, bottom: 0.27 },
   // the cups have to reach his sides, so this one is deliberately wider than he is
   headphones: { name: "Headphones", w: 0.7, bottom: 0.4 },
-  party: { name: "Party hat", w: 0.28, bottom: 0.245 },
-  captain: { name: "Captain", w: 0.5, bottom: 0.265 },
+  party: { name: "Party hat", w: 0.3, bottom: 0.26 },
+  captain: { name: "Captain", w: 0.56, bottom: 0.3 },
   flower: { name: "Flower", w: 0.24, bottom: 0.255 },
   straw: { name: "Sun hat", w: 0.66, bottom: 0.3 },
-
-  /* THE TWENTY-EIGHT BELOW ARE A FIRST PASS AND WANT A LOOK ON A DEVICE.
-     Each pair is reasoned rather than measured: the seat comes from what the
-     item's own brief says it does to a head — perches on the crown, sits low
-     across the whole top, straddles the sides — and the width is pitched
-     against the eight above, whose numbers WERE measured. That gets a hat
-     into the right neighbourhood; whether it reads as worn rather than
-     balanced on top is a judgement no arithmetic here can make. */
-  bandana: { name: "Bandana", w: 0.6, bottom: 0.3 },
+  // the lowest seat of all: the band's own bottom edge rises toward the knot,
+  // so it clears the eyes at 0.365 where a straight-edged hat could not
+  bandana: { name: "Bandana", w: 0.67, bottom: 0.365 },
   bow: { name: "Bow", w: 0.3, bottom: 0.245 },
-  visor: { name: "Visor", w: 0.62, bottom: 0.305 },
-  cap: { name: "Cap", w: 0.54, bottom: 0.29 },
-  beret: { name: "Beret", w: 0.46, bottom: 0.265 },
-  bucket: { name: "Bucket hat", w: 0.62, bottom: 0.3 },
+  visor: { name: "Visor", w: 0.66, bottom: 0.34 },
+  cap: { name: "Cap", w: 0.62, bottom: 0.33 },
+  beret: { name: "Beret", w: 0.54, bottom: 0.3 },
+  bucket: { name: "Bucket hat", w: 0.68, bottom: 0.345 },
   earmuffs: { name: "Earmuffs", w: 0.72, bottom: 0.4 },
-  catears: { name: "Cat ears", w: 0.56, bottom: 0.285 },
-  propeller: { name: "Propeller cap", w: 0.44, bottom: 0.26 },
-  ushanka: { name: "Ushanka", w: 0.6, bottom: 0.3 },
-  chef: { name: "Chef's hat", w: 0.4, bottom: 0.25 },
-  finhat: { name: "Shark fin", w: 0.36, bottom: 0.255 },
-  mushroom: { name: "Mushroom cap", w: 0.62, bottom: 0.3 },
-  wizard: { name: "Wizard hat", w: 0.6, bottom: 0.295 },
-  cowboy: { name: "Cowboy hat", w: 0.62, bottom: 0.29 },
-  mortarboard: { name: "Mortarboard", w: 0.62, bottom: 0.285 },
-  santa: { name: "Santa hat", w: 0.5, bottom: 0.275 },
-  tricorn: { name: "Tricorn", w: 0.62, bottom: 0.285 },
-  antlers: { name: "Antlers", w: 0.66, bottom: 0.29 },
+  catears: { name: "Cat ears", w: 0.6, bottom: 0.3 },
+  propeller: { name: "Propeller cap", w: 0.54, bottom: 0.315 },
+  ushanka: { name: "Ushanka", w: 0.66, bottom: 0.33 },
+  chef: { name: "Chef's hat", w: 0.5, bottom: 0.3 },
+  finhat: { name: "Shark fin", w: 0.4, bottom: 0.28 },
+  mushroom: { name: "Mushroom cap", w: 0.74, bottom: 0.35 },
+  wizard: { name: "Wizard hat", w: 0.64, bottom: 0.325 },
+  cowboy: { name: "Cowboy hat", w: 0.66, bottom: 0.315 },
+  mortarboard: { name: "Mortarboard", w: 0.64, bottom: 0.3 },
+  santa: { name: "Santa hat", w: 0.6, bottom: 0.33 },
+  tricorn: { name: "Tricorn", w: 0.66, bottom: 0.315 },
+  antlers: { name: "Antlers", w: 0.68, bottom: 0.315 },
   laurel: { name: "Laurel", w: 0.62, bottom: 0.315 },
-  knight: { name: "Knight's helm", w: 0.54, bottom: 0.315 },
+  knight: { name: "Knight's helm", w: 0.62, bottom: 0.34 },
   // the highest seat of all thirty-six: a halo hovers, but parts.test.ts holds
   // every hat to the dome (y > 0.2) so it cannot float free of his head
   halo: { name: "Halo", w: 0.44, bottom: 0.215 },
-  nautilus: { name: "Nautilus", w: 0.46, bottom: 0.26 },
-  anemone: { name: "Anemone", w: 0.6, bottom: 0.29 },
+  nautilus: { name: "Nautilus", w: 0.52, bottom: 0.3 },
+  anemone: { name: "Anemone", w: 0.64, bottom: 0.325 },
   wig: { name: "Maestro wig", w: 0.72, bottom: 0.36 },
-  jellyhat: { name: "Jelly crown", w: 0.58, bottom: 0.33 },
+  jellyhat: { name: "Jelly crown", w: 0.62, bottom: 0.345 },
   metronome: { name: "Metronome", w: 0.34, bottom: 0.25 },
   diver: { name: "Diving helm", w: 0.66, bottom: 0.36 },
 };
