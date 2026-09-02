@@ -30,15 +30,12 @@ export function Gate3D({
   phase,
   opts,
   fallback,
-  children,
   onReady,
 }: {
   phase: GatePhase;
   opts: GateOpts;
   /** The CSS gate, used when WebGL is unavailable. */
   fallback: ReactNode;
-  /** Anything that must sit in front of the canvas — Inky, the signature. */
-  children?: ReactNode;
   /** Told once the scene is up, or has failed. The caller uses it to drop the
    *  flat DOM light — a ray fan and a light pillar drawn across a perspective
    *  tunnel are straight lines that ignore its vanishing point, and they read
@@ -100,7 +97,6 @@ export function Gate3D({
         </>
       )}
       {ok === false && fallback}
-      {children}
     </>
   );
 }

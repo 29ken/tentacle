@@ -251,25 +251,45 @@ interface Target {
   dolly: number;
   /** Camera roll, radians — a lens has weight and banks into a move. */
   roll: number;
+  /** Camera X/Y, off the lens axis — see the peek/dx/dy comment below. */
+  dx: number;
+  dy: number;
   fov: number;
   /** Marine snow / plankton streaming past. */
   motes: number;
 }
 
+/**
+ * dx/dy — WHY THE CAMERA IS NOT ALWAYS DEAD CENTRE. Every tunnel ring sits at
+ * x=0, y=0; a camera that never leaves x=0, y=0 either is aimed straight down
+ * their shared axis for its entire life, and concentric circles seen straight
+ * down their own axis project as concentric circles — a bullseye, not a
+ * tunnel, however much fog and however many rings are in it. This is the same
+ * failure the ×5 approach's camera had at a larger scale (orbTiming.ts calls
+ * it "the picket fence") and the same fix: peek off the axis, do not stay
+ * locked to it. Values here are small on purpose — this shot has to keep one
+ * gate legible and roughly centred throughout, it is not a travelling
+ * establishing shot — and they are held per phase, not a continuous drift,
+ * because a camera that never stops nudging is the "nervous, not confident"
+ * tell this file's own header already refuses for roll and dolly. OPEN is the
+ * one deliberate snap back to dead centre: the frame finding true axis right
+ * as the gate blows open is the payoff, the same beat every top-tier reveal
+ * spends its off-centre approach earning.
+ */
 const TARGETS: Record<GatePhase, Target> = {
   // falling: everything streams, nothing has formed yet
-  descend: { speed: 34, rings: 0.05, spread: 1, core: 0, beam: 0, dolly: 0, roll: 0.16, fov: 74, motes: 1 },
+  descend: { speed: 34, rings: 0.05, spread: 1, core: 0, beam: 0, dolly: 0, roll: 0.16, dx: 0.5, dy: -0.15, fov: 74, motes: 1 },
   // the gate forms ahead and we fly at it
-  charge: { speed: 15, rings: 1, spread: 1, core: 0.45, beam: 0, dolly: -1.2, roll: -0.05, fov: 66, motes: 0.7 },
+  charge: { speed: 15, rings: 1, spread: 1, core: 0.45, beam: 0, dolly: -1.2, roll: -0.05, dx: 0.65, dy: -0.05, fov: 66, motes: 0.7 },
   // the colour arrives on a front; the lens lurches
-  commit: { speed: 26, rings: 1, spread: 1.05, core: 1, beam: 0, dolly: -2.4, roll: 0.07, fov: 71, motes: 0.5 },
+  commit: { speed: 26, rings: 1, spread: 1.05, core: 1, beam: 0, dolly: -2.4, roll: 0.07, dx: 0.4, dy: 0.05, fov: 71, motes: 0.5 },
   // the held silence: the tunnel nearly stops and the core breathes
-  hold: { speed: 1.6, rings: 0.9, spread: 1, core: 1.15, beam: 0, dolly: -2.1, roll: 0, fov: 62, motes: 0.25 },
-  // the gate blows open and the shaft comes down
-  open: { speed: 6, rings: 1, spread: 1.9, core: 1.7, beam: 1, dolly: -3.4, roll: 0.03, fov: 78, motes: 0.6 },
-  // the prize rises; the lens pulls back to let it read
-  rise: { speed: 3, rings: 0.45, spread: 2.2, core: 0.85, beam: 0.8, dolly: 0.6, roll: 0, fov: 60, motes: 0.35 },
-  card: { speed: 2, rings: 0.16, spread: 2.4, core: 0.4, beam: 0.35, dolly: 2.4, roll: 0, fov: 58, motes: 0.2 },
+  hold: { speed: 1.6, rings: 0.9, spread: 1, core: 1.15, beam: 0, dolly: -2.1, roll: 0, dx: 0.35, dy: 0.08, fov: 62, motes: 0.25 },
+  // the gate blows open and the shaft comes down — and the frame finds centre
+  open: { speed: 6, rings: 1, spread: 1.9, core: 1.7, beam: 1, dolly: -3.4, roll: 0.03, dx: 0, dy: 0, fov: 78, motes: 0.6 },
+  // the prize rises; the lens pulls back to let it read, dead centre
+  rise: { speed: 3, rings: 0.45, spread: 2.2, core: 0.85, beam: 0.8, dolly: 0.6, roll: 0, dx: 0, dy: 0, fov: 60, motes: 0.35 },
+  card: { speed: 2, rings: 0.16, spread: 2.4, core: 0.4, beam: 0.35, dolly: 2.4, roll: 0, dx: 0, dy: 0, fov: 58, motes: 0.2 },
 };
 
 /** Critically damped approach — no overshoot, frame-rate independent. */
@@ -663,6 +683,11 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
   const cur: Target = { ...TARGETS.descend };
   const dolly = new Spring(0);
   const roll = new Spring(0);
+  // the off-axis peek (TARGETS' dx/dy) — sprung like dolly/roll rather than
+  // eased, so the snap back to centre at "open" has the same hand-placed
+  // overshoot weight as everything else the camera does
+  const peekX = new Spring(0);
+  const peekY = new Spring(0);
   // the gate's own OWN spring: when it blows open it should overshoot a
   // touch wide and settle back, not walk straight to its target. Squash-
   // and-stretch on the thing the camera is actually looking at is the
@@ -688,6 +713,8 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
     cur.beam = ease(cur.beam, to.beam, 5, dt);
     dolly.update(to.dolly, dt, 70, 11);
     roll.update(to.roll, dt, 60, 10);
+    peekX.update(to.dx, dt, 55, 10);
+    peekY.update(to.dy, dt, 55, 10);
     cur.dolly = dolly.value;
     cur.roll = roll.value;
     cur.fov = ease(cur.fov, to.fov, 2.4, dt);
@@ -766,12 +793,14 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
     // the lens. NO IDLE SWAY. A camera that is always faintly moving on some
     // axis has no true rest state, and a moving hold read as nervous rather
     // than confident — the fix is stillness, broken only by the shake an
-    // actual impact earns and by the phase table's own moves.
+    // actual impact earns and by the phase table's own moves (dolly, roll,
+    // and now the phase-held dx/dy peek — a discrete authored position, not a
+    // continuous wobble, so it never becomes the same tell it replaces).
     const shake = shakeAt(trauma, t);
     camera.position.z = homeZ + cur.dolly;
     camera.rotation.z = cur.roll + shake.roll;
-    camera.position.x = shake.x;
-    camera.position.y = shake.y;
+    camera.position.x = peekX.value + shake.x;
+    camera.position.y = peekY.value + shake.y;
     if (camera instanceof THREE.PerspectiveCamera && Math.abs(camera.fov - cur.fov) > 0.01) {
       camera.fov = cur.fov;
       camera.updateProjectionMatrix();

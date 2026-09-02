@@ -612,93 +612,112 @@ export function Reveal({
           SCALED box, which looks almost right, which is worse than a break. */}
       {!calm && (
         <div className="hx-cam" aria-hidden="true">
-          <div className="hx-far">
-            {water && <div className="hx-murk" />}
-            {water && <div className="hx-surface" />}
-            {phase === "descend" && <Dive />}
-            {showCaustics && (
-              <div className="hx-caustics is-back">
-                <div className="hx-caustic-a" />
-              </div>
-            )}
-            {water && <Snow bucket={SNOW[0]} />}
-            {water && <Snow bucket={SNOW[1]} />}
-          </div>
-
-      {phase === "open" && look.flash && <div className="hx-flash" aria-hidden="true" />}
-      {!gl && (phase === "open" || phase === "rise" || phase === "card") && look.rays > 0 && (
-        <Rays n={look.rays} color={look.color} />
-      )}
-      {!gl && (phase === "open" || phase === "rise" || phase === "card") && look.pillar && (
-        <div className="hx-pillar" aria-hidden="true" />
-      )}
-
-      {/* THE GATE IS A 3D SCENE. A perspective tunnel the camera actually flies
-          down: rings at real Z, depth fog, plankton streaming, the prize
-          rising out of the distance. The CSS gate is kept as the fallback and
-          renders only when a GL context cannot be had — see Gate3D. Inky and
-          the signature stay in the DOM, in FRONT of the canvas, because he is
-          a stack of part layers the child chose and belongs to the page. */}
-      {phase !== "card" && (
-        <Gate3D
-          onReady={setGl}
-          phase={phase}
-          opts={{
-            color: look.color,
-            rings: look.rings,
-            thumb: prize.thumb || undefined,
-            swatch: prize.swatch ?? undefined,
-            sig,
-          }}
-          fallback={
-            <>
-              {(phase === "charge" || phase === "commit") && <Warp />}
-              <Gate rings={look.rings}>
-                {(phase === "open" || phase === "rise") && <div className="hx-beam" />}
-              </Gate>
-            </>
-          }
-        >
-          {sig && !gl && (phase === "hold" || phase === "open" || phase === "rise") && (
-            <div className={`hx-sig is-sig-${sig}`} aria-hidden="true">
-              <i />
-              <i />
-              <i />
-              <i />
+          {/* THE FLAT LAYER, back half — everything here has no camera of its
+              own, so it fakes .hx-cam's push with its own scale(). See
+              deep.css's .hx-flat for why the canvas below is not in here. */}
+          <div className="hx-flat">
+            <div className="hx-far">
+              {water && <div className="hx-murk" />}
+              {water && <div className="hx-surface" />}
+              {phase === "descend" && <Dive />}
+              {showCaustics && (
+                <div className="hx-caustics is-back">
+                  <div className="hx-caustic-a" />
+                </div>
+              )}
+              {water && <Snow bucket={SNOW[0]} />}
+              {water && <Snow bucket={SNOW[1]} />}
             </div>
-          )}
-          <div
-            className={`hx-summoner is-${draw.rarity}${phase === "open" || phase === "rise" ? " is-reacting" : ""}`}
-          >
-            <InkyImage className="hx-summoner-img" src={mine.src} parts={mine.parts} />
-            {/* THE CAST. He does not merely stand there while a gate appears
-                around him: at the turn of the charge a ring leaves him and
-                becomes the gate. WuWa's Rover raises a hand; this is that. */}
-            {(phase === "charge" || phase === "commit") && <span className="hx-cast" />}
-          </div>
-        </Gate3D>
-      )}
 
-          {/* the near plane, IN FRONT of the gate — this is what sells a
-              volume of water between the lens and the subject */}
-          <div className="hx-fore">
-            {showCaustics && (
-              <div className="hx-caustics is-fore">
-                <div className="hx-caustic-b" />
-              </div>
+            {phase === "open" && look.flash && <div className="hx-flash" aria-hidden="true" />}
+            {!gl && (phase === "open" || phase === "rise" || phase === "card") && look.rays > 0 && (
+              <Rays n={look.rays} color={look.color} />
             )}
-            {water && <Snow bucket={SNOW[2]} />}
+            {!gl && (phase === "open" || phase === "rise" || phase === "card") && look.pillar && (
+              <div className="hx-pillar" aria-hidden="true" />
+            )}
           </div>
 
-          {/* the colour does not merely fade in: it arrives on a front */}
-          {phase === "commit" && <div className="hx-shock" />}
-          {phase === "open" && <div className="hx-wave" />}
-          {/* half the vent behind the prize and half in front: bubbles overtake
-              it as it rises, which cannot be done with z-index inside one
-              container because .hx-prize carries a filter and so forms its own
-              stacking context */}
-          {showBubbles && <Bubbles n={bub} half="back" />}
-          {showBubbles && <Bubbles n={bub} half="front" />}
+          {/* THE GATE IS A 3D SCENE. A perspective tunnel the camera actually
+              flies down: rings at real Z, depth fog, plankton streaming, the
+              prize rising out of the distance. Deliberately NOT inside
+              .hx-flat — gateScene.ts drives its own real camera, and it must
+              not also inherit the flat layer's fake push (see deep.css). The
+              CSS gate is kept as the fallback and renders only when a GL
+              context cannot be had — see Gate3D. */}
+          {phase !== "card" && (
+            <Gate3D
+              onReady={setGl}
+              phase={phase}
+              opts={{
+                color: look.color,
+                rings: look.rings,
+                thumb: prize.thumb || undefined,
+                swatch: prize.swatch ?? undefined,
+                sig,
+              }}
+              fallback={
+                <div className="hx-flat">
+                  {(phase === "charge" || phase === "commit") && <Warp />}
+                  <Gate rings={look.rings}>
+                    {(phase === "open" || phase === "rise") && <div className="hx-beam" />}
+                  </Gate>
+                </div>
+              }
+            />
+          )}
+
+          {/* THE FLAT LAYER, front half — unconditional across every phase
+              including "card", exactly as before: the vent bubbles keep
+              rising after the card has already appeared. Only the pieces that
+              belong to Gate3D's old slot (Inky, the signature) carry their
+              own phase !== "card" guard, matching what unmounting Gate3D used
+              to do for them. */}
+          <div className="hx-flat">
+            {phase !== "card" && (
+              <>
+                {sig && !gl && (phase === "hold" || phase === "open" || phase === "rise") && (
+                  <div className={`hx-sig is-sig-${sig}`} aria-hidden="true">
+                    <i />
+                    <i />
+                    <i />
+                    <i />
+                  </div>
+                )}
+                <div
+                  className={`hx-summoner is-${draw.rarity}${phase === "open" || phase === "rise" ? " is-reacting" : ""}`}
+                >
+                  <InkyImage className="hx-summoner-img" src={mine.src} parts={mine.parts} />
+                  {/* THE CAST. He does not merely stand there while a gate
+                      appears around him: at the turn of the charge a ring
+                      leaves him and becomes the gate. WuWa's Rover raises a
+                      hand; this is that. */}
+                  {(phase === "charge" || phase === "commit") && <span className="hx-cast" />}
+                </div>
+              </>
+            )}
+
+            {/* the near plane, IN FRONT of the gate — this is what sells a
+                volume of water between the lens and the subject */}
+            <div className="hx-fore">
+              {showCaustics && (
+                <div className="hx-caustics is-fore">
+                  <div className="hx-caustic-b" />
+                </div>
+              )}
+              {water && <Snow bucket={SNOW[2]} />}
+            </div>
+
+            {/* the colour does not merely fade in: it arrives on a front */}
+            {phase === "commit" && <div className="hx-shock" />}
+            {phase === "open" && <div className="hx-wave" />}
+            {/* half the vent behind the prize and half in front: bubbles
+                overtake it as it rises, which cannot be done with z-index
+                inside one container because .hx-prize carries a filter and
+                so forms its own stacking context */}
+            {showBubbles && <Bubbles n={bub} half="back" />}
+            {showBubbles && <Bubbles n={bub} half="front" />}
+          </div>
         </div>
       )}
 

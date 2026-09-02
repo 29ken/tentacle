@@ -3567,36 +3567,57 @@ html[data-skin="deep"] .sk-ladder-pip.is-next {
    what it replaces: the rays lose 20 gaussian blurs to one static mask, and the
    caustic net and the ray fan are never on screen together. */
 /* ---- the camera ---------------------------------------------------------
-   ONE transform on ONE wrapper. .hx-reveal itself stays untransformed on
-   purpose: a transform there would make it the containing block for every
-   position:fixed descendant, .hx-tap-skip included, and the skip hint would
-   breathe 4.5% larger at the push-in peak. The card and the hint live OUTSIDE
-   .hx-cam for the same reason.
+   TWO transforms, not one — split ON PURPOSE. .hx-reveal itself stays
+   untransformed for the original reason: a transform there would make it the
+   containing block for every position:fixed descendant, .hx-tap-skip
+   included, and the skip hint would breathe 4.5% larger at the push-in peak.
+   The card and the hint live OUTSIDE .hx-cam for the same reason.
 
-   .hx-flash, .hx-rays, .hx-pillar and .hx-prize MUST move from position:fixed
-   to position:absolute in the same commit. .hx-cam IS a transformed ancestor,
-   so a fixed descendant re-anchors to its scaled box. Geometry resolves
-   identically (.hx-reveal is already fixed inset:0), so the failure is silent. */
+   .hx-cam is the outer, UNTRANSFORMED box — it exists only to host .hx-gl,
+   the WebGL canvas, at its natural size. .hx-flat is the inner box that
+   actually fakes a camera with scale(): the water's DOM atmosphere, the
+   CSS-only ray/pillar tells, Inky's sprite, all have no camera of their own
+   and never will, so a flat push is the only push available to them and it
+   stays exactly as it was. THE CANVAS DOES NOT GET IT. gateScene.ts already
+   drives a real, perspective-correct dolly on its own Three.js camera, and
+   this flat scale on top of that real one is two different camera systems
+   fighting over the same shot: a uniform 2D scale has none of the parallax
+   or foreshortening a dolly does, so stacked on a real dolly it reads as a
+   zoom lens cutting against a moving camera instead of as one move — which
+   is exactly the "mechanical" seam a round of WebGL-only retuning could
+   never find, because it lives here, not in the scene.
+
+   .hx-flash, .hx-rays, .hx-pillar and .hx-prize MUST stay position:absolute,
+   not fixed. .hx-flat IS a transformed ancestor, so a fixed descendant would
+   re-anchor to its scaled box. Geometry resolves identically (.hx-reveal is
+   already fixed inset:0), so the failure would be silent. */
 html[data-skin="deep"] .hx-cam {
   position: absolute;
   inset: 0;
   display: grid;
   place-items: center;
   pointer-events: none;       /* .hx-reveal is the tap-to-skip surface, frame one */
+}
+/* Every instance shares these animation names, so however many .hx-flat
+   elements bracket the canvas, they move in lockstep with each other — one
+   authored curve, computed identically wherever it is applied. */
+html[data-skin="deep"] .hx-flat {
+  position: absolute;
+  inset: 0;
   will-change: transform;
 }
 /* ONE RULE, three selectors — not three rules. `animation` is a shorthand, and
    a second rule of equal-or-higher specificity replaces the whole list, which
    restarts the animation at the phase change and pops. Keeping it one rule
    makes the computed value identical by construction. */
-html[data-skin="deep"] .is-charge .hx-cam,
-html[data-skin="deep"] .is-commit .hx-cam,
-html[data-skin="deep"] .is-hold   .hx-cam { animation: hx-push var(--hx-charge) linear both; }
-html[data-skin="deep"] .is-open   .hx-cam {
+html[data-skin="deep"] .is-charge .hx-flat,
+html[data-skin="deep"] .is-commit .hx-flat,
+html[data-skin="deep"] .is-hold   .hx-flat { animation: hx-push var(--hx-charge) linear both; }
+html[data-skin="deep"] .is-open   .hx-flat {
   animation: hx-swell calc(var(--hx-open) * 0.85) var(--hx-arrest) calc(var(--hx-open) * 0.07) both;
 }
-html[data-skin="deep"] .is-rise .hx-cam,
-html[data-skin="deep"] .is-card .hx-cam { animation: hx-settle-cam var(--hx-rise) var(--hx-settle) both; }
+html[data-skin="deep"] .is-rise .hx-flat,
+html[data-skin="deep"] .is-card .hx-flat { animation: hx-settle-cam var(--hx-rise) var(--hx-settle) both; }
 /* The push is a LUNGE: most of the travel is spent in the first third, the way
    a camera actually accelerates into a move. The old linear 1 -> 1.045 was
    below the threshold anyone notices over a second. */
@@ -3622,14 +3643,14 @@ html[data-skin="deep"] .is-card .hx-cam { animation: hx-settle-cam var(--hx-rise
    continuous: the transition simply reverses. (Declaring the inhale as an
    ANIMATION would lose here — animation origin outranks transition origin, and
    hx-swell's 0% would snap the frame back to 1.0 on the break.) */
-html[data-skin="deep"] .hx-cam { scale: 1; }
-html[data-skin="deep"] .is-hold .hx-cam {
+html[data-skin="deep"] .hx-flat { scale: 1; }
+html[data-skin="deep"] .is-hold .hx-flat {
   scale: 0.982;
   transition: scale calc(var(--hx-hold) * 0.66) cubic-bezier(0.36, 0, 0.66, 1);
 }
-html[data-skin="deep"] .is-open .hx-cam,
-html[data-skin="deep"] .is-rise .hx-cam,
-html[data-skin="deep"] .is-card .hx-cam {
+html[data-skin="deep"] .is-open .hx-flat,
+html[data-skin="deep"] .is-rise .hx-flat,
+html[data-skin="deep"] .is-card .hx-flat {
   scale: 1;
   transition: scale calc(var(--hx-open) * 0.45) cubic-bezier(0.2, 0.7, 0.3, 1);
 }
@@ -4118,7 +4139,7 @@ html[data-skin="deep"] .hx-pillar,
          place and 32 bubbles wobbling on the seam,
 which is worse than the
          field running. --- */
-  html[data-skin="deep"] .hx-cam,
+  html[data-skin="deep"] .hx-flat,
 html[data-skin="deep"] .hx-far,
 html[data-skin="deep"] .hx-fore,
 html[data-skin="deep"] .hx-murk,
@@ -4140,7 +4161,7 @@ html[data-skin="deep"] .hx-tap-skip {
   
   
   /* the inhale and the release are TRANSITIONS, not animations */
-  html[data-skin="deep"] .hx-cam { transition: none !important; }
+  html[data-skin="deep"] .hx-flat { transition: none !important; }
   
 
   /* killing only the ANIMATION left a static colour pillar on screen for every
@@ -4161,7 +4182,7 @@ html[data-skin="deep"] .hx-tap-skip {
      A full-screen scale is exactly the class of motion that triggers vestibular
      symptoms, and it moves EVERYTHING at once rather than one object, so the
      camera planes are reset rather than merely stopped. */
-  html[data-skin="deep"] .hx-cam,
+  html[data-skin="deep"] .hx-flat,
   html[data-skin="deep"] .hx-far,
   html[data-skin="deep"] .hx-fore,
   html[data-skin="deep"] .hx-murk { transform: none !important; scale: none !important; }
