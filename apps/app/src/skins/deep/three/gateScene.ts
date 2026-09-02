@@ -267,29 +267,39 @@ interface Target {
  * tunnel, however much fog and however many rings are in it. This is the same
  * failure the ×5 approach's camera had at a larger scale (orbTiming.ts calls
  * it "the picket fence") and the same fix: peek off the axis, do not stay
- * locked to it. Values here are small on purpose — this shot has to keep one
- * gate legible and roughly centred throughout, it is not a travelling
- * establishing shot — and they are held per phase, not a continuous drift,
- * because a camera that never stops nudging is the "nervous, not confident"
- * tell this file's own header already refuses for roll and dolly. OPEN is the
- * one deliberate snap back to dead centre: the frame finding true axis right
- * as the gate blows open is the payoff, the same beat every top-tier reveal
- * spends its off-centre approach earning.
+ * locked to it. Held per phase, not a continuous drift — a camera that never
+ * stops nudging is the "nervous, not confident" tell this file's own header
+ * already refuses for roll and dolly. OPEN is the one deliberate snap back to
+ * dead centre: the frame finding true axis right as the gate blows open is
+ * the payoff, the same beat every top-tier reveal spends its off-centre
+ * approach earning.
+ *
+ * DOLLY, FOV AND dx/dy ARE ALL BIGGER THAN THE FIRST CUT OF THIS TABLE. That
+ * first cut removed a flat CSS scale() that used to sit over the whole frame,
+ * canvas included (deep.css's old .hx-cam push) — a technically-fake camera,
+ * but a LOUD one: a uniform 12.5% zoom swing over literally everything on
+ * screen. Deleting it without answering it with anything of comparable size
+ * left the real, correct, perspective-driven camera visibly under-powered —
+ * "boring," because the fake push had been carrying most of the felt motion
+ * and the real dolly alone was not yet standing in for it. The fix is not to
+ * bring the fake push back; it is to make the real camera hit as hard as the
+ * fake one did, honestly — a bigger dolly, a wider FOV punch at the open, and
+ * a peek with enough throw to actually read on a phone held at arm's length.
  */
 const TARGETS: Record<GatePhase, Target> = {
   // falling: everything streams, nothing has formed yet
-  descend: { speed: 34, rings: 0.05, spread: 1, core: 0, beam: 0, dolly: 0, roll: 0.16, dx: 0.5, dy: -0.15, fov: 74, motes: 1 },
+  descend: { speed: 34, rings: 0.05, spread: 1, core: 0, beam: 0, dolly: 0, roll: 0.16, dx: 1.1, dy: -0.3, fov: 74, motes: 1 },
   // the gate forms ahead and we fly at it
-  charge: { speed: 15, rings: 1, spread: 1, core: 0.45, beam: 0, dolly: -1.2, roll: -0.05, dx: 0.65, dy: -0.05, fov: 66, motes: 0.7 },
+  charge: { speed: 15, rings: 1, spread: 1, core: 0.45, beam: 0, dolly: -1.8, roll: -0.08, dx: 1.5, dy: -0.1, fov: 66, motes: 0.7 },
   // the colour arrives on a front; the lens lurches
-  commit: { speed: 26, rings: 1, spread: 1.05, core: 1, beam: 0, dolly: -2.4, roll: 0.07, dx: 0.4, dy: 0.05, fov: 71, motes: 0.5 },
+  commit: { speed: 26, rings: 1, spread: 1.05, core: 1, beam: 0, dolly: -3.4, roll: 0.1, dx: 1.0, dy: 0.15, fov: 74, motes: 0.5 },
   // the held silence: the tunnel nearly stops and the core breathes
-  hold: { speed: 1.6, rings: 0.9, spread: 1, core: 1.15, beam: 0, dolly: -2.1, roll: 0, dx: 0.35, dy: 0.08, fov: 62, motes: 0.25 },
+  hold: { speed: 1.6, rings: 0.9, spread: 1, core: 1.15, beam: 0, dolly: -3.0, roll: 0, dx: 0.9, dy: 0.2, fov: 62, motes: 0.25 },
   // the gate blows open and the shaft comes down — and the frame finds centre
-  open: { speed: 6, rings: 1, spread: 1.9, core: 1.7, beam: 1, dolly: -3.4, roll: 0.03, dx: 0, dy: 0, fov: 78, motes: 0.6 },
+  open: { speed: 6, rings: 1, spread: 1.9, core: 1.7, beam: 1, dolly: -5.2, roll: 0.06, dx: 0, dy: 0, fov: 86, motes: 0.6 },
   // the prize rises; the lens pulls back to let it read, dead centre
-  rise: { speed: 3, rings: 0.45, spread: 2.2, core: 0.85, beam: 0.8, dolly: 0.6, roll: 0, dx: 0, dy: 0, fov: 60, motes: 0.35 },
-  card: { speed: 2, rings: 0.16, spread: 2.4, core: 0.4, beam: 0.35, dolly: 2.4, roll: 0, dx: 0, dy: 0, fov: 58, motes: 0.2 },
+  rise: { speed: 3, rings: 0.45, spread: 2.2, core: 0.85, beam: 0.8, dolly: 1.0, roll: 0, dx: 0, dy: 0, fov: 58, motes: 0.35 },
+  card: { speed: 2, rings: 0.16, spread: 2.4, core: 0.4, beam: 0.35, dolly: 2.8, roll: 0, dx: 0, dy: 0, fov: 58, motes: 0.2 },
 };
 
 /** Critically damped approach — no overshoot, frame-rate independent. */
@@ -827,8 +837,10 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
       // instant a big move is asked for — the spring's dynamics do the
       // "dips back, then commits" shape on their own, so this never drifts
       // out of sync with however the move itself gets retimed later.
-      if (p === "commit") dolly.kick(3.2);
-      if (p === "open") dolly.kick(4.5 + weight * 1.6);
+      // scaled up alongside TARGETS' bigger dolly distances, so the kick's
+      // overshoot stays proportionate to how far the spring is now travelling
+      if (p === "commit") dolly.kick(4.6);
+      if (p === "open") dolly.kick(6.5 + weight * 2.2);
 
       // IMPACT. A trauma bump on the turn and a bigger one on the break,
       // scaled by how big a deal this pull is; only a legendary's break
