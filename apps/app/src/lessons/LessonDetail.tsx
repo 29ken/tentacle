@@ -8,6 +8,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLessons, type Lesson } from "../state/lessons.ts";
+import { ViolinIcon } from "../ui/icons.tsx";
 import { useLessonAudioUrl } from "./useLessonAudio.ts";
 import { LessonPlayer } from "./LessonPlayer.tsx";
 import { parseHomework } from "./homework.ts";
@@ -355,7 +356,7 @@ export function LessonDetail({ lesson, onBack }: { lesson: Lesson; onBack: () =>
                           fontSize: "0.85rem",
                         }}
                       >
-                        <span aria-hidden="true">🎻</span>
+                        <ViolinIcon size={16} style={{ flex: "none" }} />
                         <span style={{ fontWeight: 600 }}>Playing</span>
                         <span className="mono hint" style={{ margin: 0, fontSize: "0.72rem" }}>
                           {fmtStamp(row.start_s)} · {fmtDuration(row.end_s - row.start_s)}
