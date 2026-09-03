@@ -41,11 +41,11 @@ import {
   ChevronRightIcon,
   GearIcon,
   MetronomeIcon,
+  OpenStringsIcon,
   PersonIcon,
   PlayIcon,
   TargetIcon,
-  TuneIcon,
-  TuningForkIcon,
+  TunerIcon,
 } from "../ui/icons.tsx";
 import { skinMeta } from "./index.ts";
 import {
@@ -139,8 +139,8 @@ function storedSheetXml(group: PieceGroup, sheets: SheetMap): string | null {
 
 /** Practice-set step glyphs — the classic home's own mapping. */
 const STEP_ICON: Record<StepKind, ReactNode> = {
-  tuning: <TuningForkIcon />,
-  warmup: <TuneIcon />,
+  tuning: <TunerIcon />,
+  warmup: <OpenStringsIcon />,
   scales: <TargetIcon />,
   piece: <PlayIcon />,
 };
@@ -376,7 +376,7 @@ export function SkinHome(props: SkinHomeProps) {
             title="Tuner"
             onClick={props.onOpenTuner}
           >
-            <TuningForkIcon />
+            <TunerIcon />
           </button>
           <button
             className="sk-iconbtn"
