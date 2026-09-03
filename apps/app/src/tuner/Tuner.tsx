@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { setAppTone } from "../audio/playingSignal.ts";
 import { gatedDestination, subscribeSilent } from "../audio/silentGate.ts";
 import { usePitch } from "../pitch/usePitch.ts";
+import { MuteIcon } from "../ui/icons.tsx";
 import { nextDisplayReading } from "./steady.ts";
 import { intervalLabel, pureInterval } from "./interval.ts";
 import { droneOnly, DroneFloor, type LeakFrame } from "./leak.ts";
@@ -422,7 +423,8 @@ function ToneView({ onStarted }: { onStarted?: () => void }) {
             background: "var(--md-surface-container-high)",
           }}
         >
-          🔇 Your phone is on silent, so the reference tone is muted — flip the ring/silent switch
+          <MuteIcon size={16} style={{ verticalAlign: "-3px", marginRight: 4 }} />
+          Your phone is on silent, so the reference tone is muted — flip the ring/silent switch
           off to hear it.
         </p>
       )}
@@ -599,7 +601,8 @@ function DroneView({ onStarted }: { onStarted?: () => void }) {
             background: "var(--md-surface-container-high)",
           }}
         >
-          🔇 Your phone is on silent, so the drone is muted — flip the ring/silent switch off to
+          <MuteIcon size={16} style={{ verticalAlign: "-3px", marginRight: 4 }} />
+          Your phone is on silent, so the drone is muted — flip the ring/silent switch off to
           hear it.
         </p>
       )}
