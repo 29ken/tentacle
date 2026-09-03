@@ -93,7 +93,7 @@ import {
 } from "./zoomPaging.ts";
 import { releaseVelocity, sampleIsFresh, settleTurnScroll } from "./fingerTurn.ts";
 import { createPageTurn, flipLayerStyle, type PageTurn } from "./reader/pageFlip.ts";
-import { appliedKeyboardInset, KEYBOARD_DISMISS_MS } from "./keyboardInset.ts";
+import { KEYBOARD_DISMISS_MS, TEXT_PANEL_TOP_PX, textPanelTop } from "./keyboardInset.ts";
 import {
   StampGlyph,
   StampPalette,
@@ -1057,15 +1057,20 @@ export function PdfReader({
   const [pendingText, setPendingText] = useState<{ page: number; x: number; y: number } | null>(null);
   const [textDraft, setTextDraft] = useState("");
   /**
-   * Pixels of the reader the software keyboard is covering, while a text mark is being typed.
+   * How far down the reader the text panel sits, while a text mark is being typed.
    *
-   * Drives ONLY the text panel's offset — deliberately not the page layout. Feeding it into
-   * `layoutTick` would re-run the rebuild effect and re-rasterise every page the moment the
-   * keyboard animated in, which is both a visible stall and pointless: the sheet itself does not
-   * move. (The host-box watcher cannot fire for the keyboard either — the WebView's layout box is
-   * not resized for it.) See `keyboardInset.ts` for why the panel has to move at all.
+   * Its resting value is a CONSTANT (`TEXT_PANEL_TOP_PX`, under the top bar) — the panel is at the
+   * far end of the screen from the keyboard, so the usual answer owes nothing to a measurement and
+   * is already correct when the field mounts and autofocuses. See `keyboardInset.ts`: that is what
+   * stops WebKit scrolling this fixed reader up to reveal the field. The state exists only for the
+   * short-landscape case, where a keyboard tall enough to reach the top slot tucks it flush.
+   *
+   * Drives ONLY the panel's offset — deliberately not the page layout. Feeding it into `layoutTick`
+   * would re-run the rebuild effect and re-rasterise every page the moment the keyboard animated
+   * in, which is both a visible stall and pointless: the sheet itself does not move. (The host-box
+   * watcher cannot fire for the keyboard either — the WebView's layout box is not resized for it.)
    */
-  const [kbInset, setKbInset] = useState(0);
+  const [textTop, setTextTop] = useState(TEXT_PANEL_TOP_PX);
   /**
    * Deadline (a `performance.now()` stamp) until which the document scroll is pinned. `Infinity`
    * while the text field is up; a short grace period after it closes, to cover the keyboard's
@@ -1424,7 +1429,7 @@ export function PdfReader({
    *
    * The software keyboard never fires this: the WebView is not resized for it (no keyboard resize
    * mode is configured — `keyboardInset.ts` works off the visual viewport for the same reason), so
-   * the host's layout box holds still and the guarantee at `kbInset` — typing a text mark must not
+   * the host's layout box holds still and the guarantee at `textTop` — typing a text mark must not
    * re-rasterise the document — is preserved.
    */
   const [layoutTick, setLayoutTick] = useState(0);
@@ -3913,8 +3918,10 @@ export function PdfReader({
    * up to reveal it. That carries the whole fixed overlay with it and exposes the Library screen
    * underneath: the "sheet music shifts up and I can see the screen beneath" the user reported.
    *
-   * Two halves, per `keyboardInset.ts`: lift the panel clear of the keyboard so WebKit has nothing
-   * to reveal, and pin any shift it performs anyway straight back to 0.
+   * The panel docks under the TOP BAR (`keyboardInset.ts`), so at focus time the field is already
+   * nowhere near where the keyboard will land and WebKit has nothing to reveal. The measurement
+   * and the pin below are the backstops: the first re-seats the panel on a screen too short to
+   * hold it clear, the second undoes a document scroll if the document happens to be scrollable.
    *
    * The visual-viewport listeners below are scoped to `pendingText` — they exist only to place the
    * panel, and would otherwise tick through the whole reading session for a number nothing reads.
@@ -3951,11 +3958,11 @@ export function PdfReader({
 
   useEffect(() => {
     if (!pendingText) {
-      setKbInset(0);
+      setTextTop(TEXT_PANEL_TOP_PX);
       return;
     }
     const vv = window.visualViewport ?? null;
-    const measure = (): void => setKbInset(appliedKeyboardInset(vv, window.innerHeight));
+    const measure = (): void => setTextTop(textPanelTop(vv, window.innerHeight));
     const onViewportChange = (): void => {
       measure();
       if (window.scrollY !== pinToRef.current) window.scrollTo(0, pinToRef.current);
@@ -3971,9 +3978,8 @@ export function PdfReader({
       // Keep pinning across the keyboard's dismissal, then stop.
       pinUntilRef.current = performance.now() + KEYBOARD_DISMISS_MS;
       if (window.scrollY !== pinToRef.current) window.scrollTo(0, pinToRef.current);
-      // The keyboard is on its way out with the panel; drop the offset so a reopened panel does
-      // not start lifted by a keyboard that is no longer there.
-      setKbInset(0);
+      // Back to the resting offset, so a reopened panel starts where it always starts.
+      setTextTop(TEXT_PANEL_TOP_PX);
     };
   }, [pendingText]);
 
@@ -6627,7 +6633,7 @@ export function PdfReader({
           tap point can sit under the keyboard, and an input that scrolls itself out of
           view is unusable exactly when it matters. */}
       {pendingText && (
-        <div style={textPanelStyle(kbInset)} onClick={(e) => e.stopPropagation()}>
+        <div style={textPanelStyle(textTop)} onClick={(e) => e.stopPropagation()}>
           <input
             autoFocus
             value={textDraft}
@@ -7098,14 +7104,17 @@ const toolBtnStyle = (on: boolean): CSSProperties => ({
 /**
  * The type-a-text-mark panel, lifted clear of the software keyboard.
  *
- * `kbInset` is how much of the reader the keyboard covers (see `keyboardInset.ts`). Adding it to
- * the panel's own bottom offset keeps the field visible WITHOUT the WebView having to scroll the
- * fixed overlay up to reveal it — which is what exposed the screen underneath the sheet music.
- * At 0 (no keyboard, or a desktop browser) this is byte-for-byte the layout it always had.
+ * Docked under the TOP BAR, at the opposite end of the screen from the keyboard — see
+ * `keyboardInset.ts`. It used to sit above the bottom edge and be lifted once the keyboard was
+ * measured, which is precisely the strip the keyboard lands on: WebKit scrolled the fixed reader
+ * up to reveal the field before any measurement could arrive, showing the app underneath, then
+ * animated back once the panel moved. Up here there is nothing to reveal, so nothing moves.
+ *
+ * `top` is the offset BELOW the safe-area inset, normally `TEXT_PANEL_TOP_PX`.
  */
-const textPanelStyle = (kbInset: number): CSSProperties => ({
+const textPanelStyle = (top: number): CSSProperties => ({
   position: "absolute",
-  bottom: `calc(env(safe-area-inset-bottom, 0px) + 68px + ${kbInset}px)`,
+  top: `calc(env(safe-area-inset-top, 0px) + ${top}px)`,
   left: "50%",
   transform: "translateX(-50%)",
   zIndex: 1003,

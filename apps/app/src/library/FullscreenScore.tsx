@@ -69,7 +69,7 @@ import { TOUCH_TARGET_PX, type EraserMode, type PenStyle } from "./annot/StampPa
 import { addMark, canRedo, canUndo, removeMarks, replaceMarks, spliceMarks, useAnnot } from "./annot/markDoc.ts";
 import { migratePixelMarks, type MigrateResult } from "./annot/markMigrate.ts";
 import { PEN_COLOR, TAPE_COLOR, TEXT_SIZE_FRACTION } from "./annot/exportPdf.ts";
-import { appliedKeyboardInset, KEYBOARD_DISMISS_MS } from "./keyboardInset.ts";
+import { KEYBOARD_DISMISS_MS, TEXT_PANEL_TOP_PX, textPanelTop } from "./keyboardInset.ts";
 import { RecordingsPanel } from "./RecordingsPanel.tsx";
 import { useRecordings } from "./recordings.ts";
 import { useMarksFullscreenReader } from "../state/useFullscreenReader.ts";
@@ -469,11 +469,13 @@ export function FullscreenScore({
   const [pendingText, setPendingText] = useState<Anchor | null>(null);
   const [textDraft, setTextDraft] = useState("");
   /**
-   * How much of the reader the keyboard covers, and the scroll pin that keeps this FIXED overlay
-   * where it belongs. Both halves are `PdfReader`'s, for the failure `keyboardInset.ts` documents:
-   * a focused input near the bottom makes WKWebView scroll its own view to reveal it, which carries
-   * the whole fixed reader up and shows the Library through underneath. Lifting the panel clear
-   * leaves WebKit nothing to reveal; the pin undoes any shift it performs anyway.
+   * Where the composer sits, and the scroll pin that keeps this FIXED overlay where it belongs.
+   * Both are `PdfReader`'s, for the failure `keyboardInset.ts` documents: a focused input near the
+   * bottom makes WKWebView scroll its own view to reveal it, which carries the whole fixed reader
+   * up and shows the app through underneath. Docking the composer under the TOP BAR — which is
+   * where `TEXT_PANEL_TOP_PX` puts it, before the field is ever focused — leaves WebKit nothing to
+   * reveal; the measurement only re-seats it on a screen too short to hold it clear, and the pin
+   * undoes a document scroll if one happens.
    */
   /**
    * Performance recordings — the SAME store and panel the PDF reader uses, keyed by this piece's
@@ -482,7 +484,7 @@ export function FullscreenScore({
    * the panel.
    */
   const [recordingsOpen, setRecordingsOpen] = useState(false);
-  const [kbInset, setKbInset] = useState(0);
+  const [textTop, setTextTop] = useState(TEXT_PANEL_TOP_PX);
   const pinUntilRef = useRef(0);
   const pinToRef = useRef(0);
   /**
@@ -509,15 +511,15 @@ export function FullscreenScore({
     };
   }, []);
 
-  /** Lift the composer clear of the keyboard while a draft is open — scoped to the draft, so
-   *  nothing ticks through a whole reading session for a number no one reads. */
+  /** Re-seat the composer if a keyboard reaches even the top of the screen — scoped to the draft,
+   *  so nothing ticks through a whole reading session for a number no one reads. */
   useEffect(() => {
     if (!pendingText) {
-      setKbInset(0);
+      setTextTop(TEXT_PANEL_TOP_PX);
       return;
     }
     const vv = window.visualViewport ?? null;
-    const measure = (): void => setKbInset(appliedKeyboardInset(vv, window.innerHeight));
+    const measure = (): void => setTextTop(textPanelTop(vv, window.innerHeight));
     const onViewportChange = (): void => {
       measure();
       if (window.scrollY !== pinToRef.current) window.scrollTo(0, pinToRef.current);
@@ -532,7 +534,7 @@ export function FullscreenScore({
       vv?.removeEventListener("scroll", onViewportChange);
       pinUntilRef.current = performance.now() + KEYBOARD_DISMISS_MS; // keep pinning through dismissal
       if (window.scrollY !== pinToRef.current) window.scrollTo(0, pinToRef.current);
-      setKbInset(0);
+      setTextTop(TEXT_PANEL_TOP_PX);
     };
   }, [pendingText]);
 
@@ -1297,7 +1299,7 @@ export function FullscreenScore({
           that scrolls itself out of view is unusable exactly when it matters. Stops its own clicks
           so typing never toggles the chrome underneath. */}
       {pendingText && (
-        <div style={textPanelStyle(kbInset)} onClick={(e) => e.stopPropagation()}>
+        <div style={textPanelStyle(textTop)} onClick={(e) => e.stopPropagation()}>
           <input
             autoFocus
             value={textDraft}
@@ -1867,17 +1869,17 @@ const overlayStyle: CSSProperties = {
 };
 
 /**
- * The text-note composer. Docked ABOVE the bottom edge (clear of the home indicator) rather than at
- * the tap point, so the on-screen keyboard never covers what is being typed — `PdfReader`'s panel,
- * restyled with this shell's chrome tokens.
+ * The text-note composer. Docked under the TOP BAR rather than at the tap point, so the on-screen
+ * keyboard never covers what is being typed — `PdfReader`'s panel, restyled with this shell's
+ * chrome tokens.
  */
-const textPanelStyle = (kbInset: number): CSSProperties => ({
+const textPanelStyle = (top: number): CSSProperties => ({
   position: "absolute",
   left: "50%",
   transform: "translateX(-50%)",
-  // + the keyboard's own height: see `keyboardInset.ts`. Lifting the panel clear leaves WebKit
-  // nothing to reveal, which is what stops it scrolling this fixed reader up.
-  bottom: `calc(env(safe-area-inset-bottom, 0px) + 96px + ${kbInset}px)`,
+  // The far end of the screen from the keyboard, and already in place when the field autofocuses:
+  // see `keyboardInset.ts`. With nothing to reveal, WebKit never scrolls this fixed reader up.
+  top: `calc(env(safe-area-inset-top, 0px) + ${top}px)`,
   zIndex: 1004,
   display: "flex",
   alignItems: "center",
