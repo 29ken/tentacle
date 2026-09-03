@@ -94,7 +94,14 @@ import {
 import { releaseVelocity, sampleIsFresh, settleTurnScroll } from "./fingerTurn.ts";
 import { createPageTurn, flipLayerStyle, type PageTurn } from "./reader/pageFlip.ts";
 import { appliedKeyboardInset, KEYBOARD_DISMISS_MS } from "./keyboardInset.ts";
-import { StampPalette, TOUCH_TARGET_PX, stampVectorNodes, type PaletteTool } from "./annot/StampPalette.tsx";
+import {
+  StampGlyph,
+  StampPalette,
+  TOUCH_TARGET_PX,
+  stampVectorNodes,
+  type PaletteTool,
+} from "./annot/StampPalette.tsx";
+import { hoverCursor } from "./annot/hoverCursor.ts";
 import {
   MenuToggle,
   menuActionLabelStyle,
@@ -1035,9 +1042,13 @@ export function PdfReader({
    * gesture. `null` when the eraser was chosen deliberately from the bar, so lifting it just stays.
    */
   const eraserReturnToRef = useRef<{ tool: Tool; toolsOpen: boolean } | null>(null);
-  /** The Pencil-hover cursor element — a ring showing where the tip will land, positioned
-   *  imperatively so a 120 Hz hover stream costs no re-renders. */
+  /** The Pencil-hover cursor element — a disc in the armed colour (a ring for the eraser) showing
+   *  where the tip will land, positioned imperatively so a 120 Hz hover stream costs no
+   *  re-renders. */
   const hoverCursorRef = useRef<HTMLDivElement | null>(null);
+  /** The Pencil-hover cursor for a STAMP — the armed symbol itself, so hovering with `mp` armed
+   *  says `mp`. Its own element because it carries artwork rather than a size and a colour. */
+  const hoverGlyphRef = useRef<HTMLDivElement | null>(null);
   /** Where a text mark is being placed, while the user types it. */
   const [pendingText, setPendingText] = useState<{ page: number; x: number; y: number } | null>(null);
   const [textDraft, setTextDraft] = useState("");
@@ -4433,38 +4444,52 @@ export function PdfReader({
    * costs no re-renders. Hidden on any contact and when the pen leaves.
    */
   const showHoverCursor = (e: ReactPointerEvent<SVGSVGElement>, box: PageBox): void => {
-    const el = hoverCursorRef.current;
-    if (!el) return;
-    const zoom = zoomRef.current.scale || 1;
-    const px = box.height * zoom;
-    // Diameter ≈ the on-screen stroke width, floored so it is always visible.
-    const frac =
-      tool === "highlighter"
-        ? HIGHLIGHTER_WIDTH_FRACTION
-        : tool === "tape"
-          ? TAPE_WIDTH_FRACTION
-          : tool === "eraser"
-            ? // The ring IS the bite in precision mode — what it covers is what gets cut —
-              // so it has to follow the mode rather than always showing the fingertip.
-              ERASE_RADIUS_FRACTION * 2 * (eraserMode === "precise" ? PRECISE_ERASE_SCALE : 1)
-            : tool === "fountain"
-              ? FOUNTAIN_WIDTH_FRACTION
-              : PEN_WIDTH_FRACTION;
-    const scale = tool === "eraser" ? 1 : inkWidthScale;
-    const d = Math.max(8, frac * px * scale);
-    const colour =
-      tool === "highlighter" ? HIGHLIGHTER_COLOR : tool === "tape" ? tapeColor : tool === "eraser" ? "#fff" : inkColor;
-    el.style.width = `${d}px`;
-    el.style.height = `${d}px`;
-    el.style.borderColor = colour;
-    el.style.background = tool === "highlighter" ? `${HIGHLIGHTER_COLOR}55` : "transparent";
-    el.style.transform = `translate(${e.clientX}px, ${e.clientY}px) translate(-50%, -50%)`;
-    el.style.display = "block";
+    const dotEl = hoverCursorRef.current;
+    const glyphEl = hoverGlyphRef.current;
+    if (!dotEl || !glyphEl) return;
+    const spec = hoverCursor({
+      tool: routeTool(tool),
+      pageHeightPx: box.height * (zoomRef.current.scale || 1),
+      inkWidthScale,
+      inkColor,
+      tapeColor,
+      eraserMode,
+    });
+    // The pen position is in client coords and both elements are `position: fixed`, so the same
+    // transform places whichever one is showing.
+    const at = `translate(${e.clientX}px, ${e.clientY}px) translate(-50%, -50%)`;
+    if (spec.kind === "glyph") {
+      dotEl.style.display = "none";
+      // The symbol is rendered ONCE at `HOVER_GLYPH_ART_PX` and scaled here, so a 120 Hz hover
+      // never re-renders an SVG — only a transform changes.
+      glyphEl.style.transform = `${at} scale(${spec.size / HOVER_GLYPH_ART_PX})`;
+      glyphEl.style.color = spec.color;
+      glyphEl.style.display = "block";
+      return;
+    }
+    glyphEl.style.display = "none";
+    if (spec.kind === "none") {
+      dotEl.style.display = "none";
+      return;
+    }
+    const ring = spec.kind === "ring";
+    dotEl.style.width = `${spec.diameter}px`;
+    dotEl.style.height = `${spec.diameter}px`;
+    // A disc is JUST the colour that will land. The border and the dark halo the eraser needs are
+    // the two things that made a pen look like a hole punched in the page, so a disc carries
+    // neither — and they are cleared explicitly, because the eraser may have set them.
+    dotEl.style.border = ring ? `2px solid ${spec.color}` : "none";
+    dotEl.style.boxShadow = ring ? "0 0 0 1px rgba(0,0,0,.4)" : "none";
+    dotEl.style.background = ring ? "transparent" : spec.color;
+    dotEl.style.transform = at;
+    dotEl.style.display = "block";
   };
 
   const hideHoverCursor = (): void => {
-    const el = hoverCursorRef.current;
-    if (el) el.style.display = "none";
+    const dotEl = hoverCursorRef.current;
+    if (dotEl) dotEl.style.display = "none";
+    const glyphEl = hoverGlyphRef.current;
+    if (glyphEl) glyphEl.style.display = "none";
   };
 
   const onPageMove = (pageIndex: number, e: ReactPointerEvent<SVGSVGElement>, box: PageBox): void => {
@@ -6170,9 +6195,14 @@ export function PdfReader({
         </p>
       )}
 
-      {/* The Pencil-hover landing ring. Always mounted, positioned and shown imperatively (see
-          `showHoverCursor`) so a hover stream never re-renders the reader. */}
+      {/* The Pencil-hover landing preview: a disc for the ink tools, a ring for the eraser, the
+          symbol itself for a stamp. Both elements stay mounted and are positioned, sized and
+          shown imperatively (see `showHoverCursor`), so a hover stream never re-renders the
+          reader — the only thing that does is arming a different symbol, which is a palette tap. */}
       <div ref={hoverCursorRef} style={hoverCursorStyle} aria-hidden />
+      <div ref={hoverGlyphRef} style={hoverGlyphStyle} aria-hidden>
+        <StampGlyph symbol={stampSymbol} size={HOVER_GLYPH_ART_PX} />
+      </div>
 
       {/* --- top bar ---------------------------------------------------------------
           Everything that is ABOUT the document rather than the ink: leaving, where you are,
@@ -6894,18 +6924,38 @@ const MarkShape = memo(function MarkShape({ mark, box }: { mark: Mark; box: Page
   return <g>{stampVectorNodes(art, at.x, at.y, size, MARK_INK_COLOR, mark.id)}</g>;
 });
 
-/** The Pencil-hover landing ring. Fixed to the viewport (the pen position is in client coords),
- *  never intercepts pointers, sits under the chrome. Size/colour/position are set imperatively. */
+/** The Pencil-hover landing dot. Fixed to the viewport (the pen position is in client coords),
+ *  never intercepts pointers, sits under the chrome. Everything that varies by tool — size,
+ *  colour, and whether it is a filled disc or the eraser's ring — is set imperatively, so nothing
+ *  here presumes a shape. */
 const hoverCursorStyle: CSSProperties = {
   position: "fixed",
   left: 0,
   top: 0,
   display: "none",
   borderRadius: "50%",
-  border: "2px solid #fff",
-  boxShadow: "0 0 0 1px rgba(0,0,0,.4)",
+  border: "none",
+  background: "transparent",
   pointerEvents: "none",
   zIndex: 1001,
+  willChange: "transform",
+};
+
+/** The size the hover stamp is drawn at ONCE; `showHoverCursor` scales the element from here down
+ *  to the size the stamp will actually land at. Big enough that scaling stays crisp. */
+const HOVER_GLYPH_ART_PX = 64;
+
+/** The Pencil-hover stamp preview: the armed symbol, drawn in `currentColor` so one imperative
+ *  `color` set tints the whole glyph. `transformOrigin` is the centre, so scaling keeps the symbol
+ *  on the tip instead of walking it off. */
+const hoverGlyphStyle: CSSProperties = {
+  position: "fixed",
+  left: 0,
+  top: 0,
+  display: "none",
+  pointerEvents: "none",
+  zIndex: 1001,
+  transformOrigin: "center",
   willChange: "transform",
 };
 
