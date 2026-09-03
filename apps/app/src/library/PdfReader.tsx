@@ -4885,6 +4885,20 @@ export function PdfReader({
   };
 
   /**
+   * The `touch-action` the scroll container is supposed to be RESTING at — `pagesStyle`'s own
+   * answer, asked imperatively so a gesture can hand the scroller back to exactly it.
+   *
+   * WHY THIS IS NOT `""`. The gesture handlers write `touch-action: none` on the host mid-gesture
+   * and used to hand it back by CLEARING the inline value, which is only right in read mode at fit
+   * — the one state where `pagesStyle` also says `auto`. React writes a style property only when
+   * the PROP changes, so a cleared "none" is never written again: for every armed tool, every
+   * zoomed pan and both hand-driven turn settings — all of which `pagesStyle` holds at "none" —
+   * the native scroll-snap scroller silently came back for the rest of the session, and the next
+   * drag turned the page out from under a tool. Restore what the render would have said instead.
+   */
+  const restingTouchAction = (): string => (drawing || scrollLocked || handTurn ? "none" : "auto");
+
+  /**
    * Recover from a gesture whose pointers are gone but whose end never arrived.
    *
    * Deliberately the MINIMUM: unfreeze rendering, hand scrolling back, and reconcile. It does not
@@ -4908,8 +4922,9 @@ export function PdfReader({
     const host = hostRef.current;
     if (host) {
       // `onSurfacePointerDown` set this to "none" imperatively and only the pointerup we never
-      // got would have cleared it — without this the reader stays unscrollable.
-      host.style.touchAction = "";
+      // got would have handed it back — without this the reader stays unscrollable. Back to what
+      // the render says, not to nothing: see `restingTouchAction`.
+      host.style.touchAction = restingTouchAction();
       if (!isZoomed(zoomRef.current)) {
         host.style.scrollSnapType = horizontal ? "x mandatory" : "y mandatory";
       }
@@ -4964,6 +4979,28 @@ export function PdfReader({
     // Pencil is in use the pen owns drawing (on the overlay above, a captured pointer that never
     // bubbles here) and the finger navigates, pan AND zoom. See `fingerDrawLock`.
     if (fingerDrawLock(drawing, penMode)) return; // the finger IS the tool — zoom only in Read mode
+    // A WRITER IS ARMED AND THIS POINTER IS DELIBERATE (the Pencil, a mouse): it must not navigate,
+    // wherever it landed. The per-page overlay catches every contact ON a page, but the bare surface
+    // either side of one — the grey letterbox a fitted page leaves, the seam between two, the
+    // safe-area padding — is THIS element, and from here the contact used to become a page turn:
+    // `handTurn` hands it straight to the synthetic navigator, and `slide` lets it drive the native
+    // scroll-snap that the `touchmove` stylus guard can only cancel if the main thread answers the
+    // first move in time. That is the reported bug — "change to the eraser, put the Pencil straight
+    // down, the page turns" — and it breaks the one promise `routePointer` exists to keep: a Pencil
+    // on the glass is writing, never scrolling.
+    //
+    // SWALLOWED, not merely declined — `onPageDown`'s rule for a tool touch off the pages, for the
+    // same reason: there is nothing to write on out here, and falling through would hand an
+    // armed-tool press to the chrome toggle. Asked of the shared table rather than of the pointer
+    // type, so the surface and the overlay can never disagree about who writes. READ MODE IS
+    // UNTOUCHED: with no writer armed every pointer routes to "pan", so a Pencil swipe still turns
+    // the page exactly like a finger. And a finger stays a navigator here — the case where the
+    // FINGER is the writer has already returned above.
+    if (routePointer({ tool: routeTool(tool), pointerType: e.pointerType, penSeen: penModeNow() }) !== "pan") {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     // BELT-AND-BRACES for a leaked `scroll-snap-type: none`: whatever previously turned snapping
     // off and failed to restore it (an interrupted settle, a dropped pointerup — every past leak
     // has been a variant of "the restore was scheduled for a moment that never came"), the next
@@ -5087,8 +5124,10 @@ export function PdfReader({
     gestureMaxPointersRef.current = 0;
     const screen = gestureScreenRef.current ?? screenOnView();
     gestureScreenRef.current = null;
-    // Hand touch-action back to pagesStyle's decision (auto at fit, none when parked zoomed).
-    e.currentTarget.style.touchAction = "";
+    // Hand touch-action back to pagesStyle's decision (auto at fit, none when parked zoomed, none
+    // for the whole of an annotation session) — as a VALUE, not by clearing it: React will not
+    // re-write a property whose prop never changed. See `restingTouchAction`.
+    e.currentTarget.style.touchAction = restingTouchAction();
     // will-change is NOT cleared here: the on-view screen stays promoted at rest (see the
     // promotion effect), so the compositor layer survives between gestures and the first pinch
     // after this one is already warm.
