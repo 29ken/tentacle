@@ -8,7 +8,8 @@ import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
 import { useTheme, type ThemeMode, type WidgetStyle } from "../state/useTheme.ts";
 import { SKINS } from "../skins/index.ts";
 import { useHomeLayout, type HomeLayout } from "../state/useHomeLayout.ts";
-import { useStudioLayout, type StudioLayout } from "../state/useStudioLayout.ts";
+import { STUDIO_LAYOUT_META, useStudioLayout } from "../state/useStudioLayout.ts";
+import { LayoutThumb } from "../studio/LayoutThumb.tsx";
 import { usePreviewStats } from "../state/usePreviewStats.ts";
 import { useGacha } from "../skins/deep/gacha.ts";
 import { useGlimmers } from "../skins/deep/glimmers.ts";
@@ -48,14 +49,6 @@ const HOME_LAYOUTS: { id: HomeLayout; key: MsgKey }[] = [
   { id: "spotlight", key: "home.spotlight" },
 ];
 
-// The four shapes the practice room can take (see studio/StudioView.tsx). They
-// differ in arrangement and in which widgets they show — never in the numbers.
-const STUDIO_LAYOUT_OPTIONS: { id: StudioLayout; key: MsgKey }[] = [
-  { id: "classic", key: "studiolayout.classic" },
-  { id: "focus", key: "studiolayout.focus" },
-  { id: "dashboard", key: "studiolayout.dashboard" },
-  { id: "journal", key: "studiolayout.journal" },
-];
 
 // The two looks the home-screen widget can wear, plus "follow the app".
 const WIDGET_STYLE_OPTIONS: { id: WidgetStyle; key: MsgKey }[] = [
@@ -999,23 +992,30 @@ export function SettingsView({
         <div className="row" style={{ marginTop: 18 }}>
           <strong>{t("studiolayout.title")}</strong>
         </div>
-        {/* Four options, so they wrap onto two rows on a phone rather than
-            squeezing four labels into one segmented strip. */}
+        {/* A list, not a segmented strip: nine names squeezed into pills would
+            tell you nothing about which to pick, and the difference between
+            these rooms is WHY you'd want one — so each row leads with that,
+            next to a wireframe you'll recognise on the real screen. Same shape
+            as the skin picker above. */}
         <div
-          className="segmented is-wrap"
+          className="lay-picker"
           role="radiogroup"
           aria-label={t("studiolayout.title")}
           style={{ marginTop: 12 }}
         >
-          {STUDIO_LAYOUT_OPTIONS.map((l) => (
+          {STUDIO_LAYOUT_META.map((l) => (
             <button
               key={l.id}
               role="radio"
               aria-checked={studioLayout === l.id}
-              className={`segment ${studioLayout === l.id ? "segment-active" : ""}`}
+              className={`lay-option ${studioLayout === l.id ? "lay-option-active" : ""}`}
               onClick={() => setStudioLayout(l.id)}
             >
-              {t(l.key)}
+              <LayoutThumb id={l.id} />
+              <span className="lay-option-text">
+                <span className="lay-option-name">{l.name}</span>
+                <span className="lay-option-sub">{l.blurb}</span>
+              </span>
             </button>
           ))}
         </div>

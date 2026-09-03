@@ -12,7 +12,7 @@ import {
   weekMs,
   type StudioVisibility,
 } from "../state/studioTime.ts";
-import { streakDays } from "../state/history.ts";
+import { streakDays, type PieceGroup } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useStreakOverride } from "../state/useStreakOverride.ts";
@@ -39,6 +39,11 @@ interface KaraokeViewProps {
   /** Run one step of today's set straight from the studio (a `piece` step needs
    *  the router to load its MusicXML; the rest are just their tool). */
   onStartStep?: (step: PracticeStep) => void;
+  /** Reopen a piece from the play history — the Repertoire studio layout's
+   *  cards, and any Coach action that names a piece. */
+  onResumePiece?: (group: PieceGroup) => void;
+  /** Open one of the player's classes (a Coach action with a deadline). */
+  onOpenClass?: (classId: number) => void;
 }
 
 /**
@@ -100,6 +105,8 @@ export function KaraokeView({
   onOpenPracticeSet,
   onOpenLessons,
   onStartStep,
+  onResumePiece,
+  onOpenClass,
 }: KaraokeViewProps) {
   const inStudio = useStudioSession((s) => s.session !== null);
   const enterStudio = useStudioSession((s) => s.enter);
@@ -192,6 +199,8 @@ export function KaraokeView({
         onFindMusic={onFindMusic}
         onOpenLessons={onOpenLessons}
         onStartStep={onStartStep}
+        onResumePiece={onResumePiece}
+        onOpenClass={onOpenClass}
       />
     );
   }

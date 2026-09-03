@@ -17,6 +17,9 @@ import { ScorePractice } from "./components/ScorePractice.tsx";
 import { LibraryHome } from "./library/LibraryHome.tsx";
 import { useActiveScore, type ScoreMode } from "./library/useActiveScore.ts";
 import { useGeneratedSheets } from "./library/generatedSheets.ts";
+import { useHistory } from "./state/useHistory.ts";
+import type { PieceGroup } from "./state/history.ts";
+import { resolveResume } from "./studio/resumeGroup.ts";
 import { usePendingPiece } from "./state/usePendingPiece.ts";
 import { usePendingPassage } from "./state/usePendingPassage.ts";
 import { piecePassage } from "./api/community.ts";
@@ -596,6 +599,22 @@ export function App() {
   // Resume an own-upload from history: hand its client-stored MusicXML to the
   // play session as a pending piece (ScorePractice loads it on mount), the same
   // baton a practice-set "piece" step uses.
+  /**
+   * Reopen a piece the studio's Repertoire shelf was showing. Resolving a
+   * history group back to something playable is its own problem with real
+   * failure cases (an evicted sheet, a scale run that owns no material) — so
+   * the decision lives in studio/resumeGroup.ts and this only navigates.
+   * Read through getState(): it runs from a tap, and subscribing the whole app
+   * shell to the sheet store would re-render it on every take.
+   */
+  const resumeGroup = (group: PieceGroup) => {
+    const r = resolveResume(group, useHistory.getState().sheets);
+    if (r.kind === "score") return playScore(r.score, "live");
+    if (r.kind === "scales") return push("scales");
+    if (r.kind === "xml") return resumePiece(r.xml, r.title);
+    return openLibraryFromStudio();
+  };
+
   const resumePiece = (xml: string, title: string) => {
     setPendingPiece(xml, title);
     push("play");
@@ -963,6 +982,8 @@ export function App() {
             onOpenPracticeSet={() => push("practiceset")}
             onOpenLessons={() => push("lessons")}
             onStartStep={startStep}
+            onResumePiece={resumeGroup}
+            onOpenClass={(classId) => openNotificationTarget({ kind: "class", classId })}
           />
         );
       case "library":

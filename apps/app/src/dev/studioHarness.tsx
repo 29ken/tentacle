@@ -10,14 +10,25 @@
  * Served by vite as /studio-harness.html — see the sibling HTML entry.
  * Pick a layout with ?only=focus, and the theme with ?theme=dark.
  */
-import { StrictMode } from "react";
+import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { LayoutThumb } from "../studio/LayoutThumb.tsx";
+import { STUDIO_LAYOUT_META, type StudioLayout } from "../state/useStudioLayout.ts";
 import "../styles.css";
 import "../skins/skins.css";
 import { StudioClassic } from "../studio/StudioClassic.tsx";
 import { StudioFocus } from "../studio/StudioFocus.tsx";
 import { StudioDashboard } from "../studio/StudioDashboard.tsx";
 import { StudioJournal } from "../studio/StudioJournal.tsx";
+import { StudioCoach } from "../studio/StudioCoach.tsx";
+import { StudioRepertoire } from "../studio/StudioRepertoire.tsx";
+import { StudioChain } from "../studio/StudioChain.tsx";
+import { StudioJourney } from "../studio/StudioJourney.tsx";
+import { StudioQuiet } from "../studio/StudioQuiet.tsx";
+import { chainState } from "../studio/studioChain.ts";
+import { journey } from "../studio/studioJourney.ts";
+import { coachActions } from "../studio/studioCoach.ts";
+import type { PieceGroup } from "../state/history.ts";
 import type { StudioLayoutProps } from "../studio/studioParts.tsx";
 import { sessionFocus, weekBars } from "../studio/studioStats.ts";
 import { TOOLS } from "../studio/studioTools.tsx";
@@ -38,13 +49,32 @@ const NOW = (() => {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7) + 3, 14, 0);
 })();
 
-/** A week with a realistic shape: a heavy Monday, a day off, a middling today. */
+/**
+ * Three months of practice with the shape a real habit has: mostly-there weeks,
+ * a couple of ragged ones, a holiday gap, and a heavy Monday. The Chain room is
+ * a calendar, so a bench seeded with only this week would show an empty grid and
+ * tell a reviewer nothing about the room they're reviewing.
+ */
 function fakeTotals(): StudioTotals {
   const daily: Record<string, number> = {};
-  const mins = [62, 25, 0, 48];
-  for (let i = 0; i < mins.length; i++) {
+  // Deterministic pseudo-random, so two runs of the bench are comparable.
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  for (let back = 76; back >= 0; back--) {
+    const d = new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() - back);
+    const dow = (d.getDay() + 6) % 7;
+    const holiday = back > 40 && back < 48; // a week away from the instrument
+    const r = rnd();
+    // Sundays are often skipped; a weekday is usually played.
+    const played = !holiday && (dow === 6 ? r > 0.65 : r > 0.18);
+    if (played) daily[dayKey(d)] = Math.round((8 + r * 62) * MIN);
+  }
+  // This week, spelled out — Wednesday off, and 48 minutes banked today.
+  const thisWeek = [62, 25, 0, 48];
+  for (let i = 0; i < thisWeek.length; i++) {
     const d = new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() - 3 + i);
-    daily[dayKey(d)] = mins[i] * MIN;
+    if (thisWeek[i] === 0) delete daily[dayKey(d)];
+    else daily[dayKey(d)] = thisWeek[i] * MIN;
   }
   return { daily, lifetimeMs: 51 * 60 * MIN + 20 * MIN };
 }
@@ -69,10 +99,71 @@ const WALL_MS = 52 * MIN;
 const SESSION_MS = 47 * MIN;
 const BREAK_MS = 5 * MIN;
 
+/**
+ * A believable history: two pieces on the go, one of them with a bar that keeps
+ * failing, one left alone for a fortnight, and enough graded takes for the
+ * Journey room's then-vs-now to be allowed to draw a conclusion.
+ */
+function fakePieces(): PieceGroup[] {
+  const day = (back: number) =>
+    new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() - back, 12).toISOString();
+  const mk = (
+    key: string,
+    title: string,
+    backs: number[],
+    scores: number[],
+    trouble: PieceGroup["trouble"],
+    ladder: number[],
+  ): PieceGroup => ({
+    key,
+    title,
+    runs: backs.map((b, i) => ({
+      id: `${key}-${i}`,
+      key,
+      title,
+      date: day(b),
+      kind: "live",
+      overall: scores[scores.length - 1 - i],
+    })) as PieceGroup["runs"],
+    best: Math.max(...scores),
+    trend: scores,
+    tendencyTrend: scores.map(() => null),
+    trouble,
+    tempoLadder: ladder,
+    measureDiff: [],
+  });
+  return [
+    mk("own:gavotte", "Gavotte in D", [1, 4, 6, 9], [61, 68, 72, 79], { measure: 12, hits: 4, reports: 5, avgScore: 44 }, [72, 84, 92]),
+    mk("builtin:bach-double", "Bach Double, 1st mvt", [16, 21, 28], [55, 63, 66], null, [60, 66]),
+    mk("scale:d-major", "D major, 3 octaves", [2, 3, 5], [80, 84, 88], null, [96]),
+  ];
+}
+
 function props(over: Partial<StudioLayoutProps> = {}): StudioLayoutProps {
   const totals = fakeTotals();
   const done = ["s-tune", "s-warm"];
+  const pieces = fakePieces();
+  const allRuns = pieces.flatMap((p) => p.runs);
   return {
+    pieces,
+    daily: totals.daily,
+    chain: chainState(totals.daily, NOW),
+    journey: journey(allRuns, totals.lifetimeMs, NOW),
+    coach: coachActions({
+      today: dayKey(NOW),
+      steps: STEPS,
+      done,
+      runs: allRuns,
+      pieces,
+      due: [{ classId: 3, className: "Tuesday Strings", title: "Bars 1–24, from memory", dueAt: dayKey(NOW) }],
+      tunedThisSession: false,
+      // The same 48 minutes the clock above shows. Fed a different number, the
+      // bench would recommend tuning while the header said you'd been playing
+      // for the best part of an hour — a screenshot that argues with itself.
+      todayMin: 48,
+    }),
+    onResumePiece: () => {},
+    onOpenClass: () => {},
     session: {
       startedAt: new Date(Date.now() - WALL_MS).toISOString(),
       visibility: "public",
@@ -112,6 +203,11 @@ const LAYOUTS = {
   focus: StudioFocus,
   dashboard: StudioDashboard,
   journal: StudioJournal,
+  coach: StudioCoach,
+  repertoire: StudioRepertoire,
+  chain: StudioChain,
+  journey: StudioJourney,
+  quiet: StudioQuiet,
 } as const;
 
 /** A phone-shaped window, so each layout is judged in the box it ships in. */
@@ -139,13 +235,47 @@ function Frame({ name, children }: { name: string; children: React.ReactNode }) 
   );
 }
 
+/** The Settings picker, on its own — the row list is what a player actually
+ *  chooses from, so it needs looking at as much as the rooms do. */
+function PickerBench() {
+  const [pick, setPick] = useState<StudioLayout>("coach");
+  return (
+    <div style={{ width: 390, padding: 12 }}>
+      <div className="lay-picker" role="radiogroup" aria-label="Studio layout">
+        {STUDIO_LAYOUT_META.map((l) => (
+          <button
+            key={l.id}
+            role="radio"
+            aria-checked={pick === l.id}
+            className={`lay-option ${pick === l.id ? "lay-option-active" : ""}`}
+            onClick={() => setPick(l.id)}
+          >
+            <LayoutThumb id={l.id} />
+            <span className="lay-option-text">
+              <span className="lay-option-name">{l.name}</span>
+              <span className="lay-option-sub">{l.blurb}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 const q = new URLSearchParams(location.search);
 if (q.get("theme") === "dark") document.documentElement.classList.add("dark");
 const only = q.get("only");
-const names = (only ? [only] : Object.keys(LAYOUTS)) as (keyof typeof LAYOUTS)[];
+const names = (only && only !== "picker"
+  ? [only]
+  : Object.keys(LAYOUTS)) as (keyof typeof LAYOUTS)[];
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
+    {only === "picker" ? (
+      <div data-frame="picker" style={{ background: "var(--md-surface)", minHeight: "100vh" }}>
+        <PickerBench />
+      </div>
+    ) : (
     <div
       style={{
         display: "flex",
@@ -165,5 +295,6 @@ createRoot(document.getElementById("root")!).render(
         );
       })}
     </div>
+    )}
   </StrictMode>,
 );

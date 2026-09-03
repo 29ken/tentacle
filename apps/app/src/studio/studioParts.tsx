@@ -18,6 +18,10 @@ import type { StudioSession } from "../state/useStudioSession.ts";
 import type { StudioVisibility } from "../state/studioTime.ts";
 import type { DayBar, SessionFocus } from "./studioStats.ts";
 import type { StudioSegment } from "../state/studioTime.ts";
+import type { PieceGroup } from "../state/history.ts";
+import type { ChainState } from "./studioChain.ts";
+import type { Journey } from "./studioJourney.ts";
+import type { CoachAction } from "./studioCoach.ts";
 
 export const VIS_LABEL: Record<StudioVisibility, string> = {
   public: "Public studio",
@@ -63,6 +67,26 @@ export interface StudioLayoutProps {
   streak: number;
   /** Today already counts towards the streak (something graded is on record). */
   bankedToday: boolean;
+
+  /* --- the longer story -------------------------------------------------
+     Everything below is history rather than this session — what the rooms
+     built around motivation are made of. Gathered here so a layout never
+     reaches into a store and the nine can't disagree about the past. */
+  /** Recent pieces, newest-played first (groupByPiece over the run history). */
+  pieces: PieceGroup[];
+  /** Every practised day, "YYYY-MM-DD" → ms. The Chain's grid. */
+  daily: Record<string, number>;
+  /** Practice-time chain: unbroken days, and whether today is still dark. */
+  chain: ChainState;
+  /** The long view: hours, pieces, and honest then-vs-now. */
+  journey: Journey;
+  /** What to do next and why, best first (see studioCoach). */
+  coach: CoachAction[];
+  /** Open a piece from the history again. Absent when the host didn't wire it. */
+  onResumePiece?: (group: PieceGroup) => void;
+  /** Jump to a class (a coach action with a deadline on it). Absent when the
+   *  host didn't wire it — the action then simply isn't offered. */
+  onOpenClass?: (classId: number) => void;
 
   /* --- the shelf + the room --------------------------------------------- */
   tools: Tool[];
