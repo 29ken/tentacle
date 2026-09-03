@@ -30,6 +30,7 @@
  */
 import { useState, type CSSProperties } from "react";
 import type { BreakOverrides } from "./pageBreaks.ts";
+import { CloseIcon } from "../../ui/icons.tsx";
 import {
   addBreak,
   baseSource,
@@ -126,7 +127,7 @@ export function BreakEditor({
       <div style={headerStyle}>
         <strong style={{ fontSize: 15 }}>Page turns</strong>
         <button type="button" aria-label="Close page turns" style={iconBtn} onClick={onClose}>
-          ✕
+          <CloseIcon size={20} />
         </button>
       </div>
 
@@ -170,7 +171,7 @@ export function BreakEditor({
                   disabled={locked || blocked !== null}
                   onClick={() => drop(e.measure)}
                 >
-                  ✕
+                  <CloseIcon size={18} />
                 </button>
               </li>
             );

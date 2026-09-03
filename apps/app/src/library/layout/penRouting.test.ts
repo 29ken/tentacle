@@ -84,6 +84,36 @@ describe("the GoodNotes guarantee — the Pencil is the only thing that writes",
   });
 });
 
+describe("the BARE SURFACE beside a page — the grey letterbox, the seam, the safe-area padding", () => {
+  it("gives an armed pen no navigation to fall back on, wherever it lands", () => {
+    // Regression for "change to the eraser, put the Pencil straight down, the page turns". The
+    // per-page overlay only covers the PAGES; a contact on the grey either side reaches the
+    // reader's own surface handler, which used to hand it to the page-turn navigator (and, with
+    // `slide`, to the native scroll-snap) without asking who was allowed to write. The surface
+    // asks THIS table now and swallows anything that is not a pan, so the answer for a Pencil
+    // with a writer armed has to be the tool for every tool — never "pan".
+    for (const tool of ALL_TOOLS.filter((t) => t !== "select")) {
+      for (const penSeen of [true, false]) {
+        expect(route(tool, "pen", penSeen)).not.toBe("pan");
+      }
+    }
+  });
+
+  it("still turns the page for a Pencil in READ mode — a hand holding a pointer", () => {
+    // The other half of Ken's ask: with nothing armed a pen swipe navigates exactly like a
+    // finger, so the surface must keep receiving it.
+    expect(route("select", "pen", true)).toBe("pan");
+    expect(route("select", "touch", true)).toBe("pan");
+  });
+
+  it("keeps the FINGER a navigator out there while the Pencil writes", () => {
+    // Pencil-only mode is the GoodNotes split: the pen is swallowed on the grey, the finger
+    // still swipes to turn and pinches to zoom.
+    expect(route("eraser", "touch", true)).toBe("pan");
+    expect(route("pen", "touch", true)).toBe("pan");
+  });
+});
+
 describe("the latch", () => {
   it("is flipped only by a real pen — a mouse click must not disable finger drawing", () => {
     expect(isPenPointer("pen")).toBe(true);

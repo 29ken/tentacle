@@ -93,7 +93,9 @@ export const menuHintStyle: CSSProperties = {
 };
 
 export const menuChevronStyle: CSSProperties = {
-  fontSize: 16,
+  display: "flex",
+  alignItems: "center",
+  fontSize: 14,
   color: "rgba(255,255,255,.55)",
   flex: "0 0 auto",
 };
@@ -218,7 +220,7 @@ export function MenuSegmented<T extends string>({
   label: string;
   hint?: ReactNode;
   value: T;
-  options: readonly (readonly [T, string])[];
+  options: readonly (readonly [T, ReactNode])[];
   onChange: (v: T) => void;
   stacked?: boolean;
   disabled?: boolean;

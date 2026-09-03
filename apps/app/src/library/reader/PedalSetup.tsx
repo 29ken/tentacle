@@ -11,6 +11,7 @@ import {
   menuPanelStyle,
   menuRowStyle,
 } from "./readerMenu.tsx";
+import { ChevronLeftIcon } from "../../ui/icons.tsx";
 import { keysLabel, type PedalAction } from "./pagePedal.ts";
 import { usePedalLearnListener, usePedalPrefs } from "./usePagePedal.ts";
 
@@ -45,7 +46,9 @@ export function PedalSettingsPanel({ onBack }: { onBack: () => void }) {
   return (
     <div style={menuPanelStyle} onClick={(e) => e.stopPropagation()}>
       <button style={menuBackRowStyle} onClick={onBack}>
-        <span style={menuChevronStyle}>‹</span>
+        <span style={menuChevronStyle}>
+          <ChevronLeftIcon size={18} />
+        </span>
         <span style={menuActionLabelStyle}>Page-turner pedal</span>
       </button>
 

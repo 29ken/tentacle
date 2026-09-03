@@ -482,14 +482,13 @@ function dropRepeats(run: readonly PolyPos[]): PolyPos[] {
  * back as several runs — erasing the middle of a slur leaves two — which is why the return
  * type is a list of lists.
  *
- * THE CUT IS AT THE DISC, NOT AT THE DISC PLUS THE STROKE'S HALF-WIDTH, which is the one
- * place this deliberately disagrees with `hitTest`. `hitTest` widens by `width/2` because
- * it answers "is the user pointing at ink?", and ink is as wide as it is drawn. Here the
- * question is where to CUT, and cutting the centreline `width/2` beyond the eraser would
- * open a gap wider than the eraser the user watched pass over it — worse on a highlighter,
- * where half the width is a substantial band. Cutting at the disc leaves the round caps of
- * the two survivors poking `width/2` into the gap, which is exactly what the ink of a real
- * stroke does either side of a rubbed-out patch.
+ * THIS FUNCTION KNOWS NOTHING ABOUT STROKE WIDTH, and the caller must not forget it does
+ * not. `radius` cuts the CENTRELINE, but the ink is that centreline swept by a round pen, so
+ * the two survivors' caps each bulge back `width/2` into the gap: the hole a user actually
+ * sees is `2·radius − width`, which goes to nothing on a highlighter and negative on tape.
+ * The caller therefore hands in a radius already widened by the mark's half-width — see
+ * `erasePrecise.cutRadius`, which carries the full argument and the numbers. Keeping the
+ * widening out here is what lets the same solver serve a mark whose width varies along it.
  *
  * `discs` is a SEQUENCE, not one point, because a pointermove at drag speed jumps tens of
  * pixels: erasing only at the sampled positions leaves untouched islands of ink between
