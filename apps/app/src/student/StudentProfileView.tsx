@@ -16,7 +16,8 @@
  * unlike the Home cards this is a destination screen, so silence would read
  * as breakage rather than tact.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { GraduationCapIcon, MoonIcon, TargetIcon } from "../ui/icons.tsx";
 import {
   fetchDiagnosis,
   fetchSkillHistory,
@@ -59,10 +60,10 @@ function skillLabel(id: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-const KIND_ICONS: Record<string, string> = {
-  commitment: "🎓",
-  milestone: "🎯",
-  blackout: "🌙",
+const KIND_ICONS: Record<string, ReactNode> = {
+  commitment: <GraduationCapIcon size={14} />,
+  milestone: <TargetIcon size={14} />,
+  blackout: <MoonIcon size={14} />,
 };
 
 /** The band meter: the level range drawn as a translucent span, with a solid
