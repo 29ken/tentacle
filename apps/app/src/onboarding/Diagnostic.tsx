@@ -36,6 +36,7 @@ import {
   useDiagnostic,
 } from "../state/useDiagnostic.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { TargetIcon } from "../ui/icons.tsx";
 import { fetchStudentModel, type DiagnosticProbe } from "../api/student.ts";
 import { loadSkillLevel, useSkillLevel } from "../state/useSkillLevel.ts";
 import { ScalePractice, type ScalePreset } from "../scales/ScalePractice.tsx";
@@ -520,7 +521,7 @@ export function DiagnosticBanner() {
           <div className="diag-toast-row">
             <button className="diag-toast-open" onClick={open}>
               <span className="diag-toast-icon" aria-hidden="true">
-                🎯
+                <TargetIcon size={26} />
               </span>
               <span className="diag-toast-text">
                 <strong>Take a quick skill check</strong>
