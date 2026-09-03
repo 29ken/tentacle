@@ -7,7 +7,7 @@ import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useLessonsEnabled } from "../state/useLessonsEnabled.ts";
 import { usePracticeSet, type PracticeStep } from "../state/usePracticeSet.ts";
 import { useDailyProgress } from "../state/useDailyProgress.ts";
-import { dayOf, streakDays } from "../state/history.ts";
+import { dayOf, groupByPiece, streakDays, type PieceGroup } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useStreakOverride } from "../state/useStreakOverride.ts";
@@ -19,6 +19,15 @@ import { StudioClassic } from "./StudioClassic.tsx";
 import { StudioFocus } from "./StudioFocus.tsx";
 import { StudioDashboard } from "./StudioDashboard.tsx";
 import { StudioJournal } from "./StudioJournal.tsx";
+import { StudioCoach } from "./StudioCoach.tsx";
+import { StudioRepertoire } from "./StudioRepertoire.tsx";
+import { StudioChain } from "./StudioChain.tsx";
+import { StudioJourney } from "./StudioJourney.tsx";
+import { StudioQuiet } from "./StudioQuiet.tsx";
+import { chainState } from "./studioChain.ts";
+import { journey } from "./studioJourney.ts";
+import { coachActions } from "./studioCoach.ts";
+import { dayKey } from "../state/studioTime.ts";
 
 /** The shelf's openers — every one a bare `() => void`, so a Tool can name one. */
 export interface StudioToolProps {
@@ -44,6 +53,17 @@ export interface StudioViewProps extends StudioToolProps {
    * the studio and karaoke halves of this change independently mergeable).
    */
   onStartStep?: (step: PracticeStep) => void;
+  /**
+   * Pick a piece out of the play history and open it again — what the
+   * Repertoire room's cards do, and what a Coach action about a piece needs.
+   * Resolving a group back to something playable is its own small problem
+   * (see studio/resumeGroup.ts); the host owns the navigation, so it owns this.
+   * Optional, so the studio still works standalone — without it those cards
+   * simply don't offer to open anything.
+   */
+  onResumePiece?: (group: PieceGroup) => void;
+  /** Open one of the player's classes (a Coach action with a deadline). */
+  onOpenClass?: (classId: number) => void;
 }
 
 /**
@@ -168,6 +188,33 @@ export function StudioView(props: StudioViewProps) {
     sessionMs + breakNowMs,
   );
 
+  // The longer story, for the rooms built around motivation rather than
+  // measurement. All of it is folded from history the app already keeps — the
+  // studio adds no new bookkeeping to show any of it.
+  const pieces = groupByPiece(runs).slice(0, 12);
+  const chain = chainState(totals.daily);
+  const theJourney = journey(runs, totals.lifetimeMs);
+  // "Tuned this session" is read off the journal rather than tracked: opening
+  // the tuner IS the event, and a tuning step ticked today counts too.
+  const tunedThisSession =
+    sessionEvents.some((e) => e.kind === "tool" && e.detail === "Tuner") ||
+    steps.some((s) => s.kind === "tuning" && doneToday.includes(s.id));
+  const coach = coachActions({
+    today: dayKey(),
+    steps,
+    done: doneToday,
+    runs,
+    pieces,
+    // Homework is the one signal the coach can't see yet: assignments live
+    // behind the per-class detail cache that Home's DueHomework loads with a
+    // component per class, and that loader can't be lifted out of `home/`
+    // from here. The input is part of the contract (and tested) so wiring it
+    // is a change to this call and nothing else.
+    due: [],
+    tunedThisSession,
+    todayMin: Math.floor(today / 60_000),
+  });
+
   const layoutProps: StudioLayoutProps = {
     session,
     todayMs: today,
@@ -185,6 +232,13 @@ export function StudioView(props: StudioViewProps) {
     next: steps.find((s) => !doneToday.includes(s.id)),
     streak,
     bankedToday,
+    pieces,
+    daily: totals.daily,
+    chain,
+    journey: theJourney,
+    coach,
+    onResumePiece: props.onResumePiece,
+    onOpenClass: props.onOpenClass,
     tools: visible,
     visibility,
     shared,
@@ -203,5 +257,10 @@ export function StudioView(props: StudioViewProps) {
   if (layout === "focus") return <StudioFocus {...layoutProps} />;
   if (layout === "dashboard") return <StudioDashboard {...layoutProps} />;
   if (layout === "journal") return <StudioJournal {...layoutProps} />;
+  if (layout === "coach") return <StudioCoach {...layoutProps} />;
+  if (layout === "repertoire") return <StudioRepertoire {...layoutProps} />;
+  if (layout === "chain") return <StudioChain {...layoutProps} />;
+  if (layout === "journey") return <StudioJourney {...layoutProps} />;
+  if (layout === "quiet") return <StudioQuiet {...layoutProps} />;
   return <StudioClassic {...layoutProps} />;
 }

@@ -14487,3 +14487,856 @@ body.lib-dragging .lib-face {
   font-weight: 600;
   white-space: nowrap;
 }
+
+/* ==========================================================================
+   Studio rooms, part two — the ones built around why people practise
+   ==========================================================================
+   Classic/Dashboard/Journal/Focus rearrange the same practice dashboard. These
+   five start from a reason someone fails to practise and hide whatever gets in
+   its way: Coach removes the choice, Repertoire removes the admin, Chain
+   removes the pressure to be good, Journey removes the short horizon, and
+   Quiet removes the measuring entirely.
+
+   Same tokens as everything else, so a skin reaches them for free. */
+
+/* --- the Settings picker -------------------------------------------------
+   Nine rooms is too many for a segmented strip, and the useful difference
+   between them is a sentence, not a word — so it's a list, like the skins. */
+.lay-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.lay-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 160ms, background 160ms;
+}
+.lay-option-active {
+  border-color: var(--md-primary);
+  background: var(--md-surface-container-high);
+}
+.lay-option:active {
+  transform: scale(0.995);
+}
+.lay-thumb {
+  flex: none;
+  width: 40px;
+  height: 54px;
+  border-radius: 5px;
+}
+/* The wireframe: a page tone, blocks in the ink colour. Muted until chosen, so
+   the selected row is the one that reads as "on". */
+.lay-thumb .lay-thumb-bg {
+  fill: var(--md-surface-container-highest);
+}
+.lay-thumb rect:not(.lay-thumb-bg) {
+  fill: var(--md-on-surface);
+  opacity: 0.3;
+}
+.lay-option-active .lay-thumb rect:not(.lay-thumb-bg) {
+  fill: var(--md-primary);
+  opacity: 0.85;
+}
+.lay-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.lay-option-name {
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+.lay-option-sub {
+  font-size: 0.78rem;
+  line-height: 1.35;
+  color: var(--md-on-surface-variant);
+}
+
+/* --- Coach ---------------------------------------------------------------
+   One instruction at full size. Nothing else on the page competes, because two
+   big things is a choice again. */
+.studio-coach {
+  justify-content: flex-start;
+  gap: 14px;
+}
+.coach-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.coach-hello {
+  font-size: 0.78rem;
+  color: var(--md-on-surface-variant);
+}
+.coach-streak {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--md-on-surface-variant);
+}
+.coach-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 20px 18px 22px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-xl);
+  background: var(--md-surface-container-low);
+}
+.coach-kicker {
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--md-primary);
+}
+.coach-title {
+  margin: 0;
+  font-size: clamp(1.5rem, 7vw, 2.1rem);
+  font-weight: 700;
+  line-height: 1.12;
+  letter-spacing: -0.01em;
+}
+/* The reason. Given real size on purpose — it's the half that makes the
+   instruction something you can agree with rather than obey. */
+.coach-reason {
+  margin: 0;
+  font-size: 0.95rem;
+  line-height: 1.45;
+  color: var(--md-on-surface-variant);
+}
+.coach-go {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 12px 24px;
+  border: 0;
+  border-radius: var(--shape-full);
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  font-size: 1rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.coach-go:active {
+  transform: scale(0.98);
+}
+.coach-go svg {
+  width: 17px;
+  height: 17px;
+}
+.coach-alts-head {
+  margin: 0 0 8px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+.coach-alt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.coach-alt {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-m);
+  background: transparent;
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+}
+.coach-alt:active {
+  background: var(--md-surface-container);
+}
+.coach-alt-title {
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+.coach-alt-reason {
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: var(--md-on-surface-variant);
+}
+.coach-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: auto;
+  padding-top: 6px;
+}
+
+/* --- Repertoire ----------------------------------------------------------
+   A shelf of pieces. The clock gets one line, at the bottom, after the music. */
+.studio-rep {
+  gap: 10px;
+}
+.rep-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.rep-h1 {
+  flex: 1 1 100%;
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+.rep-scroll {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 6px;
+}
+.rep-today-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--md-primary);
+}
+.rep-today-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 16px;
+  border: 1px solid var(--md-primary);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+}
+.rep-today-title {
+  font-size: 1rem;
+  font-weight: 700;
+}
+.rep-today-go {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 7px 14px;
+  border-radius: var(--shape-full);
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+.rep-today-go svg {
+  width: 14px;
+  height: 14px;
+}
+.rep-shelf-head {
+  margin: 0 0 8px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+.rep-grid {
+  display: grid;
+  /* One per row on a phone. At two columns a piece title had ~90px beside the
+     art and the score, and "Gavotte in D" broke onto three lines. */
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+}
+.rep-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+}
+.rep-card:disabled {
+  cursor: default;
+  opacity: 0.75;
+}
+.rep-card:not(:disabled):active {
+  transform: scale(0.985);
+}
+/* A piece going quiet is dimmed rather than badged — a nudge, not a telling-off. */
+.rep-card.is-stale {
+  border-style: dashed;
+}
+.rep-card.is-stale .rep-title {
+  opacity: 0.8;
+}
+.rep-art {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--shape-s);
+  background: var(--mint-container);
+  color: var(--on-mint-container);
+}
+.rep-art svg {
+  width: 17px;
+  height: 17px;
+}
+.rep-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.rep-title {
+  font-size: 0.88rem;
+  font-weight: 700;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.rep-meta {
+  font-size: 0.7rem;
+  color: var(--md-on-surface-variant);
+}
+.rep-trouble {
+  margin-top: 2px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  /* The most useful sentence on the card, so it gets the accent — but NOT the
+     error colour: a bar you're working on is the normal state of practising,
+     not a fault to be alarmed by. */
+  color: var(--md-primary);
+}
+.rep-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex: none;
+}
+.rep-best {
+  font-size: 0.9rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.rep-spark {
+  width: 40px;
+  height: 14px;
+}
+.rep-spark polyline {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.rep-spark.is-up polyline {
+  stroke: var(--md-primary);
+}
+.rep-spark.is-down polyline {
+  stroke: var(--md-outline);
+}
+.rep-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rep-find {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px;
+  border: 1px dashed var(--md-outline);
+  border-radius: var(--shape-l);
+  background: transparent;
+  color: var(--md-on-surface);
+  font-weight: 600;
+  cursor: pointer;
+}
+.rep-find svg {
+  width: 16px;
+  height: 16px;
+}
+.rep-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.rep-tool {
+  padding: 7px 13px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-full);
+  background: transparent;
+  color: var(--md-on-surface-variant);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rep-foot {
+  margin: 0;
+  font-size: 0.74rem;
+  text-align: center;
+  color: var(--md-on-surface-variant);
+}
+
+/* --- Chain ---------------------------------------------------------------
+   The calendar is the page. */
+.studio-chain {
+  gap: 14px;
+}
+.chain-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+.chain-head-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 auto;
+}
+.chain-count {
+  font-size: clamp(2.2rem, 11vw, 3.2rem);
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--md-outline);
+}
+.chain-count.is-lit {
+  color: var(--md-primary);
+}
+.chain-head-text {
+  display: flex;
+  flex-direction: column;
+}
+.chain-head-text b {
+  font-size: 0.95rem;
+}
+.chain-head-text span {
+  font-size: 0.75rem;
+  color: var(--md-on-surface-variant);
+}
+/* The page's one sentence, and it is always about today. */
+.chain-line {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.chain-line.is-risk {
+  color: var(--md-primary);
+}
+/* `stretch`, not `flex-start`: the label column is its own grid, and letting it
+   size to its own content left M–S squeezed into the top half of a calendar
+   whose rows are set by the cells' aspect-ratio. Stretching makes both columns
+   share one height, so the seven labels line up with the seven rows. */
+.chain-grid-wrap {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+  /* Takes a share of a tall screen's slack, so the calendar sits between the
+     headline and the button instead of clinging to the top with a void under it. */
+  margin-top: auto;
+}
+.chain-days {
+  display: grid;
+  grid-template-rows: repeat(7, 1fr);
+  gap: 3px;
+  flex: none;
+  font-size: 0.56rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+}
+.chain-days span {
+  display: grid;
+  place-items: center;
+}
+.chain-grid {
+  display: flex;
+  gap: 3px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.chain-week {
+  display: grid;
+  grid-template-rows: repeat(7, 1fr);
+  gap: 3px;
+  flex: 1 1 0;
+  min-width: 0;
+}
+.chain-cell {
+  aspect-ratio: 1;
+  border-radius: 2.5px;
+  background: var(--md-surface-container-high);
+}
+.chain-cell.lv-1 {
+  background: color-mix(in srgb, var(--md-primary) 30%, var(--md-surface-container-high));
+}
+.chain-cell.lv-2 {
+  background: color-mix(in srgb, var(--md-primary) 55%, var(--md-surface-container-high));
+}
+.chain-cell.lv-3 {
+  background: color-mix(in srgb, var(--md-primary) 78%, var(--md-surface-container-high));
+}
+.chain-cell.lv-4 {
+  background: var(--md-primary);
+}
+/* Today is outlined whether or not it's lit — that empty ring is the entire
+   call to action. */
+.chain-cell.is-today {
+  outline: 2px solid var(--md-on-surface);
+  outline-offset: 1px;
+}
+.chain-cell.is-future {
+  background: transparent;
+  border: 1px dashed var(--md-outline-variant);
+}
+.chain-act {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+}
+.chain-go {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 15px 20px;
+  border: 0;
+  border-radius: var(--shape-full);
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  font-size: 0.98rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.chain-go:active {
+  transform: scale(0.99);
+}
+.chain-go svg {
+  width: 17px;
+  height: 17px;
+}
+.chain-done {
+  margin: 0;
+  text-align: center;
+  font-weight: 600;
+}
+.chain-cost {
+  font-size: 0.75rem;
+  text-align: center;
+  color: var(--md-on-surface-variant);
+}
+
+/* --- Journey -------------------------------------------------------------
+   Months, not minutes. Nothing on this page is about today. */
+.studio-jr {
+  gap: 12px;
+}
+.jr-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.jr-kicker {
+  flex: 1 1 auto;
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+.jr-scroll {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 18px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 6px;
+}
+.jr-hours {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+.jr-hours-num {
+  font-size: clamp(3rem, 16vw, 4.6rem);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+.jr-hours-unit {
+  font-size: 0.82rem;
+  color: var(--md-on-surface-variant);
+}
+/* A road already walked, with the next marker on it — not a goal being missed. */
+.jr-road {
+  position: relative;
+  width: 100%;
+  height: 8px;
+  margin-top: 14px;
+  border-radius: var(--shape-full);
+  background: var(--md-surface-container-high);
+}
+.jr-road-fill {
+  height: 100%;
+  border-radius: var(--shape-full);
+  background: var(--md-primary);
+  transition: width 420ms var(--spring);
+}
+.jr-road-mark,
+.jr-road-from {
+  position: absolute;
+  top: 12px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+}
+.jr-road-mark {
+  right: 0;
+}
+.jr-road-from {
+  left: 0;
+}
+.jr-h2 {
+  margin: 0 0 10px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+.jr-then-now {
+  margin-top: 14px;
+  padding: 16px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container-low);
+}
+.jr-compare {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+}
+.jr-side {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.jr-side-num {
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--md-on-surface-variant);
+}
+.jr-side.is-now .jr-side-num {
+  color: var(--md-primary);
+}
+.jr-side-label {
+  margin-top: 3px;
+  font-size: 0.7rem;
+  color: var(--md-on-surface-variant);
+}
+.jr-arrow {
+  font-size: 1.3rem;
+  color: var(--md-outline);
+}
+.jr-verdict {
+  margin: 12px 0 0;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  text-align: center;
+  color: var(--md-on-surface-variant);
+}
+.jr-notyet {
+  margin: 0;
+  text-align: center;
+}
+.jr-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.jr-fact {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 12px 6px;
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container-low);
+}
+.jr-fact-value {
+  font-size: 1.4rem;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.jr-fact-label {
+  font-size: 0.68rem;
+  text-align: center;
+  color: var(--md-on-surface-variant);
+}
+.jr-streak {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--md-on-surface-variant);
+}
+.jr-go {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 14px;
+  border: 0;
+  border-radius: var(--shape-full);
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  font-weight: 700;
+  cursor: pointer;
+}
+.jr-go svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* --- Quiet ---------------------------------------------------------------
+   No digits. If you're adding a number here, it belongs in another room. */
+.studio-quiet {
+  justify-content: space-between;
+}
+.quiet-stage {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 6px;
+  max-width: 32rem;
+}
+.quiet-opening {
+  margin: 0 0 22px;
+  font-size: 0.92rem;
+  line-height: 1.5;
+  font-style: italic;
+  color: var(--md-on-surface-variant);
+}
+.quiet-kicker {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+/* Serif, and large. The room should feel like a page in a book rather than a
+   screen with controls on it. */
+.quiet-title {
+  margin: 0;
+  font-family: var(--font-display, Georgia, "Times New Roman", serif);
+  font-size: clamp(1.9rem, 9vw, 2.8rem);
+  font-weight: 600;
+  line-height: 1.14;
+  letter-spacing: -0.01em;
+}
+.quiet-sub {
+  margin: 4px 0 0;
+  font-size: 0.95rem;
+  line-height: 1.5;
+  color: var(--md-on-surface-variant);
+}
+.quiet-begin {
+  margin-top: 26px;
+  padding: 14px 38px;
+  border: 1px solid var(--md-on-surface);
+  border-radius: var(--shape-full);
+  background: transparent;
+  color: var(--md-on-surface);
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: background 160ms, color 160ms;
+}
+.quiet-begin:active {
+  background: var(--md-on-surface);
+  color: var(--md-surface);
+}
+.quiet-tune {
+  margin-top: 14px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--md-on-surface-variant);
+  font-size: 0.85rem;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.quiet-rail {
+  display: flex;
+  justify-content: center;
+  gap: 20px;
+  padding-bottom: 6px;
+}
+.quiet-rail-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 6px;
+  border: 0;
+  background: none;
+  color: var(--md-on-surface-variant);
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+.quiet-rail-btn svg {
+  width: 15px;
+  height: 15px;
+}
