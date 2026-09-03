@@ -31,8 +31,8 @@ import {
   MetronomeIcon,
   PlayIcon,
   TargetIcon,
-  TuneIcon,
-  TuningForkIcon,
+  OpenStringsIcon,
+  TunerIcon,
 } from "../ui/icons.tsx";
 
 interface HomeViewProps {
@@ -160,7 +160,7 @@ export function HomeView({
             title="Tuner"
             onClick={onOpenTuner}
           >
-            <TuningForkIcon />
+            <TunerIcon />
           </button>
           <button
             className="corner-btn"
@@ -230,8 +230,8 @@ export function HomeView({
 }
 
 const STEP_ICON: Record<StepKind, ReactNode> = {
-  tuning: <TuningForkIcon />,
-  warmup: <TuneIcon />,
+  tuning: <TunerIcon />,
+  warmup: <OpenStringsIcon />,
   scales: <TargetIcon />,
   piece: <PlayIcon />,
 };
