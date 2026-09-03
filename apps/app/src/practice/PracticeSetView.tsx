@@ -12,8 +12,8 @@ import {
   ChevronRightIcon,
   PlayIcon,
   TargetIcon,
-  TuneIcon,
-  TuningForkIcon,
+  OpenStringsIcon,
+  TunerIcon,
 } from "../ui/icons.tsx";
 import { RepertoirePicker } from "./RepertoirePicker.tsx";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
@@ -33,8 +33,8 @@ import {
 } from "./dailyTarget.ts";
 
 const STEP_ICON: Record<StepKind, ReactNode> = {
-  tuning: <TuningForkIcon />,
-  warmup: <TuneIcon />,
+  tuning: <TunerIcon />,
+  warmup: <OpenStringsIcon />,
   scales: <TargetIcon />,
   piece: <PlayIcon />,
 };
