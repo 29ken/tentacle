@@ -2,11 +2,11 @@ import type { ReactNode } from "react";
 import {
   MetronomeIcon,
   MicIcon,
+  OpenStringsIcon,
   ScoreIcon,
   SearchIcon,
   TargetIcon,
-  TuneIcon,
-  TuningForkIcon,
+  TunerIcon,
 } from "../ui/icons.tsx";
 import type { StepKind } from "../state/usePracticeSet.ts";
 import type { StudioToolProps } from "./StudioView.tsx";
@@ -21,10 +21,10 @@ const ICONS: Record<string, ReactNode> = {
   "Play a piece": <SearchIcon />,
   Fundamentals: <TargetIcon />,
   Lessons: <MicIcon />,
-  Tuner: <TuneIcon />,
+  Tuner: <TunerIcon />,
   Metronome: <MetronomeIcon />,
   // Retired as buttons, still journaled by older sessions and by set steps.
-  "Bow control": <TuningForkIcon />,
+  "Bow control": <OpenStringsIcon />,
   "Scales & arpeggios": <TargetIcon />,
   "Daily practice set": <ScoreIcon />,
 };
