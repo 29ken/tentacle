@@ -52,10 +52,10 @@ import type { StampSymbol } from "./types.ts";
 import { type AnnotTool } from "../layout/penRouting.ts";
 import {
   AddColorIcon,
-  ChevronIcon,
+  ChevronDownIcon,
   EraserIcon,
   EraserPreciseIcon,
-  FountainIcon,
+  FountainPenIcon,
   HandIcon,
   HighlighterIcon,
   PenIcon,
@@ -63,7 +63,7 @@ import {
   TapeIcon,
   TextIcon,
   UndoIcon,
-} from "./ToolIcons.tsx";
+} from "../../ui/icons.tsx";
 import { isCorner, isVerticalSide, type DockCorner, type DockSide } from "./dockDrag.ts";
 import { useDockDrag } from "./useDockDrag.ts";
 
@@ -108,7 +108,7 @@ export { DOCK_SIDES, DOCK_EDGES, DOCK_CORNERS, type DockSide } from "./dockDrag.
 
 /**
  * Which way the "put me away" chevron points when the bar is expanded in a corner:
- * at the corner it will fold back into. `ChevronIcon` draws a ⌄, so 0° is "down".
+ * at the corner it will fold back into. `ChevronDownIcon` draws a ⌄, so 0° is "down".
  */
 const CORNER_CHEVRON_DEG: Record<DockCorner, number> = {
   topLeft: 135,
@@ -452,7 +452,7 @@ export function StampPalette({
     switch (t) {
       case "pen":
       case "fountain":
-        return penStyle === "fountain" ? <FountainIcon /> : <PenIcon />;
+        return penStyle === "fountain" ? <FountainPenIcon /> : <PenIcon />;
       case "highlighter":
         return <HighlighterIcon />;
       case "tape":
@@ -487,7 +487,7 @@ export function StampPalette({
     >
       <span style={{ color: active && inkTinted(t) ? inkColor : undefined, display: "flex", alignItems: "center", gap: 1 }}>
         {icon}
-        {hasDropdown && <ChevronIcon />}
+        {hasDropdown && <ChevronDownIcon size={12} strokeWidth={2.6} />}
       </span>
     </button>
   );
@@ -516,7 +516,7 @@ export function StampPalette({
       }}
     >
       <span style={{ display: "flex", transform: `rotate(${CORNER_CHEVRON_DEG[cornerSide]}deg)` }}>
-        <ChevronIcon size={20} />
+        <ChevronDownIcon size={20} strokeWidth={2.4} />
       </span>
     </button>
   );
@@ -573,7 +573,7 @@ export function StampPalette({
                 {(
                   [
                     { style: "ball", label: "Ball pen", icon: <PenIcon size={22} /> },
-                    { style: "fountain", label: "Fountain pen", icon: <FountainIcon size={22} /> },
+                    { style: "fountain", label: "Fountain pen", icon: <FountainPenIcon size={22} /> },
                   ] as const
                 ).map((o) => (
                   <button
@@ -696,7 +696,7 @@ export function StampPalette({
         ) : (
           <>
             {foldFirst && foldAway}
-            {toolButton(penTool, "Pen", penStyle === "fountain" ? <FountainIcon /> : <PenIcon />, isPen, !!onPenStyleChange)}
+            {toolButton(penTool, "Pen", penStyle === "fountain" ? <FountainPenIcon /> : <PenIcon />, isPen, !!onPenStyleChange)}
             {toolButton("highlighter", "Highlighter", <HighlighterIcon />, tool === "highlighter", true)}
             {tapeOffered && toolButton("tape", "Tape", <TapeIcon />, tool === "tape", true)}
             {toolButton("stamp", "Stamp", <StampGlyph symbol={stampSymbol} size={22} />, tool === "stamp", true)}

@@ -32,7 +32,7 @@ import { sheetToScore, useGeneratedSheets } from "./generatedSheets.ts";
 import type { FundamentalsSheet } from "../scales/sheet.ts";
 import { useLibrarySession } from "./useLibrarySession.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
-import { BookIcon, SearchIcon, TargetIcon } from "../ui/icons.tsx";
+import { BookIcon, SearchIcon, StarIcon, TargetIcon } from "../ui/icons.tsx";
 import { track } from "../analytics/track.ts";
 import { accountHasScan, pullScan } from "./shelf/scanSync.ts";
 
@@ -1000,7 +1000,11 @@ function FolderTile({
               be deleted, and the cover says so with a padlock on the pocket. Decorative:
               the label below carries "locked" for anyone who isn't looking at it. */}
           {folder.locked && <span className="lib-lock" aria-hidden="true" />}
-          {folder.favorite && <span className="lib-star" aria-hidden="true">★</span>}
+          {folder.favorite && (
+            <span className="lib-star" aria-hidden="true">
+              <StarIcon size={14} filled />
+            </span>
+          )}
         </button>
       </span>
       <div className="lib-cap">

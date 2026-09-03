@@ -17,7 +17,18 @@ import {
   resolveTempoMap,
   type PlayTimeline,
 } from "../live/timeline.ts";
-import { PauseIcon, PlayIcon } from "../ui/icons.tsx";
+import {
+  CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  GearIcon,
+  PauseIcon,
+  PencilIcon,
+  PlayIcon,
+  RecorderIcon,
+  StarIcon,
+} from "../ui/icons.tsx";
 import { type AnalyzeTarget, type ScorePart } from "../api/client.ts";
 import { markScoreId } from "./layout/readerGeometry.ts";
 import {
@@ -1235,7 +1246,7 @@ export function FullscreenScore({
             setChrome(true);
           }}
         >
-          ✕
+          <CloseIcon />
         </button>
       )}
 
@@ -1301,14 +1312,14 @@ export function FullscreenScore({
             }}
           />
           <button style={barBtnStyle(false)} onClick={commitText} aria-label="Add text">
-            ✓
+            <CheckIcon />
           </button>
           <button
             style={barBtnStyle(false)}
             onClick={() => setPendingText(null)}
             aria-label="Cancel text"
           >
-            ✕
+            <CloseIcon />
           </button>
         </div>
       )}
@@ -1334,7 +1345,7 @@ export function FullscreenScore({
               behind ⚙ below, where each one can say what it does. ---- */}
       <div style={hide(topBarStyle)} onClick={(e) => e.stopPropagation()}>
         <button aria-label="Close" title="Close" style={barBtnStyle(false)} onClick={onClose}>
-          ✕
+          <CloseIcon />
         </button>
 
         <div style={topBarTitleStyle}>
@@ -1385,7 +1396,7 @@ export function FullscreenScore({
                 if (to !== null) goToPage(to);
               }}
             >
-              ‹
+              <ChevronLeftIcon />
             </button>
             <button
               aria-label="Next bookmark"
@@ -1397,7 +1408,7 @@ export function FullscreenScore({
                 if (to !== null) goToPage(to);
               }}
             >
-              ›
+              <ChevronRightIcon />
             </button>
           </>
         )}
@@ -1412,7 +1423,7 @@ export function FullscreenScore({
           style={barBtnStyle(bookmarks.includes(pageNum))}
           onClick={() => toggleBookmark(pageNum)}
         >
-          {bookmarks.includes(pageNum) ? "★" : "☆"}
+          <StarIcon filled={bookmarks.includes(pageNum)} />
         </button>
 
         {saved && (
@@ -1423,7 +1434,7 @@ export function FullscreenScore({
             style={barBtnStyle(annotating)}
             onClick={() => (annotating ? exitAnnotating() : enterAnnotating())}
           >
-            ✎
+            <PencilIcon />
           </button>
         )}
 
@@ -1454,7 +1465,7 @@ export function FullscreenScore({
               setRecordingsOpen((v) => !v);
             }}
           >
-            🎙
+            <RecorderIcon />
             {recordingCount > 0 && (
               <span style={{ fontSize: 11, marginLeft: 1 }}>{recordingCount}</span>
             )}
@@ -1472,7 +1483,7 @@ export function FullscreenScore({
             setSettingsView("main");
           }}
         >
-          ⚙
+          <GearIcon />
         </button>
       </div>
 

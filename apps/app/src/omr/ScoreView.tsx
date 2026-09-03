@@ -62,6 +62,7 @@ import {
   type ProgressiveRender,
   type RenderProgress,
 } from "../ui/osmdView.ts";
+import { ExpandIcon } from "../ui/icons.tsx";
 import { SmoothBar } from "../ui/SmoothBar.tsx";
 import { beatAtPoint } from "../ui/osmdGeom.ts";
 import { NotationSkeleton } from "../ui/Skeleton.tsx";
@@ -3461,7 +3462,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
             }}
             style={previewHintStyle}
           >
-            ⛶ Preview — open full screen to read the whole piece
+            <ExpandIcon size={16} style={{ verticalAlign: "-3px", marginRight: 6 }} />
+            Preview — open full screen to read the whole piece
           </button>
         )}
       </div>
