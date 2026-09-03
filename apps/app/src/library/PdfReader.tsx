@@ -180,6 +180,15 @@ import { pageEdgeShadow, pageSlotHeight, pageSlotWidth } from "./layout/pageFram
 import { deadPointers, GESTURE_WATCHDOG_MS } from "./layout/gestureWatchdog.ts";
 import { livePathD } from "./layout/livePath.ts";
 import { nextBookmark, useBookmarks } from "./bookmarks.ts";
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  GearIcon,
+  PencilIcon,
+  RecorderIcon,
+  StarIcon,
+} from "../ui/icons.tsx";
 import { RecordingsPanel } from "./RecordingsPanel.tsx";
 import { useRecordings } from "./recordings.ts";
 import {
@@ -5950,7 +5959,11 @@ export function PdfReader({
               ) : (
                 <span style={thumbNumStyle}>{n}</span>
               )}
-              {bookmarks.includes(n) && <span style={thumbBookmarkStyle}>★</span>}
+              {bookmarks.includes(n) && (
+                <span style={thumbBookmarkStyle}>
+                  <StarIcon size={11} filled />
+                </span>
+              )}
             </button>
           );
         })}
@@ -6008,7 +6021,7 @@ export function PdfReader({
             setChrome(true);
           }}
         >
-          ✕
+          <CloseIcon />
         </button>
       )}
 
@@ -6129,7 +6142,7 @@ export function PdfReader({
           top-centre without ever looking like a place you could act. */}
       <div style={hide(topBarStyle)} onClick={(e) => e.stopPropagation()}>
         <button aria-label="Close" title="Close" style={barBtnStyle(false)} onClick={onClose}>
-          ✕
+          <CloseIcon />
         </button>
 
         <div style={topBarTitleStyle}>
@@ -6182,7 +6195,7 @@ export function PdfReader({
                 if (to !== null) goToPage(to);
               }}
             >
-              ‹
+              <ChevronLeftIcon />
             </button>
             <button
               aria-label="Next bookmark"
@@ -6194,7 +6207,7 @@ export function PdfReader({
                 if (to !== null) goToPage(to);
               }}
             >
-              ›
+              <ChevronRightIcon />
             </button>
           </>
         )}
@@ -6206,7 +6219,7 @@ export function PdfReader({
           style={barBtnStyle(bookmarks.includes(page))}
           onClick={() => toggleBookmark(page)}
         >
-          {bookmarks.includes(page) ? "★" : "☆"}
+          <StarIcon filled={bookmarks.includes(page)} />
         </button>
 
         <button
@@ -6216,7 +6229,7 @@ export function PdfReader({
           style={barBtnStyle(toolsOpen)}
           onClick={() => setTools(!toolsOpen)}
         >
-          ✎
+          <PencilIcon />
         </button>
 
         {/* Tune and click WITHOUT leaving the page — each opens a small window that floats over
@@ -6243,7 +6256,7 @@ export function PdfReader({
             setRecordingsOpen((v) => !v);
           }}
         >
-          🎙
+          <RecorderIcon />
           {recordingCount > 0 && <span style={{ fontSize: 11, marginLeft: 1 }}>{recordingCount}</span>}
         </button>
 
@@ -6258,7 +6271,7 @@ export function PdfReader({
             setSettingsView("main");
           }}
         >
-          ⚙
+          <GearIcon />
         </button>
       </div>
 

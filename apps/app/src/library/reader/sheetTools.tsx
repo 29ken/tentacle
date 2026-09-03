@@ -8,7 +8,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { MetronomeIcon, TuneIcon } from "../../ui/icons.tsx";
+import { CloseIcon, MetronomeIcon, TunerIcon } from "../../ui/icons.tsx";
 import { usePitch } from "../../pitch/usePitch.ts";
 import type { NoteReading } from "../../pitch/notes.ts";
 import { nextDisplayReading } from "../../tuner/steady.ts";
@@ -123,9 +123,7 @@ export function SheetToolButtons({
         style={style(tools.tuner)}
         onClick={hit("tuner", tools.tuner)}
       >
-        <span style={barIconStyle}>
-          <TuneIcon />
-        </span>
+        <TunerIcon />
       </button>
       <button
         aria-label={tools.metronome ? "Hide metronome" : "Metronome"}
@@ -134,9 +132,7 @@ export function SheetToolButtons({
         style={style(tools.metronome)}
         onClick={hit("metronome", tools.metronome)}
       >
-        <span style={barIconStyle}>
-          <MetronomeIcon />
-        </span>
+        <MetronomeIcon />
       </button>
     </>
   );
@@ -155,7 +151,7 @@ export function SheetToolWindows({ tools }: { tools: SheetTools }) {
   return (
     <>
       {tools.tuner && (
-        <ToolWindow id="tuner" title="Tuner" icon={<TuneIcon />} onClose={() => tools.close("tuner")}>
+        <ToolWindow id="tuner" title="Tuner" icon={<TunerIcon />} onClose={() => tools.close("tuner")}>
           <MiniTuner />
         </ToolWindow>
       )}
@@ -284,7 +280,7 @@ function ToolWindow({
           style={windowCloseStyle}
           onClick={onClose}
         >
-          ✕
+          <CloseIcon size={18} />
         </button>
       </div>
       {children}
@@ -589,12 +585,6 @@ function MiniMetronome() {
 const GREEN = "#56d99a";
 const AMBER = "#f3b34a";
 const RED = "#f0556a";
-
-/** The 24px nav icons, trimmed to sit like the bar's ✕ / ★ / ⚙ glyphs beside them. */
-const barIconStyle: CSSProperties = {
-  display: "flex",
-  transform: "scale(.8)",
-};
 
 const windowStyle: CSSProperties = {
   position: "fixed",

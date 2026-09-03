@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { api, type LibraryScore } from "../api/client.ts";
 import { community, type RepertoireItem } from "../api/community.ts";
+import { ExpandIcon } from "../ui/icons.tsx";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useDownloads } from "../state/useDownloads.ts";
 import { useGeneratedSheets } from "./generatedSheets.ts";
@@ -423,8 +424,13 @@ export function LibraryDetail({
       ) : (
         <>
           <div className="row">
-            <button className="text-btn" onClick={requestFullscreen}>
-              ⛶ Full screen
+            <button
+              className="text-btn"
+              onClick={requestFullscreen}
+              style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+            >
+              <ExpandIcon size={18} />
+              Full screen
             </button>
           </div>
 
@@ -437,7 +443,7 @@ export function LibraryDetail({
             // which froze the whole detail view — including the back button. Skip the
             // inline preview entirely and send big pieces straight to full screen.
             <button className="score-wrap" style={bigScorePlaceholder} onClick={requestFullscreen}>
-              <span style={{ fontSize: "1.6rem" }}>⛶</span>
+              <ExpandIcon size={36} />
               <span style={{ fontWeight: 600 }}>Large score ({score.n_notes?.toLocaleString()} notes)</span>
               <span className="hint">Open full screen to view — it renders once, then it&apos;s cached.</span>
             </button>

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { impactMedium } from "../../ui/haptics.ts";
+import { CheckIcon, ScissorsIcon } from "../../ui/icons.tsx";
 import { mouseShouldDrag, touchIntent } from "../dragToFolder.ts";
 import { type ExportPlanPage, type PageCrop } from "../annot/exportPdf.ts";
 import { CropEditor } from "./CropEditor.tsx";
@@ -609,10 +610,12 @@ export function PageOrganizer({
               <span style={tileBadgeStyle}>{idx + 1}</span>
               {it.crop && (
                 <span style={tileCropStyle} aria-label="cropped">
-                  ✂
+                  <ScissorsIcon size={12} />
                 </span>
               )}
-              {selecting && <span style={tileCheckStyle(isSel)}>{isSel ? "✓" : ""}</span>}
+              {selecting && (
+                <span style={tileCheckStyle(isSel)}>{isSel && <CheckIcon size={14} strokeWidth={2.6} />}</span>
+              )}
             </div>
           );
         })}
