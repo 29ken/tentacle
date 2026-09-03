@@ -60,6 +60,10 @@ const NOTES = ["♪", "♫", "♩", "♬", "♪"];
 
 /** One part of a built face, placed on the same canvas as the base render. */
 function Part({ layer }: { layer: PartLayer }) {
+  // squashY flattens art drawn on a taller head than his; the origin sits on
+  // the anchor so the seat (or centre) holds still while the art compresses
+  const squash = layer.squashY ? ` scaleY(${layer.squashY})` : "";
+  const bottom = layer.anchor === "bottom";
   return (
     <img
       className="inky-part"
@@ -71,7 +75,8 @@ function Part({ layer }: { layer: PartLayer }) {
         top: `${layer.y * 100}%`,
         width: `${layer.w * 100}%`,
         // a hat hangs off its lower edge so it sits ON the dome whatever its height
-        transform: layer.anchor === "bottom" ? "translate(-50%, -100%)" : "translate(-50%, -50%)",
+        transform: (bottom ? "translate(-50%, -100%)" : "translate(-50%, -50%)") + squash,
+        transformOrigin: bottom ? "50% 100%" : "50% 50%",
       }}
     />
   );

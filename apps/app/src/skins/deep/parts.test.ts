@@ -295,6 +295,14 @@ describe("wearing a slot bigger or smaller", () => {
     expect(seat(1.5).w).toBeCloseTo(seat(1).w * 1.5, 6);
   });
 
+  it("flattens the bandana but keeps its seat — the art is drawn on a taller head", () => {
+    const at = (id: string) =>
+      faceLayers({ ...DEFAULT_LOOK, hat: id }).find((l) => l.key === "hat")!;
+    expect(at("bandana").squashY).toBeCloseTo(0.85, 6);
+    // squash is the exception, not a default someone can quietly spread
+    expect(at("tophat").squashY).toBeUndefined();
+  });
+
   it("scales an off-centre hat's shift with the dial, so the band stays put", () => {
     // the santa's head-contact ink is left of its file centre (the pom pulls
     // the art right), so it wears a cx shift — which must ride the drawn
