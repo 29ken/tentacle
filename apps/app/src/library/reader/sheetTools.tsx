@@ -8,7 +8,16 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { CloseIcon, MetronomeIcon, TunerIcon } from "../../ui/icons.tsx";
+import {
+  CloseIcon,
+  MetronomeIcon,
+  MinusIcon,
+  MuteIcon,
+  PlayIcon,
+  PlusIcon,
+  StopIcon,
+  TunerIcon,
+} from "../../ui/icons.tsx";
 import { usePitch } from "../../pitch/usePitch.ts";
 import type { NoteReading } from "../../pitch/notes.ts";
 import { nextDisplayReading } from "../../tuner/steady.ts";
@@ -532,7 +541,7 @@ function MiniMetronome() {
           onPointerLeave={endHold}
           onPointerCancel={endHold}
         >
-          −
+          <MinusIcon size={20} />
         </button>
         <span style={bpmNumStyle}>{bpm}</span>
         <button
@@ -543,7 +552,7 @@ function MiniMetronome() {
           onPointerLeave={endHold}
           onPointerCancel={endHold}
         >
-          +
+          <PlusIcon size={20} />
         </button>
       </div>
 
@@ -553,7 +562,7 @@ function MiniMetronome() {
           style={playBtnStyle(running)}
           onClick={running ? stop : () => void start()}
         >
-          {running ? "■" : "▶"}
+          {running ? <StopIcon size={20} /> : <PlayIcon size={20} />}
         </button>
         <select
           aria-label="Time signature"
@@ -573,7 +582,12 @@ function MiniMetronome() {
         </button>
       </div>
 
-      {onSilent && <p style={hintStyle}>🔇 Phone on silent — flip the ring switch to hear it.</p>}
+      {onSilent && (
+        <p style={hintStyle}>
+          <MuteIcon size={13} style={{ verticalAlign: "-2px", marginRight: 4 }} />
+          Phone on silent — flip the ring switch to hear it.
+        </p>
+      )}
     </div>
   );
 }

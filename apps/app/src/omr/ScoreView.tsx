@@ -62,7 +62,7 @@ import {
   type ProgressiveRender,
   type RenderProgress,
 } from "../ui/osmdView.ts";
-import { ExpandIcon } from "../ui/icons.tsx";
+import { ExpandIcon, MinusIcon, PlusIcon } from "../ui/icons.tsx";
 import { SmoothBar } from "../ui/SmoothBar.tsx";
 import { beatAtPoint } from "../ui/osmdGeom.ts";
 import { NotationSkeleton } from "../ui/Skeleton.tsx";
@@ -3253,7 +3253,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           disabled={loading || userFactorRef.current <= MIN_VIEW_FACTOR + 1e-6}
           aria-label="Zoom out"
         >
-          −
+          <MinusIcon size={18} />
         </button>
         <span className="zoom-level mono">{percent}%</span>
         <button
@@ -3262,7 +3262,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           disabled={loading || userFactorRef.current >= MAX_VIEW_FACTOR - 1e-6}
           aria-label="Zoom in"
         >
-          +
+          <PlusIcon size={18} />
         </button>
         <button className="text-btn" onClick={resetZoom} disabled={loading || percent === 100}>
           Fit page

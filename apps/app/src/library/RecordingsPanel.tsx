@@ -15,6 +15,7 @@
  */
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { recordingUrl, useRecordings, type Recording } from "./recordings.ts";
+import { CloseIcon, PauseIcon, PlayIcon, RecordIcon, StopIcon, TrashIcon } from "../ui/icons.tsx";
 import { usePerformanceRecorder } from "./usePerformanceRecorder.ts";
 
 function fmtClock(t: number): string {
@@ -257,7 +258,7 @@ export function RecordingsPanel({
           onClick={onClose}
           style={{ ...iconBtnStyle, opacity: recording ? 0.4 : 1 }}
         >
-          ✕
+          <CloseIcon size={20} />
         </button>
       </div>
 
@@ -270,12 +271,12 @@ export function RecordingsPanel({
         >
           {recording ? (
             <>
-              <span style={recSquareStyle} aria-hidden />
+              <StopIcon size={18} style={{ color: "#e5484d" }} />
               Stop {fmtClock(recorder.elapsedS)}
             </>
           ) : (
             <>
-              <span style={recDotStyle} aria-hidden />
+              <RecordIcon size={18} />
               {busy ? "Saving…" : "Record"}
             </>
           )}
@@ -318,14 +319,7 @@ export function RecordingsPanel({
                     onClick={() => void toggleTake(rec)}
                     style={playBtnStyle}
                   >
-                    {isActive && playing ? (
-                      <span style={{ display: "flex", gap: 3 }} aria-hidden>
-                        <span style={pauseBarStyle} />
-                        <span style={pauseBarStyle} />
-                      </span>
-                    ) : (
-                      <span style={playTriStyle} aria-hidden />
-                    )}
+                    {isActive && playing ? <PauseIcon size={22} /> : <PlayIcon size={22} />}
                   </button>
 
                   <div style={{ flex: 1, minWidth: 0 }}>
@@ -379,7 +373,7 @@ export function RecordingsPanel({
                     onClick={() => void onDelete(rec)}
                     style={iconBtnStyle}
                   >
-                    🗑
+                    <TrashIcon size={20} />
                   </button>
                 </div>
 
@@ -463,20 +457,6 @@ const recStopStyle: CSSProperties = {
   color: "#111",
 };
 
-const recDotStyle: CSSProperties = {
-  width: 12,
-  height: 12,
-  borderRadius: "50%",
-  background: "#fff",
-};
-
-const recSquareStyle: CSSProperties = {
-  width: 12,
-  height: 12,
-  borderRadius: 2,
-  background: "#e5484d",
-};
-
 const ghostBtnStyle: CSSProperties = {
   height: 44,
   padding: "0 16px",
@@ -524,17 +504,6 @@ const playBtnStyle: CSSProperties = {
   display: "grid",
   placeItems: "center",
 };
-
-const playTriStyle: CSSProperties = {
-  width: 0,
-  height: 0,
-  borderStyle: "solid",
-  borderWidth: "7px 0 7px 11px",
-  borderColor: "transparent transparent transparent #fff",
-  marginLeft: 2,
-};
-
-const pauseBarStyle: CSSProperties = { width: 3, height: 13, background: "#fff", borderRadius: 1 };
 
 const titleBtnStyle: CSSProperties = {
   display: "block",

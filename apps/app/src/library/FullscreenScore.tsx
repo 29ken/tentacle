@@ -18,6 +18,9 @@ import {
   type PlayTimeline,
 } from "../live/timeline.ts";
 import {
+  ArrowUpRightIcon,
+  ArrowsHorizontalIcon,
+  ArrowsVerticalIcon,
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -26,6 +29,7 @@ import {
   PauseIcon,
   PencilIcon,
   PlayIcon,
+  PlusIcon,
   RecorderIcon,
   StarIcon,
 } from "../ui/icons.tsx";
@@ -1378,7 +1382,16 @@ export function FullscreenScore({
                 .finally(() => setSaveBusy(false));
             }}
           >
-            {saveBusy ? "Saving…" : saveFailed ? "Retry save" : "＋ Save to library"}
+            {saveBusy ? (
+              "Saving…"
+            ) : saveFailed ? (
+              "Retry save"
+            ) : (
+              <>
+                <PlusIcon size={16} style={{ verticalAlign: "-3px", marginRight: 4 }} />
+                Save to library
+              </>
+            )}
           </button>
         )}
 
@@ -1502,8 +1515,8 @@ export function FullscreenScore({
             value={direction}
             options={
               [
-                ["vertical", "↕"],
-                ["horizontal", "↔"],
+                ["vertical", <ArrowsVerticalIcon key="v" size={18} />],
+                ["horizontal", <ArrowsHorizontalIcon key="h" size={18} />],
               ] as const
             }
             onChange={setDirection}
@@ -1581,7 +1594,9 @@ export function FullscreenScore({
               }}
             >
               <span style={menuActionLabelStyle}>Page turns…</span>
-              <span style={menuChevronStyle}>›</span>
+              <span style={menuChevronStyle}>
+                <ChevronRightIcon size={18} />
+              </span>
             </button>
           )}
 
@@ -1595,18 +1610,24 @@ export function FullscreenScore({
             onClick={() => setSettingsOpen(false)}
           >
             <span style={menuActionLabelStyle}>Download MusicXML</span>
-            <span style={menuChevronStyle}>↗</span>
+            <span style={menuChevronStyle}>
+              <ArrowUpRightIcon size={18} />
+            </span>
           </a>
 
           <button style={menuActionRowStyle} onClick={() => setSettingsView("pedal")}>
             <span style={menuActionLabelStyle}>Page-turner pedal</span>
             <span style={menuHintStyle}>{pedalOn ? "on" : "off"}</span>
-            <span style={menuChevronStyle}>›</span>
+            <span style={menuChevronStyle}>
+              <ChevronRightIcon size={18} />
+            </span>
           </button>
 
           <button style={menuActionRowStyle} onClick={() => setSettingsView("display")}>
             <span style={menuActionLabelStyle}>Display settings</span>
-            <span style={menuChevronStyle}>›</span>
+            <span style={menuChevronStyle}>
+              <ChevronRightIcon size={18} />
+            </span>
           </button>
         </div>
       )}
@@ -1618,7 +1639,9 @@ export function FullscreenScore({
       {settingsOpen && chrome && settingsView === "display" && (
         <div style={menuPanelStyle} onClick={(e) => e.stopPropagation()}>
           <button style={menuBackRowStyle} onClick={() => setSettingsView("main")}>
-            <span style={menuChevronStyle}>‹</span>
+            <span style={menuChevronStyle}>
+              <ChevronLeftIcon size={18} />
+            </span>
             <span style={menuActionLabelStyle}>Display settings</span>
           </button>
 

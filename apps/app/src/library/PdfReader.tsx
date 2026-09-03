@@ -188,12 +188,16 @@ import { deadPointers, GESTURE_WATCHDOG_MS } from "./layout/gestureWatchdog.ts";
 import { livePathD } from "./layout/livePath.ts";
 import { nextBookmark, useBookmarks } from "./bookmarks.ts";
 import {
+  ArrowsHorizontalIcon,
+  ArrowsVerticalIcon,
+  CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CloseIcon,
   GearIcon,
   PencilIcon,
   RecorderIcon,
+  ShareIcon,
   StarIcon,
 } from "../ui/icons.tsx";
 import { RecordingsPanel } from "./RecordingsPanel.tsx";
@@ -6359,7 +6363,7 @@ export function PdfReader({
                 title="Turn pages up and down"
                 onClick={() => setDirection("vertical")}
               >
-                ↕
+                <ArrowsVerticalIcon size={18} />
               </button>
               <button
                 style={segBtnStyle(horizontal)}
@@ -6367,7 +6371,7 @@ export function PdfReader({
                 title="Turn pages left and right"
                 onClick={() => setDirection("horizontal")}
               >
-                ↔
+                <ArrowsHorizontalIcon size={18} />
               </button>
             </div>
           </div>
@@ -6398,7 +6402,9 @@ export function PdfReader({
           >
             <span style={menuActionLabelStyle}>Organize pages…</span>
             <span style={menuHintStyle}>reorder · crop · duplicate</span>
-            <span style={menuChevronStyle}>›</span>
+            <span style={menuChevronStyle}>
+              <ChevronRightIcon size={18} />
+            </span>
           </button>
 
           <button
@@ -6410,18 +6416,24 @@ export function PdfReader({
             }}
           >
             <span style={menuActionLabelStyle}>Export PDF…</span>
-            <span style={menuChevronStyle}>{exporting ? `${exporting.done}/${exporting.total}` : "›"}</span>
+            <span style={menuChevronStyle}>
+              {exporting ? `${exporting.done}/${exporting.total}` : <ChevronRightIcon size={18} />}
+            </span>
           </button>
 
           <button style={menuActionRowStyle} onClick={() => setSettingsView("pedal")}>
             <span style={menuActionLabelStyle}>Page-turner pedal</span>
             <span style={menuHintStyle}>{pedalOn ? "on" : "off"}</span>
-            <span style={menuChevronStyle}>›</span>
+            <span style={menuChevronStyle}>
+              <ChevronRightIcon size={18} />
+            </span>
           </button>
 
           <button style={menuActionRowStyle} onClick={() => setSettingsView("display")}>
             <span style={menuActionLabelStyle}>Display settings</span>
-            <span style={menuChevronStyle}>›</span>
+            <span style={menuChevronStyle}>
+              <ChevronRightIcon size={18} />
+            </span>
           </button>
         </div>
       )}
@@ -6433,7 +6445,9 @@ export function PdfReader({
       {settingsOpen && chrome && settingsView === "display" && (
         <div style={menuPanelStyle} onClick={(e) => e.stopPropagation()}>
           <button style={menuBackRowStyle} onClick={() => setSettingsView("main")}>
-            <span style={menuChevronStyle}>‹</span>
+            <span style={menuChevronStyle}>
+              <ChevronLeftIcon size={18} />
+            </span>
             <span style={menuActionLabelStyle}>Display settings</span>
           </button>
 
@@ -6603,7 +6617,7 @@ export function PdfReader({
               // annotations choice depend on which button you happened to reach for.
               onClick={() => setExportSheet(true)}
             >
-              {exporting ? `${exporting.done}/${exporting.total}` : "↗"}
+              {exporting ? `${exporting.done}/${exporting.total}` : <ShareIcon size={22} />}
             </button>
           }
         />
@@ -6627,10 +6641,10 @@ export function PdfReader({
             }}
           />
           <button style={toolBtnStyle(false)} onClick={commitText} aria-label="Add text">
-            ✓
+            <CheckIcon />
           </button>
           <button style={toolBtnStyle(false)} onClick={() => setPendingText(null)} aria-label="Cancel text">
-            ✕
+            <CloseIcon />
           </button>
         </div>
       )}
