@@ -53,6 +53,49 @@ export function isCuttable(mark: Mark): mark is InkMark | TapeMark {
   return mark.kind === "ink" || mark.kind === "tape";
 }
 
+/**
+ * How far past the eraser's disc the CENTRELINE has to be cut: by the mark's own half-width.
+ *
+ * WHY THE CENTRELINE IS NOT THE THING BEING ERASED. A cut ends a stroke's polyline, but the
+ * stroke is DRAWN as that polyline swept by a round pen of `width` — `strokeLinecap: "round"`
+ * on every surface — so the ink carries on for another `width / 2` past the last point. Cut
+ * the centreline exactly at the disc and the two survivors' caps each bulge half a width back
+ * INTO the hole the user just watched the eraser open. The visible gap is therefore not the
+ * eraser's diameter but `2·radius − width`, and that subtraction is the whole bug:
+ *
+ *   pen (0.0025 wide, eraser 0.012 across)  →  0.0095 of hole. Looks right; nobody complained.
+ *   highlighter (0.018)                     →  a NEGATIVE gap: the two caps overlap by 0.006,
+ *                                              and because a highlighter is translucent they
+ *                                              composite to a DARKER lens exactly where the
+ *                                              erase happened.
+ *   tape (0.028)                            →  the caps overrun each other by more than the
+ *                                              hole, so nothing at all opens until the drag is
+ *                                              longer than the tape is wide — and then a
+ *                                              width-sized chunk appears at once. That is the
+ *                                              reported "erases by chunk, not by pixel".
+ *
+ * Adding the half-width makes the VISIBLE hole equal the eraser's disc for every tool, which
+ * is what the hover ring has been promising all along, and is the same widening `hitTest`
+ * makes for the same reason: ink is as wide as it is drawn, not as wide as its spine. It also
+ * ends the DEAD ZONE that made a wide mark feel broken from the other side — the old radius
+ * demanded the disc reach the spine, so the outer third of a highlighter and the outer half of
+ * a tape could be rubbed over all day with nothing happening.
+ *
+ * The cost, and it is the right way round: near a stroke's END the cut now takes up to a
+ * half-width of centreline whose ink lay just OUTSIDE the disc — a crescent thinner than half
+ * the stroke is wide, which drawn on its own reads as a blob rather than as stroke. Erring the
+ * other way leaves ink standing inside the eraser's own path, which is what this fixes.
+ *
+ * For a FOUNTAIN stroke the width varies with pressure (`fountain.pressureToWidth` scales this
+ * base by 0.4–1.7), and the radius has to be chosen before the cut positions are known. The
+ * base is used: it under-widens the heaviest part of a stroke by less than the old code
+ * under-widened all of it, and over-widening would eat the thin tapers.
+ */
+function cutRadius(mark: InkMark | TapeMark, radius: number): number {
+  const w = mark.width;
+  return Number.isFinite(w) && w > 0 ? radius + w / 2 : radius;
+}
+
 /** Do the discs come nowhere near this stroke? A cheap box test before the per-segment
  *  arithmetic — an erase drag touches one or two marks on a page that may hold a hundred. */
 function farApart(points: readonly MarkPt[], discs: readonly MarkPt[], radius: number): boolean {
@@ -116,9 +159,13 @@ export function precisionErase(
   const k = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
   const scaled = points.map((p) => ({ x: p.x * k, y: p.y }));
   const scaledDiscs = discs.map((p) => ({ x: p.x * k, y: p.y }));
-  if (farApart(scaled, scaledDiscs, radius)) return null;
+  // The cut reaches a half-width past the disc so the hole that OPENS is the eraser's own
+  // size — see `cutRadius`. Widths are stored against the y axis on every anchor kind, and
+  // the isotropic scaling above leaves y alone, so the two are already in one unit here.
+  const cut = cutRadius(mark, radius);
+  if (farApart(scaled, scaledDiscs, cut)) return null;
 
-  const runs = erasePolyline(scaled, scaledDiscs, radius);
+  const runs = erasePolyline(scaled, scaledDiscs, cut);
   if (runs === null) return null;
   if (runs.length === 0) return [];
 
