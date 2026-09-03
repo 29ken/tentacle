@@ -2539,8 +2539,12 @@ html[data-skin="deep"] .ink-cust-reset.is-idle {
    the phone had, so nothing about the phone changes. */
 html[data-skin="deep"] .ink-cust {
   /* the content column: the rail, the grid and the try-on bar all share it,
-     so they stay edge to edge with each other at any width */
-  --cust-col: clamp(460px, 68vw, 760px);
+     so they stay edge to edge with each other at any width. On a tablet held
+     upright it opens most of the way to the glass so the tiles use the width
+     instead of leaving a moat of sea down each side; the 460 floor still binds
+     below ~560px, so a phone is untouched (landscape tablets get the two-pane
+     split below instead). */
+  --cust-col: clamp(460px, 84vw, 980px);
   /* one option's picture — the tile is built out of this (see .ink-parts) */
   --cust-art: clamp(46px, 7.6vw, 76px);
   --cust-pad: clamp(18px, 2.2vw, 30px);
@@ -2643,6 +2647,71 @@ html[data-skin="deep"] .ink-face-opt img {
   width: 100%;
   max-width: 62px;
   height: auto;
+}
+
+/* IT FILLS A LANDSCAPE TABLET (Ken, 2026-09-03). A single centred column left a
+   13" iPad two thirds sea: ~300px of empty water down each side and a small
+   Inky marooned at the top. Landscape and wide, the sheet becomes the character
+   screen it was always shaped like — Inky big in his own left pane, PINNED so he
+   stays in view while you scroll the options, and every control filling the
+   right pane edge to edge. The header spans the whole top, back at the far left
+   and the purse at the far right, the way a full-bleed screen wants them.
+   Below 900px (phones, and iPad Split View / Slide Over) nothing here applies —
+   they keep the stacked column, now merely widened. Matches the Hatchery's own
+   landscape line (see the door layout) so the two tablet screens agree. */
+@media (min-width: 900px) and (orientation: landscape) {
+  html[data-skin="deep"] .ink-cust {
+    display: grid;
+    grid-template-columns: minmax(320px, 40%) minmax(0, 1fr);
+    align-content: start;
+    column-gap: clamp(20px, 3vw, 56px);
+    padding-inline: var(--cust-pad, 18px);
+    /* the option tiles grow a touch so a wide pane reads as bigger tiles, not a
+       spreadsheet of phone-sized ones (this also enlarges the rail's landmarks,
+       capped at 1.5x the art) */
+    --cust-art: clamp(56px, 6vw, 92px);
+  }
+  /* the header is the full width of the glass, not the old column */
+  html[data-skin="deep"] .ink-cust .sk-collection-top {
+    grid-column: 1 / -1;
+    max-width: none;
+    margin-inline: 0;
+    padding-inline: 0;
+  }
+  /* Inky owns the left pane and stays put while the options scroll past on the
+     right — align-self:start + sticky, spanning the rows the controls make */
+  html[data-skin="deep"] .ink-cust-stage {
+    grid-column: 1;
+    grid-row: 2 / span 99;
+    align-self: start;
+    position: sticky;
+    top: 8px;
+    padding-top: 0;
+  }
+  html[data-skin="deep"] .ink-cust-preview {
+    height: clamp(240px, 46vh, 480px);
+  }
+  /* every control fills the right pane; the shared --cust-col cap is gone here,
+     the pane itself is the width now */
+  html[data-skin="deep"] .ink-cust .ink-tryon,
+  html[data-skin="deep"] .ink-cust .ink-cat-rail,
+  html[data-skin="deep"] .ink-cust .ink-cust-section,
+  html[data-skin="deep"] .ink-cust .den-hint {
+    grid-column: 2;
+    width: auto;
+    max-width: none;
+    margin-inline: 0;
+    padding-inline: 0;
+  }
+  html[data-skin="deep"] .ink-cust-section {
+    padding-bottom: calc(22px + env(safe-area-inset-bottom, 0px));
+  }
+  /* the footnote drops to the foot of the right pane rather than trailing the
+     grid — the tall-screen rule below is height-gated and a landscape tablet is
+     rarely tall enough to trip it, so name it here too */
+  html[data-skin="deep"] .ink-cust .den-hint {
+    margin-top: 6px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
