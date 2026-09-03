@@ -27,6 +27,7 @@ import {
   useMemo,
   useRef,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from "react";
 import type { LayoutSnapshot } from "../annot/anchors.ts";
 import { anchorToPoint, placeAnchored, pointToAnchor, staffSpacePxAt } from "../annot/anchors.ts";
@@ -35,6 +36,7 @@ import { INK_SIMPLIFY_TOLERANCE, simplify, sweepDiscs, toPath } from "../annot/i
 import { PRECISE_ERASE_SCALE, isCuttable, precisionErase } from "../annot/erasePrecise.ts";
 import type { MarkSplice } from "../annot/markDoc.ts";
 import type { EraserMode } from "../annot/StampPalette.tsx";
+import { stampVectorNodes } from "../annot/StampPalette.tsx";
 import {
   INK_WIDTH_STAFF_SPACES,
   PIXEL_INK_SIMPLIFY_TOLERANCE,
@@ -46,16 +48,61 @@ import {
   splitStrokeToPixelInk,
   toMarkUnits,
   toMarkUnitsIso,
+  type DrawnStamp,
   type RenderGeometry,
 } from "./markRender.ts";
 import { fountainOutline, simplifyStroke } from "../annot/fountain.ts";
-import { TAPE_COLOR } from "../annot/exportPdf.ts";
+import { STAMP_ART, STAMP_STROKE_FRACTION, TAPE_COLOR } from "../annot/exportPdf.ts";
 import {
   isPenPointer,
   routePointer,
   secondFingerNavigates,
   type AnnotTool,
 } from "./penRouting.ts";
+
+/** The colour engraved marks are drawn in — a near-black that reads on white staves. */
+const ENGRAVED_MARK_COLOR = "#1a1a1a";
+
+/**
+ * One stamp on the engraved surface, drawn from the SAME `STAMP_ART` the raster reader and the
+ * PDF export use — so a fermata (or any of the general-music glyphs) is identical on a MusicXML
+ * passage and a scanned part. Text abbreviations keep the surface's own weight; the bow signs
+ * and the composite glyphs are line art placed at `fontPx` (this stamp's size in host pixels).
+ */
+function renderEngravedStamp(d: DrawnStamp): ReactNode {
+  const art = STAMP_ART[d.symbol];
+  if (!art) return null;
+  if (art.kind === "text") {
+    return (
+      <text
+        key={d.id}
+        x={d.x}
+        y={d.y}
+        fontSize={d.fontPx}
+        textAnchor="middle"
+        dominantBaseline="middle"
+        fill={ENGRAVED_MARK_COLOR}
+        style={{ fontWeight: 600 }}
+      >
+        {art.text}
+      </text>
+    );
+  }
+  if (art.kind === "poly") {
+    return (
+      <polyline
+        key={d.id}
+        points={art.points.map((p) => `${d.x + p.x * d.fontPx},${d.y + p.y * d.fontPx}`).join(" ")}
+        fill="none"
+        stroke={ENGRAVED_MARK_COLOR}
+        strokeWidth={d.fontPx * STAMP_STROKE_FRACTION}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    );
+  }
+  return <g key={d.id}>{stampVectorNodes(art, d.x, d.y, d.fontPx, ENGRAVED_MARK_COLOR, d.id)}</g>;
+}
 
 interface MarkOverlayProps {
   marks: readonly Mark[];
@@ -960,18 +1007,7 @@ export function MarkOverlay({
           />
           )
         ) : d.kind === "stamp" ? (
-          <text
-            key={d.id}
-            x={d.x}
-            y={d.y}
-            fontSize={d.fontPx}
-            textAnchor="middle"
-            dominantBaseline="middle"
-            fill="#1a1a1a"
-            style={{ fontWeight: 600 }}
-          >
-            {d.glyph}
-          </text>
+          renderEngravedStamp(d)
         ) : (
           <text key={d.id} x={d.x} y={d.y} fontSize={d.fontPx} fill="#1a1a1a">
             {d.text}

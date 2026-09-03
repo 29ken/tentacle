@@ -19,54 +19,19 @@
  * assuming. Output is always HOST pixels — page-local coordinates with the page's origin
  * added — because that is the one space the overlay element lives in.
  *
- * WHY GLYPHS ARE TEXT, NOT A FONT OR IMAGES: the violin palette in `types.ts` is 23 symbols,
- * of which the bowings are the only ones that are not literally digits or letters. Shipping a
- * music font (or 23 SVGs) to draw "3" and "sul G" would add a load-time cost and a licence
- * question for no legibility gain, and the two bow signs have adequate Unicode forms that
- * every iOS system font carries. If a real player says the glyphs read wrong, this table is
- * the one place to change — which is why it is a table.
+ * WHY THE GLYPH IS NOT RESOLVED HERE: a stamp used to print a per-symbol string from a table in
+ * this module, but that table drifted from the one the raster reader and the PDF exporter draw
+ * from (`exportPdf.STAMP_ART`) — the bow signs were Unicode here and hand-drawn vector art there.
+ * Now the resolved `DrawnStamp` carries only the `symbol`, and the overlay reads its form from the
+ * single `STAMP_ART` table, so the fermata a player stamps on an engraved passage is byte-for-byte
+ * the one on a scanned part. This module stays free of `exportPdf` (its Capacitor/pdf weight must
+ * not reach the pointer path); the overlay, which already imports `exportPdf`, does the lookup.
  */
 import type { InkMark, Mark, MarkPt, StampSymbol } from "../annot/types.ts";
 import type { ScreenPoint } from "../annot/anchors.ts";
 import { staffSpacePxAt } from "../annot/anchors.ts";
 import { hitTest, toPath } from "../annot/inkGeom.ts";
 import { fountainOutline } from "../annot/fountain.ts";
-
-/**
- * What each palette symbol prints.
- *
- * Fingerings and positions print as the bare numeral, which is how they appear in every
- * edition — a violinist reads a small "3" above a note as a finger and a circled or
- * roman-ish numeral by the staff as a position, from context, not from decoration. Positions
- * use roman numerals for exactly that reason: it is the printed convention that distinguishes
- * "third position" from "third finger" without a label.
- */
-export const STAMP_GLYPHS: Record<StampSymbol, string> = {
-  finger0: "0",
-  finger1: "1",
-  finger2: "2",
-  finger3: "3",
-  finger4: "4",
-  pos1: "I",
-  pos2: "II",
-  pos3: "III",
-  pos4: "IV",
-  pos5: "V",
-  pos6: "VI",
-  pos7: "VII",
-  // U+2293 / U+2228: the standard down-bow (frog) and up-bow (tip) signs.
-  bowDown: "⊓",
-  bowUp: "∨",
-  bowTip: "pt.",
-  bowFrog: "fr.",
-  bowWhole: "W.B.",
-  bowUpper: "U.H.",
-  bowLower: "L.H.",
-  sulG: "sul G",
-  sulD: "sul D",
-  sulA: "sul A",
-  sulE: "sul E",
-};
 
 /**
  * Stamp glyph size, in STAFF SPACES.
@@ -164,7 +129,8 @@ export interface DrawnStamp {
   page: number;
   x: number;
   y: number;
-  glyph: string;
+  /** The palette symbol; the overlay resolves its drawn form from `exportPdf.STAMP_ART`. */
+  symbol: StampSymbol;
   fontPx: number;
 }
 
@@ -305,7 +271,7 @@ export function drawMarks(
         page: point.page,
         x: p.x,
         y: p.y,
-        glyph: STAMP_GLYPHS[item.symbol] ?? "?",
+        symbol: item.symbol,
         // `p.scaleX` IS this page's staff space for an engraved (`px`) anchor — which every stamp
         // has (`pointToAnchor(..., "note")` never returns a pixel anchor) — so this is the scalar
         // `staffSpacePx` on the normal reader and the page's own value on the per-page one.

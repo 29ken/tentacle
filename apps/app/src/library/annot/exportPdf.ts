@@ -410,9 +410,39 @@ export function stampSizePx(box: PageBox): number {
  * Unit box is -0.5..0.5 on both axes with y DOWN, matching both SVG and canvas, so a
  * caller draws it by scaling to `stampSizePx` and translating to the anchor point.
  */
+/** A circle in the stamp's unit box: centre + radius, all in the -0.5..0.5 space. */
+export interface StampDisc {
+  x: number;
+  y: number;
+  r: number;
+}
+
 export type StampArt =
+  /** A short abbreviation set in the mark font (dynamics, Italian terms). ASCII only —
+   *  `exportPdf.test` pins that, because a Unicode musical glyph tofus in a UI font. */
   | { kind: "text"; text: string }
-  | { kind: "poly"; points: MarkPt[] };
+  /** A single open polyline — the two bow signs, kept as their own kind for the test that
+   *  guards "bow direction is drawn as geometry, never as a font glyph". */
+  | { kind: "poly"; points: MarkPt[] }
+  /**
+   * A composite line drawing — the general primitive behind the articulation, ornament and
+   * navigation glyphs, drawn identically in SVG (`stampVectorNodes`) and on canvas
+   * (`drawStamp`) so a fermata reads the same on the palette button, the marked page and the
+   * exported PDF. Every field is optional and painted in this order (strokes, fills, discs,
+   * rings), so a glyph declares only the parts it uses:
+   *   strokes — open polylines, stroked (accent, tenuto, mordent, caesura…);
+   *   fills   — closed polygons, filled (the staccatissimo wedge);
+   *   discs   — filled circles (the staccato dot, the fermata's eye, segno's dots);
+   *   rings   — stroked circles (a natural harmonic, the coda circle).
+   * Coordinates share the bow signs' unit box: -0.5..0.5 on both axes, y DOWN.
+   */
+  | {
+      kind: "vector";
+      strokes?: MarkPt[][];
+      fills?: MarkPt[][];
+      discs?: StampDisc[];
+      rings?: StampDisc[];
+    };
 
 /**
  * The drawn form of every symbol in the palette.
@@ -427,6 +457,14 @@ export type StampArt =
  *     frog/tallone, WB/UH/LH = whole/upper-half/lower-half bow);
  *   - string indications are written out as `sul G` rather than reduced to a numeral,
  *     because numerals are already spent on position above.
+ *
+ * THE SECOND BLOCK — dynamics, articulations, ornaments, expression and navigation — is the
+ * general music vocabulary a player expects from forScore/Newzik, added because the violin
+ * set alone was too thin to mark a real part. Dynamics and Italian terms are `text` (they
+ * ARE letters); the articulation/ornament/navigation glyphs that are NOT letters are drawn as
+ * `vector` line art, for the same reason the bow signs are — their Unicode forms tofu in a UI
+ * font, and a hand-drawn form reads correctly at button size and burns into the PDF cleanly.
+ * The unit box is -0.5..0.5 on both axes with y DOWN, so a caller scales by the stamp size.
  */
 export const STAMP_ART: Record<StampSymbol, StampArt> = {
   finger0: { kind: "text", text: "0" },
@@ -473,6 +511,191 @@ export const STAMP_ART: Record<StampSymbol, StampArt> = {
   sulD: { kind: "text", text: "sul D" },
   sulA: { kind: "text", text: "sul A" },
   sulE: { kind: "text", text: "sul E" },
+
+  // --- Dynamics: levels, then the sudden/accented ones. All literally letters. ---
+  dynPPP: { kind: "text", text: "ppp" },
+  dynPP: { kind: "text", text: "pp" },
+  dynP: { kind: "text", text: "p" },
+  dynMP: { kind: "text", text: "mp" },
+  dynMF: { kind: "text", text: "mf" },
+  dynF: { kind: "text", text: "f" },
+  dynFF: { kind: "text", text: "ff" },
+  dynFFF: { kind: "text", text: "fff" },
+  dynFP: { kind: "text", text: "fp" },
+  dynSF: { kind: "text", text: "sf" },
+  dynSFZ: { kind: "text", text: "sfz" },
+  dynFZ: { kind: "text", text: "fz" },
+
+  // --- Articulation. Non-letter marks, so line art. ---
+  // Staccato: a single dot on the note.
+  artStaccato: { kind: "vector", discs: [{ x: 0, y: 0, r: 0.13 }] },
+  // Staccatissimo: a narrow filled wedge, apex down.
+  artStaccatiss: {
+    kind: "vector",
+    fills: [[{ x: -0.11, y: -0.26 }, { x: 0.11, y: -0.26 }, { x: 0, y: 0.28 }]],
+  },
+  // Accent: an open ">", apex to the right.
+  artAccent: { kind: "vector", strokes: [[{ x: -0.34, y: -0.3 }, { x: 0.34, y: 0 }, { x: -0.34, y: 0.3 }]] },
+  // Marcato: the "roof", apex up, open at the bottom.
+  artMarcato: { kind: "vector", strokes: [[{ x: -0.3, y: 0.26 }, { x: 0, y: -0.3 }, { x: 0.3, y: 0.26 }]] },
+  // Tenuto: a short, deliberate horizontal bar.
+  artTenuto: { kind: "vector", strokes: [[{ x: -0.34, y: 0 }, { x: 0.34, y: 0 }]] },
+  // Fermata: a dome (upper semicircle sampled as a polyline) over its eye.
+  artFermata: {
+    kind: "vector",
+    strokes: [
+      [
+        { x: -0.36, y: 0.12 },
+        { x: -0.333, y: -0.018 },
+        { x: -0.255, y: -0.135 },
+        { x: -0.138, y: -0.213 },
+        { x: 0, y: -0.24 },
+        { x: 0.138, y: -0.213 },
+        { x: 0.255, y: -0.135 },
+        { x: 0.333, y: -0.018 },
+        { x: 0.36, y: 0.12 },
+      ],
+    ],
+    discs: [{ x: 0, y: 0, r: 0.07 }],
+  },
+
+  // --- Ornaments. "tr" is a letter pair; the rest are drawn. ---
+  ornTrill: { kind: "text", text: "tr" },
+  // Mordent: a two-tooth zigzag, teeth pointing up.
+  ornMordent: {
+    kind: "vector",
+    strokes: [
+      [
+        { x: -0.4, y: 0.05 },
+        { x: -0.2, y: -0.17 },
+        { x: 0, y: 0.05 },
+        { x: 0.2, y: -0.17 },
+        { x: 0.4, y: 0.05 },
+      ],
+    ],
+  },
+  // Lower mordent: the same zigzag with a vertical stroke through it.
+  ornMordentLow: {
+    kind: "vector",
+    strokes: [
+      [
+        { x: -0.4, y: 0.05 },
+        { x: -0.2, y: -0.17 },
+        { x: 0, y: 0.05 },
+        { x: 0.2, y: -0.17 },
+        { x: 0.4, y: 0.05 },
+      ],
+      [{ x: 0, y: -0.32 }, { x: 0, y: 0.26 }],
+    ],
+  },
+  // Turn (gruppetto): a horizontal S.
+  ornTurn: {
+    kind: "vector",
+    strokes: [
+      [
+        { x: -0.42, y: 0.06 },
+        { x: -0.34, y: -0.08 },
+        { x: -0.2, y: -0.16 },
+        { x: -0.06, y: -0.1 },
+        { x: 0, y: 0 },
+        { x: 0.06, y: 0.1 },
+        { x: 0.2, y: 0.16 },
+        { x: 0.34, y: 0.08 },
+        { x: 0.42, y: -0.06 },
+      ],
+    ],
+  },
+
+  // --- Technique. ---
+  techPizz: { kind: "text", text: "pizz." },
+  techArco: { kind: "text", text: "arco" },
+  // Natural harmonic: a small open circle.
+  techHarmonic: { kind: "vector", rings: [{ x: 0, y: 0, r: 0.26 }] },
+  // Left-hand pizzicato: the "+".
+  techLHPizz: {
+    kind: "vector",
+    strokes: [
+      [{ x: -0.3, y: 0 }, { x: 0.3, y: 0 }],
+      [{ x: 0, y: -0.3 }, { x: 0, y: 0.3 }],
+    ],
+  },
+
+  // --- Expression: tempo, shape and character, all Italian terms. ---
+  exprRit: { kind: "text", text: "rit." },
+  exprRall: { kind: "text", text: "rall." },
+  exprAccel: { kind: "text", text: "accel." },
+  exprATempo: { kind: "text", text: "a tempo" },
+  exprRubato: { kind: "text", text: "rubato" },
+  exprCresc: { kind: "text", text: "cresc." },
+  exprDim: { kind: "text", text: "dim." },
+  exprPoco: { kind: "text", text: "poco" },
+  exprMolto: { kind: "text", text: "molto" },
+  exprDolce: { kind: "text", text: "dolce" },
+  exprEspr: { kind: "text", text: "espr." },
+  exprLegato: { kind: "text", text: "legato" },
+  exprSim: { kind: "text", text: "sim." },
+  exprSempre: { kind: "text", text: "sempre" },
+  exprSub: { kind: "text", text: "sub." },
+
+  // --- Navigation. The segno and coda are drawn; the rest are the printed words. ---
+  // Segno: an S-body with a slash and two dots in opposite corners.
+  navSegno: {
+    kind: "vector",
+    strokes: [
+      [
+        { x: 0.12, y: -0.3 },
+        { x: -0.04, y: -0.34 },
+        { x: -0.14, y: -0.22 },
+        { x: -0.02, y: -0.08 },
+        { x: 0.1, y: 0.06 },
+        { x: 0.14, y: 0.2 },
+        { x: 0.02, y: 0.32 },
+        { x: -0.14, y: 0.3 },
+      ],
+      [{ x: -0.28, y: 0.3 }, { x: 0.28, y: -0.3 }],
+    ],
+    discs: [
+      { x: 0.24, y: -0.18, r: 0.05 },
+      { x: -0.24, y: 0.18, r: 0.05 },
+    ],
+  },
+  // Coda: a circle with a full-height cross through it.
+  navCoda: {
+    kind: "vector",
+    rings: [{ x: 0, y: 0, r: 0.24 }],
+    strokes: [
+      [{ x: 0, y: -0.42 }, { x: 0, y: 0.42 }],
+      [{ x: -0.42, y: 0 }, { x: 0.42, y: 0 }],
+    ],
+  },
+  navToCoda: { kind: "text", text: "To Coda" },
+  navDC: { kind: "text", text: "D.C." },
+  navDS: { kind: "text", text: "D.S." },
+  navFine: { kind: "text", text: "Fine" },
+  navOttavaUp: { kind: "text", text: "8va" },
+  navOttavaDown: { kind: "text", text: "8vb" },
+  // Breath mark: a comma near the top of the staff.
+  navBreath: {
+    kind: "vector",
+    strokes: [
+      [
+        { x: 0.1, y: -0.26 },
+        { x: 0.14, y: -0.14 },
+        { x: 0.08, y: -0.02 },
+        { x: -0.04, y: 0.1 },
+        { x: -0.14, y: 0.2 },
+      ],
+    ],
+  },
+  // Caesura: two parallel slashes — the "railroad tracks".
+  navCaesura: {
+    kind: "vector",
+    strokes: [
+      [{ x: -0.16, y: 0.28 }, { x: 0.04, y: -0.28 }],
+      [{ x: 0.06, y: 0.28 }, { x: 0.26, y: -0.28 }],
+    ],
+  },
+  navGP: { kind: "text", text: "G.P." },
 };
 
 /**
@@ -712,18 +935,59 @@ function drawStamp(ctx: ExportCtx, symbol: StampSymbol, box: PageBox, at: MarkPt
     return;
   }
 
+  const width = Math.max(1, size * STAMP_STROKE_FRACTION);
   ctx.strokeStyle = MARK_INK_COLOR;
-  ctx.lineWidth = Math.max(1, size * STAMP_STROKE_FRACTION);
+  ctx.fillStyle = MARK_INK_COLOR;
+  ctx.lineWidth = width;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
+
+  if (art.kind === "poly") {
+    strokePolyPx(ctx, art.points, at, size, false);
+    return;
+  }
+
+  // vector: strokes, then fills, then discs, then rings — the same order the SVG helper paints.
+  for (const s of art.strokes ?? []) strokePolyPx(ctx, s, at, size, false);
+  for (const f of art.fills ?? []) {
+    strokePolyPx(ctx, f, at, size, true);
+    ctx.fill();
+  }
+  // Circles are drawn as polygons because `ExportCtx` deliberately omits `arc` (it is a
+  // minimal, fakeable surface); a 28-gon is round at any stamp size the reader uses.
+  for (const d of art.discs ?? []) {
+    strokePolyPx(ctx, discPoly(d), at, size, true);
+    ctx.fill();
+  }
+  for (const rg of art.rings ?? []) {
+    strokePolyPx(ctx, discPoly(rg), at, size, true);
+    ctx.stroke();
+  }
+}
+
+/** A circle in the unit box, approximated as a closed polygon (see `drawStamp`). */
+function discPoly(d: StampDisc, segments = 28): MarkPt[] {
+  const pts: MarkPt[] = [];
+  for (let i = 0; i < segments; i++) {
+    const a = (i / segments) * Math.PI * 2;
+    pts.push({ x: d.x + Math.cos(a) * d.r, y: d.y + Math.sin(a) * d.r });
+  }
+  return pts;
+}
+
+/** Move/line a unit-box polyline into a path at the anchor, scaled by the stamp size. `close`
+ *  begins the path so the caller can `fill()` (a polygon) or `stroke()` (a ring); an open
+ *  stroke is emitted directly here. */
+function strokePolyPx(ctx: ExportCtx, pts: MarkPt[], at: MarkPt, size: number, close: boolean): void {
   ctx.beginPath();
-  art.points.forEach((p, i) => {
+  pts.forEach((p, i) => {
     const x = at.x + p.x * size;
     const y = at.y + p.y * size;
     if (i === 0) ctx.moveTo(x, y);
     else ctx.lineTo(x, y);
   });
-  ctx.stroke();
+  if (close) ctx.closePath();
+  else ctx.stroke();
 }
 
 function drawText(ctx: ExportCtx, mark: TextMark, box: PageBox): void {

@@ -415,6 +415,34 @@ describe("STAMP_ART", () => {
     }
   });
 
+  it("keeps every vector glyph — strokes, fills and circles — inside the unit box", () => {
+    let vectorCount = 0;
+    for (const art of Object.values(STAMP_ART)) {
+      if (art.kind !== "vector") continue;
+      vectorCount++;
+      // A vector must actually draw something, or its button is a blank tap target.
+      const parts =
+        (art.strokes?.length ?? 0) + (art.fills?.length ?? 0) + (art.discs?.length ?? 0) + (art.rings?.length ?? 0);
+      expect(parts).toBeGreaterThan(0);
+      for (const poly of [...(art.strokes ?? []), ...(art.fills ?? [])]) {
+        expect(poly.length).toBeGreaterThanOrEqual(2);
+        for (const p of poly) {
+          expect(Math.abs(p.x)).toBeLessThanOrEqual(0.5);
+          expect(Math.abs(p.y)).toBeLessThanOrEqual(0.5);
+        }
+      }
+      // A circle's rim must also stay inside the box (centre ± radius).
+      for (const c of [...(art.discs ?? []), ...(art.rings ?? [])]) {
+        expect(c.r).toBeGreaterThan(0);
+        expect(Math.abs(c.x) + c.r).toBeLessThanOrEqual(0.5);
+        expect(Math.abs(c.y) + c.r).toBeLessThanOrEqual(0.5);
+      }
+    }
+    // Guard against the table silently losing all vector art (e.g. a bad merge) — the general
+    // articulation/ornament/navigation glyphs are the point of the second tier.
+    expect(vectorCount).toBeGreaterThan(10);
+  });
+
   it("distinguishes fingerings from positions", () => {
     expect(STAMP_ART.finger3).toEqual({ kind: "text", text: "3" });
     expect(STAMP_ART.pos3).toEqual({ kind: "text", text: "III" });
