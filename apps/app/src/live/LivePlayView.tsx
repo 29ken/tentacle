@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { comboState, isCleanRun, ON_FIRE_AT } from "./combo.ts";
+import { FlameIcon, SparklesIcon } from "../ui/icons.tsx";
 import { type Improvement } from "../scoring/improvement.ts";
 import { ImprovementLine } from "../scoring/ImprovementLine.tsx";
 import { type RhythmSummary } from "./liveMetrics.ts";
@@ -155,7 +156,7 @@ export function LivePlayView({
           key={combo.onFire ? "fire" : "combo"}
         >
           <span className="combo-flame" aria-hidden="true">
-            {combo.onFire ? "🔥" : "✨"}
+            {combo.onFire ? <FlameIcon size={20} filled /> : <SparklesIcon size={20} />}
           </span>
           <span className="combo-count">{combo.current}</span>
           <span className="combo-label">
@@ -240,7 +241,11 @@ export function LivePlayView({
             {live.rhythm && <> &nbsp;·&nbsp; {rhythmLabel(live.rhythm, plainWords)}</>}
             {live.partial && <> &nbsp;·&nbsp; stopped early</>}
             {combo.best >= ON_FIRE_AT && !cleanRun && (
-              <> &nbsp;·&nbsp; best streak {combo.best} 🔥</>
+              <>
+                {" "}
+                &nbsp;·&nbsp; best streak {combo.best}{" "}
+                <FlameIcon size={14} filled style={{ verticalAlign: "-2px" }} />
+              </>
             )}
             {live.tone && (
               <>
