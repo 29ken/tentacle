@@ -452,6 +452,79 @@ export function MuteIcon({ filled, ...p }: IconProps) {
   );
 }
 
+/** Double-headed vertical arrow — pages turn up and down. */
+export function ArrowsVerticalIcon(p: IconProps) {
+  return (
+    <Icon {...p}>
+      <path d="M12 4.5v15M8.5 8 12 4.5 15.5 8M8.5 16l3.5 3.5 3.5-3.5" />
+    </Icon>
+  );
+}
+
+/** Double-headed horizontal arrow — pages turn left and right. */
+export function ArrowsHorizontalIcon(p: IconProps) {
+  return (
+    <Icon {...p}>
+      <path d="M4.5 12h15M8 8.5 4.5 12 8 15.5M16 8.5l3.5 3.5-3.5 3.5" />
+    </Icon>
+  );
+}
+
+/** Arrow to the top-right — this row leaves the app (a download, an external link). */
+export function ArrowUpRightIcon(p: IconProps) {
+  return (
+    <Icon {...p}>
+      <path d="M7 17 17 7M9.5 7H17v7.5" />
+    </Icon>
+  );
+}
+
+export function PlusIcon(p: IconProps) {
+  return (
+    <Icon {...p}>
+      <path d="M12 5.5v13M5.5 12h13" />
+    </Icon>
+  );
+}
+
+export function MinusIcon(p: IconProps) {
+  return (
+    <Icon {...p}>
+      <path d="M5.5 12h13" />
+    </Icon>
+  );
+}
+
+/** Transport stop — a solid rounded square. */
+export function StopIcon(p: IconProps) {
+  return (
+    <Icon {...p}>
+      <rect x="6.5" y="6.5" width="11" height="11" rx="2.2" {...solid} />
+    </Icon>
+  );
+}
+
+/** Transport record — a ring with the solid dot inside. */
+export function RecordIcon(p: IconProps) {
+  return (
+    <Icon {...p}>
+      <circle cx="12" cy="12" r="8.5" />
+      <circle cx="12" cy="12" r="4.2" {...solid} />
+    </Icon>
+  );
+}
+
+/** A bin with its lid lifted — delete. */
+export function TrashIcon({ filled, ...p }: IconProps) {
+  return (
+    <Icon {...p}>
+      <path d="M6 7.5l.9 11.7a1.5 1.5 0 0 0 1.5 1.3h7.2a1.5 1.5 0 0 0 1.5-1.3L18 7.5z" {...tint(filled)} />
+      <path d="M4 7.5h16M9.5 7.5V5.2a1.2 1.2 0 0 1 1.2-1.2h2.6a1.2 1.2 0 0 1 1.2 1.2v2.3" />
+      <path d="M10 11.5v5.5M14 11.5v5.5" />
+    </Icon>
+  );
+}
+
 /** Box-with-up-arrow: share / export / save out. */
 export function ShareIcon({ filled, ...p }: IconProps) {
   return (
