@@ -159,8 +159,25 @@ export const CHEEK_PARTS: PartOption[] = [
  * right), so centring the FILE wore the band 0.17 short on his right. The
  * shift is applied as a fraction of the drawn width, so the size dial scales
  * it with the art instead of re-uncentring it.
+ *
+ * SOME SPRITES ARE CUT OPEN, 2026-09-03 (Ken: "I can see the actual back side
+ * of the hat"). Several hats were generated as EMPTY product shots — drawn
+ * from an angle that shows the interior a head would fill. No seat number can
+ * hide paint, so the visible interior is cut out of the sprite itself and his
+ * own dome shows through the opening, which is what a worn hat looks like:
+ * mushroom lost its gill underside, santa the shadowed crescent inside its fur
+ * band, metronome its saddle's inner face. The picker tile keeps the intact
+ * product art via `pt-thumb-hat-*` — only the WORN sprite is cut. The same
+ * was tried and REJECTED for nautilus: its drawn opening sits so high in the
+ * sprite that at any wearable seat the hole shows background, not head —
+ * that art (with bandana, earmuffs, headphones, diver, beret, the eyepatch
+ * strap) needs regenerating from a worn viewpoint, not more numbers.
+ *
+ * `hy` squashes the drawn height (seat held still): the bandana is drawn on a
+ * TALLER head than his, and flattening it 15% reads wrapped rather than
+ * ballooned. Interim until that art is regenerated.
  */
-const HATS: Record<string, { name: string; w: number; bottom: number; cx?: number }> = {
+const HATS: Record<string, { name: string; w: number; bottom: number; cx?: number; hy?: number }> = {
   beanie: { name: "Beanie", w: 0.64, bottom: 0.345 },
   tophat: { name: "Top hat", w: 0.64, bottom: 0.315 },
   crown: { name: "Crown", w: 0.54, bottom: 0.28 },
@@ -171,8 +188,8 @@ const HATS: Record<string, { name: string; w: number; bottom: number; cx?: numbe
   flower: { name: "Flower", w: 0.24, bottom: 0.255 },
   straw: { name: "Sun hat", w: 0.66, bottom: 0.3 },
   // the lowest seat of all: the band's own bottom edge rises toward the knot,
-  // so it clears the eyes at 0.365 where a straight-edged hat could not
-  bandana: { name: "Bandana", w: 0.67, bottom: 0.365 },
+  // so it clears the eyes down here where a straight-edged hat could not
+  bandana: { name: "Bandana", w: 0.67, bottom: 0.36, hy: 0.85 },
   bow: { name: "Bow", w: 0.3, bottom: 0.245 },
   visor: { name: "Visor", w: 0.66, bottom: 0.34 },
   cap: { name: "Cap", w: 0.66, bottom: 0.335 },
@@ -184,11 +201,11 @@ const HATS: Record<string, { name: string; w: number; bottom: number; cx?: numbe
   ushanka: { name: "Ushanka", w: 0.66, bottom: 0.33 },
   chef: { name: "Chef's hat", w: 0.5, bottom: 0.3 },
   finhat: { name: "Shark fin", w: 0.4, bottom: 0.28 },
-  mushroom: { name: "Mushroom cap", w: 0.74, bottom: 0.35 },
+  mushroom: { name: "Mushroom cap", w: 0.76, bottom: 0.37 },
   wizard: { name: "Wizard hat", w: 0.64, bottom: 0.325 },
   cowboy: { name: "Cowboy hat", w: 0.66, bottom: 0.315 },
   mortarboard: { name: "Mortarboard", w: 0.64, bottom: 0.3 },
-  santa: { name: "Santa hat", w: 0.62, bottom: 0.335, cx: 0.42 },
+  santa: { name: "Santa hat", w: 0.66, bottom: 0.37, cx: 0.42 },
   tricorn: { name: "Tricorn", w: 0.68, bottom: 0.32 },
   antlers: { name: "Antlers", w: 0.68, bottom: 0.315 },
   laurel: { name: "Laurel", w: 0.62, bottom: 0.315 },
@@ -200,7 +217,7 @@ const HATS: Record<string, { name: string; w: number; bottom: number; cx?: numbe
   anemone: { name: "Anemone", w: 0.64, bottom: 0.325, cx: 0.53 },
   wig: { name: "Maestro wig", w: 0.72, bottom: 0.36 },
   jellyhat: { name: "Jelly crown", w: 0.62, bottom: 0.345 },
-  metronome: { name: "Metronome", w: 0.34, bottom: 0.25 },
+  metronome: { name: "Metronome", w: 0.44, bottom: 0.315 },
   diver: { name: "Diving helm", w: 0.66, bottom: 0.36 },
 };
 
@@ -443,6 +460,8 @@ export interface PartLayer {
   w: number;
   /** "bottom" hangs the part off its lower edge, so hats sit ON the dome. */
   anchor: "center" | "bottom";
+  /** Flattens art drawn on a taller head than his; the anchor point holds. */
+  squashY?: number;
 }
 
 function has(list: PartOption[], id: string | null | undefined): boolean {
@@ -585,6 +604,7 @@ export function faceLayers(f: Face): PartLayer[] {
       y: h.bottom,
       w,
       anchor: "bottom",
+      ...(h.hy ? { squashY: h.hy } : {}),
     });
   }
   return out;
