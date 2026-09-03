@@ -4,8 +4,9 @@
  *
  * WHY IT IS SHARED. `PdfReader` marks a raster scan and `ScoreView` marks engraved notation;
  * their anchors, their coordinate spaces and their storage are entirely different, and the
- * marks they produce are different objects. What is IDENTICAL is the vocabulary — the same 23
- * violin symbols, the same pen/highlighter/eraser, the same undo — and the muscle memory that
+ * marks they produce are different objects. What is IDENTICAL is the vocabulary — the same stamp
+ * set (violin marks plus the general-music glyphs), the same pen/highlighter/eraser, the same
+ * undo — and the muscle memory that
  * goes with it. A player who learns where the down-bow button is on a scan must find it in the
  * same place on a MusicXML piece, so the bar is written once and mounted twice rather than
  * being convergently evolved in two files.
@@ -30,15 +31,23 @@
  *     marked, since that is where a page's music runs out. A corner park folds the bar down to
  *     the one armed tool, Apple's Markup answer to "I need the whole page and one pen".
  *   - The stamp grid opens as a PANEL over the sheet and closes on pick. A permanently visible
- *     23-symbol grid would eat a third of the screen; a nested menu would cost two taps per
+ *     grid of this many symbols would eat the screen; a nested menu would cost two taps per
  *     mark. One tap to open, one to pick, and the bar remembers the pick so a run of the same
- *     fingering is one tap each.
+ *     fingering is one tap each. The panel scrolls, and the symbols are sectioned so the eye
+ *     jumps to "Dynamics" or "Navigation" rather than scanning a wall of glyphs.
  *
  * Per project policy this is functional chrome, not decorative: no animation, no theming beyond
  * what is needed for the marks to read against a white page and a grey reader background.
  */
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { MARK_FONT_FAMILY, PEN_COLOR, STAMP_ART, STAMP_STROKE_FRACTION, TAPE_COLOR } from "./exportPdf.ts";
+import {
+  MARK_FONT_FAMILY,
+  PEN_COLOR,
+  STAMP_ART,
+  STAMP_STROKE_FRACTION,
+  TAPE_COLOR,
+  type StampArt,
+} from "./exportPdf.ts";
 import type { StampSymbol } from "./types.ts";
 import { type AnnotTool } from "../layout/penRouting.ts";
 import {
@@ -140,6 +149,49 @@ export const STAMP_SECTIONS: {
   {
     section: "Strings",
     groups: [{ label: "String", symbols: ["sulG", "sulD", "sulA", "sulE"] }],
+  },
+  // The general-music tier. Ordered the way a part is read: how loud, how attacked, decorated,
+  // played, shaped, then where to jump. Within a group, the common ones lead.
+  {
+    section: "Dynamics",
+    groups: [
+      { label: "Level", symbols: ["dynPPP", "dynPP", "dynP", "dynMP", "dynMF", "dynF", "dynFF", "dynFFF"] },
+      { label: "Accented", symbols: ["dynFP", "dynSF", "dynSFZ", "dynFZ"] },
+    ],
+  },
+  {
+    section: "Articulation",
+    groups: [
+      { label: "Attack", symbols: ["artStaccato", "artStaccatiss", "artAccent", "artMarcato", "artTenuto"] },
+      { label: "Held", symbols: ["artFermata"] },
+    ],
+  },
+  {
+    section: "Ornaments",
+    groups: [{ label: "Ornament", symbols: ["ornTrill", "ornMordent", "ornMordentLow", "ornTurn"] }],
+  },
+  {
+    section: "Technique",
+    groups: [
+      { label: "Bow", symbols: ["techPizz", "techArco"] },
+      { label: "Left hand", symbols: ["techHarmonic", "techLHPizz"] },
+    ],
+  },
+  {
+    section: "Expression",
+    groups: [
+      { label: "Tempo", symbols: ["exprRit", "exprRall", "exprAccel", "exprATempo", "exprRubato"] },
+      { label: "Shape", symbols: ["exprCresc", "exprDim", "exprPoco", "exprMolto"] },
+      { label: "Character", symbols: ["exprDolce", "exprEspr", "exprLegato", "exprSim", "exprSempre", "exprSub"] },
+    ],
+  },
+  {
+    section: "Navigation",
+    groups: [
+      { label: "Repeats", symbols: ["navSegno", "navCoda", "navToCoda", "navDC", "navDS", "navFine"] },
+      { label: "Register", symbols: ["navOttavaUp", "navOttavaDown"] },
+      { label: "Pauses", symbols: ["navBreath", "navCaesura", "navGP"] },
+    ],
   },
 ];
 
@@ -705,6 +757,75 @@ export function StampPalette({
 }
 
 /**
+ * Font size for a text stamp, in unit-box fractions, chosen so the whole label sits inside the
+ * button's viewBox — an outer `<svg>` clips at its edges, so "a tempo" and "sempre" have to be
+ * set smaller than "3" or they lose their ends. The single digit stays large; the tiers shrink
+ * as the abbreviation lengthens.
+ */
+function stampTextFontSize(len: number): number {
+  if (len <= 1) return 0.8;
+  if (len <= 2) return 0.5;
+  if (len <= 3) return 0.42;
+  if (len <= 4) return 0.34;
+  if (len <= 6) return 0.26;
+  return 0.2;
+}
+
+/**
+ * The SVG elements for a `vector` stamp — the shared renderer behind the palette button, the
+ * marked page (`PdfReader`) and the engraved overlay (`MarkOverlay`), so every surface draws
+ * the identical fermata. `ox`/`oy`/`scale` place and size the unit-box art in the caller's own
+ * coordinate space; `color` is a concrete colour on the page or `"currentColor"` on a button
+ * that tints on selection. Painted strokes → fills → discs → rings, matching the canvas order.
+ */
+export function stampVectorNodes(
+  art: Extract<StampArt, { kind: "vector" }>,
+  ox: number,
+  oy: number,
+  scale: number,
+  color: string,
+  keyPrefix: string,
+): ReactNode[] {
+  const pts = (poly: { x: number; y: number }[]): string =>
+    poly.map((p) => `${ox + p.x * scale},${oy + p.y * scale}`).join(" ");
+  const strokeW = STAMP_STROKE_FRACTION * scale;
+  const nodes: ReactNode[] = [];
+  (art.strokes ?? []).forEach((s, i) =>
+    nodes.push(
+      <polyline
+        key={`${keyPrefix}s${i}`}
+        points={pts(s)}
+        fill="none"
+        stroke={color}
+        strokeWidth={strokeW}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />,
+    ),
+  );
+  (art.fills ?? []).forEach((f, i) =>
+    nodes.push(<polygon key={`${keyPrefix}f${i}`} points={pts(f)} fill={color} stroke="none" />),
+  );
+  (art.discs ?? []).forEach((d, i) =>
+    nodes.push(<circle key={`${keyPrefix}d${i}`} cx={ox + d.x * scale} cy={oy + d.y * scale} r={d.r * scale} fill={color} />),
+  );
+  (art.rings ?? []).forEach((rg, i) =>
+    nodes.push(
+      <circle
+        key={`${keyPrefix}r${i}`}
+        cx={ox + rg.x * scale}
+        cy={oy + rg.y * scale}
+        r={rg.r * scale}
+        fill="none"
+        stroke={color}
+        strokeWidth={strokeW}
+      />,
+    ),
+  );
+  return nodes;
+}
+
+/**
  * One stamp drawn at UI size, from the same descriptors the page and the export use.
  *
  * `currentColor` throughout so a button can invert on selection without a second art table.
@@ -713,21 +834,21 @@ export function StampGlyph({ symbol, size }: { symbol: StampSymbol; size: number
   const art = STAMP_ART[symbol];
   if (!art) return null;
   return (
-    <svg width={size} height={size} viewBox="-0.5 -0.5 1 1" aria-hidden style={{ display: "block" }}>
+    <svg width={size} height={size} viewBox="-0.5 -0.5 1 1" aria-hidden style={{ display: "block", overflow: "visible" }}>
       {art.kind === "text" ? (
         <text
           x={0}
           y={0}
           fill="currentColor"
           fontFamily={MARK_FONT_FAMILY}
-          // The multi-character labels ("sul G", "VII") have to fit the same unit box as "3".
-          fontSize={art.text.length > 3 ? 0.32 : art.text.length > 1 ? 0.5 : 0.8}
+          // The multi-character labels ("sul G", "a tempo") have to fit the same unit box as "3".
+          fontSize={stampTextFontSize(art.text.length)}
           textAnchor="middle"
           dominantBaseline="central"
         >
           {art.text}
         </text>
-      ) : (
+      ) : art.kind === "poly" ? (
         <polyline
           points={art.points.map((p) => `${p.x},${p.y}`).join(" ")}
           fill="none"
@@ -736,6 +857,8 @@ export function StampGlyph({ symbol, size }: { symbol: StampSymbol; size: number
           strokeLinecap="round"
           strokeLinejoin="round"
         />
+      ) : (
+        stampVectorNodes(art, 0, 0, 1, "currentColor", "g")
       )}
     </svg>
   );
@@ -773,6 +896,58 @@ const SYMBOL_NAMES: Record<StampSymbol, string> = {
   sulD: "On the D string",
   sulA: "On the A string",
   sulE: "On the E string",
+  dynPPP: "Pianississimo",
+  dynPP: "Pianissimo",
+  dynP: "Piano",
+  dynMP: "Mezzo-piano",
+  dynMF: "Mezzo-forte",
+  dynF: "Forte",
+  dynFF: "Fortissimo",
+  dynFFF: "Fortississimo",
+  dynFP: "Fortepiano",
+  dynSF: "Sforzando",
+  dynSFZ: "Sforzando (sfz)",
+  dynFZ: "Forzando",
+  artStaccato: "Staccato",
+  artStaccatiss: "Staccatissimo",
+  artAccent: "Accent",
+  artMarcato: "Marcato",
+  artTenuto: "Tenuto",
+  artFermata: "Fermata",
+  ornTrill: "Trill",
+  ornMordent: "Mordent",
+  ornMordentLow: "Lower mordent",
+  ornTurn: "Turn",
+  techPizz: "Pizzicato",
+  techArco: "Arco",
+  techHarmonic: "Harmonic",
+  techLHPizz: "Left-hand pizzicato",
+  exprRit: "Ritardando",
+  exprRall: "Rallentando",
+  exprAccel: "Accelerando",
+  exprATempo: "A tempo",
+  exprRubato: "Rubato",
+  exprCresc: "Crescendo",
+  exprDim: "Diminuendo",
+  exprPoco: "Poco",
+  exprMolto: "Molto",
+  exprDolce: "Dolce",
+  exprEspr: "Espressivo",
+  exprLegato: "Legato",
+  exprSim: "Simile",
+  exprSempre: "Sempre",
+  exprSub: "Subito",
+  navSegno: "Segno",
+  navCoda: "Coda",
+  navToCoda: "To Coda",
+  navDC: "Da capo",
+  navDS: "Dal segno",
+  navFine: "Fine",
+  navOttavaUp: "Ottava (8va)",
+  navOttavaDown: "Ottava bassa (8vb)",
+  navBreath: "Breath mark",
+  navCaesura: "Caesura",
+  navGP: "Grand pause",
 };
 
 const EDGE = "calc(env(safe-area-inset-bottom, 0px) + 14px)";

@@ -65,12 +65,19 @@ export type Anchor =
     };
 
 /**
- * The violin palette.
+ * The stamp palette.
  *
- * Deliberately small and instrument-specific. forScore ships 80 general stamps and sells
- * ~400 more, and third parties sell per-idiom packs — evidence that a general set fits no
- * idiom well. For this audience a tight, correct violin vocabulary beats thousands of
- * generic symbols. Add to this list only when a real player asks for the symbol.
+ * Two tiers. The VIOLIN tier (fingerings, positions, bowings, strings) is the instrument-
+ * specific vocabulary this app is built around, and stays first because it is what a violinist
+ * reaches for most. The GENERAL-MUSIC tier below it — dynamics, articulations, ornaments,
+ * expression terms, navigation — is the vocabulary forScore/Newzik carry and that a player
+ * marking a real part needs regardless of instrument. It was added on Ken's request because
+ * the violin set alone could not mark a phrase's dynamics, a fermata, or a D.S. al Coda.
+ *
+ * The drawn form of each lives in `exportPdf.STAMP_ART`, its name in
+ * `StampPalette.SYMBOL_NAMES`, and its place in the palette in `StampPalette.STAMP_SECTIONS` —
+ * all three are `Record<StampSymbol, …>` or exhaustive, so the compiler will not let a new
+ * member be added here without being given a glyph, a name and a home.
  */
 export type StampSymbol =
   // Left hand: fingerings (0 = open string) and shift positions.
@@ -80,7 +87,24 @@ export type StampSymbol =
   | "bowDown" | "bowUp"
   | "bowTip" | "bowFrog" | "bowWhole" | "bowUpper" | "bowLower"
   // String indications.
-  | "sulG" | "sulD" | "sulA" | "sulE";
+  | "sulG" | "sulD" | "sulA" | "sulE"
+  // Dynamics: levels, then the sudden/accented ones.
+  | "dynPPP" | "dynPP" | "dynP" | "dynMP" | "dynMF" | "dynF" | "dynFF" | "dynFFF"
+  | "dynFP" | "dynSF" | "dynSFZ" | "dynFZ"
+  // Articulation.
+  | "artStaccato" | "artStaccatiss" | "artAccent" | "artMarcato" | "artTenuto" | "artFermata"
+  // Ornaments.
+  | "ornTrill" | "ornMordent" | "ornMordentLow" | "ornTurn"
+  // Technique.
+  | "techPizz" | "techArco" | "techHarmonic" | "techLHPizz"
+  // Expression: tempo, shape, character.
+  | "exprRit" | "exprRall" | "exprAccel" | "exprATempo" | "exprRubato"
+  | "exprCresc" | "exprDim" | "exprPoco" | "exprMolto"
+  | "exprDolce" | "exprEspr" | "exprLegato" | "exprSim" | "exprSempre" | "exprSub"
+  // Navigation: repeats, register, pauses.
+  | "navSegno" | "navCoda" | "navToCoda" | "navDC" | "navDS" | "navFine"
+  | "navOttavaUp" | "navOttavaDown"
+  | "navBreath" | "navCaesura" | "navGP";
 
 /**
  * The freehand tools that lay down a stroke.

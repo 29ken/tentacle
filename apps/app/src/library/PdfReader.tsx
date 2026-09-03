@@ -94,7 +94,7 @@ import {
 import { releaseVelocity, sampleIsFresh, settleTurnScroll } from "./fingerTurn.ts";
 import { createPageTurn, flipLayerStyle, type PageTurn } from "./reader/pageFlip.ts";
 import { appliedKeyboardInset, KEYBOARD_DISMISS_MS } from "./keyboardInset.ts";
-import { StampPalette, TOUCH_TARGET_PX, type PaletteTool } from "./annot/StampPalette.tsx";
+import { StampPalette, TOUCH_TARGET_PX, stampVectorNodes, type PaletteTool } from "./annot/StampPalette.tsx";
 import {
   MenuToggle,
   menuActionLabelStyle,
@@ -6825,16 +6825,21 @@ const MarkShape = memo(function MarkShape({ mark, box }: { mark: Mark; box: Page
       </text>
     );
   }
-  return (
-    <polyline
-      points={art.points.map((p) => `${at.x + p.x * size},${at.y + p.y * size}`).join(" ")}
-      fill="none"
-      stroke={MARK_INK_COLOR}
-      strokeWidth={Math.max(1, size * STAMP_STROKE_FRACTION)}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  );
+  if (art.kind === "poly") {
+    return (
+      <polyline
+        points={art.points.map((p) => `${at.x + p.x * size},${at.y + p.y * size}`).join(" ")}
+        fill="none"
+        stroke={MARK_INK_COLOR}
+        strokeWidth={Math.max(1, size * STAMP_STROKE_FRACTION)}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    );
+  }
+  // A composite glyph (articulation/ornament/navigation) — drawn by the shared SVG renderer so
+  // the mark on the page matches its palette button exactly.
+  return <g>{stampVectorNodes(art, at.x, at.y, size, MARK_INK_COLOR, mark.id)}</g>;
 });
 
 /** The Pencil-hover landing ring. Fixed to the viewport (the pen position is in client coords),

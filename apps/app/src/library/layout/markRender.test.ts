@@ -3,7 +3,6 @@ import {
   ERASE_MAX_STAFF_SPACES,
   ERASE_RADIUS_CLIENT_PX,
   PIXEL_INK_SIMPLIFY_TOLERANCE,
-  STAMP_GLYPHS,
   drawMarks,
   hitMarkEngraved,
   pageAtPoint,
@@ -11,6 +10,7 @@ import {
   toMarkUnits,
   type RenderGeometry,
 } from "./markRender.ts";
+import { STAMP_ART } from "../annot/exportPdf.ts";
 import type { InkMark, Mark, MarkPt, StampMark } from "../annot/types.ts";
 import type { ScreenPoint } from "../annot/anchors.ts";
 import { hitTest } from "../annot/inkGeom.ts";
@@ -55,7 +55,7 @@ const at = (page: number, x: number, y: number, unit: "px" | "pageFraction" = "p
 describe("drawMarks", () => {
   it("adds the page origin, so a mark on page 2 draws on page 2", () => {
     const [d] = drawMarks([{ item: stamp(), point: at(1, 100, 50) }], G).drawn;
-    expect(d).toMatchObject({ kind: "stamp", x: 100, y: 1050, glyph: STAMP_GLYPHS.finger3 });
+    expect(d).toMatchObject({ kind: "stamp", x: 100, y: 1050, symbol: "finger3" });
   });
 
   it("scales ink from staff spaces into pixels around its anchor", () => {
@@ -126,9 +126,13 @@ describe("drawMarks", () => {
     expect(out.skipped).toEqual([broken]);
   });
 
-  it("has a glyph for every symbol in the palette", () => {
-    for (const [symbol, glyph] of Object.entries(STAMP_GLYPHS)) {
-      expect(glyph, symbol).toBeTruthy();
+  it("draws every palette symbol from the shared STAMP_ART table", () => {
+    // The engraved overlay now resolves a stamp's form from the same table the raster reader
+    // uses (see markRender's header), so the guarantee is that every symbol HAS art of a kind
+    // the overlay can render — no per-surface glyph table to drift.
+    for (const [symbol, art] of Object.entries(STAMP_ART)) {
+      expect(art, symbol).toBeTruthy();
+      expect(["text", "poly", "vector"], symbol).toContain(art.kind);
     }
   });
 });
