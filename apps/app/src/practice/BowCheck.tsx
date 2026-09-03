@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { recordBowTake } from "../api/student.ts";
 import { subscribeSilent } from "../audio/silentGate.ts";
 import { usePitch } from "../pitch/usePitch.ts";
+import { MuteIcon } from "../ui/icons.tsx";
 import { Select } from "../ui/Select.tsx";
 import { resizeAccents, useMetronome, type Level } from "../metronome/useMetronome.ts";
 import {
@@ -347,7 +348,8 @@ export function BowCheck({
             background: "var(--md-surface-container-high)",
           }}
         >
-          🔇 Your phone is on silent, so the metronome click is muted (you can still bow to it
+          <MuteIcon size={16} style={{ verticalAlign: "-3px", marginRight: 4 }} />
+          Your phone is on silent, so the metronome click is muted (you can still bow to it
           on screen) — flip the ring/silent switch off to hear it.
         </p>
       )}
