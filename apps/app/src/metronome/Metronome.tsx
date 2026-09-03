@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Select } from "../ui/Select.tsx";
+import { MuteIcon } from "../ui/icons.tsx";
 import { subscribeSilent } from "../audio/silentGate.ts";
 import { respectSilentSwitch, restoreAudioSession } from "./audioSession.ts";
 import { resizeAccents, useMetronome, type Level, type SoundId } from "./useMetronome.ts";
@@ -121,7 +122,8 @@ export function Metronome() {
 
       {onSilent && (
         <p className="hint metro-silent-note">
-          🔇 Your phone is on silent, so the metronome is muted — flip the ring/silent switch to
+          <MuteIcon size={16} style={{ verticalAlign: "-3px", marginRight: 4 }} />
+          Your phone is on silent, so the metronome is muted — flip the ring/silent switch to
           hear it.
         </p>
       )}
