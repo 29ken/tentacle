@@ -56,6 +56,9 @@ export interface DragItem {
   face: "pdf" | "score" | "folder";
   /** Folder colour, for a `folder` ghost. */
   color?: string;
+  /** How many things are in a dragged folder, so its ghost shows the same paper the
+   *  tile does (see `FolderArt`). */
+  sheets?: number;
 }
 
 export interface FolderDrag {

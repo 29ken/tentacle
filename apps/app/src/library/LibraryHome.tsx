@@ -773,8 +773,11 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
       {drag.item && (
         <div className="lib-drag-ghost" ref={drag.setGhostRef} aria-hidden="true">
           {drag.item.face === "folder" ? (
-            <span className="lib-face lib-folder lib-drag-cover" data-color={drag.item.color}>
-              <FolderArt hasPapers />
+            <span
+              className={["lib-face", "lib-folder", "lib-drag-cover", drag.item.sheets ? "" : "is-empty"].join(" ")}
+              data-color={drag.item.color}
+            >
+              <FolderArt sheets={drag.item.sheets ?? 0} />
             </span>
           ) : (
             <span className="lib-face lib-doc lib-drag-cover" data-kind={drag.item.face}>
@@ -912,13 +915,16 @@ function TileName({
 
 /** The folder silhouette: a shaded back panel with a raised tab, sheets of music paper
  *  peeking out, and a lit front pocket over them — all decorative, see `.lib-folder`.
- *  An empty folder drops the paper and its front closes flat over the back
- *  (`.is-empty`), so it reads as a shut, empty folder. */
-function FolderArt({ hasPapers }: { hasPapers: boolean }) {
+ *  `sheets` is how much is inside, so the paper matches it: one piece shows one sheet,
+ *  two show two, and three or more show three (past that the pile stops growing — the
+ *  count badge carries the exact number). An empty folder drops the paper altogether and
+ *  its front closes flat over the back (`.is-empty`), so it reads as a shut, empty folder. */
+function FolderArt({ sheets }: { sheets: number }) {
+  const shown = Math.max(0, Math.min(3, Math.trunc(sheets)));
   return (
     <>
       <span className="lib-folder-back" aria-hidden="true" />
-      {hasPapers && <span className="lib-folder-papers" aria-hidden="true" />}
+      {shown > 0 && <span className="lib-folder-papers" data-sheets={shown} aria-hidden="true" />}
       <span className="lib-folder-front" aria-hidden="true" />
     </>
   );
@@ -955,7 +961,7 @@ function FolderTile({
   const itemId = chrome.itemId;
   const list = chrome.view === "list";
   const lift = (e: ReactPointerEvent) =>
-    onLift(e, { id: itemId, title: folder.name, face: "folder", color: folder.color });
+    onLift(e, { id: itemId, title: folder.name, face: "folder", color: folder.color, sheets: count });
 
   // Where a dragged tile has to be released to be filed in here. On the board that's the
   // cover's centre (its outer band belongs to reordering — see DRAG.FOLDER_CORE). In a row
@@ -995,7 +1001,7 @@ function FolderTile({
           tabIndex={chrome.selecting ? -1 : undefined}
           aria-label={`Open folder ${folder.name}`}
         >
-          <FolderArt hasPapers={count > 0} />
+          <FolderArt sheets={count} />
           {/* A locked folder (Fundamentals) is the app's shelf, not the player's — it can't
               be deleted, and the cover says so with a padlock on the pocket. Decorative:
               the label below carries "locked" for anyone who isn't looking at it. */}
