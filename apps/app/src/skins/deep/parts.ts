@@ -183,9 +183,11 @@ export const CHEEK_PARTS: PartOption[] = [
  * sprite's ink bottom against the dome's flat base, taken as his widest line
  * y≈0.45. Only two seats then override the maths, both because his eyes must
  * stay clear: the knight's helm and the wizard's brim sit at 0.355 / 0.35.
- * Every one of the twelve was then looked at alone at full size with the face
- * axis drawn. Headphones, earmuffs, finhat, antlers (R3) and nautilus,
- * metronome, diver, wig (R4) still await their sheets.
+ * Every one was then looked at alone at full size with the face axis drawn.
+ * Sheet R3 (headphones, earmuffs, finhat, antlers) followed the same path;
+ * the two side-worn pieces hide BOTH dome edges behind their cups, so, being
+ * symmetric, their own centre stands in for the dome's. Nautilus, metronome,
+ * diver and wig (R4) still await their sheet.
  *
  * `hy` squashes the drawn height (seat held still) for art drawn on a taller
  * head than his. Nothing wears it since the R1 regeneration; the lever stays
@@ -195,8 +197,8 @@ const HATS: Record<string, { name: string; w: number; bottom: number; cx?: numbe
   beanie: { name: "Beanie", w: 0.64, bottom: 0.345 },
   tophat: { name: "Top hat", w: 0.64, bottom: 0.315 },
   crown: { name: "Crown", w: 0.54, bottom: 0.28 },
-  // the cups have to reach his sides, so this one is deliberately wider than he is
-  headphones: { name: "Headphones", w: 0.7, bottom: 0.4 },
+  // the cups clamp his sides, so this one is wider than he is by design
+  headphones: { name: "Headphones", w: 0.849, bottom: 0.392 },
   party: { name: "Party hat", w: 0.3, bottom: 0.26 },
   captain: { name: "Captain", w: 0.64, bottom: 0.315 },
   flower: { name: "Flower", w: 0.24, bottom: 0.255 },
@@ -207,12 +209,12 @@ const HATS: Record<string, { name: string; w: number; bottom: number; cx?: numbe
   cap: { name: "Cap", w: 0.66, bottom: 0.335 },
   beret: { name: "Beret", w: 0.803, bottom: 0.32, cx: 0.515 },
   bucket: { name: "Bucket hat", w: 0.811, bottom: 0.359 },
-  earmuffs: { name: "Earmuffs", w: 0.72, bottom: 0.4 },
+  earmuffs: { name: "Earmuffs", w: 0.915, bottom: 0.418 },
   catears: { name: "Cat ears", w: 0.6, bottom: 0.3 },
   propeller: { name: "Propeller cap", w: 0.58, bottom: 0.32 },
   ushanka: { name: "Ushanka", w: 0.66, bottom: 0.33 },
   chef: { name: "Chef's hat", w: 0.765, bottom: 0.311, cx: 0.502 },
-  finhat: { name: "Shark fin", w: 0.4, bottom: 0.28 },
+  finhat: { name: "Shark fin", w: 0.711, bottom: 0.352, cx: 0.499 },
   mushroom: { name: "Mushroom cap", w: 0.813, bottom: 0.355, cx: 0.499 },
   // brim raised off the calibrated 0.362 so it clears his eyes
   wizard: { name: "Wizard hat", w: 0.84, bottom: 0.35, cx: 0.49 },
@@ -221,7 +223,7 @@ const HATS: Record<string, { name: string; w: number; bottom: number; cx?: numbe
   // the pom hangs below the band, so the ink bottom sits under the brow line
   santa: { name: "Santa hat", w: 0.891, bottom: 0.409, cx: 0.433 },
   tricorn: { name: "Tricorn", w: 0.901, bottom: 0.349, cx: 0.505 },
-  antlers: { name: "Antlers", w: 0.68, bottom: 0.315 },
+  antlers: { name: "Antlers", w: 0.906, bottom: 0.378, cx: 0.488 },
   laurel: { name: "Laurel", w: 0.62, bottom: 0.315 },
   // helm raised off the calibrated 0.444 so his eyes show under the chin
   knight: { name: "Knight's helm", w: 0.635, bottom: 0.355 },
