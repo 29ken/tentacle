@@ -239,11 +239,13 @@ describe("a built face lands on the face he was painted with", () => {
     // so a hat seated down there needs a brim in that neighbourhood — the old
     // table's 0.21–0.5 left them all balanced on top like props. Worn-view art
     // can carry ink that hangs BELOW the opening (santa's pom, the jelly
-    // crown's tentacles), so the lower bound is the mouth, not the brow.
+    // crown's tentacles), so the lower bound is the mouth, not the brow — and
+    // the halo hovers a clear finger above the crown, so the upper bound sits
+    // just above the head rather than on it.
     for (const h of HAT_PARTS) {
       const hat = layer({ ...DEFAULT_LOOK, hat: h.id })("hat");
       expect(hat.anchor).toBe("bottom");
-      expect(hat.y).toBeGreaterThan(0.2);
+      expect(hat.y).toBeGreaterThan(0.12);
       expect(hat.y).toBeLessThan(0.6);
     }
   });
@@ -299,12 +301,19 @@ describe("wearing a slot bigger or smaller", () => {
     expect(seat(1.5).w).toBeCloseTo(seat(1).w * 1.5, 6);
   });
 
-  it("wears no squash since the worn-view regeneration — the lever stays idle", () => {
-    // squashY exists for art drawn on a taller head than his; the regenerated
-    // sprites are drawn on his own proportions, so nothing should carry it
+  it("squashes only the band-and-strap hats drawn on the too-round mannequin", () => {
+    // squashY exists for art drawn on a taller head than his: the R3/R4
+    // mannequin was a hemisphere, so every arc generated on it floats above
+    // his flat crown unless flattened. Anything else carrying it is a slip.
+    const arcs = new Set(["headphones", "earmuffs", "finhat", "antlers", "wig", "metronome"]);
     for (const h of HAT_PARTS) {
       const hat = faceLayers({ ...DEFAULT_LOOK, hat: h.id }).find((l) => l.key === "hat")!;
-      expect(hat.squashY).toBeUndefined();
+      if (arcs.has(h.id)) {
+        expect(hat.squashY).toBeGreaterThan(0.6);
+        expect(hat.squashY).toBeLessThan(1);
+      } else {
+        expect(hat.squashY).toBeUndefined();
+      }
     }
   });
 
