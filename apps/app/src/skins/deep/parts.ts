@@ -191,7 +191,7 @@ const HATS: Record<string, { name: string; w: number; bottom: number; cx?: numbe
   captain: { name: "Captain", w: 0.64, bottom: 0.315 },
   flower: { name: "Flower", w: 0.24, bottom: 0.255 },
   straw: { name: "Sun hat", w: 0.66, bottom: 0.3 },
-  bandana: { name: "Bandana", w: 0.7, bottom: 0.375 },
+  bandana: { name: "Bandana", w: 0.72, bottom: 0.382 },
   bow: { name: "Bow", w: 0.3, bottom: 0.245 },
   visor: { name: "Visor", w: 0.66, bottom: 0.34 },
   cap: { name: "Cap", w: 0.66, bottom: 0.335 },
