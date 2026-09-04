@@ -133,7 +133,9 @@ describe("the roll", () => {
       expect(pct).toBeGreaterThan(WEIGHTS[r] * 0.85 - 0.5);
       expect(pct).toBeLessThan(WEIGHTS[r] * 1.15 + 0.5);
     }
-  });
+    // 200k rolls squeak past the default 5s only on an idle machine — this
+    // exact test has turned two PRs red on the contended self-hosted runner
+  }, 15_000);
 
   it("pays a 4★ or better at least every five draws, and about a 5★ every twenty", () => {
     let fours = 0;
