@@ -194,15 +194,24 @@ export const CHEEK_PARTS: PartOption[] = [
  * dark-green porthole glass keys out as a see-through hole.
  *
  * `hy` squashes the drawn height (seat held still) for art drawn on a taller
- * head than his. Nothing wears it since the R1 regeneration; the lever stays
- * for future art that needs it.
+ * head than his. THE R3/R4 MANNEQUIN WAS A TALL HEMISPHERE, not the 3:1 dome
+ * the brief asked for, so every band or strap generated on it arcs higher
+ * than his flat crown: worn at the brow, the arc floated a finger above his
+ * head (Ken, 2026-09-05: headphones, earmuffs, fin, antlers, wig, metronome).
+ * Those six wear a squash of 0.72–0.90 so the arc rests on the crown while
+ * the ends stay put; headphones and earmuffs also seat lower, so the cups sit
+ * at eye level where ears go. The rest of Ken's list (mushroom, santa,
+ * tricorn, beret, nautilus) were simply a size too big or a hair too low —
+ * rims on his eyes — and the halo now floats clear of the crown. Every one
+ * of the twelve was re-checked on the REAL render (probeHatLook.mjs) with the
+ * face axis, eye centres and brow drawn on.
  */
 const HATS: Record<string, { name: string; w: number; bottom: number; cx?: number; hy?: number }> = {
   beanie: { name: "Beanie", w: 0.64, bottom: 0.345 },
   tophat: { name: "Top hat", w: 0.64, bottom: 0.315 },
   crown: { name: "Crown", w: 0.54, bottom: 0.28 },
-  // the cups clamp his sides, so this one is wider than he is by design
-  headphones: { name: "Headphones", w: 0.849, bottom: 0.392 },
+  // the cups clamp his sides at eye level, so this one is wider than he is
+  headphones: { name: "Headphones", w: 0.82, bottom: 0.5, hy: 0.82 },
   party: { name: "Party hat", w: 0.3, bottom: 0.26 },
   captain: { name: "Captain", w: 0.64, bottom: 0.315 },
   flower: { name: "Flower", w: 0.24, bottom: 0.255 },
@@ -211,37 +220,37 @@ const HATS: Record<string, { name: string; w: number; bottom: number; cx?: numbe
   bow: { name: "Bow", w: 0.3, bottom: 0.245 },
   visor: { name: "Visor", w: 0.66, bottom: 0.34 },
   cap: { name: "Cap", w: 0.66, bottom: 0.335 },
-  beret: { name: "Beret", w: 0.803, bottom: 0.32, cx: 0.515 },
+  beret: { name: "Beret", w: 0.76, bottom: 0.33, cx: 0.515 },
   bucket: { name: "Bucket hat", w: 0.811, bottom: 0.359 },
-  earmuffs: { name: "Earmuffs", w: 0.915, bottom: 0.418 },
+  earmuffs: { name: "Earmuffs", w: 0.88, bottom: 0.5, hy: 0.8 },
   catears: { name: "Cat ears", w: 0.6, bottom: 0.3 },
   propeller: { name: "Propeller cap", w: 0.58, bottom: 0.32 },
   ushanka: { name: "Ushanka", w: 0.66, bottom: 0.33 },
   chef: { name: "Chef's hat", w: 0.765, bottom: 0.311, cx: 0.502 },
-  finhat: { name: "Shark fin", w: 0.711, bottom: 0.352, cx: 0.499 },
-  mushroom: { name: "Mushroom cap", w: 0.813, bottom: 0.355, cx: 0.499 },
+  finhat: { name: "Shark fin", w: 0.711, bottom: 0.352, cx: 0.499, hy: 0.72 },
+  mushroom: { name: "Mushroom cap", w: 0.72, bottom: 0.345, cx: 0.499 },
   // brim raised off the calibrated 0.362 so it clears his eyes
   wizard: { name: "Wizard hat", w: 0.84, bottom: 0.35, cx: 0.49 },
   cowboy: { name: "Cowboy hat", w: 0.66, bottom: 0.315 },
   mortarboard: { name: "Mortarboard", w: 0.914, bottom: 0.419, cx: 0.468 },
   // the pom hangs below the band, so the ink bottom sits under the brow line
-  santa: { name: "Santa hat", w: 0.891, bottom: 0.409, cx: 0.433 },
-  tricorn: { name: "Tricorn", w: 0.901, bottom: 0.349, cx: 0.505 },
-  antlers: { name: "Antlers", w: 0.906, bottom: 0.378, cx: 0.488 },
+  santa: { name: "Santa hat", w: 0.86, bottom: 0.39, cx: 0.433 },
+  tricorn: { name: "Tricorn", w: 0.84, bottom: 0.325, cx: 0.505 },
+  antlers: { name: "Antlers", w: 0.906, bottom: 0.378, cx: 0.488, hy: 0.78 },
   laurel: { name: "Laurel", w: 0.62, bottom: 0.315 },
   // helm raised off the calibrated 0.444 so his eyes show under the chin
   knight: { name: "Knight's helm", w: 0.635, bottom: 0.355 },
-  // the highest seat of all thirty-six: a halo hovers, but parts.test.ts holds
-  // every hat to the dome (y > 0.2) so it cannot float free of his head
-  halo: { name: "Halo", w: 0.44, bottom: 0.215 },
-  nautilus: { name: "Nautilus", w: 0.735, bottom: 0.37, cx: 0.498 },
+  // the highest seat of all thirty-six: a halo hovers a clear finger above the
+  // crown (Ken: shift it up); parts.test.ts still holds it to y > 0.12
+  halo: { name: "Halo", w: 0.44, bottom: 0.16 },
+  nautilus: { name: "Nautilus", w: 0.68, bottom: 0.352, cx: 0.498 },
   anemone: { name: "Anemone", w: 0.849, bottom: 0.33, cx: 0.506 },
   // the rolls fall to his cheeks, so the ink bottom sits well under the brow
-  wig: { name: "Maestro wig", w: 0.793, bottom: 0.475 },
+  wig: { name: "Maestro wig", w: 0.793, bottom: 0.53, hy: 0.9 },
   // the bell rim seats at the brow; the tentacles trail well below it
   jellyhat: { name: "Jelly crown", w: 0.893, bottom: 0.477, cx: 0.496 },
-  // the saddle's ends reach his cheeks
-  metronome: { name: "Metronome", w: 0.714, bottom: 0.448 },
+  // the saddle hugs the crown, its ends at the brow
+  metronome: { name: "Metronome", w: 0.64, bottom: 0.42, hy: 0.9 },
   diver: { name: "Diving helm", w: 0.685, bottom: 0.346, cx: 0.499 },
 };
 
