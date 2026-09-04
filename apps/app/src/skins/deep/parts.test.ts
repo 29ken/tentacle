@@ -235,12 +235,14 @@ describe("a built face lands on the face he was painted with", () => {
   it("seats every hat on the dome rather than perching it above", () => {
     // his silhouette is ~0.52 of the canvas wide at y 0.23 and ~0.61 at y 0.31,
     // so a hat seated down there needs a brim in that neighbourhood — the old
-    // table's 0.21–0.5 left them all balanced on top like props
+    // table's 0.21–0.5 left them all balanced on top like props. Worn-view art
+    // can carry ink that hangs BELOW the opening (santa's pom, the jelly
+    // crown's tentacles), so the lower bound is the mouth, not the brow.
     for (const h of HAT_PARTS) {
       const hat = layer({ ...DEFAULT_LOOK, hat: h.id })("hat");
       expect(hat.anchor).toBe("bottom");
       expect(hat.y).toBeGreaterThan(0.2);
-      expect(hat.y).toBeLessThan(0.42);
+      expect(hat.y).toBeLessThan(0.6);
     }
   });
 });
@@ -295,24 +297,25 @@ describe("wearing a slot bigger or smaller", () => {
     expect(seat(1.5).w).toBeCloseTo(seat(1).w * 1.5, 6);
   });
 
-  it("flattens the bandana but keeps its seat — the art is drawn on a taller head", () => {
-    const at = (id: string) =>
-      faceLayers({ ...DEFAULT_LOOK, hat: id }).find((l) => l.key === "hat")!;
-    expect(at("bandana").squashY).toBeCloseTo(0.85, 6);
-    // squash is the exception, not a default someone can quietly spread
-    expect(at("tophat").squashY).toBeUndefined();
+  it("wears no squash since the worn-view regeneration — the lever stays idle", () => {
+    // squashY exists for art drawn on a taller head than his; the regenerated
+    // sprites are drawn on his own proportions, so nothing should carry it
+    for (const h of HAT_PARTS) {
+      const hat = faceLayers({ ...DEFAULT_LOOK, hat: h.id }).find((l) => l.key === "hat")!;
+      expect(hat.squashY).toBeUndefined();
+    }
   });
 
   it("scales an off-centre hat's shift with the dial, so the band stays put", () => {
-    // the santa's head-contact ink is left of its file centre (the pom pulls
-    // the art right), so it wears a cx shift — which must ride the drawn
-    // width: an absolute nudge would re-uncentre the band as the dial moves
+    // the anemone's head-contact ink is right of its file centre, so it wears
+    // a cx shift — which must ride the drawn width: an absolute nudge would
+    // re-uncentre the band as the dial moves
     const seat = (k: number) =>
-      faceLayers({ ...DEFAULT_LOOK, hat: "santa", sizes: { ...DEFAULT_SIZES, hat: k } }).find(
+      faceLayers({ ...DEFAULT_LOOK, hat: "anemone", sizes: { ...DEFAULT_SIZES, hat: k } }).find(
         (l) => l.key === "hat",
       )!;
     const [one, big] = [seat(1), seat(1.5)];
-    expect(one.x).toBeGreaterThan(0.499); // shifted right of the axis at all
+    expect(one.x).toBeLessThan(0.499); // shifted left of the axis at all
     expect((big.x - 0.499) / big.w).toBeCloseTo((one.x - 0.499) / one.w, 6);
   });
 
