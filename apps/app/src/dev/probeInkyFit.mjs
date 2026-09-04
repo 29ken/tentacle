@@ -49,7 +49,9 @@ const stray = await bench.evaluate(() => {
     for (const part of fig.querySelectorAll(".inky-part")) {
       const p = part.getBoundingClientRect();
       const name = part.getAttribute("src")?.split("/").pop() ?? "?";
-      const isHat = p.bottom < box.top + box.height * 0.45;
+      // worn-view hats carry ink that hangs below the brow (a pom, the jelly
+      // crown's tentacles), so "hat" reaches to just above his mouth line
+      const isHat = p.bottom < box.top + box.height * 0.62;
       if (p.left < box.left - box.width * 0.12 || p.right > box.right + box.width * 0.12)
         out.push(`${name}: runs off the side`);
       if (!isHat && (p.top < box.top || p.bottom > box.bottom)) out.push(`${name}: runs off the top/bottom`);
