@@ -12560,7 +12560,9 @@ html.dark {
 
 /* Sheets of music paper tucked inside, peeking above the front pocket. The
    element is the top sheet (with faint staff lines); its ::before/::after are
-   two more sheets fanned slightly behind it. */
+   the second and third sheets, fanned slightly behind it. How many show is how
+   much is inside — `data-sheets` (1–3, set by FolderArt): one piece, one sheet;
+   an empty folder has no paper element at all. */
 .lib-folder-papers {
   position: absolute;
   inset: 24% 15% 26% 15%;
@@ -12595,6 +12597,12 @@ html.dark {
 }
 .lib-folder-papers::after {
   transform: translate(7%, -4%) rotate(2.5deg);
+}
+/* …and a folder only fans out the sheets it has earned. */
+.lib-folder-papers[data-sheets="1"]::before,
+.lib-folder-papers[data-sheets="1"]::after,
+.lib-folder-papers[data-sheets="2"]::after {
+  content: none;
 }
 
 /* Front pocket — the near half, lifted and lit, covering the lower two-thirds so
