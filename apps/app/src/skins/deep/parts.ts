@@ -168,14 +168,24 @@ export const CHEEK_PARTS: PartOption[] = [
  * the metronome lost its saddle's inner face this way. The picker tile keeps
  * intact product art via `pt-thumb-hat-*` — only the WORN sprite is cut.
  *
- * REGENERATED WORN-VIEW, 2026-09-04 (sheet R1 of the Inky Cosmetics Brief):
- * bandana, mushroom, santa, bucket, jellyhat and knight are new art drawn AS
- * WORN on a mannequin dome with his measured 3:1 proportions, camera dead-on,
- * then cut off the dome. Their seats are eyeballed at full size against his
- * body, and their bottoms may sit BELOW the brow line because hang-below bits
- * (pom, tentacles, chin) are part of the ink, not the opening. Earmuffs,
- * headphones, diver, beret, tricorn, mortarboard, anemone, chef, wizard,
- * catears-family straps, nautilus, wig and metronome await sheets R2–R4.
+ * REGENERATED WORN-VIEW, 2026-09-04 (sheets R1–R2 of the Inky Cosmetics
+ * Brief): bandana, mushroom, santa, bucket, jellyhat, knight, beret, tricorn,
+ * mortarboard, anemone, chef and wizard are new art drawn AS WORN on a flat
+ * green-screen mannequin dome with his measured 3:1 proportions, camera
+ * dead-on, then chroma-keyed off the dome.
+ *
+ * THE DOME IS THE HEAD — it calibrates the seat, never the hat's own bounding
+ * box (Ken: "bandana is not symmetrical, you can't just centre it"). In each
+ * render cell the dome's left/right extents give its centre and width, so:
+ * `cx` = where the dome's centre falls inside the cropped sprite (a knot, pom
+ * or tassel drags the bbox sideways; the dome does not move), `w` = sprite
+ * width × (his widest 0.666 / the sheet's dome width), and `bottom` maps the
+ * sprite's ink bottom against the dome's flat base, taken as his widest line
+ * y≈0.45. Only two seats then override the maths, both because his eyes must
+ * stay clear: the knight's helm and the wizard's brim sit at 0.355 / 0.35.
+ * Every one of the twelve was then looked at alone at full size with the face
+ * axis drawn. Headphones, earmuffs, finhat, antlers (R3) and nautilus,
+ * metronome, diver, wig (R4) still await their sheets.
  *
  * `hy` squashes the drawn height (seat held still) for art drawn on a taller
  * head than his. Nothing wears it since the R1 regeneration; the lever stays
@@ -191,36 +201,38 @@ const HATS: Record<string, { name: string; w: number; bottom: number; cx?: numbe
   captain: { name: "Captain", w: 0.64, bottom: 0.315 },
   flower: { name: "Flower", w: 0.24, bottom: 0.255 },
   straw: { name: "Sun hat", w: 0.66, bottom: 0.3 },
-  bandana: { name: "Bandana", w: 0.72, bottom: 0.382 },
+  bandana: { name: "Bandana", w: 0.854, bottom: 0.452, cx: 0.42 },
   bow: { name: "Bow", w: 0.3, bottom: 0.245 },
   visor: { name: "Visor", w: 0.66, bottom: 0.34 },
   cap: { name: "Cap", w: 0.66, bottom: 0.335 },
-  beret: { name: "Beret", w: 0.54, bottom: 0.3 },
-  bucket: { name: "Bucket hat", w: 0.7, bottom: 0.35 },
+  beret: { name: "Beret", w: 0.803, bottom: 0.32, cx: 0.515 },
+  bucket: { name: "Bucket hat", w: 0.811, bottom: 0.359 },
   earmuffs: { name: "Earmuffs", w: 0.72, bottom: 0.4 },
   catears: { name: "Cat ears", w: 0.6, bottom: 0.3 },
   propeller: { name: "Propeller cap", w: 0.58, bottom: 0.32 },
   ushanka: { name: "Ushanka", w: 0.66, bottom: 0.33 },
-  chef: { name: "Chef's hat", w: 0.5, bottom: 0.3 },
+  chef: { name: "Chef's hat", w: 0.765, bottom: 0.311, cx: 0.502 },
   finhat: { name: "Shark fin", w: 0.4, bottom: 0.28 },
-  mushroom: { name: "Mushroom cap", w: 0.7, bottom: 0.378 },
-  wizard: { name: "Wizard hat", w: 0.64, bottom: 0.325 },
+  mushroom: { name: "Mushroom cap", w: 0.813, bottom: 0.355, cx: 0.499 },
+  // brim raised off the calibrated 0.362 so it clears his eyes
+  wizard: { name: "Wizard hat", w: 0.84, bottom: 0.35, cx: 0.49 },
   cowboy: { name: "Cowboy hat", w: 0.66, bottom: 0.315 },
-  mortarboard: { name: "Mortarboard", w: 0.64, bottom: 0.3 },
+  mortarboard: { name: "Mortarboard", w: 0.914, bottom: 0.419, cx: 0.468 },
   // the pom hangs below the band, so the ink bottom sits under the brow line
-  santa: { name: "Santa hat", w: 0.72, bottom: 0.395 },
-  tricorn: { name: "Tricorn", w: 0.68, bottom: 0.32 },
+  santa: { name: "Santa hat", w: 0.891, bottom: 0.409, cx: 0.433 },
+  tricorn: { name: "Tricorn", w: 0.901, bottom: 0.349, cx: 0.505 },
   antlers: { name: "Antlers", w: 0.68, bottom: 0.315 },
   laurel: { name: "Laurel", w: 0.62, bottom: 0.315 },
-  knight: { name: "Knight's helm", w: 0.62, bottom: 0.34 },
+  // helm raised off the calibrated 0.444 so his eyes show under the chin
+  knight: { name: "Knight's helm", w: 0.635, bottom: 0.355 },
   // the highest seat of all thirty-six: a halo hovers, but parts.test.ts holds
   // every hat to the dome (y > 0.2) so it cannot float free of his head
   halo: { name: "Halo", w: 0.44, bottom: 0.215 },
   nautilus: { name: "Nautilus", w: 0.52, bottom: 0.3 },
-  anemone: { name: "Anemone", w: 0.64, bottom: 0.325, cx: 0.53 },
+  anemone: { name: "Anemone", w: 0.849, bottom: 0.33, cx: 0.506 },
   wig: { name: "Maestro wig", w: 0.72, bottom: 0.36 },
   // the bell rim seats at the brow; the tentacles trail well below it
-  jellyhat: { name: "Jelly crown", w: 0.8, bottom: 0.55 },
+  jellyhat: { name: "Jelly crown", w: 0.893, bottom: 0.477, cx: 0.496 },
   metronome: { name: "Metronome", w: 0.44, bottom: 0.315 },
   diver: { name: "Diving helm", w: 0.66, bottom: 0.36 },
 };
