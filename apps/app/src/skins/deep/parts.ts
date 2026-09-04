@@ -164,9 +164,10 @@ export const CHEEK_PARTS: PartOption[] = [
  * of the hat"). Several hats were generated as EMPTY product shots — drawn
  * from an angle that shows the interior a head would fill. No seat number can
  * hide paint, so the visible interior is cut out of the sprite itself and his
- * own dome shows through the opening, which is what a worn hat looks like:
- * the metronome lost its saddle's inner face this way. The picker tile keeps
- * intact product art via `pt-thumb-hat-*` — only the WORN sprite is cut.
+ * own dome shows through the opening, which is what a worn hat looks like —
+ * the metronome wore a saddle with its inner face cut away until the R4
+ * regeneration replaced it. The picker tile keeps intact product art via
+ * `pt-thumb-hat-*` where one exists.
  *
  * REGENERATED WORN-VIEW, 2026-09-04 (sheets R1–R2 of the Inky Cosmetics
  * Brief): bandana, mushroom, santa, bucket, jellyhat, knight, beret, tricorn,
@@ -186,8 +187,11 @@ export const CHEEK_PARTS: PartOption[] = [
  * Every one was then looked at alone at full size with the face axis drawn.
  * Sheet R3 (headphones, earmuffs, finhat, antlers) followed the same path;
  * the two side-worn pieces hide BOTH dome edges behind their cups, so, being
- * symmetric, their own centre stands in for the dome's. Nautilus, metronome,
- * diver and wig (R4) still await their sheet.
+ * symmetric, their own centre stands in for the dome's. Sheet R4 (nautilus,
+ * metronome, diver, wig) completed the set — every one of Ken's twenty is now
+ * worn-view art calibrated off its dome. One cutter rule worth knowing came
+ * from the diver: very dark pixels are hat whatever their hue, or its
+ * dark-green porthole glass keys out as a see-through hole.
  *
  * `hy` squashes the drawn height (seat held still) for art drawn on a taller
  * head than his. Nothing wears it since the R1 regeneration; the lever stays
@@ -230,13 +234,15 @@ const HATS: Record<string, { name: string; w: number; bottom: number; cx?: numbe
   // the highest seat of all thirty-six: a halo hovers, but parts.test.ts holds
   // every hat to the dome (y > 0.2) so it cannot float free of his head
   halo: { name: "Halo", w: 0.44, bottom: 0.215 },
-  nautilus: { name: "Nautilus", w: 0.52, bottom: 0.3 },
+  nautilus: { name: "Nautilus", w: 0.735, bottom: 0.37, cx: 0.498 },
   anemone: { name: "Anemone", w: 0.849, bottom: 0.33, cx: 0.506 },
-  wig: { name: "Maestro wig", w: 0.72, bottom: 0.36 },
+  // the rolls fall to his cheeks, so the ink bottom sits well under the brow
+  wig: { name: "Maestro wig", w: 0.793, bottom: 0.475 },
   // the bell rim seats at the brow; the tentacles trail well below it
   jellyhat: { name: "Jelly crown", w: 0.893, bottom: 0.477, cx: 0.496 },
-  metronome: { name: "Metronome", w: 0.44, bottom: 0.315 },
-  diver: { name: "Diving helm", w: 0.66, bottom: 0.36 },
+  // the saddle's ends reach his cheeks
+  metronome: { name: "Metronome", w: 0.714, bottom: 0.448 },
+  diver: { name: "Diving helm", w: 0.685, bottom: 0.346, cx: 0.499 },
 };
 
 export const HAT_PARTS: PartOption[] = Object.entries(HATS).map(([id, h]) => ({ id, name: h.name }));
