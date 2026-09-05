@@ -383,6 +383,16 @@ describe("useStudioSession — the day's break time", () => {
     useStudioSession.getState().setBrowsing(false);
     expect(breakToday()).toBe(30_000);
   });
+
+  it("banks at most one break's worth from a pause nothing counts down", () => {
+    useStudioSession.getState().enter();
+    // Parked on the piece picker: the slim bar, never the countdown, so nothing
+    // closes the session — and the device is then left until morning.
+    useStudioSession.getState().setBrowsing(true);
+    vi.advanceTimersByTime(9 * 3_600_000);
+    useStudioSession.getState().setBrowsing(false);
+    expect(breakToday()).toBe(300_000); // five minutes, not "on breaks today 9:00:00"
+  });
 });
 
 describe("useStudioSession — leave summary", () => {

@@ -434,10 +434,17 @@ export const useStudioSession = create<StudioState>((set, get) => {
 
   /** Bank the running break's wall time — call whenever a break ends. It lands
    *  in two places: this session's tally (for the summary) and today's bucket
-   *  (which outlives the session). Both are unchanged when no break is running. */
+   *  (which outlives the session). Both are unchanged when no break is running.
+   *
+   *  Capped at BREAK_LIMIT_MS, because that is how long a break IS everywhere the
+   *  studio shows one — the countdown closes the session at five minutes. Anything
+   *  past that is not a break, it is a phone left on a table: uncapped, a pause the
+   *  break screen deliberately never appears for (parked on the picker, or any
+   *  pause in an ambient session) came back the next morning reading "On breaks
+   *  today 9:41:12", stamped on the day it ENDED. */
   const bankBreak = (
     s: Pick<StudioState, "breakSince" | "sessionBreakMs" | "breakTotals">,
-    capMs = Infinity,
+    capMs = BREAK_LIMIT_MS,
   ): Pick<StudioState, "sessionBreakMs" | "breakTotals"> => {
     if (s.breakSince == null) return { sessionBreakMs: s.sessionBreakMs, breakTotals: s.breakTotals };
     const ms = Math.min(Math.max(0, Date.now() - s.breakSince), capMs);
@@ -504,14 +511,10 @@ export const useStudioSession = create<StudioState>((set, get) => {
       // wired straight to buttons, so treat an unexpected argument as "left".
       const endedBy: StudioLeaveReason = reason === "break-limit" ? "break-limit" : "left";
       // A break still running at the door still happened: bank it before the
-      // reset, so it reaches both the summary and today's break bucket. On the
-      // expiry path it is banked at the limit, never past it — a phone that
-      // slept through the break wakes, expires, and would otherwise book the
-      // whole night as break time, when the break itself ended at five minutes.
-      const { sessionBreakMs, breakTotals } = bankBreak(
-        state,
-        endedBy === "break-limit" ? BREAK_LIMIT_MS : undefined,
-      );
+      // reset, so it reaches both the summary and today's break bucket — at the
+      // limit, never past it (see bankBreak), so a phone that slept through the
+      // break does not book the whole night as break time.
+      const { sessionBreakMs, breakTotals } = bankBreak(state);
       persistTotals({ totals, breakTotals }, true);
       // Always collect (and thereby stop) the passive listener, even for
       // sessions too short to post — it must not keep observing after leave.
