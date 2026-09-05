@@ -50,6 +50,10 @@ export interface MigrateResult {
   migrated: number;
   /** Pixel marks no measure could claim — removed, and the caller must say so. */
   dropped: number;
+  /** The ids behind that count. The caller TOMBSTONES them (see `markDoc.removeMarks`):
+   *  a mark that simply vanishes from the list is, to the other device's union, a mark
+   *  this one is merely missing — and it is handed straight back on the next sync. */
+  droppedIds: string[];
 }
 
 type PixelAnchor = Extract<Anchor, { kind: "pixel" }>;
@@ -65,9 +69,13 @@ type PixelAnchor = Extract<Anchor, { kind: "pixel" }>;
  *
  * Non-pixel marks pass through UNTOUCHED (same object references — they already survive a
  * re-layout by construction, and copying them would defeat the history snapshots' structural
- * sharing). Ids, colors, tools, layers and timestamps are preserved on migrated marks; only
+ * sharing). Ids, colors, tools, layers and draw times are preserved on migrated marks; only
  * the anchor, the point units, and the unit-bearing scalars (width/size) change — by exactly
- * the factor that keeps their rendered pixels identical on this layout.
+ * the factor that keeps their rendered pixels identical on this layout. They also gain an
+ * `editedAt`, because re-anchoring is an edit made under the mark's existing id: the other
+ * device still holds the pixel-anchored version of the same id, and without an edit stamp
+ * `markMerge.pickMark` sees two copies with the same `at` and can pick the un-migrated one —
+ * the migration undoing itself, on both devices, days later.
  */
 export function migratePixelMarks(
   marks: readonly Mark[],
@@ -75,8 +83,9 @@ export function migratePixelMarks(
   geometry: RenderGeometry,
 ): MigrateResult {
   const out: Mark[] = [];
+  const droppedIds: string[] = [];
+  const now = Date.now();
   let migrated = 0;
-  let dropped = 0;
   for (const m of marks) {
     if (m.anchor.kind !== "pixel") {
       out.push(m);
@@ -84,13 +93,13 @@ export function migratePixelMarks(
     }
     const moved = migrateOne(m, m.anchor, snapshot, geometry);
     if (moved) {
-      out.push(moved);
+      out.push({ ...moved, editedAt: now });
       migrated++;
     } else {
-      dropped++;
+      droppedIds.push(m.id);
     }
   }
-  return { marks: out, migrated, dropped };
+  return { marks: out, migrated, dropped: droppedIds.length, droppedIds };
 }
 
 /** One pixel mark -> its region-anchored twin, or null when no measure can claim it. */

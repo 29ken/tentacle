@@ -253,6 +253,31 @@ describe("migratePixelMarks passthrough and counting", () => {
     expect(marks.map((m) => m.id)).toEqual(["s1", "keep-0", "r1"]);
   });
 
+  it("names the marks it dropped, so the caller can tombstone them", () => {
+    // A count cannot be tombstoned. Without the ids the other device's union reads each
+    // dropped mark as one this device is merely missing and hands it back — pixel-anchored,
+    // onto a score that has no pixel layout any more.
+    const lose = pixelInkFrom([
+      { x: 700, y: 900 },
+      { x: 750, y: 950 },
+    ], "lose")[0];
+    const { droppedIds } = migratePixelMarks([noteStamp, lose], snapshot, G);
+    expect(droppedIds).toEqual(["lose-0"]);
+  });
+
+  it("stamps a re-anchored mark as edited, keeping its draw time", () => {
+    // The stamp is what lets `markMerge.pickMark` prefer the migrated copy over the
+    // pixel-anchored one of the same id the other device still holds; `at` stays put
+    // because it carries the paint order.
+    const keep = pixelInkFrom([
+      { x: 150, y: 210 },
+      { x: 250, y: 215 },
+    ], "keep")[0];
+    const { marks } = migratePixelMarks([keep], snapshot, G);
+    expect(marks[0].at).toBe(keep.at);
+    expect(marks[0].editedAt).toBeGreaterThan(0);
+  });
+
   it("keeps a fountain stroke's pressures aligned — points map one-to-one, never resampled", () => {
     const [pixel] = pixelInkFrom([
       { x: 150, y: 210 },
