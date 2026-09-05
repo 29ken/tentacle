@@ -22,7 +22,7 @@
  * look (logo hero, reveal motion) and reads as one continuous flow.
  */
 import { useEffect, useState } from "react";
-import { community, type Profile } from "../api/community.ts";
+import { ApiError, community, type Profile } from "../api/community.ts";
 import { acquireImage, type ImageSource, isNativePlatform } from "../ui/pickImage.ts";
 import { ImageCropper } from "../ui/ImageCropper.tsx";
 import { useInstrument, type InstrumentId } from "../state/useInstrument.ts";
@@ -77,6 +77,11 @@ export function ProfileSetup({
   const [bio, setBio] = useState(profile.bio || "");
   const [avatar, setAvatar] = useState(profile.avatar || "");
   const [saving, setSaving] = useState(false);
+  // An under-13 account sits on consent_status "pending" until a parent approves
+  // it, and PATCH /community/me is Depends(consented_user) — so every field on
+  // this walkthrough 403s. Known up front from the profile; also set from the
+  // save itself, for a server old enough not to send consent_status at all.
+  const [parentNeeded, setParentNeeded] = useState(profile.consent_status === "pending");
 
   const name = displayName.trim() || profile.display_name || profile.username;
 
@@ -108,7 +113,10 @@ export function ProfileSetup({
     if (b && b !== profile.bio) edits.bio = b;
     if (avatar && avatar !== profile.avatar) edits.avatar = avatar;
 
-    if (Object.keys(edits).length === 0) {
+    // Nothing to send, or nothing that COULD be sent: don't ask the server for a
+    // refusal we already know the answer to. The instrument still applies — that
+    // one is device state, and works with or without an approved account.
+    if (parentNeeded || Object.keys(edits).length === 0) {
       onDone();
       return;
     }
@@ -116,7 +124,15 @@ export function ProfileSetup({
     try {
       const updated = await community.editProfile(token, edits);
       onDone(updated);
-    } catch {
+    } catch (err) {
+      // A parent's approval is not a transient failure, and it is the one thing
+      // the recap must not be shown after: back to step 2, which now says so.
+      if (err instanceof ApiError && err.consentRequired === "parental_consent_required") {
+        setParentNeeded(true);
+        setStep(2);
+        setSaving(false);
+        return;
+      }
       onDone();
     }
   };
@@ -125,7 +141,13 @@ export function ProfileSetup({
     <div className="welcome-body">
       <div className="welcome-formhead reveal" style={{ ["--i" as string]: 8 }}>
         <span className="welcome-formhead-text">
-          {step === 0 ? "What do you play?" : step === 1 ? "Make it yours" : "You're all set"}
+          {step === 0
+            ? "What do you play?"
+            : step === 1
+              ? "Make it yours"
+              : parentNeeded
+                ? "Almost — one thing first"
+                : "You're all set"}
         </span>
         <span className="setup-step-pill">Step {step + 1} of 3</span>
       </div>
@@ -215,7 +237,25 @@ export function ProfileSetup({
         </>
       )}
 
-      {step === 2 && (
+      {step === 2 && parentNeeded && (
+        <>
+          {/* No recap here. The picture, name and bio were never saved and cannot
+              be until a parent approves the account, so showing them under
+              "You're all set" would be telling a child something untrue. */}
+          <p className="hint reveal" style={{ ["--i" as string]: 9, textAlign: "center" }}>
+            Because you&rsquo;re under 13, a parent or guardian has to approve this account
+            before it can have a profile, posts or a cloud backup — so your picture, name
+            and bio aren&rsquo;t saved yet.
+          </p>
+          <p className="hint reveal" style={{ ["--i" as string]: 10, textAlign: "center" }}>
+            Everything you practise on this device works now and keeps working. Ask them to
+            approve it and you can fill this in from Settings.
+          </p>
+          <SetupActions onNext={done} nextLabel="Start practising →" />
+        </>
+      )}
+
+      {step === 2 && !parentNeeded && (
         <>
           <div className="setup-recap reveal" style={{ ["--i" as string]: 9 }}>
             <span className="setup-recap-avatar" aria-hidden="true">

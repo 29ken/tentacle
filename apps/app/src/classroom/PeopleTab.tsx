@@ -389,7 +389,7 @@ function JoinRequests({
         <strong>Join requests</strong>
         <span
           className="chip"
-          style={{ background: "var(--accent-community)", color: "#fff", borderColor: "transparent" }}
+          style={{ background: "var(--accent-community)", color: "var(--on-accent-community)", borderColor: "transparent" }}
         >
           {pending.length}
         </span>

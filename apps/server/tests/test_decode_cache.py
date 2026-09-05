@@ -6,9 +6,12 @@ lock in the dedup and prove the untrimmed readers still return correct values.""
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 import tempfile
 
 import numpy as np
+import pytest
 import soundfile as sf
 
 from app.scoring import audio_pipeline as ap
@@ -117,3 +120,52 @@ def test_soundfile_tier_caps_decode_at_the_source(monkeypatch, tmp_path):
     y, sr = ap._read_audio(wav)
     assert sr == 48000
     assert len(y) <= 48000  # 1s cap on a 3s file
+
+
+@pytest.mark.skipif(
+    shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
+    reason="ffmpeg/ffprobe not installed",
+)
+def test_ffmpeg_tier_clamps_an_absurd_declared_rate(monkeypatch, tmp_path):
+    """A container may DECLARE any sample rate (AAC's explicit-frequency field is 24
+    bits). ffprobe reports it verbatim, so an unclamped `-ar` would ask ffmpeg to
+    resample the whole take to it — 16 MHz × 600 s × 4 B ≈ 38 GB → OOM. The ffmpeg
+    tier must pin the rate to an audio-sane band, so the decode stays bounded."""
+    import app.media_guard as mg
+
+    src = str(tmp_path / "take.m4a")  # libsndfile can't open M4A → the ffmpeg tier runs
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
+         "-t", "1", "-c:a", "aac", "-b:a", "8k", src, "-y"],
+        check=True,
+    )
+    # Stand in for a probe that reports a 2 MHz stream; the real file is 44.1 kHz.
+    monkeypatch.setattr(
+        mg, "guard",
+        lambda p, *a, **k: {"streams": [{"sample_rate": "2000000"}],
+                            "format": {"format_name": "mov,mp4,m4a"}},
+    )
+    monkeypatch.setattr(ap, "MAX_DECODE_SECONDS", 2)
+    y, sr = ap._ffmpeg_decode(src)
+    assert sr == 48000  # clamped, NOT the declared 2 MHz
+    # 2 MHz × 2 s = 4 M samples if honoured; a clamped decode is ~48 k/s of real audio.
+    assert y.size <= 48000 * 2 + 48000  # a couple of seconds at 48 k, resampler slack
+
+
+def test_ffmpeg_tier_times_out_without_leaking_to_librosa(monkeypatch, tmp_path):
+    """A decode that grinds must be refused (UnsafeMediaError), not retried through the
+    un-pinned librosa/audioread fallback — and _read_audio must not swallow it."""
+    import app.media_guard as mg
+
+    f = str(tmp_path / "take.m4a")
+    with open(f, "wb") as fh:
+        fh.write(b"\x00" * 64)
+    monkeypatch.setattr(mg, "guard", lambda p, *a, **k: {"streams": [{"sample_rate": "48000"}]})
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/ffmpeg")  # pretend present
+
+    def slow_run(*_a, **_k):
+        raise subprocess.TimeoutExpired(cmd="ffmpeg", timeout=1)
+
+    monkeypatch.setattr(subprocess, "run", slow_run)
+    with pytest.raises(ap.UnsafeMediaError):
+        ap._ffmpeg_decode(f)

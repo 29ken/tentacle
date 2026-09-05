@@ -557,9 +557,9 @@ def test_google_username_avoids_collision(client, google):
     assert r.json()["user"]["username"].startswith("anna")
 
 
-def test_google_links_existing_email_account(client, google):
-    # A returning player who first joined with a password (and whose account
-    # carries the same verified email) is linked, not duplicated.
+def _seed_password_account(username, email, *, verified):
+    """A pre-Firebase password account, straight into the DB (the classic /register
+    path is closed once Firebase is configured)."""
     import os
 
     from app.community import db as cdb
@@ -567,13 +567,19 @@ def test_google_links_existing_email_account(client, google):
     conn = cdb.connect(os.environ["TENTACLE_COMMUNITY_DB"])
     salt = cdb.new_salt()
     conn.execute(
-        "INSERT INTO users (username, display_name, email, pass_salt, pass_hash, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        ("returning", "Returning", "anna@gmail.com", salt, cdb.hash_password(GOOD_PW, salt),
-         cdb.utcnow_iso()),
+        "INSERT INTO users (username, display_name, email, pass_salt, pass_hash, created_at, "
+        "email_verified) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (username, username.title(), email, salt, cdb.hash_password(GOOD_PW, salt),
+         cdb.utcnow_iso(), 1 if verified else 0),
     )
     conn.commit()
     conn.close()
+
+
+def test_google_links_existing_email_account(client, google):
+    # A returning player who first joined with a password (and whose account
+    # carries the same VERIFIED email) is linked, not duplicated.
+    _seed_password_account("returning", "anna@gmail.com", verified=True)
 
     google["tok"] = _identity("google-sub-3", email="Anna@Gmail.com", name="Anna")
     r = client.post("/community/oauth/google", json={"id_token": "tok"})
@@ -821,27 +827,49 @@ def test_removal_and_safety_actions_stay_open_to_a_blocked_account(client):
 
 
 def test_firebase_links_existing_email_account(client, firebase):
-    # A pre-Firebase password account with the same (verified) email is linked,
+    # A pre-Firebase password account with the same VERIFIED email is linked,
     # not duplicated — the player keeps their posts/followers.
-    import os
-
-    from app.community import db as cdb
-
-    conn = cdb.connect(os.environ["TENTACLE_COMMUNITY_DB"])
-    salt = cdb.new_salt()
-    conn.execute(
-        "INSERT INTO users (username, display_name, email, pass_salt, pass_hash, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        ("returning", "Returning", "anna@example.com", salt, cdb.hash_password(GOOD_PW, salt),
-         cdb.utcnow_iso()),
-    )
-    conn.commit()
-    conn.close()
+    _seed_password_account("returning", "anna@example.com", verified=True)
 
     firebase["tok"] = _fb_identity("fb-uid-5", email="Anna@Example.com")
     r = client.post("/community/oauth/firebase", json={"id_token": "tok"})
     assert r.status_code == 200, r.text
     assert r.json()["user"]["username"] == "returning"
+
+
+def test_firebase_never_links_an_unverified_account(client, firebase):
+    """Pre-account takeover: /register does not reserve an email for an unverified
+    account, so anyone could sit on a victim's address with a password of their own
+    choosing. Linking on email alone then handed them the victim's Firebase identity
+    — session, classrooms, student model and all — the first time the victim signed
+    in. The provider identity must get a fresh account instead."""
+    _seed_password_account("squatter", "victim@example.com", verified=False)
+
+    firebase["tok"] = _fb_identity("fb-uid-6", email="victim@example.com")
+    r = client.post("/community/oauth/firebase", json=_adult_gate({"id_token": "tok"}))
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["username"] != "squatter"
+
+    # …and the squatter's row is untouched: still unverified, still unlinked.
+    import os
+
+    from app.community import db as cdb
+
+    conn = cdb.connect(os.environ["TENTACLE_COMMUNITY_DB"])
+    row = conn.execute("SELECT * FROM users WHERE username = ?", ("squatter",)).fetchone()
+    conn.close()
+    assert row["email_verified"] == 0
+    assert row["firebase_uid"] is None
+
+
+def test_google_never_links_an_unverified_account(client, google):
+    """Same shape as the Firebase case — /oauth/google links on email too."""
+    _seed_password_account("squatter2", "victim2@example.com", verified=False)
+
+    google["tok"] = _identity("g-sub-9", email="victim2@example.com")
+    r = client.post("/community/oauth/google", json=_adult_gate({"id_token": "tok"}))
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["username"] != "squatter2"
 
 
 def test_edit_profile(client):

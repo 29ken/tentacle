@@ -22,7 +22,7 @@ import { useLessonRecorder } from "./useLessonRecorder.ts";
 import { LessonDetail } from "./LessonDetail.tsx";
 import { usePendingShare } from "../state/usePendingShare.ts";
 import { pickVideoAudio, videoImportAvailable } from "./videoImport.ts";
-import { LOCALES, useLocale } from "../i18n.ts";
+import { LOCALES, appLocale, useLocale } from "../i18n.ts";
 
 function fmtClock(s: number): string {
   const m = Math.floor(s / 60);
@@ -230,7 +230,7 @@ export function LessonsView() {
 
   // "3 Aug, 16:20" — undefined for an older marker with no timestamp.
   const pendingWhen = pending?.createdAt
-    ? new Date(pending.createdAt).toLocaleString(undefined, {
+    ? new Date(pending.createdAt).toLocaleString(appLocale(), {
         day: "numeric",
         month: "short",
         hour: "2-digit",
@@ -704,7 +704,7 @@ export function LessonsView() {
             >
               <span style={{ fontWeight: 600 }}>{l.title}</span>
               <span className="hint">
-                {new Date(l.createdAt).toLocaleDateString()}
+                {new Date(l.createdAt).toLocaleDateString(appLocale())}
                 {l.durationS ? ` · ${fmtClock(Math.round(l.durationS))}` : ""}
                 {l.summary.practice_checklist.length > 0
                   ? ` · ✓ ${(l.homeworkDone ?? []).length}/${l.summary.practice_checklist.length}`

@@ -1281,7 +1281,7 @@ function ProgressPanel({
                   className="chip"
                   style={{
                     background: "var(--accent-community)",
-                    color: "#fff",
+                    color: "var(--on-accent-community)",
                     borderColor: "transparent",
                   }}
                 >

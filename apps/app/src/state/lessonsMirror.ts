@@ -110,6 +110,28 @@ export function writeLessonsMirror(lessons: Lesson[]): void {
   });
 }
 
+/**
+ * Follow a username change: move the account's mirror file to the new name.
+ *
+ * The file is named after the owner (`filePath`), so a rename otherwise strands it —
+ * unreadable by the renamed account and invisible to the sign-out purge, which only
+ * ever asks for the CURRENT name. What is left behind is a term of lesson summaries:
+ * a child's lesson with their teacher, transcribed, with nothing able to reach it.
+ *
+ * Moving rather than dropping keeps them across the rename; when the move can't be
+ * done the old copy is deleted instead, exactly as offlineCache.renamePersisted
+ * decides it — losing a mirror is fine, leaving it behind is not.
+ */
+export function renameLessonsMirror(from: string, to: string): void {
+  if (!native || !from || !to || from === to) return;
+  void Filesystem.rename({
+    from: filePath(from),
+    to: filePath(to),
+    directory: Directory.Data,
+    toDirectory: Directory.Data,
+  }).catch(() => clearLessonsMirror(from));
+}
+
 /** Drop an account's durable copy (sign-out, same as clearAccount does for the
  *  localStorage buckets — a signed-out account leaves nothing behind). */
 export function clearLessonsMirror(owner: string | null): void {

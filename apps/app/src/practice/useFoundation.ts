@@ -9,24 +9,28 @@
  * Cleared rungs are kept here rather than derived from practice history because
  * the ladder must survive signing out: these are the players least likely to
  * have an account, and the ones for whom losing their place is most costly.
- * Device-local for the same reason (guarded localStorage, as the other small
- * stores do).
+ * That is what the ANONYMOUS scope is (accountScope.ts): signed out the ladder
+ * lives under the bare key exactly as before, and the first sign-in adopts it.
+ * Account-scoped once signed in, because a shared school iPad otherwise showed a
+ * three-year player the beginner's rung — in the practice set, in the
+ * Fundamentals suggestion, and in the Tuner's guided layout, which reads this
+ * same flag.
  */
 import { create } from "zustand";
+import { accountScope, scopedKey } from "../state/accountScope.ts";
 import { canStore } from "../state/canStore.ts";
 import { ladderComplete, nextRung, type Rung } from "./foundation.ts";
 
-const KEY = "tentacle.foundation.v1";
+// Base key — suffixed per signed-in account (see accountScope.ts, SCOPED_BASES).
+export const FOUNDATION_KEY = "tentacle.foundation.v1";
 
 interface Saved {
   active: boolean;
   cleared: string[];
 }
 
-function load(): Saved {
-  if (!canStore()) return { active: false, cleared: [] };
+function parseSaved(raw: string | null): Saved {
   try {
-    const raw = localStorage.getItem(KEY);
     if (!raw) return { active: false, cleared: [] };
     const p = JSON.parse(raw) as Partial<Saved>;
     return {
@@ -38,10 +42,19 @@ function load(): Saved {
   }
 }
 
+function load(): Saved {
+  if (!canStore()) return { active: false, cleared: [] };
+  try {
+    return parseSaved(localStorage.getItem(scopedKey(FOUNDATION_KEY)));
+  } catch {
+    return { active: false, cleared: [] };
+  }
+}
+
 function save(s: Saved): void {
   if (!canStore()) return;
   try {
-    localStorage.setItem(KEY, JSON.stringify(s));
+    localStorage.setItem(scopedKey(FOUNDATION_KEY), JSON.stringify(s));
   } catch {
     /* private mode — stay in memory */
   }
@@ -58,6 +71,8 @@ interface FoundationState {
   clearRung: (id: string) => void;
   /** The rung to offer next, or null when there's nothing left to offer. */
   current: () => Rung | null;
+  /** Re-read the active account's bucket (scope switch). */
+  reload: () => void;
 }
 
 export const useFoundation = create<FoundationState>((set, get) => {
@@ -88,5 +103,22 @@ export const useFoundation = create<FoundationState>((set, get) => {
       const { active, cleared } = get();
       return active ? nextRung(cleared) : null;
     },
+
+    reload: () => set(load()),
   };
+});
+
+accountScope.register({
+  reload: () => useFoundation.getState().reload(),
+  absorbAnon: (readAnon) => {
+    // Rungs climbed before signing in are this player's — that is the whole
+    // reason the ladder lives on the device. An account that already has a
+    // ladder of its own keeps it; nothing merges two.
+    const anon = parseSaved(readAnon(FOUNDATION_KEY));
+    if (!anon.active && anon.cleared.length === 0) return;
+    const cur = useFoundation.getState();
+    if (cur.active || cur.cleared.length > 0) return;
+    save(anon);
+    useFoundation.setState(anon);
+  },
 });

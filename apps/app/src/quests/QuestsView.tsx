@@ -34,6 +34,7 @@ import {
   StreakWidget,
   WeekDots,
 } from "./widgets.tsx";
+import { appLocale } from "../i18n.ts";
 
 /** One-line "what this tier is" caption under each group heading. */
 const TIER_BLURB: Record<Tier, string> = {
@@ -166,7 +167,7 @@ export function QuestsView() {
                       </span>
                       <span className="badge-recent-title">{def.title}</span>
                       <span className="badge-recent-when hint">
-                        {new Date(at).toLocaleDateString(undefined, {
+                        {new Date(at).toLocaleDateString(appLocale(), {
                           month: "short",
                           day: "numeric",
                         })}
@@ -184,7 +185,7 @@ export function QuestsView() {
                 <span className="closest-text">
                   <strong>Closest: {closest.def.title}</strong>
                   <span className="hint" style={{ margin: 0 }}>
-                    {closest.current.toLocaleString()} / {closest.target.toLocaleString()}
+                    {closest.current.toLocaleString(appLocale())} / {closest.target.toLocaleString(appLocale())}
                     {closest.unit ? ` ${closest.unit}` : ""} — {closest.def.blurb.toLowerCase()}
                   </span>
                 </span>

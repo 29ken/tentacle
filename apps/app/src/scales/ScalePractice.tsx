@@ -17,6 +17,7 @@ import {
   INTERVAL_OPTIONS,
   SHIFT_OPTIONS,
   baseTypeLabel,
+  defaultPedal,
   defaultTypeFor,
   typeOptionsFor,
 } from "./options.ts";
@@ -28,7 +29,6 @@ import {
   playableStartOctaves,
   rootByName,
   scaleTypeById,
-  type Root,
   type ScaleDirection,
 } from "./scales.ts";
 import {
@@ -77,21 +77,6 @@ const AnnotatedScore = lazy(() =>
 );
 const MIN_BPM = 40;
 const MAX_BPM = 208;
-
-// Root pitch class, to pick a musical open-string pedal for string crossing.
-const LETTER_PC: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
-function rootPc(root: Root): number {
-  return (((LETTER_PC[root.letter] + root.alter) % 12) + 12) % 12;
-}
-/** Default string-crossing pedal: the highest open string that's a tonic or
- *  dominant of the key (a chord tone), else the 2nd-lowest string. */
-function defaultPedal(strings: { midi: number }[], root: Root): number {
-  const pc = rootPc(root);
-  const chordTone = [...strings]
-    .reverse()
-    .find((s) => s.midi % 12 === pc || s.midi % 12 === (pc + 7) % 12);
-  return chordTone?.midi ?? strings[Math.min(1, strings.length - 1)]?.midi ?? 55;
-}
 
 type Mode = "live" | "audio";
 

@@ -157,6 +157,18 @@ describe("spending glimmers", () => {
     expect(useGlimmers.getState().unlocked).not.toContain("not-a-thing");
   });
 
+  it("hands the old purchases back after a reset — what the caption now admits", () => {
+    // Settings' "Reset the Hatchery" clears the wallet, but `unlocked` carries
+    // no generation the way the draw log does, so the next sync unions the
+    // account's copy straight back. Nothing to fix here; the button says so.
+    useGlimmers.getState().buy("beanie", 9999);
+    const account = [...useGlimmers.getState().unlocked];
+    useGlimmers.getState().reset();
+    expect(useGlimmers.getState().unlocked).toEqual([]);
+    useGlimmers.getState().hydrate(account);
+    expect(useGlimmers.getState().unlocked).toEqual(["beanie"]);
+  });
+
   it("shows what is yours first, then the rest cheapest-first", () => {
     useGlimmers.getState().buy("crown", 9999); // the dearest hat, and now owned
     const owns = (id: string) => useGlimmers.getState().owns(id);

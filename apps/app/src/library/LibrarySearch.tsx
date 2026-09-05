@@ -17,6 +17,7 @@ import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 import { useDownloads, type DownloadedPiece } from "../state/useDownloads.ts";
 import { track } from "../analytics/track.ts";
+import { appLocale } from "../i18n.ts";
 
 const PER_PAGE = 20;
 
@@ -323,7 +324,7 @@ export function LibrarySearch({ onPractice, onDetailChange }: LibrarySearchProps
     <div className="panel">
       <div className="row">
         <strong>Library</strong>
-        <span className="hint">{total.toLocaleString()} public-domain scores</span>
+        <span className="hint">{total.toLocaleString(appLocale())} public-domain scores</span>
       </div>
 
       <form

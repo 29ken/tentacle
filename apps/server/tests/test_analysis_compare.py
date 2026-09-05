@@ -282,7 +282,10 @@ def test_analyze_http_includes_analysis(minuet):
         body = resp.json()
         assert body.get("analysis") is not None
         assert "recommendations" in body["analysis"]
-        assert body["analysis"]["detector_engine"] in {"yin", "pyin", "crepe"}
+        # The shipped engines — not pYIN/CREPE, which this file's own
+        # test_dropped_engines_resolve_to_yin proves were dropped. Accepting those
+        # (and rejecting swiftf0) meant this could never catch a wrong detector on the wire.
+        assert body["analysis"]["detector_engine"] in {"yin", "swiftf0"}
         # A detected note should carry metrics.
         assert any(n.get("metrics") for n in body["notes"])
     finally:
