@@ -67,6 +67,25 @@ export function makeEngine(sr) {
   };
 }
 
+/**
+ * The same framing as `frames`, but rms only — no pitch detection.
+ *
+ * For consumers that just need the loudness envelope (the mic calibrator picks its
+ * gain from rms alone), which is most of the cost of `frames` avoided: MPM runs on
+ * every non-silent 4096-sample window. Yields the identical `t`/`rms` values, so the
+ * two can be used interchangeably wherever clarity/hz aren't read.
+ */
+export function* rmsFrames(pcm, sr) {
+  for (let start = 0; start + WINDOW <= pcm.length; start += HOP) {
+    let ss = 0;
+    for (let i = 0; i < WINDOW; i++) {
+      const v = pcm[start + i];
+      ss += v * v;
+    }
+    yield { t: (start + WINDOW / 2) / sr, rms: Math.sqrt(ss / WINDOW) };
+  }
+}
+
 /** Frame the signal exactly like the worklet (sliding WINDOW, step HOP). */
 export function frames(pcm, sr) {
   const detect = makeEngine(sr);
