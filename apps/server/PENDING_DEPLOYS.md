@@ -234,6 +234,20 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
       → **404** on the new image with no token (was **405**, the POST-only route), and
       **401** once the token is set; with the header it returns `{"reports":[...]}`.
 
+- [ ] **Profile text goes through the content filter** (branch `community`, commit
+      "community: filter the display name and bio too", 2026-09-04 audit N160) — API
+      image only, no stack or migration. `content_filter.assert_clean` guarded post
+      captions and comments and nothing else, so a display name and bio — which
+      render on every class roster, practice board and byline — were unfiltered. Now
+      `PATCH /community/me` (name + bio) and the display name a user TYPES at sign-up
+      (`/register` and `/oauth/firebase`) go through it; a name supplied by the
+      identity provider deliberately does not, so a real name can't lock anyone out
+      of sign-in. Same starter `blocklist.txt` as before — still 18 words, still
+      uncurated.
+      *Verify:* a signed-in `PATCH /v1/community/me` with `{"bio":"sh1t at scales"}`
+      → **400** "that bio contains language that isn't allowed in the community";
+      `{"bio":"violinist"}` → **200** with the bio set.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **Merging a PR that touches `apps/server/` or `infra/aws/`?** Add one line to

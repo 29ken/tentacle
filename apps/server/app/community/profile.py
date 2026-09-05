@@ -74,6 +74,13 @@ def edit_me(
     fields = editable_profile_fields(edit)
     if "display_name" in fields and not fields["display_name"].strip():
         fields.pop("display_name")  # a blank name would render as nothing — keep the old one
+    # The name and bio are read far more widely than a caption ever is — they sit on
+    # every class roster, practice board and byline — so they go through the same
+    # gate the feed's captions and comments do.
+    if "display_name" in fields:
+        content_filter.assert_clean(fields["display_name"], field="display name")
+    if "bio" in fields:
+        content_filter.assert_clean(fields["bio"], field="bio")
     if "avatar" in fields and fields["avatar"] and not fields["avatar"].startswith("data:image/"):
         raise HTTPException(status_code=400, detail="avatar must be an image data URL")
     # Featured badges are a JSON list, not a plain text column, and must be a subset

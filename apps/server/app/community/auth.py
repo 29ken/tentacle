@@ -43,6 +43,8 @@ def register(
     now = cdb.utcnow_iso()
     salt = cdb.new_salt()
     pass_hash = cdb.hash_password(creds.password, salt)
+    if creds.display_name:
+        content_filter.assert_clean(creds.display_name, field="display name")
     display = (creds.display_name or "").strip() or username
     try:
         cur = conn.execute(
@@ -381,6 +383,11 @@ def oauth_firebase(
         # are absent; the client answers with the age screen and retries.
         consent_status = _check_age_and_terms(body)
         tos_at, tos_ver = cdb.utcnow_iso(), TOS_VERSION
+        # The name the user TYPED is theirs to choose, so it is filtered like any
+        # other profile text; the one the identity provider supplies is not, and a
+        # real name that trips the blocklist must not lock anyone out of sign-in.
+        if body.display_name:
+            content_filter.assert_clean(body.display_name, field="display name")
         display = (body.display_name or identity.name or "").strip() or username
         role = _normalize_role(body.role)
         cur = conn.execute(

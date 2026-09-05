@@ -123,6 +123,29 @@ def test_content_filter_blocks_objectionable_text(client):
     assert client.post(f"/community/posts/{pid}/comments", json={"text": "nice work"}, headers=auth).status_code == 200
 
 
+def test_content_filter_covers_the_profile_too(client):
+    """A name and bio are read on every roster and practice board — wider than any
+    caption — so they go through the same gate."""
+    auth, _ = register(client, "anna")
+    assert client.patch("/community/me", json={"display_name": "bitch"}, headers=auth).status_code == 400
+    assert client.patch("/community/me", json={"bio": "sh1t at scales"}, headers=auth).status_code == 400
+    ok = client.patch("/community/me", json={"display_name": "Anna K", "bio": "violinist"}, headers=auth)
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["display_name"] == "Anna K"
+    # And at sign-up, before the name ever renders anywhere.
+    assert client.post(
+        "/community/register",
+        json={
+            "username": "bob",
+            "email": "bob@example.com",
+            "password": GOOD_PW,
+            "display_name": "bastard",
+            "birth_year": 1995,
+            "accepted_terms": True,
+        },
+    ).status_code == 400
+
+
 def test_block_hides_posts_both_ways_and_prevents_follow(client):
     a, _ = register(client, "anna")
     b, _ = register(client, "bob")
