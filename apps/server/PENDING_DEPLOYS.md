@@ -176,6 +176,17 @@ these five are what a deploy would actually change.
       --stack-name <ecs stack>` **and** `./deploy.sh`:
       `curl -s -o /dev/null -w '%{http_code}' https://api.jointentacle.com/openapi.json`
       → **404** (today: 200), same for `/docs` and `/redoc`; `/v1/health` still 200.
+- [ ] **`deploy.sh` now checks its own provenance** (branch `infra`, 2026-09-05 audit
+      N131) — nothing to deploy; it changes what happens when you next run it, so read
+      this before you do. The `-dirty` suffix used `git diff`, which only sees *tracked*
+      changes — an untracked file under `apps/server` was baked in by `COPY . .` while
+      `/health` reported an exact, clean sha. It now uses `git status --porcelain` and
+      lists what it found. It also refuses to build when `HEAD` is not an ancestor of
+      `origin/main`, because the queue above is computed as `git log <sha>..origin/main`
+      and an off-main sha makes that list silently wrong. Deliberate off-main build:
+      `TENTACLE_DEPLOY_ANY_COMMIT=1 ./deploy.sh`.
+      *Verify:* `cd apps/server && git status --porcelain -- .` prints nothing before
+      you deploy; the build banner reads `0 ahead / 0 behind origin/main`.
 
 ### Can't tell from git — confirm, don't guess
 
