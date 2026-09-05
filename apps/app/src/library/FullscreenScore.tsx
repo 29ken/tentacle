@@ -62,7 +62,7 @@ import { PedalSettingsPanel } from "./reader/PedalSetup.tsx";
 import { PEDAL_CHAIN_MS, usePagePedal, usePedalPrefs } from "./reader/usePagePedal.ts";
 import { pageRangeLabel } from "./layout/pageRange.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
-import { useReaderPrefs, WARM_TINT } from "../state/useReaderPrefs.ts";
+import { useReaderPrefs, WARM_TINT, unwarmPicked } from "../state/useReaderPrefs.ts";
 import { WRITER_DEFAULT_TOOL, type AnnotTool } from "./layout/penRouting.ts";
 import { syncPenModeForOpen } from "./layout/penPresence.ts";
 import { TOUCH_TARGET_PX, type EraserMode, type PenStyle } from "./annot/StampPalette.tsx";
@@ -1044,7 +1044,8 @@ export function FullscreenScore({
     ...(annotating
       ? {
           onStampChange: setStampSymbol,
-          onInkColorChange: setInkColor,
+          // The eyedropper samples the SCREEN, warm overlay and all -- see `unwarmPicked`.
+          onInkColorChange: (c: string) => setInkColor(warmColors ? unwarmPicked(c) : c),
           onPenStyleChange: setPenStyle,
           onEraserModeChange: setEraserMode,
           onTapeColorChange: setTapeColor,
