@@ -325,6 +325,49 @@ def test_job_reports_unconfigured_provider_as_error_kind(client, monkeypatch):
     assert "GLADIA_API_KEY" in done["error"]
 
 
+def test_an_unexpected_failure_does_not_echo_its_exception_text(client, monkeypatch):
+    """The bare `except Exception` in _run_pipeline is mostly the psycopg path: a
+    connection error raised from the progress callback while Aurora is paused or
+    scaling names the database host, its private IP and its port — and Job.public()
+    hands `error` back to the client verbatim."""
+    def boom(data, name, on_progress=None, languages=None):
+        raise RuntimeError(
+            'connection failed: host "tentacle.cluster-cxy.eu-west-2.rds.amazonaws.com" '
+            "(10.0.3.17), port 5432 failed"
+        )
+    monkeypatch.setattr(lessons_api, "transcribe", boom)
+
+    r = client.post("/lessons/process", headers=AUTH,
+                    files={"audio": ("l.m4a", b"x", "audio/m4a")})
+    done = _poll(client, r.json()["job_id"])
+    assert done["status"] == "error"
+    assert done["error_kind"] == "failed"      # the kind is what the client renders
+    assert "rds.amazonaws.com" not in done["error"]
+    assert "10.0.3.17" not in done["error"]
+    assert "5432" not in done["error"]
+
+
+def test_transcription_failure_is_scrubbed_but_keeps_its_kind(monkeypatch):
+    """transcribe() re-raised the provider's own exception, so its text — which
+    echoes the failing request, key included — went straight onto the job."""
+    def leaky(*a, **k):
+        raise transcribe_mod.TranscriptionError(
+            "provider error: GET https://api.gladia.io/v2/x?api_key=SUPERSECRETKEY1 -> 401"
+        )
+    monkeypatch.setattr(transcribe_mod, "_gladia_transcribe", leaky)
+    with pytest.raises(transcribe_mod.TranscriptionError) as ei:
+        transcribe_mod.transcribe(b"x", "l.m4a")
+    assert "SUPERSECRETKEY1" not in str(ei.value)
+    assert "401" in str(ei.value)             # still says what actually broke
+
+    def missing(*a, **k):
+        raise TranscriptionUnavailable("set GLADIA_API_KEY")
+    monkeypatch.setattr(transcribe_mod, "_gladia_transcribe", missing)
+    # Unavailable (503) must not collapse into Error (400/502) on the way through.
+    with pytest.raises(TranscriptionUnavailable):
+        transcribe_mod.transcribe(b"x", "l.m4a")
+
+
 def test_status_of_unknown_job_is_404(client):
     assert client.get("/lessons/process/nope", headers=AUTH).status_code == 404
 

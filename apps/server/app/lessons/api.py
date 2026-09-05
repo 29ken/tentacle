@@ -15,6 +15,7 @@ per-process store caveat.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -247,8 +248,20 @@ def _run_pipeline(
     except (TranscriptionError, SummaryError) as e:
         jobs.update(job_id, status=jobs.ERROR, error=str(e), error_kind="failed")
         return
-    except Exception as e:  # noqa: BLE001 - never leave a job stuck "running"
-        jobs.update(job_id, status=jobs.ERROR, error=f"unexpected error: {e}", error_kind="failed")
+    except Exception:  # noqa: BLE001 - never leave a job stuck "running"
+        # The text of an unclassified exception is NOT safe to hand back: Job.public()
+        # returns `error` verbatim to the client, and the likeliest thing to land here
+        # is a psycopg failure from the progress callback while Aurora is paused or
+        # scaling (see db_pg) — whose message names the database host, its private IP
+        # and its port. The real exception goes to CloudWatch; the client gets the
+        # kind, which is all it renders anyway.
+        logging.getLogger("tentacle").exception("lesson job failed job_id=%s", job_id)
+        jobs.update(
+            job_id,
+            status=jobs.ERROR,
+            error="something went wrong processing this lesson — please try again",
+            error_kind="failed",
+        )
         return
 
     # Prefer the provider's true audio length — the last utterance's end

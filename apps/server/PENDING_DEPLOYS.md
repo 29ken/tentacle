@@ -152,6 +152,21 @@ these five are what a deploy would actually change.
       `GET /v1/health` keeps answering in its usual few ms *while* a ~5 MB .mxl is
       being read on `/v1/score/notes` (was: the loop stalled for the whole inflate).
 
+- [ ] **Lesson job errors stop echoing raw exception text** (branch `studio`,
+      commit "studio: stop lesson errors echoing raw exceptions", 2026-09-05 audit)
+      — API image only, no stack or migration. `GET /lessons/process/{id}` returns
+      the job's `error` verbatim, and the unclassified branch stored
+      `f"unexpected error: {e}"` — most plausibly a psycopg failure raised from the
+      progress callback while Aurora is paused or scaling, whose message names the
+      database host, its private IP and its port. That text now goes to CloudWatch
+      and the client gets a fixed sentence plus the `error_kind` it already renders;
+      `transcribe()` likewise scrubs the provider's message through
+      `llm.describe_cause` instead of re-raising it untouched (the 503-vs-502 kind
+      is preserved).
+      *Verify:* `GET /v1/health` sha matches this commit or later, and a lesson that
+      fails still polls back `"error_kind":"failed"` with a non-empty `error` — one
+      that names no host, IP or port.
+
 ### Can't tell from git — confirm, don't guess
 
 Stacks, migrations and task config leave no trace in the image's commit history.
