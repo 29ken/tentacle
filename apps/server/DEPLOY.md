@@ -29,6 +29,16 @@ your merged code  ── deploy.sh ─▶   ECR   ──▶   ECS Fargate SPOT t
   `localhost:8000`, so the task exposes **no inbound ports** to the internet.
   uvicorn runs with `--proxy-headers` (see `Dockerfile`) so it trusts
   `X-Forwarded-Proto: https`.
+- **Two Cloudflare toggles are still off — turn them on** (dashboard only, no image
+  roll, no stack update). Today `http://api.jointentacle.com/...` is *proxied through
+  and answered 200* rather than redirected, and no `Strict-Transport-Security` header
+  is ever set. The primary deployment context is shared school iPads on shared Wi-Fi,
+  and the only thing keeping a child's session bearer token off the wire is the
+  client's own cleartext guard (`src/api/client.ts`). Fix both at the edge:
+  1. **SSL/TLS → Edge Certificates → Always Use HTTPS: On** — port 80 answers 308.
+  2. **…→ HSTS: Enable** (`max-age=31536000`, includeSubDomains) — *after* confirming
+     every client is on HTTPS; a browser or WebView that once reached the host over
+     HTTP is otherwise never pinned to HTTPS for later requests.
 - All infrastructure is **CloudFormation in `infra/aws/`**: `storage` (S3 + CloudFront
   `cdn.jointentacle.com`), `cert` (wildcard ACM), `db` (Aurora), `ecr` (registry),
   `ecs` (Fargate Spot task + tunnel). Change infra by editing those and running
@@ -57,6 +67,7 @@ It auto-starts Docker and runs `aws sso login` if the session has expired.
 | `TENTACLE_MODERATION_TOKEN` | opens the abuse-report queue (`GET/PATCH /community/reports`); empty ⇒ 404 | SSM `/tentacle/moderation-token` |
 | `TENTACLE_FIREBASE_SERVICE_ACCOUNT` | service-account key JSON; lets account deletion erase the Firebase identity | SSM `/tentacle/firebase-service-account` |
 | `TENTACLE_FIREBASE_SERVICE_ACCOUNT_FILE` | …or a path to read that JSON from | — |
+| `TENTACLE_DISABLE_DOCS` | set ⇒ no `/docs`, `/redoc`, `/openapi.json` (they publish the whole route map). Unset in local dev | ecs.yaml |
 | `TUNNEL_TOKEN` | Cloudflare tunnel credential (cloudflared sidecar) | SSM `/tentacle/cloudflared-token` |
 
 Secrets live in **SSM Parameter Store** (SecureString), never in git.
