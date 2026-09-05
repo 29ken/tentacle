@@ -50,12 +50,16 @@
   --md-outline: #9c8b6e;
   --md-outline-variant: #cdbf9f;
   --md-error: #d6324c;
+  --md-on-error: #fff;
   --md-error-container: #f3d6d2;
   --md-on-error-container: #5c130d;
 
   /* Grade colors — site in/sharp/flat (light) */
   --grade-green: #1c9456;
   --grade-green-on: #0b3a1c;
+  /* On the FILLED green (the daily-practice tick), as distinct from
+     --grade-green-on, which is ink for the pale container. */
+  --on-grade-green: #fff;
   --grade-green-container: #cde8d3;
   --grade-yellow: #c8741a;
   --grade-yellow-on: #4a3500;
@@ -184,6 +188,9 @@ html.dark {
   --md-outline: #6f6557;
   --md-outline-variant: #463d31;
   --md-error: #f0556a;
+  /* Dark ink, not white: the dark --md-error is a light red and the badges that
+     sit on it are 10-11px. White was 3.38:1 there; this is 5:1. */
+  --md-on-error: #3a0a12;
   --md-error-container: #3a1820;
   --md-on-error-container: #f7d6da;
 
@@ -192,6 +199,9 @@ html.dark {
      (the per-note results) unreadable in dark mode. */
   --grade-green: #56d99a;
   --grade-green-on: var(--grade-green);
+  /* White on the dark mint was 1.78:1 — a child could not tell a done step from
+     an undone one. Dark ink is 7.5:1. */
+  --on-grade-green: #08301d;
   --grade-green-container: #123528;
   --grade-yellow: #f3b34a;
   --grade-yellow-on: var(--grade-yellow);
@@ -557,9 +567,7 @@ button.notif-hit:active {
   place-items: center;
   border-radius: var(--shape-full);
   background: var(--md-error);
-  /* Literal white, not a token: the palette has no --md-on-error, and both
-     themes' --md-error are saturated reds that white reads cleanly on. */
-  color: #fff;
+  color: var(--md-on-error);
   font-size: 0.66rem;
   font-weight: 600;
   line-height: 1;
@@ -1360,6 +1368,7 @@ input[type="file"]::file-selector-button {
 }
 
 .info-btn {
+  position: relative;
   width: 18px;
   height: 18px;
   padding: 0;
@@ -1376,6 +1385,15 @@ input[type="file"]::file-selector-button {
   justify-content: center;
 }
 
+/* The circle stays 18px; the TARGET is 44x44. At 18px with padding: 0 this was
+   the smallest control in the app — under WCAG 2.5.8's 24x24 outright — and it
+   is the only route to what expressive intonation does to a child's grade. The
+   pseudo-element overflows harmlessly: .info is position: relative already. */
+.info-btn::after {
+  content: "";
+  position: absolute;
+  inset: -13px;
+}
 .info-btn:hover {
   background: var(--md-surface-container-high);
   color: var(--md-on-surface);
@@ -2092,6 +2110,7 @@ html.dark .fnd-reco {
 html[data-cb] {
   --grade-green: #0072b2;
   --grade-green-on: #ffffff;
+  --on-grade-green: #fff;
   --grade-green-container: #d3e7f5;
   --grade-yellow: #b25f00;
   --grade-yellow-on: #ffffff;
@@ -2103,6 +2122,8 @@ html[data-cb] {
 html[data-cb].dark {
   --grade-green: #56b4e9;
   --grade-green-on: #56b4e9;
+  /* as in the default dark palette: white on this blue is 2.31:1 */
+  --on-grade-green: #06232f;
   --grade-green-container: #0c2a3a;
   --grade-yellow: #e6a44a;
   --grade-yellow-on: #e6a44a;
@@ -5006,8 +5027,9 @@ input[type="password"]:focus {
   }
 }
 
-/* Streak freeze + badge progress (ENGAGEMENT.md §3.1, §3.3, §3.4) — appended
-   block, self-contained so it can't collide with edits above. */
+/* Streak freeze + badge progress — appended block, self-contained so it can't
+   collide with edits above. (Cited ENGAGEMENT.md, which has never been in the
+   repo; the rule it encoded is the one ARCHITECTURE.md's header warns about.) */
 .week-dot.dot-frozen i {
   background: var(--md-surface-container-high);
   border-color: var(--accent);
@@ -5066,8 +5088,8 @@ input[type="password"]:focus {
   min-width: 0;
 }
 
-/* Live-play juice: combo counter + "all green!" burst (ENGAGEMENT.md §6.1) —
-   appended, self-contained block so it can't collide with edits above. */
+/* Live-play juice: combo counter + "all green!" burst — appended,
+   self-contained block so it can't collide with edits above. */
 .live-combo {
   display: inline-flex;
   align-items: center;
@@ -5207,9 +5229,15 @@ input[type="password"]:focus {
   width:60vmax;
   height:60vmax;
   border-radius:50%;
-  filter:blur(60px);
-  opacity:.28;
-  will-change:transform
+  /* These are radial-gradients that already fade to transparent at 62%, so most
+     of the 60px blur was buying nothing — and each blob is a ~1600px-square
+     layer WebKit allocates a source AND a destination buffer for to apply it,
+     on the app's first screen and on the device with the least headroom. The
+     geometry is left alone (the offsets below are tuned to 60vmax); what goes
+     is the blur radius and the permanent layer promotion — an 18s ease-in-out
+     drift does not need will-change. */
+  filter:blur(30px);
+  opacity:.28
 }
 .wbg-blob-a {
   top:-22vmax;
@@ -7127,7 +7155,7 @@ html:not(.dark) .app-shell.shell-account .panel {
 .practice-check.on {
   background: var(--grade-green);
   border-color: var(--grade-green);
-  color: #fff;
+  color: var(--on-grade-green);
 }
 /* Preview (home): a read-only check in the trailing column when done. */
 .practice-row-check {
@@ -9534,7 +9562,7 @@ html.dark {
   gap: 2px;
   padding: 14px 14px 12px;
   background: var(--accent-community);
-  color: #fff;
+  color: var(--on-accent-community);
 }
 .class-card-name {
   font-weight: 700;
@@ -9605,7 +9633,7 @@ html.dark {
   border: none;
   border-radius: 50%; /* true circle — --shape-full is 2px (sharp), not a pill */
   background: var(--accent-community);
-  color: #fff;
+  color: var(--on-accent-community);
   box-shadow: var(--elev-2);
   cursor: pointer;
   transition: transform 140ms var(--spring, ease);
@@ -9634,7 +9662,7 @@ html.dark {
   margin: 10px 0;
   border-radius: var(--shape-medium, 14px);
   background: var(--accent-community);
-  color: #fff;
+  color: var(--on-accent-community);
   overflow: hidden;
 }
 @media (min-width: 700px) {
@@ -9713,7 +9741,7 @@ html.dark {
   padding: 0 6px;
   border-radius: 999px;
   background: var(--accent-community);
-  color: #fff;
+  color: var(--on-accent-community);
   font-size: 0.72rem;
   line-height: 1.5;
 }
@@ -9840,7 +9868,7 @@ html.dark {
   gap: 14px;
   padding: 24px;
   background: var(--accent-community);
-  color: #fff;
+  color: var(--on-accent-community);
   text-align: center;
   cursor: pointer;
 }
@@ -9948,7 +9976,7 @@ html.dark {
   display: grid;
   place-items: center;
   background: var(--accent-community);
-  color: #fff;
+  color: var(--on-accent-community);
 }
 .stream-item-body {
   margin: 0;
@@ -10435,7 +10463,7 @@ button.assignment-piece:active {
   height: 20px;
   border-radius: 50%;
   background: var(--accent-community, var(--accent));
-  color: #fff;
+  color: var(--on-accent-community);
   font-size: 0.7rem;
   font-weight: 700;
 }
@@ -11331,14 +11359,23 @@ html.dark .home-bento {
 :root {
   --accent-xp: #ca9a24; /* gold — XP / level ring */
   --accent-quest: #1f9e6b; /* green — daily-practice progress ring */
-  --accent-community: #2f7fc4; /* blue — community + tuner */
+  /* Darkened from #2f7fc4, which read 4.24:1 under white — this is a TEXT
+     BACKGROUND (the class hero, the join code projected on a wall, the tab
+     badge at 0.72rem), so it has to clear 4.5:1, not 3:1. Now 4.7:1. */
+  --accent-community: #2c77bc; /* blue — community + tuner */
   --accent-warm: #e07b2e; /* orange — metronome */
+  /* What goes ON that blue. Named rather than a literal #fff at each site
+     because the dark value is a LIGHT blue: white on it was 2.57:1, under even
+     the 3:1 non-text floor, and the class-code screen exists to be read from
+     across a room. Dark ink there reads 5.8:1. */
+  --on-accent-community: #fff;
 }
 html.dark {
   --accent-xp: #e8c451;
   --accent-quest: #54d69a;
   --accent-community: #63a6ea;
   --accent-warm: #f0a24a;
+  --on-accent-community: #102a3d;
 }
 
 /* streak week-dots follow the streak's flame colour (set inline per widget) */
@@ -11868,70 +11905,6 @@ html.dark {
   .bottom-nav-item {
     min-height: 58px;
   }
-}
-
-/* Fallback "triple-click to lock" nudge (ui/LockPrompt.tsx) — a top banner shown
-   when a locked practice session couldn't lock the device automatically. */
-.lock-prompt {
-  position: fixed;
-  left: 12px;
-  right: 12px;
-  top: calc(10px + env(safe-area-inset-top, 0px));
-  z-index: 60;
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 14px 14px 14px 16px;
-  border-radius: var(--shape-l);
-  background: var(--md-primary);
-  color: var(--md-on-primary);
-  box-shadow: var(--elev-2);
-  animation: lock-prompt-in 320ms var(--spring);
-}
-@keyframes lock-prompt-in {
-  from {
-    opacity: 0;
-    transform: translateY(-12px);
-  }
-}
-.lock-prompt-body {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  flex: 1;
-  min-width: 0;
-  font-size: 0.9rem;
-}
-.lock-prompt-body strong {
-  font-size: 0.98rem;
-}
-.lock-prompt-help {
-  color: color-mix(in srgb, var(--md-on-primary) 80%, transparent);
-}
-.lock-prompt-link {
-  align-self: flex-start;
-  margin-top: 4px;
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--md-on-primary);
-  font: inherit;
-  font-weight: 700;
-  text-decoration: underline;
-  cursor: pointer;
-}
-.lock-prompt-x {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border: none;
-  border-radius: var(--shape-full);
-  background: color-mix(in srgb, var(--md-on-primary) 16%, transparent);
-  color: var(--md-on-primary);
-  font-size: 0.85rem;
-  cursor: pointer;
 }
 
 /* --- Post-sign-in greeting (WelcomeBack.tsx): a brief full-screen "welcome back"

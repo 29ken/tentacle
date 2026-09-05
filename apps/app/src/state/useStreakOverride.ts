@@ -10,7 +10,9 @@ import { canStore } from "./canStore.ts";
 const KEY = "tentacle.streakoverride";
 
 function load(): number | null {
-  if (!canStore()) return null;
+  // Testing only, so a release build ignores a stored override — the control
+  // that clears it is DEV-only (SettingsView, TestingSection).
+  if (!import.meta.env.DEV || !canStore()) return null;
   try {
     const raw = localStorage.getItem(KEY);
     if (raw == null) return null;

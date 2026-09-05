@@ -16,6 +16,7 @@ import type {
   StudentSessionRecord,
   StudentSkillTrend,
 } from "../api/student.ts";
+import { appLocale } from "../i18n.ts";
 
 /**
  * PRODUCT KNOB (pedagogy): whether a recorded lesson counts as a day of
@@ -434,5 +435,5 @@ export function monthLabel(month: string): string {
   if (!m) return month;
   const d = new Date(Number(m[1]), Number(m[2]) - 1, 1);
   if (Number.isNaN(d.getTime())) return month;
-  return d.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  return d.toLocaleDateString(appLocale(), { month: "long", year: "numeric" });
 }

@@ -3,6 +3,7 @@
 import type { PostAttachment } from "../api/community.ts";
 import type { PracticeRun } from "../state/history.ts";
 import { takeProgress, type TakeProgress } from "./progress.ts";
+import { appLocale } from "../i18n.ts";
 
 /**
  * A run as a shareable take. Beyond the headline score this carries what the score
@@ -32,7 +33,7 @@ export function runToAttachment(run: PracticeRun, history?: PracticeRun[]): Post
 
 /** Picker label: "Minuet in G · 88 · live · Jun 12". */
 export function runLabel(run: PracticeRun): string {
-  const date = new Date(run.date).toLocaleDateString(undefined, {
+  const date = new Date(run.date).toLocaleDateString(appLocale(), {
     month: "short",
     day: "numeric",
   });

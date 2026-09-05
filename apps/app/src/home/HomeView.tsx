@@ -474,7 +474,11 @@ function HomeSpotlight({
     }
     let live = true;
     community
-      .recentPosts(null)
+      // The viewer's own token, not an anonymous read: the server only applies
+      // the block filter when it knows who is asking (_block_exclude returns
+      // nothing for a null viewer), so asking anonymously puts someone this
+      // child blocked back on their home screen.
+      .recentPosts(useCommunityAuth.getState().token)
       .then((r) => live && setPosts(r.posts.slice(0, 5)))
       .catch(() => live && setPosts([]));
     return () => {
@@ -673,7 +677,8 @@ function CommunityPeek({ onOpenCommunity }: { onOpenCommunity: () => void }) {
     }
     let live = true;
     community
-      .recentPosts(null)
+      // As above: block filtering is per viewer, so send the token.
+      .recentPosts(useCommunityAuth.getState().token)
       .then((r) => live && setPosts(r.posts.slice(0, 3)))
       .catch(() => live && setPosts([]));
     return () => {
