@@ -2,8 +2,8 @@
 
 This file is the queue between "merged to `main`" and "running in production".
 Ken doesn't operate AWS; **the collaborator deploys**. If you (or your Claude)
-are about to redeploy anything, work through this file top to bottom — and tick
-off / delete what you shipped afterwards so the queue stays truthful.
+are about to redeploy anything, work through this file top to bottom — and move
+what you shipped into "Shipped" afterwards so the queue stays truthful.
 
 How things go live, in the order they usually need to happen:
 
@@ -39,172 +39,78 @@ lessons allowlist) that never show up as commits. If `sha` reads `"unknown"`,
 the server predates the stamp (added 2026-08-21) and the checklist below is the
 best record; the first stamped deploy fixes that permanently.
 
-## Queue (as of 2026-08-21)
+## Queue (re-derived 2026-09-05 against live sha `000fa470`)
 
-Last verified live deploy: between `9668bd31` (First Songs — confirmed live) and
-`c0953338` (shelf — confirmed dark). Everything below is confirmed-or-likely dark.
+`GET /v1/health` reports `000fa470`, and every line below was checked against it
+with `git merge-base --is-ancestor <commit> 000fa470`. That test only answers one
+question — is this commit inside the running image — so the queue is split by what
+it can actually decide:
 
-- [ ] **CFN `storage.yaml` — private user-scans bucket** (`4d9f7815`, PR #764).
-      Creates `jointentacle-user-scans` (private, API-only — deliberately NOT on
-      the CDN). Deploy **before** the image roll; scan sync stores into it.
-- [ ] **CFN `ecs.yaml` — scans-bucket wiring + `LessonsAllowlist` / `LessonsEnabled`**
-      (`4d9f7815`, `70a57930`, + the new `LessonsEnabled` param). Ken decided Lessons
-      goes on for **everyone**, not just an allowlist, so deploy with
-      `LessonsEnabled=1` and leave `LessonsAllowlist` empty — the global switch makes
-      the allowlist irrelevant. Then roll the service; env injects at task start, so
-      the stack update on its own changes nothing.
-      **Spend:** every run calls two PAID providers (transcription + AI summary), and
-      `TENTACLE_LESSON_DAILY_MAX` (12/day) + `TENTACLE_LESSON_MONTHLY_MINUTES`
-      (600/month) are enforced **per account** — nothing caps the total bill, so cost
-      now scales with the number of active accounts. Roll back by redeploying with
-      `LessonsEnabled=''` and rolling the service again.
-      *Verify:* `GET /v1/lessons/enabled` returns `{"enabled":true}` for any signed-in
-      account, and the Lessons tile appears in Studio.
-- [ ] **DB migrations `0006_user_shelf.sql` + `0007_user_scan_files.sql`** —
-      `migrate status`, then `up` (advisory lock makes it safe alongside a roll).
-- [ ] **API image redeploy** (`./deploy.sh`) — ships everything on `main` since
-      the last roll. Confirmed dark right now, newest first:
-      - library **scan pages against the account** (`65b9afb7`, `8ad1d1bf`, PR #761) — needs the bucket + `0007` above
-      - community: owner adult flag (`eef334b8`)
-      - analytics: constant-time admin token compare (`e4348910`)
-      - community: rate-limit class-code joins (`6a0ebc8e`)
-      - community: per-caller idempotency cache (`0214886b`)
-      - library **shelf sync — folders/names/order follow the account** (`c0953338`, PR #725) — needs `0006` above
-      - analytics PR #765 (merged 2026-08-21)
-      - *possibly also* (deploy point ambiguous — the sha stamp ends this class of guesswork):
-        leaderboard Monday reset (`78fcfccd`), library scoring fixes (`7a383bde`),
-        calibration harness (`a6975588`)
-      *Verify:* `curl -s -o /dev/null -w '%{http_code}' https://api.jointentacle.com/v1/library/shelf`
-      → **401** (live, auth-gated) not **404** (old image); `/v1/health` sha matches your HEAD.
-- [ ] **API image — /analyze DoS guards** (karaoke branch, merged 2026-08-26):
-      caps the soundfile decode at the source (audio decompression bomb) and
-      rejects crafted MusicXML beat spans (`MAX_SCORE_BEATS`) before anything
-      sizes an array off them. Image roll only — no stack, no migration.
-      *Verify:* POST a 1-note MusicXML with `<duration>400000000</duration>` to
-      `/score/notes` → 400 "too long to analyze" (was: worker OOM).
-- [ ] **Migration file renamed: `0002_user_scores_dedup.sql` → `0008_`** (two
-      branches had both taken `0002`; the runner keys on the full stem, so the
-      number never collided — this just makes the numbering honest). If the DB
-      already ran it as `0002_…`, the next `migrate up` re-runs it under the new
-      stem — a no-op (`IF NOT EXISTS` throughout) — and the old `0002_user_scores_dedup`
-      row in `schema_migrations` simply stays behind as history. Nothing to do
-      beyond a normal `migrate up`; do NOT stamp by number.
-      *Verify:* `migrate status` lists `0008_user_scores_dedup.sql` (as pending
-      until the next `up`).
-- [ ] **Privacy/authz fixes from the 2026-08-25 audit** (`9bd80c20`, PR #796) —
-      API image roll only; no stack change, no migration. Account deletion now
-      commits the student/analytics erases (they were being rolled back) and
-      additionally erases `lesson_jobs`, the library user tables and the scan
-      objects in S3; `/logout` disables the caller's device-token row; deleting a
-      class is owner-only.
-      *Verify:* `curl -s -o /dev/null -w '%{http_code}' -X POST https://api.jointentacle.com/v1/community/logout`
-      → **200** (the route accepts a bodyless call; it no-ops without a token), and
-      `/v1/health` sha matches this commit or later.
-- [ ] **Student-model timestamp validation** (`f86c8255`, PR #798) — API image
-      roll only. Rejects a non-ISO `started_at` (422) instead of storing it and
-      500ing on every later read; already-stored bad stamps now drop out of the
-      date arithmetic instead of raising.
-      *Verify:* a signed-in `POST /v1/student/sessions` with
-      `{"started_at":"yesterday"}` returns **422**, not 201.
-- [ ] **Community: class practice board + social reads locked down** (branch
-      `community`, `f7ea6ab3` + `5d6835fd`) — **migration `0009_classroom_leaderboard.sql`**
-      (`classrooms.show_leaderboard`, default on; the auto-init adds it too), then
-      an API image roll. New `GET /community/classrooms/{id}/leaderboard` ranks a
-      class's students by this week's minutes (members only; the teacher's switch is
-      `PATCH /classrooms/{id}` `{"show_leaderboard": false}`). `GET /users` (search),
-      `/users/{u}`, `/users/{u}/followers|following` and `/leaderboard` now need a
-      bearer token; an empty search lists nobody (the "newest members" browse is
-      gone); accounts not past the age gate (`consent_status != 'granted'`) are left
-      off search and the public boards; `/me` gains a private `consent_status`.
+- **Dark** — the commit is not in the live image. Deploy it.
+- **Can't tell from git** — the thing that has to happen isn't a commit *in* the
+  image (a stack deploy, an applied migration, an SSM value), so ancestry proves
+  nothing either way and only the item's *Confirm* line does. Check before you
+  skip one, and before you redo one.
+- **Shipped** — an ancestor of `000fa470`, kept as a record. Nothing to do.
+
+### Dark — merged, not live
+
+`git log --oneline 000fa470..origin/main -- apps/server infra/aws` is the source
+of truth. Discount the commits that ship nothing which *runs* — `37579e8d` (rhythm
+matrix: scripts and tests) and every edit to this file (`4ae13e65` onward) — and
+these five are what a deploy would actually change.
+
+- [ ] **Community: class practice board + social reads locked down** (`f7ea6ab3` +
+      `5d6835fd`) — **do this one first: it is a live privacy hole, not a feature.**
+      Until it rolls, production serves `GET /community/users` (search),
+      `/users/{u}`, `/users/{u}/followers|following` and `/leaderboard` to anonymous
+      callers, an empty query lists the newest members, and accounts still on
+      `consent_status='pending'` — the under-13s — are in those listings. A
+      browsable roll of children on the open web.
+      **Migration `0009_classroom_leaderboard.sql`** (`classrooms.show_leaderboard`,
+      default on; the auto-init adds it too), then an API image roll. New
+      `GET /community/classrooms/{id}/leaderboard` ranks a class's students by this
+      week's minutes (members only; the teacher's switch is `PATCH /classrooms/{id}`
+      `{"show_leaderboard": false}`). The four reads above now need a bearer token;
+      an empty search lists nobody; accounts not past the age gate are left off
+      search and the public boards; `/me` gains a private `consent_status`.
       The client is forward-compatible — against the old image the class board just
       reads "not available yet" and everything else keeps working.
       *Verify:* `curl -s -o /dev/null -w '%{http_code}' https://api.jointentacle.com/v1/community/leaderboard`
-      → **401** (was 200, anonymous), and `migrate status` lists `0009` as applied.
-
-- [ ] **APNs push delivery — config, not code** (`TENTACLE_APNS_*`, see
-      DEPLOY.md § Push notifications). Until the key/ids are in SSM and on the
-      task, the notification *inbox* works but lock-screen push is a silent
-      no-op. Needs a paid Apple developer membership. Unverified whether prod
-      has this — check before assuming.
-- [ ] **CFN `db-analytics.yaml`** (`53d9176a`) — dedicated analytics Aurora,
-      explicitly "not yet deployed"; until then analytics rides the shared DSN
-      (a no-op fallback, not broken). Deploy when analytics volume warrants it,
-      then repoint `/tentacle/analytics-database-url` in `ecs.yaml`.
-
-- [ ] **Student-model request bound + erasure gap** (branch `student-model`) —
-      API image only, no stack or migration. `POST /student/sessions` now refuses
-      a body over 6 MB: a Content-Length check rejects it **before** the JSON is
-      parsed (413), and an aggregate cap on the parsed model catches a chunked
-      upload (422). The old `MAX_ANALYSES=20` bounded the analysis *count*, not
-      its size, so twenty free-form dicts could still be hundreds of MB on a
-      2 GB task. Also adds `student_rebuild_jobs` to the account-erasure table
-      list — its rows carry `user_id`, so an erased account was still named there.
-      **Verify:** an ordinary session still ingests —
-      `curl -s -o /dev/null -w '%{http_code}\n' -X POST https://api.jointentacle.com/v1/student/sessions -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' -d '{"duration_minutes":5}'`
-      → **201**; and an oversized one is refused before it is read — the same call
-      with `-H 'Content-Length: 99999999'` → **413**.
-
-- [ ] **Request-body ceiling + ffmpeg demuxer guard** (branch `karaoke`, commits
-      "karaoke: never let ffmpeg open what an upload names" + "karaoke: refuse an
-      oversize body before it spools", 2026-08-27 audit pass 2) —
-      API image only, no stack or migration. A pure-ASGI middleware refuses a request
-      whose body is over its route's ceiling BEFORE Starlette spools it to /tmp
-      (`/analyze` = audio cap + score cap + 1 MB; `/score/notes` and `/library/import`
-      = score cap + 1 MB; everything else `TENTACLE_MAX_BODY_MB`, default **100**,
-      which must stay above the 80 MB lesson upload). ffprobe/ffmpeg refuse
-      playlist / concat / SDP uploads and run with `-protocol_whitelist file,crypto,data`;
-      the score/audio temps are cleaned up on the 413 path; an empty score is a 400.
-      *Verify:* `curl -s -o /dev/null -w '%{http_code}' -X POST https://api.jointentacle.com/v1/analyze -H 'Content-Type: multipart/form-data; boundary=x' -H 'Content-Length: 999999999'`
-      → **413** at once (was: the connection sat open while the body spooled); a
-      normal take still grades.
-
-- [ ] **Lesson upload demuxer guard** (branch `studio`, commit "studio: refuse
-      playlist uploads on the lesson path", 2026-08-27 audit pass 2) — API image
-      only, rides on the karaoke `media_guard` entry above. `POST /lessons/process`
-      refuses an M3U/concat/SDP body with a 400 before the paid providers run; the
-      video→audio strip probes the container first and runs ffmpeg with
-      `-protocol_whitelist file,crypto,data`.
-      *Verify:* a signed-in `POST /v1/lessons/process` with a file whose first line
-      is `#EXTM3U` → **400** "playlist"; a real `.m4a` still returns a `job_id`.
-
-- [ ] **Profile-edit column allowlist** (branch `community`, commit "community: spell
-      out the columns PATCH /me may write", 2026-08-28 audit pass 2 rank 31) — API
-      image only; defence-in-depth, no behaviour change. The UPDATE's SET list is now
-      intersected with an explicit set of four columns instead of relying on the
-      model ignoring unknown keys.
+      → **401** (today: 200, anonymous), and `migrate status` lists `0009` as applied.
+- [ ] **Profile-edit column allowlist** (`e56d8509`, branch `community`, 2026-08-28
+      audit pass 2 rank 31) — API image only; defence-in-depth, no behaviour change.
+      The UPDATE's SET list is now intersected with an explicit set of four columns
+      instead of relying on the model ignoring unknown keys.
       *Verify:* a signed-in `PATCH /v1/community/me` with `{"bio":"x","xp":999999}`
       → **200** with `bio` set and `xp` unchanged.
-
-- [ ] **Ornaments follow the bar's accidentals** (branch `karaoke`, commit "karaoke:
-      spell ornaments with the bar's accidentals") — API image only, no stack or
-      migration. Affects the LISTEN preview's note stream (`?ornaments=1`) only;
-      grading still sees one note per written ornament, so no report changes.
-      A trill/mordent/turn used to take its auxiliary from the key signature alone,
-      so a bar that had already sounded an E-flat still trilled D against E natural.
+- [ ] **Ornaments follow the bar's accidentals** (`57e5e516`, branch `karaoke`) —
+      API image only, no stack or migration. Affects the LISTEN preview's note stream
+      (`?ornaments=1`) only; grading still sees one note per written ornament, so no
+      report changes. A trill/mordent/turn used to take its auxiliary from the key
+      signature alone, so a bar that had already sounded an E-flat still trilled D
+      against E natural.
       *Verify:* `GET /v1/scores/<a piece with a trill after a bar accidental>/notes?ornaments=1`
       → the ornament's auxiliary carries the bar's accidental (e.g. `E-4`, ~311.1 Hz,
       not `E4`/329.6); the same call without `ornaments=1` is unchanged.
-- [ ] **Listen preview: trills paced by the clock, grace notes sound** (branch
-      `karaoke`, commit "karaoke: pace trills by the clock and sound grace notes",
-      2026-08-29) — API image only. `?ornaments=true` used to spell a trill out as
-      fixed 32nds (at a slow tempo, a 3-notes-a-second wobble); it now runs at ~0.08 s
-      a note whatever the tempo. Grace notes (zero-length from music21, so they never
-      sounded — and in the GRADED stream they sat on their main note's beat and stole
-      its onset) now take their time from the note they lean on when listening, and
-      are left out of the graded stream.
+- [ ] **Listen preview: trills paced by the clock, grace notes sound** (`688fc760`,
+      branch `karaoke`, 2026-08-29) — API image only. `?ornaments=true` used to spell
+      a trill out as fixed 32nds (at a slow tempo, a 3-notes-a-second wobble); it now
+      runs at ~0.08 s a note whatever the tempo. Grace notes (zero-length from
+      music21, so they never sounded — and in the GRADED stream they sat on their main
+      note's beat and stole its onset) now take their time from the note they lean on
+      when listening, and are left out of the graded stream.
       *Verify:* `GET /v1/library/<source>/<id>/notes?ornaments=true` on a slow piece
       with a trill (e.g. the BWV 1001 Adagio) → the trill's notes each have
       `duration_beats * 60 / tempo_bpm ≈ 0.08`; without `ornaments=true` the response
       has **no** `duration_beats: 0` notes (was: one per grace note).
-
-- [ ] **Deep report: a rushed passage reads rushed** (branch `karaoke`, commit
-      "karaoke: anchor note timing on the played entry, not the grid", 2026-09-05) —
-      API image only. Per-note `timing_ms_off` (the annotated sheet's stem colours)
-      and the rhythm score were taken from the onset NEAREST each note's grid
-      position. Once a player drifts, that grid stops describing the audio, and the
-      detector's spurious mid-note onsets (bow changes, string crossings) sit closer
-      to it than the real attacks — so a deliberately rushed scale came back with
-      blue, purple and uncoloured stems mixed together and rhythm 94.6 where the
+- [ ] **Deep report: a rushed passage reads rushed** (`7910ef42`, branch `karaoke`,
+      2026-09-05) — API image only. Per-note `timing_ms_off` (the annotated sheet's
+      stem colours) and the rhythm score were taken from the onset NEAREST each note's
+      grid position. Once a player drifts, that grid stops describing the audio, and
+      the detector's spurious mid-note onsets (bow changes, string crossings) sit
+      closer to it than the real attacks — so a deliberately rushed scale came back
+      with blue, purple and uncoloured stems mixed together and rhythm 94.6 where the
       quick score was right. Timing is now anchored on the pitch-warped entry the
       pipeline already computes (all 11 rushed notes read early; rhythm 69.7), and
       `fit_tempo_from_onsets` refuses a tempo the played entries contradict (it read
@@ -215,13 +121,108 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
       well below 90. On a steady take, `notes[].timing_ms_off` stays within ±50 and
       `rhythm_score` is unchanged from today's.
 
+### Can't tell from git — confirm, don't guess
+
+Stacks, migrations and task config leave no trace in the image's commit history.
+Each commit named here *is* an ancestor of `000fa470`, which only means the code
+that reads the resource shipped — not that the resource was ever created. The
+`aws` calls are read-only `describe`/`head` inspections; stacks are named
+`tentacle-*` (`aws cloudformation describe-stacks --query 'Stacks[].StackName'`
+lists them).
+
+- [ ] **CFN `storage.yaml` — private user-scans bucket** (`4d9f7815`, PR #764).
+      Creates `jointentacle-user-scans` (private, API-only — deliberately NOT on
+      the CDN). It was meant to land before the image roll, and that image is now
+      live — so if the bucket was never created, scan sync has been failing into a
+      missing bucket ever since.
+      *Confirm:* `aws s3api head-bucket --bucket jointentacle-user-scans` — exit 0
+      means it exists, 404 means this stack update never ran.
+- [ ] **CFN `ecs.yaml` — scans-bucket wiring + `LessonsAllowlist` / `LessonsEnabled`**
+      (`4d9f7815`, `70a57930`, + the `LessonsEnabled` param). Ken decided Lessons
+      goes on for **everyone**, not just an allowlist, so deploy with
+      `LessonsEnabled=1` and leave `LessonsAllowlist` empty — the global switch makes
+      the allowlist irrelevant. Then roll the service; env injects at task start, so
+      the stack update on its own changes nothing.
+      **Spend:** every run calls two PAID providers (transcription + AI summary), and
+      `TENTACLE_LESSON_DAILY_MAX` (12/day) + `TENTACLE_LESSON_MONTHLY_MINUTES`
+      (600/month) are enforced **per account** — nothing caps the total bill, so cost
+      now scales with the number of active accounts. Roll back by redeploying with
+      `LessonsEnabled=''` and rolling the service again.
+      *Confirm:* `GET /v1/lessons/enabled` returns `{"enabled":true}` for any signed-in
+      account (that reads the running task's env, so it settles it), and the Lessons
+      tile appears in Studio.
+- [ ] **DB migrations `0006_user_shelf.sql` + `0007_user_scan_files.sql`** —
+      `migrate status`, then `up` (advisory lock makes it safe alongside a roll).
+      *Confirm:* `DATABASE_URL=<prod, from SSM /tentacle/database-url> python -m app.migrate status`
+      lists them as applied. The image that needs them is live, so if they are still
+      pending, the shelf and scan endpoints are querying tables that don't exist.
+- [ ] **Migration file renamed: `0002_user_scores_dedup.sql` → `0008_`** (two
+      branches had both taken `0002`; the runner keys on the full stem, so the
+      number never collided — this just makes the numbering honest). If the DB
+      already ran it as `0002_…`, the next `migrate up` re-runs it under the new
+      stem — a no-op (`IF NOT EXISTS` throughout) — and the old `0002_user_scores_dedup`
+      row in `schema_migrations` simply stays behind as history. Nothing to do
+      beyond a normal `migrate up`; do NOT stamp by number.
+      *Confirm:* `migrate status` lists `0008_user_scores_dedup.sql` (as pending
+      until the next `up`).
+- [ ] **APNs push delivery — config, not code** (`TENTACLE_APNS_*`, see
+      DEPLOY.md § Push notifications). Until the key/ids are in SSM and on the
+      task, the notification *inbox* works but lock-screen push is a silent
+      no-op. Needs a paid Apple developer membership.
+      *Confirm:* `aws ssm get-parameters-by-path --path /tentacle --query 'Parameters[].Name'`
+      (names only, no values) shows the APNs entries, **and**
+      `aws ecs describe-task-definition --task-definition <the live one> --query 'taskDefinition.containerDefinitions[0].secrets'`
+      shows them injected — SSM alone is not enough, env binds at task start.
+- [ ] **CFN `db-analytics.yaml`** (`53d9176a`) — dedicated analytics Aurora,
+      explicitly "not yet deployed"; until then analytics rides the shared DSN
+      (a no-op fallback, not broken). Deploy when analytics volume warrants it,
+      then repoint `/tentacle/analytics-database-url` in `ecs.yaml`.
+      *Confirm:* the analytics stack is absent from
+      `aws cloudformation describe-stacks --query 'Stacks[].StackName'`.
+
+### Shipped — in the live image, nothing to do
+
+Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
+
+- [x] **API image batch through 2026-08-21** — library scan pages against the
+      account (`65b9afb7`, `8ad1d1bf`, PR #761), community owner adult flag
+      (`eef334b8`), analytics constant-time admin token compare (`e4348910`),
+      rate-limited class-code joins (`6a0ebc8e`), per-caller idempotency cache
+      (`0214886b`), library shelf sync (`c0953338`, PR #725), leaderboard Monday
+      reset (`78fcfccd`), library scoring fixes (`7a383bde`), calibration harness
+      (`a6975588`), First Songs (`9668bd31`).
+- [x] **/analyze DoS guards** (`8f103fe9`) — soundfile decode cap and
+      `MAX_SCORE_BEATS`.
+- [x] **Privacy/authz fixes from the 2026-08-25 audit** (`9bd80c20`, PR #796) —
+      account deletion commits the student/analytics erases, `/logout` disables the
+      caller's device-token row, deleting a class is owner-only.
+- [x] **Student-model timestamp validation** (`f86c8255`, PR #798).
+- [x] **Student-model request bound + erasure gap** (`a57c7ea2`) — 6 MB body
+      ceiling on `POST /student/sessions`, `student_rebuild_jobs` erased with the
+      account.
+- [x] **Request-body ceiling + ffmpeg demuxer guard** (`ce3b097d`, `c015f68f`) —
+      the pure-ASGI body ceiling and the playlist/concat/SDP refusal.
+- [x] **Lesson upload demuxer guard** (`35552345`) — `POST /lessons/process`
+      refuses an M3U/concat/SDP body before the paid providers run.
+
 ## Keeping this file honest (both Claudes, both humans)
 
-- **Merging a PR that touches `apps/server/` or `infra/aws/`?** Add one line to
-  the Queue: what it is, its commit/PR, and a one-line *Verify* probe. (Ken's
-  side does this at PR time — it's part of shipping the change.)
-- **Just deployed?** Tick off / delete what went live, run its *Verify* line,
-  and update the "Last verified live deploy" line with the `sha` from
-  `/v1/health`. If you deployed only part of the queue (e.g. image but not a
-  stack), say so on the item rather than deleting it.
-- Probes above are read-only `curl`s against prod — always safe to run.
+- **About to work the list?** Re-derive it first — `curl /v1/health` for the sha,
+  then `git merge-base --is-ancestor <commit> <sha>` per item — and fix the Queue
+  heading to the sha you just read. This file went a fortnight without that: seven
+  shipped items still sat unticked, which buried the one that really was dark — the
+  anonymous-search fix — behind eight entries that needed nothing or could not be
+  judged at all.
+- **Ancestry only judges the image.** A stack deploy, an applied migration and an
+  SSM value are not commits in it, so those items keep a *Confirm* line instead of
+  a *Verify* one and belong in "Can't tell from git" until someone runs it. Never
+  delete one because its commit looks live.
+- **Merging a PR that touches `apps/server/` or `infra/aws/`?** Add one line under
+  "Dark": what it is, its commit/PR, and a one-line *Verify* probe. (Ken's side
+  does this at PR time — it's part of shipping the change.)
+- **Just deployed?** Move what went live to "Shipped" with its sha, run its
+  *Verify* line, and update the Queue heading with the `sha` from `/v1/health`. If
+  you deployed only part of an item (e.g. image but not a stack), say so on the
+  item rather than moving it.
+- Probes above are read-only `curl`s against prod, or read-only `aws describe`/
+  `head` calls — always safe to run.
