@@ -151,6 +151,19 @@ these five are what a deploy would actually change.
       /v1/score/notes` with a small MusicXML still returns its note list (200);
       `GET /v1/health` keeps answering in its usual few ms *while* a ~5 MB .mxl is
       being read on `/v1/score/notes` (was: the loop stalled for the whole inflate).
+- [ ] **Analyze: clamp the decoded sample rate + time-bound ffmpeg** (branch
+      `karaoke`, commit "karaoke: clamp ffprobe rate and time-bound decode",
+      2026-09-05 audit) — API image only, no stack or migration. A small AAC/M4A
+      whose container declares a huge sampling frequency (AAC's explicit-rate field
+      is 24 bits, up to ~16 MHz) reached the ffmpeg tier — libsndfile can't open
+      M4A — and `-ar <declared>` asked ffmpeg to resample the whole take to it:
+      16 MHz × 600 s × 4 B ≈ 38 GB of raw PCM buffered in the process → OOM of the
+      whole API from one unauthenticated `POST /analyze`. The probed rate is now
+      pinned to 8 kHz–192 kHz (else 48 k), and the decode carries a 60 s timeout so
+      a wedged input can't hold a heavy-pool worker. No change for real takes.
+      *Verify:* `GET /v1/health` sha matches this commit or later; a normal
+      `POST /v1/analyze` still returns a score, and the task's memory stays flat
+      (no multi-GB spike) under an M4A whose declared rate is absurd.
 
 ### Can't tell from git — confirm, don't guess
 
