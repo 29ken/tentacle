@@ -552,8 +552,7 @@ export function ScorePractice({
           <p className="hint">
             {havePiece
               ? "Record yourself playing the piece (any tempo — the rhythm is detected from your take) and upload it. The engine grades each note for intonation (cents) and timing, and you can hear your recording back above."
-              : "Pick a piece from the Library tab first, then upload a recording to grade."}{" "}
-            Requires the backend running (<code>cd apps/server &amp;&amp; ./run.sh</code>).
+              : "Pick a piece from the Library tab first, then upload a recording to grade."}
           </p>
         </>
       )}
