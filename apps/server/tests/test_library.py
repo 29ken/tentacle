@@ -134,6 +134,35 @@ def test_search_keeps_the_distinctive_word_required(tmp_path):
         conn.close()
 
 
+def test_search_caps_the_word_count(tmp_path):
+    """A junk query must cost bounded work — the route has no auth or rate limit.
+
+    The loosening retry runs a doc-frequency probe per word and then a COUNT + a
+    SELECT per dropped word, so the SQL a query buys grows as the square of the
+    word count: 800 words in one GET measured 18 s of CPU. Only the first
+    _MAX_TERMS words are searched now.
+    """
+    conn = catalog.connect(tmp_path / "cap.db")
+    catalog.insert_many(
+        conn,
+        [{"uid": "pdmx:1", "source": "pdmx", "ext_id": "1", "title": "Moonlight Sonata",
+          "composer": "Beethoven", "genre": "classical", "n_notes": 100, "tempo_bpm": None,
+          "rel_path": "1.mxl", "license": None}],
+    )
+    junk = " ".join(f"zzq{i}" for i in range(800))
+    try:
+        assert len(catalog._terms(junk)) == catalog._MAX_TERMS
+        statements = []
+        conn.set_trace_callback(statements.append)
+        assert catalog.search(conn, junk, 1, 20) == ([], 0)
+        conn.set_trace_callback(None)
+        matches = [s for s in statements if "scores MATCH" in s]
+        # Uncapped this ran ~1600 MATCHes; the cap keeps it in the dozens.
+        assert len(matches) < 50
+    finally:
+        conn.close()
+
+
 def test_search_sort_by_composer(tmp_path):
     conn = catalog.connect(tmp_path / "s.db")
     catalog.insert_many(

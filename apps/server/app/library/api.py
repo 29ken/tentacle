@@ -177,7 +177,12 @@ def list_sources() -> dict:
 
 @router.get("/search", response_model=LibrarySearchResponse)
 def search(
-    q: str = Query("", description="search text (title/composer/genre); empty = browse"),
+    # max_length: the route is unauthenticated, so bound what one GET can hand the
+    # tokenizer (catalog._terms caps the word count too). 200 chars is far more
+    # than a title + composer needs.
+    q: str = Query(
+        "", max_length=200, description="search text (title/composer/genre); empty = browse"
+    ),
     page: int = Query(1, ge=1),
     per_page: int = Query(20, ge=1, le=100),
     source: str | None = Query(None, description="restrict to one source; omit = all sources"),

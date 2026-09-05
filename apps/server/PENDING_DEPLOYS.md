@@ -215,6 +215,16 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
       well below 90. On a steady take, `notes[].timing_ms_off` stays within ±50 and
       `rhythm_score` is unchanged from today's.
 
+- [ ] **Search: cap the words one query can spend** (branch `library`, commit
+      "library: cap the words a search query can spend", 2026-09-04 audit N001) —
+      API image only, no stack or migration. `GET /library/search` is
+      unauthenticated and its loosening retry costs O(n^2) in the word count, so a
+      single GET with 800 junk words burned ~18 s of CPU on an uncancellable thread;
+      `q` is now capped at 200 chars and only the first 12 words are searched.
+      *Verify:* `Q=$(python3 -c 'print("+".join("zzq%d" % i for i in range(800)))'); curl -s -o /dev/null -w '%{http_code} %{time_total}\n' "https://api.jointentacle.com/v1/library/search?q=$Q"`
+      → **422** immediately (was: 200 after many seconds of CPU), and an ordinary
+      `?q=moonlight+sonata` still finds the sonata.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **Merging a PR that touches `apps/server/` or `infra/aws/`?** Add one line to

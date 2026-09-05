@@ -164,10 +164,18 @@ def _cached_count(conn: sqlite3.Connection, sql: str, params: tuple) -> int:
     return total
 
 
+# Words beyond this are ignored. Search is unauthenticated, and the loosening
+# retry below costs O(n^2) term evaluations in the word count — 800 junk words in
+# one GET measured 18 s of CPU, enough to pin every worker. No real query is this
+# long; a title + composer is a handful of words.
+_MAX_TERMS = 12
+
+
 def _terms(q: str) -> list[str]:
     """Word tokens from raw user text. Lowercased (so FTS5 boolean operators
-    AND/OR/NOT can't be injected) and stripped of FTS5 special characters."""
-    return re.findall(r"[\w]+", q.lower())
+    AND/OR/NOT can't be injected) and stripped of FTS5 special characters.
+    Capped at ``_MAX_TERMS`` so one request can't buy unbounded work."""
+    return re.findall(r"[\w]+", q.lower())[:_MAX_TERMS]
 
 
 # Whitelisted sort orders -> SQL ORDER BY. NULL composer/title sort last; ties by
