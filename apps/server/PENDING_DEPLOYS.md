@@ -316,6 +316,19 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       later; then delete a throwaway Firebase-signed-in test account and confirm it is
       gone from the Firebase console's Authentication → Users list (it used to remain).
 
+- [ ] **A school-consented student can reply in their own feedback thread** (branch
+      `community`, commit "community: let a school-consented student reply",
+      2026-09-04 audit N072) — API image only, no stack or migration. `POST
+      /classrooms/{c}/assignments/{a}/comments` depended on `consented_user` — a
+      PARENT's consent — while turn-in, done, runs and practice on the same
+      assignment all use `classroom_user`. So the one population the school-consent
+      route exists for, a class of under-13s their teacher approved, got 403 with
+      `X-Consent-Required: parental_consent_required` when answering their own
+      teacher: the private feedback loop ran one way only. Now `classroom_user`,
+      which `classroom_user`'s own docstring already listed this route under.
+      *Verify:* as an under-13 approved into a class, POST a comment on your own
+      assignment → **200** (was **403**); a `pending` account in no class still 403.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **About to work the list?** Re-derive it first — `curl /v1/health` for the sha,

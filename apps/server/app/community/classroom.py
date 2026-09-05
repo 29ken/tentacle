@@ -1171,7 +1171,12 @@ def add_assignment_comment(
     class_id: int,
     assignment_id: int,
     body: AssignmentCommentNew,
-    user: sqlite3.Row = Depends(consented_user),
+    # classroom_user, not consented_user: a student's own feedback thread is
+    # schoolwork, so the school-consent route admits them here exactly as it does
+    # for turning in, ticking done and practising. Under consented_user the loop
+    # was one-way for the whole population that route exists for — a class of
+    # under-13s whose teacher approved them.
+    user: sqlite3.Row = Depends(classroom_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Say something back about a student's work — the teacher's reply, or the

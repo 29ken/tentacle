@@ -180,6 +180,25 @@ def test_an_unapproved_child_still_cannot_record_minutes(client):
     ).status_code == 403
 
 
+def test_a_school_consented_child_can_reply_in_their_own_thread(client):
+    """The teacher's private feedback loop has to run both ways for exactly the
+    population this route exists for. It ran one way: the comment endpoint asked
+    for a PARENT's consent, so the child got 403 and the teacher waited for an
+    answer that could never arrive."""
+    teacher, cls, child = _setup(client)
+    _join(client, child, cls["code"])
+    _approve(client, teacher, cls["id"], "kid")
+    a = _assignment(client, teacher, cls["id"])
+
+    r = client.post(
+        f"/community/classrooms/{cls['id']}/assignments/{a['id']}/comments",
+        json={"body": "bar 12 keeps slipping"},
+        headers=child,
+    )
+    assert r.status_code == 200, r.text
+    assert [c["body"] for c in r.json()["comments"]] == ["bar 12 keeps slipping"]
+
+
 def test_school_consent_does_NOT_open_the_feed(client):
     teacher, cls, child = _setup(client)
     _join(client, child, cls["code"])
