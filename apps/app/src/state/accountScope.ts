@@ -81,6 +81,11 @@ export const SCOPED_BASES = [
   // When this player last changed their strings — their instrument, not the
   // device's, so it must not follow the device to the next account.
   "tentacle.stringage.v1",
+  // Which notifications the player wants. Device-global, these followed a shared
+  // iPad to the next student: they inherited the switches — and with `community`
+  // off, useUnreadPoll never registered their device for push at all, so their
+  // homework and announcements silently stopped arriving.
+  "tentacle.notifications",
   // assignment id → the local library import of the teacher's PDF part (see
   // classroom/PartTurnIn). Assignment ids are global, so unscoped this handed the
   // next student on a shared device the previous one's copy, annotations included.

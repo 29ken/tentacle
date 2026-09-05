@@ -11,6 +11,7 @@
 import { create } from "zustand";
 import { Capacitor } from "@capacitor/core";
 import type { Profile } from "../api/community.ts";
+import { setApiBaseUrl } from "../api/client.ts";
 import { accountScope } from "./accountScope.ts";
 import { renamePersisted } from "./offlineCache.ts";
 import { clearCache } from "./resourceCache.ts";
@@ -232,6 +233,12 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     // and class-private parts. Lazy import, like the Firebase sign-out above, so
     // auth doesn't pull the library into its module graph.
     void import("../library/purgeLibrary.ts").then((m) => m.purgeLocalLibrary());
+    // The Settings server override is device-global, not account-scoped, and
+    // survives a relaunch — so left in place it would aim the NEXT person's
+    // sign-in (their password, or a Firebase ID token good against the real
+    // backend) at whatever host this one typed. Back to the build default; a
+    // dev pointing at their laptop re-enters it after signing out.
+    setApiBaseUrl(null);
     // Signed out IS a settled boot state: a hydrate() still in flight bails on the
     // epoch, and must not be re-run later to "finish" what it never needed to.
     set({ token: null, user: null, hydrated: true });
