@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
   STEP_PRESETS,
+  stepReady,
   stepTitle,
   usePracticeSet,
   type PracticeStep,
@@ -8,6 +9,7 @@ import {
 } from "../state/usePracticeSet.ts";
 import { useDailyProgress } from "../state/useDailyProgress.ts";
 import {
+  BookIcon,
   CheckIcon,
   ChevronRightIcon,
   PlayIcon,
@@ -15,7 +17,7 @@ import {
   OpenStringsIcon,
   TunerIcon,
 } from "../ui/icons.tsx";
-import { RepertoirePicker } from "./RepertoirePicker.tsx";
+import { MusicPicker, type MusicChoice } from "./MusicPicker.tsx";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { homeworkSubtitle, type Homework } from "./homework.ts";
 import { useHomeworkStore } from "./useHomework.ts";
@@ -45,14 +47,23 @@ const STEP_HUE: Record<StepKind, string> = {
   piece: "blue",
 };
 
+/** A scan-backed piece step is READ, not played, so it doesn't wear the play
+ *  triangle — the row's icon has to agree with what tapping it does. */
+function stepIcon(step: PracticeStep): ReactNode {
+  return step.kind === "piece" && step.piece?.kind === "pdf" ? <BookIcon /> : STEP_ICON[step.kind];
+}
+
 function stepSub(step: PracticeStep): string {
   if (step.kind === "tuning") return "Tune your strings to pitch";
   if (step.kind === "warmup") return "Clean, even tone on open strings";
   if (step.kind === "scales") return "Graded scales & arpeggios";
-  if (!step.pieceXml) return "Tap to choose your music";
+  if (!stepReady(step)) return "Tap to choose your music";
+  // A scan has no notation behind it, so it opens in the reader rather than the
+  // grader — say which, so the row doesn't promise a score it can't give.
+  const activity = step.piece?.kind === "pdf" ? "Read in the sheet reader" : "Graded play-along";
   // When the title already shows the piece's name, describe the activity here
   // rather than repeating the name.
-  return stepTitle(step) === step.pieceTitle ? "Graded play-along" : (step.pieceTitle ?? "Your piece");
+  return stepTitle(step) === step.pieceTitle ? activity : (step.pieceTitle ?? "Your piece");
 }
 
 /**
@@ -100,8 +111,12 @@ export function PracticeSetView({
   // Drop any checks left from a previous day when the screen opens.
   useEffect(() => refresh(), [refresh]);
 
-  const onPicked = (piece: { xml: string; title: string }) => {
-    if (pickFor) usePracticeSet.getState().setPiece(pickFor, piece.xml, piece.title);
+  const onPicked = (choice: MusicChoice) => {
+    if (pickFor) {
+      const set = usePracticeSet.getState();
+      if (choice.via === "library") set.setPieceDoc(pickFor, choice.ref, choice.title);
+      else set.setPiece(pickFor, choice.xml, choice.title);
+    }
     setPickFor(null);
   };
 
@@ -138,7 +153,13 @@ export function PracticeSetView({
 
       {editing && <EditFooter />}
 
-      {pickFor !== null && <RepertoirePicker onPick={onPicked} onClose={() => setPickFor(null)} />}
+      {pickFor !== null && (
+        <MusicPicker
+          onPick={onPicked}
+          onClose={() => setPickFor(null)}
+          current={steps.find((s) => s.id === pickFor)?.piece?.docKey}
+        />
+      )}
     </div>
   );
 }
@@ -336,11 +357,11 @@ function StartList({
       {steps.map((step, i) => {
         // An empty `piece` step falls back to the teacher's piece. The player's
         // OWN attached music always wins — homework only fills the gap.
-        const usesHomework = step.kind === "piece" && !step.pieceXml && homework != null;
+        const usesHomework = step.kind === "piece" && !stepReady(step) && homework != null;
         // The scales row carries the foundation rung while the player is on the
         // ladder. Tapping it opens the same screen; only the exercise differs.
         const usesRung = step.kind === "scales" && rung != null;
-        const needsPiece = step.kind === "piece" && !step.pieceXml && !usesHomework;
+        const needsPiece = step.kind === "piece" && !stepReady(step) && !usesHomework;
         const isDone = done.includes(step.id);
         return (
           <li key={step.id} className={isDone ? "done" : ""}>
@@ -358,7 +379,7 @@ function StartList({
             >
               <span className="practice-row-no mono">{i + 1}</span>
               <span className={`practice-row-icon hue-${STEP_HUE[step.kind]}`} aria-hidden="true">
-                {STEP_ICON[step.kind]}
+                {stepIcon(step)}
               </span>
               <span className="practice-row-text">
                 <span className="practice-row-title">
@@ -490,7 +511,7 @@ function EditList({
               −
             </button>
             <span className={`practice-row-icon hue-${STEP_HUE[step.kind]}`} aria-hidden="true">
-              {STEP_ICON[step.kind]}
+              {stepIcon(step)}
             </span>
             <span className="practice-edit-text">
               {renaming === step.id ? (
@@ -514,7 +535,7 @@ function EditList({
                 // One clear entry point — the sheet handles both "from your
                 // repertoire" and "upload a file".
                 <button className="practice-music-link" onClick={() => onOpenPicker(step.id)}>
-                  {step.pieceXml ? "Change music" : "Choose music"}
+                  {stepReady(step) ? "Change music" : "Choose music"}
                 </button>
               )}
             </span>
