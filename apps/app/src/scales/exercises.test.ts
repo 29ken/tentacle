@@ -12,6 +12,7 @@ import {
   slotNotes,
   type ExerciseParams,
 } from "./exercises.ts";
+import { defaultPedal } from "./options.ts";
 import { exerciseToMusicXml } from "./scaleMusicXml.ts";
 import { exerciseToTimeline } from "../live/timeline.ts";
 import { midiFromName } from "../pitch/notes.ts";
@@ -137,6 +138,23 @@ describe("buildBariolage", () => {
     expect(names.slice(0, 6)).toEqual(["A4", "D4", "A4", "E4", "A4", "F♯4"]);
     // Every even slot is the pedal.
     expect(slots.filter((_, i) => i % 2 === 0).every((s) => s.pitches[0].midi === pedalA)).toBe(true);
+  });
+});
+
+describe("defaultPedal", () => {
+  const violin = [{ midi: 55 }, { midi: 62 }, { midi: 69 }, { midi: 76 }]; // G D A E
+
+  it("picks the highest open string that belongs to the key", () => {
+    expect(defaultPedal(violin, D)).toBe(69); // A: the dominant of D
+    expect(defaultPedal(violin, rootByName("G"))).toBe(62); // D: the dominant of G
+  });
+
+  it("still answers with an OPEN string when the key has none", () => {
+    // The sheet builder used to leave this undefined and let the generator fall back
+    // to the scale's tonic — a stopped note in the same hand position, so a B♭
+    // bariolage contained no string crossing at all.
+    const pedal = defaultPedal(violin, rootByName("B♭"));
+    expect(violin.some((s) => s.midi === pedal)).toBe(true);
   });
 });
 

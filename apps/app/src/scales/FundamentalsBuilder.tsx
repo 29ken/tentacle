@@ -13,6 +13,7 @@ import {
   INTERVAL_OPTIONS,
   SHIFT_OPTIONS,
   baseTypeLabel,
+  defaultPedal,
   defaultTypeFor,
   typeOptionsFor,
 } from "./options.ts";
@@ -747,6 +748,15 @@ function ExerciseComposer({
 
   const root = rootByName(rootName);
   const instrument = instrumentById(instrumentId);
+  // The pedal string, derived exactly as ScalePractice derives it. Null — nothing
+  // picked — has to resolve to the string the dropdown is SHOWING: reporting
+  // `undefined` let the generator fall back to the scale's TONIC, so for any root
+  // that isn't an open string the saved sheet alternated against a stopped note in
+  // the same hand position (no crossing at all) while the control read "D (open)".
+  const pedal =
+    pedalMidi != null && strings.some((s) => s.midi === pedalMidi)
+      ? pedalMidi
+      : defaultPedal(strings, root);
   // Start octaves that keep the exercise on the chosen instrument.
   const octaveOptions = useMemo(
     () => playableStartOctaves(root, octaves, instrument),
@@ -789,9 +799,9 @@ function ExerciseComposer({
       direction,
       interval: family === "doubleStops" ? interval : undefined,
       shiftPattern: family === "shifting" ? shiftPattern : undefined,
-      pedalMidi: family === "stringCrossing" ? pedalMidi : undefined,
+      pedalMidi: family === "stringCrossing" ? pedal : undefined,
     });
-  }, [family, rootName, typeId, octaves, startOctave, direction, interval, shiftPattern, pedalMidi]);
+  }, [family, rootName, typeId, octaves, startOctave, direction, interval, shiftPattern, pedal]);
 
   // Switching family keeps the current base type where the new family still offers it.
   const changeFamily = (f: ExerciseFamily) => {
@@ -847,7 +857,7 @@ function ExerciseComposer({
           <label className="a-ref">
             Pedal string
             <Select
-              value={String(pedalMidi ?? strings[1]?.midi ?? strings[0]?.midi ?? 55)}
+              value={String(pedal)}
               onChange={(v) => setPedalMidi(Number(v))}
               options={strings.map((s) => ({ value: String(s.midi), label: `${s.name} (open)` }))}
             />
