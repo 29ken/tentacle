@@ -73,7 +73,7 @@ def _eval(score_path: Path, take_path: Path, engine: str, a4: float, expressive:
     ms = (time.perf_counter() - t0) * 1000.0
 
     onsets = detect_onsets(str(take_path))
-    bpm = fit_tempo_from_onsets(expected, onsets, score_bpm)
+    bpm = fit_tempo_from_onsets(expected, onsets, score_bpm, points=points)
     report = build_report(
         expected, bpm, points, onsets, a4, expressive, chord_analyzer=ChordAnalyzer(str(take_path))
     )

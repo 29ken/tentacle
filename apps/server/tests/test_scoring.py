@@ -1012,6 +1012,110 @@ def test_align_notes_is_monotone():
     assert len(used) == len(set(used)), f"double-assigned onset: {used}"
 
 
+def _steady_then_rushing(bpm=80.0, n=16, rush_from=8, short_by=40.0):
+    """A scale played in time, then rushing: from ``rush_from`` on, every note comes
+    ``short_by`` ms earlier than the one before. Returns (notes, true_starts)."""
+    from app.scoring.scoring import beats_to_ms
+
+    notes = [
+        ExpectedNote(index=i, pitch_name=f"N{i}", target_hz=220.0 * (2 ** (i / 12.0)),
+                     beat_start=float(i), duration_beats=1.0)
+        for i in range(n)
+    ]
+    spb = beats_to_ms(1.0, bpm)
+    starts, t = [], 0.0
+    for i in range(n):
+        starts.append(t)
+        t += spb - (short_by if i + 1 >= rush_from else 0.0)
+    return notes, starts
+
+
+def test_warp_anchors_read_a_rushing_take_as_rushing_not_dragging():
+    """The bug this guards: timing came from the onset NEAREST each note's grid
+    position. Once a player drifts, the grid stops describing the audio — it sits
+    ever further behind a rushing player — and the detector's spurious mid-note
+    onsets (bow changes, string crossings) land closer to it than the real attack
+    does. Each rushed note was then handed an onset from later inside its own sound,
+    so it read as ON TIME or LATE: a deliberately rushed passage came back painted
+    as dragging, with a near-perfect rhythm score.
+
+    Here every note carries a spurious second onset a third of a beat after its
+    attack, exactly as a bow change does. Every rushed note must still read early,
+    and the lag must accumulate rather than reset."""
+    from app.scoring.scoring import _warp_anchors, beats_to_ms
+
+    bpm, rush_from = 80.0, 8
+    notes, starts = _steady_then_rushing(bpm=bpm, rush_from=rush_from)
+    spb = beats_to_ms(1.0, bpm)
+    onsets = sorted(list(starts) + [s + spb / 3.0 for s in starts])
+
+    anchored = dict(_warp_anchors(notes, starts, onsets, spb))
+    assert len(anchored) == len(notes), "every attack should have been found"
+    for i, s in enumerate(starts):
+        assert abs(anchored[i] - s) < 1.0, f"note {i} anchored to a bow change, not its attack"
+
+    grid = [beats_to_ms(n.beat_start, bpm) for n in notes]
+    timings = [anchored[i] - grid[i] for i in range(len(notes))]
+    assert all(abs(t) < 1.0 for t in timings[:rush_from]), timings[:rush_from]
+    assert all(t < -1.0 for t in timings[rush_from:]), timings[rush_from:]
+    assert timings[-1] < timings[rush_from], "the lag should accumulate, not reset"
+
+
+def test_warp_anchors_ignore_a_bow_change_and_leave_a_missed_attack_unmeasured():
+    """First onset in the window, not nearest — and no onset at all beats a
+    neighbour's re-attack: a note whose entry was never detected must stay
+    unmeasured rather than borrow the sound before it."""
+    from app.scoring.scoring import _warp_anchors, beats_to_ms
+
+    bpm = 80.0
+    spb = beats_to_ms(1.0, bpm)
+    notes = [
+        ExpectedNote(index=i, pitch_name=f"N{i}", target_hz=220.0 * (2 ** (i / 12.0)),
+                     beat_start=float(i), duration_beats=1.0)
+        for i in range(3)
+    ]
+    starts = [0.0, spb, 2 * spb]
+    # Note 1's attack is missing; note 0 carries a bow change late in its own sound.
+    onsets = [0.0, 0.7 * spb, 2 * spb]
+    anchored = dict(_warp_anchors(notes, starts, onsets, spb))
+    assert abs(anchored[0]) < 1.0                 # its attack, not the bow change
+    assert 1 not in anchored                      # undetected entry: no verdict
+    assert abs(anchored[2] - 2 * spb) < 1.0
+
+
+def test_tempo_fit_holds_the_pulse_a_take_kept_before_it_rushed():
+    """The tempo a rushed take is graded against must be the one the player actually
+    held, not the average of steady and rushed — at the average, every note of the
+    steady opening reads as dragging."""
+    from app.scoring.scoring import _fit_tempo_to_starts
+
+    notes, starts = _steady_then_rushing(bpm=80.0, n=29, rush_from=18, short_by=37.0)
+    assert _fit_tempo_to_starts(notes, starts, 80.0, 0.5, 2.0) == pytest.approx(80.0, abs=0.7)
+
+
+def test_tempo_fit_settles_mid_take_when_the_tempo_ramps_throughout():
+    """With no steady section to find, the answer is the best single tempo through
+    the take — not the closing one. The onset search aliases here (a too-fast grid
+    still finds some onset near every position once the onsets bunch up), which is
+    why the entry fit exists."""
+    from app.scoring.scoring import _fit_tempo_to_starts, beats_to_ms
+
+    n, bpm = 24, 96.0
+    notes = [
+        ExpectedNote(index=i, pitch_name=f"N{i}", target_hz=220.0 * (2 ** (i / 12.0)),
+                     beat_start=float(i), duration_beats=1.0)
+        for i in range(n)
+    ]
+    spb = beats_to_ms(1.0, bpm)
+    starts, t = [], 0.0
+    for i in range(n):                     # accelerate smoothly to 20% fast
+        starts.append(t)
+        t += spb * (1.0 - 0.2 * i / (n - 1))
+    fitted = _fit_tempo_to_starts(notes, starts, bpm, 0.5, 2.0)
+    mean_bpm = 60000.0 / ((starts[-1] - starts[0]) / (n - 1))
+    assert fitted == pytest.approx(mean_bpm, rel=0.05), (fitted, mean_bpm)
+
+
 def test_align_notes_rest_does_not_swallow_the_next_note_onset():
     from app.scoring.scoring import align_notes, beats_to_ms
 
@@ -1141,6 +1245,58 @@ def test_dtw_warp_recovers_a_ritardando():
     # The DTW pitch-warp follows the tempo change and grades the (in-tune) notes well.
     assert new.pitch_score > 80, "the warp should follow the rit. and grade well"
     assert new.pitch_score > leg.pitch_score + 30
+
+
+def test_warp_anchoring_reads_a_rushing_tail_as_early_where_the_grid_did_not():
+    """End to end, on rendered audio, against the aligner this replaced.
+
+    A scale held in tempo for its first half and then pulled ahead — Ken's take —
+    with a bow change a third of the way into every note, which is what a real
+    detector emits and what the old aligner could not tell from an entry. Matching
+    each note to the onset NEAREST ITS GRID position, the grid falls behind the
+    rushing player until those bow changes sit closer to it than the real attacks,
+    and the rushed passage comes back reported as ON TIME or LATE. Anchoring on the
+    played entries instead, every rushed note reads early and the lag accumulates.
+    """
+    import tempfile
+    from pathlib import Path as _P
+    from app.scoring import fit_tempo_from_onsets
+    from app.scoring.scoring import align_notes, beats_to_ms
+
+    tmp = _P(tempfile.mkdtemp())
+    half = len(_SCALE) // 2
+    durs = [0.5] * half + [0.42] * half          # in tempo, then ~16% ahead
+    expected = [ExpectedNote(index=i, pitch_name=nm, target_hz=round(_scale_hz(nm), 3),
+                             beat_start=float(i), duration_beats=1.0)
+                for i, nm in enumerate(_SCALE)]
+    path = tmp / "rush.wav"
+    sf.write(str(path), _synth_varispeed(_SCALE, durs), SR)
+    points = analyze_audio(str(path))
+
+    entries, t = [], 0.0
+    for d in durs:
+        entries.append(t * 1000.0)
+        t += d
+    # Every note's attack, plus a bow change a third of the way in.
+    onsets = sorted(entries + [e + d * 1000.0 / 3.0 for e, d in zip(entries, durs)])
+
+    bpm = fit_tempo_from_onsets(expected, onsets, 120.0, points=points)
+    grid = [beats_to_ms(n.beat_start, bpm) for n in expected]
+    new = [w[2] for w in align_notes(expected, bpm, onsets, points)]
+    legacy = [w[2] for w in _legacy_single_tempo_align(expected, bpm, onsets, points)]
+
+    tail = range(half, len(_SCALE))
+    got = [new[i] for i in tail if new[i] is not None]
+    assert len(got) >= len(_SCALE) - half - 1, f"lost the rushed notes: {new}"
+    assert all(t < 0 for t in got), f"a rushing tail must read EARLY, got {got}"
+    assert min(got) < -150, f"the lag must accumulate, got {got}"
+
+    # The aligner this replaced does not see it: on the same audio and the same
+    # onsets it reports the tail as on time or late.
+    old = [legacy[i] for i in tail if legacy[i] is not None]
+    assert max(old) > min(got) + 100, (
+        f"the grid-anchored aligner should mis-read this tail; got {old} vs {got}")
+    del grid
 
 
 # --- crafted-score DoS guards ------------------------------------------------

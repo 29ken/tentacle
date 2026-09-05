@@ -350,7 +350,7 @@ def grade_server(wav: str) -> dict:
     clear_decoded_audio_cache()
     points, _raw = analyze_audio_tracks(wav, engine=None)
     onsets = detect_onsets(wav)
-    fitted = fit_tempo_from_onsets(expected, onsets, SCORE_BPM)
+    fitted = fit_tempo_from_onsets(expected, onsets, SCORE_BPM, points=points)
     report = build_report(expected, fitted, points, onsets, 440.0, False,
                           chord_analyzer=None, bands=bands_for_level(None))
     return {

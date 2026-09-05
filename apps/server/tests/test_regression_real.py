@@ -48,7 +48,7 @@ def _grade(score_name: str, wav_name: str, auto_tempo: bool = True):
     points = analyze_audio(wav)
     onsets = detect_onsets(wav)
     if auto_tempo:
-        bpm = fit_tempo_from_onsets(expected, onsets, bpm)
+        bpm = fit_tempo_from_onsets(expected, onsets, bpm, points=points)
     return build_report(
         expected, bpm, points, onsets, 440.0, False, chord_analyzer=ChordAnalyzer(wav)
     )

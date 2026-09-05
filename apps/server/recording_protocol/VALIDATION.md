@@ -150,6 +150,23 @@ early but distinctly). Everything else needs nothing.
   A sustained tempo offset only occurs click-off, where the auto-tempo
   adherence path already catches it (`val_tempo_fast`, fitted 92.2 vs 80).
 
+## Round 3 note (2026-09-05) — the four round-1 rhythm takes hold an extra beat
+
+Measured off the pitch contour while fixing the deep report's onset anchoring:
+`val_rhythm_steady`, `val_rhythm_rush`, `val_rhythm_uneven` and `val_tempo_fast`
+each hold the scale's TOP note for two beats and then continue in tempo, so each
+plays 15 notes across 16 beats. The sheets are 15 quarters + a rest, so every note
+after the turn is genuinely a beat behind the score — `val_rhythm_steady`'s last
+note starts at beat 15, not 14. The re-record `val_rhythm_rush2` does not do this.
+
+Until then the grader hid it: matching each note to the onset nearest its grid
+position silently re-synced across the inserted beat, which is why `steady` and
+`tempo_fast` both read rhythm 100. They now read 41.3 and 50.0, and the
+`steady >= rush` / `steady >= rush2` cross-checks fail — the ordering is being
+asked of takes that no longer differ the way their labels say. **Re-record those
+four** (one beat on the top note, then straight down); the ordering check is
+meaningless until then. `steady >= uneven` still passes.
+
 Every strand detector is now validated end-to-end on a real violin and the
 iPad microphone. Remaining known limitation (protocol-only shape): a
 free-tempo take graded against a marked-tempo score (`val_highreg`) still

@@ -197,6 +197,24 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
       `duration_beats * 60 / tempo_bpm ≈ 0.08`; without `ornaments=true` the response
       has **no** `duration_beats: 0` notes (was: one per grace note).
 
+- [ ] **Deep report: a rushed passage reads rushed** (branch `karaoke`, commit
+      "karaoke: anchor note timing on the played entry, not the grid", 2026-09-05) —
+      API image only. Per-note `timing_ms_off` (the annotated sheet's stem colours)
+      and the rhythm score were taken from the onset NEAREST each note's grid
+      position. Once a player drifts, that grid stops describing the audio, and the
+      detector's spurious mid-note onsets (bow changes, string crossings) sit closer
+      to it than the real attacks — so a deliberately rushed scale came back with
+      blue, purple and uncoloured stems mixed together and rhythm 94.6 where the
+      quick score was right. Timing is now anchored on the pitch-warped entry the
+      pipeline already computes (all 11 rushed notes read early; rhythm 69.7), and
+      `fit_tempo_from_onsets` refuses a tempo the played entries contradict (it read
+      an accelerating take 8% fast, and halved one real take's tempo outright).
+      *Verify:* `POST /v1/analyze` with a take that holds tempo and then rushes
+      (`auto_tempo=true`) → every note in the rushed passage has a NEGATIVE
+      `timing_ms_off` and the values grow through the passage; `rhythm_score` sits
+      well below 90. On a steady take, `notes[].timing_ms_off` stays within ±50 and
+      `rhythm_score` is unchanged from today's.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **Merging a PR that touches `apps/server/` or `infra/aws/`?** Add one line to
