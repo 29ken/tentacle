@@ -17,7 +17,7 @@ import { useAnnot } from "../library/annot/markDoc.ts";
 import type { Mark, StampSymbol } from "../library/annot/types.ts";
 import { PEN_COLOR } from "../library/annot/exportPdf.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
-import { useReaderPrefs } from "../state/useReaderPrefs.ts";
+import { useReaderPrefs, WARM_TINT } from "../state/useReaderPrefs.ts";
 import { PlayIcon } from "../ui/icons.tsx";
 import { LiveMetronome, NoteStrip, centreActiveChip } from "./liveChrome.tsx";
 import { useChromeOverlap } from "./stageInsets.ts";
@@ -623,7 +623,7 @@ const warmOverlayStyle: CSSProperties = {
   inset: 0,
   zIndex: 1001,
   pointerEvents: "none",
-  background: "#ffe7bf",
+  background: WARM_TINT,
   mixBlendMode: "multiply",
 };
 

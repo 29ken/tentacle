@@ -42,6 +42,41 @@ import { create } from "zustand";
  *    Anything but `slide` makes the reader drive the finger's turn by hand instead of leaving it to
  *    native scroll-snap, because a native turn offers no release to act on — see `handTurn`.
  */
+/**
+ * The warm-paper tint, and its inverse.
+ *
+ * `warmColors` is ONE amber layer over the pages with `mix-blend-mode: multiply`
+ * (`warmOverlayStyle`, mounted by all three readers), so what the screen actually shows is
+ * `paper x WARM / 255` per channel: white paper reads as beige.
+ *
+ * That is a trap for the OS colour picker's eyedropper, which samples the SCREEN and knows
+ * nothing about the overlay. Point it at the paper in warm mode and it hands back the beige
+ * rather than the white underneath; draw with that beige and it goes through the multiply a
+ * SECOND time and lands visibly oranger than the paper it was sampled from. `unwarmPicked`
+ * divides the tint back out on the way in, so the colour that lands on the page is the colour
+ * that was picked, and a white-out stroke sampled off the paper is stored as real white -- which
+ * still matches the paper after warm mode is switched off, as beige would not.
+ *
+ * ponytail: channels clamp at 255 rather than carrying a wider colour space around. Under the
+ * tint the screen cannot show more blue than 0xbf, so a colour chosen from the picker's GRID
+ * instead of the eyedropper comes back as the closest thing the tint can actually render -- which
+ * is what the picker was previewing anyway. Revisit only if the tint ever stops being a multiply.
+ */
+export const WARM_TINT = "#ffe7bf";
+
+const WARM_RGB = [1, 3, 5].map((i) => parseInt(WARM_TINT.slice(i, i + 2), 16));
+
+export function unwarmPicked(hex: string): string {
+  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return hex;
+  const channels = WARM_RGB.map((tint, i) => {
+    const shown = parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16);
+    return Math.min(255, Math.round((shown * 255) / tint))
+      .toString(16)
+      .padStart(2, "0");
+  });
+  return `#${channels.join("")}`;
+}
+
 export type SpreadMode = "auto" | "single";
 export type PageAnim = "slide" | "book" | "instant";
 

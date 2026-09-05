@@ -24,7 +24,7 @@ import { pushMarks } from "../api/marks.ts";
 import { accountScope } from "../state/accountScope.ts";
 import { useLibraryFolders } from "../state/useLibraryFolders.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
-import { useReaderPrefs } from "../state/useReaderPrefs.ts";
+import { useReaderPrefs, WARM_TINT, unwarmPicked } from "../state/useReaderPrefs.ts";
 import {
   addMark,
   canRedo,
@@ -6607,7 +6607,10 @@ export function PdfReader({
           stampSymbol={stampSymbol}
           onStampChange={setStampSymbol}
           inkColor={inkColor}
-          onInkColorChange={setInkColor}
+          onInkColorChange={(c) =>
+            // The eyedropper samples the SCREEN, warm overlay and all -- see `unwarmPicked`.
+            setInkColor(warmColors ? unwarmPicked(c) : c)
+          }
           inkWidthScale={inkWidthScale}
           onInkWidthScaleChange={setInkWidthScale}
           canUndo={canUndo(history)}
@@ -7414,7 +7417,7 @@ const warmOverlayStyle: CSSProperties = {
   inset: 0,
   zIndex: 1001,
   pointerEvents: "none",
-  background: "#ffe7bf",
+  background: WARM_TINT,
   mixBlendMode: "multiply",
 };
 
