@@ -25,6 +25,7 @@ import {
   localToday,
   useSavedCopy,
 } from "./shared.tsx";
+import { useDismissOnEscape } from "../community/useDismissOnEscape.ts";
 import { classCardLabel, classCardStatus } from "./classCardStatus.ts";
 import { classSeenAt } from "./classSeen.ts";
 
@@ -283,6 +284,8 @@ function JoinOrCreate({
   // Set after a join request is filed, so we can confirm "waiting for approval"
   // instead of opening a class the student isn't in yet.
   const [requested, setRequested] = useState<string | null>(null);
+
+  useDismissOnEscape(onClose);
 
   const effectiveMode = canCreate ? mode : "join";
   // Joining and creating are server acts — there's no offline version of "give me

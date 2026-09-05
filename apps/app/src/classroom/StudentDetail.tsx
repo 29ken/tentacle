@@ -13,6 +13,7 @@
 import type { CSSProperties, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ClassStudent } from "../api/community.ts";
+import { useDismissOnEscape } from "../community/useDismissOnEscape.ts";
 import { ClassAvatar } from "./shared.tsx";
 import {
   attention,
@@ -39,6 +40,7 @@ export function StudentDetail({
    *  noise, and this is where a teacher already came to look at that person. */
   children?: ReactNode;
 }) {
+  useDismissOnEscape(onClose);
   const state = attention(student);
   const heights = sparkHeights(student.minutes_by_day);
   const days = sparkDays(today, student.minutes_by_day.length);

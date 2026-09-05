@@ -26,6 +26,7 @@ import {
 } from "../api/community.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 import { timeAgo } from "../community/timeago.ts";
+import { useDismissOnEscape } from "../community/useDismissOnEscape.ts";
 import {
   ClassAvatar,
   ExpandIcon,
@@ -338,6 +339,9 @@ function CodeCard({
   const [copied, setCopied] = useState(false);
   const [menu, setMenu] = useState(false);
   const [display, setDisplay] = useState(false);
+  // The enlarged code is a bare full-screen div whose only exit was a tap, so a
+  // teacher on an iPad keyboard (or on VoiceOver/Switch Control) was stuck in it.
+  useDismissOnEscape(() => setDisplay(false));
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -454,7 +458,12 @@ function CodeCard({
           >
             <span className="code-display-class">{className}</span>
             <span className="code-display-value mono">{code}</span>
-            <span className="code-display-hint">Tap anywhere to close</span>
+            <span className="code-display-hint">Tap anywhere, or press Esc, to close</span>
+            {/* Something to actually reach: the overlay had no focusable child at
+                all, so a keyboard or switch user had nothing to activate. */}
+            <button className="text-btn" onClick={() => setDisplay(false)} autoFocus>
+              Close
+            </button>
           </div>,
           document.body,
         )}
