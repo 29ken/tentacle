@@ -53,6 +53,7 @@ KINDS = frozenset(
         "submission",   # a student turned homework in (teacher's inbox)
         "join_request", # a student asked to join your class (teacher's inbox)
         "join_approved",# the teacher let you into their class
+        "report",       # a student of yours was reported (teacher's inbox)
     }
 )
 

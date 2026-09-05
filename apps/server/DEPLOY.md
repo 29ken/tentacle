@@ -54,6 +54,7 @@ It auto-starts Docker and runs `aws sso login` if the session has expired.
 | `TENTACLE_CORS_ORIGINS` | allowed app origins (`capacitor://localhost`, `https://localhost`) | ecs.yaml param |
 | `TENTACLE_FIREBASE_PROJECT_ID` | Firebase token audience (empty ⇒ classic auth) | ecs.yaml param |
 | `TENTACLE_ANALYZE_MAX_PER_HOUR` | per-IP budget for CPU-heavy `/analyze` + `/compare` (default 60) | ecs.yaml |
+| `TENTACLE_MODERATION_TOKEN` | opens the abuse-report queue (`GET/PATCH /community/reports`); empty ⇒ 404 | SSM `/tentacle/moderation-token` |
 | `TUNNEL_TOKEN` | Cloudflare tunnel credential (cloudflared sidecar) | SSM `/tentacle/cloudflared-token` |
 
 Secrets live in **SSM Parameter Store** (SecureString), never in git.

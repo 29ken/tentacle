@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import hmac
+import os
+
 from fastapi import APIRouter
 
 from ._shared import *  # noqa: F401,F403 - shared deps/schemas/helpers (mechanical split)
@@ -136,6 +139,45 @@ def unblock_user(
     return {"ok": True}
 
 
+# --- Reports & the moderation queue --------------------------------------------
+#
+# A report is only a safety control if a human reads it, so a filed report reaches
+# two audiences:
+#
+# * The reported account's TEACHER, at the moment of the report. A class is the one
+#   place this app knows who is responsible for a child, and a report about their
+#   student is theirs to act on today — not whenever the operator next looks.
+# * The OPERATOR, through the queue routes below — the only person who can remove
+#   content or an account outright. Gated by TENTACLE_MODERATION_TOKEN exactly like
+#   the analytics read side: 404 while it is unset, so a deployment with nobody
+#   staffing moderation doesn't advertise a queue that nobody is reading.
+
+
+def _require_moderator(token: str | None) -> None:
+    """Operator gate: 404 unless ``TENTACLE_MODERATION_TOKEN`` is set, 401 unless the
+    request presents it via the ``X-Moderation-Token`` header."""
+    admin = os.environ.get("TENTACLE_MODERATION_TOKEN", "").strip()
+    if not admin:
+        raise HTTPException(status_code=404, detail="not found")
+    # compare_digest, not ==: a plain compare returns on the first differing byte, so
+    # its timing leaks the token prefix-by-prefix (same reasoning as analytics).
+    if not hmac.compare_digest(token or "", admin):
+        raise HTTPException(status_code=401, detail="bad moderation token")
+
+
+def _responsible_teacher_ids(conn: sqlite3.Connection, user_id: int) -> list[int]:
+    """The class owners answerable for this account — every classroom where they are
+    an approved student. Empty for an account that isn't in anyone's class, which is
+    why the operator queue exists as well."""
+    rows = conn.execute(
+        "SELECT DISTINCT c.owner_id FROM classroom_members m "
+        "JOIN classrooms c ON c.id = m.classroom_id "
+        "WHERE m.user_id = ? AND m.role = 'student' AND m.status = 'active'",
+        (user_id,),
+    ).fetchall()
+    return [r["owner_id"] for r in rows]
+
+
 @router.post("/reports")
 def create_report(
     body: NewReport,
@@ -143,11 +185,13 @@ def create_report(
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """File a report against a post / comment / user. Lands in the `reports` queue
-    for the owner to review. Rate-limited; one report per reporter+target. Apple 1.2."""
+    for the operator to review and notifies the reported account's teacher.
+    Rate-limited; one report per reporter+target. Apple 1.2."""
     table = _REPORT_TARGETS.get(body.target_type)
     if table is None:
         raise HTTPException(status_code=400, detail="unknown report target")
-    if conn.execute(f"SELECT 1 FROM {table} WHERE id = ?", (body.target_id,)).fetchone() is None:
+    target = conn.execute(f"SELECT * FROM {table} WHERE id = ?", (body.target_id,)).fetchone()
+    if target is None:
         raise HTTPException(status_code=404, detail="that content no longer exists")
     _rate_check(f"report:{user['id']}", 30, 3600.0)
     _rate_record(f"report:{user['id']}", 3600.0)
@@ -157,7 +201,103 @@ def create_report(
         (user["id"], body.target_type, body.target_id, body.reason.strip(),
          body.note.strip(), cdb.utcnow_iso()),
     )
+    # Who was reported: the account itself, or whoever wrote the post/comment.
+    author_id = target["id"] if body.target_type == "user" else target["user_id"]
+    notifications.notify_many(
+        conn,
+        _responsible_teacher_ids(conn, author_id),
+        "report",
+        # The actor is the REPORTED account, not the child who filed it: the teacher
+        # needs to reach the former, and naming the reporter to them would expose a
+        # child for using the safety control.
+        actor_id=author_id,
+        ref=f"post:{body.target_id}" if body.target_type == "post" else "",
+        meta={"target": body.target_type, "reason": body.reason.strip()},
+        push_text=("Something was reported", "A student in your class was reported."),
+    )
     return {"ok": True}
+
+
+def _reported_text(conn: sqlite3.Connection, target_type: str, target: sqlite3.Row) -> str:
+    """The words being complained about, so the operator can judge from the queue
+    rather than going hunting for the row."""
+    if target_type == "post":
+        return target["caption"] or target["piece_title"] or ""
+    if target_type == "comment":
+        return target["text"] or ""
+    return " — ".join(x for x in (target["display_name"], target["bio"]) if x)
+
+
+@router.get("/reports")
+def list_reports(
+    status: str = Query("open", max_length=20),
+    limit: int = Query(MAX_PER_PAGE, ge=1, le=MAX_PER_PAGE),
+    before_id: int | None = Query(None, ge=1),
+    x_moderation_token: str | None = Header(default=None),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """The moderation queue, newest first — open reports by default. `before_id`
+    pages backwards (keyset, so a report arriving mid-review can't shift the page)."""
+    _require_moderator(x_moderation_token)
+    sql = (
+        "SELECT r.*, u.username AS reporter FROM reports r "
+        "JOIN users u ON u.id = r.reporter_id WHERE r.status = ?"
+    )
+    params: list = [status]
+    if before_id is not None:
+        sql += " AND r.id < ?"
+        params.append(before_id)
+    sql += " ORDER BY r.id DESC LIMIT ?"
+    params.append(limit)
+    out = []
+    for r in conn.execute(sql, tuple(params)).fetchall():
+        table = _REPORT_TARGETS.get(r["target_type"])
+        target = (
+            conn.execute(f"SELECT * FROM {table} WHERE id = ?", (r["target_id"],)).fetchone()
+            if table
+            else None
+        )
+        author = None
+        if target is not None:
+            author_id = target["id"] if r["target_type"] == "user" else target["user_id"]
+            author = conn.execute(
+                "SELECT * FROM users WHERE id = ?", (author_id,)
+            ).fetchone()
+        out.append(
+            {
+                "id": r["id"],
+                "reporter": r["reporter"],
+                "target_type": r["target_type"],
+                "target_id": r["target_id"],
+                "reason": r["reason"],
+                "note": r["note"],
+                "status": r["status"],
+                "created_at": r["created_at"],
+                # Absent when the content has since been deleted — the report stays
+                # in the queue either way, because the account behind it still exists.
+                "author": _mini_user(author) if author is not None else None,
+                "text": _reported_text(conn, r["target_type"], target) if target is not None else "",
+            }
+        )
+    return {"reports": out}
+
+
+@router.patch("/reports/{report_id}")
+def review_report(
+    report_id: int,
+    body: ReportReview,
+    x_moderation_token: str | None = Header(default=None),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Close a report out (or re-open it). The only writer of `reports.status`."""
+    _require_moderator(x_moderation_token)
+    row = conn.execute(
+        "UPDATE reports SET status = ? WHERE id = ? RETURNING id, status",
+        (body.status, report_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="no such report")
+    return {"id": row["id"], "status": row["status"]}
 
 
 @router.get("/users/{username}/followers")

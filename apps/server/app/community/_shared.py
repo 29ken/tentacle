@@ -446,6 +446,24 @@ class NewReport(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
+# Where a report sits in the operator's queue. 'open' is the DB default; the other
+# three are the ways a human can finish with one (see PATCH /reports/{id}).
+REPORT_STATUSES = ("open", "reviewed", "actioned", "dismissed")
+
+
+class ReportReview(BaseModel):
+    """The operator's verdict on one report."""
+
+    status: str = Field(max_length=20)
+
+    @field_validator("status")
+    @classmethod
+    def _known_status(cls, v: str) -> str:
+        if v not in REPORT_STATUSES:
+            raise ValueError(f"status must be one of {', '.join(REPORT_STATUSES)}")
+        return v
+
+
 class StatsUpdate(BaseModel):
     """The player's gamification snapshot, mirrored from the device so badges and
     level can show on the public profile (the source of truth stays on-device)."""

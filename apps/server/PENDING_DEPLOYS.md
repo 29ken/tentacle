@@ -215,6 +215,25 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
       well below 90. On a steady take, `notes[].timing_ms_off` stays within ±50 and
       `rhythm_score` is unchanged from today's.
 
+- [ ] **Abuse reports now reach a human** (branch `community`, commit "community:
+      make abuse reports reach a human", 2026-09-04 audit N160) — API image roll
+      only, no stack change, no migration. `INSERT INTO reports` was the table's only
+      writer and the reporter's own GDPR export its only reader, so a child's report
+      went nowhere and `reports.status` was never written by any code path. Now:
+      filing one notifies the reported account's class owner (a new `report`
+      notification kind), and an operator queue — `GET /community/reports` (open by
+      default, with the reported text and its author) and `PATCH /community/reports/{id}`
+      `{"status": "reviewed"|"actioned"|"dismissed"}` — is gated on a new
+      **`TENTACLE_MODERATION_TOKEN`** (SSM SecureString + an `ecs.yaml` env line on
+      the `infra` branch; see DEPLOY.md's env table). **Until that token is set the
+      queue answers 404 and only the teacher notification is live** — set it, or
+      accept that reports about accounts outside a classroom still reach nobody.
+      Note: `content_filter`'s `blocklist.txt` is still the 18-line starter set it
+      says it is; curating it is a separate, unshipped piece of work.
+      *Verify:* `curl -s -o /dev/null -w '%{http_code}' https://api.jointentacle.com/v1/community/reports`
+      → **404** on the new image with no token (was **405**, the POST-only route), and
+      **401** once the token is set; with the header it returns `{"reports":[...]}`.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **Merging a PR that touches `apps/server/` or `infra/aws/`?** Add one line to

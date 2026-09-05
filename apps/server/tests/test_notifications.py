@@ -281,6 +281,52 @@ def test_turned_in_homework_reaches_the_teacher(client):
     assert n["ref"] == f"class:{cid}:assignment:{aid}"
 
 
+# --- Reports -------------------------------------------------------------------
+
+def test_a_report_reaches_the_reported_students_teacher(client):
+    """The report queue is read by an operator; the child's teacher is told at once,
+    because they are the human who can act on it today."""
+    t_auth, _ = register(client, "teacher", role="teacher")
+    s_auth, _ = register(client, "student", display_name="Sam")
+    r_auth, _ = register(client, "reporter")
+    cls = make_class(client, t_auth)
+    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=s_auth)
+    client.post(f"/community/classrooms/{cls['id']}/members/student/approve", headers=t_auth)
+    pid = make_post(client, s_auth, "something unkind")
+    client.post("/community/notifications/read", json={}, headers=t_auth)
+
+    assert client.post(
+        "/community/reports",
+        json={"target_type": "post", "target_id": pid, "reason": "bullying"},
+        headers=r_auth,
+    ).status_code == 200
+
+    (n,) = [x for x in inbox(client, t_auth)["notifications"] if x["kind"] == "report"]
+    # The REPORTED student, not the child who filed it — naming the reporter to the
+    # teacher would expose a child for using the safety control.
+    assert n["actor"]["username"] == "student"
+    assert n["meta"] == {"target": "post", "reason": "bullying"}
+    assert n["ref"] == f"post:{pid}"
+    # The reporter hears nothing of it, and neither does the reported student.
+    assert "report" not in kinds(client, r_auth)
+    assert "report" not in kinds(client, s_auth)
+
+
+def test_a_report_about_a_stranger_notifies_nobody(client):
+    """Nobody is responsible for an account that isn't in a class — the operator
+    queue is the only reader, which is what it is there for."""
+    a_auth, _ = register(client, "anna")
+    b_auth, _ = register(client, "bruno")
+    pid = make_post(client, a_auth)
+    assert client.post(
+        "/community/reports",
+        json={"target_type": "post", "target_id": pid, "reason": "spam"},
+        headers=b_auth,
+    ).status_code == 200
+    assert kinds(client, a_auth) == []
+    assert kinds(client, b_auth) == []
+
+
 # --- Reading -------------------------------------------------------------------
 
 def test_read_all_and_read_some(client):
