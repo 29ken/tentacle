@@ -287,6 +287,15 @@ export function LessonsView() {
     const id = newLessonId();
     try {
       await saveLessonAudio(id, audio);
+      // There is one pending slot, and its marker is the ONLY reference to the blob:
+      // retryPending/discardPending both read the CURRENT marker and nothing sweeps
+      // the audio store. So a marker overwritten here strands its recording in
+      // IndexedDB for ever — unrecoverable AND unerasable, up to 80 MB a time. The
+      // Record/Import buttons refuse to start a second lesson while one is
+      // unfinished; a file shared into the app arrives without passing them, which
+      // is the path that still needs this.
+      const outgoing = useLessons.getState().pending;
+      if (outgoing && outgoing.id !== id) void deleteLessonAudio(outgoing.id);
       setPending({
         id,
         ext,
@@ -458,10 +467,27 @@ export function LessonsView() {
         </p>
         <LessonDayNote lessons={lessons} />
         {setup === null ? (
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button className="primary" onClick={() => setSetup("record")}>Record a lesson</button>
-            <button className="chip" onClick={() => setSetup("import")}>Import a lesson</button>
-          </div>
+          // One unfinished lesson at a time. Starting a second one replaced the
+          // pending marker, and the marker is the only thing that knows where the
+          // first recording is — so the lesson the student could not re-record was
+          // destroyed by a tap that said nothing. Ask them to finish or discard it
+          // instead; both are one tap away on the card below.
+          <>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button className="primary" disabled={!!pending} onClick={() => setSetup("record")}>
+                Record a lesson
+              </button>
+              <button className="chip" disabled={!!pending} onClick={() => setSetup("import")}>
+                Import a lesson
+              </button>
+            </div>
+            {pending && (
+              <p className="hint" style={{ margin: "8px 0 0" }}>
+                There&rsquo;s room for one unfinished lesson at a time — finish or discard the
+                one below first.
+              </p>
+            )}
+          </>
         ) : (
           <div style={{ display: "grid", gap: 10 }}>
             <p style={{ margin: 0, fontWeight: 600 }}>
