@@ -236,6 +236,18 @@ describe("loadLook, adopting a look from before it synced", () => {
     const s = memStorage({ [MINE]: "{not json" });
     expect(loadLook(s, MINE, BARE)).toEqual(defaultLook());
   });
+
+  it("takes nothing from the bare key on a scope switch (legacyKey null)", () => {
+    // Signing in used to run this pickup inside reload(), so the account got the
+    // previous player's colourway and face — stamped LEGACY_STAMP, so it beat an
+    // account that had never dressed Inky, and was then uploaded as theirs. Worse,
+    // the bare key was DELETED, so the claim prompt that had not been raised yet
+    // had nothing left to offer or refuse. Adoption belongs to absorbAnon.
+    const s = memStorage({ [BARE]: JSON.stringify({ colorway: "coral", face: DEFAULT_LOOK }) });
+    expect(loadLook(s, MINE, null)).toEqual(defaultLook());
+    expect(s.dump()[BARE]).toBeTruthy(); // still there for the claim to decide on
+    expect(s.dump()[MINE]).toBeUndefined();
+  });
 });
 
 describe("mergeLook", () => {

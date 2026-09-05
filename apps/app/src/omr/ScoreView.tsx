@@ -66,7 +66,13 @@ import { ExpandIcon, MinusIcon, PlusIcon } from "../ui/icons.tsx";
 import { SmoothBar } from "../ui/SmoothBar.tsx";
 import { beatAtPoint } from "../ui/osmdGeom.ts";
 import { NotationSkeleton } from "../ui/Skeleton.tsx";
-import { evictPersistedXml, looksLikeMusicXml, readPersistedXml, writePersistedXml } from "./xmlStore.ts";
+import {
+  clearPersistedXml,
+  evictPersistedXml,
+  looksLikeMusicXml,
+  readPersistedXml,
+  writePersistedXml,
+} from "./xmlStore.ts";
 import { useDownloads } from "../state/useDownloads.ts";
 import {
   CANONICAL_SCALE,
@@ -607,6 +613,20 @@ function cacheRender(key: string, snap: RenderSnapshot): void {
     const oldest = renderCache.keys().next().value;
     if (oldest !== undefined) renderCache.delete(oldest);
   }
+}
+
+/**
+ * Forget every cached score — both in-memory maps and the durable tier.
+ *
+ * For the sign-out purge (library/purgeLibrary.ts). All three caches are keyed by URL
+ * rather than by account, so on a shared device they handed the next student the scores
+ * the previous one had open — the in-memory pair within the same app run, the durable one
+ * for good.
+ */
+export function clearScoreCaches(): void {
+  xmlCache.clear();
+  renderCache.clear();
+  void clearPersistedXml();
 }
 
 /**

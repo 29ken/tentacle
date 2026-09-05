@@ -11,6 +11,7 @@ import { useHistory } from "../state/useHistory.ts";
 import { countArchivedRuns, listArchivedRuns } from "../state/runArchive.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { RunDetail } from "./RunDetail.tsx";
+import { appLocale } from "../i18n.ts";
 
 /** Cap a long "a → b → c" chain to its recent tail so the row never runs off screen. */
 const TRAIL = 6;
@@ -20,7 +21,7 @@ function trail(parts: string[]): string {
 
 function dateLabel(iso: string): string {
   const d = new Date(iso);
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return d.toLocaleDateString(appLocale(), { month: "short", day: "numeric" });
 }
 
 /**

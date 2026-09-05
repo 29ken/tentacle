@@ -63,6 +63,22 @@ export async function readPersistedXml(url: string): Promise<string | null> {
   }
 }
 
+/**
+ * Drop the whole durable tier — the sign-out purge (library/purgeLibrary.ts).
+ *
+ * The bucket is keyed by URL, not by account, and `readPersistedXml` is consulted BEFORE
+ * the network with no auth and no revalidation. So up to MAX_ENTRIES whole scores the
+ * signed-out student read — class parts included — stayed readable on the device, and
+ * survived "delete my account" as well.
+ */
+export async function clearPersistedXml(): Promise<void> {
+  try {
+    if (typeof caches !== "undefined") await caches.delete(CACHE_NAME);
+  } catch {
+    /* no Cache Storage here — nothing persisted to leak */
+  }
+}
+
 /** Forget one score — for the verdict only a parser can give (OSMD refused the body). */
 export async function evictPersistedXml(url: string): Promise<void> {
   const store = cacheStore();
