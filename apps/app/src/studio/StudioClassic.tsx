@@ -93,7 +93,7 @@ export function StudioClassic(p: StudioLayoutProps) {
 
       <div className="studio-anytime">
         <h2 className="studio-sec">Tools</h2>
-        <div className="studio-chips">
+        <div className="studio-chips is-shelf">
           {p.tools.map((t) => (
             <ToolButton key={t.label} tool={t} onLaunch={p.onLaunch} />
           ))}
