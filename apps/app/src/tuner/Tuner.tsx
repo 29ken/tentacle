@@ -19,7 +19,7 @@ import {
 } from "../state/useInstrument.ts";
 import { Select } from "../ui/Select.tsx";
 import { GuidedTune } from "./GuidedTune.tsx";
-import { nearestString } from "./guide.ts";
+import { tuningTarget } from "./guide.ts";
 import { defaultLayout, useTunerLayout } from "./useTunerLayout.ts";
 import { useFoundation } from "../practice/useFoundation.ts";
 
@@ -226,16 +226,18 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
   const cents = shown ? Math.round(shown.cents) : 0;
 
   // What the guided view is tuning: a pinned tap wins, else the nearest open
-  // string to what's being heard, else the lowest so the picture is never empty.
-  const heardTarget = nearestString(shown?.midi ?? null, instrument);
-  const guidedTarget =
-    instrument.strings.find((st) => st.midi === pinnedMidi) ?? heardTarget ?? instrument.strings[0];
+  // string to what's being heard. Null when it's neither — the picture still
+  // needs a string, so it falls back to the lowest and is never empty.
+  const tuned = tuningTarget(shown?.midi ?? null, pinnedMidi, instrument);
+  const guidedTarget = tuned ?? instrument.strings[0];
   // Cents off THAT string, which is not the same as cents off the nearest
   // semitone: a pinned A read while a very flat A sounds is still about the A.
+  // Without a real target there is nothing to measure — grading a hum against
+  // the fallback is how the screen names a peg the player isn't touching.
   const guidedCents =
-    shown == null
+    shown == null || tuned == null
       ? null
-      : Math.round((shown.midi - guidedTarget.midi) * 100 + shown.cents);
+      : Math.round((shown.midi - tuned.midi) * 100 + shown.cents);
   const needlePct = 50 + Math.max(-50, Math.min(50, cents));
   const tuneClass = shown ? centsClass(cents) : "";
   // Flat (cents < 0) → raise the pitch; sharp (cents > 0) → lower it.

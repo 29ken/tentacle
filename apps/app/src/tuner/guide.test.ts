@@ -10,10 +10,13 @@ import {
   guidance,
   nearestString,
   stringLabel,
+  tuningTarget,
 } from "./guide.ts";
 
 const violin = STRING_INSTRUMENTS.find((i) => i.id === "violin")!;
+const viola = STRING_INSTRUMENTS.find((i) => i.id === "viola")!;
 const cello = STRING_INSTRUMENTS.find((i) => i.id === "cello")!;
+const bass = STRING_INSTRUMENTS.find((i) => i.id === "bass")!;
 
 describe("nearestString", () => {
   it("names the open string being played", () => {
@@ -38,6 +41,43 @@ describe("nearestString", () => {
 
   it("is null with nothing heard", () => {
     expect(nearestString(null, violin)).toBeNull();
+  });
+});
+
+describe("tuningTarget", () => {
+  it("follows what's being heard when nothing is pinned", () => {
+    expect(tuningTarget(69, null, violin)?.name).toBe("A4");
+  });
+
+  it("is null for a note that is no open string — NOT the lowest one", () => {
+    // The whole point. The picture falls back to the lowest string so it is
+    // never empty; measuring against that fallback is what made the screen say
+    // "Too high — loosen the G peg" about a note nowhere near G.
+    expect(tuningTarget(64, null, violin)).toBeNull(); // E4, a stopped note
+    expect(tuningTarget(48, null, violin)).toBeNull(); // C3, well under the G
+  });
+
+  it("a tap wins, however far out the string is", () => {
+    // The rescue for an instrument too slack for the auto-pick to guess.
+    expect(tuningTarget(64, 55, violin)?.name).toBe("G3");
+    expect(tuningTarget(null, 76, violin)?.name).toBe("E5");
+  });
+
+  it("ignores a pin that isn't a string on this instrument", () => {
+    // A cello C2 pin surviving a switch to violin must not win.
+    expect(tuningTarget(69, 36, violin)?.name).toBe("A4");
+    expect(tuningTarget(64, 36, violin)).toBeNull();
+  });
+
+  it("works off the player's own instrument", () => {
+    // A4 is an open string on violin and viola, a stopped note on a bass.
+    expect(tuningTarget(69, null, viola)?.name).toBe("A4");
+    expect(tuningTarget(43, null, cello)?.name).toBe("G2");
+    expect(tuningTarget(69, null, bass)).toBeNull();
+  });
+
+  it("is null with nothing heard and nothing pinned", () => {
+    expect(tuningTarget(null, null, violin)).toBeNull();
   });
 });
 
