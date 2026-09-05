@@ -159,6 +159,45 @@ describe("how he is lit", () => {
   });
 });
 
+describe("only the cosmetics scroll", () => {
+  const deepCss = readFileSync(new URL("../deep.css", import.meta.url), "utf8");
+  const skinsCss = readFileSync(new URL("../skins.css", import.meta.url), "utf8");
+
+  /** The declaration block of the first rule whose selector contains `sel`. */
+  function blockAfter(css: string, sel: string): string {
+    const at = css.indexOf(sel);
+    expect(at, `${sel} not found`).toBeGreaterThan(-1);
+    const open = css.indexOf("{", at);
+    return css.slice(open, css.indexOf("\n}", open));
+  }
+
+  it("no drag leaves the sheet for the den behind it", () => {
+    // iOS drags position:fixed layers along when the document rubber-bands, so
+    // travel that reaches the page under this sheet slides the sheet off its own
+    // edges and the den shows through. Both ends have to be contained.
+    expect(blockAfter(skinsCss, ".sk-collection {")).toMatch(/overscroll-behavior: contain/);
+    expect(blockAfter(deepCss, 'html[data-skin="deep"] .ink-cust {')).toMatch(
+      /overscroll-behavior: none/,
+    );
+  });
+
+  it("the scrim is viewport-fixed, so it cannot scroll off the sheet", () => {
+    expect(blockAfter(deepCss, 'html[data-skin="deep"] .ink-cust::before {')).toMatch(
+      /position: fixed/,
+    );
+  });
+
+  it("on a screen tall enough the frame is pinned and the tiles are the scroller", () => {
+    const gate = deepCss.match(/@media \(min-height: 640px\) \{([\s\S]*?)\n\}\n/);
+    expect(gate, "the height-gated pin block is gone").not.toBeNull();
+    const pinned = gate![1];
+    // the sheet itself stops being a scroller...
+    expect(pinned).toMatch(/\.ink-cust \{\s*overflow: hidden/);
+    // ...and exactly one thing inside it becomes one
+    expect(pinned).toMatch(/\.ink-parts \{[^}]*overflow-y: auto/);
+  });
+});
+
 describe("the Hatchery sits above the den that opens it", () => {
   const deepCss = readFileSync(new URL("../deep.css", import.meta.url), "utf8");
   const skinsCss = readFileSync(new URL("../skins.css", import.meta.url), "utf8");

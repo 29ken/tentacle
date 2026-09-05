@@ -1090,6 +1090,14 @@ button.sk-plan-seg {
   flex-direction: column;
   background: var(--md-surface);
   overflow-y: auto;
+  /* THE DRAG STOPS HERE. This is a full-screen sheet over a document that is
+     still scrolled and still scrollable (the skin home is `min-height: 100dvh`
+     in the page flow), so a flick that hits either end of the sheet used to
+     hand the rest of itself to the document underneath — and on iOS a
+     rubber-banding document carries `position: fixed` layers with it, so the
+     sheet slid off its own edges and the home screen showed through behind it.
+     Containing the overscroll keeps the sheet a sheet at both ends. */
+  overscroll-behavior: contain;
   animation: sk-rise 260ms var(--emph-decel);
 }
 
