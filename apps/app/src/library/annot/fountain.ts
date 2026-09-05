@@ -41,9 +41,20 @@ const OUTLINE_DECIMALS = 3;
 
 const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
 
+/**
+ * The press assumed whenever there is no real one to read.
+ *
+ * Three callers need it and must agree, or the nib changes width for reasons the hand did not
+ * ask for: a finger or mouse reports pressure 0 and would otherwise draw a hairline forever
+ * (`PdfReader.pressureOf`); a non-finite sample has to fall back to something (`pressureToWidth`);
+ * and the HOVER preview has no pressure at all yet, because the tip has not touched the glass —
+ * so the disc it shows is the width this press would draw (`hoverCursor`).
+ */
+export const FOUNTAIN_FALLBACK_PRESSURE = 0.5;
+
 /** Width multiplier for a pressure sample. A non-finite pressure falls back to a mid stroke. */
 export const pressureToWidth = (pressure: number): number => {
-  const p = Number.isFinite(pressure) ? clamp01(pressure) : 0.5;
+  const p = Number.isFinite(pressure) ? clamp01(pressure) : FOUNTAIN_FALLBACK_PRESSURE;
   return FOUNTAIN_MIN_WIDTH + (FOUNTAIN_MAX_WIDTH - FOUNTAIN_MIN_WIDTH) * p;
 };
 
