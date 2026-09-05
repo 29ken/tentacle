@@ -29,6 +29,7 @@ import { useHistory } from "../state/useHistory.ts";
 import { scopedKey } from "../state/accountScope.ts";
 import { useTheme, type Skin } from "../state/useTheme.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useFeedEnabled } from "../state/useFeedEnabled.ts";
 import { dailyQuests, questProgress } from "../state/quests.ts";
 import { stepTitle, usePracticeSet, type StepKind } from "../state/usePracticeSet.ts";
 import { useDailyProgress } from "../state/useDailyProgress.ts";
@@ -807,17 +808,28 @@ function SkinSpotlight({
   onOpenKaraoke: () => void;
   onOpenCommunity: () => void;
 }) {
+  // The feed is deferred (state/useFeedEnabled): while it's off the server 503s
+  // this, so don't ask — an empty list hides the strip either way. The classic
+  // home's copy of this tile has always had the guard; this one had not.
+  const feedOn = useFeedEnabled((s) => s.enabled);
   const [posts, setPosts] = useState<Post[] | null>(null);
   useEffect(() => {
+    if (!feedOn) {
+      setPosts([]);
+      return;
+    }
     let live = true;
     community
-      .recentPosts(null)
+      // The viewer's own token: the server only applies the block filter when
+      // it knows who is asking, so an anonymous read puts someone this child
+      // blocked back on their home screen.
+      .recentPosts(useCommunityAuth.getState().token)
       .then((r) => live && setPosts(r.posts.slice(0, 5)))
       .catch(() => live && setPosts([]));
     return () => {
       live = false;
     };
-  }, []);
+  }, [feedOn]);
 
   const top = groups[0];
   const rest = groups.slice(1, 4);
