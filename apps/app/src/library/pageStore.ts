@@ -309,13 +309,15 @@ let diskReconciled = false;
  * and the pair being opened is protected from eviction.
  */
 async function prune(docId: string, layoutKey: string): Promise<void> {
-  let index: PageIndexRow[] = loadIndex();
   if (!diskReconciled) {
     diskReconciled = true;
     const disk = await diskLayouts();
-    if (disk) index = reconcileIndex(index, disk);
+    // Persisted straight away rather than carried to the end of this function: the walk is
+    // the slow half, and everything below re-reads the index it corrected.
+    if (disk) saveIndex(reconcileIndex(loadIndex(), disk));
   }
-  index = touchLayout(index, docId, layoutKey, Date.now());
+  const now = Date.now();
+  let index: PageIndexRow[] = touchLayout(loadIndex(), docId, layoutKey, now);
   const drop = [
     ...staleLayouts(index, docId, layoutKey),
     ...overBudget(index, undefined, { docId, layoutKey }),
@@ -328,6 +330,13 @@ async function prune(docId: string, layoutKey: string): Promise<void> {
     seen.add(key);
     await removeLayout(row.docId, row.layoutKey);
   }
+  // RE-READ, never save the snapshot taken above. Each `removeLayout` is a recursive delete
+  // of a few hundred JPEGs, and the prerender pass is recording pages through `writePage`
+  // the whole time — so writing back the copy this function started from erases their bytes
+  // from the budget. That loss is silent and cumulative: the cache keeps being measured
+  // against a total that only ever undercounts, which is how it outgrows a cap it is still
+  // checking. All this pass owns is the visit it recorded and the rows it just deleted.
+  index = touchLayout(loadIndex(), docId, layoutKey, now);
   if (drop.length) index = forgetRows(index, drop);
   saveIndex(index);
 }
@@ -417,7 +426,9 @@ export async function dropDocPages(docId: string): Promise<void> {
       /* already gone */
     }
   }
-  saveIndex(forgetRows(index, rows));
+  // Re-read for the same reason `prune` does: the deletes above are slow, and the snapshot
+  // taken before them no longer knows about pages written since.
+  saveIndex(forgetRows(loadIndex(), rows));
 }
 
 /**
