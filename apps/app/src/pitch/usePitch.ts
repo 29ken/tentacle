@@ -22,6 +22,9 @@ const CLARITY_MIN = 0.9;
 const RMS_MIN = 0.004;
 /** Frames without a confident pitch before we blank the readout. */
 const SILENCE_FRAMES = 4;
+/** Ramp for an input-gain change — long enough not to be a click, short enough that
+ *  only a frame or two straddles it (the window is 4096 samples ≈ 85 ms). */
+const GAIN_RAMP_S = 0.02;
 
 /**
  * Deterministic lag between a sound and its pitch reading, from the pipeline's
@@ -104,6 +107,25 @@ export interface UsePitchOptions {
    * we keep noiseSuppression/autoGainControl off (AGC would flatten loudness).
    */
   echoCancellation?: boolean;
+  /**
+   * Linear gain applied to the mic signal BEFORE the worklet, so every level the
+   * pipeline thresholds against (the worklet's RMS_SILENT copy gate, RMS_MIN here,
+   * and any absolute threshold a consumer layers on top) sees a normalised signal.
+   * Default 1 — the tuner and live scorer are unaffected.
+   *
+   * This exists because how loudly a player happens to be captured is uncontrolled
+   * (mic distance, phone model, how hard they bow) and `autoGainControl:false` means
+   * nothing corrects it: bow control measured a swell-and-fade fault at 69 on the
+   * calibration recordings and 93 on the same take captured 24 dB quieter, because
+   * the quiet half of the fault fell under an absolute gate and stopped being graded.
+   *
+   * It is NOT automatic gain control: AGC is time-varying and would flatten the very
+   * loudness envelope bow control grades. A caller sets ONE number and leaves it
+   * alone for the run, which is a pure change of units — every ratio the scorer
+   * measures (clarity, coefficient of variation, reversal rate) is unchanged by it.
+   * The recorder taps the raw stream, so `recordingUrl` is never gained.
+   */
+  inputGain?: number;
 }
 
 export interface UsePitch {
@@ -129,6 +151,10 @@ export interface UsePitch {
    *  A stable getter (reads a ref) so callers see the live value after an async start —
    *  used to measure the count-in lead before the piece's beat 0 for the deep report. */
   getRecordStartPerf: () => number | null;
+  /** Set the pre-worklet input gain (see the `inputGain` option) on a live mic, with
+   *  a short ramp so the change itself doesn't put a click into the analysis window.
+   *  Takes effect immediately, and is remembered for the next start(). */
+  setInputGain: (gain: number) => void;
 }
 
 /**
@@ -170,6 +196,11 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   // Read at stream open in start(); a ref so a value change isn't captured stale.
   const echoCancelRef = useRef(options.echoCancellation);
   echoCancelRef.current = options.echoCancellation;
+  // Pre-worklet input gain (see the option). Unlike echoCancellation — a getUserMedia
+  // constraint, fixed at stream open — this is a node in our own graph, so it can be
+  // retuned on a live mic via setInputGain. The ref holds the value across restarts.
+  const inputGainRef = useRef(options.inputGain ?? 1);
+  const gainNodeRef = useRef<GainNode | null>(null);
   // The start() in flight, if any: a start() re-entered during the async warm-up joins
   // it instead of opening a second mic (see start). stop() clears it — a Reset/Play that
   // lands mid-warm-up must get a REAL restart, not a no-op that leaves the run with no
@@ -224,6 +255,8 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
     recorderRef.current = null;
     nodeRef.current?.disconnect();
     nodeRef.current = null;
+    gainNodeRef.current?.disconnect();
+    gainNodeRef.current = null;
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     void ctxRef.current?.close();
@@ -352,7 +385,14 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
             emit(null, 0);
           }
         };
-        source.connect(node);
+        // source → gain → worklet. The gain sits INSIDE our graph rather than on the
+        // capture constraints, so it normalises the level the worklet thresholds
+        // against while leaving the MediaRecorder above (which taps `stream`) raw.
+        const gainNode = ctx.createGain();
+        gainNode.gain.value = inputGainRef.current;
+        source.connect(gainNode);
+        gainNode.connect(node);
+        gainNodeRef.current = gainNode;
         nodeRef.current = node;
         // Arm the watchdog: frames take a moment to start flowing, and judging the
         // pipeline before then would restart a mic that is merely warming up.
@@ -425,15 +465,39 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   // readout sits blank however hard the player bows), and a mic that was opening
   // as the app went away just fails.
   useEffect(() => {
-    if (status !== "running" && status !== "error") return;
-    // Only a live mic needs polling; a failed one waits for us to come back.
+    if (status !== "running" && status !== "error" && status !== "requesting") return;
+    // Only a live mic needs polling; a failed or half-open one waits for us to come back.
     const id = status === "running" ? window.setInterval(() => void checkMic(), WATCH_MS) : null;
+    // Did the app really go away, or is this a stray event? Only a genuine absence
+    // justifies restarting a mic that is merely slow to open: the iOS permission
+    // prompt is the app's own screen, and tearing the request down mid-prompt would
+    // cancel the very permission being waited on.
+    let wasAway = false;
+    const left = () => {
+      wasAway = true;
+    };
     const arrived = () => {
+      const away = wasAway;
+      wasAway = false;
       // Opening the mic fails outright if the app is on its way off screen, and
       // that failure reads to the player as "the tuner is broken" for as long as
       // the view stays open — quick app-switching is exactly how you hit it. Now
       // that we're back and can record again, simply try once more.
       if (status === "error") {
+        void start();
+        return;
+      }
+      // A start that spanned the background never completes on iOS: the
+      // AudioContext is built into a session the app no longer holds, and the
+      // resume() (with the worklet fetch behind it) simply never settles. The
+      // status is then stuck on "requesting" — and because start() hands every
+      // later caller that same pending promise, the mic can't be reopened either,
+      // so the tool reads as permanently "listening" over a dead readout until the
+      // view is left. stop() is what breaks it: it invalidates the wedged attempt
+      // and frees the guard, so the retry is a real restart.
+      if (status === "requesting") {
+        if (!away) return;
+        stop();
         void start();
         return;
       }
@@ -446,6 +510,7 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
     };
     const onVisibility = () => {
       if (document.visibilityState === "visible") arrived();
+      else left();
     };
     document.addEventListener("visibilitychange", onVisibility);
     // On device the webview turns "visible" before iOS hands our audio session
@@ -454,6 +519,7 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
     const handle = Capacitor.isNativePlatform()
       ? CapApp.addListener("appStateChange", ({ isActive }) => {
           if (isActive) arrived();
+          else left();
         })
       : null;
     return () => {
@@ -461,14 +527,28 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
       document.removeEventListener("visibilitychange", onVisibility);
       void handle?.then((l) => l.remove()).catch(() => {});
     };
-  }, [status, checkMic, start]);
+  }, [status, checkMic, start, stop]);
 
   useEffect(() => stop, [stop]);
   // Revoke the recording URL on unmount.
   useEffect(() => () => setRecording(null), [setRecording]);
 
+  const setInputGain = useCallback((gain: number) => {
+    const g = Number.isFinite(gain) && gain > 0 ? gain : 1;
+    inputGainRef.current = g;
+    const node = gainNodeRef.current;
+    const ctx = ctxRef.current;
+    if (!node || !ctx) return; // not running: start() will pick it up from the ref
+    // Ramp rather than step: a step change in gain is a discontinuity in the signal,
+    // and the 4096-sample analysis window straddling it reads as an aperiodic frame —
+    // i.e. exactly the "scratch" the bow scorer is looking for.
+    node.gain.cancelScheduledValues(ctx.currentTime);
+    node.gain.setValueAtTime(node.gain.value, ctx.currentTime);
+    node.gain.linearRampToValueAtTime(g, ctx.currentTime + GAIN_RAMP_S);
+  }, []);
+
   return {
     status, reading, clarity, a4, setA4, error, start, stop, recordingUrl,
-    pipelineDelayMs, getRecordStartPerf,
+    pipelineDelayMs, getRecordStartPerf, setInputGain,
   };
 }
