@@ -618,6 +618,39 @@ def test_a_failing_summariser_is_not_a_free_retry_loop(client, monkeypatch):
 # verdict so it knows whether to show the entry point at all.
 
 
+def test_a_lesson_job_is_not_readable_by_another_account(client, monkeypatch):
+    """The 'not yours = not found' half of the status guard.
+
+    A job's `result` is the whole transcript of a recorded lesson — every word two
+    people said, usually one of them a child. The endpoint's comment records that
+    being signed in was once the ONLY check here, so anyone who learned a job id
+    could read it; nothing in the suite would have noticed it coming back.
+    """
+    from app.lessons import jobs
+
+    _stub_pipeline(monkeypatch)
+    job_id = _submit(client).json()["job_id"]
+    assert _poll(client, job_id)["status"] == "done"
+
+    # Signed in, same bearer surface — a different account.
+    main.app.dependency_overrides[current_user] = lambda: {
+        "id": 2, "username": "stranger", "consent_status": "granted",
+    }
+    try:
+        assert client.get(f"/lessons/process/{job_id}", headers=AUTH).status_code == 404
+        # An ownerless row (nothing creates one today; it is the guard's other leg)
+        # stays readable by any signed-in caller.
+        orphan = jobs.create(user_id=None)
+        assert client.get(f"/lessons/process/{orphan.id}", headers=AUTH).status_code == 200
+    finally:
+        main.app.dependency_overrides[current_user] = lambda: {
+            "id": 1, "username": "t", "consent_status": "granted",
+        }
+
+    # …and the owner still gets their own job back.
+    assert client.get(f"/lessons/process/{job_id}", headers=AUTH).status_code == 200
+
+
 def test_process_is_off_by_default_when_deferred(client, monkeypatch):
     """Disabled + empty allowlist: everyone is turned away with a 503 before a
     provider is ever touched."""

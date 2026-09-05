@@ -802,6 +802,18 @@ def _poll_rebuild(client, job_id, auth, tries=100):
     raise AssertionError(f"rebuild job {job_id} did not finish: {status}")
 
 
+def test_a_rebuild_job_is_not_readable_by_another_account(client):
+    """The rebuild status guard mirrors the lesson one ('not yours = not found') and
+    had nothing pinning it either — a refactor that dropped the ownership half would
+    hand any signed-in caller another student's replay job."""
+    mine = register(client, "rebuildowner")
+    theirs = register(client, "rebuildstranger")
+
+    job_id = client.post("/student/rebuild", headers=mine).json()["job_id"]
+    assert client.get(f"/student/rebuild/{job_id}", headers=theirs).status_code == 404
+    assert client.get(f"/student/rebuild/{job_id}", headers=mine).status_code == 200
+
+
 def test_rebuild_replays_to_same_state(client):
     auth = register(client, "rebuild")
     client.post("/student/sessions", json=session_body(), headers=auth)
