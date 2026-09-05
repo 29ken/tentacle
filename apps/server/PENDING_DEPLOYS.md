@@ -329,6 +329,20 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       *Verify:* as an under-13 approved into a class, POST a comment on your own
       assignment → **200** (was **403**); a `pending` account in no class still 403.
 
+- [ ] **Only a teacher account can grant school consent** (branch `community`,
+      commit "community: need a teacher account to approve a student", 2026-09-04
+      audit N074) — API image only, no stack or migration. Approving a join request
+      is THE school-consent act: it stamps `users.school_consent_at`, permanently,
+      and that unlocks classwork and the student model for the child in every class.
+      `approve_member` gated on `_require_teacher` alone, i.e. the teacher ROLE in
+      that class — so a co-teacher, who is whoever the owner promoted and may be a
+      'student' account with `consent_status='pending'` (a child), could consent on
+      another parent's behalf. It now also requires the approver's ACCOUNT role to be
+      `teacher` with `consent_status='granted'`. Promotion to co-teacher is unchanged.
+      *Verify:* promote a student-account member to co-teacher, then POST
+      `/classrooms/{c}/members/{u}/approve` as them → **403** "only a teacher account
+      can approve a student — ask the class owner"; the owner's approve still **200**.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **About to work the list?** Re-derive it first — `curl /v1/health` for the sha,

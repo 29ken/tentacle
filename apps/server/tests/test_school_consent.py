@@ -199,6 +199,29 @@ def test_a_school_consented_child_can_reply_in_their_own_thread(client):
     assert [c["body"] for c in r.json()["comments"]] == ["bar 12 keeps slipping"]
 
 
+def test_a_co_teacher_on_a_student_account_cannot_vouch_for_a_child(client):
+    """Approving IS the school-consent act, so it takes a teacher ACCOUNT — not
+    merely the teacher role in this class. A co-teacher is whoever the owner
+    promoted, which may be a student account and may be a child; consenting on
+    another parent's behalf is not theirs to do."""
+    teacher, cls, child = _setup(client)
+    helper = register(client, "helper", birth_year=ADULT_YEAR)[0]  # a 'student' account
+    _join(client, helper, cls["code"])
+    _approve(client, teacher, cls["id"], "helper")
+    assert client.post(
+        f"/community/classrooms/{cls['id']}/members/helper/role",
+        json={"role": "teacher"},
+        headers=teacher,
+    ).status_code == 200
+
+    _join(client, child, cls["code"])
+    assert _approve(client, helper, cls["id"], "kid").status_code == 403
+    assert _consent_row("kid")["school_consent_at"] is None
+    # The owner still can, and the stamp is hers.
+    assert _approve(client, teacher, cls["id"], "kid").status_code == 200
+    assert _consent_row("kid")["school_consent_at"] is not None
+
+
 def test_school_consent_does_NOT_open_the_feed(client):
     teacher, cls, child = _setup(client)
     _join(client, child, cls["code"])

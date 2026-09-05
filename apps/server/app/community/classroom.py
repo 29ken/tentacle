@@ -271,9 +271,22 @@ def approve_member(
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    """Approve a student's pending join request (teacher only) — moves them into the
-    class. Re-approving an already-active member is a harmless no-op."""
+    """Approve a student's pending join request — moves them into the class.
+    Re-approving an already-active member is a harmless no-op.
+
+    Needs a real TEACHER ACCOUNT, not merely the teacher role in this class:
+    approving stamps school consent (below), and a co-teacher is whoever the owner
+    promoted — possibly a 'student' account, possibly a child whose own consent is
+    still pending. Consenting on another parent's behalf is not theirs to do."""
     _require_teacher(conn, class_id, user)
+    keys = user.keys()
+    approver_role = _normalize_role(user["role"] if "role" in keys else None)
+    approver_consent = user["consent_status"] if "consent_status" in keys else "none"
+    if approver_role != "teacher" or approver_consent != "granted":
+        raise HTTPException(
+            status_code=403,
+            detail="only a teacher account can approve a student — ask the class owner",
+        )
     member = _member_for_username(conn, class_id, username)
     if member["role"] == "teacher":
         raise HTTPException(status_code=400, detail="the teacher is already in the class")
