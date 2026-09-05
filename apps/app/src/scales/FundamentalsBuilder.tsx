@@ -244,8 +244,16 @@ export function FundamentalsBuilder({
   };
 
   // The preview copy omits the tempo mark, so dragging the slider does not re-engrave
-  // on every frame; the SAVED document carries it (see sheetXml's `withTempo`).
-  const xml = useMemo(() => (sheet ? sheetXml(sheet, false) : ""), [sheet]);
+  // on every frame; the SAVED document carries it (see sheetXml's `withTempo`). The
+  // NAME is left out for the same reason and then some: the reader draws with
+  // `drawTitle: false`, so the engraving is identical whatever it says, but the name
+  // is in the XML — so every character typed into the Name field used to re-parse and
+  // re-engrave the whole sheet for pixel-identical output. `sheet` keeps the real
+  // title for saving and for Listen.
+  const xml = useMemo(
+    () => (shaped ? sheetXml({ title: "", bpm, instrumentId, exercise: shaped }, false) : ""),
+    [shaped, bpm, instrumentId],
+  );
   const timeline = useMemo(() => (sheet ? sheetToTimeline(sheet) : null), [sheet]);
   const [listenBeat, setListenBeat] = useState<number | null>(null);
   const listenRef = useRef<ListenHandle>(null);
