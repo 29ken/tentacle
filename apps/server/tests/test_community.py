@@ -2011,6 +2011,24 @@ def test_teacher_posts_assignment_students_see_and_tick_it(client):
     assert client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]["done"] is False
 
 
+def test_posting_an_assignment_echoes_its_own_id(client):
+    """The response is the whole class, so a client attaching a PDF part had to
+    guess which row it had just made — "the newest one" is the wrong row the
+    moment a co-teacher posts at the same time."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    cid = _make_class(client, auth_t)["id"]
+    first = client.post(
+        f"/community/classrooms/{cid}/assignments", json={"title": "Warm-ups"}, headers=auth_t
+    ).json()
+    second = client.post(
+        f"/community/classrooms/{cid}/assignments", json={"title": "Concert part"}, headers=auth_t
+    ).json()
+    assert first["assignment_id"] != second["assignment_id"]
+    by_id = {a["id"]: a["title"] for a in second["assignments"]}
+    assert by_id[first["assignment_id"]] == "Warm-ups"
+    assert by_id[second["assignment_id"]] == "Concert part"
+
+
 def test_assignment_with_attached_library_piece(client):
     """A teacher can attach a Library piece; its title becomes piece_title and the
     reference comes back as a `piece` object students can open. The sheet-music URL

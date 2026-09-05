@@ -440,7 +440,9 @@ function AssignmentComposer({
       // The teacher is looking at the whole form, so an edit sends the whole
       // form — the server's "only write what's sent" rule is what protects a
       // caller that deliberately sends a subset, not this one.
-      const updated = editing
+      // `assignment_id` rides along only on the add response (and only on a server
+      // new enough to send it), so the variable carries it as optional.
+      const updated: ClassroomDetail & { assignment_id?: number } = editing
         ? await community.editAssignment(token, classId, editing.id, {
             title: title.trim(),
             body: body.trim(),
@@ -458,9 +460,10 @@ function AssignmentComposer({
             needs_recording: pieces.length === 0 && wantRecording,
           });
       // The part hangs off the assignment's id, so it can only go up once the
-      // assignment exists. On a new one that's the newest in the class the
-      // server just sent back (assignments come newest-first).
-      const targetId = editing?.id ?? updated.assignments[0]?.id;
+      // assignment exists. On a new one the server echoes the row it just wrote;
+      // "the newest in the class" is the fallback for an older server, and is the
+      // wrong row as soon as a co-teacher posts at the same moment.
+      const targetId = editing?.id ?? updated.assignment_id ?? updated.assignments[0]?.id;
       let after = updated;
       if (targetId != null && (part || dropPart)) {
         if (part) {

@@ -547,7 +547,11 @@ def add_assignment(
         },
         push_text=(f"New homework · {classroom['name']}", title[:MAX_ASSIGN_TITLE]),
     )
-    return _classroom_detail(conn, classroom, user)
+    # The whole class comes back (the caller re-renders Classwork from it), plus the
+    # id of the assignment just created. Without that echo a client attaching a part
+    # had to guess "the newest one", which is the wrong row as soon as two teachers
+    # post at the same moment.
+    return {**_classroom_detail(conn, classroom, user), "assignment_id": assignment_id}
 
 
 @router.patch("/classrooms/{class_id}/assignments/{assignment_id}")

@@ -705,6 +705,18 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       `{"token":"../../x"}` → **422** (today: 200 and the row is stored); the real
       app's 64-hex token still registers **200** and push still arrives.
 
+- [ ] **A new assignment comes back with its own id** (branch `community`, commit
+      "community: echo the new assignment's id", 2026-08-25 audit P053) — API image
+      only, no stack or migration. `POST /classrooms/{id}/assignments` answered with
+      the whole class and nothing to say which row it had just written, so the app
+      attached a PDF part to `assignments[0]` — "the newest one" — which is another
+      teacher's assignment as soon as two are posted at the same moment. The
+      response now carries `assignment_id` alongside the class; the client falls
+      back to the old guess against an older server, so this is additive.
+      *Verify:* `POST /v1/community/classrooms/{id}/assignments` as the teacher →
+      the body has an `assignment_id` matching the new row in `assignments[]` (and
+      not the classroom's own `id`); posting two in a row gives two different ones.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **About to work the list?** Re-derive it first — `curl /v1/health` for the sha,
