@@ -164,6 +164,7 @@ describe("useGamification.sync", () => {
     useGamification.getState().restoreStreak({
       days: ["2026-06-11", "2026-06-10"],
       streak: 4,
+      broke: 4,
       anchor: "2026-06-09",
     });
     const s = useGamification.getState();
