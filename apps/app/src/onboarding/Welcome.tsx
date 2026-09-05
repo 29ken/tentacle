@@ -107,10 +107,11 @@ const TERMINAL_LINES = [
  *  are fixed here so the layout is deterministic (CSS does the floating). */
 const NOTES = ["♪", "♫", "♩", "♬", "𝄞", "♪", "♫", "♩"];
 
-// "agegate": a provider sign-up (Google) that hasn't answered the age screen. The
-// server refuses to create the account without it — a child used to be able to skip
-// the whole COPPA gate by tapping the provider button — so we ask, then retry the
-// same ID token. Only reachable from continueWithGoogle().
+// "agegate": a verified identity with no account yet that hasn't answered the age
+// screen. The server refuses to create the account without it — a child used to be
+// able to skip the whole COPPA gate by tapping the provider button — so we ask,
+// then retry the same ID token. Reached from continueWithGoogle and from both
+// Firebase email paths, which land on a form with no birth-year field of its own.
 type Phase = "hello" | "account" | "verify" | "setup" | "agegate";
 
 /** A freshly find-or-created account (e.g. first Google sign-in) — nothing has
@@ -359,10 +360,23 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
             setBusy(false);
             return;
           }
-          const r = await community.loginWithFirebase(res.idToken);
-          signIn(r.token, r.user);
-          track("signin", { method: "password" });
-          finish();
+          try {
+            const r = await community.loginWithFirebase(res.idToken);
+            signIn(r.token, r.user);
+            track("signin", { method: "password" });
+            finish();
+          } catch (err) {
+            if (!needsAgeGate(err)) throw err;
+            // Verified with Firebase, but there is no account yet — someone who
+            // tapped the emailed link and never came back. The server refuses to
+            // CREATE one without the gate, and this form has no birth-year field,
+            // so ask on the gate screen instead of dropping a raw 400 into it.
+            // Same shape as continueWithGoogle; submitAgeGate re-exchanges the
+            // held token, whichever provider minted it.
+            setPendingProviderToken(res.idToken);
+            setPhase("agegate");
+            setBusy(false);
+          }
           return;
         }
         const res = await community.login(username.trim(), password);
@@ -407,10 +421,20 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
         setBusy(false);
         return;
       }
-      const res = await community.loginWithFirebase(idToken, joinDetails());
-      signIn(res.token, res.user);
-      track("signup", { method: "password" });
-      startSetup(res.token, res.user);
+      try {
+        const res = await community.loginWithFirebase(idToken, joinDetails());
+        signIn(res.token, res.user);
+        track("signup", { method: "password" });
+        startSetup(res.token, res.user);
+      } catch (err) {
+        if (!needsAgeGate(err)) throw err;
+        // joinDetails() carries the wizard's answers, but a sign-up resumed in a
+        // fresh launch has none — ask rather than 400 on a screen with nothing
+        // to answer with.
+        setPendingProviderToken(idToken);
+        setPhase("agegate");
+        setBusy(false);
+      }
     } catch (err) {
       setError((err as Error).message);
       setBusy(false);
@@ -534,7 +558,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
       // birth year stays in state, so it's pre-filled when they land back here.
       setPendingProviderToken(null);
       setPhase("account");
-      setError(`${(err as Error).message} — tap Continue with Google to try again.`);
+      setError(`${(err as Error).message} — sign in again to continue.`);
       setBusy(false);
     }
   };

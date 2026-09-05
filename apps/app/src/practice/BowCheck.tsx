@@ -47,6 +47,10 @@ import { loadMicGain, saveMicGain } from "./micGain.ts";
  * the player can pace long down/up bows to a click while watching their control.
  */
 
+/** Tuning rigs (the A/B toggles and the raw mic read-out) show in dev builds only —
+ *  the reader here is 8-14. Compile-time constant, so production drops them entirely. */
+const DEV = import.meta.env.DEV;
+
 const WINDOW = 160; // ~frames kept for the rolling read (a few seconds at ~50fps)
 const TICK_MS = 200; // score-recompute cadence; also the unit of "seconds bowed"
 // Aggregation gates for the whole-take score sent to the student model. A tick is
@@ -463,42 +467,53 @@ export function BowCheck({
         no bouncing. Intonation is not graded here.
       </p>
 
-      {/* EXPERIMENT: A/B the echo canceller (does it remove the metronome bleed?). */}
-      <label className="hint bow-echo-toggle">
-        <input
-          type="checkbox"
-          checked={echoCancel}
-          disabled={running}
-          onChange={(e) => setEchoCancel(e.target.checked)}
-        />{" "}
-        Cancel metronome echo (AEC){running ? " — stop to change" : ""}
-      </label>
+      {/* The A/B rigs below are for whoever is TUNING the check, not for the 8-14 year
+          old taking it: a child could silently switch a whole scoring strand off or
+          move the threshold mid-take, and the score was still filed to the student
+          model with no record of the setting. Dev builds only — `import.meta.env.DEV`
+          is a compile-time constant, so this folds away in production (same trick as
+          library/pdfjs.ts). Production therefore always gets the calibrated defaults:
+          AEC off, bounce graded, sensitivity 50. */}
+      {DEV && (
+        <>
+          {/* EXPERIMENT: A/B the echo canceller (does it remove the metronome bleed?). */}
+          <label className="hint bow-echo-toggle">
+            <input
+              type="checkbox"
+              checked={echoCancel}
+              disabled={running}
+              onChange={(e) => setEchoCancel(e.target.checked)}
+            />{" "}
+            Cancel metronome echo (AEC){running ? " — stop to change" : ""}
+          </label>
 
-      {/* Continuity (bounce) grading — A/B toggle + live sensitivity. The default (50)
-          is calibrated against the recorded bounce take (see bowScore.ts); the slider
-          stays adjustable-while-running for on-device fine-tuning. */}
-      <label className="hint bow-echo-toggle">
-        <input
-          type="checkbox"
-          checked={gradeBounce}
-          onChange={(e) => setGradeBounce(e.target.checked)}
-        />{" "}
-        Grade bounce (continuity)
-      </label>
-      {gradeBounce && (
-        <label className="hint" style={{ display: "block", marginTop: 6 }}>
-          Bounce sensitivity: {bounceSens}
-          <input
-            className="metro-slider"
-            type="range"
-            min={0}
-            max={100}
-            value={bounceSens}
-            onChange={(e) => setBounceSens(Number(e.target.value))}
-            aria-label="Bounce sensitivity"
-            style={{ marginTop: 4 }}
-          />
-        </label>
+          {/* Continuity (bounce) grading — A/B toggle + live sensitivity. The default (50)
+              is calibrated against the recorded bounce take (see bowScore.ts); the slider
+              stays adjustable-while-running for on-device fine-tuning. */}
+          <label className="hint bow-echo-toggle">
+            <input
+              type="checkbox"
+              checked={gradeBounce}
+              onChange={(e) => setGradeBounce(e.target.checked)}
+            />{" "}
+            Grade bounce (continuity)
+          </label>
+          {gradeBounce && (
+            <label className="hint" style={{ display: "block", marginTop: 6 }}>
+              Bounce sensitivity: {bounceSens}
+              <input
+                className="metro-slider"
+                type="range"
+                min={0}
+                max={100}
+                value={bounceSens}
+                onChange={(e) => setBounceSens(Number(e.target.value))}
+                aria-label="Bounce sensitivity"
+                style={{ marginTop: 4 }}
+              />
+            </label>
+          )}
+        </>
       )}
 
       <div className={`bow-score ${v?.cls ?? ""}`}>
@@ -521,7 +536,7 @@ export function BowCheck({
           needs 12 such frames to show a number and 80 for the tick to count toward
           the take, so a low `over` is the score refusing to appear or flickering.
           Headroom under ~3 dB is the cliff the offline level sweep found. */}
-      {running && level && (
+      {DEV && running && level && (
         <p className="hint mono">
           mic {(level.micMs / 1000).toFixed(1)}s · level {level.rms.toFixed(4)} (
           {level.rms > 0 ? (20 * Math.log10(level.rms / BOW_RMS_MIN)).toFixed(1) : "—"} dB over

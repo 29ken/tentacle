@@ -384,8 +384,15 @@ export function StampPalette({
     setOpenFor(panel && !(wasArmed && openFor === panel) ? panel : null);
   };
 
+  // opacity alone only hides it from EYES. The bar stays mounted on purpose (see
+  // `hidden` above), so without this every tool button and the whole stamp grid
+  // kept its place in the tab order and its voice in the screen reader while
+  // invisible — and activating one arms a tool or drops a stamp on the score
+  // with nothing on screen to explain it. `visibility` takes the subtree out of
+  // both, stays mounted, and still fades: it transitions as a step that holds
+  // "visible" until the opacity has finished.
   const dim = (base: CSSProperties): CSSProperties =>
-    hidden ? { ...base, opacity: 0, pointerEvents: "none" } : base;
+    hidden ? { ...base, opacity: 0, pointerEvents: "none", visibility: "hidden" } : base;
 
   /** Preset dots + a custom-colour picker, the GoodNotes colour row. */
   const colourRow = (value: string, onChange: (c: string) => void): ReactNode => (
@@ -1034,14 +1041,14 @@ const barStyle = (
     ...(isVerticalSide(side)
       ? { maxHeight: "92vh", overflowY: "auto" }
       : { maxWidth: "96vw", overflowX: "auto" }),
-    transition: "opacity .2s, top .25s, bottom .25s",
+    transition: "opacity .2s, visibility .2s, top .25s, bottom .25s",
     // Lifted for a drag: ride with the finger from the docked spot, visibly raised, with the
     // dock transition off so tracking is 1:1 rather than eased. The scale + shadow is the
     // "you have grabbed it" cue that answers the lift haptic.
     ...(drag && {
       transform: `${placement.transform ?? ""} translate(${drag.dx}px, ${drag.dy}px) scale(1.03)`,
       boxShadow: "0 8px 28px rgba(0,0,0,.5)",
-      transition: "opacity .2s",
+      transition: "opacity .2s, visibility .2s",
     }),
   };
 };
@@ -1084,7 +1091,7 @@ const panelStyle = (side: DockSide, bottomInset = 0, topInset = 0): CSSPropertie
     borderRadius: 14,
     background: "rgba(0,0,0,.86)",
     color: "#fff",
-    transition: "opacity .2s, top .25s, bottom .25s",
+    transition: "opacity .2s, visibility .2s, top .25s, bottom .25s",
   };
 };
 

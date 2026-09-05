@@ -5,8 +5,16 @@
  * (scheduling local reminders, surfacing community activity) reads these flags
  * and stays silent for anything switched off. Guarded localStorage (no-ops under
  * Node/vitest), same pattern as state/useA4 and state/useAnalysisEngine.
+ *
+ * Account-scoped (state/accountScope), like useStringAge: on a shared iPad these
+ * followed the DEVICE, so the switches one student turned off carried over to the
+ * next one, who then never registered for push at all (useUnreadPoll only calls
+ * enablePush while `community` is true) and silently got no homework or
+ * announcement notifications — while the reverse leaked one student's choices to
+ * another as if they were their own.
  */
 import { create } from "zustand";
+import { accountScope, scopedKey } from "./accountScope.ts";
 import { canStore } from "./canStore.ts";
 
 export interface NotificationPrefs {
@@ -37,13 +45,13 @@ export const NOTIFICATION_DEFAULTS: NotificationPrefs = {
   community: true,
 };
 
-const KEY = "tentacle.notifications";
+// Base key — suffixed per signed-in account (see accountScope.ts).
+export const NOTIFICATION_PREFS_KEY = "tentacle.notifications";
+const KEY = NOTIFICATION_PREFS_KEY;
 
-/** The persisted prefs merged over the defaults (tolerant of partial/old data). */
-export function loadNotificationPrefs(): NotificationPrefs {
-  if (!canStore()) return { ...NOTIFICATION_DEFAULTS };
+/** One stored blob merged over the defaults (tolerant of partial/old data). */
+function parseStored(raw: string | null): NotificationPrefs {
   try {
-    const raw = localStorage.getItem(KEY);
     if (!raw) return { ...NOTIFICATION_DEFAULTS };
     const parsed = JSON.parse(raw) as Partial<NotificationPrefs>;
     return {
@@ -67,10 +75,25 @@ export function loadNotificationPrefs(): NotificationPrefs {
   }
 }
 
+/** The active account's raw blob, or null when it has none (or storage is off). */
+function storedRaw(): string | null {
+  if (!canStore()) return null;
+  try {
+    return localStorage.getItem(scopedKey(KEY));
+  } catch {
+    return null;
+  }
+}
+
+/** The active account's persisted prefs, merged over the defaults. */
+export function loadNotificationPrefs(): NotificationPrefs {
+  return parseStored(storedRaw());
+}
+
 function persist(prefs: NotificationPrefs): void {
   if (!canStore()) return;
   try {
-    localStorage.setItem(KEY, JSON.stringify(prefs));
+    localStorage.setItem(scopedKey(KEY), JSON.stringify(prefs));
   } catch {
     /* ignore */
   }
@@ -80,6 +103,8 @@ interface NotificationState extends NotificationPrefs {
   /** Flip one switch; persists the whole set. */
   toggle: (key: keyof NotificationPrefs) => void;
   set: (key: keyof NotificationPrefs, value: boolean) => void;
+  /** Re-read the active account's switches (scope switch). */
+  reload: () => void;
 }
 
 export const useNotificationPrefs = create<NotificationState>((set, get) => ({
@@ -94,7 +119,22 @@ export const useNotificationPrefs = create<NotificationState>((set, get) => ({
     persist(next);
     set(next);
   },
+  reload: () => set(loadNotificationPrefs()),
 }));
+
+accountScope.register({
+  reload: () => useNotificationPrefs.getState().reload(),
+  absorbAnon: (readAnon) => {
+    // Switches flipped before signing in are this player's answer — adopt them,
+    // but never over switches the account has already saved of its own.
+    const anon = readAnon(KEY);
+    if (!anon || storedRaw()) return; // the scope has switched: this is the account's
+
+    const prefs = parseStored(anon);
+    persist(prefs);
+    useNotificationPrefs.setState(prefs);
+  },
+});
 
 /** Pull just the preference fields out of the store state. */
 function current(s: NotificationPrefs): NotificationPrefs {

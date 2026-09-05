@@ -17,7 +17,12 @@ no duration at all, so they never sounded — take their time from the note they
 import pytest
 from music21 import dynamics, expressions, note, stream
 
-from app.scoring.score_pipeline import GRACE_NOTE_SEC, TRILL_NOTE_SEC, parse_score
+from app.scoring.score_pipeline import (
+    GRACE_NOTE_SEC,
+    MAX_ORNAMENT_NOTES,
+    TRILL_NOTE_SEC,
+    parse_score,
+)
 
 
 def _write(part, tmp_path, name="piece.musicxml"):
@@ -425,3 +430,31 @@ class TestDynamics:
         part.append(note.Note("C5", quarterLength=1.0))
         notes = parse_score(_write(part, tmp_path, "bare.musicxml"))
         assert all(n.velocity is None for n in notes)
+
+
+class TestOrnamentDoSGuards:
+    """A catalog score (MuseScore-community) can carry a trill on a note with a vast
+    quarterLength, or a near-zero tempo mark. music21 realizes duration/quarterLength
+    notes, so either would allocate billions BEFORE the end-of-parse span check. The
+    parse must refuse the first outright and bound the second, never OOM."""
+
+    def test_a_vast_trilled_note_is_rejected_before_it_realizes(self, tmp_path):
+        # units=4e8 at divisions=4 → quarterLength 1e8, far past MAX_SCORE_BEATS.
+        path = _xml_piece(tmp_path, _tempo(120) + _trilled("C", 5, 400_000_000, "whole"))
+        with pytest.raises(ValueError):
+            parse_score(path, ornaments=True)
+
+    def test_a_near_zero_tempo_does_not_explode_the_trill(self, tmp_path):
+        # bpm is clamped for pacing, so a 1e-6 MetronomeMark spells a BOUNDED trill
+        # instead of billions of notes — and the parse still succeeds.
+        path = _xml_piece(
+            tmp_path, _tempo(0.000001) + _trilled("C", 5, 4, "quarter") + _n("D", 5, 4, "quarter")
+        )
+        notes = parse_score(path, ornaments=True)
+        trill = [n for n in notes if n.pitch_name in {"C5", "D5"} and n.beat_start < 1.0]
+        assert 3 <= len(trill) <= MAX_ORNAMENT_NOTES
+
+    def test_a_normal_trill_is_unchanged_by_the_cap(self, tmp_path):
+        notes = parse_score(_trill_piece(tmp_path), ornaments=True)
+        trill = [n for n in notes if n.beat_start < 1.0]
+        assert 4 <= len(trill) <= MAX_ORNAMENT_NOTES

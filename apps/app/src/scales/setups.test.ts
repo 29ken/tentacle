@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { SCOPED_BASES } from "../state/accountScope.ts";
 import {
   FAVORITES_KEY,
   LAST_KEY,
@@ -153,5 +154,14 @@ describe("the pulse drill", () => {
     const p: ScaleSetup = { ...base, family: "pulse" };
     expect(setupLabel(p)).toBe("G open-string pulse");
     expect(setupSummary(p)).toBe("G open-string pulse · 63 bpm");
+  });
+});
+
+describe("whose set-ups they are", () => {
+  it("registers both keys as account-personal data", () => {
+    // Starred set-ups and the last one used are the player's, not the iPad's; being
+    // listed here is what scopes, purges and renames them with the account.
+    expect(SCOPED_BASES).toContain(FAVORITES_KEY);
+    expect(SCOPED_BASES).toContain(LAST_KEY);
   });
 });

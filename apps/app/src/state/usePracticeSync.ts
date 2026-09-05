@@ -172,7 +172,7 @@ function applySnapshot(s: PracticeSnapshot): void {
 /** Push a snapshot with optimistic concurrency. On a 409 — another device wrote
  *  since our last read — re-pull, merge it in, apply, and retry once. Updates the
  *  refs to the version + signature now on the server. */
-async function pushSnapshot(
+export async function pushSnapshot(
   token: string,
   snap: PracticeSnapshot,
   versionRef: { current: number },
@@ -186,7 +186,12 @@ async function pushSnapshot(
     if ((e as { status?: number }).status !== 409) throw e;
     const pulled = await community.getState(token);
     const server = normalizeSnapshot(pulled.data);
-    const merged = server ? mergeSnapshots(snap, server) : snap;
+    // The DEVICE as it is now, not `snap` as it was before the two awaits: a run
+    // graded while the put and the re-pull were in flight is not in `snap`, and
+    // applySnapshot REPLACES history and gamification — so merging the pre-await
+    // copy dropped that run, its XP and its quest progress for good.
+    const local = localSnapshot();
+    const merged = server ? mergeSnapshots(local, server) : local;
     applySnapshot(merged);
     versionRef.current = pulled.version;
     const res = await community.putState(token, toBlob(merged), versionRef.current);
@@ -218,7 +223,6 @@ export function usePracticeSync(): void {
     let cancelled = false;
     let retry: number | undefined;
     const attempt = async (): Promise<void> => {
-      const local = localSnapshot();
       let res: { data: unknown; version: number };
       try {
         res = await community.getState(token);
@@ -227,6 +231,11 @@ export function usePracticeSync(): void {
         return;
       }
       if (cancelled || useCommunityAuth.getState().token !== token) return;
+      // Read the device AFTER the pull. There is no request timeout on getState, so
+      // on school Wi-Fi this can be many seconds — long enough to finish a run — and
+      // applySnapshot replaces history and gamification wholesale, so a snapshot
+      // taken before the await silently threw that run and its XP away.
+      const local = localSnapshot();
       const server = normalizeSnapshot(res.data);
       const merged = server ? mergeSnapshots(local, server) : local;
       applySnapshot(merged);

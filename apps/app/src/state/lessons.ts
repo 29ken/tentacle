@@ -11,7 +11,12 @@
 import { create } from "zustand";
 import { accountScope, scopedKey } from "./accountScope.ts";
 import { deleteLessonAudio } from "./lessonAudio.ts";
-import { clearLessonsMirror, readLessonsMirror, writeLessonsMirror } from "./lessonsMirror.ts";
+import {
+  clearLessonsMirror,
+  readLessonsMirror,
+  renameLessonsMirror,
+  writeLessonsMirror,
+} from "./lessonsMirror.ts";
 import type { LessonResultOut, LessonSegment, LessonSummaryOut } from "../api/lessons.ts";
 import { canStore } from "./canStore.ts";
 
@@ -388,6 +393,13 @@ accountScope.register({
       processingAcceptedAt: loadAccepted(),
     });
     void hydrateLessonsFromMirror();
+  },
+  // The mirror file is named after the owner too, so a rename that only moved the
+  // localStorage keys orphaned it under the old name — out of reach of the app, of
+  // the sign-out purge and of account deletion, i.e. unerasable.
+  rename: (from, to) => {
+    renameLessonsMirror(from, to);
+    if (mirrorOwner === from) mirrorOwner = to;
   },
 });
 

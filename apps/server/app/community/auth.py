@@ -260,16 +260,24 @@ def oauth_google(
     # 1) Returning Google user — matched by Google's stable account id.
     user = conn.execute("SELECT * FROM users WHERE google_sub = ?", (identity.sub,)).fetchone()
 
-    # 2) Else link to an existing password account with the same (verified) email,
+    # 2) Else link to an existing password account with the same VERIFIED email,
     #    so someone who first joined with a password can continue with Google
     #    instead of spawning a duplicate account.
+    #
+    #    `email_verified = 1` is the whole security of this step. /register does not
+    #    reserve an email for an unverified account (no inbox access is needed to
+    #    claim one), so linking to any row with a matching address handed the
+    #    victim's Google identity — and their session, classrooms and children's
+    #    data — to whoever had typed their address into a sign-up form first. An
+    #    unverified row owns nothing; step 3 provisions a fresh account instead, and
+    #    the pending row is left to expire on its own (the partial unique index on
+    #    email only covers verified rows, so the two can coexist).
     if user is None and email:
         existing = conn.execute(
-            "SELECT * FROM users WHERE email = ? AND google_sub IS NULL", (email,)
+            "SELECT * FROM users WHERE email = ? AND email_verified = 1 AND google_sub IS NULL",
+            (email,),
         ).fetchone()
         if existing is not None:
-            # Google vouches for this (verified) email, so the linked account is
-            # email-verified from here on even if it was a pending password sign-up.
             conn.execute(
                 "UPDATE users SET google_sub = ?, email_verified = 1 WHERE id = ?",
                 (identity.sub, existing["id"]),
@@ -345,15 +353,17 @@ def oauth_firebase(
         "SELECT * FROM users WHERE firebase_uid = ?", (identity.uid,)
     ).fetchone()
 
-    # 2) Else link to an existing account with the same (verified) email — a
+    # 2) Else link to an existing account with the same VERIFIED email — a
     #    pre-Firebase password or Google account continues instead of duplicating.
+    #    Unverified rows are excluded for the reason spelled out in /oauth/google
+    #    above: they reserve nothing and prove nothing, so linking to one is a
+    #    pre-account takeover of whoever really owns the address.
     if user is None and email:
         existing = conn.execute(
-            "SELECT * FROM users WHERE email = ? AND firebase_uid IS NULL", (email,)
+            "SELECT * FROM users WHERE email = ? AND email_verified = 1 AND firebase_uid IS NULL",
+            (email,),
         ).fetchone()
         if existing is not None:
-            # Firebase vouches for this (verified) email, so the linked account is
-            # email-verified from here on even if it was a pending password sign-up.
             conn.execute(
                 "UPDATE users SET firebase_uid = ?, email_verified = 1 WHERE id = ?",
                 (identity.uid, existing["id"]),

@@ -110,6 +110,25 @@ export function writeStudioMirror(mirror: StudioMirror): void {
   });
 }
 
+/**
+ * Follow a username change: move the account's mirror file to the new name.
+ *
+ * The file is named after the owner (`filePath`), so a rename otherwise strands the
+ * practice-minute buckets under the old name — invisible to the renamed account and
+ * missed by the sign-out purge, which only ever asks for the CURRENT name. Same move-
+ * or-drop rule as offlineCache.renamePersisted: losing a mirror is fine (the account
+ * backup restores the minutes), leaving one behind is not.
+ */
+export function renameStudioMirror(from: string, to: string): void {
+  if (!native || !from || !to || from === to) return;
+  void Filesystem.rename({
+    from: filePath(from),
+    to: filePath(to),
+    directory: Directory.Data,
+    toDirectory: Directory.Data,
+  }).catch(() => clearStudioMirror(from));
+}
+
 /** Drop an account's durable copy (sign-out, same as clearAccount does for the
  *  localStorage buckets — a signed-out account leaves nothing behind). */
 export function clearStudioMirror(owner: string | null): void {

@@ -880,7 +880,14 @@ function TileShell({
 
 /** The tile's name. On the board it's a caption under the cover, which is already the tap
  *  target; in a row the cover shrinks to a 46px chip, so the name earns its own tap —
- *  it opens and lifts exactly like the face, which is what makes a row feel like a row. */
+ *  it opens and lifts exactly like the face, which is what makes a row feel like a row.
+ *
+ *  `translate="no"` because this is STORED content, not UI copy: the DOM translator matches
+ *  whole rendered strings against the dictionary, so a name that happens to be a key — the
+ *  built-in "Fundamentals" folder every account is seeded with, or a piece called "Scales",
+ *  "Home", "Violin" — was rewritten on screen while the filter box below still matched the
+ *  stored English. The one folder everybody has became unfindable by the only name it shows,
+ *  and Rename then offered a word the player had never seen. i18n.ts's `skip()` honours this. */
 function TileName({
   list,
   label,
@@ -896,13 +903,14 @@ function TileName({
 }) {
   if (!list)
     return (
-      <span className="lib-name" title={label}>
+      <span className="lib-name" translate="no" title={label}>
         {label}
       </span>
     );
   return (
     <button
       className="lib-name lib-name-btn"
+      translate="no"
       title={label}
       onClick={onOpen}
       onPointerDown={onLift}
@@ -1332,7 +1340,7 @@ function MoveSheet({
             onClick={() => pick(f.id)}
           >
             <span className="lib-sheet-dot" data-color={f.color} />
-            {f.name}
+            <span translate="no">{f.name}</span>
           </button>
         ))}
         <button

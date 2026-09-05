@@ -1,4 +1,5 @@
 /** Compact relative timestamps for feed posts ("just now", "5m", "3h", "2d"). */
+import { appLocale } from "../i18n.ts";
 
 export function timeAgo(iso: string, now: Date = new Date()): string {
   const then = new Date(iso).getTime();
@@ -14,5 +15,5 @@ export function timeAgo(iso: string, now: Date = new Date()): string {
   const weeks = Math.floor(days / 7);
   if (weeks < 5) return `${weeks}w`;
   // Old enough that a date reads better than "47w".
-  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return new Date(iso).toLocaleDateString(appLocale(), { month: "short", day: "numeric" });
 }
