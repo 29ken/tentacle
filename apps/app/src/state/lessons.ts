@@ -353,7 +353,22 @@ accountScope.register({
     // Walking away from an account (sign-out) drops its durable copy too, for the
     // same reason accountScope.clearAccount purges its localStorage buckets: a
     // recycled username on a shared device must inherit nothing.
-    if (prev !== null && prev !== mirrorOwner) clearLessonsMirror(prev);
+    if (prev !== null && prev !== mirrorOwner) {
+      clearLessonsMirror(prev);
+      // …and the recordings, which nothing else can reach. The blobs live in a
+      // DEVICE-GLOBAL IndexedDB keyed by bare lesson id (see lessonAudio), so the
+      // localStorage purge cannot touch them — while the list and the pending
+      // marker that NAME them are purged in the same breath. Up to 80 MB each of a
+      // child's and their teacher's voices would then sit on a shared iPad for
+      // ever: unlistable, unplayable, and unerasable by anything the app can do.
+      // Read the ids from the OUTGOING state, which is still live here (the
+      // setState below replaces it) — this is the last moment anything knows them.
+      // Only this account's ids, never a sweep of the store: it is shared with
+      // every other account on the device (see add()).
+      const { lessons, pending } = useLessons.getState();
+      for (const l of lessons) void deleteLessonAudio(l.id);
+      if (pending) void deleteLessonAudio(pending.id);
+    }
     // processingAcceptedAt is re-read with the rest: it belongs to the ACCOUNT, so the
     // next person on this device must be asked again rather than inheriting a consent
     // the previous one gave.

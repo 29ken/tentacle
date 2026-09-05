@@ -1,4 +1,9 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("./lessonAudio.ts", () => ({ deleteLessonAudio: vi.fn().mockResolvedValue(undefined) }));
+
+import { accountScope } from "./accountScope.ts";
+import { deleteLessonAudio } from "./lessonAudio.ts";
 import { lessonFromResult, newLessonId, useLessons } from "./lessons.ts";
 import type { LessonResultOut } from "../api/lessons.ts";
 
@@ -144,5 +149,38 @@ describe("processing acknowledgement", () => {
       if (had) Object.defineProperty(globalThis, "localStorage", had);
       else Reflect.deleteProperty(globalThis, "localStorage");
     }
+  });
+});
+
+describe("signing out takes the recordings with it", () => {
+  afterEach(() => accountScope.switchTo(null));
+
+  it("deletes this account's lesson audio and its unfinished recording", () => {
+    accountScope.switchTo("ada");
+    const a = lessonFromResult(RESULT, "A", "2026-07-06T10:00:00.000Z");
+    useLessons.getState().add(a);
+    useLessons.getState().setPending({
+      id: "pending-1",
+      ext: "m4a",
+      mime: "audio/mp4",
+      createdAt: "2026-07-07T10:00:00.000Z",
+      sizeBytes: 1024,
+    });
+    vi.mocked(deleteLessonAudio).mockClear();
+
+    accountScope.switchTo(null); // sign-out
+
+    // The blobs are keyed by bare lesson id in a device-global store, so this is
+    // the only chance to name them: the list and the marker go in the same breath.
+    expect(vi.mocked(deleteLessonAudio).mock.calls.map((c) => c[0]).sort()).toEqual(
+      [a.id, "pending-1"].sort(),
+    );
+  });
+
+  it("leaves the store alone when nobody was signed in", () => {
+    useLessons.getState().add(lessonFromResult(RESULT, "A", "2026-07-06T10:00:00.000Z"));
+    vi.mocked(deleteLessonAudio).mockClear();
+    accountScope.switchTo("ada"); // anonymous -> account is not a purge
+    expect(deleteLessonAudio).not.toHaveBeenCalled();
   });
 });
