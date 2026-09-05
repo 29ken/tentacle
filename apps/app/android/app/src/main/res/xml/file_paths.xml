@@ -1,5 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  What the FileProvider may mint a content:// URI for. The provider is
+  android:exported="false", so another app only ever gets a URI Tentacle explicitly
+  grants it — but these roots are the blast radius of any future mis-scoped grant,
+  so keep them to what actually gets shared.
+
+  Today the only caller is @capacitor/camera's capture intent, which writes to
+  getExternalFilesDir(DIRECTORY_PICTURES) (app-private external storage) and to the
+  cache dir. The Capacitor template's <external-path path="."> was the whole of
+  SHARED external storage — every photo, download and document on the device —
+  which the camera never needs. <external-files-path> is the app's own directory
+  and still covers Pictures/.
+
+  The cache root stays "." because the camera writes its temp files straight into
+  cacheDir (IonCameraUtils.getTempFile / createTempFile), not a subdirectory.
+-->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <external-path name="my_images" path="." />
+    <external-files-path name="my_images" path="." />
     <cache-path name="my_cache_images" path="." />
 </paths>
