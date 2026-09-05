@@ -5,15 +5,46 @@ import pytest
 TESTDATA = Path(__file__).resolve().parent.parent / "testdata" / "scores"
 
 
+# Every env var that would let a provider be reached for real. Each of these is
+# something .env.example tells a developer to fill in, and run.sh sources .env with
+# `set -a` — so a developer with a working local config had a pytest run deliver
+# hundreds of real verification emails to <name>@example.com (one per `register()`
+# call site), fire APNs pushes, and spend money at Gladia/Gemini. Deleting the vars
+# is enough: every provider is gated on its own `configured()`/`is_configured()`
+# check, and the handful of tests that exercise a configured provider set the vars
+# back in the test body, which runs after this fixture.
+_OUTBOUND_ENV = (
+    # LLM / transcription
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GLADIA_API_KEY",
+    # Transactional email (app/community/email_send.py)
+    "TENTACLE_SMTP_HOST",
+    "TENTACLE_SMTP_PORT",
+    "TENTACLE_SMTP_USER",
+    "TENTACLE_SMTP_PASSWORD",
+    "TENTACLE_SMTP_FROM",
+    # APNs push (app/community/push.py)
+    "TENTACLE_APNS_KEY",
+    "TENTACLE_APNS_KEY_FILE",
+    "TENTACLE_APNS_KEY_ID",
+    "TENTACLE_APNS_TEAM_ID",
+    "TENTACLE_APNS_TOPIC",
+)
+
+
 @pytest.fixture(autouse=True)
 def _hermetic(monkeypatch):
-    """Keep the suite offline: no Claude API, no live IMSLP HTTP.
+    """Keep the suite offline: no outbound provider is reachable.
 
     Tests that exercise repair inject a fake client; the IMSLP tests set their own
-    fetch_json mock (which overrides this stub). Everything else must hit no network.
+    fetch_json mock (which overrides this stub). Everything else must hit no network,
+    send no mail and deliver no push — see _OUTBOUND_ENV.
     """
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    for var in _OUTBOUND_ENV:
+        monkeypatch.delenv(var, raising=False)
     # Default IMSLP search to an empty response so the "all sources" merge never
     # makes a real HTTP call unless a test explicitly mocks it.
     monkeypatch.setattr(
