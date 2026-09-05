@@ -8,18 +8,22 @@ import { resizeAccents, useMetronome, type Level } from "../metronome/useMetrono
 import {
   AttackGuard,
   BOW_RMS_MIN,
+  CAL_FRAMES,
   CLARITY_CLEAN,
   CLARITY_FLOOR,
   PitchDefectTracker,
   SCRATCH_CLARITY,
   StrokeTracker,
+  calibrateMic,
   clamp01,
   score,
   spanForSensitivity,
   type BowMetrics,
+  type MicCalibration,
   type Sample,
   type Tune,
 } from "./bowScore.ts";
+import { loadMicGain, saveMicGain } from "./micGain.ts";
 
 /**
  * Open-strings / bow-control warm-up — graded on-device. Each finished take is
@@ -59,6 +63,13 @@ const MIN_TAKE_TICKS = 15; // ~3s of steady bowing
 // before grading begins — the metronome still clicks through it so AEC adapts to
 // the real signal. Zero when AEC is off (the raw capture is clean from frame one).
 const AEC_WARMUP_MS = 3000;
+// Grading is held while the FIRST take on a device measures its mic (bowScore's
+// calibrateMic → micGain.ts). Capped: if the player never gives the estimator a bow
+// it can be sure of, start grading ungained rather than refuse to grade at all —
+// ungained is exactly today's behaviour, so the cap can only cost the improvement.
+const CAL_MAX_WAIT_MS = 12000;
+// Frames straddling the gain ramp belong to neither level; drop them.
+const GAIN_SETTLE_MS = 300;
 
 const MIN_BPM = 30;
 const MAX_BPM = 300;
@@ -71,6 +82,14 @@ const SUBDIVISIONS = [
 ];
 
 const clampBpm = (n: number) => Math.max(MIN_BPM, Math.min(MAX_BPM, Math.round(n)));
+
+/** Mean of the loudest quarter — the bow's own level, not the gaps between strokes.
+ *  The same statistic calibrateMic sets the gain from, so the on-screen level and the
+ *  calibration can never disagree about how loud this player is. */
+function loudQuartileMean(xs: number[]): number {
+  const s = [...xs].sort((a, b) => b - a).slice(0, Math.max(1, xs.length >> 2));
+  return s.reduce((a, b) => a + b, 0) / s.length;
+}
 
 function median(xs: number[]): number {
   const s = [...xs].sort((a, b) => a - b);
@@ -159,6 +178,39 @@ export function BowCheck({
   const startedAtRef = useRef(0);
   const firstFrameMsRef = useRef<number | null>(null);
   const [level, setLevel] = useState<{ rms: number; overGate: number; micMs: number } | null>(null);
+  // ── mic calibration ──────────────────────────────────────────────────────────
+  // The gate `level` is measured against is ABSOLUTE, so the diagnostic above was
+  // only ever a way to SEE the problem. This fixes it: one input gain, measured from
+  // the player's own bowing, that puts this phone/room/player at the level the four
+  // strands were calibrated against. Fixed for the whole take — see calibrateMic for
+  // why that matters (a time-varying gain is AGC and would erase the very dynamics
+  // evenness grades).
+  const calRmsRef = useRef<number[]>([]); // rolling raw rms, as captured
+  const gainRef = useRef(1); // gain currently applied to the input
+  const calibratingRef = useRef(false); // holding grading for the first measurement
+  const [calibrating, setCalibrating] = useState(false);
+  // Latest successful measurement of this take, saved on stop so the NEXT take opens
+  // already calibrated. Deliberately not applied mid-take: converging over one run is
+  // worth far more than a gain that moves while it is being graded.
+  const pendingCalRef = useRef<MicCalibration | null>(null);
+  // usePitch's setter, reached through a ref because onFrame is passed INTO the same
+  // call that returns it.
+  const setGainRef = useRef<((g: number) => void) | null>(null);
+
+  /** Lock this take's input gain. Called once, from the pre-roll. */
+  const applyCalibration = (m: MicCalibration) => {
+    pendingCalRef.current = m;
+    calibratingRef.current = false;
+    setCalibrating(false);
+    if (m.gain === gainRef.current) return;
+    gainRef.current = m.gain;
+    setGainRef.current?.(m.gain);
+    // Frames straddling the ramp are at neither level, and what the calibrator
+    // collected before it is at the old one — hold grading over the change and
+    // start the room/bow measurement again underneath the new gain.
+    gradeFromRef.current = Math.max(gradeFromRef.current, performance.now() + GAIN_SETTLE_MS);
+    calRmsRef.current = [];
+  };
 
   // Built-in metronome to pace the bows.
   const [bpm, setBpm] = useState(preset?.bpm ?? 60);
@@ -167,7 +219,7 @@ export function BowCheck({
   const [accents, setAccents] = useState<Level[]>(() => resizeAccents([], 4));
   const metro = useMetronome({ bpm, beatsPerBar, subdivision, sound: "click", accents });
 
-  const { status, reading, error, start, stop } = usePitch({
+  const { status, reading, error, start, stop, setInputGain } = usePitch({
     // EXPERIMENT (bow control only): let AEC try to subtract the metronome click.
     echoCancellation: echoCancel,
     // Grade off the RAW frame stream, not the gated reading: a scratch drops
@@ -183,6 +235,26 @@ export function BowCheck({
       const sounding = rms >= BOW_RMS_MIN;
       // Live meter shows raw clarity while bowing, so it dives on a scratch.
       setLiveClarity(sounding ? clarity : 0);
+      // Feed the mic calibrator EVERY frame, gated or not: it reads the player's level
+      // off the loud quartile and the room floor off the quiet tenth, so the gaps
+      // between strokes are half of what it needs.
+      const cal = calRmsRef.current;
+      cal.push(rms);
+      if (cal.length > CAL_FRAMES) cal.shift();
+      // First take on this device: nothing is graded until the level is settled, since
+      // a score measured at the wrong level is worse than no score — it is a WRONG one
+      // (a bounce reads 82 instead of 41 when the capture is quiet).
+      if (calibratingRef.current) {
+        const m = calibrateMic(cal, gainRef.current);
+        if (m) applyCalibration(m);
+        else if (performance.now() - startedAtRef.current >= CAL_MAX_WAIT_MS) {
+          // Never heard a bow it could be sure of. Grade ungained — that is exactly
+          // the behaviour before any of this existed — and store nothing.
+          calibratingRef.current = false;
+          setCalibrating(false);
+        }
+        return;
+      }
       // Drop frames while AEC is still converging — they'd drag the score down.
       if (performance.now() < gradeFromRef.current) return;
       // Per-frame strand verdicts ride on the sample so the rolling window can
@@ -199,6 +271,7 @@ export function BowCheck({
       if (buf.length > WINDOW) buf.shift();
     },
   });
+  setGainRef.current = setInputGain;
   const running = status === "running";
   // Latest note reading, read inside the score interval without making it a dep.
   const readingRef = useRef(reading);
@@ -236,12 +309,27 @@ export function BowCheck({
       // graded, plus how much of the window clears that gate.
       const buf = samplesRef.current;
       if (buf.length) {
-        const loud = [...buf].sort((a, b) => b.rms - a.rms).slice(0, Math.max(1, buf.length >> 2));
         setLevel({
-          rms: loud.reduce((a, s) => a + s.rms, 0) / loud.length,
+          rms: loudQuartileMean(buf.map((s) => s.rms)),
           overGate: sounding / buf.length,
           micMs: firstFrameMsRef.current ?? 0,
         });
+      } else if (calibratingRef.current && calRmsRef.current.length) {
+        // Nothing is graded during the pre-roll, so the readout would go blank exactly
+        // when a player with a dead or covered mic most needs to see a number.
+        const c = calRmsRef.current;
+        setLevel({
+          rms: loudQuartileMean(c),
+          overGate: c.filter((r) => r >= BOW_RMS_MIN).length / c.length,
+          micMs: firstFrameMsRef.current ?? 0,
+        });
+      }
+      // Re-measure the mic for the NEXT take. Never applied to this one: a gain that
+      // moves while it is being graded is AGC, and converging over one run is worth
+      // more than that. Null (a window with no clear bow in it) keeps the last value.
+      if (!calibratingRef.current) {
+        const m = calibrateMic(calRmsRef.current, gainRef.current);
+        if (m) pendingCalRef.current = m;
       }
       // `m.warm` matters as much as the sounding gate: a strand that hasn't warmed
       // up scores a neutral 1.0, which reads as PERFECT, so a cold tick is an
@@ -303,6 +391,16 @@ export function BowCheck({
     // Hold grading through the AEC convergence window (none when AEC is off).
     gradeFromRef.current = performance.now() + (echoCancel ? AEC_WARMUP_MS : 0);
     setWarming(echoCancel);
+    // Open the mic at the gain this device already measured, so every take after the
+    // first grades from frame one exactly as before. Only a device that has never
+    // been measured pays the pre-roll.
+    calRmsRef.current = [];
+    pendingCalRef.current = null;
+    const stored = loadMicGain();
+    gainRef.current = stored ?? 1;
+    setInputGain(gainRef.current);
+    calibratingRef.current = stored === null;
+    setCalibrating(stored === null);
     void start();
     void metro.start();
   };
@@ -312,6 +410,11 @@ export function BowCheck({
     metro.stop();
     setLiveClarity(0);
     setWarming(false);
+    // Keep what this take learned about the mic for the next one.
+    const cal = pendingCalRef.current;
+    if (cal) saveMicGain(cal.gain);
+    calibratingRef.current = false;
+    setCalibrating(false);
   };
 
   const changeBeats = (n: number) => {
@@ -403,8 +506,13 @@ export function BowCheck({
         <span className="bow-score-unit">/ 100 bow control</span>
       </div>
 
-      {warming && <p className="hint">Warming up the echo canceller… keep bowing.</p>}
-      {running && !warming && metrics && !metrics.warm && (
+      {running && calibrating && (
+        <p className="hint">Getting your bow level… bow a few long strokes to start.</p>
+      )}
+      {warming && !calibrating && (
+        <p className="hint">Warming up the echo canceller… keep bowing.</p>
+      )}
+      {running && !warming && !calibrating && metrics && !metrics.warm && (
         <p className="hint">Listening… this number isn't a verdict yet.</p>
       )}
 
@@ -417,7 +525,9 @@ export function BowCheck({
         <p className="hint mono">
           mic {(level.micMs / 1000).toFixed(1)}s · level {level.rms.toFixed(4)} (
           {level.rms > 0 ? (20 * Math.log10(level.rms / BOW_RMS_MIN)).toFixed(1) : "—"} dB over
-          gate) · {Math.round(level.overGate * 100)}% of window sounding
+          gate) · {Math.round(level.overGate * 100)}% of window sounding · gain ×
+          {gainRef.current.toFixed(1)}
+          {pendingCalRef.current?.roomLimited ? " (room-limited)" : ""}
         </p>
       )}
 
