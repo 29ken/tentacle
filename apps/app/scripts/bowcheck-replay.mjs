@@ -28,21 +28,30 @@
  *   node scripts/bowcheck-replay.mjs <file.(m4a|wav|flac)> [--sr 48000] [--csv ticks.csv]
  *   node scripts/bowcheck-replay.mjs --dir ../server/recording_protocol/bow
  *   node scripts/bowcheck-replay.mjs take.m4a --sens 50 --no-bounce
+ *   node scripts/bowcheck-replay.mjs take.m4a --sweep --calibrate   # level-invariance
+ *
+ * --gain re-levels the recording to simulate a quieter or louder capture, --sweep
+ * walks a range of them, and --calibrate turns on the input-gain normalisation
+ * BowCheck applies on device. `--sweep` alone shows how much the score moves with
+ * capture level; `--sweep --calibrate` shows what is left of that once the level is
+ * normalised, which is the whole point of the gain.
  *
  * Requires ffmpeg on PATH. Node >= 22.18 (imports bowScore.ts via type stripping).
  */
 import { readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
-import { decode, frames } from "./lib/bow-pipeline.mjs";
+import { decode, frames, rmsFrames } from "./lib/bow-pipeline.mjs";
 import {
   AttackGuard,
   BOW_RMS_MIN,
+  CAL_FRAMES,
   DYN_WARMUP_STROKES,
   HOP_S,
   PitchDefectTracker,
   REV_MIN_FRAMES,
   SCRATCH_CLARITY,
   StrokeTracker,
+  calibrateMic,
   score,
   spanForSensitivity,
 } from "../src/practice/bowScore.ts";
@@ -54,6 +63,26 @@ const LIVE_WINDOW = 160; // frames kept for the rolling read (~3.4 s)
 const TICK_MS = 200; // score-recompute cadence
 const MIN_SOUNDING_FRAMES = Math.floor(LIVE_WINDOW / 2); // tick counts toward the take
 const MIN_TAKE_TICKS = 15; // a take needs this many kept ticks to submit
+const CAL_MAX_WAIT_S = 12; // BowCheck's CAL_MAX_WAIT_MS — give up looking for a bow
+
+/**
+ * The input gain BowCheck would settle on for this recording (see bowScore's
+ * calibrateMic): walk the frames keeping a rolling calibration window, and take the
+ * first measurement confident enough to lock. Returns 1 when no window in the first
+ * CAL_MAX_WAIT_S ever held a bow clearly above its own floor — which is the
+ * estimator refusing to guess, and leaves the take graded exactly as it is today.
+ */
+function micGainFor(pcm, sr) {
+  const win = [];
+  for (const f of rmsFrames(pcm, sr)) {
+    win.push(f.rms);
+    if (win.length > CAL_FRAMES) win.shift();
+    const m = calibrateMic(win, 1);
+    if (m) return m.gain;
+    if (f.t >= CAL_MAX_WAIT_S) break;
+  }
+  return 1;
+}
 
 /** Seconds after the first sounding frame at which the trajectory is sampled. */
 const MARKS = [0.5, 1, 2, 3, 5, 8, 12, 20];
@@ -135,7 +164,15 @@ function analyzeFile(path, opt, pcm0) {
   // autoGainControl:false — so the calibration audio is very likely HOTTER than
   // what BowCheck actually captures. The sweep says how much headroom that costs.
   const src = pcm0 ?? decode(path, opt.sr);
-  const pcm = opt.gainDb === 0 ? src : Float32Array.from(src, (v) => v * 10 ** (opt.gainDb / 20));
+  let pcm = opt.gainDb === 0 ? src : Float32Array.from(src, (v) => v * 10 ** (opt.gainDb / 20));
+  // --calibrate models a device BowCheck has already measured: ONE input gain, taken
+  // from the player's own bowing, applied for the whole take. That is the steady
+  // state — every take after the first. (The very first take on a device holds
+  // grading until the measurement lands instead, costing a few seconds of audio but
+  // arriving at the same gain.) Paired with --sweep it answers the question the gain
+  // exists for: does the same bowing still earn the same score when captured quietly?
+  const micGain = opt.calibrate ? micGainFor(pcm, opt.sr) : 1;
+  if (micGain !== 1) pcm = Float32Array.from(pcm, (v) => v * micGain);
   const fr = frames(pcm, opt.sr);
   const tune = { roughnessSpan: spanForSensitivity(opt.sens), gradeBounce: opt.bounce };
   const { ticks, firstSound } = replay(fr, tune);
@@ -229,6 +266,7 @@ function analyzeFile(path, opt, pcm0) {
     file: basename(path),
     durationSec: pcm.length / opt.sr,
     firstSound,
+    micGain,
     rmsMedian,
     // Headroom in dB of the typical bowed frame over BOW_RMS_MIN.
     headroomDb: rmsMedian ? 20 * Math.log10(rmsMedian / BOW_RMS_MIN) : null,
@@ -275,12 +313,13 @@ const SWEEP_DB = [0, -6, -12, -15, -18, -21, -24];
 function sweep(path, opt) {
   const pcm0 = decode(path, opt.sr);
   console.log(`\n══ LEVEL SWEEP — ${basename(path)} ══`);
-  console.log(["dB", "medRms", "headroom", "under", "onScreen", "kept", "filed", "bowAt"].join("\t"));
+  console.log(["dB", "gain", "medRms", "headroom", "under", "onScreen", "kept", "filed", "bowAt"].join("\t"));
   for (const gainDb of SWEEP_DB) {
     const r = analyzeFile(path, { ...opt, gainDb }, pcm0);
     console.log(
       [
         gainDb,
+        `x${r.micGain.toFixed(1)}`,
         r.rmsMedian ? r.rmsMedian.toFixed(4) : "—",
         r.headroomDb == null ? "—" : `${r.headroomDb.toFixed(1)}dB`,
         pc(r.fracUnderGate),
@@ -313,7 +352,8 @@ function printOne(r) {
   );
   console.log(
     `  level: median bowed rms ${r.rmsMedian?.toFixed(4) ?? "—"} = ${r.headroomDb?.toFixed(1) ?? "—"} dB over the sounding gate` +
-      ` (${pc(r.fracUnderGate)} of bowed frames fall under it)`,
+      ` (${pc(r.fracUnderGate)} of bowed frames fall under it)` +
+      (r.micGain === 1 ? "" : `, after an input gain of x${r.micGain.toFixed(1)}`),
   );
   console.log(`  a number is on screen for ${pc(r.scoredFrac)} of the ticks after the bow starts`);
   console.log("  latency after the bow starts moving:");
@@ -329,7 +369,7 @@ const AUDIO = new Set([".wav", ".m4a", ".flac", ".mp3", ".aac", ".aiff", ".aif",
 
 function main() {
   const args = process.argv.slice(2);
-  const opt = { sr: 48000, csv: null, dir: null, sens: 50, bounce: true, gainDb: 0, sweep: false, files: [] };
+  const opt = { sr: 48000, csv: null, dir: null, sens: 50, bounce: true, gainDb: 0, sweep: false, calibrate: false, files: [] };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--sr") opt.sr = Number(args[++i]);
@@ -338,6 +378,7 @@ function main() {
     else if (a === "--sens") opt.sens = Number(args[++i]);
     else if (a === "--gain") opt.gainDb = Number(args[++i]);
     else if (a === "--sweep") opt.sweep = true;
+    else if (a === "--calibrate") opt.calibrate = true;
     else if (a === "--no-bounce") opt.bounce = false;
     else opt.files.push(a);
   }
@@ -356,7 +397,7 @@ function main() {
   if (!files.length) {
     console.error(
       "usage: node scripts/bowcheck-replay.mjs <file…> | --dir <folder> [--sr N] [--csv out.csv]\n" +
-        "       [--sens 0-100] [--no-bounce] [--gain dB] [--sweep]",
+        "       [--sens 0-100] [--no-bounce] [--gain dB] [--sweep] [--calibrate]",
     );
     process.exit(1);
   }

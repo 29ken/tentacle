@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   AttackGuard,
   BOW_RMS_MIN,
+  CAL_FRAMES,
+  CAL_MAX_GAIN,
+  CAL_NOISE_MARGIN,
+  CAL_TARGET_RMS,
+  calibrateMic,
   DYN_ENV_MIN,
   REV_H_FLOOR,
   DYN_MAX_STROKE_S,
@@ -272,5 +277,73 @@ describe("spanForSensitivity", () => {
     expect(spanForSensitivity(50)).toBeCloseTo(2.6, 5); // calibrated default
     expect(spanForSensitivity(0)).toBeCloseTo(3.8, 5);
     expect(spanForSensitivity(100)).toBeCloseTo(1.4, 5);
+  });
+});
+
+describe("calibrateMic", () => {
+  /** A calibration window: `frac` of it is bowing at `bow`, the rest is room at `room`. */
+  const win = (bow: number, room: number, frac = 0.6, n = CAL_FRAMES) =>
+    Array.from({ length: n }, (_, i) => (i < n * frac ? bow : room));
+
+  it("refuses to guess until it has a full window", () => {
+    expect(calibrateMic(win(0.01, 1e-4).slice(0, CAL_FRAMES - 1))).toBeNull();
+  });
+
+  it("lifts a quiet player to the level the strands were calibrated at", () => {
+    const m = calibrateMic(win(0.008, 1e-4))!;
+    expect(m.gain).toBeCloseTo(CAL_TARGET_RMS / 0.008, 5);
+    expect(m.bowLevel).toBeCloseTo(0.008, 5);
+    expect(m.roomLimited).toBe(false);
+  });
+
+  it("leaves a player who is already loud enough alone", () => {
+    // Never below 1: attenuating a loud player would only move them back toward the
+    // floor, and nothing above the gate cares how far above it sits.
+    expect(calibrateMic(win(0.5, 1e-4))!.gain).toBe(1);
+  });
+
+  it("returns an absolute gain when the frames were already gained", () => {
+    // The same player captured through a x4 gain: the input-referred level is
+    // unchanged, so the answer must be too.
+    const m = calibrateMic(win(0.008 * 4, 1e-4 * 4), 4)!;
+    expect(m.bowLevel).toBeCloseTo(0.008, 5);
+    expect(m.gain).toBeCloseTo(CAL_TARGET_RMS / 0.008, 5);
+  });
+
+  it("waits rather than calibrating off a window with no bow in it", () => {
+    // onescratch_A's first seconds are nearly all silence. A fixed-length window with
+    // no confidence check would read that as a very quiet player and amplify the room.
+    expect(calibrateMic(win(1.4e-4, 1e-4))).toBeNull();
+  });
+
+  it("waits when the mic heard essentially nothing at all", () => {
+    // The loud/quiet ratio is fine here — it is the absolute level that is hopeless.
+    expect(calibrateMic(win(1e-5, 1e-9))).toBeNull();
+  });
+
+  it("holds the room under the gate rather than lifting the bow all the way", () => {
+    // A noisy room: lifting this player to CAL_TARGET_RMS would take x100, which would
+    // put the room floor over the gate — where silence, having no periodic pitch,
+    // would be graded as broken sound. Cap at the room instead, and say so.
+    const m = calibrateMic(win(0.002, 1e-4))!;
+    expect(m.roomLimited).toBe(true);
+    expect(m.gain).toBeCloseTo(BOW_RMS_MIN / CAL_NOISE_MARGIN / 1e-4, 5);
+    expect(m.roomLevel * m.gain).toBeLessThan(BOW_RMS_MIN);
+    expect(m.gain).toBeLessThan(CAL_TARGET_RMS / 0.002);
+  });
+
+  it("never exceeds the ceiling", () => {
+    expect(calibrateMic(win(0.0006, 0))!.gain).toBe(CAL_MAX_GAIN);
+  });
+
+  it("is scale-invariant in the sense the gain exists to provide", () => {
+    // The same bowing captured 18 dB quieter must land on the same post-gain level —
+    // that equality IS the fix: every strand downstream is a ratio, so once the
+    // operating point matches, the score does too. (18 dB, not more, because past
+    // CAL_MAX_GAIN the ceiling binds and invariance stops — deliberately: a player
+    // that far down is still lifted ~20 dB clear of the gate, just not to target.)
+    const loud = calibrateMic(win(0.1, 1e-3))!;
+    const quiet = calibrateMic(win(0.1 / 8, 1e-3 / 8))!;
+    expect(quiet.bowLevel * quiet.gain).toBeCloseTo(loud.bowLevel * loud.gain, 5);
   });
 });
