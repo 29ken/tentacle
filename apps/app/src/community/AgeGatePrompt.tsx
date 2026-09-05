@@ -21,6 +21,7 @@ import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { community, setAgeGateHandler } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { LegalLinks } from "../ui/legalLinks.tsx";
 import { useAgeGate } from "./ageGate.ts";
 
 export function AgeGatePrompt() {
@@ -121,6 +122,7 @@ export function AgeGatePrompt() {
                   objectionable or abusive.
                 </span>
               </label>
+              <LegalLinks />
               <button
                 type="submit"
                 className="primary"
