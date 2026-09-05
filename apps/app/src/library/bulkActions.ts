@@ -286,10 +286,20 @@ export function renameDoc(doc: LibraryDoc, name: string): void {
  */
 export async function deleteSelection(plan: SelectionPlan, refresh: () => void): Promise<string> {
   let done = 0;
+  let failed = 0;
   for (const doc of plan.docs) {
     // Never prompt per item — the batch asked once, for all of it.
-    await removeDoc(doc, () => {}, false);
-    done++;
+    //
+    // One item's failure is ITS failure: without this guard a thrown fetch (offline, the
+    // commonest way a delete fails) abandoned every item after it in the list, silently and
+    // mid-run, so a batch of twenty could stop at the third with a line claiming three
+    // deleted and nothing said about the rest.
+    try {
+      if (await removeDoc(doc, () => {}, false)) done++;
+      else failed++;
+    } catch {
+      failed++;
+    }
   }
   const store = useLibraryFolders.getState();
   // The ticked folders AND their subfolders: `remove` re-parents a survivor up a level,
@@ -299,7 +309,10 @@ export async function deleteSelection(plan: SelectionPlan, refresh: () => void):
     done++;
   }
   refresh();
-  return resultLine([[done, "deleted"]]);
+  return resultLine([
+    [done, "deleted"],
+    [failed, "couldn’t be deleted"],
+  ]);
 }
 
 /**
@@ -307,20 +320,33 @@ export async function deleteSelection(plan: SelectionPlan, refresh: () => void):
  * they confirm first when `ask` is set (the ⋯ menu's single-item path); a starred or
  * downloaded piece just drops the reference. A batch passes `ask: false`, having taken
  * one confirmation for the whole run.
+ *
+ * Returns whether the owning store actually GAVE THE DOCUMENT UP — false for a declined
+ * confirmation and for a delete the server refused. The tail below strips the piece's
+ * folder, the name the player typed over it and (via the grave) its place on their other
+ * devices; none of that comes back when the next listImports() hands the score back, so it
+ * must not run for a delete that did not happen.
  */
-export async function removeDoc(doc: LibraryDoc, refresh: () => void, ask = true): Promise<void> {
+export async function removeDoc(
+  doc: LibraryDoc,
+  refresh: () => void,
+  ask = true,
+): Promise<boolean> {
   const folders = useLibraryFolders.getState();
   if (doc.origin === "scan" && doc.scan) {
     if (ask && !window.confirm(`Delete “${doc.title}”? This removes the scanned pages from this device.`))
-      return;
+      return false;
     await useImports.getState().remove(doc.scan.id);
   } else if (doc.origin === "import" && doc.score) {
-    if (ask && !window.confirm(`Delete “${doc.title}”? This removes your imported score.`)) return;
-    await deleteImport(doc.score.ext_id);
+    if (ask && !window.confirm(`Delete “${doc.title}”? This removes your imported score.`)) return false;
+    // Offline, or a server that said no: the score is still the account's and the next
+    // listImports() hands it straight back — with, if the tail below ran, no folder, no
+    // custom name and a grave telling the player's other devices to drop it.
+    if (!(await deleteImport(doc.score.ext_id).catch(() => false))) return false;
     refresh();
   } else if (doc.origin === "repertoire" && doc.repertoireId != null) {
     const token = useCommunityAuth.getState().token;
-    if (!token) return;
+    if (!token) return false;
     await community.removeRepertoire(token, doc.repertoireId);
     refresh();
   } else if (doc.origin === "download" && doc.score) {
@@ -328,7 +354,7 @@ export async function removeDoc(doc: LibraryDoc, refresh: () => void, ask = true
   } else if (doc.origin === "generated" && doc.score) {
     // A generated sheet is local and rebuildable — but its markings are not, so it
     // still asks before going.
-    if (ask && !window.confirm(`Delete “${doc.title}”? This removes the sheet you generated.`)) return;
+    if (ask && !window.confirm(`Delete “${doc.title}”? This removes the sheet you generated.`)) return false;
     useGeneratedSheets.getState().remove(doc.score.ext_id);
   } else if (doc.origin === "shelf") {
     // A piece the ACCOUNT knows about whose file lives on another device. There is
@@ -337,7 +363,7 @@ export async function removeDoc(doc: LibraryDoc, refresh: () => void, ask = true
       ask &&
       !window.confirm(`Remove “${doc.title}” from your library? The file stays on the device that has it.`)
     )
-      return;
+      return false;
   }
   folders.forget(doc.key);
   useDocTitles.getState().forget(doc.key); // …and the name they gave it, if any
@@ -348,4 +374,5 @@ export async function removeDoc(doc: LibraryDoc, refresh: () => void, ask = true
   // coming back; this stops paying to keep pages nobody can reach any more.
   const scanId = doc.scan?.id ?? (doc.key.startsWith("scan:") ? doc.key.slice(5) : null);
   if (scanId) void forgetScan(scanId);
+  return true;
 }
