@@ -287,6 +287,17 @@ these five are what a deploy would actually change.
       `POST /v1/community/login` with a bad password) until it answers **429**, wait out
       the limiter's window, then retry that same key → the handler runs again (no
       `Idempotency-Replayed: true` header). Today it replays 429 for 24h.
+- [ ] **A flood can no longer evict an in-flight idempotency claim** (branch `infra`,
+      2026-08-25 audit P083) — API image only, no stack or migration. The `_MAX_KEYS`
+      cap evicted strictly oldest-first, and the keys are attacker-chosen: 10k distinct
+      keys from an anonymous caller pushed out the claim of a request that was still
+      running, so its concurrent retry no longer got the 409 and ran the handler a
+      second time, and the finished handler found no entry left to store its response
+      in. Eviction now skips unfinished claims and drops the oldest completed entry.
+      *Verify:* `/v1/health` sha is this commit or later; behaviour is unchanged for
+      ordinary traffic (a repeated `Idempotency-Key` still replays with
+      `Idempotency-Replayed: true`), so there is no separate prod probe — the cover is
+      `tests/test_idempotency.py::test_a_flood_cannot_evict_an_in_flight_claim`.
 
 ### Can't tell from git — confirm, don't guess
 

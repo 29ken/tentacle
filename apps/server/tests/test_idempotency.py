@@ -126,3 +126,20 @@ def test_store_stays_bounded_under_a_flood_of_fresh_keys():
     for i in range(_MAX_KEYS + 200):
         c.post("/write", headers={"Idempotency-Key": f"k{i}"})
     assert len(_store) <= _MAX_KEYS
+
+
+def test_a_flood_cannot_evict_an_in_flight_claim():
+    """Evicting strictly oldest-first threw away the claim of a request still running:
+    its concurrent retry then lost the 409 guard and ran the handler a second time, and
+    the finished handler found no entry left to store its response in."""
+    import time
+
+    from app.idempotency import _MAX_KEYS, _store
+
+    c, _ = _app()
+    claim = "anon:testclient in-flight"
+    _store[claim] = {"fp": "POST /write", "ts": time.monotonic(), "done": False}
+    for i in range(_MAX_KEYS + 200):
+        c.post("/write", headers={"Idempotency-Key": f"k{i}"})
+    assert len(_store) <= _MAX_KEYS
+    assert claim in _store                             # the oldest, but still running
