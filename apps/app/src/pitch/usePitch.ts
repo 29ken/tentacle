@@ -465,15 +465,39 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
   // readout sits blank however hard the player bows), and a mic that was opening
   // as the app went away just fails.
   useEffect(() => {
-    if (status !== "running" && status !== "error") return;
-    // Only a live mic needs polling; a failed one waits for us to come back.
+    if (status !== "running" && status !== "error" && status !== "requesting") return;
+    // Only a live mic needs polling; a failed or half-open one waits for us to come back.
     const id = status === "running" ? window.setInterval(() => void checkMic(), WATCH_MS) : null;
+    // Did the app really go away, or is this a stray event? Only a genuine absence
+    // justifies restarting a mic that is merely slow to open: the iOS permission
+    // prompt is the app's own screen, and tearing the request down mid-prompt would
+    // cancel the very permission being waited on.
+    let wasAway = false;
+    const left = () => {
+      wasAway = true;
+    };
     const arrived = () => {
+      const away = wasAway;
+      wasAway = false;
       // Opening the mic fails outright if the app is on its way off screen, and
       // that failure reads to the player as "the tuner is broken" for as long as
       // the view stays open — quick app-switching is exactly how you hit it. Now
       // that we're back and can record again, simply try once more.
       if (status === "error") {
+        void start();
+        return;
+      }
+      // A start that spanned the background never completes on iOS: the
+      // AudioContext is built into a session the app no longer holds, and the
+      // resume() (with the worklet fetch behind it) simply never settles. The
+      // status is then stuck on "requesting" — and because start() hands every
+      // later caller that same pending promise, the mic can't be reopened either,
+      // so the tool reads as permanently "listening" over a dead readout until the
+      // view is left. stop() is what breaks it: it invalidates the wedged attempt
+      // and frees the guard, so the retry is a real restart.
+      if (status === "requesting") {
+        if (!away) return;
+        stop();
         void start();
         return;
       }
@@ -486,6 +510,7 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
     };
     const onVisibility = () => {
       if (document.visibilityState === "visible") arrived();
+      else left();
     };
     document.addEventListener("visibilitychange", onVisibility);
     // On device the webview turns "visible" before iOS hands our audio session
@@ -494,6 +519,7 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
     const handle = Capacitor.isNativePlatform()
       ? CapApp.addListener("appStateChange", ({ isActive }) => {
           if (isActive) arrived();
+          else left();
         })
       : null;
     return () => {
@@ -501,7 +527,7 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
       document.removeEventListener("visibilitychange", onVisibility);
       void handle?.then((l) => l.remove()).catch(() => {});
     };
-  }, [status, checkMic, start]);
+  }, [status, checkMic, start, stop]);
 
   useEffect(() => stop, [stop]);
   // Revoke the recording URL on unmount.
