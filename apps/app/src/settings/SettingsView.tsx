@@ -928,15 +928,23 @@ function TestingSection() {
         )}
       </div>
       {/* Testing: start the Hatchery over. Clears every draw, every worn day,
-          the earned floor, the opened days, and the shop's old purchases, and
-          undresses Inky so he is not wearing a ghost. The next sync pushes the
-          empty state; a second device that still holds the old log would
-          union it straight back, because the ledger is append-only by design. */}
+          the earned floor and the opened days, and undresses Inky so he is not
+          wearing a ghost. The next sync pushes the empty state; a second device
+          that still holds the old log would union it straight back, because the
+          ledger is append-only by design.
+          The DRAW log really does stay gone: reset() bumps `gen` and mergeGacha
+          honours it. The shop's old purchases do NOT — `unlocked` carries no
+          generation, and useGlimmers.hydrate and mergeDeepBackups both union
+          it, so a signed-in account gets them handed straight back on the next
+          pull. Said in the caption rather than papered over: they are the one
+          thing here that was bought, and repossessing them on a reset is worse
+          than keeping them. */}
       <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
         <div className="settings-row-text">
           <span className="settings-row-title">Reset the Hatchery</span>
           <span className="settings-row-sub">
-            Forget everything drawn and owned, and put Inky back in his own look. Cannot be undone.
+            Forget every draw and put Inky back in his own look. Cannot be undone. Accessories bought
+            back when the shop existed stay owned — a signed-in account syncs those back anyway.
           </span>
         </div>
         {/* Two taps, not window.confirm: WKWebView only shows a JS confirm
