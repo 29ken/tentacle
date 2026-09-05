@@ -31,7 +31,7 @@ export function measureRange(run: PracticeRun): [number, number] | null {
 }
 
 /** Signed cents, rounded — "+6¢" / "-3¢" / "0¢" (same formatting as the
- *  intonation-lean row in HistoryView). */
+ *  intonation-lean row in the Account tab's History panel). */
 function cents(v: number): string {
   const r = Math.round(v);
   return `${r > 0 ? "+" : ""}${r}¢`;
