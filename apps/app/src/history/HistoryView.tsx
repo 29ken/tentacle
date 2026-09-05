@@ -80,6 +80,17 @@ export function HistoryView() {
     setOlder((prev) => prev.map((r) => (r.id === run.id ? withNote(r, note) : r)));
   };
 
+  const removeRun = (id: string) => {
+    remove(id);
+    // Same reason saveNote reaches into `older`: a run paged in from the archive
+    // is NOT in the store, so remove() deleted it from the archive and filtered a
+    // list this row isn't in — and the row stayed on screen, looking like Delete
+    // had done nothing. The count goes down with it (its effect only re-reads when
+    // the cached list changes, which deleting an archive-only run doesn't).
+    setOlder((prev) => prev.filter((r) => r.id !== id));
+    setArchived((n) => Math.max(0, n - 1));
+  };
+
   const loadOlder = async () => {
     setLoadingOlder(true);
     // Page backwards from the oldest run on screen; the archive's upper bound is
@@ -306,7 +317,7 @@ export function HistoryView() {
                             )}
                             <strong className="history-score">{Math.round(r.overall)}</strong>
                           </button>
-                          <button className="text-btn" onClick={() => remove(r.id)} aria-label="Delete run">
+                          <button className="text-btn" onClick={() => removeRun(r.id)} aria-label="Delete run">
                             Delete
                           </button>
                         </div>
