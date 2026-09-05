@@ -36,6 +36,7 @@ import { create } from "zustand";
 import { accountScope } from "../../state/accountScope.ts";
 import { addTombstones, mergeDocs, parseTombstones } from "./markMerge.ts";
 import {
+  MARK_ACCOUNTS_FOLDER,
   MARK_FS_FOLDER,
   markFileFor,
   markKeyFor,
@@ -43,6 +44,7 @@ import {
   scoreIdOfFile,
   scoreIdsOf,
 } from "./markScope.ts";
+import { forgetPending, movePending, pendingFor } from "./markPending.ts";
 import { createMarkSync } from "./markSync.ts";
 import { emptyDoc, type Mark, type MarkDoc } from "./types.ts";
 
@@ -644,9 +646,14 @@ export function moveMarkKeys(store: KeyStore, from: string | null, to: string | 
   }
 }
 
-/** Delete every document `owner` holds. */
-export function purgeMarkKeys(store: KeyStore, owner: string | null): void {
-  for (const scoreId of scoreIdsOf(store.keys(), owner)) store.removeItem(markKeyFor(owner, scoreId));
+/** Delete every document `owner` holds, except the score ids in `keep` — the ones the
+ *  account has never acknowledged, which the purge would otherwise destroy outright
+ *  (see markPending.ts). */
+export function purgeMarkKeys(store: KeyStore, owner: string | null, keep?: ReadonlySet<string>): void {
+  for (const scoreId of scoreIdsOf(store.keys(), owner)) {
+    if (keep?.has(scoreId)) continue;
+    store.removeItem(markKeyFor(owner, scoreId));
+  }
 }
 
 /** The score ids `owner` has a file for. The `u/` folder of account folders sits beside the
@@ -694,9 +701,9 @@ async function moveMarkFiles(from: string | null, to: string | null): Promise<vo
 }
 
 /** `purgeMarkKeys` for the file tier. */
-async function purgeMarkFiles(owner: string | null): Promise<void> {
+async function purgeMarkFiles(owner: string | null, keep?: ReadonlySet<string>): Promise<void> {
   if (!native) return;
-  if (owner) {
+  if (owner && !keep?.size) {
     try {
       await Filesystem.rmdir({ path: ownerFolder(owner), directory: Directory.Data, recursive: true });
     } catch {
@@ -704,12 +711,28 @@ async function purgeMarkFiles(owner: string | null): Promise<void> {
     }
     return;
   }
-  for (const scoreId of await listMarkFiles(null)) {
+  for (const scoreId of await listMarkFiles(owner)) {
+    if (keep?.has(scoreId)) continue;
     try {
-      await Filesystem.deleteFile({ path: markFileFor(null, scoreId), directory: Directory.Data });
+      await Filesystem.deleteFile({ path: markFileFor(owner, scoreId), directory: Directory.Data });
     } catch {
       /* already gone */
     }
+  }
+}
+
+/** The accounts with a mark folder on this device — the file tier's half of "every owner",
+ *  which localStorage answers by parsing its keys. */
+async function listMarkOwners(): Promise<string[]> {
+  if (!native) return [];
+  try {
+    const { files } = await Filesystem.readdir({
+      path: MARK_ACCOUNTS_FOLDER,
+      directory: Directory.Data,
+    });
+    return files.filter((f) => f.type === "directory").map((f) => decodeURIComponent(f.name));
+  } catch {
+    return []; // never created, or FS unavailable
   }
 }
 
@@ -717,14 +740,41 @@ async function purgeMarkFiles(owner: string | null): Promise<void> {
 function adoptMarks(from: string | null, to: string | null): void {
   const store = liveKeyStore();
   if (store) moveMarkKeys(store, from, to);
+  // The documents change owner; whether the account has them does not, so their unsynced
+  // marker travels with them (otherwise absorbing a signed-out pile would make it look
+  // backed up the moment it moved).
+  movePending(from, to);
   void moveMarkFiles(from, to);
 }
 
-/** Both tiers: everything `owner` holds is erased. */
+/**
+ * Both tiers: everything `owner` holds is erased — except what the account has never
+ * acknowledged.
+ *
+ * The sign-out purge exists so a shared device leaves nothing for the next person, and it
+ * is safe only because the account holds a copy. For a document that never reached the
+ * account that premise is false, and this used to delete the only copy there was. What
+ * stays behind is addressed to `owner` (markScope.ts), so nobody else can read it, and it
+ * pushes itself up on the next open once there is a network again (markSync).
+ */
 function purgeMarks(owner: string | null): void {
+  const keep = new Set(pendingFor(owner));
   const store = liveKeyStore();
-  if (store) purgeMarkKeys(store, owner);
-  void purgeMarkFiles(owner);
+  if (store) purgeMarkKeys(store, owner, keep);
+  void purgeMarkFiles(owner, keep);
+}
+
+/**
+ * Every owner's mark FILES, minus the unsynced ones — the file half of purgeLibrary's
+ * sign-out sweep, which used to `rmdir` the whole tree (its localStorage half is a key
+ * filter over there). Exported for that one caller.
+ */
+export async function purgeAllMarkFiles(): Promise<void> {
+  if (!native) return;
+  await purgeMarkFiles(null, new Set(pendingFor(null)));
+  for (const owner of await listMarkOwners()) {
+    await purgeMarkFiles(owner, new Set(pendingFor(owner)));
+  }
 }
 
 /** Read a document. Missing or corrupt storage yields an empty doc — never a throw. */
@@ -1020,7 +1070,23 @@ export const useAnnot = create<AnnotState>((set, get) => {
 accountScope.register({
   reload: () => useAnnot.getState().rescope(),
   absorbAnon: () => adoptMarks(null, accountScope.owner()),
-  discardAnon: () => purgeMarks(null),
+  /**
+   * Marks are part of the anonymous pile too, and they used to ride the claim UNNAMED.
+   * A bucket holding nothing but annotations counted as "nothing worth asking about", so
+   * it absorbed silently into whoever signed in next — one student's fingerings adopted
+   * into another's account and uploaded there on the first edit — and when a prompt did
+   * appear it talked only about minutes and takes, so "no, it isn't" erased markings the
+   * question had never mentioned. Counting the documents makes it stop and say so.
+   */
+  anonClaim: () => {
+    const store = liveKeyStore();
+    const marked = store ? scoreIdsOf(store.keys(), null).length : 0;
+    return marked ? { marked } : null;
+  },
+  discardAnon: () => {
+    forgetPending(null); // disowned on purpose: nothing left to protect them from
+    purgeMarks(null);
+  },
   clearAccount: (username) => purgeMarks(username),
   rename: (from, to) => adoptMarks(from, to),
 });

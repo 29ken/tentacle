@@ -25,6 +25,9 @@ export const MARK_FS_FOLDER = "tentacle-marks";
 /** Sub-folder holding the per-account folders, so an account folder can never be
  *  mistaken for a legacy `<scoreId>.json` sitting beside it. */
 const ACCOUNT_SUBFOLDER = "u";
+/** …and its path. Listing it IS "every account holding marks on this device", which the
+ *  sign-out sweep needs; a second spelling of "u" would strand those folders silently. */
+export const MARK_ACCOUNTS_FOLDER = `${MARK_FS_FOLDER}/${ACCOUNT_SUBFOLDER}`;
 
 const OWNER_SEP = "::u:";
 

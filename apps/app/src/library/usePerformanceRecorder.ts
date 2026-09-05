@@ -10,6 +10,11 @@
  * `stop()` returns the blob together with a PRECISE duration measured from the wall clock,
  * because a MediaRecorder blob (webm especially) often carries no duration in its metadata,
  * which would leave the scrubber unable to seek until the whole file had played through.
+ *
+ * A PERFORMANCE CANNOT BE RE-PLAYED, so whatever was captured must reach the caller on every
+ * path out — including the ones nobody chose. The panel's ✕ is disabled mid-record, but the
+ * reader's ✕, Escape, a re-tap of 🎙 and a route pop all unmount this hook; that teardown now
+ * hands the take over (`onCaptured`) instead of dropping it.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getMicStream } from "../audio/mic.ts";
@@ -40,6 +45,19 @@ export interface RecordedTake {
   ext: string;
 }
 
+export interface PerformanceRecorderOptions {
+  /**
+   * A take that ended WITHOUT anyone asking it to — the panel unmounting mid-record,
+   * which the reader's ✕, Escape, a re-tap of 🎙 and a route pop all do. Handed
+   * everything captured up to that moment.
+   *
+   * Save it; don't assume the panel is still there. This fires after the component
+   * is gone, which is the point: a performance exists nowhere else, and the bytes
+   * have to outlive the screen. Not called when there is nothing to hand over.
+   */
+  onCaptured?: (take: RecordedTake) => void;
+}
+
 export interface PerformanceRecorder {
   status: RecorderStatus;
   /** Whole seconds since `start()`, ticking once a second for the on-screen timer. */
@@ -50,7 +68,7 @@ export interface PerformanceRecorder {
   stop: () => Promise<RecordedTake | null>;
 }
 
-export function usePerformanceRecorder(): PerformanceRecorder {
+export function usePerformanceRecorder(opts: PerformanceRecorderOptions = {}): PerformanceRecorder {
   const [status, setStatus] = useState<RecorderStatus>("idle");
   // A take in progress owns the mic — the studio's loudness monitor must not open one
   // beside it and put a second session on the same device mid-recording.
@@ -64,6 +82,32 @@ export function usePerformanceRecorder(): PerformanceRecorder {
   const tickRef = useRef<number | null>(null);
   const startedRef = useRef<number>(0);
   const extRef = useRef<string>("m4a");
+  /** True while OUR stop() is driving the teardown, so the unmount below stays out of
+   *  its way — it is already returning the take to the caller. */
+  const stoppingRef = useRef(false);
+
+  // Read through a ref: the unmount cleanup runs once, and would otherwise keep the
+  // callback this hook happened to see on the first render.
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
+
+  /**
+   * The take so far, as one `RecordedTake` — and hand it over exactly once.
+   *
+   * Clearing `chunksRef` is what makes "exactly once" true: stop() and the unmount
+   * that follows it are two exits from the same take, and without this the second
+   * would save a duplicate copy. The duration is measured from the wall clock
+   * because a MediaRecorder blob usually carries none (see the file header).
+   */
+  const takeChunks = useCallback((mime?: string): RecordedTake | null => {
+    const chunks = chunksRef.current;
+    chunksRef.current = [];
+    if (chunks.length === 0) return null;
+    const blob = new Blob(chunks, { type: mime || chunks[0]?.type || "audio/mp4" });
+    if (blob.size === 0) return null;
+    const durationS = startedRef.current ? (Date.now() - startedRef.current) / 1000 : 0;
+    return { blob, durationS, mime: blob.type || "audio/mp4", ext: extRef.current };
+  }, []);
 
   const start = useCallback(async () => {
     setError(null);
@@ -81,6 +125,7 @@ export function usePerformanceRecorder(): PerformanceRecorder {
       extRef.current = ext;
       const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
       chunksRef.current = [];
+      stoppingRef.current = false;
       rec.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) chunksRef.current.push(e.data);
       };
@@ -107,7 +152,6 @@ export function usePerformanceRecorder(): PerformanceRecorder {
       window.clearInterval(tickRef.current);
       tickRef.current = null;
     }
-    const durationS = startedRef.current ? (Date.now() - startedRef.current) / 1000 : 0;
     const cleanup = () => {
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
@@ -118,36 +162,63 @@ export function usePerformanceRecorder(): PerformanceRecorder {
       setStatus("idle");
       return null;
     }
-    const blob = await new Promise<Blob>((resolve) => {
-      rec.onstop = () => resolve(new Blob(chunksRef.current, { type: rec.mimeType || "audio/mp4" }));
+    stoppingRef.current = true; // this stop() owns the take; the unmount must not take it too
+    const take = await new Promise<RecordedTake | null>((resolve) => {
+      rec.onstop = () => resolve(takeChunks(rec.mimeType));
       rec.stop();
     });
     cleanup();
     setStatus("idle");
-    if (blob.size === 0) return null;
-    return { blob, durationS, mime: blob.type || "audio/mp4", ext: extRef.current };
-  }, []);
+    return take;
+  }, [takeChunks]);
 
-  // Nothing else releases the mic. If the panel unmounts mid-recording (its ✕, closing the
-  // reader), the MediaRecorder + MediaStream would stay live — the iOS mic indicator stuck
-  // on, the audio session held against the tuner/scales, the 1s interval ticking forever.
-  // Every audio hook in the app has this teardown; the take in progress is simply dropped.
+  // Nothing else releases the mic. If the panel unmounts mid-recording, the MediaRecorder +
+  // MediaStream would stay live — the iOS mic indicator stuck on, the audio session held
+  // against the tuner/scales, the 1s interval ticking forever. Every audio hook in the app
+  // has this teardown.
+  //
+  // It must also SAVE. The panel's own ✕ is disabled mid-record, but the reader's ✕, Escape,
+  // a re-tap of 🎙 and a route pop all unmount it just the same, and stopping the recorder
+  // and dropping the chunks threw away a child's whole performance — no file, no warning.
+  // The final `dataavailable` lands after the component is gone, which is fine: the handler
+  // closes over refs and `onCaptured` writes to storage, not to this screen. (Same shape as
+  // lessons/useLessonRecorder, for the same reason.)
   useEffect(
     () => () => {
       if (tickRef.current != null) window.clearInterval(tickRef.current);
       const rec = recorderRef.current;
+      // A stop() already in flight owns this take: it is awaiting the final chunk and its
+      // caller will save what it resolves with.
+      if (stoppingRef.current) {
+        streamRef.current?.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+        return;
+      }
+      const hand = (mime?: string) => {
+        const take = takeChunks(mime);
+        if (take) optsRef.current.onCaptured?.(take);
+      };
       if (rec && rec.state !== "inactive") {
+        stoppingRef.current = true;
+        rec.onstop = () => {
+          hand(rec.mimeType);
+          streamRef.current?.getTracks().forEach((t) => t.stop());
+          streamRef.current = null;
+        };
         try {
-          rec.stop();
+          rec.stop(); // flushes one last chunk into chunksRef, then onstop saves
+          recorderRef.current = null;
+          return;
         } catch {
-          /* already torn down */
+          /* already torn down — fall through and save whatever is in hand */
         }
       }
+      hand(rec?.mimeType);
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
       recorderRef.current = null;
     },
-    [],
+    [takeChunks],
   );
 
   return { status, elapsedS, error, start, stop };

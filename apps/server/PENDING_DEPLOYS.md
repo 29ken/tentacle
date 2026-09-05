@@ -236,6 +236,29 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
 - [x] **Lesson upload demuxer guard** (`35552345`) — `POST /lessons/process`
       refuses an M3U/concat/SDP body before the paid providers run.
 
+- [ ] **Search: cap the words one query can spend** (branch `library`, commit
+      "library: cap the words a search query can spend", 2026-09-04 audit N001) —
+      API image only, no stack or migration. `GET /library/search` is
+      unauthenticated and its loosening retry costs O(n^2) in the word count, so a
+      single GET with 800 junk words burned ~18 s of CPU on an uncancellable thread;
+      `q` is now capped at 200 chars and only the first 12 words are searched.
+      *Verify:* `Q=$(python3 -c 'print("+".join("zzq%d" % i for i in range(800)))'); curl -s -o /dev/null -w '%{http_code} %{time_total}\n' "https://api.jointentacle.com/v1/library/search?q=$Q"`
+      → **422** immediately (was: 200 after many seconds of CPU), and an ordinary
+      `?q=moonlight+sonata` still finds the sonata.
+
+- [ ] **Import: don't parse an unbounded score on the request thread** (branch
+      `library`, commit "library: skip scoring an import too big to parse",
+      2026-09-04 audit N013) — API image only, no stack or migration.
+      `POST /library/import` scored every upload with music21 inline, on FastAPI's
+      default thread pool with no timeout: the .mxl guards admit 40 MB of
+      decompressed XML, and a note-dense one wedges a worker (and can OOM the 2 GB
+      task). The difficulty pass is now skipped for XML over 4 MB or more than
+      `TENTACLE_LIBRARY_MAX_NOTES` (10k) notes — those pieces are hidden from
+      search anyway, and `difficulty` is already nullable.
+      *Verify:* a signed-in import of an ordinary part still comes back with a
+      `difficulty` band; a huge orchestral .mxl imports promptly with
+      `"difficulty": null` instead of hanging the request.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **About to work the list?** Re-derive it first — `curl /v1/health` for the sha,

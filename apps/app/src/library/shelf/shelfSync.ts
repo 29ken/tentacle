@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { ShelfConflict, fetchShelf, pushShelf } from "../../api/shelf.ts";
+import { accountScope } from "../../state/accountScope.ts";
 import { useCommunityAuth } from "../../state/useCommunityAuth.ts";
 import { useDocTitles } from "../../state/useDocTitles.ts";
 import { useDownloads } from "../../state/useDownloads.ts";
@@ -75,11 +76,13 @@ function markSettled(): void {
  * an account, the scans and offline pins already on this device are filed under the dates
  * they were actually added, not under today.
  *
- * The honest caveat: on a device two people share, this hands whatever is sitting in the
- * local import list to whichever account syncs first. That list has never been
- * account-scoped (it indexes files in the device's sandbox), so there is nothing here to
- * tell them apart — and it runs exactly once, for pieces that predate the feature. Every
- * piece added after this is attributed to whoever was actually signed in.
+ * The honest caveat used to be that on a device two people share, this handed whatever was
+ * sitting in the local import list to whichever account synced first: the list has never
+ * been account-scoped (it indexes files in the device's sandbox), so there is nothing here
+ * to tell them apart. That question is now asked rather than assumed — the caller holds
+ * this (and the byte sweep) until the anonymous claim is answered, and answering "no"
+ * purges the list first. Every piece added after this is attributed to whoever was
+ * actually signed in.
  */
 function backfill(): void {
   if (backfillDone()) return;
@@ -171,7 +174,13 @@ export function useShelfSync(): void {
     let retry: number | undefined;
 
     const attempt = async (): Promise<void> => {
-      backfill();
+      // Filing this device's scans into the account, and shipping their bytes, answers the
+      // claim prompt on the student's behalf: on a shared iPad those scans may be the last
+      // person's, and until the question is answered nobody knows whose account they belong
+      // in. So hold both halves — the listener below re-runs this once it is answered, and
+      // answering "no" purges them, leaving nothing to file.
+      const mine = accountScope.pendingClaim() === null;
+      if (mine) backfill();
       const remote = await fetchShelf();
       if (cancelled || useCommunityAuth.getState().token !== token) return;
       if (!remote) {
@@ -199,7 +208,7 @@ export function useShelfSync(): void {
       // moves megabytes, and the folders and order must be right long before it finishes.
       // Fire-and-forget, because nothing in the library waits on it — a scan that hasn't
       // arrived yet is a tile that says so.
-      void sweepScans();
+      if (mine) void sweepScans();
       await upload(agreed);
       // Read local state back rather than trusting `agreed`: the merge was applied to the
       // stores, and the player may have organised something while the push was in flight.
@@ -209,8 +218,14 @@ export function useShelfSync(): void {
     void attempt().catch(() => {
       if (!cancelled) retry = window.setTimeout(() => void attempt(), RESTORE_RETRY_MS);
     });
+    // The claim being answered is the moment the scans above become somebody's, so run the
+    // pass again then. Fires only when a claim was actually raised.
+    const unsubClaim = accountScope.onClaimChange(() => {
+      if (!cancelled && accountScope.pendingClaim() === null) void attempt();
+    });
     return () => {
       cancelled = true;
+      unsubClaim();
       if (retry !== undefined) window.clearTimeout(retry);
     };
   }, [token]);

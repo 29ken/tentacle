@@ -178,3 +178,45 @@ describe("a change of account mid-flight", () => {
     expect(pushed).toHaveBeenCalledTimes(1);
   });
 });
+
+/**
+ * The account holding nothing for a score is exactly when the device's copy is the only
+ * one there is — drawn offline, or by a push that never landed. That case used to be the
+ * early return, so it was the one case that never uploaded: the document waited for an
+ * edit that might never come, and sign-out (which wipes the device's copy) then took it.
+ */
+describe("a score the account has never seen", () => {
+  it("pushes the local document when the remote row is empty", async () => {
+    mocked.mockResolvedValue(remoteBody(doc("s1", [])));
+    const h = harness(doc("s1", [stamp("a", 100)]), "a");
+    await h.sync.pull("s1");
+    await h.sync.flush();
+    expect(pushed).toHaveBeenCalledTimes(1);
+  });
+
+  it("pushes it when there is no remote row at all", async () => {
+    mocked.mockResolvedValue(null);
+    const h = harness(doc("s1", [stamp("a", 100)]), "a");
+    await h.sync.pull("s1");
+    await h.sync.flush();
+    expect(pushed).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends nothing when the device has nothing either", async () => {
+    mocked.mockResolvedValue(null);
+    const h = harness(doc("s1", []), "a");
+    await h.sync.pull("s1");
+    await h.sync.flush();
+    expect(pushed).not.toHaveBeenCalled();
+  });
+
+  it("does not push into an account that is no longer signed in", async () => {
+    mocked.mockResolvedValue(null);
+    const h = harness(doc("s1", [stamp("a", 100)]), "a");
+    const done = h.sync.pull("s1");
+    h.signIn("b");
+    await done;
+    await h.sync.flush();
+    expect(pushed).not.toHaveBeenCalled();
+  });
+});

@@ -14,13 +14,21 @@
  * are genuinely gone — which is the point: on a shared device they must not
  * outlive the person who made them.
  *
+ * THE ONE EXCEPTION is a mark document the account never acknowledged: "what the
+ * account backs up returns on the next sign-in" is the justification for all of
+ * this, and it is simply untrue of a push that never landed (offline, a captive
+ * portal, a mark drawn inside the upload debounce). Those are left alone — they
+ * are addressed to their own owner, so nobody else can read them, and they go up
+ * on the next open once there is a network. See annot/markPending.ts.
+ *
  * Called from useCommunityAuth.signOut() (lazily, so auth doesn't pull the
  * library into its module graph). Everything is best-effort: a storage tier
  * that's unavailable holds nothing to leak.
  */
 import { Directory, Filesystem } from "@capacitor/filesystem";
-import { useAnnot } from "./annot/markDoc.ts";
-import { MARK_KEY_PREFIX } from "./annot/markScope.ts";
+import { purgeAllMarkFiles, useAnnot } from "./annot/markDoc.ts";
+import { isPending } from "./annot/markPending.ts";
+import { MARK_KEY_PREFIX, parseMarkKey } from "./annot/markScope.ts";
 import { bookmarkKey, useBookmarks } from "./bookmarks.ts";
 import { clearAllRecordingAudio } from "./recordingAudio.ts";
 import { recordingsKey, useRecordings } from "./recordings.ts";
@@ -33,18 +41,30 @@ import { purgeSharedInbox } from "../state/useSharedImport.ts";
  *  shelf/folder keys (also in SCOPED_BASES). Marks ARE account-scoped now
  *  (annot/markScope.ts) and accountScope purges the signed-out account's; the
  *  bare prefix here still takes every owner's copy with the rest of the library,
- *  which is the stricter of the two and what a shared device wants. */
+ *  which is the stricter of the two and what a shared device wants — with one
+ *  exception, below: a document the account never acknowledged. */
 const PURGE_PREFIXES = [recordingsKey(""), bookmarkKey(""), MARK_KEY_PREFIX];
 const PURGE_KEYS = [
   "tentacle.imports", // useImports LIST_KEY
   "tentacle.pagecache.index", // pageStore INDEX_KEY
 ];
 
-/** Which of `allKeys` the purge removes. Pure — testable without a DOM. */
-export const libraryKeysToPurge = (allKeys: readonly string[]): string[] =>
-  allKeys.filter(
-    (k) => PURGE_KEYS.includes(k) || PURGE_PREFIXES.some((p) => k.startsWith(p)),
-  );
+/**
+ * Which of `allKeys` the purge removes. Pure — testable without a DOM.
+ *
+ * `keepMark` spares one mark document: the account never took it, so "the server has a
+ * copy" — the whole justification for wiping the device's — is not true of it, and this
+ * sweep would be the thing that destroyed it (see annot/markPending.ts).
+ */
+export const libraryKeysToPurge = (
+  allKeys: readonly string[],
+  keepMark: (owner: string | null, scoreId: string) => boolean = () => false,
+): string[] =>
+  allKeys.filter((k) => {
+    const mark = parseMarkKey(k);
+    if (mark) return !keepMark(mark.owner, mark.scoreId);
+    return PURGE_KEYS.includes(k) || PURGE_PREFIXES.some((p) => k.startsWith(p));
+  });
 
 /** Remove a Filesystem folder that may never have been created. On web the
  *  plugin emulates these in IndexedDB, so the same call clears both platforms. */
@@ -58,7 +78,7 @@ const rmdir = async (path: string, directory: Directory): Promise<void> => {
 
 export async function purgeLocalLibrary(): Promise<void> {
   try {
-    for (const k of libraryKeysToPurge(Object.keys(localStorage))) {
+    for (const k of libraryKeysToPurge(Object.keys(localStorage), isPending)) {
       localStorage.removeItem(k);
     }
   } catch {
@@ -70,7 +90,10 @@ export async function purgeLocalLibrary(): Promise<void> {
   // the next launch drains them, which would have been into the next person's library.
   await purgeSharedInbox();
   await rmdir("tentacle-imports", Directory.Data); // pinned PDFs (useImports FS_FOLDER)
-  await rmdir("tentacle-marks", Directory.Data); // annotation FS tier (markDoc FS_FOLDER)
+  // Annotation FS tier (markDoc FS_FOLDER). Not an rmdir of the tree: a document the
+  // account never acknowledged has no backup to come back from, so it is swept per owner
+  // and the unsynced ones are left where they are.
+  await purgeAllMarkFiles();
   await rmdir("tentacle-pages", Directory.LibraryNoCloud); // rendered pages (pageStore FS_FOLDER)
   await rmdir("tentacle-covers", Directory.LibraryNoCloud); // board covers (covers FS_FOLDER)
   try {

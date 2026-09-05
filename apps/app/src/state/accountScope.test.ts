@@ -252,7 +252,7 @@ describe("anonymous claim", () => {
 
     scope.switchTo("ken");
     expect(calls).toEqual(["reload"]); // reloaded, but NOT absorbed
-    expect(scope.pendingClaim()).toEqual({ minutes: 42, takes: 3 });
+    expect(scope.pendingClaim()).toEqual({ minutes: 42, takes: 3, marked: 0, scans: 0 });
     expect(storage.getItem(HISTORY)).toBe("[anon]"); // bucket left intact
     expect(storage.getItem(CLAIM_KEY)).toBe("ken"); // so a kill re-asks
     expect(scope.owner()).toBe("ken"); // the account is live regardless
@@ -268,6 +268,30 @@ describe("anonymous claim", () => {
     expect(calls).toEqual(["reload", "absorb"]);
     expect(scope.pendingClaim()).toBeNull();
     expect(storage.getItem(CLAIM_KEY)).toBeNull();
+  });
+
+  it("a bucket of nothing but markings still stops and asks", () => {
+    // The regression: marks and scans were absorbed by a claim that could not see
+    // them, so a student who annotated a part without recording a graded take had
+    // their markings adopted into the next account with no prompt at all.
+    const storage = anonBucket();
+    const scope = createScopeManager(storage);
+    const { store, calls } = claimingStore({ marked: 2 });
+    scope.register(store);
+
+    scope.switchTo("ken");
+    expect(calls).toEqual(["reload"]); // held, not absorbed
+    expect(scope.pendingClaim()).toEqual({ minutes: 0, takes: 0, marked: 2, scans: 0 });
+  });
+
+  it("counts the imported scans too, even though nothing moves them", () => {
+    const storage = anonBucket();
+    const scope = createScopeManager(storage);
+    const { store } = claimingStore({ scans: 4 });
+    scope.register(store);
+
+    scope.switchTo("ken");
+    expect(scope.pendingClaim()).toEqual({ minutes: 0, takes: 0, marked: 0, scans: 4 });
   });
 
   it("a bucket of empty counts is not worth asking about", () => {
@@ -335,7 +359,7 @@ describe("anonymous claim", () => {
     // Not computed at construction: no store had registered yet.
     expect(scope.pendingClaim()).toBeNull();
     scope.refreshClaim();
-    expect(scope.pendingClaim()).toEqual({ minutes: 42, takes: 0 });
+    expect(scope.pendingClaim()).toEqual({ minutes: 42, takes: 0, marked: 0, scans: 0 });
   });
 
   it("ignores a claim marker left behind by a different account", () => {

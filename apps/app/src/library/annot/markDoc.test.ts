@@ -626,6 +626,17 @@ describe("purgeMarkKeys — the sign-out purge", () => {
     purgeMarkKeys(s, null);
     expect(Object.keys(s.data)).toEqual([markKeyFor("ken", "s1")]);
   });
+
+  it("keeps a document the account never acknowledged", () => {
+    // The purge's premise is that the account restores it on the next sign-in. For a push
+    // that never landed that is untrue, and this was the step that destroyed the only copy.
+    const s = fakeKeys({
+      [markKeyFor("ken", "sent")]: "{}",
+      [markKeyFor("ken", "unsent")]: "{}",
+    });
+    purgeMarkKeys(s, "ken", new Set(["unsent"]));
+    expect(Object.keys(s.data)).toEqual([markKeyFor("ken", "unsent")]);
+  });
 });
 
 describe("createSaver.drop", () => {

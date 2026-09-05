@@ -8,6 +8,7 @@ import { dropDocPages } from "../library/pageStore.ts";
 import { deleteRecordingAudio } from "../library/recordingAudio.ts";
 import { parseRecordings, recordingsKey } from "../library/recordings.ts";
 import { notePiece } from "../library/shelf/shelfPieces.ts";
+import { accountScope } from "./accountScope.ts";
 
 /**
  * Imported score files a player pulled into the app — Stage 1 is PDF scans brought
@@ -325,4 +326,36 @@ export const useImports = create<ImportsState>((set, get) => {
     readBase64: (id) => readBytesBase64(id),
     readBytes: (id) => readBytesRaw(id),
   };
+});
+
+/**
+ * The imported library is part of the anonymous pile, so the claim has to name it.
+ *
+ * These keys are content hashes, not scopes — deliberately, so a re-import inherits its
+ * markings and takes (see the header) — which means they are NOT moved by a sign-in and
+ * there is nothing here to absorb. But they are handed to whoever signs in next: the
+ * Library lists the previous student's scans, their practice audio plays, and the first
+ * shelf sync files them into that account's manifest and uploads the PDFs to its scan
+ * storage (library/shelf/). On a shared class iPad that is one child's work becoming
+ * another's, and until now it happened without a question being asked. Counting them puts
+ * it in the prompt; answering "no, it isn't mine" runs the same purge sign-out does.
+ *
+ * Imported lazily on that one path, like useCommunityAuth's sign-out purge, so auth and
+ * this store don't pull the whole library into their module graph.
+ */
+accountScope.register({
+  reload: () => {}, // device-global: the same list whoever is signed in
+  absorbAnon: () => {}, // …so there is nothing to move when it is claimed
+  anonClaim: () => {
+    const scans = loadList().length;
+    return scans ? { scans } : null;
+  },
+  discardAnon: () => {
+    // The list goes NOW, not when the dynamic import resolves: answering the claim wakes
+    // the shelf sync in the same tick (library/shelf/shelfSync), and it must not find
+    // these scans still sitting here to file into the account that just disowned them.
+    saveList([]);
+    useImports.setState({ list: [] });
+    void import("../library/purgeLibrary.ts").then((m) => m.purgeLocalLibrary());
+  },
 });
