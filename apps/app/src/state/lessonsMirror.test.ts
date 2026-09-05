@@ -22,6 +22,12 @@ vi.mock("@capacitor/filesystem", () => ({
       files.delete(path);
       return Promise.resolve();
     },
+    rename: ({ from, to }: { from: string; to: string }) => {
+      if (!files.has(from)) return Promise.reject(new Error("ENOENT"));
+      files.set(to, files.get(from)!);
+      files.delete(from);
+      return Promise.resolve();
+    },
   },
 }));
 
@@ -31,6 +37,7 @@ import {
   useLessons,
   type Lesson,
 } from "./lessons.ts";
+import { accountScope } from "./accountScope.ts";
 import { clearLessonsMirror, readLessonsMirror, writeLessonsMirror } from "./lessonsMirror.ts";
 import type { LessonResultOut } from "../api/lessons.ts";
 
@@ -57,8 +64,12 @@ const RESULT: LessonResultOut = {
 
 const make = (title: string, when: string): Lesson => lessonFromResult(RESULT, title, when);
 
+/** Let a fire-and-forget filesystem call land. */
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
 beforeEach(() => {
   files.clear();
+  accountScope.switchTo(null);
   useLessons.setState({ lessons: [], pending: null });
 });
 
@@ -125,5 +136,26 @@ describe("lessons durable mirror", () => {
     expect(await readLessonsMirror()).not.toBeNull();
     clearLessonsMirror(null);
     expect(await readLessonsMirror()).toBeNull();
+  });
+
+  it("follows a username change, so the sign-out purge still finds it", async () => {
+    accountScope.switchTo("ada");
+    useLessons.getState().add(make("A", "2026-07-05T10:00:00.000Z"));
+    await settle();
+
+    accountScope.rename("ada", "adele");
+    await settle();
+    useLessons.getState().add(make("B", "2026-07-12T10:00:00.000Z")); // still saving, new name
+    await settle();
+
+    // ONE file, not two: the rename moved it rather than leaving an orphan under
+    // the old name — which is the file the sign-out purge would otherwise delete,
+    // while the live one stayed on the device for the next holder of that username.
+    expect(files.size).toBe(1);
+    expect((await readLessonsMirror())?.map((l) => l.title)).toEqual(["B", "A"]);
+
+    accountScope.switchTo(null); // sign-out
+    await settle();
+    expect(files.size).toBe(0);
   });
 });

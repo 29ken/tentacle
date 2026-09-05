@@ -11,7 +11,12 @@
 import { create } from "zustand";
 import { accountScope, scopedKey } from "./accountScope.ts";
 import { deleteLessonAudio } from "./lessonAudio.ts";
-import { clearLessonsMirror, readLessonsMirror, writeLessonsMirror } from "./lessonsMirror.ts";
+import {
+  clearLessonsMirror,
+  readLessonsMirror,
+  renameLessonsMirror,
+  writeLessonsMirror,
+} from "./lessonsMirror.ts";
 import type { LessonResultOut, LessonSegment, LessonSummaryOut } from "../api/lessons.ts";
 import { canStore } from "./canStore.ts";
 
@@ -388,6 +393,16 @@ accountScope.register({
       processingAcceptedAt: loadAccepted(),
     });
     void hydrateLessonsFromMirror();
+  },
+  // A username change. The mirror file is named after its owner, and rename() does
+  // NOT reload the stores, so without this `mirrorOwner` keeps pointing at the old
+  // name: the sign-out purge then deletes the file for a name nothing writes any
+  // more and leaves the live one behind — and the next holder of that username
+  // hydrates a term of somebody else's lesson transcripts. Lessons have no server
+  // copy, so this file is the only one there is.
+  rename: (from, to) => {
+    void renameLessonsMirror(from, to);
+    mirrorOwner = to;
   },
 });
 

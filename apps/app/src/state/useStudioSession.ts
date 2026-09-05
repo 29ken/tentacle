@@ -27,7 +27,12 @@ import {
   setStudioListenerActiveMs,
   takeStudioObservation,
 } from "./studioListener.ts";
-import { clearStudioMirror, readStudioMirror, writeStudioMirror } from "./studioMirror.ts";
+import {
+  clearStudioMirror,
+  readStudioMirror,
+  renameStudioMirror,
+  writeStudioMirror,
+} from "./studioMirror.ts";
 import {
   addMs,
   BREAK_LIMIT_MS,
@@ -770,6 +775,15 @@ accountScope.register({
   // Disowned: drop the durable copy as well. clearStudioMirror(null) is the anon
   // mirror — without it hydrateFromMirror() would put the minutes straight back.
   discardAnon: () => clearStudioMirror(null),
+  // A username change. The mirror file is named after its owner, and rename() does
+  // NOT reload the stores, so without this `mirrorOwner` keeps pointing at the old
+  // name: the sign-out purge then deletes the file for a name nothing writes any
+  // more and leaves the live one behind, for the next holder of that username to
+  // hydrate. Same reasoning as renameArchiveOwner (see useHistory).
+  rename: (from, to) => {
+    void renameStudioMirror(from, to);
+    mirrorOwner = to;
+  },
 });
 
 // Boot: paint from localStorage (already done, synchronously, above), then fold

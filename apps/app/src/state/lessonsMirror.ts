@@ -110,6 +110,28 @@ export function writeLessonsMirror(lessons: Lesson[]): void {
   });
 }
 
+/**
+ * Follow a username change. The file is named after its owner, so without this the
+ * account's durable copy is orphaned under the old name: the store keeps writing —
+ * and the sign-out purge keeps deleting — the file for whichever name it last
+ * reloaded under, which is no longer the live one. Same shape as
+ * offlineCache.renamePersisted: if it cannot be moved it must not survive under the
+ * old name either, so drop it instead.
+ */
+export async function renameLessonsMirror(from: string, to: string): Promise<void> {
+  if (!native || !from || !to || from === to) return;
+  try {
+    await Filesystem.rename({
+      from: filePath(from),
+      to: filePath(to),
+      directory: Directory.Data,
+      toDirectory: Directory.Data,
+    });
+  } catch {
+    clearLessonsMirror(from); // never written, or unmovable — it must not stay under the old name
+  }
+}
+
 /** Drop an account's durable copy (sign-out, same as clearAccount does for the
  *  localStorage buckets — a signed-out account leaves nothing behind). */
 export function clearLessonsMirror(owner: string | null): void {
