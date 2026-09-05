@@ -298,6 +298,18 @@ these five are what a deploy would actually change.
       ordinary traffic (a repeated `Idempotency-Key` still replays with
       `Idempotency-Replayed: true`), so there is no separate prod probe — the cover is
       `tests/test_idempotency.py::test_a_flood_cannot_evict_an_in_flight_claim`.
+- [ ] **uvicorn trusts forwarding headers from loopback only** (branch `infra`,
+      2026-08-25 audit P113) — API image only, no stack or migration. The CMD passed
+      `--forwarded-allow-ips='*'`, so *any* peer that reached port 8000 could name its
+      own client IP with `X-Forwarded-For` and uvicorn would believe it. The one peer
+      that legitimately does is the cloudflared sidecar, which shares the task's
+      network namespace and forwards to `localhost:8000` (DEPLOY.md), so the flag is
+      now `127.0.0.1,::1`. Nothing in the app reads the forwarded scheme or
+      `request.client.host` for a decision — the rate limiters already prefer
+      `CF-Connecting-IP` — so this is defence in depth, not a behaviour change.
+      *Verify:* `/v1/health` sha is this commit or later and still answers **200**
+      through the tunnel (that alone proves the sidecar's hop is still trusted); the
+      app's own behaviour is unchanged.
 
 ### Can't tell from git — confirm, don't guess
 

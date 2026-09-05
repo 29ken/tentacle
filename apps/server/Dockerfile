@@ -52,6 +52,8 @@ ENV TENTACLE_GIT_SHA=$GIT_SHA
 EXPOSE 8000
 # --proxy-headers: honour X-Forwarded-Proto/For from the upstream TLS terminator
 #   (so the app knows requests arrived over https).
-# --forwarded-allow-ips='*': safe when only the load balancer can reach this port;
-#   tighten to the LB subnet for defence in depth.
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips='*'"]
+# --forwarded-allow-ips: the ONE peer allowed to set them. The cloudflared sidecar
+#   shares this task's network namespace and forwards to localhost:8000 (DEPLOY.md),
+#   so loopback is the whole trusted set; '*' meant anything that ever reached the
+#   port could name its own client IP via X-Forwarded-For. Local dev is loopback too.
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips='127.0.0.1,::1'"]
