@@ -507,6 +507,41 @@ def test_job_survives_a_restart_and_records_its_cost(client, monkeypatch):
     assert job.audio_seconds == pytest.approx(300.0)
 
 
+def test_a_burst_cannot_hold_more_uploads_than_the_cap(client, monkeypatch):
+    """Admission was check-then-insert: running_count() and _check_quota() both COUNT
+    rows, and none of a burst's rows exists until each request INSERTs its own — so N
+    simultaneous POSTs all passed every check, and each then read its whole upload
+    (up to 80 MB) into memory on a worker thread. Starlette runs 40 sync handlers at
+    once by default, which is not what a 2 GB task is sized for."""
+    _stub_pipeline(monkeypatch)
+
+    # Every slot taken — three pipelines already sitting on their uploads.
+    held = [lessons_api._slots.acquire(blocking=False) for _ in range(lessons_api.MAX_CONCURRENT)]
+    assert all(held)
+    try:
+        assert _submit(client).status_code == 429
+    finally:
+        for _ in held:
+            lessons_api._slots.release()
+
+    # …and the moment a slot frees up, the next lesson is admitted as before.
+    r = _submit(client)
+    assert r.status_code == 200, r.text
+    assert _poll(client, r.json()["job_id"])["status"] == "done"
+
+
+def test_a_refused_upload_hands_its_slot_back(client, monkeypatch):
+    """The slot is claimed before the body is read, so every path that then turns the
+    upload away has to release it — otherwise a few bad uploads wedge the endpoint at
+    429 for everyone until a restart, which is the ghost-job bug in another costume."""
+    _stub_pipeline(monkeypatch)
+    for _ in range(lessons_api.MAX_CONCURRENT + 2):
+        r = client.post("/lessons/process", headers=AUTH,
+                        files={"audio": ("l.m4a", b"", "audio/m4a")})
+        assert r.status_code == 400
+    assert _submit(client).status_code == 200
+
+
 def test_a_ghost_running_job_stops_eating_a_concurrency_slot(client, monkeypatch):
     """The availability bug the Postgres rewrite introduced.
 

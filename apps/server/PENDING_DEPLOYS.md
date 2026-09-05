@@ -181,6 +181,25 @@ these five are what a deploy would actually change.
       *Verify:* `GET /v1/health` sha matches this commit or later, and a freshly
       finished lesson still polls back its full `result` (the TTL only bites past 24h).
 
+- [ ] **Lesson admission cannot be outrun by a burst** (branch `studio`, commit
+      "studio: cap concurrent lesson uploads with a real slot", 2026-09-05 audit) —
+      API image only, no stack or migration. `running_count()` and `_check_quota()`
+      both COUNT rows and none of a burst's rows exists until each request INSERTs
+      its own, so N simultaneous `POST /lessons/process` all passed every check and
+      each then read its whole upload (up to 80 MB) into memory on a worker thread —
+      Starlette runs 40 sync handlers at once by default, on a 2 GB task. A
+      per-process semaphore sized at `TENTACLE_MAX_LESSON_CONCURRENT` is now taken
+      *before* the body is read, so the cap is a real memory ceiling; the row count
+      stays as the cross-process view. **Still open, deliberately:** the daily/monthly
+      spend caps can still be overshot by up to `MAX_CONCURRENT - 1` per process per
+      burst — making them exact needs the whole admission (count, quota, INSERT) in
+      one transaction under `pg_advisory_xact_lock`, which is a bigger change than
+      this. Worth doing before Lessons carries real volume.
+      *Verify:* `GET /v1/health` sha matches this commit or later; a normal lesson
+      submit still returns a `job_id` (200) and polls through to `done`, and a burst
+      of more than three simultaneous submits gets **429** for the extras rather than
+      all being admitted.
+
 ### Can't tell from git — confirm, don't guess
 
 Stacks, migrations and task config leave no trace in the image's commit history.
