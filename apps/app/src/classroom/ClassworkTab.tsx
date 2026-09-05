@@ -985,6 +985,7 @@ function AssignmentCard({
               token={token}
               classId={classId}
               assignmentId={assignment.id}
+              isTeacher={isTeacher}
               placeholder="Ask about this homework…"
             />
           )}
@@ -1325,6 +1326,7 @@ function ProgressPanel({
                   classId={classId}
                   assignmentId={assignmentId}
                   student={s.user.username}
+                  isTeacher
                   placeholder={`Tell ${s.user.display_name} what to work on…`}
                   onCountChanged={() => void refreshRoster()}
                 />
