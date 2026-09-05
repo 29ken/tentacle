@@ -2,7 +2,7 @@ import { useAnalyticsPrefs } from "../state/useAnalyticsPrefs.ts";
 import { track } from "../analytics/track.ts";
 import { useEffect, useState } from "react";
 import { apiBaseUrl, defaultApiBaseUrl, isAllowedApiBase, setApiBaseUrl } from "../api/client.ts";
-import { community } from "../api/community.ts";
+import { ApiError, community } from "../api/community.ts";
 import { currentDeviceToken } from "../notifications/push.ts";
 import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
 import { useTheme, type ThemeMode, type WidgetStyle } from "../state/useTheme.ts";
@@ -676,19 +676,29 @@ function ResetProgress({ token }: { token: string }) {
     setErr(null);
     try {
       const empty = normalizePersisted(undefined);
-      // Wipe the device stores first (persisted empty under the account's scoped
-      // keys)…
-      useHistory.getState().clear();
-      useGamification.getState().hydrate(empty);
-      // …then overwrite the server backup so a later pull/merge can't bring it
-      // back, and clear the mirrored profile stats (XP, badges, featured badges).
+      // Land the server half FIRST: overwrite the backup so a later pull/merge
+      // can't bring it back, then clear the mirrored profile stats (XP, badges,
+      // featured badges). The device half below is irreversible the instant it
+      // runs — useHistory.clear() also empties the IndexedDB archive, which is
+      // the only UNCAPPED copy of the history (both the localStorage cache and
+      // the account backup stop at MAX_RUNS). Wiping first meant a failed call
+      // destroyed months of practice and then said nothing had happened, which
+      // is not an edge case: every one of these 403s for an under-13 account
+      // still waiting on parental consent.
       await community.putState(token, { v: 1, runs: [], sheets: {}, gamify: empty });
       await community.syncStats(token, 0, []);
       await community.editProfile(token, { featured_badges: [] });
+      // …and only now the device stores (persisted empty under the scoped keys).
+      useHistory.getState().clear();
+      useGamification.getState().hydrate(empty);
       setDone(true);
       setConfirming(false);
-    } catch {
-      setErr("Couldn't reset — check your connection and try again.");
+    } catch (e) {
+      setErr(
+        e instanceof ApiError && e.consentRequired === "parental_consent_required"
+          ? "A parent needs to approve this account before it can be reset. Nothing on this device was cleared."
+          : "Couldn't reset — check your connection and try again. Nothing on this device was cleared.",
+      );
     } finally {
       setBusy(false);
     }
