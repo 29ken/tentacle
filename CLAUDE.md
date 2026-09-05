@@ -72,7 +72,7 @@ redeployed by Ken's collaborator, on their machine. The handoff is
 |------------|-------------|------------------------------------------------------------------|
 | Library    | `library`   | `library/`, `omr/`                                               |
 | Profile    | `account-security` | `account/` (profile picture, account/data sync)          |
-| Community  | `community` | `community/`, `classroom/`, `apps/server/_community/`            |
+| Community  | `community` | `community/`, `classroom/`, `apps/server/app/community/`          |
 | Karaoke    | `karaoke`   | `karaoke/`, `live/`, `compare/`, `scoring/`, `audio/`           |
 | UI / theme | `ui-theme`  | `ui/`, `styles.css`, `state/useTheme.ts`, `onboarding/`, skins/appearance |
 | Tuner      | `tuner`     | `tuner/`, `pitch/`                                               |
@@ -169,10 +169,14 @@ shared branches**:
 - **Signing & Xcode state** — development team, provisioning profile, scheme/run settings, and
   everything under `ios/DerivedData/` (already git-ignored).
 - **`npx cap sync` regenerated churn** — `ios/App/App.xcodeproj/project.pbxproj`,
-  `android/app/capacitor.build.gradle`, `android/capacitor.settings.gradle`,
+  `ios/App/CapApp-SPM/Package.swift`, `android/app/capacitor.build.gradle`,
+  `android/capacitor.settings.gradle`,
   `android/app/src/main/assets/capacitor.plugins.json`, and the
   `android/capacitor-cordova-android-plugins/` folder. These are derived from `package.json` +
-  installed plugins, not hand-authored, and differ per machine/plugin-version.
+  installed plugins, not hand-authored, and differ per machine/plugin-version. A stale
+  `CapApp-SPM/Package.swift` is the nastiest of them: a missing plugin is not a build error
+  (`registerPlugin()` returns a proxy that only rejects when called), so the app just loses
+  Filesystem, SecureStorage, push and the share-in routes at runtime.
 
 **After cloning**, regenerate native state locally rather than expecting a teammate's to match, then
 set your own signing team in Xcode:
@@ -185,14 +189,16 @@ npm run build && npx cap sync ios        # and: npx cap sync android
 
 Leave the resulting file changes **uncommitted** — they're yours. These regenerated paths are
 **git-ignored** (in `.gitignore`), so they never show up to commit:
-`ios/App/App.xcodeproj/project.pbxproj`, `android/app/capacitor.build.gradle`,
+`ios/App/App.xcodeproj/project.pbxproj`, `ios/App/CapApp-SPM/Package.swift`,
+`android/app/capacitor.build.gradle`,
 `android/capacitor.settings.gradle`, `android/app/src/main/assets/capacitor.plugins.json`,
 `android/app/src/main/res/xml/config.xml`, and `android/capacitor-cordova-android-plugins/`.
 
 What **stays tracked** (intentional, shared native source) is `App/Info.plist`,
 `AndroidManifest.xml`, app icons, and `capacitor.config.ts` — which is also the **single source of
 truth for the app/bundle id (`com.tentacle.app`)**; never hardcode the id elsewhere. Because the
-Xcode project (`project.pbxproj`) is git-ignored, a **fresh clone has no Xcode project until it's
+Xcode project (`project.pbxproj`) and the SPM manifest (`CapApp-SPM/Package.swift`) are
+git-ignored, a **fresh clone has no Xcode project and no plugin list until they're
 regenerated** — run `npx cap sync ios` (and if the project is absent, `npx cap add ios`) before
 opening Xcode.
 

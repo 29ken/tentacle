@@ -8159,15 +8159,22 @@ html:not(.dark) .app-shell.shell-account .panel {
   /* No gap — the tiles meet edge to edge so the seam is an exact line to hang
      the divider on, and the padding inside each tile does the spacing. */
   gap: 0;
-  padding: clamp(4px, 0.7dvh, 8px);
+  padding: clamp(3px, 0.5dvh, 6px);
   border: 1px solid var(--md-outline-variant);
   border-radius: var(--shape-xl);
   background: var(--md-surface-container-low);
 }
-/* The tile keeps its size, its icon and its press, and gives up its frame —
-   the shelf carries both now. */
+/* The tile keeps its icon and its press, and gives up its frame — the shelf
+   carries that now — and sits shorter than a standalone tile did. A lone card
+   needs height to read as a card at all; inside the shelf the enclosure does
+   that work, so the tile only has to hold its disc and its label. The floor
+   stays a comfortable tap target, and 9dvh keeps a tall screen's tiles bigger
+   without letting the shelf eat the trail below it. */
 .studio-chips.is-shelf .studio-tool {
   position: relative;
+  gap: clamp(4px, 0.7dvh, 7px);
+  min-height: clamp(62px, 9dvh, 92px);
+  padding: clamp(6px, 0.9dvh, 10px) 5px;
   border: 0;
   border-radius: var(--shape-m);
   background: none;
@@ -8484,6 +8491,15 @@ html:not(.dark) .app-shell.shell-account .panel {
    carries the number that matters). */
 @media (max-height: 700px) {
   .studio-tool {
+    gap: 4px;
+    min-height: 62px;
+    padding: 6px 4px;
+  }
+  /* Repeated at the shelf's specificity: the .is-shelf rule that shortens the
+     classic tiles outranks the bare .studio-tool above, so without this the
+     compact values would silently stop reaching the one row that most needs
+     them on a short screen. */
+  .studio-chips.is-shelf .studio-tool {
     gap: 4px;
     min-height: 62px;
     padding: 6px 4px;

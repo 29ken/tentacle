@@ -86,6 +86,18 @@ def test_analysis_routes_get_a_tight_ceiling_and_the_rest_the_global_one(monkeyp
     assert main._body_limit_for("/v1/lessons/upload") == 100 * MB
 
 
+def test_session_ingest_gets_its_own_ceiling_not_the_global_one():
+    """A chunked POST /student/sessions used to ride the 100 MB global ceiling: its
+    Content-Length guard sees nothing, and the model-level cap runs only after the
+    body has been parsed — which is the expensive part. The streaming counter needs
+    the route's real cap to cut it off."""
+    from app.student.api import MAX_SESSION_BYTES
+
+    limit = main._body_limit_for("/v1/student/sessions")
+    assert MAX_SESSION_BYTES < limit < main.MAX_BODY_MB * MB
+    assert main._body_limit_for("/student/sessions") == limit   # the bare mount too
+
+
 def test_global_ceiling_clears_the_largest_upload_any_route_reads():
     from app.community import classroom
     from app.lessons import api as lessons

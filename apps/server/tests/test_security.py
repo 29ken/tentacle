@@ -10,6 +10,7 @@ re-open the hole:
 """
 
 import io
+import logging
 
 import pytest
 from fastapi import HTTPException
@@ -64,6 +65,28 @@ def register(client, username, password=GOOD_PW, display_name=None, birth_year=1
 
 
 # --- Path traversal -----------------------------------------------------------
+
+def test_verification_code_is_not_logged_without_the_dev_echo(caplog, monkeypatch):
+    """A server with no SMTP still mints codes. Without the dev echo the code must not
+    reach the log: the hosted task injects no SMTP config, `tentacle` logs at INFO, and
+    awslogs ships that to CloudWatch — so logging it would put a live code next to a
+    child's email where anyone with log access can take over that account."""
+    from app.community import email_send
+
+    monkeypatch.delenv("TENTACLE_SMTP_HOST", raising=False)
+    monkeypatch.delenv("TENTACLE_EMAIL_DEV_ECHO", raising=False)
+    with caplog.at_level(logging.DEBUG, logger="tentacle.email"):
+        assert email_send.send_verification_email("kid@example.com", "424242") is False
+    assert "424242" not in caplog.text
+    assert "NOT sent" in caplog.text
+
+    # …but local dev, which reads the code out of the log, still gets it.
+    caplog.clear()
+    monkeypatch.setenv("TENTACLE_EMAIL_DEV_ECHO", "1")
+    with caplog.at_level(logging.DEBUG, logger="tentacle.email"):
+        assert email_send.send_verification_email("kid@example.com", "424242") is False
+    assert "424242" in caplog.text
+
 
 def test_score_id_path_traversal_rejected_unit():
     for bad in ("../../etc/passwd", "..", "a/b", "a/../../b", "..\\..\\x", "/etc/hosts"):

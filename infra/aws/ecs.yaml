@@ -179,6 +179,10 @@ Resources:
             - { Name: PORT, Value: '8000' }
             - { Name: TENTACLE_CORS_ORIGINS, Value: !Ref CorsOrigins }
             - { Name: TENTACLE_ANALYZE_MAX_PER_HOUR, Value: '60' }
+            # No public /docs, /redoc or /openapi.json — they are unauthenticated and
+            # publish the whole route map plus every route docstring, and /docs runs a
+            # third-party CDN bundle on this origin. Local dev leaves them on.
+            - { Name: TENTACLE_DISABLE_DOCS, Value: '1' }
             - { Name: TENTACLE_FIREBASE_PROJECT_ID, Value: !Ref FirebaseProjectId }
             - { Name: TENTACLE_SCORES_CDN, Value: !Ref ScoresCdn }
             # Unset = no scan storage, and /library/scans answers 503 rather than

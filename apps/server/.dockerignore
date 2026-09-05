@@ -24,3 +24,14 @@ samples
 *.env
 !.env.example
 .git
+
+# Dev-only trees. `COPY . .` takes the whole context, so without these the runtime
+# image carries the test suite, its fixtures, the recording-protocol corpus (12 MB)
+# and the runbooks — none of which the server ever reads. NOT `scores/`: app/main.py
+# serves it (SCORES_DIR), so it has to ship.
+tests
+testdata
+samples_synthetic
+recording_protocol
+scripts
+*.md

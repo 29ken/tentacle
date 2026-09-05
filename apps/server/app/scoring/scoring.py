@@ -626,7 +626,7 @@ def _pitch_warp(expected, bpm, points):
 
 
 def align_notes(expected: list[ExpectedNote], bpm: float, onsets: list[float],
-                points: list[PitchPoint] | None = None):
+                points: list[PitchPoint] | None = None, grade_bpm: float | None = None):
     """Per-note (start_ms, end_ms, timing_off_ms).
 
     The grading WINDOWS come from a DTW pitch-warp (``_pitch_warp``) so they follow the
@@ -643,9 +643,21 @@ def align_notes(expected: list[ExpectedNote], bpm: float, onsets: list[float],
     a spurious mid-note onset that happened to land near it — so a rushed take was
     reported as on-time or dragging. None for rests and notes with no detected
     attack. ``points`` is optional so the older onset-only callers keep working.
+
+    ``grade_bpm`` is the tempo timing is MEASURED against, when that differs from the
+    tempo used to find the notes. On a live take the player had a metronome, and the
+    beat they were asked to hit is that click — not the tempo they drifted into. So
+    the click grid grades, while ``bpm`` (the fitted tempo) still sizes the search
+    windows, which have to follow the actual playing to find anything. Omitted for a
+    plain upload: there was no click, and the score's marking may be a bare default
+    nobody ever heard, so a take even at its own tempo must not be punished for it.
     """
     spb_ms = (60.0 / bpm) * 1000.0
     grid = [beats_to_ms(n.beat_start, bpm) for n in expected]
+    # Where a note SHOULD have fallen, for the timing verdict. The same grid unless
+    # the caller named a click to grade against.
+    timing_grid = (grid if grade_bpm is None or grade_bpm <= 0
+                   else [beats_to_ms(n.beat_start, grade_bpm) for n in expected])
     # Sort onsets defensively (the detector should emit them ascending; the match and
     # the fallback windows both assume it).
     onset_list = sorted(float(o) for o in onsets) if onsets else []
@@ -669,7 +681,7 @@ def align_notes(expected: list[ExpectedNote], bpm: float, onsets: list[float],
     for i, n in enumerate(expected):
         end = (float(starts[i + 1]) if i + 1 < len(expected)
                else float(starts[i]) + n.duration_beats * spb_ms)
-        timing = round(anchored[i] - grid[i], 1) if i in anchored else None
+        timing = round(anchored[i] - timing_grid[i], 1) if i in anchored else None
         windows.append((float(starts[i]), end, timing))
     return windows
 
@@ -955,8 +967,9 @@ def build_report(
     chord_analyzer: "ChordAnalyzer | None" = None,
     bands: tuple[float, float] = DEFAULT_BANDS,
     just_double_stops: bool = True,
+    grade_bpm: float | None = None,
 ) -> PerformanceReport:
-    windows = align_notes(expected, bpm, onsets or [], points)
+    windows = align_notes(expected, bpm, onsets or [], points, grade_bpm=grade_bpm)
     results = [
         score_chord(n, w, chord_analyzer, tuning_a, expressive, bands, just_double_stops)
         if n.is_chord

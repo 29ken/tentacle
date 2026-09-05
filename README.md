@@ -24,7 +24,7 @@ branch checks, commit style, end-of-day push) in [`CLAUDE.md`](./CLAUDE.md).
 |---------|--------|------------------------------------------------|
 | Library | `library` | `library/`, `omr/` |
 | Profile | `account-security` | `account/` |
-| Community | `community` | `community/`, `classroom/`, `apps/server/_community/` |
+| Community | `community` | `community/`, `classroom/`, `apps/server/app/community/` |
 | Karaoke | `karaoke` | `karaoke/`, `live/`, `compare/`, `scoring/`, `audio/` |
 | UI / theme | `ui-theme` | `ui/`, `styles.css`, `state/useTheme.ts`, `onboarding/`, skins |
 | Tuner | `tuner` | `tuner/`, `pitch/` |
@@ -34,6 +34,7 @@ branch checks, commit style, end-of-day push) in [`CLAUDE.md`](./CLAUDE.md).
 | Home | `home` | `home/` |
 | Settings | `settings` | `settings/` |
 | Analytics | `analytics` | `analytics/`, `state/useAnalyticsPrefs.ts`, `apps/server/app/analytics/` |
+| Student model | `student-model` | `apps/server/app/student/` (sessions, skill estimates, `/student/*`) |
 | Infra | `infra` | native/Capacitor build config (`android/**`, `ios/**`), tooling |
 
 Section branches are long-lived; topic/feature/`worktree-*` branches are deleted once their PR merges.
@@ -137,27 +138,33 @@ Notes:
 
 ## Getting parallel worktree work into the build
 
-Feature work often lives in separate git worktrees (`.claude/worktrees/<name>` on
-`worktree-<name>` branches), frequently as **uncommitted** edits. **Xcode only builds the main
-checkout**, so anything sitting in a worktree never reaches the device until it's merged onto a
-branch the build sees. To consolidate everything onto `main`:
+Feature work often lives in separate git worktrees under `.claude/worktrees/` for isolation.
+**Xcode only builds the main checkout**, so anything sitting in a worktree never reaches the
+device until its files are on disk here.
+
+Committed work goes to the **section branch** the file area maps to (see the table above) —
+never a `worktree-*` or topic branch, and `main` moves only through a merged PR. The
+`git-guardrails` hook blocks both mistakes:
 
 ```bash
-# 1. Commit each worktree's WIP to its own branch
-for wt in .claude/worktrees/*/; do
-  git -C "$wt" add -A && git -C "$wt" commit -q -m "WIP: $(basename "$wt")" || true
-done
-
-# 2. Merge the feature branches into main (resolve conflicts as they come)
-git checkout -B integration main
-git merge --no-edit worktree-<name>   # repeat per branch; `git add -A && git commit` after resolving
-git checkout -B main integration      # move main onto the merged result
-
-# 3. Prove it still builds before deploying
-cd apps/app && npm install && npm run build && npm test
+cd .claude/worktrees/<name>                 # commit onto the EXISTING section branch
+git add -p && git commit -m "<section>: <concise change>"
+git push -u origin <section>
+gh pr create --base main --head <section>   # then merge it yourself once CI is green
 ```
 
-Then run the device-deploy steps above. Conflict hotspots: `styles.css`, `live/*`,
+To put an in-flight feature on the device **before** it merges, overlay its files into the main
+checkout rather than moving branches:
+
+```bash
+git checkout <section> -- apps/app/src/<area>   # overlay the feature's files
+cd apps/app && npm install && npm run build && npm test
+# …then the device-deploy steps above…
+git checkout HEAD -- apps/app/src/<area>        # put the checkout back exactly as it was
+```
+
+If you need several in-flight features on the device at once, overlay them all into one build.
+Conflict hotspots when two features touch the same file: `styles.css`, `live/*`,
 `home/HomeView.tsx`, `live/timeline.ts` — usually additive (keep both sides), but logic files
 (`live/useLiveScore.ts`, `live/melodyPlayer.ts`) need their two features genuinely combined,
 not just concatenated.
