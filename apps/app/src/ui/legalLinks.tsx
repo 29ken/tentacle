@@ -21,7 +21,9 @@
 export const PRIVACY_URL = "https://jointentacle.com/privacy.html";
 export const TERMS_URL = "https://jointentacle.com/terms.html";
 
-/** Both documents on one quiet line, indented under the checkbox's sentence. */
+/** Both documents on one quiet line, indented under the checkbox's sentence —
+ *  and, in Settings' Privacy panel, under the row that names them, so they stay
+ *  reachable long after the gate that asked. */
 export function LegalLinks() {
   return (
     <p className="hint-inline" style={{ margin: "-4px 0 0 26px" }}>

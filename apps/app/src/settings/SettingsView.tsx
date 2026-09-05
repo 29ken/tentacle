@@ -37,6 +37,7 @@ import { useStudioPrefs } from "../state/useStudioPrefs.ts";
 import { useDiagnostic } from "../state/useDiagnostic.ts";
 import { DiagnosticRunner } from "../onboarding/Diagnostic.tsx";
 import { LOCALES, useLocale, useT, type MsgKey } from "../i18n.ts";
+import { LegalLinks } from "../ui/legalLinks.tsx";
 
 const MODES: { id: ThemeMode; key: MsgKey }[] = [
   { id: "system", key: "theme.system" },
@@ -401,6 +402,19 @@ function PrivacyPanel() {
       <p className="hint">
         We only measure what helps us improve the app. Turn this off and nothing is collected or sent.
       </p>
+      {/* The consent checkboxes name these two documents; until now the only way
+          to read them was to be standing on one of those three gates. A parent
+          looking for the policy after the fact had nowhere to look. */}
+      <div className="settings-row">
+        <div className="settings-row-text">
+          <span className="settings-row-title">Terms &amp; Privacy</span>
+          <span className="settings-row-sub">
+            What you agreed to when the account was created, and what we keep. Opens in your
+            browser.
+          </span>
+        </div>
+      </div>
+      <LegalLinks />
     </div>
   );
 }
