@@ -130,6 +130,17 @@ export const SCOPED_BASES = [
   // The shelf sync's own bookkeeping: the rev it last agreed with the server, and the
   // manifest of pieces this account holds that the server does not already know about.
   "tentacle.library.shelf.v1",
+  // The daily minutes goal the practice set measures against (practice/dailyTarget) —
+  // one student's instruction from their teacher, not the device's.
+  "tentacle.practice.dailyTargetMin",
+  // The support note's ledger (ui/supportNote): how many sessions this account has
+  // finished, when it was last shown the note and when it read it. Low-sensitivity,
+  // but the key NAMES the account that used the device, which is the whole point of
+  // the purge.
+  "tentacle.support.v1",
+  // Which run Inky last celebrated on the Deep home (skins/SkinHome), so he doesn't
+  // cheer the same take twice. Same reasoning as the ledger above.
+  "tentacle.deep.cheered",
 ] as const;
 
 /** The slice of the Storage API we use (injectable for tests). */
