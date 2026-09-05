@@ -12,6 +12,11 @@
  * Two independent switches sit at the top — Record and Purse — and a dial is
  * only shown while the switch that gives it teeth is on, so nothing in the
  * panel is ever a control that does nothing.
+ *
+ * It reaches into the Deep's draw log for ONE thing: the debt older builds ran
+ * up here. The panel is already the Deep's testing console — GLIMMER_STOPS
+ * exists for no other screen — so the undo for what it did belongs beside the
+ * dial that did it, not buried in the skin.
  */
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -23,6 +28,7 @@ import {
   stopIndex,
   usePreviewStats,
 } from "../state/usePreviewStats.ts";
+import { dialDebt, useGacha } from "../skins/deep/gacha.ts";
 import { tapLight } from "./haptics.ts";
 
 const POS_KEY = "tentacle.preview.pos";
@@ -119,6 +125,9 @@ function Dial({
 
 export function PreviewPanel() {
   const p = usePreviewStats();
+  // What the dial's own era still says it charged — zero for anyone who never
+  // drew under an older build, and zero again once it has been cleared.
+  const debt = dialDebt(useGacha((s) => s.draws));
   const [pos, setPos] = useState(loadPos);
   const [folded, setFolded] = useState(false);
   const drag = useRef<{ dx: number; dy: number } | null>(null);
@@ -257,6 +266,19 @@ export function PreviewPanel() {
               exact
             />
           )}
+          {debt > 0 && (
+            <div className="pv-row">
+              <button
+                className="pv-btn wide"
+                onClick={() => {
+                  tapLight();
+                  useGacha.getState().forgive();
+                }}
+              >
+                Clear draw debt ✦{debt}
+              </button>
+            </div>
+          )}
           <div className="pv-row">
             <button className="pv-btn wide" onClick={() => p.reset()}>
               Reset
@@ -273,9 +295,15 @@ export function PreviewPanel() {
           </div>
           <p className="pv-note">
             {p.walletOn
-              ? "Display only — no practice data is written. The purse is the amount set here, less what has already been spent."
+              ? "The dials write no practice data. The purse is the amount set here; a draw takes its price off it and is billed to no one else."
               : "Display only — no practice data is written."}
           </p>
+          {debt > 0 && (
+            <p className="pv-note">
+              Older builds billed a dialled draw to the real purse. That debt outlives the dial, so the purse
+              reads zero however much you practise — clearing it keeps every part and empties the receipts.
+            </p>
+          )}
         </div>
       )}
     </div>,

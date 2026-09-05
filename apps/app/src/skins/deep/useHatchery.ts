@@ -54,6 +54,16 @@ export interface Hatchery {
 export function drawRun(bannerId: BannerId, n: number): Draw[] {
   const b = BANNERS[bannerId];
   let purse = currentGlimmers();
+  // WHO IS PAYING decides what the receipt says. Under the testing dial the
+  // purse IS the dial (forcedBalance), so the run is funded by it and nothing
+  // comes out of the real ledger — a receipt stamped PULL_COST would be a debt
+  // against practice that never bought anything, and because the draw log is
+  // PERMANENT while the dial is not, it outlives the switch: put the dial away
+  // and the real purse quietly pays for every test pull, for ever, clamped to
+  // zero so it does not even look wrong. This is the same invented debt the v2
+  // migration had to undo (gacha.ts, LEGACY_T) — the parts stay owned; the
+  // receipt is empty.
+  const dialled = usePreviewStats.getState().walletOn;
   const g = useGacha.getState();
   const unlocked = useGlimmers.getState().unlocked;
   const seen = ownedSet(unlocked, g.draws);
@@ -82,11 +92,11 @@ export function drawRun(bannerId: BannerId, n: number): Draw[] {
     purse -= PULL_COST;
     out.push(got);
   }
-  if (keys.length > 0) useGacha.getState().grant(keys, dayKey(), PULL_COST); // ONE write
+  if (keys.length > 0) useGacha.getState().grant(keys, dayKey(), dialled ? 0 : PULL_COST); // ONE write
   // Under the testing dial the dial IS the purse, so a draw writes it down —
   // the tester sees N, draws, and sees N minus what it cost.
   const pv = usePreviewStats.getState();
-  if (pv.walletOn && keys.length > 0) pv.set({ glimmers: Math.max(0, pv.glimmers - keys.length * PULL_COST) });
+  if (dialled && keys.length > 0) pv.set({ glimmers: Math.max(0, pv.glimmers - keys.length * PULL_COST) });
   // An XP potion is paid the moment it lands. Banked, like a quest's XP, and
   // merged the same way (max) — the one place a potion touches a banked number,
   // because XP has always been banked and is read in a dozen places.
