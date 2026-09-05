@@ -470,8 +470,10 @@ function ServerRow() {
  * hands control back to the shell via onSignedOut (which returns to Welcome).
  * Renders nothing when signed out — there's no account to act on.
  */
-/** Change-password sub-form: current + new, with the same 15-char passphrase floor
- *  the server enforces. On success the server revokes this account's other sessions. */
+/** Change-password sub-form: current + new, with the same passphrase floor the
+ *  server enforces (MIN_PASSWORD_LENGTH above — never spell the number out again,
+ *  the copy below reads it). On success the server revokes this account's other
+ *  sessions. */
 function ChangePassword({ token }: { token: string }) {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
@@ -517,7 +519,7 @@ function ChangePassword({ token }: { token: string }) {
           onChange={(e) => setNext(e.target.value)}
           autoComplete="new-password"
           minLength={MIN_PASSWORD_LENGTH}
-          placeholder="at least 15 characters"
+          placeholder={`at least ${MIN_PASSWORD_LENGTH} characters`}
         />
       </label>
       {next.length > 0 && remaining > 0 && (
