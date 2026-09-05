@@ -17,6 +17,9 @@ beforeEach(() => {
     onBreak: false,
     breakManual: false,
     browsing: false,
+    screenKind: "practice",
+    absent: false,
+    absentSince: null,
     breakSince: null,
     activeTool: "",
     sessionMs: 0,
@@ -193,6 +196,77 @@ describe("useStudioSession — browsing (picking what to practise)", () => {
     useStudioSession.getState().setBrowsing(true);
     useStudioSession.getState().enter();
     expect(useStudioSession.getState().browsing).toBe(false);
+  });
+
+  it("keeps a trip to Settings apart from a trip to the Library", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().setScreen("away");
+
+    const s = useStudioSession.getState();
+    expect(s).toMatchObject({ browsing: true, onBreak: true, screenKind: "away" });
+    // The focus score weighs the two the same, but the journal must still be able
+    // to say which happened — it is the session's record of what the player did.
+    expect(s.sessionEvents).toEqual([
+      expect.objectContaining({ kind: "break_start", detail: "away" }),
+    ]);
+  });
+});
+
+describe("useStudioSession — absence (has the player actually left?)", () => {
+  it("raises a break of its own when the room goes empty", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().setAbsent(true);
+
+    const s = useStudioSession.getState();
+    expect(s).toMatchObject({ absent: true, onBreak: true, breakManual: false });
+    expect(s.absentSince).toBeGreaterThan(0);
+  });
+
+  it("dates the countdown from the absence, not from an earlier screen pause", () => {
+    // Ten minutes browsing then walking off is not ten minutes of walking off:
+    // the five-minute countdown to closing the session starts when they GO.
+    useStudioSession.getState().enter();
+    useStudioSession.getState().setBrowsing(true);
+    const pausedAt = useStudioSession.getState().breakSince!;
+    useStudioSession.setState({ breakSince: pausedAt - 600_000 }); // ...ten minutes on
+    useStudioSession.getState().setAbsent(true);
+
+    const s = useStudioSession.getState();
+    expect(s.breakSince).toBe(pausedAt - 600_000); // the break is still that old...
+    expect(s.absentSince).toBeGreaterThan(pausedAt - 600_000); // ...the absence isn't
+    // One break, one entry: walking off mid-browse is not a second interruption.
+    expect(s.sessionEvents.map((e) => e.kind)).toEqual(["break_start"]);
+  });
+
+  it("is not cleared by touching the screen — the takeover is a dialog", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().setAbsent(true);
+    useStudioSession.getState().setAbsent(false);
+
+    // Still up: what dismisses it is its Resume button, or playing again.
+    expect(useStudioSession.getState()).toMatchObject({ absent: true, onBreak: true });
+  });
+
+  it("clears on Resume, and on playing again", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().setAbsent(true);
+    useStudioSession.getState().resume();
+    expect(useStudioSession.getState()).toMatchObject({ absent: false, absentSince: null });
+
+    useStudioSession.getState().setAbsent(true);
+    useStudioSession.getState().endAutoBreak(); // the ticker, on hearing a tone
+    expect(useStudioSession.getState()).toMatchObject({
+      absent: false,
+      absentSince: null,
+      onBreak: false,
+    });
+  });
+
+  it("leaves a break the player chose alone", () => {
+    useStudioSession.getState().enter();
+    useStudioSession.getState().startBreak();
+    useStudioSession.getState().endAutoBreak();
+    expect(useStudioSession.getState()).toMatchObject({ onBreak: true, breakManual: true });
   });
 });
 

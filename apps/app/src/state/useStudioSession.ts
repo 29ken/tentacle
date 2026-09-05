@@ -19,6 +19,7 @@
 import { create } from "zustand";
 import { recordStudioSession, type StudioTimelineEvent } from "../api/student.ts";
 import { markPlaying, resetPlaying } from "../audio/playingSignal.ts";
+import type { StudioScreenKind } from "../studio/studioScreens.ts";
 import { accountScope, scopedKey } from "./accountScope.ts";
 import { canStore } from "./canStore.ts";
 import {
@@ -243,8 +244,29 @@ interface StudioState {
    *     you have walked away and wrong when you are standing here playing.
    */
   browsing: boolean;
-  /** Date.now() when the current break began — the break screen counts the five
-   *  minutes down from here. Null whenever the clock is running. */
+  /**
+   * What the screen on show is FOR (see studio/studioScreens): a screen you
+   * practise on, one you browse for music on, or one that has nothing to do with
+   * practising. It decides what may count as practice HERE — sound, a take
+   * playing back and a hand on the screen all count on a practice screen; only
+   * sound counts anywhere else, because scrolling a list of pieces or reading
+   * Settings is not practice however busy it looks.
+   */
+  screenKind: StudioScreenKind;
+  /**
+   * The detector's verdict that nobody is here: no sound, no touch, and no
+   * playback for AWAY_AFTER_MS (see useStudioTicker). This — not silence — is
+   * what raises the full-screen break and starts the countdown that closes the
+   * session, because silence on its own was never evidence of absence: it is what
+   * listening back to your own take sounds like.
+   */
+  absent: boolean;
+  /** Date.now() when absence was detected — the break screen counts its five
+   *  minutes down from here. Null whenever somebody is demonstrably present. */
+  absentSince: number | null;
+  /** Date.now() when the current break began — whatever kind of break it is, and
+   *  therefore what the break's banked wall time is measured from. Null whenever
+   *  the clock is running. */
   breakSince: number | null;
   totals: StudioTotals;
   /** Wall time spent on breaks, in the same per-day buckets as `totals` and
@@ -311,9 +333,24 @@ interface StudioState {
   /** Dismiss the summary screen (its "Done"). */
   dismissSummary: () => void;
   setVisibility: (v: StudioVisibility) => void;
-  /** Idle detector only (useStudioTicker) — starts/ends an *automatic* break. */
+  /** Idle detector only (useStudioTicker) — starts/ends an *automatic* break.
+   *  Thin wrapper over setAbsent/resume, kept because "the detector says the
+   *  clock should be stopped" is still how the ticker thinks. */
   setBreak: (b: boolean) => void;
-  /** App routing only: the session moved onto (or off) a browse screen. */
+  /** The presence detector's verdict (useStudioTicker): nobody has made a sound,
+   *  touched the screen or played anything back for long enough to call it
+   *  leaving. Raises the full-screen break; only resume() takes it back. */
+  setAbsent: (b: boolean) => void;
+  /** Playing again ends an automatic break — the promise the studio pill makes
+   *  under a reader ("Paused — play to resume"). A break the player chose is
+   *  untouched: that one only ends at resume(). */
+  endAutoBreak: () => void;
+  /** App routing only: the session moved onto a screen of this kind. A browse or
+   *  away screen stops the clock at once and shows the slim bar; a practice
+   *  screen starts it again (unless the player is on a break they chose). */
+  setScreen: (kind: StudioScreenKind) => void;
+  /** App routing only: the session moved onto (or off) a browse screen. Kept for
+   *  callers that only know the old yes/no question; setScreen says more. */
   setBrowsing: (b: boolean) => void;
   /** The player stepped away on purpose; the clock holds until resume(). */
   startBreak: () => void;
@@ -378,6 +415,9 @@ export const useStudioSession = create<StudioState>((set, get) => {
       holding: false,
       breakManual: false,
       browsing: false,
+      screenKind: "practice",
+      absent: false,
+      absentSince: null,
       breakSince: null,
       activeTool: "",
       sessionMs: 0,
@@ -395,6 +435,9 @@ export const useStudioSession = create<StudioState>((set, get) => {
     holding: false,
     breakManual: false,
     browsing: false,
+    screenKind: "practice",
+    absent: false,
+    absentSince: null,
     breakSince: null,
     ...loadStored(),
     activeTool: "",
@@ -472,6 +515,9 @@ export const useStudioSession = create<StudioState>((set, get) => {
         holding: false,
         breakManual: false,
         browsing: false,
+        screenKind: "practice",
+        absent: false,
+        absentSince: null,
         breakSince: null,
         activeTool: "",
         sessionMs: 0,
@@ -489,30 +535,62 @@ export const useStudioSession = create<StudioState>((set, get) => {
     setVisibility: (visibility) =>
       set((s) => (s.session ? { session: { ...s.session, visibility } } : s)),
 
-    setBreak: (onBreak) => {
+    setBreak: (onBreak) => (onBreak ? get().setAbsent(true) : get().endAutoBreak()),
+
+    setAbsent: (absent) => {
+      set((s) => {
+        if (!s.session) return s;
+        if (!absent) {
+          // Presence never ENDS a break by itself — the takeover is dismissed by
+          // its own Resume button, and it is a full-screen dialog, so a tap
+          // anywhere on the screen is a tap on IT. What ends an automatic break is
+          // playing (endAutoBreak, from the ticker): a claim about practising,
+          // not about being in the room. Clearing the flag while the break stands
+          // would only hide the takeover and leave the clock stopped with nothing
+          // on screen to say so.
+          return s.absent && !s.onBreak ? { absent: false, absentSince: null } : s;
+        }
+        if (s.absent) return s;
+        // Already paused for another reason (browsing, or a break they chose)?
+        // Keep that break's clock — its wall time is still break time — and just
+        // record that the room has now gone empty. The countdown to closing the
+        // session runs from HERE, not from the pause: someone who has been
+        // reading the piece list for ten minutes has not been away for ten.
+        const started = { absent: true, absentSince: Date.now() };
+        if (s.onBreak) return started;
+        return {
+          ...started,
+          onBreak: true,
+          breakManual: false,
+          breakSince: Date.now(),
+          sessionEvents: journal(s, "break_start"),
+        };
+      });
+    },
+
+    endAutoBreak: () => {
       const before = get().breakTotals;
       set((s) => {
-        if (s.onBreak === onBreak) return s;
         // A chosen break outranks the detector — only resume() ends one, so a
         // note played while the break screen is up can't restart the clock.
-        if (!onBreak && s.breakManual) return s;
-        const banked = onBreak ? null : bankBreak(s);
+        if (!s.onBreak || s.breakManual) return s;
         return {
-          onBreak,
-          breakManual: false,
-          breakSince: onBreak ? Date.now() : null,
-          sessionBreakMs: banked ? banked.sessionBreakMs : s.sessionBreakMs,
-          breakTotals: banked ? banked.breakTotals : s.breakTotals,
-          sessionEvents: journal(s, onBreak ? "break_start" : "break_end"),
+          onBreak: false,
+          absent: false,
+          absentSince: null,
+          breakSince: null,
+          ...bankBreak(s),
+          sessionEvents: journal(s, "break_end"),
         };
       });
       persistBankedBreak(before);
     },
 
-    setBrowsing: (browsing) => {
+    setScreen: (kind) => {
       const before = get().breakTotals;
       set((s) => {
-        if (!s.session || s.browsing === browsing) return s;
+        if (!s.session || s.screenKind === kind) return s;
+        const browsing = kind !== "practice";
         if (browsing) {
           // Stop the clock as the screen opens, not a minute into the search.
           // Clearing the activity signal is what makes it immediate: the ticker
@@ -520,23 +598,33 @@ export const useStudioSession = create<StudioState>((set, get) => {
           // the loudness monitor, which stays open through a browse pause — can
           // start it again.
           resetPlaying();
-          // Already paused (idle, or the player's own break): keep that break's
-          // clock and reason, just note that we're browsing now.
-          if (s.onBreak) return { browsing };
+          // Already paused (absent, or the player's own break): keep that break's
+          // clock and reason, just note where we are now.
+          if (s.onBreak) return { screenKind: kind, browsing };
           return {
+            screenKind: kind,
             browsing,
             onBreak: true,
             breakManual: false,
             breakSince: Date.now(),
-            sessionEvents: journal(s, "break_start", "browsing"),
+            // The journal keeps the two apart, because the focus score does:
+            // stepping out to find music is a context switch, and stepping out to
+            // read Settings is a different one (see studio/studioStats). "browse"
+            // is journaled under its old name — sessions already posted to the
+            // student model call it that, and a rename would quietly split one
+            // behaviour into two in every analysis of them.
+            sessionEvents: journal(s, "break_start", kind === "browse" ? "browsing" : kind),
           };
         }
         // Back on a screen you play on. Re-seed the signal so the ticker doesn't
         // instantly re-break on the silence we just declared.
         markPlaying();
         // A break the player chose outlives the search — only Resume ends that.
-        if (!s.onBreak || s.breakManual) return { browsing };
+        // So does an empty room: the takeover is up, and it is dismissed by its
+        // own button rather than by the navigation that could not have happened.
+        if (!s.onBreak || s.breakManual || s.absent) return { screenKind: kind, browsing };
         return {
+          screenKind: kind,
           browsing,
           onBreak: false,
           holding: false,
@@ -547,6 +635,8 @@ export const useStudioSession = create<StudioState>((set, get) => {
       });
       persistBankedBreak(before);
     },
+
+    setBrowsing: (browsing) => get().setScreen(browsing ? "browse" : "practice"),
 
     startBreak: () =>
       set((s) => {
@@ -573,6 +663,10 @@ export const useStudioSession = create<StudioState>((set, get) => {
           onBreak: false,
           holding: false,
           breakManual: false,
+          // "I'm back" — the one statement that can clear absence, and the reason
+          // the detector is not allowed to clear it on a stray touch.
+          absent: false,
+          absentSince: null,
           breakSince: null,
           ...bankBreak(s),
           sessionEvents: journal(s, "break_end"),

@@ -3,17 +3,36 @@
  * StudioView, because opening a tool unmounts the karaoke tab while the session
  * must keep counting.
  *
- * Every second, while a session is open and the app is foregrounded, it:
- *   • reads how long since the player last produced a tone (audio/playingSignal,
- *     fed by usePitch from any grading tool);
- *   • if that idle time exceeds BREAK_AFTER_MS → enters break mode (clock pauses,
- *     and the full-screen BreakScreen takes over until Resume / playing again);
- *   • otherwise bills the part of the elapsed time that BILL_GRACE_MS covers
- *     into today's practice bucket, and books the rest as idle.
+ * Every second, while a session is open and the app is foregrounded, it asks two
+ * separate questions. Keeping them separate is the whole design: they used to be
+ * one question with one sensor, and that is what made the studio wrong.
  *
- * Those last two thresholds are deliberately different sizes: a minute of quiet
- * is the right moment to *ask* whether the player is still there, and a wildly
- * wrong amount of quiet to *bill* as practice (see studioTime's billing grace).
+ *   1. IS ANYONE HERE? — `msSinceActivity`: the longest of a tone at the mic
+ *      (audio/playingSignal), a hand on the app, and the app's own playback
+ *      (studio/activitySignal). Past AWAY_AFTER_MS with none of the three, the
+ *      room is empty: break mode, the full-screen BreakScreen, and the countdown
+ *      that eventually closes the session.
+ *
+ *   2. IS THIS SECOND PRACTICE? — what the screen is for (studio/studioScreens)
+ *      decides what may answer:
+ *        • a practice screen counts any of the three signals, because practice is
+ *          not only playing. Listening back to the take you just recorded, reading
+ *          the report of a run, working out a fingering, marking a bar — all
+ *          silent, all practice;
+ *        • a browse or away screen counts only a tone. Scrolling the piece list
+ *          is not practice however busy the scrolling is; picking the violin back
+ *          up while it is open IS, and restarts the clock on its own.
+ *      Whatever answers, only the part of the tick the billing grace covers is
+ *      banked (see studioTime's billableMs); the rest is booked as idle.
+ *
+ * What used to happen instead: one sensor (was there a tone?) answered both. Sixty
+ * seconds without one stopped the clock and took the screen over, wherever you
+ * were and whatever you were doing — so the screen at the end of every graded run,
+ * where you sit and listen to your own take, was ambushed by "It's been quiet for
+ * a minute" one minute into playback, with the minutes booked against the focus
+ * score as attention lost. Meanwhile a session left open on the Settings screen
+ * billed half a minute of grace as practice, because nothing said Settings is not
+ * a place you practise.
  *
  * A break the player *chose* (studio store `breakManual`) is not the detector's
  * to end — the tick just holds the clock until resume().
@@ -22,14 +41,93 @@
  */
 import { useEffect } from "react";
 import { markPlaying, msSincePlaying } from "../audio/playingSignal.ts";
+import { markPresence, msSinceActivity } from "../studio/activitySignal.ts";
+import type { StudioScreenKind } from "../studio/studioScreens.ts";
 import { billableMs } from "./studioTime.ts";
 import { useStudioSession } from "./useStudioSession.ts";
 
 const TICK_MS = 1000;
-/** Silence past this → break mode. Brief rests between phrases still count. */
-export const BREAK_AFTER_MS = 60_000;
+/**
+ * No sound, no touch, nothing playing back for this long → the player has left:
+ * break mode, and the takeover with its countdown to closing the session.
+ *
+ * Three minutes, where silence alone used to get sixty seconds. The threshold
+ * could afford to be strict when it only had to describe silence *between
+ * phrases*; now that it is the app's claim that the room is EMPTY, it should be
+ * slow and sure, because the cost of being wrong is a full-screen interruption of
+ * whatever the player was quietly doing. Nothing is over-counted by the wait: the
+ * billing grace below still stops the clock 30 seconds after the last sign of
+ * work, so these minutes are unbilled either way — the only thing that moves is
+ * when the app says so out loud.
+ */
+export const AWAY_AFTER_MS = 180_000;
 /** Cap accrual per tick so a coalesced/throttled timer can't bank a big jump. */
 const MAX_TICK_MS = 2_000;
+
+/** What one second of a session is, once both questions have been asked. */
+export type StudioTick =
+  /** Nobody is here — raise (or keep) the full-screen break and its countdown. */
+  | { kind: "away" }
+  /** A break the player chose: held until they tap Resume, whatever is heard. */
+  | { kind: "manual" }
+  /** The clock is stopped and nothing has changed that — no time to bank. */
+  | { kind: "paused" }
+  /** Time to book: `billedMs` as practice, the rest of the tick as idle.
+   *  `endBreak` when work resumed and an automatic break should end with it. */
+  | { kind: "count"; billedMs: number; idleMs: number; endBreak: boolean };
+
+export interface StudioTickInput {
+  /** What the screen on show is for (studio/studioScreens). */
+  screenKind: StudioScreenKind;
+  /** The detector has already decided nobody is here (the takeover is up). */
+  absent: boolean;
+  onBreak: boolean;
+  breakManual: boolean;
+  /** Ms since ANY sign of the player: a tone, a touch, or the app playing back. */
+  activityMs: number;
+  /** Ms since a tone at the microphone, on its own. */
+  soundMs: number;
+  /** Length of the tick being judged. */
+  dtMs: number;
+}
+
+/**
+ * The whole rule, as one pure function — the two questions in the file header,
+ * asked in order. It is pure so that the rule can be read and tested as a table
+ * rather than inferred from what a running app happened to do, which is how the
+ * old version's worst behaviour survived unnoticed for so long.
+ */
+export function studioTick({
+  screenKind,
+  absent,
+  onBreak,
+  breakManual,
+  activityMs,
+  soundMs,
+  dtMs,
+}: StudioTickInput): StudioTick {
+  // 1. Is anyone here? Sound, touch or playback — any one of them will do.
+  if (activityMs > AWAY_AFTER_MS) return { kind: "away" };
+  if (breakManual) return { kind: "manual" };
+
+  // 2. Is this second practice? A practice screen counts any sign of the player;
+  //    a browse or away screen counts only a tone, because scrolling a list of
+  //    pieces is not practice however busy the scrolling is.
+  //
+  //    While the takeover is up (`absent`) the same restriction applies for a
+  //    different reason: it is a full-screen dialog, so a touch is a touch on IT.
+  //    Only a tone — the promise the pill makes under a reader, "play to resume" —
+  //    or its own Resume button can take it back down.
+  const stopped = screenKind !== "practice" || absent;
+  const sinceWork = stopped ? soundMs : activityMs;
+  const elapsed = Math.min(dtMs, MAX_TICK_MS);
+  const billedMs = billableMs(sinceWork, elapsed);
+  // The clock is stopped and nothing has been heard since. Leave it that way —
+  // the browse bar or the break screen is up saying exactly that — and book
+  // nothing: this time is already banked as break time.
+  if (stopped && billedMs <= 0) return { kind: "paused" };
+  return { kind: "count", billedMs, idleMs: elapsed - billedMs, endBreak: onBreak && billedMs > 0 };
+}
 
 export function useStudioTicker(): void {
   // Only re-subscribe when the session opens or closes, not on every field change.
@@ -37,9 +135,11 @@ export function useStudioTicker(): void {
 
   useEffect(() => {
     if (!active) return;
-    // Seed activity so the clock runs through the grace window right after
-    // entering — "the studio counts while it's open", even before the first note.
+    // Seed both signals so the clock runs through the grace window right after
+    // entering — "the studio counts while it's open", even before the first note,
+    // and a session opened on a phone nobody has touched since is not "away".
     markPlaying();
+    markPresence();
     let last = performance.now();
 
     const tick = () => {
@@ -52,26 +152,35 @@ export function useStudioTicker(): void {
       // forces a localStorage write past the 10s throttle, and the visibilitychange
       // listener below already flushes once on hide — so this just wrote every tick.
       if (typeof document !== "undefined" && document.hidden) return;
+
+      const verdict = studioTick({
+        screenKind: store.screenKind,
+        absent: store.absent,
+        onBreak: store.onBreak,
+        breakManual: store.breakManual,
+        activityMs: msSinceActivity(now),
+        soundMs: msSincePlaying(now),
+        dtMs: dt,
+      });
       // A break the player chose holds until they tap Resume — no accrual, and
       // playing again does not end it behind the break screen.
-      if (store.breakManual) return;
-      const idle = msSincePlaying(now);
-      if (idle > BREAK_AFTER_MS) {
-        store.setBreak(true);
+      if (verdict.kind === "manual" || verdict.kind === "paused") return;
+      if (verdict.kind === "away") {
+        store.setAbsent(true);
         return;
       }
-      store.setBreak(false);
+      // Working again ends an automatic break: the promise the studio pill makes
+      // under a reader, and how a browse pause ends when you start playing.
+      if (verdict.endBreak) store.endAutoBreak();
       // Quiet the grace window doesn't reach is still session time — it just
       // isn't practice. Book it as idle so the focus score can tell "played for
       // an hour" from "stood in the studio for an hour", which it could not do
       // if the minutes simply vanished from every total.
-      const elapsed = Math.min(dt, MAX_TICK_MS);
-      const billed = billableMs(idle, elapsed);
-      store.accrue(billed, elapsed - billed);
+      store.accrue(verdict.billedMs, verdict.idleMs);
       // Say so where the player can see it. Nothing takes the screen over — this
       // is a page turn, not a walk-away, and one note ends it — but a clock that
       // has quietly stopped must not look like a clock that is running.
-      store.setHolding(billed <= 0);
+      store.setHolding(verdict.billedMs <= 0);
     };
 
     const id = window.setInterval(tick, TICK_MS);
