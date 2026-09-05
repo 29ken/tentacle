@@ -33,7 +33,13 @@ from dataclasses import dataclass
 from datetime import date, datetime
 
 from .interfaces import BehaviorAnalyzer
-from .model import LearningHypothesis, PracticeSession, StudentModel, now_iso
+from .model import (
+    AnalysisRecord,
+    LearningHypothesis,
+    PracticeSession,
+    StudentModel,
+    now_iso,
+)
 from .skills import get_skill
 
 ENGINE = "behavior-baseline@1"
@@ -257,6 +263,77 @@ def _overall(session: PracticeSession) -> float | None:
 def _timeline(session: PracticeSession) -> list[dict]:
     events = (session.metadata or {}).get("timeline")
     return [e for e in events if isinstance(e, dict)] if isinstance(events, list) else []
+
+
+# The summary keys any template below ever reads — derived from the same two
+# tables the templates read them from, so adding an intervention pair or an
+# experiment keeps `behavior_view` honest without a second edit.
+_VIEW_SUMMARY_KEYS = frozenset(
+    {"overall"} | {key for _, key, _ in _INTERVENTION_PAIRS} | {e.outcome for e in EXPERIMENTS}
+)
+# Ceilings on the two free-form lists the view keeps. Both are far past anything
+# a real client sends (a studio session opens a handful of tools; a 5-minute
+# bucket every active minute is hours of playing) and exist only so a session
+# crafted to be mostly `tools` or mostly buckets can't defeat the trim.
+_VIEW_MAX_TOOLS = 32
+_VIEW_MAX_BUCKETS = 256
+
+
+def _analysis_view(rec: AnalysisRecord) -> AnalysisRecord:
+    payload = rec.payload if isinstance(rec.payload, dict) else {}
+    trimmed: dict = {}
+    if payload.get("warnings"):
+        trimmed["warnings"] = True  # only its truthiness is ever tested
+    intonation = payload.get("intonation")
+    buckets = intonation.get("by_minute") if isinstance(intonation, dict) else None
+    if isinstance(buckets, list):
+        # Three numbers a bucket, because that is all _fatigue_curve reads: a
+        # non-numeric field is dropped here exactly as the template drops it.
+        trimmed["intonation"] = {"by_minute": [
+            {k: v for k in ("m", "n", "mean_abs_cents")
+             if isinstance(v := b.get(k), (int, float))}
+            for b in buckets[:_VIEW_MAX_BUCKETS] if isinstance(b, dict)
+        ]}
+    summary = rec.summary if isinstance(rec.summary, dict) else {}
+    return AnalysisRecord(
+        id=rec.id, kind=rec.kind, created_at=rec.created_at,
+        summary={k: v for k, v in summary.items() if k in _VIEW_SUMMARY_KEYS},
+        payload=trimmed,
+    )
+
+
+def behavior_view(session: PracticeSession) -> PracticeSession:
+    """A copy of ``session`` holding only what the templates above read.
+
+    ``analyze`` is a wholesale recompute over the WHOLE log and runs on every
+    ingest, so the caller has to hold every session at once — and a stored
+    session is up to MAX_SESSION_BYTES (api.py) of free-form ``payload``,
+    ``piece`` and session summary that nothing here looks at. Trimming to the
+    reading list bounds that per session instead of narrowing the history: the
+    experiment template scores trials that retired terms ago and the cadence
+    template measures the whole span, so a recency window would quietly rewrite
+    a long-standing student's profile. Same beliefs, a fraction of the bytes."""
+    metadata = session.metadata if isinstance(session.metadata, dict) else {}
+    kept: dict = {}
+    tools = metadata.get("tools")
+    if isinstance(tools, list):
+        # Names only, as both tool templates already require — otherwise the
+        # "tools" list is just another place to park an unbounded object.
+        kept["tools"] = [t for t in tools[:_VIEW_MAX_TOOLS] if isinstance(t, str)]
+    # Only the FIRST break_start ever says anything about focus (_focus_window).
+    first_break = next((e for e in _timeline(session) if e.get("kind") == "break_start"), None)
+    if first_break is not None:
+        active = first_break.get("active_ms")
+        event = {"kind": "break_start"}
+        if isinstance(active, (int, float)):
+            event["active_ms"] = active
+        kept["timeline"] = [event]
+    return PracticeSession(
+        id=session.id, user_id=session.user_id, started_at=session.started_at,
+        duration_minutes=session.duration_minutes, source=session.source,
+        metadata=kept, analyses=[_analysis_view(a) for a in session.analyses],
+        schema_version=session.schema_version,
+    )
 
 
 class BaselineBehaviorAnalyzer(BehaviorAnalyzer):

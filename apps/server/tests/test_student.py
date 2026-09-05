@@ -1089,3 +1089,46 @@ def test_a_stored_bad_timestamp_does_not_wedge_the_account(client):
     # …and a fresh ingest still lands, so the account is not stuck.
     assert client.post("/student/sessions", headers=auth,
                        json=session_body(started_at="2026-06-02T10:00:00.000Z")).status_code == 201
+
+
+def test_session_log_walk_pages_without_losing_rows(client):
+    """`iter_sessions_oldest_first` reads the log a page at a time — holding the
+    whole of it is what took the task down — so the paging must not drop, repeat
+    or reorder a session, including ones sharing a `started_at`."""
+    from app.student import store
+
+    conn = store.connect()
+    try:
+        written = []
+        for i in range(store._SESSION_PAGE * 2 + 3):
+            # Two sessions per timestamp: the keyset has to break the tie on id,
+            # or a page boundary landing mid-tie would skip or repeat one.
+            ses = PracticeSession(id=f"ses_page_{i:03d}", user_id=4242,
+                                  started_at=f"2026-06-{i // 2 + 1:02d}T10:00:00.000Z")
+            store.insert_session(conn, ses)
+            written.append(ses.id)
+        conn.commit()
+        walked = [s.id for s in store.iter_sessions_oldest_first(conn, 4242)]
+    finally:
+        conn.close()
+    assert len(written) > store._SESSION_PAGE  # more than one page, or this proves nothing
+    assert walked == written                   # every row, once, in replay order
+
+
+def test_the_session_log_is_capped_per_account(client, monkeypatch):
+    """MAX_SESSION_BYTES bounds ONE session; nothing bounded how many an account
+    could stack up, and every ingest re-reads all of them."""
+    from app.student import api as student_api
+
+    auth = register(client, "runaway")
+    monkeypatch.setattr(student_api, "MAX_SESSIONS_PER_USER", 2)
+    for _ in range(2):
+        assert client.post("/student/sessions", headers=auth,
+                           json=session_body()).status_code == 201
+    r = client.post("/student/sessions", headers=auth, json=session_body())
+    assert r.status_code == 409
+    assert "full" in r.json()["detail"]
+    # Erasing the practice data is the way back under it — the account isn't bricked.
+    assert client.delete("/student/data", headers=auth).status_code == 200
+    assert client.post("/student/sessions", headers=auth,
+                       json=session_body()).status_code == 201

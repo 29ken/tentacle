@@ -214,6 +214,22 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
       `timing_ms_off` and the values grow through the passage; `rhythm_score` sits
       well below 90. On a steady take, `notes[].timing_ms_off` stays within ±50 and
       `rhythm_score` is unchanged from today's.
+- [ ] **Student-model: bound the hypothesis recompute + cap the session log**
+      (branch `student-model`) — API image only, no stack or migration. Every
+      `POST /student/sessions`, `POST /student/rebuild` and
+      `PATCH /student/recommendations/{id}` re-read the account's ENTIRE session
+      log in full to recompute the behavioural hypotheses; sessions are capped at
+      6 MB each but their NUMBER was not, so one account could grow a log that
+      OOMs the 2 GB task on every later write — for everyone, not just that
+      account, and with no way back through the API. The log is now walked a page
+      at a time and each session is kept only as the trimmed view the analyzer
+      actually reads, and `POST /student/sessions` refuses past
+      `MAX_SESSIONS_PER_USER` (20,000) with **409**. Hypotheses themselves are
+      unchanged — the full history is still analysed.
+      *Verify:* `/v1/health` sha matches this commit or later; a signed-in
+      `GET /v1/student/model` still returns a populated `hypotheses` array, and
+      `GET /v1/student/sessions?limit=1` still shows the full stored
+      `analyses[].payload` (the trim is read-side only — the log is untouched).
 
 - [ ] **`/score/notes` guards run in the right order** (branch `karaoke`, commit
       "karaoke: rate-limit /score/notes before it reads", 2026-09-05 audit) — API
