@@ -166,6 +166,20 @@ these five are what a deploy would actually change.
       and a non-empty `parts` (today: 404 `score file not found`); catalogue scores
       (`/v1/library/pdmx/<id>/notes`) are unchanged.
 
+- [ ] **Scan upload no longer blocks the event loop** (branch `library`, commit
+      "library: store a scan off the event loop", 2026-09-05 audit N076) — API image
+      only, no stack or migration. `PUT /library/scans/{scan_id}` is `async def` (it
+      must be, for `request.stream()`), and after the streamed read it did the Aurora
+      pool checkout, the usage query, boto3's synchronous `put_object` of the whole
+      body and the commit ON the loop — so one 100 MB scan sync froze every other
+      request on the task for seconds, and up to `POOL_TIMEOUT` (90 s) on a cold DB.
+      That work now runs via `run_in_threadpool`. No API change; the same 413/503
+      responses come back the same way.
+      *Verify:* `GET /v1/health` sha matches this commit or later, and it keeps
+      answering in its usual few ms *while* a large scan is being PUT to
+      `/v1/library/scans/<id>` (was: the loop stalled for the whole upload); a normal
+      scan sync from the app still returns `{"scan_id":…,"bytes":…}`.
+
 ### Can't tell from git — confirm, don't guess
 
 Stacks, migrations and task config leave no trace in the image's commit history.

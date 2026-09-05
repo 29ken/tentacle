@@ -17,6 +17,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from ..scoring.score_pipeline import (
     clear_parsed_score_cache,
@@ -820,36 +821,45 @@ async def put_scan(scan_id: str, request: Request, user=Depends(current_user)) -
         raise HTTPException(400, "that file is not a PDF")
 
     uid = int(user["id"])
-    conn = scanstore.connect()
-    try:
-        if scanstore.MAX_SCAN_TOTAL_BYTES:
-            other = scanstore.usage(conn, uid, exclude_scan_id=sid)
-            if other + len(data) > scanstore.MAX_SCAN_TOTAL_BYTES:
-                raise HTTPException(413, "your scans are using too much space")
-        key = scanstore.storage_key(uid, sid)
-        # Bytes first, row second: a row with no object behind it would be a tile that
-        # fails to open, while an object with no row is invisible and costs pennies until
-        # the next upload overwrites it.
-        #
-        # A storage failure is 503, not 500. The commonest cause by far is a bucket named
-        # in the environment that does not exist yet — the two stacks deploy separately,
-        # and between them the task is configured for storage it cannot reach. The client
-        # reads 503 as "no remote half", which is device-local behaviour and correct;
-        # a 500 would look like a bug in the app.
+
+    def _store() -> None:
+        conn = scanstore.connect()
         try:
-            scanstore.put_object(key, data)
-        except Exception as exc:  # noqa: BLE001 - any storage failure degrades the same way
-            raise HTTPException(503, "scan sync isn't available on this server") from exc
-        conn.execute(
-            "INSERT INTO user_scan_files (user_id, scan_id, storage_key, bytes) "
-            "VALUES (?, ?, ?, ?) "
-            "ON CONFLICT(user_id, scan_id) DO UPDATE SET "
-            "storage_key = excluded.storage_key, bytes = excluded.bytes",
-            (uid, sid, key, len(data)),
-        )
-        conn.commit()  # close() rolls back anything uncommitted (db_pg)
-    finally:
-        conn.close()
+            if scanstore.MAX_SCAN_TOTAL_BYTES:
+                other = scanstore.usage(conn, uid, exclude_scan_id=sid)
+                if other + len(data) > scanstore.MAX_SCAN_TOTAL_BYTES:
+                    raise HTTPException(413, "your scans are using too much space")
+            key = scanstore.storage_key(uid, sid)
+            # Bytes first, row second: a row with no object behind it would be a tile that
+            # fails to open, while an object with no row is invisible and costs pennies until
+            # the next upload overwrites it.
+            #
+            # A storage failure is 503, not 500. The commonest cause by far is a bucket named
+            # in the environment that does not exist yet — the two stacks deploy separately,
+            # and between them the task is configured for storage it cannot reach. The client
+            # reads 503 as "no remote half", which is device-local behaviour and correct;
+            # a 500 would look like a bug in the app.
+            try:
+                scanstore.put_object(key, data)
+            except Exception as exc:  # noqa: BLE001 - any storage failure degrades the same way
+                raise HTTPException(503, "scan sync isn't available on this server") from exc
+            conn.execute(
+                "INSERT INTO user_scan_files (user_id, scan_id, storage_key, bytes) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(user_id, scan_id) DO UPDATE SET "
+                "storage_key = excluded.storage_key, bytes = excluded.bytes",
+                (uid, sid, key, len(data)),
+            )
+            conn.commit()  # close() rolls back anything uncommitted (db_pg)
+        finally:
+            conn.close()
+
+    # OFF THE EVENT LOOP. The handler has to be `async def` for `request.stream()`, but
+    # everything after the read blocks: the psycopg pool checkout waits up to POOL_TIMEOUT
+    # (90 s) while Aurora Serverless wakes from 0 ACU, and boto3's `put_object` uploads the
+    # whole body synchronously — seconds for a 100 MB scan. Run inline, one student syncing
+    # a large scan froze every other request on this task, health checks included.
+    await run_in_threadpool(_store)
     return {"scan_id": sid, "bytes": len(data)}
 
 
