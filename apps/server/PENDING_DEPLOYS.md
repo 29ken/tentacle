@@ -152,6 +152,20 @@ these five are what a deploy would actually change.
       `GET /v1/health` keeps answering in its usual few ms *while* a ~5 MB .mxl is
       being read on `/v1/score/notes` (was: the loop stalled for the whole inflate).
 
+- [ ] **Imported scores get a note timeline** (branch `library`, commit
+      "library: serve notes for a score kept off disk", 2026-09-05 audit N079) — API
+      image only, no stack or migration. `GET /library/user/{ext_id}/notes` always
+      404'd: the handler needs `provider.musicxml_path()`, and the `user` provider
+      keeps its scores in Postgres, so it returns None for every import. Play-along,
+      live grading, the Listen part picker and the practice-this-bar drill all read
+      that route, so an imported or teacher-assigned MusicXML rendered fine and was
+      unplayable. It now falls back to `provider.musicxml()` through a temp file, the
+      way `POST /score/notes` already does with an upload.
+      *Verify:* import a MusicXML (`POST /v1/library/import`), then
+      `GET /v1/library/user/<ext_id>/notes` → **200** with a populated `notes` array
+      and a non-empty `parts` (today: 404 `score file not found`); catalogue scores
+      (`/v1/library/pdmx/<id>/notes`) are unchanged.
+
 ### Can't tell from git — confirm, don't guess
 
 Stacks, migrations and task config leave no trace in the image's commit history.

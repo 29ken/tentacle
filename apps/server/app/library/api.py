@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
@@ -18,6 +19,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from ..scoring.score_pipeline import (
+    clear_parsed_score_cache,
     get_meter,
     get_repeat_segments,
     get_tempo_bpm,
@@ -960,20 +962,46 @@ def get_notes(
     graded against, and a realized trill would demand every note of it be played.
     """
     provider = _provider_or_404(source)
-    path = provider.musicxml_path(f"{source}:{ext_id}")
-    if path is None:
+    uid = f"{source}:{ext_id}"
+    path = provider.musicxml_path(uid)
+    if path is not None:
+        return _timeline(str(path), part, ornaments)
+    # A provider whose scores are not files. User imports live in Postgres
+    # (providers/user.py returns None here), so every one of them 404'd — and this
+    # endpoint is what play-along, live grading, the Listen part picker and the
+    # practice-this-bar drill all read, so the whole import feature was unplayable
+    # while /musicxml served the notation fine. The pipeline helpers take a path, so
+    # materialise the body first, exactly as POST /score/notes does with an upload.
+    try:
+        xml = provider.musicxml(uid)
+    except FileNotFoundError:
         raise HTTPException(404, "score file not found")
-    parts = list_parts(str(path))
-    part_index = part if (part is not None and 0 <= part < len(parts)) else solo_part_index(str(path))
-    beats_per_measure, pickup_beats = get_meter(str(path))
+    fd, tmp = tempfile.mkstemp(suffix=".musicxml")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(xml)
+    try:
+        return _timeline(tmp, part, ornaments)
+    finally:
+        # The temp path is unique per request, so the parse memo can never be reused —
+        # drop it rather than pinning a whole Score per import for the process's life.
+        clear_parsed_score_cache()
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def _timeline(path: str, part: int | None, ornaments: bool) -> dict:
+    """The notes + tempo payload for one MusicXML file. One body, two ways in."""
+    parts = list_parts(path)
+    part_index = part if (part is not None and 0 <= part < len(parts)) else solo_part_index(path)
+    beats_per_measure, pickup_beats = get_meter(path)
     return {
-        "tempo_bpm": get_tempo_bpm(str(path)),
+        "tempo_bpm": get_tempo_bpm(path),
         # Mid-piece tempo changes as [beat, bpm] (empty = single tempo throughout).
-        "tempo_changes": get_tempo_map(str(path)),
+        "tempo_changes": get_tempo_map(path),
         "beats_per_measure": beats_per_measure,
         "pickup_beats": pickup_beats,
         # Performance order for repeats/endings (empty = play straight through).
-        "repeats": get_repeat_segments(str(path)),
+        "repeats": get_repeat_segments(path),
         # Selectable instrument parts + the one these notes are from.
         "parts": parts,
         "part_index": part_index,
@@ -981,7 +1009,7 @@ def get_notes(
         "notes": [
             asdict(n)
             for n in parse_score(
-                str(path),
+                path,
                 annotate_expressive=True,
                 part_index=part_index,
                 ornaments=ornaments,
