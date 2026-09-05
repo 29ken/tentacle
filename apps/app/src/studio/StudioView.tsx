@@ -5,7 +5,7 @@ import { useStudioSession } from "../state/useStudioSession.ts";
 import { useStudioRoom } from "../state/useStudioPresence.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useLessonsEnabled } from "../state/useLessonsEnabled.ts";
-import { usePracticeSet, type PracticeStep } from "../state/usePracticeSet.ts";
+import { stepReady, usePracticeSet, type PracticeStep } from "../state/usePracticeSet.ts";
 import { useDailyProgress } from "../state/useDailyProgress.ts";
 import { dayOf, groupByPiece, streakDays, type PieceGroup } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
@@ -148,7 +148,7 @@ export function StudioView(props: StudioViewProps) {
   // router (onStartStep); without it we fall back to the practice-set screen,
   // which is also where a piece step with no music chosen has to go.
   const startStep = (step: PracticeStep) => {
-    if (step.kind === "piece" && (!step.pieceXml || !props.onStartStep)) {
+    if (step.kind === "piece" && (!stepReady(step) || !props.onStartStep)) {
       return props.onOpenPracticeSet();
     }
     setActiveTool(STEP_TOOL[step.kind]);

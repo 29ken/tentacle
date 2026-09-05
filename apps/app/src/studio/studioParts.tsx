@@ -12,7 +12,7 @@ import type { CSSProperties } from "react";
 import { CheckIcon, PlayIcon } from "../ui/icons.tsx";
 import { StreakFlame } from "../quests/widgets.tsx";
 import { stepIcon, type Tool } from "./studioTools.tsx";
-import { stepTitle, type PracticeStep } from "../state/usePracticeSet.ts";
+import { stepReady, stepTitle, type PracticeStep } from "../state/usePracticeSet.ts";
 import type { StudioRoomState } from "../api/community.ts";
 import type { StudioSession } from "../state/useStudioSession.ts";
 import type { StudioVisibility } from "../state/studioTime.ts";
@@ -123,8 +123,10 @@ export function stepSub(step: PracticeStep): string {
   if (step.kind === "tuning") return "Tune your strings to pitch";
   if (step.kind === "warmup") return "Clean, even tone on open strings";
   if (step.kind === "scales") return "Graded scales & arpeggios";
-  if (!step.pieceXml) return "Pick your music first";
-  return stepTitle(step) === step.pieceTitle ? "Graded play-along" : (step.pieceTitle ?? "Your piece");
+  if (!stepReady(step)) return "Pick your music first";
+  // A scan has no notation behind it, so it opens in the reader, not the grader.
+  const activity = step.piece?.kind === "pdf" ? "Read in the sheet reader" : "Graded play-along";
+  return stepTitle(step) === step.pieceTitle ? activity : (step.pieceTitle ?? "Your piece");
 }
 
 /** What the end of the set is worth, stated from what's actually on record: the
