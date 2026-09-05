@@ -9,6 +9,7 @@ import {
 } from "../state/usePracticeSet.ts";
 import { useDailyProgress } from "../state/useDailyProgress.ts";
 import {
+  BookIcon,
   CheckIcon,
   ChevronRightIcon,
   PlayIcon,
@@ -45,6 +46,12 @@ const STEP_HUE: Record<StepKind, string> = {
   scales: "pink",
   piece: "blue",
 };
+
+/** A scan-backed piece step is READ, not played, so it doesn't wear the play
+ *  triangle — the row's icon has to agree with what tapping it does. */
+function stepIcon(step: PracticeStep): ReactNode {
+  return step.kind === "piece" && step.piece?.kind === "pdf" ? <BookIcon /> : STEP_ICON[step.kind];
+}
 
 function stepSub(step: PracticeStep): string {
   if (step.kind === "tuning") return "Tune your strings to pitch";
@@ -372,7 +379,7 @@ function StartList({
             >
               <span className="practice-row-no mono">{i + 1}</span>
               <span className={`practice-row-icon hue-${STEP_HUE[step.kind]}`} aria-hidden="true">
-                {STEP_ICON[step.kind]}
+                {stepIcon(step)}
               </span>
               <span className="practice-row-text">
                 <span className="practice-row-title">
@@ -504,7 +511,7 @@ function EditList({
               −
             </button>
             <span className={`practice-row-icon hue-${STEP_HUE[step.kind]}`} aria-hidden="true">
-              {STEP_ICON[step.kind]}
+              {stepIcon(step)}
             </span>
             <span className="practice-edit-text">
               {renaming === step.id ? (
