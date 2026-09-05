@@ -343,6 +343,23 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       `/classrooms/{c}/members/{u}/approve` as them → **403** "only a teacher account
       can approve a student — ask the class owner"; the owner's approve still **200**.
 
+- [ ] **The multipart turn-in's numbers are bounded** (branch `community`, commit
+      "community: bound the turn-in's numeric form fields", 2026-09-04 audit N073) —
+      API image only, no stack or migration. `POST
+      /classrooms/{c}/assignments/{a}/submissions` took `duration_s`, `notes_hit` and
+      `notes_total` as bare `Form(None)`, while the JSON twin of the same columns
+      (`AssignmentRunIn`) has always had `ge`/`le`. So any student could turn in
+      `duration_s=inf`, get a 200, and make every teacher's `GET .../progress` 500 for
+      ever — `ValueError: Out of range float values are not JSON compliant` out of
+      JSONResponse — with no route to delete a single take. The form now carries the
+      same bounds (and `max_length` on the two piece strings).
+      **This does not repair a row already stored.** If any live class has a poisoned
+      take, find it with `SELECT id, assignment_id, user_id, duration_s FROM
+      assignment_runs WHERE duration_s <> duration_s OR duration_s > 36000` and null
+      the column.
+      *Verify:* POST a take with `duration_s=inf` → **422** (was **200**), and that
+      assignment's `/progress` still **200**.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **About to work the list?** Re-derive it first — `curl /v1/health` for the sha,

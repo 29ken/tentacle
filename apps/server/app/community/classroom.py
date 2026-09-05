@@ -949,11 +949,15 @@ def submit_assignment_take(
     assignment_id: int,
     audio: UploadFile = File(...),
     score: float | None = Form(None),
-    notes_hit: int | None = Form(None),
-    notes_total: int | None = Form(None),
-    duration_s: float | None = Form(None),
-    piece_source: str | None = Form(None),
-    piece_ext_id: str | None = Form(None),
+    # Same bounds as AssignmentRunIn — these write the same columns, and a bare
+    # Form took inf/nan happily. One stored inf then made the teacher's progress
+    # roster 500 for ever ("Out of range float values are not JSON compliant"),
+    # with no route to delete the take that did it.
+    notes_hit: int | None = Form(None, ge=0, le=100_000),
+    notes_total: int | None = Form(None, ge=0, le=100_000),
+    duration_s: float | None = Form(None, ge=0, le=36_000),
+    piece_source: str | None = Form(None, max_length=40),
+    piece_ext_id: str | None = Form(None, max_length=200),
     user: sqlite3.Row = Depends(classroom_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:

@@ -2404,6 +2404,33 @@ def test_turning_in_a_take_stores_recording_with_its_grade(client):
     assert audio.headers["content-type"].startswith("audio/webm")
 
 
+def test_a_take_cannot_carry_a_non_finite_duration(client):
+    """One `duration_s=inf` in the run log made the teacher's progress roster 500
+    for ever — "Out of range float values are not JSON compliant" out of
+    JSONResponse — and there is no route to delete a single take. The multipart
+    form now carries the same bounds as AssignmentRunIn, which is what the JSON
+    twin of this route has always had."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+    aid = _piece_assignment(client, auth_t, cid)
+
+    for bad in ("inf", "-inf", "nan", "1e400", "-1"):
+        r = _take(client, cid, aid, auth_s, duration_s=bad)
+        assert r.status_code == 422, f"duration_s={bad} was accepted: {r.text}"
+    for bad in ("inf", "-1", "999999999"):
+        assert _take(client, cid, aid, auth_s, notes_hit=bad).status_code == 422
+
+    # A real take still lands, and the roster the teacher opens still renders.
+    assert _take(client, cid, aid, auth_s, duration_s=91.5).status_code == 200
+    assert client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t
+    ).status_code == 200
+
+
 def test_only_the_teacher_and_the_owner_can_hear_a_take(client):
     """A submitted recording is a student's playing: their teacher can hear it,
     they can hear their own, and a classmate cannot."""
