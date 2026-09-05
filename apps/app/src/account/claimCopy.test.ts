@@ -15,6 +15,14 @@ describe("describeClaim", () => {
     expect(describeClaim(1, 1)).toBe("1 minute of practice and 1 recording");
   });
 
+  it("names the markings and the scans, which the answer also moves or deletes", () => {
+    expect(describeClaim(0, 0, 2, 0)).toBe("2 marked-up scores");
+    expect(describeClaim(0, 0, 0, 1)).toBe("1 imported score");
+    expect(describeClaim(42, 3, 2, 4)).toBe(
+      "42 minutes of practice, 2 marked-up scores, 4 imported scores and 3 recordings",
+    );
+  });
+
   it("is blank rather than broken when there is nothing (unreachable in app)", () => {
     expect(describeClaim(0, 0)).toBe("");
   });

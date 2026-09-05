@@ -10,6 +10,10 @@
  * XP at the pile's maximum, and then synced up to the server as theirs, where it
  * reaches the leaderboard, the daily goal and a teacher's gradebook.
  *
+ * The pile is not only minutes and takes: the markings drawn on a part and the
+ * scans imported onto the device ride along with it, and are named here for the
+ * same reason — the answer either hands them to this account or deletes them.
+ *
  * So when the anonymous bucket holds real practice, accountScope holds the merge
  * and raises a claim instead. This asks it. Answering keeps the merge (the phone
  * case, and the whole point of "practise first, sign up later") or drops it.
@@ -41,8 +45,8 @@ export function ClaimAnonPrompt() {
       <div style={card}>
         <strong style={{ fontSize: "1.15rem" }}>Is this your practice?</strong>
         <p className="hint" style={{ margin: "10px 0 0" }}>
-          {describeClaim(claim.minutes, claim.takes)} happened on this device while no
-          one was signed in.
+          {describeClaim(claim.minutes, claim.takes, claim.marked, claim.scans)} happened on
+          this device while no one was signed in.
           {username ? ` Add it to @${username}?` : " Add it to your account?"}
         </p>
         <button

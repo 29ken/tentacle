@@ -27,7 +27,10 @@
  *     practice, absorption now PAUSES and asks — pendingClaim() surfaces the
  *     question and resolveClaim() merges or drops it (account/ClaimAnonPrompt).
  *     A bucket with nothing worth claiming still absorbs silently, so the
- *     ordinary phone sign-in is unchanged.
+ *     ordinary phone sign-in is unchanged. "Real practice" is not only minutes
+ *     and takes: the marks drawn on a score and the scans imported onto the
+ *     device are a student's work too, and a claim that could not see them
+ *     absorbed — or, answered "no", destroyed — them without a word.
  *   • Sign-out switches back to the (now empty) anonymous scope AND purges the
  *     account's on-device buckets (useCommunityAuth.signOut calls clearAccount).
  *     The server backup (usePracticeSync) is the source of truth and restores
@@ -139,6 +142,16 @@ export interface AnonClaim {
   minutes: number;
   /** Recorded takes graded while signed out. */
   takes: number;
+  /** Scores written on — fingerings, bowings, a teacher's corrections — while signed
+   *  out (library/annot). They are a student's work as much as their practice is, and
+   *  a bucket holding nothing else used to absorb without a word. */
+  marked: number;
+  /** Scans imported onto the device while signed out, with the practice audio and
+   *  bookmarks that hang off them. Their keys are content hashes rather than scopes
+   *  (library/purgeLibrary.ts), so they are not moved by a claim — but they ARE handed
+   *  to whoever signs in, and uploaded to that account's shelf, so the question has to
+   *  name them. */
+  scans: number;
 }
 
 /** What each personal-data store plugs into the scope manager. */
@@ -317,15 +330,16 @@ export function createScopeManager(storage: ScopedStorage | null): ScopeManager 
    *  there is nothing worth stopping to ask about, which is the common case on a
    *  personal phone (sign in at the Welcome screen, bucket empty). */
   const readClaim = (): AnonClaim | null => {
-    let minutes = 0;
-    let takes = 0;
+    const total: AnonClaim = { minutes: 0, takes: 0, marked: 0, scans: 0 };
     for (const s of stores) {
       const part = s.anonClaim?.(get);
       if (!part) continue;
-      minutes += part.minutes ?? 0;
-      takes += part.takes ?? 0;
+      total.minutes += part.minutes ?? 0;
+      total.takes += part.takes ?? 0;
+      total.marked += part.marked ?? 0;
+      total.scans += part.scans ?? 0;
     }
-    return minutes > 0 || takes > 0 ? { minutes, takes } : null;
+    return total.minutes || total.takes || total.marked || total.scans ? total : null;
   };
 
   const dropClaim = (): void => {

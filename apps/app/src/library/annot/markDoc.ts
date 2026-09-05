@@ -1069,6 +1069,19 @@ export const useAnnot = create<AnnotState>((set, get) => {
 accountScope.register({
   reload: () => useAnnot.getState().rescope(),
   absorbAnon: () => adoptMarks(null, accountScope.owner()),
+  /**
+   * Marks are part of the anonymous pile too, and they used to ride the claim UNNAMED.
+   * A bucket holding nothing but annotations counted as "nothing worth asking about", so
+   * it absorbed silently into whoever signed in next — one student's fingerings adopted
+   * into another's account and uploaded there on the first edit — and when a prompt did
+   * appear it talked only about minutes and takes, so "no, it isn't" erased markings the
+   * question had never mentioned. Counting the documents makes it stop and say so.
+   */
+  anonClaim: () => {
+    const store = liveKeyStore();
+    const marked = store ? scoreIdsOf(store.keys(), null).length : 0;
+    return marked ? { marked } : null;
+  },
   discardAnon: () => {
     forgetPending(null); // disowned on purpose: nothing left to protect them from
     purgeMarks(null);
