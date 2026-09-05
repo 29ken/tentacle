@@ -696,12 +696,15 @@ export function PlayAlong({
       // number is THE number, and the live one shrinks to "quick score N, refined to M".
       supersededBy={fullReport ? fullReport.overall_score : null}
       // Same condition as the "Get full report" button below — while that button is on
-      // offer, the live number is explicitly provisional.
+      // offer, the live number is explicitly provisional. A bar-range slice is excluded:
+      // the server grades the whole piece, so its number would replace this slice's with
+      // one that counts every unplayed bar as missing (see the button's gate).
       refinable={Boolean(
         live.phase === "done" &&
           live.recordingUrl &&
           (target || analyzeScoreFile) &&
-          serverGradesPlayedPart,
+          serverGradesPlayedPart &&
+          !play?.sliceTag,
       )}
       controls={
         <>
@@ -971,6 +974,7 @@ export function PlayAlong({
             live.recordingUrl &&
             (target || analyzeScoreFile) &&
             serverGradesPlayedPart &&
+            !play?.sliceTag &&
             !fullReport && (
               <div className="row" style={{ marginTop: 8, gap: 8, alignItems: "center" }}>
                 <button className="tonal" onClick={() => void getFullReport()} disabled={reportBusy}>
@@ -982,6 +986,21 @@ export function PlayAlong({
                   {live.partial && " Stopped early — only the notes you played are graded."}
                 </span>
               </div>
+            )}
+          {/* The server deep report has no bar-range parameter — it grades the whole
+              piece — so it's withheld for a section take, which would otherwise be
+              graded against every unplayed bar and count them all as missing, then
+              REPLACE this slice's history score with that far lower number. The
+              on-device live score above already graded just the bars played. */}
+          {live.phase === "done" &&
+            live.recordingUrl &&
+            (target || analyzeScoreFile) &&
+            serverGradesPlayedPart &&
+            play?.sliceTag &&
+            !fullReport && (
+              <span className="hint" style={{ display: "block", marginTop: 8 }}>
+                The full server report grades the whole piece — clear the section first.
+              </span>
             )}
           {/* The server deep report has no part parameter — it grades the default
               soloist — so it's withheld while a NON-default part is played. The
