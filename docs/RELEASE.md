@@ -20,7 +20,24 @@ build. Each line says what, why, and where. Tick them in the release PR.
       live and `GET /v1/health` reports the `sha` of `main`.
 - [ ] **CORS** — `TENTACLE_CORS_ORIGINS` on the ECS task lists only the app's origins
       (the code fails closed to `capacitor://localhost` etc. if unset).
-- [ ] **`/support` page exists** at the URL the in-app funding note links to — it opens
-      in Safari today to a page that has not been created.
+- [ ] **Marketing site published** — `apps/site/` (index, privacy.html, terms.html,
+      support.html) is written, but the folder has never been deployed: the zone is on
+      Cloudflare and `api.jointentacle.com` resolves, yet the apex and `www` carry no
+      A/AAAA record, so every jointentacle.com page fails at the DNS lookup (checked
+      again 2026-09-05 — `dig +short jointentacle.com A` returns nothing). Three
+      things are dead until it is: the in-app funding note's `/support` link, the
+      Terms/Privacy links under the three consent checkboxes, and the Privacy Policy +
+      Support URLs App Store Connect is given. Fix: publish the folder and attach the
+      apex + `www` custom domains — `apps/site/DEPLOY.md` steps 1–2, which run against
+      Ken's Cloudflare account and cannot be done from the repo — then confirm
+      `/privacy.html`, `/terms.html`, `/support.html` and the pretty `/support` the app
+      links to all return 200.
+- [ ] **Legal copy reviewed** — privacy.html, terms.html and support.html each still
+      carry a visible "TEMPLATE — replace with reviewed legal copy before launch"
+      banner, and privacy.html's own text concedes that deletion does not reach the
+      transcription/AI processors (Gladia, Gemini/Claude) until there is a
+      data-processing agreement with each. The sign-up form, the birth-year step after
+      a Google sign-in and the retro age gate all now link to these pages, so whatever
+      stands there is what a user — or a child — agreed to.
 - [ ] **Privacy** — App Store privacy labels and the school DPA (open items from the
       2026-08-26 audit) are done.

@@ -42,6 +42,7 @@ import {
   firebaseSignInWithGoogleIdToken,
 } from "../state/firebaseAuth.ts";
 import { ProfileSetup } from "./ProfileSetup.tsx";
+import { LegalLinks } from "../ui/legalLinks.tsx";
 import { Logo } from "../ui/Logo.tsx";
 import { canStore } from "../state/canStore.ts";
 
@@ -810,21 +811,24 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                 <p className="hint-inline">Those don't match yet.</p>
               )}
               {mode === "join" && step === 2 && (
-                <label
-                  className="hint"
-                  style={{ display: "flex", alignItems: "flex-start", gap: 8, lineHeight: 1.35 }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={acceptedTerms}
-                    onChange={(e) => setAcceptedTerms(e.target.checked)}
-                    style={{ marginTop: 3, flex: "0 0 auto" }}
-                  />
-                  <span>
-                    I agree to the Terms of Use and Privacy Policy, and to post nothing
-                    objectionable or abusive.
-                  </span>
-                </label>
+                <>
+                  <label
+                    className="hint"
+                    style={{ display: "flex", alignItems: "flex-start", gap: 8, lineHeight: 1.35 }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={acceptedTerms}
+                      onChange={(e) => setAcceptedTerms(e.target.checked)}
+                      style={{ marginTop: 3, flex: "0 0 auto" }}
+                    />
+                    <span>
+                      I agree to the Terms of Use and Privacy Policy, and to post nothing
+                      objectionable or abusive.
+                    </span>
+                  </label>
+                  <LegalLinks />
+                </>
               )}
               {FIREBASE && mode === "login" && (
                 <button
@@ -968,6 +972,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                   objectionable or abusive.
                 </span>
               </label>
+              <LegalLinks />
               <button
                 type="submit"
                 className="primary welcome-cta"
