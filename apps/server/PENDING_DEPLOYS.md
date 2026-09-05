@@ -164,6 +164,20 @@ these five are what a deploy would actually change.
       *Verify:* `GET /v1/health` sha matches this commit or later; a normal
       `POST /v1/analyze` still returns a score, and the task's memory stays flat
       (no multi-GB spike) under an M4A whose declared rate is absurd.
+- [ ] **Notes: bound ornament realization before the span check** (branch
+      `karaoke`, commit "karaoke: reject oversized ornaments before realizing",
+      2026-09-05 audit) — API image only, no stack or migration. `?ornaments=true`
+      realizes trills/turns via music21, which builds duration/quarterLength Note
+      objects — so a catalog score (PDMX/TheSession) with a trill on a note of huge
+      quarterLength, or a near-zero MetronomeMark, allocated billions of objects
+      before the end-of-parse span check could reject it → OOM. The parse now rejects
+      an out-of-range note timing at the top of the note loop (before realizing),
+      clamps the pacing tempo to 20–400 bpm, and caps one ornament at 512 notes. No
+      change to a real score's note stream; grading is unaffected (it never realizes).
+      *Verify:* `GET /v1/health` sha matches this commit or later; a normal
+      `GET /v1/scores/<piece with a trill>/notes?ornaments=true` still spells the
+      trill out, and a crafted score with a giant-duration trill returns 400
+      ("couldn't read that score") fast instead of spiking memory.
 
 ### Can't tell from git — confirm, don't guess
 
