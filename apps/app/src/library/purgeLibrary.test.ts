@@ -11,8 +11,9 @@ describe("libraryKeysToPurge", () => {
       "tentacle.marks.abc123",
       "tentacle.pageplan.abc123",
       "tentacle.library.serverDocs.v1:ken",
+      "tentacle.reader.session.v1",
     ]);
-    expect(swept).toHaveLength(7);
+    expect(swept).toHaveLength(8);
   });
 
   it("spares a mark document the account never acknowledged", () => {

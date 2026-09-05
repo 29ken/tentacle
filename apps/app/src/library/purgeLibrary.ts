@@ -33,6 +33,7 @@ import { bookmarkKey, useBookmarks } from "./bookmarks.ts";
 import { serverDocsKey } from "./libraryCache.ts";
 import { planKey } from "./reader/pagePlan.ts";
 import { clearAllRecordingAudio } from "./recordingAudio.ts";
+import { DIAG_DIR, READER_SESSION_KEY } from "./readerForensics.ts";
 import { recordingsKey, useRecordings } from "./recordings.ts";
 import { useImports } from "../state/useImports.ts";
 import { purgeSharedInbox } from "../state/useSharedImport.ts";
@@ -62,6 +63,9 @@ const PURGE_PREFIXES = [
 const PURGE_KEYS = [
   "tentacle.imports", // useImports LIST_KEY
   "tentacle.pagecache.index", // pageStore INDEX_KEY
+  // The reader's live crash marker. Left behind, the next student's first open reads it
+  // and is shown a banner naming the previous student's document (readerForensics.ts).
+  READER_SESSION_KEY,
 ];
 
 /**
@@ -111,6 +115,10 @@ export async function purgeLocalLibrary(): Promise<void> {
   await purgeAllMarkFiles();
   await rmdir("tentacle-pages", Directory.LibraryNoCloud); // rendered pages (pageStore FS_FOLDER)
   await rmdir("tentacle-covers", Directory.LibraryNoCloud); // board covers (covers FS_FOLDER)
+  // The durable half of the crash forensics: every detected reader kill, with the document's
+  // title and its import id. Diagnostic value only while the person who hit it is still the
+  // person using the device — after that it is a record of what the last student read.
+  await rmdir(DIAG_DIR, Directory.Data);
   try {
     await caches.delete("tentacle-imports-v1"); // web pin bucket (useImports CACHE)
     await caches.delete("tentacle-covers-v1"); // web cover bucket (covers CACHE)
