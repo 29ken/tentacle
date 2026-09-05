@@ -50,6 +50,8 @@ import { GrowthTimelineView } from "./account/GrowthTimelineView.tsx";
 import { BottomNav, type RootTab } from "./ui/BottomNav.tsx";
 import { PreviewPanel } from "./ui/PreviewPanel.tsx";
 import { useDailyProgress } from "./state/useDailyProgress.ts";
+import { useImports } from "./state/useImports.ts";
+import { useReaderSession } from "./state/useReaderSession.ts";
 import { useGamificationEngine } from "./state/useGamification.ts";
 import { useCommunityAuth } from "./state/useCommunityAuth.ts";
 import { useFeedEnabled } from "./state/useFeedEnabled.ts";
@@ -695,10 +697,38 @@ export function App() {
       runningStepId.current = step.id;
       return push("scales");
     }
-    if (step.kind === "piece" && step.pieceXml) {
+    if (step.kind !== "piece") return;
+    // Music uploaded straight into the step — the original path, and the only
+    // one that carries its own bytes.
+    if (step.pieceXml) {
       runningStepId.current = step.id;
       setPendingPiece(step.pieceXml, step.pieceTitle ?? "Your piece");
-      push("play");
+      return push("play");
+    }
+    const ref = step.piece;
+    if (!ref) return;
+    if (ref.kind === "score" && ref.score) {
+      // A library piece opens through the same door as picking it out of the
+      // Library by hand — including a generated fundamentals sheet, which
+      // playScore sends to the scales screen because it has no server timeline.
+      runningStepId.current = step.id;
+      return playScore(ref.score, "live");
+    }
+    if (ref.kind === "pdf" && ref.scanId) {
+      const scan = useImports.getState().list.find((i) => i.id === ref.scanId);
+      // The file lives on the device that imported it. Nothing to open here, so
+      // land in the Library where the piece can be fetched onto this one.
+      if (!scan) return selectTab("library");
+      // A scan is READ, not graded: there is no mic session, no take and no
+      // timeline, so no "the activity genuinely began" event exists for the
+      // reader to report. Opening the piece is the whole activity, so that is
+      // what checks the step off — the one place the practice set departs from
+      // "opening a step and backing out doesn't count", because for a scan
+      // there would otherwise be no way to finish the step at all.
+      runningStepId.current = step.id;
+      useReaderSession.getState().openReader(scan);
+      selectTab("library");
+      markRunningStepDone();
     }
   };
 

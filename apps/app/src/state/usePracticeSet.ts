@@ -12,6 +12,7 @@
  * localStorage (guarded, same pattern as state/useA4) so the routine sticks.
  */
 import { create } from "zustand";
+import type { LibraryScore } from "../api/client.ts";
 import { accountScope, scopedKey } from "./accountScope.ts";
 import { canStore } from "./canStore.ts";
 
@@ -19,14 +20,48 @@ export type StepKind = "tuning" | "warmup" | "scales" | "piece";
 
 const KINDS: StepKind[] = ["tuning", "warmup", "scales", "piece"];
 
+/**
+ * The music behind a `piece` step when it was chosen from the LIBRARY — a
+ * REFERENCE to the library document, never a copy of it.
+ *
+ * That distinction is the point: the step used to inline the MusicXML it was
+ * given, so a piece renamed, re-downloaded or deleted in the Library left the
+ * routine holding a stale private copy under an old name. Holding the document
+ * key means the step and the Library are the same piece, and the bytes are
+ * fetched the way every other reader fetches them (offline pin first).
+ */
+export interface PieceRef {
+  /** The library document's key — see library/libraryDocs.ts (`pieceKey`,
+   *  `scan:<id>`, `sheet:<id>`). Identity, so the step can be reconciled with
+   *  the library list it came from. */
+  docKey: string;
+  /** score = notation (graded play-along); pdf = a scan, opened in the reader. */
+  kind: "score" | "pdf";
+  /** kind === "score": the row the play screen opens, exactly as the Library
+   *  hands it over — so a step opens through the same door as picking the piece
+   *  out of the Library by hand. */
+  score?: LibraryScore;
+  /** kind === "pdf": the scan's content id (`SavedImport.id`) for the reader. */
+  scanId?: string;
+}
+
 export interface PracticeStep {
   id: string;
   kind: StepKind;
   /** Shown on the home card; user-editable. */
   label: string;
-  /** For a `piece` step: the uploaded MusicXML + its title (absent until added). */
+  /** For a `piece` step: MusicXML uploaded straight from the device. Library
+   *  picks use `piece` instead — see PieceRef for why they are not inlined. */
   pieceXml?: string;
   pieceTitle?: string;
+  /** For a `piece` step filled from the library: which document it points at. */
+  piece?: PieceRef;
+}
+
+/** Is this step ready to start? Only a `piece` step can be unready — with no
+ *  music attached there is nothing to open. Both ways of attaching it count. */
+export function stepReady(step: PracticeStep): boolean {
+  return step.kind !== "piece" || Boolean(step.pieceXml || step.piece);
 }
 
 // v2 added the leading `tuning` step. Routines saved under v1 are migrated once
@@ -124,8 +159,10 @@ interface PracticeSetState {
   removeStep: (id: string) => void;
   moveStep: (id: string, dir: -1 | 1) => void;
   renameStep: (id: string, label: string) => void;
-  /** Attach (or replace) the uploaded MusicXML on a `piece` step. */
+  /** Attach (or replace) MusicXML uploaded from the device on a `piece` step. */
   setPiece: (id: string, xml: string, title: string) => void;
+  /** Point a `piece` step at a library document (notation or a scan). */
+  setPieceDoc: (id: string, ref: PieceRef, title: string) => void;
   resetToDefault: () => void;
 }
 
@@ -160,7 +197,21 @@ export const usePracticeSet = create<PracticeSetState>((set) => {
       set((st) => commit(st.steps.map((s) => (s.id === id ? { ...s, label } : s)))),
     setPiece: (id, xml, title) =>
       set((st) =>
-        commit(st.steps.map((s) => (s.id === id ? { ...s, pieceXml: xml, pieceTitle: title } : s))),
+        commit(
+          // The two ways of attaching music are exclusive — a re-pick must drop
+          // the previous one, or a step would keep opening the piece it replaced.
+          st.steps.map((s) =>
+            s.id === id ? { ...s, pieceXml: xml, pieceTitle: title, piece: undefined } : s,
+          ),
+        ),
+      ),
+    setPieceDoc: (id, ref, title) =>
+      set((st) =>
+        commit(
+          st.steps.map((s) =>
+            s.id === id ? { ...s, piece: ref, pieceTitle: title, pieceXml: undefined } : s,
+          ),
+        ),
       ),
     resetToDefault: () => set(() => commit(defaultSteps())),
   };
