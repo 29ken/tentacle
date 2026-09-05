@@ -518,7 +518,7 @@ html[data-skin] .segmented {
   display: grid;
   place-items: center;
   background: var(--md-error);
-  color: #fff;
+  color: var(--md-on-error);
   font-size: 10px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;

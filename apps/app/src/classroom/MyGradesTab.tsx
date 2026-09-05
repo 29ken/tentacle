@@ -116,7 +116,7 @@ export function MyGradesTab({ token, classId }: { token: string; classId: number
                   s.tone === "good" && r.score != null
                     ? {
                         background: "var(--accent-community)",
-                        color: "#fff",
+                        color: "var(--on-accent-community)",
                         borderColor: "transparent",
                       }
                     : s.tone === "warn"
