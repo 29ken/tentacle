@@ -16,7 +16,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { recordingUrl, useRecordings, type Recording } from "./recordings.ts";
 import { CloseIcon, PauseIcon, PlayIcon, RecordIcon, StopIcon, TrashIcon } from "../ui/icons.tsx";
-import { usePerformanceRecorder } from "./usePerformanceRecorder.ts";
+import { usePerformanceRecorder, type RecordedTake } from "./usePerformanceRecorder.ts";
 
 function fmtClock(t: number): string {
   if (!isFinite(t) || t < 0) t = 0;
@@ -74,7 +74,10 @@ export function RecordingsPanel({
   onJumpToPage: (page: number) => void;
   onClose: () => void;
 }) {
-  const recorder = usePerformanceRecorder();
+  // The panel's own ✕ is disabled mid-record, but the reader's ✕, Escape, a re-tap of 🎙 and a
+  // route pop all unmount it anyway — and the take exists nowhere else. Save what the recorder
+  // salvages on the way down; the store and IndexedDB outlive this screen.
+  const recorder = usePerformanceRecorder({ onCaptured: (take) => void saveTake(take) });
   const openStore = useRecordings((s) => s.open);
   const addTake = useRecordings((s) => s.add);
   const renameTake = useRecordings((s) => s.rename);
@@ -183,20 +186,24 @@ export function RecordingsPanel({
     setCurrent(t);
   }
 
+  /** File one take against this score. Shared with the recorder's unmount rescue, which runs
+   *  after this component is gone — so it must touch the store, never state. */
+  async function saveTake(take: RecordedTake) {
+    const n = list.filter((r) => !r.imported).length + 1;
+    await addTake(take.blob, {
+      title: `Take ${n}`,
+      durationS: take.durationS,
+      mime: take.mime,
+      page,
+      imported: false,
+    });
+  }
+
   async function onRecordPress() {
     if (recording) {
       setBusy(true);
       const take = await recorder.stop();
-      if (take) {
-        const n = list.filter((r) => !r.imported).length + 1;
-        await addTake(take.blob, {
-          title: `Take ${n}`,
-          durationS: take.durationS,
-          mime: take.mime,
-          page,
-          imported: false,
-        });
-      }
+      if (take) await saveTake(take);
       setBusy(false);
       return;
     }
