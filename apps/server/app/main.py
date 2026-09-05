@@ -550,6 +550,16 @@ async def analyze(
     # low C (65 Hz) or a double-bass E1 (41 Hz) is trackable — violin/viola (and
     # None/unknown) keep the fast default config, so existing grading is unchanged.
     instrument: str | None = Form(None),
+    # The tempo of the metronome this take was played to, when there was one. A live
+    # play-along run is clocked by the app's own click, and the on-device score grades
+    # every onset against exactly that grid — so the deep report must too, or the two
+    # numbers on the same screen answer different questions (a player who rushes sees
+    # the full report "refine" their score upward). Sent ONLY by the live paths, which
+    # know the tempo they clicked at; PlayAlong's is a slider that overrides the file's
+    # own marking, so the score alone cannot supply it. Absent for a plain upload —
+    # no click was playing, and the score's marking is often a default nobody heard —
+    # and there the fitted tempo still grades, exactly as before.
+    click_bpm: float | None = Form(None, gt=20.0, le=400.0),
 ) -> dict:
     """Score a recording against a score from any source.
 
@@ -565,7 +575,7 @@ async def analyze(
     _check_rate_limit(request)
     return await _run_bounded(lambda: _analyze_impl(
         audio, score_id, score, library_source, library_id, tuning_a, expressive,
-        auto_tempo, lead_ms, graded_notes, pitch_engine, level, instrument,
+        auto_tempo, lead_ms, graded_notes, pitch_engine, level, instrument, click_bpm,
     ))
 
 
@@ -583,6 +593,7 @@ def _analyze_impl(
     pitch_engine: str | None,
     level: str | None,
     instrument: str | None = None,
+    click_bpm: float | None = None,
 ) -> dict:
     """The blocking body of POST /analyze — see analyze() for the parameter docs.
 
@@ -690,12 +701,14 @@ def _analyze_impl(
         report = build_report(
             expected, bpm, points, onsets, tuning_a, expressive,
             chord_analyzer=chord_analyzer, bands=bands_for_level(level),
+            grade_bpm=click_bpm,
         )
         # Playback-cursor anchors: the tempo grading used + where sound starts in
         # the ORIGINAL take (untrimmed — the client plays the whole recording back),
         # so the client can sync a cursor to the played-back audio.
         report.tempo_bpm = round(bpm, 2)
         report.score_bpm = round(score_bpm, 2) if score_bpm else None
+        report.timing_bpm = round(click_bpm or bpm, 2)
         report.audio_offset_ms = round(leading_silence_ms(audio_path), 1)
         # Bad-take detection (clipping/too-quiet/empty) + low-coverage warning, so
         # the app can suggest a re-record instead of trusting a meaningless score.
