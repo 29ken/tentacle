@@ -36,16 +36,15 @@ def client(monkeypatch):
     # schema (mirrors conftest's pg_db convention — skip when no DSN is set).
     import os
 
+    from conftest import TEST_PG_SKIP, _wipe_public_schema
+
     dsn = os.environ.get("TENTACLE_TEST_PG")
     if not dsn:
-        pytest.skip("set TENTACLE_TEST_PG to a Postgres DSN to run the student tests")
-    import psycopg
+        pytest.skip(TEST_PG_SKIP)
 
     from app import db_pg
 
-    with psycopg.connect(dsn, autocommit=True) as c:
-        c.execute("DROP SCHEMA IF EXISTS public CASCADE")
-        c.execute("CREATE SCHEMA public")
+    _wipe_public_schema(dsn)  # refuses a DSN that isn't a scratch DB
     db_pg.reset_init_cache()
     monkeypatch.setenv("TENTACLE_COMMUNITY_DB", dsn)
     monkeypatch.setenv("TENTACLE_STUDENT_DB", dsn)

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 'use strict';
 // Tentacle git guardrails — PreToolUse(Bash) hook.
-// Blocks the commits/pushes CLAUDE.md forbids. Fails OPEN on any internal error
-// so it never bricks the Bash tool. Override once with TENTACLE_ALLOW_GIT=1.
+// Blocks the commits/pushes/merges CLAUDE.md forbids. Fails OPEN on any internal
+// error so it never bricks the Bash tool. Override once with TENTACLE_ALLOW_GIT=1.
+// `gh pr merge` is covered too: settings.json pre-approves it, so nothing else would.
 const fs = require('node:fs');
 const { execSync } = require('node:child_process');
 
@@ -23,8 +24,52 @@ try { raw = fs.readFileSync(0, 'utf8'); } catch { process.exit(0); }
 let input;
 try { input = JSON.parse(raw || '{}'); } catch { process.exit(0); }
 const cmd = (input && input.tool_input && input.tool_input.command) || '';
-if (!cmd || !/\bgit\b/.test(cmd)) process.exit(0);
+if (!cmd) process.exit(0);
 if (process.env.TENTACLE_ALLOW_GIT === '1') process.exit(0);
+
+// Shell segments — a rule only ever looks at one command, not the whole line.
+const SEGMENTS = cmd.split(/&&|\|\||;|\|/);
+
+// `gh pr merge` is pre-approved in settings.json, so this hook is the only place
+// CLAUDE.md's merge rules are actually enforced.
+for (const seg of SEGMENTS) {
+  if (!/\bgh\s+pr\s+merge\b/.test(seg)) continue;
+  const bad = [
+    [/\s--admin\b/,                  '--admin bypasses required CI — only merge green'],
+    [/\s(--squash|-s)\b/,            '--squash strands the section branch — merge commits only'],
+    [/\s(--rebase|-r)\b/,            '--rebase rewrites the history — merge commits only'],
+    [/\s(--delete-branch|-d)\b/,     '--delete-branch removes a long-lived section branch'],
+  ].filter(([re]) => re.test(seg)).map(([, why]) => why);
+  if (bad.length) {
+    deny('This `gh pr merge` breaks the merge rules in CLAUDE.md:\n  - ' + bad.join('\n  - ') +
+      '\n\nUse: gh pr merge <n> --merge');
+  }
+  if (!/\s(--merge|-m)\b/.test(seg)) {
+    deny('`gh pr merge` needs an explicit --merge: the history is merge commits, and the\n' +
+      'default is an interactive prompt no agent can answer.\n\nUse: gh pr merge <n> --merge');
+  }
+}
+
+if (!/\bgit\b/.test(cmd)) process.exit(0);
+
+// Global options may sit between `git` and its verb — `git -C <path> push` is still a
+// push. -C/-c and friends take a value; skip it so it isn't mistaken for the verb.
+const GIT_GLOBAL_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path']);
+function gitVerb(seg) {
+  const toks = seg.trim().split(/\s+/);
+  let i = toks.findIndex((t) => t === 'git' || t.endsWith('/git'));
+  if (i === -1) return null;
+  for (i++; i < toks.length; i++) {
+    const t = toks[i];
+    if (!t.startsWith('-')) return { verb: t, rest: toks.slice(i + 1) };
+    if (GIT_GLOBAL_VALUE.has(t)) i++;
+  }
+  return null;
+}
+const VERBS = SEGMENTS.map(gitVerb);
+function runs(verb) {
+  return VERBS.some((v) => v && v.verb === verb);
+}
 
 const FORBIDDEN = [
   [/apps\/server\/_community\/community\.db/, 'community.db is a runtime artifact (commit only on an intentional reseed)'],
@@ -49,9 +94,9 @@ function hits(paths) {
   return [...out];
 }
 
-const isCommit = /\bgit\s+commit\b/.test(cmd);
-const isAdd    = /\bgit\s+add\b/.test(cmd);
-const isPush   = /\bgit\s+push\b/.test(cmd);
+const isCommit = runs('commit');
+const isAdd    = runs('add');
+const isPush   = runs('push');
 
 // Explicit forbidden pathspec typed into the command.
 //   git add <path>            → every arg is a pathspec, scan them all
@@ -102,8 +147,14 @@ if (isCommit) {
 // Push rules: no force-push, never push to main, and never create OR delete a
 // remote branch without permission — add commits to EXISTING branches instead.
 if (isPush) {
-  if (/(--force\b|--force-with-lease|\s-f\b)/.test(cmd)) {
-    deny('Force-push is not allowed — never force-push a shared branch (CLAUDE.md).');
+  // Only the push's OWN flags — `git push origin x && rm -rf tmp` is not a force-push.
+  // `-fu` is as much a force as `-f`, so match the whole short-flag CLUSTER, not a lone
+  // -f. A leading '+' on a refspec is the third form, handled in the loop below.
+  for (const v of VERBS) {
+    if (!v || v.verb !== 'push') continue;
+    if (v.rest.some((t) => /^(--force(-with-lease)?(=.*)?|-[A-Za-z]*f[A-Za-z]*)$/.test(t))) {
+      deny('Force-push is not allowed — never force-push a shared branch (CLAUDE.md).');
+    }
   }
 
   const curBranch = git('symbolic-ref --short HEAD').trim();
@@ -127,10 +178,9 @@ if (isPush) {
 
   // Flags that consume the next token (so it isn't mistaken for a remote/refspec).
   const VALUE_FLAGS = new Set(['-o', '--push-option', '--receive-pack', '--exec', '--repo']);
-  for (const seg of cmd.split(/&&|\|\||;|\|/)) {
-    if (!/\bgit\s+push\b/.test(seg)) continue;
-    const after = seg.trim().split(/\s+/);
-    const rest = after.slice(after.indexOf('push') + 1);
+  for (const v of VERBS) {
+    if (!v || v.verb !== 'push') continue;
+    const rest = v.rest;
     let isDelete = false;
     const positional = [];
     for (let i = 0; i < rest.length; i++) {
@@ -149,6 +199,12 @@ if (isPush) {
     if (refspecs.length === 0) refspecs = curBranch ? [curBranch] : [];
 
     for (const spec of refspecs) {
+      // `git push origin +main` — a leading '+' on the refspec IS --force, and it is the
+      // one form that would otherwise slip past both the flag check and the main rule.
+      if (spec.startsWith('+')) {
+        deny('Force-push is not allowed — a leading "+" on a refspec ("' + spec + '") forces\n' +
+          'the push just as --force does. Never force-push a shared branch (CLAUDE.md).');
+      }
       const clean = spec.replace(/^\+/, '');
       let src = clean, dst = clean;
       if (clean.includes(':')) { const c = clean.split(':'); src = c[0]; dst = c[1]; }
@@ -172,19 +228,19 @@ if (isPush) {
   }
 
   let toMain = false;
-  for (const seg of cmd.split(/&&|\|\||;|\|/)) {
-    if (!/\bgit\s+push\b/.test(seg)) continue;
-    const toks = seg.trim().split(/\s+/);
-    const rest = toks.slice(toks.indexOf('push') + 1);
+  for (const v of VERBS) {
+    if (!v || v.verb !== 'push') continue;
+    const rest = v.rest;
     const positional = rest.filter(t => t && !t.startsWith('-'));   // remote + refspecs
-    // explicit "...main" ref pushed (origin main, HEAD:main, refs/heads/main)
-    if (positional.includes('main') || rest.some(t => /(^|[:/])main$/.test(t))) { toMain = true; break; }
+    // explicit "...main" ref pushed (origin main, HEAD:main, refs/heads/main, +main)
+    if (positional.includes('main') || rest.some(t => /(^|[:+/])main$/.test(t))) { toMain = true; break; }
     // bare push (no explicit branch) while sitting on main → pushes main
     if (positional.length <= 1 && git('symbolic-ref --short HEAD').trim() === 'main') { toMain = true; break; }
   }
   if (toMain) {
-    deny('Never push to main. Push your section branch (git push -u origin <section>) ' +
-      'and let the user open & merge the PR on GitHub.');
+    deny('Never push to main — it moves only through a merged PR. Push your section branch\n' +
+      '(git push -u origin <section>), then: gh pr create --base main --head <section>,\n' +
+      'gh pr checks <n> --watch, gh pr merge <n> --merge once green.');
   }
 }
 

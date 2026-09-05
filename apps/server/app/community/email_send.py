@@ -5,7 +5,8 @@ configure via env. If SMTP isn't configured, the code is *logged* instead of sen
 so local development still works end-to-end (and the API can echo it — see
 ``TENTACLE_EMAIL_DEV_ECHO`` in the community API).
 
-Env (all optional; unset host ⇒ "not configured", codes are logged not delivered):
+Env (all optional; unset host ⇒ "not configured" — nothing is delivered, and the code
+itself is logged only when TENTACLE_EMAIL_DEV_ECHO is on):
   TENTACLE_SMTP_HOST      SMTP server host. Set this in production to actually send.
   TENTACLE_SMTP_PORT      Default 587.
   TENTACLE_SMTP_USER      Username (often the full from-address / an API-key user).
@@ -71,9 +72,18 @@ def send_verification_email(to_email: str, code: str) -> bool:
     )
 
     if not smtp_configured():
-        # No mail server wired up (local/dev). Don't fail the sign-up — log the code
-        # so the flow is testable, and let the caller optionally echo it in dev.
-        log.info("[email] (SMTP not configured) verification code for %s: %s", to_email, code)
+        # No mail server wired up. Don't fail the sign-up — the account exists and the
+        # user can hit "resend". But log the CODE only when the dev echo is on: the
+        # hosted task injects no SMTP config at all (infra/aws/ecs.yaml), and _setup_logging
+        # puts the `tentacle` logger at INFO on a stream handler that awslogs ships to
+        # CloudWatch — so this line otherwise writes a live verification code next to a
+        # child's email address where anyone with log access can take over the account it
+        # belongs to. TENTACLE_EMAIL_DEV_ECHO is the same switch that returns `dev_code`
+        # in the API response, so local development is unaffected.
+        if _bool_env("TENTACLE_EMAIL_DEV_ECHO", False):
+            log.info("[email] (SMTP not configured) verification code for %s: %s", to_email, code)
+        else:
+            log.warning("[email] SMTP is not configured — verification code for %s NOT sent", to_email)
         return False
 
     msg = EmailMessage()

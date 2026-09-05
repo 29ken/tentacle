@@ -44,11 +44,46 @@ if [ ! -f _library/library_curated.db ]; then
 fi
 cp -f _library/library_curated.db seed_catalog.db
 
+# --- provenance: the stamp has to describe what is actually in the image ---
+# /health reports this sha and PENDING_DEPLOYS.md derives "what's not live yet" from
+# `git log <sha>..origin/main`, so a stamp that reads clean-and-on-main when it isn't
+# is wrong exactly when someone is relying on it.
+
+# `git status --porcelain`, not `git diff`: `git diff` only sees TRACKED changes, but
+# `COPY . .` bakes untracked files (a scratch module, a half-finished fix) into the
+# image just the same. Ignored paths (_library, seed_catalog.db, .env, .venv) don't
+# show up here, so a normal build is still clean.
+if [ -n "$(git status --porcelain -- .)" ]; then
+  echo "==> WARNING: apps/server is not clean — these go into the image:"
+  git status --porcelain -- . | sed 's/^/      /'
+  DIRTY="-dirty"
+else
+  DIRTY=""
+fi
+GIT_SHA="$(git rev-parse HEAD)$DIRTY"
+
+# And the commit has to be ON origin/main, or the pending list computed from it omits
+# whatever this build carries. Override for a deliberate off-main build.
+git fetch -q origin main 2>/dev/null || echo "==> (couldn't reach origin — ancestry unchecked)"
+if git rev-parse -q --verify origin/main >/dev/null; then
+  AHEAD="$(git rev-list --count origin/main..HEAD)"
+  BEHIND="$(git rev-list --count HEAD..origin/main)"
+  echo "==> building $(git rev-parse --abbrev-ref HEAD) @ $GIT_SHA ($AHEAD ahead / $BEHIND behind origin/main)"
+  if ! git merge-base --is-ancestor HEAD origin/main; then
+    if [ "${TENTACLE_DEPLOY_ANY_COMMIT:-0}" = "1" ]; then
+      echo "==> WARNING: HEAD is not on origin/main — PENDING_DEPLOYS.md's list will be wrong."
+    else
+      echo "FATAL: HEAD is not on origin/main ($AHEAD commit(s) main does not have)."
+      echo "       PENDING_DEPLOYS.md works out what is live from this sha, so deploying"
+      echo "       a commit that never reached main makes that list silently wrong."
+      echo "       Merge the PR first, then:  git switch main && git pull --ff-only"
+      echo "       (deliberate off-main build: re-run with TENTACLE_DEPLOY_ANY_COMMIT=1)"
+      exit 1
+    fi
+  fi
+fi
+
 echo "==> building image (linux/arm64, matches the Fargate task)…"
-# Stamp the image with the commit it was built from — /health reports it, and
-# PENDING_DEPLOYS.md derives "what's not live yet" from it. Mark dirty builds so
-# a deploy from an unclean tree can't masquerade as exactly that commit.
-GIT_SHA="$(git rev-parse HEAD)$(git diff --quiet HEAD -- . || echo '-dirty')"
 docker build --platform linux/arm64 --build-arg GIT_SHA="$GIT_SHA" -t tentacle-api .
 
 echo "==> logging in to ECR…"

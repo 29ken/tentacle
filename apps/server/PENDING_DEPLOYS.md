@@ -151,6 +151,58 @@ these five are what a deploy would actually change.
       /v1/score/notes` with a small MusicXML still returns its note list (200);
       `GET /v1/health` keeps answering in its usual few ms *while* a ~5 MB .mxl is
       being read on `/v1/score/notes` (was: the loop stalled for the whole inflate).
+- [ ] **`/analyze` limiter table is bounded** (branch `infra`, 2026-09-05 audit N095)
+      — API image only, no stack or migration. `main._rate_hits` grew one entry per
+      distinct client IP per hour and only ever reclaimed *expired* keys, so inside a
+      live 1 h window a spray of distinct sources against the unauthenticated
+      `/analyze` + `/score/notes` freed nothing, grew without limit, and made every
+      request past 10,000 keys pay an O(n) scan while holding the global lock that
+      gates admission to both. It now evicts the coldest keys down to a low-water
+      mark, the same two-stage sweep the community limiter already had.
+      *Verify:* `GET /v1/health` sha matches this commit or later, and `POST
+      /v1/analyze` past the 60/h budget from one address still returns **429**
+      (unchanged), while normal `/v1/analyze` latency is unchanged under load.
+- [ ] **Public /docs, /redoc and /openapi.json turned off** (branch `infra`,
+      2026-09-05 audit N061/N134) — **stack update AND image roll**, in either order
+      (each half is inert without the other, so neither can break anything on its own).
+      `infra/aws/ecs.yaml` adds `TENTACLE_DISABLE_DOCS=1` to the api container's
+      `Environment`; the image reads it and passes `docs_url/redoc_url/openapi_url=None`
+      to FastAPI. Today all three answer unauthenticated on the internet with the full
+      route map — every path (including the legacy bare mount), every request-body field
+      and every route docstring — and `/docs` also fetches and runs an unpinned
+      `swagger-ui-dist@5` bundle from jsDelivr on the api.jointentacle.com origin. Local
+      dev is unaffected (unset = on).
+      *Verify:* after `aws cloudformation deploy --template-file infra/aws/ecs.yaml
+      --stack-name <ecs stack>` **and** `./deploy.sh`:
+      `curl -s -o /dev/null -w '%{http_code}' https://api.jointentacle.com/openapi.json`
+      → **404** (today: 200), same for `/docs` and `/redoc`; `/v1/health` still 200.
+- [ ] **`deploy.sh` now checks its own provenance** (branch `infra`, 2026-09-05 audit
+      N131) — nothing to deploy; it changes what happens when you next run it, so read
+      this before you do. The `-dirty` suffix used `git diff`, which only sees *tracked*
+      changes — an untracked file under `apps/server` was baked in by `COPY . .` while
+      `/health` reported an exact, clean sha. It now uses `git status --porcelain` and
+      lists what it found. It also refuses to build when `HEAD` is not an ancestor of
+      `origin/main`, because the queue above is computed as `git log <sha>..origin/main`
+      and an off-main sha makes that list silently wrong. Deliberate off-main build:
+      `TENTACLE_DEPLOY_ANY_COMMIT=1 ./deploy.sh`.
+      *Verify:* `cd apps/server && git status --porcelain -- .` prints nothing before
+      you deploy; the build banner reads `0 ahead / 0 behind origin/main`.
+- [ ] **Verification codes stop going to CloudWatch** (branch `infra`, 2026-09-05 audit
+      N089) — API image only, no stack or migration. `ecs.yaml` injects no SMTP config,
+      so every classic sign-up and every "resend" fell through to
+      `log.info("… verification code for %s: %s", email, code)` — a live code next to a
+      child's email address, at INFO on the `tentacle` logger, shipped to CloudWatch by
+      awslogs. The code is now logged only when `TENTACLE_EMAIL_DEV_ECHO` is on (local
+      dev); otherwise the line says delivery was skipped and omits the code.
+      **Still open, needs a decision:** with no SMTP wired up, `/community/register`
+      still answers 200 `email_verification_required` and no code can ever reach the
+      user — either add `TENTACLE_SMTP_*` to `ecs.yaml` (host/port/user/from as
+      Environment, password as an SSM SecureString + its ARN in `ExecutionRole`, and the
+      parameter has to exist in SSM *before* the stack update or the task won't start),
+      or have those routes fail closed with 503.
+      *Verify:* `/v1/health` sha matches this commit or later, then a sign-up and a grep
+      of the `/ecs/tentacle-api` log group for the returned code → **no match** (today:
+      the code is in the log).
 - [ ] **Analyze: clamp the decoded sample rate + time-bound ffmpeg** (branch
       `karaoke`, commit "karaoke: clamp ffprobe rate and time-bound decode",
       2026-09-05 audit) — API image only, no stack or migration. A small AAC/M4A

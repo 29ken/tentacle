@@ -37,6 +37,9 @@
   .btn:hover{transform:translateY(-1px)}
   .btn-primary{background:var(--ink);color:var(--paper)}
   .btn-ghost{background:transparent;color:var(--ink)}
+  /* A CTA with nowhere to go yet — reads as a badge, not a broken button. */
+  .btn-soon{opacity:.65;cursor:default}
+  .btn-soon:hover{transform:none}
 
   /* nav */
   header.nav{position:sticky;top:0;z-index:10;background:rgba(255,255,255,.85);
@@ -198,7 +201,7 @@
         <div class="card"><div class="ic">🎯</div><h3>Live intonation scoring</h3><p>Cents-accurate pitch and rhythm grading as you bow, note by note.</p></div>
         <div class="card"><div class="ic">🎚️</div><h3>Built-in tuner</h3><p>A fast, accurate chromatic tuner for open strings and fine tuning.</p></div>
         <div class="card"><div class="ic">📈</div><h3>Practice drills &amp; scales</h3><p>Daily sets, scales, and quests that target what you need to work on.</p></div>
-        <div class="card"><div class="ic">📄</div><h3>Sheet-music import</h3><p>Snap a photo or PDF and Tentacle turns it into playable notation.</p></div>
+        <div class="card"><div class="ic">📄</div><h3>Sheet-music import</h3><p>Photograph a part or import a PDF to read and mark up; import MusicXML to play along and be graded.</p></div>
         <div class="card"><div class="ic">🫂</div><h3>Community</h3><p>Join your teacher&rsquo;s class, turn in homework, and see how your friends&rsquo; practice week is going.</p></div>
       </div>
     </div>
@@ -210,7 +213,13 @@
       <h2 class="spaced">B e t t e r&nbsp;&nbsp;t o g e t h e r</h2>
       <p>The place for string practice — for everyone. Bring your instrument; we'll bring the room.</p>
       <div class="cta-row">
-        <a class="btn btn-primary" href="#">Download the app</a>
+        <!-- No App Store / TestFlight URL exists yet — see apps/site/DEPLOY.md
+             § "Still open before a real public launch". Put the anchor back the moment
+             there is one: <a class="btn btn-primary" href="…">Download the app</a>.
+             Until then this must not look like a working download; href="#" reloaded
+             the page and read as a broken button, including to an App Review
+             reviewer following the marketing URL. -->
+        <span class="btn btn-primary btn-soon" aria-disabled="true">Coming to the App Store</span>
       </div>
     </div>
   </section>
