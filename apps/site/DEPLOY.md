@@ -40,8 +40,16 @@ Apple requires public links for App Store review:
 - **Privacy Policy URL:** `https://jointentacle.com/privacy.html`
 - **Support URL:** `https://jointentacle.com/support.html`
 
+The app links straight at these paths too — privacy.html and terms.html from the
+consent checkboxes (`apps/app/src/ui/legalLinks.tsx`) and `/support` from the funding
+note — so don't rename the files without changing those.
+
 ## Still open before a real public launch
 
+- **Nothing here is deployed yet.** As of 2026-09-05 the apex and `www` carry no
+  A/AAAA record (`dig +short jointentacle.com A` returns nothing) while
+  `api.jointentacle.com` resolves fine, so steps 1–2 above have never been run and
+  every link the app and the App Store listing make to this site is a dead lookup.
 - **Legal copy is still template text** — each of privacy/terms/support carries a visible
   "TEMPLATE — replace with reviewed legal copy before launch" banner. Replace with
   reviewed copy (the placeholders — email, date — are now filled in, but the body is
