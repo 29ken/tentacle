@@ -708,6 +708,7 @@ def add_class_post(
     text = body.body.strip()
     if not text:
         raise HTTPException(status_code=400, detail="write the announcement first")
+    content_filter.assert_clean(text, field="announcement")
     count = conn.execute(
         "SELECT COUNT(*) FROM classroom_posts WHERE classroom_id = ?", (class_id,)
     ).fetchone()[0]
@@ -1227,6 +1228,7 @@ def add_assignment_comment(
     text = body.body.strip()
     if not text:
         raise HTTPException(status_code=400, detail="write something first")
+    content_filter.assert_clean(text, field="comment")
     depth = conn.execute(
         "SELECT COUNT(*) FROM assignment_comments WHERE assignment_id = ? AND student_id = ?",
         (assignment_id, owner["id"]),

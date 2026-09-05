@@ -192,6 +192,7 @@ def add_studio_comment(
     text = body.text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="comment can't be empty")
+    content_filter.assert_clean(text, field="comment")
     conn.execute(
         "INSERT INTO studio_comments (studio_id, user_id, text, created_at) VALUES (?, ?, ?, ?)",
         (studio["id"], user["id"], text[:MAX_COMMENT], cdb.utcnow_iso()),

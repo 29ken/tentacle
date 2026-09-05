@@ -3258,6 +3258,28 @@ def _class_with_students(client, *names):
     return auth_t, cid, auths
 
 
+def test_content_filter_covers_studio_and_classroom_text(client):
+    """The gate used to guard the (off-by-default) feed only, so the surfaces that
+    are actually on — a studio room and a class — stored whatever was typed."""
+    auth_t, cid, (auth_a,) = _class_with_students(client, "anna")
+    aid = _piece_assignment(client, auth_t, cid)
+    # The teacher's noticeboard and a student's own feedback thread.
+    assert client.post(
+        f"/community/classrooms/{cid}/posts", json={"body": "fuck the recital"}, headers=auth_t
+    ).status_code == 400
+    assert _say(client, cid, aid, auth_a, "you b1tch").status_code == 400
+    assert _say(client, cid, aid, auth_a, "I'll drill it slowly.").status_code == 200
+    # …and a visitor's comment in someone's studio.
+    client.post("/community/me/studio/open", json={"visibility": "public"}, headers=auth_t)
+    client.post("/community/studios/teacher/join", headers=auth_a)
+    assert client.post(
+        "/community/studios/teacher/comments", json={"text": "sh1t"}, headers=auth_a
+    ).status_code == 400
+    assert client.post(
+        "/community/studios/teacher/comments", json={"text": "sounding great!"}, headers=auth_a
+    ).status_code == 200
+
+
 def test_teacher_replies_privately_to_a_students_work(client):
     """The loop runs both ways now: the teacher writes back about one student's
     take, that student reads it and can answer — and nobody else in the class can

@@ -667,6 +667,19 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       room is public), `GET /v1/community/studios/live` as ben omits anna, and
       after `DELETE /v1/community/users/ben/block` the join is **200** again.
 
+- [ ] **Moderation gate reaches the surfaces that are on** (branch `community`,
+      commit "community: filter studio and classroom text too", 2026-08-25 audit
+      P028) — API image only, no stack or migration. `content_filter.assert_clean`
+      guarded only the post caption and post comment — both behind the
+      off-by-default feed — so the free text that ships enabled went in unfiltered:
+      studio room comments, class Stream announcements and the assignment feedback
+      thread. All three now go through the same gate (400 with the usual message).
+      *Verify:* signed in, `POST /v1/community/studios/<a live owner>/comments` with
+      a blocklisted word → **400** "contains language that isn't allowed" (today:
+      200); an ordinary comment is still **200**, and the same for
+      `POST /v1/community/classrooms/{id}/posts` and
+      `POST /v1/community/classrooms/{id}/assignments/{aid}/comments`.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **About to work the list?** Re-derive it first — `curl /v1/health` for the sha,
