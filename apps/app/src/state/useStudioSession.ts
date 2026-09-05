@@ -27,7 +27,12 @@ import {
   setStudioListenerActiveMs,
   takeStudioObservation,
 } from "./studioListener.ts";
-import { clearStudioMirror, readStudioMirror, writeStudioMirror } from "./studioMirror.ts";
+import {
+  clearStudioMirror,
+  readStudioMirror,
+  renameStudioMirror,
+  writeStudioMirror,
+} from "./studioMirror.ts";
 import {
   addMs,
   BREAK_LIMIT_MS,
@@ -754,6 +759,13 @@ accountScope.register({
   // Disowned: drop the durable copy as well. clearStudioMirror(null) is the anon
   // mirror — without it hydrateFromMirror() would put the minutes straight back.
   discardAnon: () => clearStudioMirror(null),
+  // The mirror file is named after the owner too, so a rename that only moved the
+  // localStorage keys orphaned it under the old name — out of reach of the app, of
+  // the sign-out purge and of account deletion, i.e. unerasable.
+  rename: (from, to) => {
+    renameStudioMirror(from, to);
+    if (mirrorOwner === from) mirrorOwner = to;
+  },
 });
 
 // Boot: paint from localStorage (already done, synchronously, above), then fold
