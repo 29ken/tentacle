@@ -297,6 +297,21 @@ def work_movements(work_uid: str = Query(..., description="uid shared by a work'
 MAX_TITLE = 200
 
 
+# Ceiling on the MusicXML we hand music21 on the request thread. The difficulty
+# pass below is a full converter.parse plus repeated .recurse() walks, and its cost
+# grows faster than the note count (20k notes measured ~8 s and 160 MB), while the
+# .mxl guards let 40 MB of decompressed XML through — enough to wedge a worker or
+# OOM the task. Anything past the catalog's playable ceiling is skipped: those
+# pieces are hidden from search anyway and difficulty is nullable by design.
+MAX_SCORE_XML_BYTES = 4 * 1024 * 1024
+
+
+def _too_big_to_score(xml: str) -> bool:
+    """Whether scoring this import would cost more than it's worth. ``<note`` is
+    counted textually — the point is to decide BEFORE paying for a parse."""
+    return len(xml) > MAX_SCORE_XML_BYTES or xml.count("<note") > MAX_NOTES
+
+
 def _title_from_xml(xml: str) -> str:
     """The score's own title, without paying for a full music21 parse.
 
@@ -385,7 +400,7 @@ def import_score(
     # piece. Stored in the sidecar keyed by uid; a scoring failure must never break
     # the import (the score is already saved above).
     try:
-        res = difficulty.analyze_musicxml(xml)
+        res = None if _too_big_to_score(xml) else difficulty.analyze_musicxml(xml)
         if res:
             dconn = catalog.connect()
             try:

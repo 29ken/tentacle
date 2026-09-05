@@ -225,6 +225,19 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
       → **422** immediately (was: 200 after many seconds of CPU), and an ordinary
       `?q=moonlight+sonata` still finds the sonata.
 
+- [ ] **Import: don't parse an unbounded score on the request thread** (branch
+      `library`, commit "library: skip scoring an import too big to parse",
+      2026-09-04 audit N013) — API image only, no stack or migration.
+      `POST /library/import` scored every upload with music21 inline, on FastAPI's
+      default thread pool with no timeout: the .mxl guards admit 40 MB of
+      decompressed XML, and a note-dense one wedges a worker (and can OOM the 2 GB
+      task). The difficulty pass is now skipped for XML over 4 MB or more than
+      `TENTACLE_LIBRARY_MAX_NOTES` (10k) notes — those pieces are hidden from
+      search anyway, and `difficulty` is already nullable.
+      *Verify:* a signed-in import of an ordinary part still comes back with a
+      `difficulty` band; a huge orchestral .mxl imports promptly with
+      `"difficulty": null` instead of hanging the request.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **Merging a PR that touches `apps/server/` or `infra/aws/`?** Add one line to

@@ -262,3 +262,19 @@ def test_user_store_does_not_hijack_the_catalog_db_var(monkeypatch):
     # rather than silently pointing psycopg at a SQLite file.
     assert userdb.dsn() == ""
     assert userdb.configured() is False
+
+
+def test_oversized_imports_skip_the_difficulty_parse():
+    """The import route scores the upload with music21 on the request thread, and
+    that parse costs more than linearly in note count (20k notes ~ 8 s, 160 MB)
+    while the .mxl guards admit 40 MB of decompressed XML. A note-dense upload must
+    be filed unscored rather than wedging a worker — difficulty is nullable anyway.
+    """
+    from app.library import api
+
+    assert api._too_big_to_score(XML) is False
+    # More notes than the catalog considers playable at all.
+    dense = XML.replace("</measure>", "<note/>" * (api.MAX_NOTES + 1) + "</measure>")
+    assert api._too_big_to_score(dense) is True
+    # ...and a sparse but enormous file, which parses just as slowly.
+    assert api._too_big_to_score("<!--" + " " * api.MAX_SCORE_XML_BYTES + "-->" + XML) is True
