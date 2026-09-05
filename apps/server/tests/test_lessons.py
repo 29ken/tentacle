@@ -694,6 +694,48 @@ def test_enabled_endpoint_reflects_the_allowlist(client, monkeypatch):
         main.app.dependency_overrides.pop(viewer, None)
 
 
+def test_an_expired_transcript_is_neither_served_nor_kept(client, monkeypatch):
+    """Creating a job is the rarest write in the system, so hanging the TTL off it
+    left the tail case open: one lesson completes, nobody submits another, the
+    container is not restarted, and that transcript sits there past its 24h. Reads
+    enforce it too now — polling is the commonest event there is."""
+    from app.lessons import db as ldb
+    from app.lessons import jobs
+
+    stale = jobs.create(user_id=1)
+    conn = ldb.connect()
+    try:
+        conn.execute(
+            "UPDATE lesson_jobs SET status = ?, result = ?, updated_at = ? WHERE id = ?",
+            (jobs.DONE, '{"transcript": "every word of the lesson"}',
+             jobs.iso_days_ago(3.0), stale.id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Sweep throttled off (what a poll two seconds into a live lesson sees): the
+    # expired transcript is still not handed out.
+    monkeypatch.setattr(jobs, "_last_sweep", time.monotonic())
+    body = client.get(f"/lessons/process/{stale.id}", headers=AUTH).json()
+    assert body["status"] == "done"
+    assert body["result"] is None
+
+    # Sweep due: it also goes from the row, with no restart and no unrelated
+    # account having had to submit a lesson first.
+    monkeypatch.setattr(jobs, "_last_sweep", 0.0)
+    client.get(f"/lessons/process/{stale.id}", headers=AUTH)
+    conn = ldb.connect()
+    try:
+        row = conn.execute(
+            "SELECT result FROM lesson_jobs WHERE id = ?", (stale.id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None, "the row itself stays — it is the cost record"
+    assert row["result"] is None
+
+
 def test_expired_transcripts_are_dropped_without_waiting_for_a_restart(client):
     """The transcript TTL has to be enforced by something that actually happens.
 

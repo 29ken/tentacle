@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -137,11 +139,48 @@ def create(user_id: int | None = None) -> Job:
     return job
 
 
+# The TTL used to be enforced only when somebody created a job (or the process
+# booted) — the two rarest events in the system. Polling is the commonest: a single
+# lesson is polled every couple of seconds while it runs, and every later status
+# check counts too. So the sweep rides on reads as well, throttled, because
+# purge_expired_results is a full-table UPDATE and a live poll must not pay for one
+# every two seconds.
+#
+# NOT a timer thread, which is what would finally close the last gap (a deployment
+# that serves no lesson traffic at all for a day keeps its final transcript): a
+# periodic tick dials the DB from an otherwise idle process and blocks Aurora's
+# scale-to-zero, which this deployment is deliberately configured for and has
+# already been billed for once (see db_pg). That trade is a cost decision.
+_SWEEP_EVERY_S = 900.0
+_last_sweep = 0.0
+_sweep_lock = threading.Lock()
+
+
+def _sweep_expired(conn) -> None:
+    global _last_sweep
+    now = time.monotonic()
+    with _sweep_lock:
+        if _last_sweep and now - _last_sweep < _SWEEP_EVERY_S:
+            return
+        _last_sweep = now
+    purge_expired_results(conn)
+    conn.commit()
+
+
 def get(job_id: str) -> Job | None:
     conn = ldb.connect()
     try:
+        _sweep_expired(conn)
         r = conn.execute("SELECT * FROM lesson_jobs WHERE id = ?", (job_id,)).fetchone()
-        return _row_to_job(r) if r is not None else None
+        if r is None:
+            return None
+        job = _row_to_job(r)
+        # Exact for the row actually being asked for, whatever the throttle above
+        # decided: the TTL is a promise about this transcript, not about how recently
+        # the table happened to be swept.
+        if job.result is not None and job.updated_at < iso_days_ago(_RESULT_TTL_H / 24.0):
+            job.result = None
+        return job
     finally:
         conn.close()
 

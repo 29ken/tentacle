@@ -167,6 +167,20 @@ these five are what a deploy would actually change.
       fails still polls back `"error_kind":"failed"` with a non-empty `error` — one
       that names no host, IP or port.
 
+- [ ] **Lesson transcript TTL enforced on reads, not only on new jobs** (branch
+      `studio`, commit "studio: enforce the lesson transcript TTL on reads",
+      2026-09-05 audit) — API image only, no stack or migration. `lesson_jobs.result`
+      is a whole lesson transcript and the 24h TTL was swept only at boot and on job
+      creation — the two rarest events here — so on a quiet week the last transcript
+      simply stayed. `GET /lessons/process/{id}` now refuses to serve a result past
+      its TTL, and sweeps the table at most once every 15 min per process.
+      **Still open, deliberately:** a deployment serving no lesson traffic at all for
+      a day keeps its final transcript. Closing that needs a periodic tick, and a
+      tick dials the DB from an idle process and blocks Aurora's scale-to-zero — the
+      thing `min_size=0` was set for. That is a cost call, not a code one.
+      *Verify:* `GET /v1/health` sha matches this commit or later, and a freshly
+      finished lesson still polls back its full `result` (the TTL only bites past 24h).
+
 ### Can't tell from git — confirm, don't guess
 
 Stacks, migrations and task config leave no trace in the image's commit history.
