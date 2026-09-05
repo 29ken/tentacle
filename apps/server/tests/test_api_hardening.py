@@ -8,6 +8,7 @@ come back as 400s with a usable message — never a 500 echoing internals.
 
 import io
 import threading
+import time
 
 from fastapi.testclient import TestClient
 
@@ -92,6 +93,27 @@ def test_rate_limit_disabled_at_zero(monkeypatch):
         files = {"audio": ("a.wav", io.BytesIO(b"junk"))}
         for _ in range(3):
             assert client.post("/analyze", files=files).status_code == 400
+
+
+def test_rate_limiter_table_stays_bounded(monkeypatch):
+    """The /analyze limiter table must not grow without bound.
+
+    Mirror of test_community.py's test_rate_limiter_table_stays_bounded for the
+    community limiter: /analyze and /score/notes are UNAUTHENTICATED and keyed by
+    client IP, so a spray of distinct sources inside a LONG window (nothing expired,
+    so expiry-based reclaim frees nothing) must still be capped — otherwise the table
+    grows unbounded AND every request pays an O(n) scan under the global lock.
+    """
+    monkeypatch.setattr(main, "_RATE_MAX_KEYS", 50)
+    monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 60)
+    monkeypatch.setattr(main, "_rate_hits", {})
+
+    now = time.monotonic()
+    for i in range(500):
+        main._rate_hits[f"ip:{i}"] = [now]
+        with main._rate_lock:
+            main._rate_sweep(now)
+    assert len(main._rate_hits) <= 50, len(main._rate_hits)
 
 
 # A minimal well-formed single-note score, enough to reach the parse (so the guard,

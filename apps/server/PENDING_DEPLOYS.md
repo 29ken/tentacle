@@ -151,6 +151,17 @@ these five are what a deploy would actually change.
       /v1/score/notes` with a small MusicXML still returns its note list (200);
       `GET /v1/health` keeps answering in its usual few ms *while* a ~5 MB .mxl is
       being read on `/v1/score/notes` (was: the loop stalled for the whole inflate).
+- [ ] **`/analyze` limiter table is bounded** (branch `infra`, 2026-09-05 audit N095)
+      — API image only, no stack or migration. `main._rate_hits` grew one entry per
+      distinct client IP per hour and only ever reclaimed *expired* keys, so inside a
+      live 1 h window a spray of distinct sources against the unauthenticated
+      `/analyze` + `/score/notes` freed nothing, grew without limit, and made every
+      request past 10,000 keys pay an O(n) scan while holding the global lock that
+      gates admission to both. It now evicts the coldest keys down to a low-water
+      mark, the same two-stage sweep the community limiter already had.
+      *Verify:* `GET /v1/health` sha matches this commit or later, and `POST
+      /v1/analyze` past the 60/h budget from one address still returns **429**
+      (unchanged), while normal `/v1/analyze` latency is unchanged under load.
 
 ### Can't tell from git — confirm, don't guess
 

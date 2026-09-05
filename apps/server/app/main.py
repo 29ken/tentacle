@@ -151,8 +151,34 @@ def _body_limit_for(path: str) -> int:
 # ALB/WAF rate rule or a shared store when scaling past one instance.
 ANALYZE_MAX_PER_HOUR = int(os.environ.get("TENTACLE_ANALYZE_MAX_PER_HOUR", "60"))
 _RATE_WINDOW_S = 3600.0
+# Ceiling on the number of distinct client IPs held at once. Same reasoning (and the
+# same env var) as the community limiter's _RL_MAX_KEYS — see _rate_sweep.
+_RATE_MAX_KEYS = int(os.environ.get("TENTACLE_RL_MAX_KEYS", "10000"))
 _rate_hits: dict[str, list[float]] = {}
 _rate_lock = threading.Lock()
+
+
+def _rate_sweep(now: float) -> None:
+    """Hold _rate_hits to _RATE_MAX_KEYS. Caller must hold _rate_lock.
+
+    Reclaiming only *expired* keys is not a bound: inside a live 1h window nothing is
+    expired, so a spray of distinct source IPs against the unauthenticated /analyze and
+    /score/notes would grow the table without limit AND re-run the O(n) scan on every
+    request while holding _rate_lock — which serialises admission to both endpoints.
+    So: drop the expired keys first, and if that isn't enough, evict the coldest down to
+    a low-water mark (mirrors app/community/_shared.py's _rl_sweep, which has the long
+    version of this note).
+    """
+    if len(_rate_hits) <= _RATE_MAX_KEYS:
+        return
+    for k in [k for k, v in _rate_hits.items() if not v or now - v[-1] >= _RATE_WINDOW_S]:
+        del _rate_hits[k]
+    if len(_rate_hits) <= _RATE_MAX_KEYS:
+        return
+    target = int(_RATE_MAX_KEYS * 0.9)
+    coldest = sorted(_rate_hits, key=lambda k: _rate_hits[k][-1])
+    for k in coldest[: len(_rate_hits) - target]:
+        del _rate_hits[k]
 
 
 def _check_rate_limit(request: Request) -> None:
@@ -170,11 +196,7 @@ def _check_rate_limit(request: Request) -> None:
             )
         hits.append(now)
         _rate_hits[ip] = hits
-        # Keep the table bounded: drop IPs whose window has fully expired.
-        if len(_rate_hits) > 10_000:
-            stale = [k for k, v in _rate_hits.items() if not v or now - v[-1] >= _RATE_WINDOW_S]
-            for k in stale:
-                del _rate_hits[k]
+        _rate_sweep(now)  # keep the table bounded (see _RATE_MAX_KEYS)
 
 
 
