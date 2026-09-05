@@ -25,6 +25,13 @@ def _app():
 
         raise HTTPException(status_code=500, detail="transient")
 
+    @app.post("/limited")
+    def limited():
+        calls["n"] += 1
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=429, detail="too many attempts")
+
     @app.get("/read")
     def read():
         calls["n"] += 1
@@ -73,6 +80,18 @@ def test_5xx_is_not_cached_so_a_retry_reruns():
     r2 = c.post("/boom", headers={"Idempotency-Key": "e"})
     assert r1.status_code == r2.status_code == 500
     assert calls["n"] == 2                             # not cached -> ran twice
+
+
+def test_rate_limited_is_not_cached_so_a_retry_reruns():
+    """A 429 says "not now", not "here is your answer": caching it replayed the refusal
+    for the full 24h TTL, long after the limiter's window had passed, so the write the
+    client kept retrying could never happen."""
+    c, calls = _app()
+    r1 = c.post("/limited", headers={"Idempotency-Key": "r"})
+    r2 = c.post("/limited", headers={"Idempotency-Key": "r"})
+    assert r1.status_code == r2.status_code == 429
+    assert calls["n"] == 2                             # not cached -> ran twice
+    assert "Idempotency-Replayed" not in r2.headers
 
 
 def test_safe_method_passthrough():

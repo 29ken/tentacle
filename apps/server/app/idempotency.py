@@ -32,6 +32,10 @@ from starlette.responses import JSONResponse, Response
 
 _METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _TTL_S = 24 * 3600.0
+# Statuses that say "not now", not "here is your answer". A 429 from the rate limiter
+# is the common one: caching it pins the caller to 429 for the full 24h TTL, long after
+# the limiter's own window has passed, so the write they retried never happens.
+_TRANSIENT = frozenset({408, 425, 429})
 # Don't hold giant bodies in memory; a larger response just isn't cached (a retry
 # re-runs, and the DB constraint still guards the row). Write responses here are small JSON.
 _MAX_BODY = 1 << 20  # 1 MiB
@@ -143,7 +147,11 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             raise
 
         # Cache only definitive outcomes. A 5xx is transient — let a retry actually retry.
-        cacheable = response.status_code < 500 and len(body) <= _MAX_BODY
+        cacheable = (
+            response.status_code < 500
+            and response.status_code not in _TRANSIENT
+            and len(body) <= _MAX_BODY
+        )
         with _lock:
             entry = _store.get(key)
             if not cacheable:

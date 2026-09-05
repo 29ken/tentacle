@@ -275,6 +275,18 @@ these five are what a deploy would actually change.
       *Verify:* `GET /v1/health` sha matches this commit or later; a legitimate
       pre-Firebase account with a VERIFIED email still links on
       `POST /v1/community/oauth/firebase` (same username back, not a new one).
+- [ ] **A rate-limited write is no longer cached for 24h** (branch `infra`, 2026-08-25
+      audit P047) — API image only, no stack or migration. The Idempotency-Key
+      middleware cached every response under 500, so a 429 raised inside a handler by
+      `community._shared._rate_check` was stored and replayed for the full 24h TTL: a
+      client that hit the limiter once got the same refusal back for a day, long after
+      the limiter's own window had passed, and the write it was retrying never
+      happened. 408/425/429 now join the 5xx as "not cached — let a retry actually
+      retry".
+      *Verify:* with the same `Idempotency-Key`, trip a limited route (e.g. repeated
+      `POST /v1/community/login` with a bad password) until it answers **429**, wait out
+      the limiter's window, then retry that same key → the handler runs again (no
+      `Idempotency-Replayed: true` header). Today it replays 429 for 24h.
 
 ### Can't tell from git — confirm, don't guess
 
