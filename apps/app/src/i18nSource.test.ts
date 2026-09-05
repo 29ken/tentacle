@@ -4,6 +4,8 @@
  * vitest's Node environment.
  */
 import { describe, expect, it } from "vitest";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { lookup, sourceText } from "./i18n.ts";
 import es from "./i18n-dict/es.ts";
 
@@ -51,5 +53,35 @@ describe("dictionary lookup", () => {
 
   it("passes the text through when the dictionary has not landed yet", () => {
     expect(lookup(undefined, "Play")).toBe("Play");
+  });
+});
+
+/** Every source file under src/, tests excluded. */
+function sources(dir: string, out: string[] = []): string[] {
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) sources(path, out);
+    else if (/\.tsx?$/.test(name) && !name.includes(".test.")) out.push(path);
+  }
+  return out;
+}
+
+describe("dates and numbers follow the APP language", () => {
+  it("no toLocale* call falls back to the device locale", () => {
+    // `undefined` (or no argument) is the DEVICE locale, and the standard case
+    // is a school iPad provisioned in English with a student who picked their
+    // own language in Settings — so the dates and grouped numbers stayed
+    // English inside a Japanese screen. appLocale() is the one right answer.
+    const bad: string[] = [];
+    const root = new URL(".", import.meta.url).pathname;
+    for (const path of sources(root)) {
+      const src = readFileSync(path, "utf8");
+      for (const [line, text] of src.split("\n").entries()) {
+        if (/\.toLocale(Date|Time)?String\(\s*(undefined|\))/.test(text)) {
+          bad.push(`${path.slice(root.length)}:${line + 1}`);
+        }
+      }
+    }
+    expect(bad).toEqual([]);
   });
 });

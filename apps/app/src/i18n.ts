@@ -475,6 +475,22 @@ export const useLocale = create<LocaleState>((set) => ({
   },
 }));
 
+/**
+ * The APP's locale, as a tag for Intl.
+ *
+ * Every toLocale* call in the app used to pass `undefined`, which is the DEVICE
+ * locale — and the standard case is a school iPad provisioned in English with a
+ * student who picked their own language in Settings. So "Sep 4", "September
+ * 2026" and "1,204" sat inside a Japanese or Russian screen, permanently.
+ *
+ * Read imperatively rather than through the hook so the plain modules that
+ * format (timeago, share, growth, studioStats) can use it too; a component
+ * re-renders on a locale change through useLocale in any case.
+ */
+export function appLocale(): Locale {
+  return useLocale.getState().locale;
+}
+
 /** Set <html lang> from the persisted locale before first paint (called in main.tsx). */
 export function initLocale(): void {
   apply(useLocale.getState().locale);
