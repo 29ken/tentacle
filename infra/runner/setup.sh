@@ -247,17 +247,40 @@ case "$(uname -m)" in
 esac
 
 info "Resolving the latest runner release"
+RELEASE_JSON="$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest)"
 RUNNER_VERSION="$(
-  curl -fsSL https://api.github.com/repos/actions/runner/releases/latest \
-    | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' | head -1
+  printf '%s' "$RELEASE_JSON" | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' | head -1
 )"
 [ -n "$RUNNER_VERSION" ] || die "could not determine the latest runner version from the GitHub API"
+
+# The release notes carry each tarball's SHA-256 between HTML markers:
+#   <!-- BEGIN SHA osx-arm64 -->abc…def<!-- END SHA osx-arm64 -->
+# This is what makes the download an *identified* artefact rather than "whatever the
+# release CDN handed back" — 127 MB that then runs PR code on this Mac.
+RUNNER_SHA256="$(
+  printf '%s' "$RELEASE_JSON" \
+    | grep -o "BEGIN SHA osx-${RUNNER_ARCH} -->[0-9a-f]\{64\}" | sed 's/.*-->//' | head -1
+)"
+[ -n "$RUNNER_SHA256" ] \
+  || info "No SHA-256 published for osx-$RUNNER_ARCH — falling back to the archive check alone"
 
 TARBALL="actions-runner-osx-${RUNNER_ARCH}-${RUNNER_VERSION}.tar.gz"
 URL="https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${TARBALL}"
 info "Downloading runner v$RUNNER_VERSION ($RUNNER_ARCH) — ~127MB"
 mkdir -p "$RUNNER_DIR"
 cd "$RUNNER_DIR"
+
+# Matches the download against the digest GitHub published for it. Skipped (with a
+# note above) only if the release carries no hash, so a marker-format change can't
+# wedge setup — but a hash that is present and WRONG is fatal, never a warning.
+checksum_ok() {
+  [ -n "$RUNNER_SHA256" ] || return 0
+  local got
+  got="$(shasum -a 256 "$1" | awk '{print $1}')"
+  [ "$got" = "$RUNNER_SHA256" ] && return 0
+  info "Checksum mismatch: expected $RUNNER_SHA256, got $got"
+  return 1
+}
 
 # --http1.1: GitHub's CDN intermittently kills this transfer with
 #   "curl: (92) HTTP/2 stream 1 was not closed cleanly: PROTOCOL_ERROR"
@@ -269,14 +292,14 @@ fetch_ok=false
 for attempt in 1 2 3; do
   curl -fL --http1.1 --retry 3 --retry-delay 2 -C - -o "$TARBALL" "$URL" \
     --progress-bar 2>&1 | tail -1 || true
-  if tar tzf "$TARBALL" >/dev/null 2>&1; then
+  if tar tzf "$TARBALL" >/dev/null 2>&1 && checksum_ok "$TARBALL"; then
     fetch_ok=true; break
   fi
   info "Download incomplete or corrupt (attempt $attempt/3) — retrying"
   # A resume onto a corrupt file just preserves the corruption.
   rm -f "$TARBALL"
 done
-[ "$fetch_ok" = true ] || die "could not download a valid runner tarball from $URL"
+[ "$fetch_ok" = true ] || die "could not download a runner tarball matching the published SHA-256 from $URL"
 
 info "Extracting"
 tar xzf "$TARBALL"
