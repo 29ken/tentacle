@@ -198,6 +198,17 @@ def configured() -> bool:
 # ---------------------------------------------------------------------------
 
 
+# How many sessions a full-log walk pulls back per round trip. It has to be a
+# walk and not one SELECT: db_pg hands back a plain client-side psycopg cursor,
+# which has buffered EVERY row before the generator below yields its first one,
+# so "SELECT payload ... WHERE user_id = ?" materialises an account's entire log
+# at once — and one session may be MAX_SESSION_BYTES (api.py) of free-form
+# payload. Keyset pagination on the (started_at, id) replay order keeps at most
+# one page of raw payloads alive; small because the page size, not the log size,
+# is what now bounds the peak.
+_SESSION_PAGE = 20
+
+
 def insert_session(conn: db_pg.Conn, session: PracticeSession) -> None:
     conn.execute(
         "INSERT INTO student_sessions (id, user_id, started_at, payload, schema_version)"
@@ -230,14 +241,37 @@ def list_sessions(
     return [PracticeSession.from_dict(json.loads(r["payload"])) for r in rows]
 
 
+def session_count(conn: db_pg.Conn, user_id: int) -> int:
+    """How many sessions this account has logged (the per-user cap's input)."""
+    return conn.execute(
+        "SELECT COUNT(*) FROM student_sessions WHERE user_id = ?", (user_id,)
+    ).fetchone()[0]
+
+
 def iter_sessions_oldest_first(conn: db_pg.Conn, user_id: int):
-    """Replay order for rebuilds."""
-    cur = conn.execute(
-        "SELECT payload FROM student_sessions WHERE user_id = ? ORDER BY started_at ASC, id ASC",
-        (user_id,),
-    )
-    for row in cur:
-        yield PracticeSession.from_dict(json.loads(row["payload"]))
+    """Replay order for rebuilds, walked a page at a time (see _SESSION_PAGE).
+
+    Callers get the same one-session-at-a-time stream as before; what changed is
+    that the payloads behind it arrive in pages instead of all at once. Ingest
+    reads its own uncommitted session here, so the walk must stay inside the
+    caller's transaction — it is a sequence of ordinary reads on `conn`, not a
+    separate snapshot. Rewriting a visited row (update_session) is safe: the
+    keyset is (started_at, id) and neither ever changes."""
+    last_at, last_id = "", ""
+    while True:
+        rows = conn.execute(
+            "SELECT id, started_at, payload FROM student_sessions"
+            " WHERE user_id = ? AND (started_at, id) > (?, ?)"
+            " ORDER BY started_at ASC, id ASC LIMIT ?",
+            (user_id, last_at, last_id, _SESSION_PAGE),
+        ).fetchall()
+        if not rows:
+            return
+        last_at, last_id = rows[-1]["started_at"], rows[-1]["id"]
+        for row in rows:
+            # pop, so this row's raw JSON is collectable as soon as it is parsed
+            # rather than being pinned until the whole page is done.
+            yield PracticeSession.from_dict(json.loads(row.pop("payload")))
 
 
 # ---------------------------------------------------------------------------

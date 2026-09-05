@@ -70,6 +70,15 @@ MAX_ANALYSES = 20
 # reports is a few hundred KB.
 MAX_SESSION_BYTES = 6_000_000
 
+# ...and neither cap bounds their PRODUCT. The log is append-only and every
+# ingest recomputes the behavioral hypotheses from all of it, so the session
+# count is the multiplier on both the stored bytes and that recompute — leaving
+# it unbounded let one account grow a log no request could survive reading, and
+# no API call could undo short of erasing the account. A runaway/abuse backstop,
+# not a product limit: at a dozen recorded takes a day this is years of daily
+# practice, and DELETE /student/data is the way back under it.
+MAX_SESSIONS_PER_USER = 20_000
+
 
 def bounded_body(request: Request) -> None:
     """Refuse an oversized session BEFORE FastAPI parses it into memory.
@@ -361,6 +370,11 @@ def post_session(
     user=Depends(classroom_user),
     svc: StudentModelService = Depends(get_service),
 ):
+    if store.session_count(svc.conn, user["id"]) >= MAX_SESSIONS_PER_USER:
+        raise HTTPException(
+            status_code=409,
+            detail="your practice log is full — erase your practice data to record more",
+        )
     result = svc.ingest_session(
         user["id"],
         started_at=body.started_at,

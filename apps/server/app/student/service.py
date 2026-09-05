@@ -36,7 +36,12 @@ from .baseline import (
     CatalogExerciseGenerator,
     trend_per_week,
 )
-from .behavior import BaselineBehaviorAnalyzer, active_experiment, assignment_arm
+from .behavior import (
+    BaselineBehaviorAnalyzer,
+    active_experiment,
+    assignment_arm,
+    behavior_view,
+)
 from .interfaces import (
     BehaviorAnalyzer,
     Diagnosis,
@@ -347,8 +352,16 @@ class StudentModelService:
     def _refresh_hypotheses(self, user_id: int) -> None:
         """Recompute behavioral beliefs from the full log (see BehaviorAnalyzer:
         a wholesale recompute, not a fold). O(sessions) per ingest — fine at
-        one-student-one-device scale; a smarter engine can cache when it isn't."""
-        sessions = list(store.iter_sessions_oldest_first(self.conn, user_id))
+        one-student-one-device scale; a smarter engine can cache when it isn't.
+
+        The log is walked a page at a time and each session is kept only as its
+        ``behavior_view``: the raw records run to MAX_SESSION_BYTES apiece and
+        this runs on ingest, rebuild AND a recommendation status change, so
+        holding a whole account's log in full is what took the task down. Sessions
+        per account are capped too (api.MAX_SESSIONS_PER_USER), which is what
+        bounds the count this list can reach."""
+        sessions = [behavior_view(s)
+                    for s in store.iter_sessions_oldest_first(self.conn, user_id)]
         model = self.get_model(user_id, snapshots=0)
         assignments = store.list_assignments(self.conn, user_id)
         # The feedback loop: completed recommendations + the skill time series

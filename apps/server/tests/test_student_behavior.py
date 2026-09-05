@@ -1,5 +1,7 @@
 """BehaviorAnalyzer: hypothesis templates, evidence bars, and the API surface."""
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -8,8 +10,11 @@ from app.student.behavior import (
     EXPERIMENT_ENROLLED_DAYS_PER_ARM,
     EXPERIMENTS,
     BaselineBehaviorAnalyzer,
+    _VIEW_MAX_BUCKETS,
+    _VIEW_MAX_TOOLS,
     active_experiment,
     assignment_arm,
+    behavior_view,
 )
 
 FIRST_EXPERIMENT = EXPERIMENTS[0]
@@ -523,6 +528,99 @@ def test_persistent_weakness_from_estimates():
     hyps = BaselineBehaviorAnalyzer().analyze(model, [])
     assert [h.id for h in hyps] == ["persistent_weakness:intonation"]
     assert "Intonation" in hyps[0].statement
+
+
+# --- The trimmed view the recompute holds ----------------------------------------
+
+
+def full_history():
+    """One log that reaches every template: rich_history's habits, plus passive
+    fatigue buckets, a tool/outcome contrast and an assigned experiment."""
+    exp = FIRST_EXPERIMENT
+    sessions = rich_history()
+    for s in sessions:
+        day = int(s.started_at[8:10])
+        for rec in s.analyses:
+            rec.summary["rhythm"] = 75.0 if day <= 4 else 62.0    # metronome days 1-4
+            rec.summary[exp.outcome] = 74.0 if day % 2 else 66.0  # the assigned arms
+    observation = {"intonation": {"by_minute": [
+        {"m": 0, "n": 400, "mean_abs_cents": 10.0},
+        {"m": 5, "n": 400, "mean_abs_cents": 10.0},
+        {"m": 30, "n": 400, "mean_abs_cents": 16.5},
+        {"m": 35, "n": 300, "mean_abs_cents": 16.5},
+    ]}}
+    sessions += [studio(day, 45.0, tools=["metronome"], observation=observation)
+                 for day in range(15, 19)]
+    assignments = [{"day": f"2026-06-{day:02d}", "experiment": exp.id,
+                    "arm": "with" if day % 2 else "without"} for day in range(1, 15)]
+    return sessions, assignments
+
+
+def fatten(session):
+    """A stored session as the log actually holds one: the fields the templates
+    read, buried in free-form bulk that none of them touch."""
+    session.piece = {"title": "Caprice No. 24", "detail": "x" * 50_000}
+    session.summary = {"notes": "x" * 50_000}
+    for rec in session.analyses:
+        rec.payload = dict(rec.payload or {}, notes=[{"cents_off": 3.0}] * 2_000)
+    return session
+
+
+def beliefs(sessions, assignments):
+    hyps = BaselineBehaviorAnalyzer().analyze(StudentModel(user_id=1), sessions, assignments)
+    # `updated_at` is stamped at analyze time; everything else must match exactly.
+    return [(h.id, h.statement, h.confidence, h.evidence, h.extras) for h in hyps]
+
+
+def test_behavior_view_changes_no_belief():
+    """The recompute holds `behavior_view(s)`, never the stored session — so the
+    trim has to be a reading list, not a narrower history."""
+    sessions, assignments = full_history()
+    stored = [fatten(s) for s in sessions]
+    raw = beliefs(stored, assignments)
+    assert {b[0] for b in raw} >= {
+        "practice_cadence", "focus_window", "warmup_style", "warmup_outcome",
+        "tool_affinity", "fatigue_curve", "intervention:metronome->rhythm",
+        f"experiment:{FIRST_EXPERIMENT.id}"}
+    assert beliefs([behavior_view(s) for s in stored], assignments) == raw
+
+
+def test_behavior_view_drops_the_bulk_the_templates_never_read():
+    s = studio(1, 45.0,
+               timeline=[{"kind": "tool_open", "tool": "tuner", "at_ms": 1},
+                         {"kind": "break_start", "active_ms": 1_800_000, "at_ms": 2},
+                         {"kind": "break_start", "active_ms": 60_000, "at_ms": 3}],
+               tools=["tuner"],
+               observation={"intonation": {"by_minute": [{"m": 0, "n": 4,
+                                                          "mean_abs_cents": 9.0}]}})
+    s.analyses[0].summary = {"overall": 80.0, "per_note": "x" * 50_000}
+    s.analyses[0].payload["warnings"] = ["clipped"]
+    fatten(s)
+
+    view = behavior_view(s)
+    assert (view.id, view.started_at, view.source, view.duration_minutes) == (
+        s.id, s.started_at, "studio", 45.0)
+    assert view.piece == {} and view.summary == {}
+    # Only the FIRST break says anything about focus; the rest of the timeline goes.
+    assert view.metadata == {"tools": ["tuner"],
+                             "timeline": [{"kind": "break_start", "active_ms": 1_800_000}]}
+    rec = view.analyses[0]
+    assert rec.summary == {"overall": 80.0}
+    assert rec.payload == {"warnings": True,
+                           "intonation": {"by_minute": [{"m": 0, "n": 4,
+                                                         "mean_abs_cents": 9.0}]}}
+    assert len(json.dumps(s.to_dict())) > 100_000     # what a session may be stored as…
+    assert len(json.dumps(view.to_dict())) < 1_000    # …and what the recompute holds
+
+
+def test_behavior_view_caps_the_free_form_lists():
+    """A session that is mostly `tools`, or mostly buckets, can't defeat the trim."""
+    s = studio(1, 45.0, tools=[f"tool{i}" for i in range(5_000)],
+               observation={"intonation": {"by_minute": [
+                   {"m": i, "n": 1, "mean_abs_cents": 1.0} for i in range(5_000)]}})
+    view = behavior_view(s)
+    assert len(view.metadata["tools"]) == _VIEW_MAX_TOOLS
+    assert len(view.analyses[0].payload["intonation"]["by_minute"]) == _VIEW_MAX_BUCKETS
 
 
 # --- API surface -----------------------------------------------------------------
