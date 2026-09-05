@@ -276,6 +276,54 @@ these five are what a deploy would actually change.
       pre-Firebase account with a VERIFIED email still links on
       `POST /v1/community/oauth/firebase` (same username back, not a new one).
 
+- [ ] **Lesson job errors stop echoing raw exception text** (branch `studio`,
+      commit "studio: stop lesson errors echoing raw exceptions", 2026-09-05 audit)
+      — API image only, no stack or migration. `GET /lessons/process/{id}` returns
+      the job's `error` verbatim, and the unclassified branch stored
+      `f"unexpected error: {e}"` — most plausibly a psycopg failure raised from the
+      progress callback while Aurora is paused or scaling, whose message names the
+      database host, its private IP and its port. That text now goes to CloudWatch
+      and the client gets a fixed sentence plus the `error_kind` it already renders;
+      `transcribe()` likewise scrubs the provider's message through
+      `llm.describe_cause` instead of re-raising it untouched (the 503-vs-502 kind
+      is preserved).
+      *Verify:* `GET /v1/health` sha matches this commit or later, and a lesson that
+      fails still polls back `"error_kind":"failed"` with a non-empty `error` — one
+      that names no host, IP or port.
+
+- [ ] **Lesson transcript TTL enforced on reads, not only on new jobs** (branch
+      `studio`, commit "studio: enforce the lesson transcript TTL on reads",
+      2026-09-05 audit) — API image only, no stack or migration. `lesson_jobs.result`
+      is a whole lesson transcript and the 24h TTL was swept only at boot and on job
+      creation — the two rarest events here — so on a quiet week the last transcript
+      simply stayed. `GET /lessons/process/{id}` now refuses to serve a result past
+      its TTL, and sweeps the table at most once every 15 min per process.
+      **Still open, deliberately:** a deployment serving no lesson traffic at all for
+      a day keeps its final transcript. Closing that needs a periodic tick, and a
+      tick dials the DB from an idle process and blocks Aurora's scale-to-zero — the
+      thing `min_size=0` was set for. That is a cost call, not a code one.
+      *Verify:* `GET /v1/health` sha matches this commit or later, and a freshly
+      finished lesson still polls back its full `result` (the TTL only bites past 24h).
+
+- [ ] **Lesson admission cannot be outrun by a burst** (branch `studio`, commit
+      "studio: cap concurrent lesson uploads with a real slot", 2026-09-05 audit) —
+      API image only, no stack or migration. `running_count()` and `_check_quota()`
+      both COUNT rows and none of a burst's rows exists until each request INSERTs
+      its own, so N simultaneous `POST /lessons/process` all passed every check and
+      each then read its whole upload (up to 80 MB) into memory on a worker thread —
+      Starlette runs 40 sync handlers at once by default, on a 2 GB task. A
+      per-process semaphore sized at `TENTACLE_MAX_LESSON_CONCURRENT` is now taken
+      *before* the body is read, so the cap is a real memory ceiling; the row count
+      stays as the cross-process view. **Still open, deliberately:** the daily/monthly
+      spend caps can still be overshot by up to `MAX_CONCURRENT - 1` per process per
+      burst — making them exact needs the whole admission (count, quota, INSERT) in
+      one transaction under `pg_advisory_xact_lock`, which is a bigger change than
+      this. Worth doing before Lessons carries real volume.
+      *Verify:* `GET /v1/health` sha matches this commit or later; a normal lesson
+      submit still returns a `job_id` (200) and polls through to `done`, and a burst
+      of more than three simultaneous submits gets **429** for the extras rather than
+      all being admitted.
+
 ### Can't tell from git — confirm, don't guess
 
 Stacks, migrations and task config leave no trace in the image's commit history.
