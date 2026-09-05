@@ -17,25 +17,28 @@ import { canStore } from "../state/canStore.ts";
  * (and the shell's per-tab remount re-reads it on every Library open).
  *
  * KEYED PER USER. Two accounts on one device have different libraries, so the cache is
- * namespaced by username; a signed-out session reads nothing. The payload is
- * non-sensitive title/composer metadata (the same class already persisted in the
- * profile blob and the scans list), so it is left in place on sign-out — the per-user
- * key is what keeps one account from seeing another's titles.
+ * namespaced by username; a signed-out session reads nothing. That keeps the NEXT student
+ * from seeing these titles, but not the account itself from leaving them behind: the key
+ * holds every title, composer and musicxml_url of a named minor's library, and used to
+ * survive both sign-out and account deletion. The sign-out purge now sweeps the prefix
+ * with the rest of the library (purgeLibrary.ts); the next sign-in re-fetches it.
  */
 export interface CachedServerDocs {
   imports: LibraryScore[];
   repertoire: RepertoireItem[];
 }
 
-const KEY_PREFIX = "tentacle.library.serverDocs.v1:";
-
-const keyFor = (username: string): string => `${KEY_PREFIX}${username}`;
+/** Where one user's cached docs live. Exported for the sign-out purge, which sweeps
+ *  the family by prefix (`serverDocsKey("")`) exactly as it does for the per-document
+ *  stores — see library/purgeLibrary.ts. */
+export const serverDocsKey = (username: string): string =>
+  `tentacle.library.serverDocs.v1:${username}`;
 
 /** Last-known server docs for this user, or null if none cached / storage unusable. */
 export function loadCachedServerDocs(username: string | null): CachedServerDocs | null {
   if (!username || !canStore()) return null;
   try {
-    const raw = localStorage.getItem(keyFor(username));
+    const raw = localStorage.getItem(serverDocsKey(username));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<CachedServerDocs> | null;
     if (!parsed) return null;
@@ -53,7 +56,7 @@ export function loadCachedServerDocs(username: string | null): CachedServerDocs 
 export function saveCachedServerDocs(username: string | null, docs: CachedServerDocs): void {
   if (!username || !canStore()) return;
   try {
-    localStorage.setItem(keyFor(username), JSON.stringify(docs));
+    localStorage.setItem(serverDocsKey(username), JSON.stringify(docs));
   } catch {
     /* storage full/unavailable — the next open just falls back to the network fetch */
   }
@@ -63,7 +66,7 @@ export function saveCachedServerDocs(username: string | null, docs: CachedServer
 export function clearCachedServerDocs(username: string | null): void {
   if (!username || !canStore()) return;
   try {
-    localStorage.removeItem(keyFor(username));
+    localStorage.removeItem(serverDocsKey(username));
   } catch {
     /* ignore */
   }

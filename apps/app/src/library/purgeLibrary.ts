@@ -30,6 +30,8 @@ import { purgeAllMarkFiles, useAnnot } from "./annot/markDoc.ts";
 import { isPending } from "./annot/markPending.ts";
 import { MARK_KEY_PREFIX, parseMarkKey } from "./annot/markScope.ts";
 import { bookmarkKey, useBookmarks } from "./bookmarks.ts";
+import { serverDocsKey } from "./libraryCache.ts";
+import { planKey } from "./reader/pagePlan.ts";
 import { clearAllRecordingAudio } from "./recordingAudio.ts";
 import { recordingsKey, useRecordings } from "./recordings.ts";
 import { useImports } from "../state/useImports.ts";
@@ -43,7 +45,20 @@ import { purgeSharedInbox } from "../state/useSharedImport.ts";
  *  bare prefix here still takes every owner's copy with the rest of the library,
  *  which is the stricter of the two and what a shared device wants — with one
  *  exception, below: a document the account never acknowledged. */
-const PURGE_PREFIXES = [recordingsKey(""), bookmarkKey(""), MARK_KEY_PREFIX];
+const PURGE_PREFIXES = [
+  recordingsKey(""),
+  bookmarkKey(""),
+  MARK_KEY_PREFIX,
+  // The reader's page ARRANGEMENT — pages deleted, reordered and cropped. Keyed by the
+  // scan's content hash like the rest, so a re-import of the same PDF opened as the
+  // previous student had arranged it, and Share/Export handed out their arrangement
+  // rather than the file (bulkActions.fileForDoc).
+  planKey(""),
+  // The per-user snapshot of the account's imports and starred repertoire. Namespaced by
+  // username, so the next student never saw it — but it is a durable list of what a named
+  // minor is studying, and no sign-out or erasure request removed it (libraryCache.ts).
+  serverDocsKey(""),
+];
 const PURGE_KEYS = [
   "tentacle.imports", // useImports LIST_KEY
   "tentacle.pagecache.index", // pageStore INDEX_KEY

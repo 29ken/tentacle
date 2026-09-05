@@ -9,8 +9,10 @@ describe("libraryKeysToPurge", () => {
       "tentacle.recordings.abc123",
       "tentacle.bookmarks.abc123",
       "tentacle.marks.abc123",
+      "tentacle.pageplan.abc123",
+      "tentacle.library.serverDocs.v1:ken",
     ]);
-    expect(swept).toHaveLength(5);
+    expect(swept).toHaveLength(7);
   });
 
   it("spares a mark document the account never acknowledged", () => {
