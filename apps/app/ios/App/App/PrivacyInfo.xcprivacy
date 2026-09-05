@@ -4,7 +4,11 @@
   Apple Privacy Manifest. REVIEW BEFORE SUBMITTING: the collected-data types below
   must match your App Store Connect "App Privacy" answers exactly. Drop any you do
   not actually collect and add any you do. Crash/Performance assume Sentry is on.
-  After adding this file, confirm it's a member of the App target in Xcode.
+  After adding this file, confirm it's a member of the App target in Xcode — the
+  Xcode project is regenerated per clone (git-ignored, see CLAUDE.md), so target
+  membership does NOT travel with the repo and has to be re-checked on any machine
+  that builds for submission. The ShareExtension and TentacleWidget targets carry
+  their own PrivacyInfo.xcprivacy next to their sources; they need the same check.
 -->
 <plist version="1.0">
 <dict>
@@ -41,6 +45,27 @@
       <key>NSPrivacyCollectedDataTypeTracking</key><false/>
       <key>NSPrivacyCollectedDataTypePurposes</key>
       <array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string></array>
+    </dict>
+    <dict>
+      <!-- The camera scanner photographs printed sheet music and the scans sync to S3
+           (app/library/scanstore.py), and a profile picture can be taken or chosen
+           (Info.plist NSCameraUsageDescription / NSPhotoLibrary*UsageDescription). -->
+      <key>NSPrivacyCollectedDataType</key><string>NSPrivacyCollectedDataTypePhotosorVideos</string>
+      <key>NSPrivacyCollectedDataTypeLinked</key><true/>
+      <key>NSPrivacyCollectedDataTypeTracking</key><false/>
+      <key>NSPrivacyCollectedDataTypePurposes</key>
+      <array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string></array>
+    </dict>
+    <dict>
+      <!-- First-party product analytics: /analytics/events carries app_open,
+           practice_started, feature_opened, library_searched, piece_opened … (see
+           src/analytics/track.ts). No third-party SDK, and it is opt-out + consent
+           gated — but it is still collected, and the purpose is Analytics. -->
+      <key>NSPrivacyCollectedDataType</key><string>NSPrivacyCollectedDataTypeProductInteraction</string>
+      <key>NSPrivacyCollectedDataTypeLinked</key><true/>
+      <key>NSPrivacyCollectedDataTypeTracking</key><false/>
+      <key>NSPrivacyCollectedDataTypePurposes</key>
+      <array><string>NSPrivacyCollectedDataTypePurposeAnalytics</string></array>
     </dict>
     <dict>
       <key>NSPrivacyCollectedDataType</key><string>NSPrivacyCollectedDataTypeCrashData</string>

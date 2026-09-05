@@ -15,6 +15,7 @@ per-process store caveat.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -38,6 +39,18 @@ MAX_LESSON_MB = int(os.environ.get("TENTACLE_MAX_LESSON_MB", "80"))
 # Cap concurrent pipelines: each holds its upload (up to MAX_LESSON_MB) in memory,
 # so an unbounded burst could OOM the 2 GB task. Extra submits get a retriable 429.
 MAX_CONCURRENT = int(os.environ.get("TENTACLE_MAX_LESSON_CONCURRENT", "3"))
+# …and the thing that actually enforces it. Admission against Postgres is
+# check-then-insert — running_count() and _check_quota() both COUNT rows, and none
+# of a burst's rows exists until each request INSERTs its own — so N simultaneous
+# POSTs all passed every check, and each then read its whole upload into memory on
+# a worker thread (Starlette runs 40 sync handlers at once by default). Three
+# pipelines' worth of 80 MB is what the 2 GB task is sized for; forty is not.
+#
+# The semaphore is per PROCESS and taken BEFORE the body is read, so it is a hard
+# memory ceiling that no race can talk its way past. The row count stays as the
+# cross-process view of the same cap. Sized at import, so a test that rebinds
+# MAX_CONCURRENT changes the count, not the ceiling.
+_slots = threading.BoundedSemaphore(max(0, MAX_CONCURRENT))
 
 # --- Per-user spend ceiling --------------------------------------------------
 #
@@ -216,6 +229,18 @@ def _record_cost(job_id: str, transcript) -> None:
 def _run_pipeline(
     job_id: str, data: bytes, filename: str, languages: list[str], summary_lang: str | None
 ) -> None:
+    """The background worker, wrapped so its concurrency slot is always handed back.
+    `data` is held in memory for the whole provider round-trip, so this — not the
+    request that started it — is what the slot's lifetime has to follow."""
+    try:
+        _pipeline(job_id, data, filename, languages, summary_lang)
+    finally:
+        _slots.release()
+
+
+def _pipeline(
+    job_id: str, data: bytes, filename: str, languages: list[str], summary_lang: str | None
+) -> None:
     """Transcribe -> summarize in the background, updating the job's progress.
     Stage bands: uploading 5 → transcribing 15–75 → summarizing 80–95 → done 100."""
     jobs.update(job_id, status=jobs.RUNNING, stage="uploading", progress=5)
@@ -247,8 +272,20 @@ def _run_pipeline(
     except (TranscriptionError, SummaryError) as e:
         jobs.update(job_id, status=jobs.ERROR, error=str(e), error_kind="failed")
         return
-    except Exception as e:  # noqa: BLE001 - never leave a job stuck "running"
-        jobs.update(job_id, status=jobs.ERROR, error=f"unexpected error: {e}", error_kind="failed")
+    except Exception:  # noqa: BLE001 - never leave a job stuck "running"
+        # The text of an unclassified exception is NOT safe to hand back: Job.public()
+        # returns `error` verbatim to the client, and the likeliest thing to land here
+        # is a psycopg failure from the progress callback while Aurora is paused or
+        # scaling (see db_pg) — whose message names the database host, its private IP
+        # and its port. The real exception goes to CloudWatch; the client gets the
+        # kind, which is all it renders anyway.
+        logging.getLogger("tentacle").exception("lesson job failed job_id=%s", job_id)
+        jobs.update(
+            job_id,
+            status=jobs.ERROR,
+            error="something went wrong processing this lesson — please try again",
+            error_kind="failed",
+        )
         return
 
     # Prefer the provider's true audio length — the last utterance's end
@@ -276,27 +313,37 @@ def submit_lesson(
         # existing unavailable handling; the client also hides the UI (GET /enabled).
         raise HTTPException(503, "lesson processing is currently unavailable")
 
-    if jobs.running_count() >= MAX_CONCURRENT:
+    # Claim a slot BEFORE reading the body — see _slots. Everything from here to the
+    # thread starting must hand it back if the lesson does not actually run.
+    if not _slots.acquire(blocking=False):
         raise HTTPException(429, "too many lessons processing right now — please retry shortly")
+    started = False
+    try:
+        if jobs.running_count() >= MAX_CONCURRENT:
+            raise HTTPException(429, "too many lessons processing right now — please retry shortly")
 
-    _check_quota(int(user["id"]))
+        _check_quota(int(user["id"]))
 
-    data = audio.file.read(MAX_LESSON_MB * 1024 * 1024 + 1)
-    if len(data) > MAX_LESSON_MB * 1024 * 1024:
-        raise HTTPException(413, f"lesson audio too large (max {MAX_LESSON_MB} MB)")
-    if not data:
-        raise HTTPException(400, "empty audio upload")
-    _refuse_reference_list(data)
+        data = audio.file.read(MAX_LESSON_MB * 1024 * 1024 + 1)
+        if len(data) > MAX_LESSON_MB * 1024 * 1024:
+            raise HTTPException(413, f"lesson audio too large (max {MAX_LESSON_MB} MB)")
+        if not data:
+            raise HTTPException(400, "empty audio upload")
+        _refuse_reference_list(data)
 
-    job = jobs.create(user_id=user["id"])
-    threading.Thread(
-        target=_run_pipeline,
-        args=(
-            job.id, data, audio.filename or "lesson.m4a",
-            _parse_languages(languages), _parse_lang(summary_lang),
-        ),
-        daemon=True,
-    ).start()
+        job = jobs.create(user_id=user["id"])
+        threading.Thread(
+            target=_run_pipeline,
+            args=(
+                job.id, data, audio.filename or "lesson.m4a",
+                _parse_languages(languages), _parse_lang(summary_lang),
+            ),
+            daemon=True,
+        ).start()
+        started = True
+    finally:
+        if not started:
+            _slots.release()
     return {"job_id": job.id, "status": job.status, "stage": job.stage, "progress": job.progress}
 
 

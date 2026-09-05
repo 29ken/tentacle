@@ -6661,6 +6661,670 @@ html:not(.dark) .app-shell.shell-account .panel {
   opacity: 0.7;
 }
 
+/* ---- Account tab: Overview / Stats / History ----------------------------
+   Cards are plain .panel boxes; these classes lay out what goes inside them.
+   Every chart scales against its own data (see account/charts.tsx), so bars
+   carry no target line. */
+.acct-tabs {
+  margin: 0 0 16px;
+}
+.acct-sub {
+  margin-top: 12px;
+}
+.acct-sub .segment {
+  min-height: 34px;
+  padding: 6px 10px;
+  font-size: 0.8rem;
+}
+.acct-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.acct-card-head > strong {
+  font-size: 1rem;
+}
+.acct-big {
+  font-size: 2rem;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* This week: the figure beside seven bars. */
+.acct-week {
+  display: flex;
+  align-items: flex-end;
+  gap: 18px;
+}
+.acct-week-figure {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 18px; /* sit level with the bars, above their day labels */
+}
+
+/* Column charts (this week, weekly trend, habits). */
+.acct-bars {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+  height: 84px;
+}
+.acct-bar {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+}
+.acct-bar i {
+  display: block;
+  width: 100%;
+  min-height: 3px;
+  border-radius: 5px 5px 3px 3px;
+  background: var(--md-primary-container);
+  transition: height 320ms var(--emph);
+}
+.acct-bar.has-time i {
+  background: var(--accent);
+  opacity: 0.55;
+}
+.acct-bar.is-today i {
+  opacity: 1;
+}
+.acct-bar.is-future i {
+  background: transparent;
+  border: 1px dashed var(--md-outline-variant);
+  min-height: 0;
+  height: 100% !important;
+  opacity: 0.6;
+}
+/* Labels never give way: with a bar at 100% the column overflows and only the
+   bar may shrink, or the label is clipped and the tallest bar reads short. */
+.acct-bar em,
+.acct-bar b {
+  flex: none;
+}
+.acct-bar em {
+  font-style: normal;
+  font-size: 0.64rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.acct-bar.is-today em {
+  color: var(--accent);
+}
+.acct-bar b {
+  font-size: 0.58rem;
+  font-weight: 700;
+  color: var(--md-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* Only some columns are labelled, so a label may spill over its neighbours. */
+.acct-bars-sparse .acct-bar em {
+  overflow: visible;
+  max-width: none;
+}
+
+/* Two reward tiles side by side. */
+.acct-grid2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.acct-tile {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 16px 16px 14px;
+  border-radius: var(--shape-xl);
+  background: var(--grad-card-sheen);
+}
+.acct-tile-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+}
+.acct-tile-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.acct-tile-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+.acct-tile-big {
+  font-size: 1.45rem;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acct-tile-sub {
+  font-size: 0.76rem;
+  line-height: 1.35;
+  color: var(--md-on-surface-variant);
+}
+.acct-unit {
+  font-style: normal;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+}
+.acct-glim {
+  font-style: normal;
+  color: var(--accent);
+  margin-right: 2px;
+}
+.acct-progress {
+  display: block;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--md-outline-variant);
+  overflow: hidden;
+}
+.acct-progress i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+  transition: width 320ms var(--emph);
+}
+
+/* Today's quests. */
+.acct-quests {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.acct-quest {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.acct-quest-glyph {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface-variant);
+}
+.acct-quest.is-done .acct-quest-glyph {
+  background: var(--grade-green);
+  color: #fff;
+}
+.acct-quest-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.acct-quest-title {
+  font-weight: 700;
+  font-size: 0.92rem;
+}
+.acct-quest-blurb {
+  font-size: 0.78rem;
+  color: var(--md-on-surface-variant);
+}
+.acct-quest-text .acct-progress {
+  height: 4px;
+  margin-top: 3px;
+}
+.acct-quest.is-done .acct-progress i {
+  background: var(--grade-green);
+}
+.acct-quest-meta {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+.acct-quest-meta em {
+  font-style: normal;
+  font-size: 0.72rem;
+  color: var(--accent);
+}
+.acct-quest.is-done .acct-quest-meta em {
+  color: var(--grade-green);
+}
+
+/* Achievements card: just earned + closest. */
+.acct-recent {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.acct-recent-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.acct-recent-glyph {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface-variant);
+}
+.acct-recent-item.badge-bronze .acct-recent-glyph {
+  color: #b87333;
+}
+.acct-recent-item.badge-silver .acct-recent-glyph {
+  color: #8a949e;
+}
+.acct-recent-item.badge-gold .acct-recent-glyph {
+  color: var(--accent);
+}
+.acct-recent-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  font-size: 0.9rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acct-closest {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.acct-closest-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.9rem;
+}
+
+/* Stats: the record. */
+.acct-record {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.acct-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px 8px;
+}
+.acct-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.acct-stat strong {
+  font-size: 1.15rem;
+  font-weight: 800;
+  line-height: 1.1;
+}
+.acct-stat span {
+  font-size: 0.72rem;
+  color: var(--md-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Stats: the practice calendar (weeks as columns, Monday on top). */
+.acct-heat {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-rows: auto auto;
+  gap: 4px 6px;
+}
+.acct-heat-months {
+  grid-column: 2;
+  display: grid;
+  grid-template-columns: repeat(var(--acct-heat-weeks), 1fr);
+  gap: 3px;
+  font-size: 0.62rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.acct-heat-days {
+  grid-column: 1;
+  grid-row: 2;
+  display: grid;
+  grid-template-rows: repeat(7, 1fr);
+  gap: 3px;
+  font-size: 0.6rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+  text-align: center;
+  line-height: 1;
+}
+.acct-heat-days span {
+  display: grid;
+  place-items: center;
+}
+.acct-heat-grid {
+  grid-column: 2;
+  grid-row: 2;
+  display: grid;
+  grid-template-columns: repeat(var(--acct-heat-weeks), 1fr);
+  grid-template-rows: repeat(7, 1fr);
+  grid-auto-flow: column;
+  gap: 3px;
+}
+.acct-heat-cell {
+  aspect-ratio: 1;
+  width: 100%;
+  min-height: 0;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: var(--md-surface-container-high);
+  cursor: pointer;
+}
+.acct-heat-cell.lv1 {
+  background: color-mix(in srgb, var(--accent) 30%, var(--md-surface-container-high));
+}
+.acct-heat-cell.lv2 {
+  background: color-mix(in srgb, var(--accent) 55%, var(--md-surface-container-high));
+}
+.acct-heat-cell.lv3 {
+  background: color-mix(in srgb, var(--accent) 80%, var(--md-surface-container-high));
+}
+.acct-heat-cell.lv4 {
+  background: var(--accent);
+}
+.acct-heat-cell.is-today {
+  box-shadow: inset 0 0 0 1.5px var(--md-on-surface);
+}
+.acct-heat-cell.is-selected {
+  box-shadow: 0 0 0 2px var(--md-on-surface);
+}
+.acct-heat-cell.is-future {
+  background: transparent;
+  border: 1px dashed var(--md-outline-variant);
+  cursor: default;
+}
+
+/* Stats: the score line. */
+.acct-line {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.acct-line-grid {
+  stroke: var(--md-outline-variant);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+.acct-line-tick {
+  font-size: 9px;
+  fill: var(--md-on-surface-variant);
+  font-family: var(--font-mono);
+}
+.acct-line-avg {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  opacity: 0.85;
+}
+
+/* Pieces (Stats top list + History rows). */
+.acct-pieces,
+.acct-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.acct-piece {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  min-height: 0;
+  background: none;
+  border: none;
+  border-top: 1px solid var(--md-outline-variant);
+  border-radius: 0;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.acct-pieces li:first-child .acct-piece,
+.acct-list > .acct-piece-group:first-child .acct-piece {
+  border-top: none;
+}
+.acct-piece-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.acct-piece-title {
+  font-weight: 700;
+  font-size: 0.92rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acct-piece-meta {
+  font-size: 0.74rem;
+  color: var(--md-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.acct-spark {
+  flex: none;
+  display: block;
+  width: 64px;
+  height: 22px;
+  color: var(--md-on-surface-variant);
+}
+.acct-delta {
+  flex: none;
+  min-width: 2.4em;
+  text-align: right;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--md-on-surface-variant);
+}
+.acct-delta.up {
+  color: var(--grade-green);
+}
+.acct-delta.down {
+  color: var(--grade-red);
+}
+.acct-piece-go {
+  flex: none;
+  display: inline-flex;
+  color: var(--md-on-surface-variant);
+  transition: transform 160ms ease;
+}
+.acct-piece-body {
+  padding: 2px 0 8px;
+}
+.acct-fact {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 3px 0;
+}
+
+/* Stats: habits — two small charts, stacked on a phone, side by side wider. */
+.acct-habits {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+}
+.acct-habits > div {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.acct-habits .acct-bars {
+  /* In this column flex box `flex: 1` would mean basis 0 and the bars would
+     collapse to their labels — the height has to be the flex basis. */
+  flex: none;
+  height: 64px;
+}
+@media (min-width: 480px) {
+  .acct-habits {
+    grid-template-columns: 1fr 1.4fr;
+  }
+}
+
+/* History: filter chips, search + sort, day journal. */
+.acct-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+.acct-chips .chip {
+  border: none;
+  cursor: pointer;
+  font-family: inherit;
+  font-weight: 600;
+}
+.acct-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.acct-search {
+  flex: 1;
+  min-width: 0;
+}
+.acct-toolbar .text-btn {
+  flex: none;
+}
+.acct-list {
+  margin-top: 8px;
+}
+.acct-day {
+  padding: 10px 0 4px;
+  border-top: 1px solid var(--md-outline-variant);
+}
+.acct-list > .acct-day:first-child {
+  border-top: none;
+}
+.acct-day-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+/* A take: date-or-title · tag · score, with the detail in words underneath. */
+.acct-run {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 0;
+  min-height: 0;
+  background: none;
+  border: none;
+  border-radius: 0;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.acct-run-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+.acct-run-label {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acct-run-head .grade-tag {
+  flex: none;
+  white-space: nowrap;
+}
+.acct-run-note {
+  flex: none;
+  font-size: 0.8rem;
+  color: var(--md-on-surface-variant);
+}
+.acct-run-sub {
+  font-size: 0.76rem;
+  color: var(--md-on-surface-variant);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 359px) {
+  .acct-grid2,
+  .acct-habits {
+    grid-template-columns: 1fr;
+  }
+  .acct-week {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .acct-week-figure {
+    padding-bottom: 0;
+  }
+}
+
 @media (min-width: 880px) {
   .home-feed {
     max-width: 720px;
@@ -7495,15 +8159,22 @@ html:not(.dark) .app-shell.shell-account .panel {
   /* No gap — the tiles meet edge to edge so the seam is an exact line to hang
      the divider on, and the padding inside each tile does the spacing. */
   gap: 0;
-  padding: clamp(4px, 0.7dvh, 8px);
+  padding: clamp(3px, 0.5dvh, 6px);
   border: 1px solid var(--md-outline-variant);
   border-radius: var(--shape-xl);
   background: var(--md-surface-container-low);
 }
-/* The tile keeps its size, its icon and its press, and gives up its frame —
-   the shelf carries both now. */
+/* The tile keeps its icon and its press, and gives up its frame — the shelf
+   carries that now — and sits shorter than a standalone tile did. A lone card
+   needs height to read as a card at all; inside the shelf the enclosure does
+   that work, so the tile only has to hold its disc and its label. The floor
+   stays a comfortable tap target, and 9dvh keeps a tall screen's tiles bigger
+   without letting the shelf eat the trail below it. */
 .studio-chips.is-shelf .studio-tool {
   position: relative;
+  gap: clamp(4px, 0.7dvh, 7px);
+  min-height: clamp(62px, 9dvh, 92px);
+  padding: clamp(6px, 0.9dvh, 10px) 5px;
   border: 0;
   border-radius: var(--shape-m);
   background: none;
@@ -7820,6 +8491,15 @@ html:not(.dark) .app-shell.shell-account .panel {
    carries the number that matters). */
 @media (max-height: 700px) {
   .studio-tool {
+    gap: 4px;
+    min-height: 62px;
+    padding: 6px 4px;
+  }
+  /* Repeated at the shelf's specificity: the .is-shelf rule that shortens the
+     classic tiles outranks the bare .studio-tool above, so without this the
+     compact values would silently stop reaching the one row that most needs
+     them on a short screen. */
+  .studio-chips.is-shelf .studio-tool {
     gap: 4px;
     min-height: 62px;
     padding: 6px 4px;

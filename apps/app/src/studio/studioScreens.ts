@@ -119,6 +119,7 @@ const away: ScreenRule = { kind: "away", mic: false };
  *   notifications the inbox.
  *   skills       your skill estimates — a report about practice, not practice.
  *   growth       Inky's growth and glimmers: a reward screen.
+ *   badges       the medal cabinet: the same kind of reward screen.
  *
  * The "report" rows are the one judgement call worth revisiting: reading what the
  * app made of your playing is arguably part of the session. The reports inside the
@@ -145,6 +146,7 @@ const SCREENS = {
   practiceset: browse,
   skills: away,
   growth: away,
+  badges: away,
   profile: away,
   lessons: practice(false),
 } as const satisfies Record<string, ScreenRule>;

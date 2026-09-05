@@ -48,11 +48,22 @@ uptime/latency/cost commitment. Pre-parsing bundled starter pieces to timeline J
 at build time (so they are offline from first launch) is the way to shrink that
 dependency for the built-in repertoire.
 
-**Music supply (current reality):** pieces come from the **bundled starter library**
-and **external providers** only. There is **no user upload path yet** — the
-photo/PDF → MusicXML scanner (OMR) was removed from `main` (see *OMR — parked*
-below). The cheap replacement is user-uploaded **MusicXML/`.mxl`** import; until it
-ships, users cannot bring their own scores in.
+**Music supply (current reality):** pieces come from the **bundled starter library**,
+**external providers**, and three **user upload paths that have shipped**:
+
+- **MusicXML/`.mxl` import** — `POST /library/import` stores the upload as a library
+  score owned by that user; it is parsed to a timeline and is gradeable like any other
+  piece. This is the replacement for OMR, and it is live.
+- **Camera page scans** — the client's scanner (`library/scan/`) produces images/PDF,
+  and `PUT/GET/DELETE /library/scans/{id}` syncs that PDF to S3 per account
+  (`app/library/scanstore.py`; off unless `TENTACLE_SCAN_BUCKET` is set).
+- **Share-sheet PDFs** — a PDF shared into the app (iOS Share Extension or
+  "Copy to Tentacle") is pinned locally and read in the pdf.js reader
+  (`state/useSharedImport.ts`).
+
+So the server **does** receive user-supplied files — threat-model it that way. What is
+still missing is only the photo → *notation* step (see *OMR — parked* below): a scan is
+readable and markable, not playable.
 
 ## Commercial / Backend Architecture
 
@@ -65,8 +76,10 @@ rather than blocking the event loop. (That semaphore is per-process — see *Asy
 
 Uploads are guarded before they reach any parser: size caps (env-tunable), XXE /
 billion-laughs rejection (`<!ENTITY`), `.mxl` zip-bomb decompression bounds, and
-path-traversal checks on score ids. CORS defaults to `*` for local dev and **must**
-be set to an explicit allow-list for any hosted deployment.
+path-traversal checks on score ids. CORS **fails closed**: with `TENTACLE_CORS_ORIGINS`
+unset it allows only the Capacitor WebView, the packaged web origin and the Vite dev
+server (`app/main.py`), never `*`. A hosted deployment still sets an explicit list —
+the ECS task does — and a literal `*` is honoured only when asked for on purpose.
 
 ## Async work & job records
 
@@ -86,9 +99,13 @@ then, run **one backend instance** for the async paths.
 
 ## OMR — parked (removed from `main`)
 
-The photo/PDF → MusicXML pipeline (`apps/server/app/omr`, the `/jobs` API, and the
-client scan wizard) was **removed from `main` in commit `87f7a3a`**. It is not part
-of the system today. Its full design, the reasons it was cut, the gap it leaves (no
-user upload path), and the conditions for reviving it are preserved in
-[`docs/future/OMR.md`](future/OMR.md). The near-term replacement for "bring your own
-music" is user-uploaded MusicXML/`.mxl` import, not a rebuilt scanner.
+The **server-side** photo/PDF → MusicXML pipeline (`apps/server/app/omr` and the
+`/jobs` API) was **removed from `main` in commit `87f7a3a`**. No recogniser runs
+anywhere today. Its full design, the reasons it was cut, and the conditions for
+reviving it are preserved in [`docs/future/OMR.md`](future/OMR.md).
+
+What the client still has is **not** that pipeline: `apps/app/src/library/scan/` is a
+**page scanner** (detect the page, deskew, enhance, encode to JPEG/PDF), not a
+recogniser — it produces an image of the music, never notation. The replacement for
+"bring your own music" that is actually gradeable is MusicXML/`.mxl` import, which has
+shipped (see *Music supply* above).

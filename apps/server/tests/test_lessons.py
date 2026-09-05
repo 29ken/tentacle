@@ -325,6 +325,49 @@ def test_job_reports_unconfigured_provider_as_error_kind(client, monkeypatch):
     assert "GLADIA_API_KEY" in done["error"]
 
 
+def test_an_unexpected_failure_does_not_echo_its_exception_text(client, monkeypatch):
+    """The bare `except Exception` in _run_pipeline is mostly the psycopg path: a
+    connection error raised from the progress callback while Aurora is paused or
+    scaling names the database host, its private IP and its port — and Job.public()
+    hands `error` back to the client verbatim."""
+    def boom(data, name, on_progress=None, languages=None):
+        raise RuntimeError(
+            'connection failed: host "tentacle.cluster-cxy.eu-west-2.rds.amazonaws.com" '
+            "(10.0.3.17), port 5432 failed"
+        )
+    monkeypatch.setattr(lessons_api, "transcribe", boom)
+
+    r = client.post("/lessons/process", headers=AUTH,
+                    files={"audio": ("l.m4a", b"x", "audio/m4a")})
+    done = _poll(client, r.json()["job_id"])
+    assert done["status"] == "error"
+    assert done["error_kind"] == "failed"      # the kind is what the client renders
+    assert "rds.amazonaws.com" not in done["error"]
+    assert "10.0.3.17" not in done["error"]
+    assert "5432" not in done["error"]
+
+
+def test_transcription_failure_is_scrubbed_but_keeps_its_kind(monkeypatch):
+    """transcribe() re-raised the provider's own exception, so its text — which
+    echoes the failing request, key included — went straight onto the job."""
+    def leaky(*a, **k):
+        raise transcribe_mod.TranscriptionError(
+            "provider error: GET https://api.gladia.io/v2/x?api_key=SUPERSECRETKEY1 -> 401"
+        )
+    monkeypatch.setattr(transcribe_mod, "_gladia_transcribe", leaky)
+    with pytest.raises(transcribe_mod.TranscriptionError) as ei:
+        transcribe_mod.transcribe(b"x", "l.m4a")
+    assert "SUPERSECRETKEY1" not in str(ei.value)
+    assert "401" in str(ei.value)             # still says what actually broke
+
+    def missing(*a, **k):
+        raise TranscriptionUnavailable("set GLADIA_API_KEY")
+    monkeypatch.setattr(transcribe_mod, "_gladia_transcribe", missing)
+    # Unavailable (503) must not collapse into Error (400/502) on the way through.
+    with pytest.raises(TranscriptionUnavailable):
+        transcribe_mod.transcribe(b"x", "l.m4a")
+
+
 def test_status_of_unknown_job_is_404(client):
     assert client.get("/lessons/process/nope", headers=AUTH).status_code == 404
 
@@ -464,6 +507,41 @@ def test_job_survives_a_restart_and_records_its_cost(client, monkeypatch):
     assert job.audio_seconds == pytest.approx(300.0)
 
 
+def test_a_burst_cannot_hold_more_uploads_than_the_cap(client, monkeypatch):
+    """Admission was check-then-insert: running_count() and _check_quota() both COUNT
+    rows, and none of a burst's rows exists until each request INSERTs its own — so N
+    simultaneous POSTs all passed every check, and each then read its whole upload
+    (up to 80 MB) into memory on a worker thread. Starlette runs 40 sync handlers at
+    once by default, which is not what a 2 GB task is sized for."""
+    _stub_pipeline(monkeypatch)
+
+    # Every slot taken — three pipelines already sitting on their uploads.
+    held = [lessons_api._slots.acquire(blocking=False) for _ in range(lessons_api.MAX_CONCURRENT)]
+    assert all(held)
+    try:
+        assert _submit(client).status_code == 429
+    finally:
+        for _ in held:
+            lessons_api._slots.release()
+
+    # …and the moment a slot frees up, the next lesson is admitted as before.
+    r = _submit(client)
+    assert r.status_code == 200, r.text
+    assert _poll(client, r.json()["job_id"])["status"] == "done"
+
+
+def test_a_refused_upload_hands_its_slot_back(client, monkeypatch):
+    """The slot is claimed before the body is read, so every path that then turns the
+    upload away has to release it — otherwise a few bad uploads wedge the endpoint at
+    429 for everyone until a restart, which is the ghost-job bug in another costume."""
+    _stub_pipeline(monkeypatch)
+    for _ in range(lessons_api.MAX_CONCURRENT + 2):
+        r = client.post("/lessons/process", headers=AUTH,
+                        files={"audio": ("l.m4a", b"", "audio/m4a")})
+        assert r.status_code == 400
+    assert _submit(client).status_code == 200
+
+
 def test_a_ghost_running_job_stops_eating_a_concurrency_slot(client, monkeypatch):
     """The availability bug the Postgres rewrite introduced.
 
@@ -575,6 +653,39 @@ def test_a_failing_summariser_is_not_a_free_retry_loop(client, monkeypatch):
 # verdict so it knows whether to show the entry point at all.
 
 
+def test_a_lesson_job_is_not_readable_by_another_account(client, monkeypatch):
+    """The 'not yours = not found' half of the status guard.
+
+    A job's `result` is the whole transcript of a recorded lesson — every word two
+    people said, usually one of them a child. The endpoint's comment records that
+    being signed in was once the ONLY check here, so anyone who learned a job id
+    could read it; nothing in the suite would have noticed it coming back.
+    """
+    from app.lessons import jobs
+
+    _stub_pipeline(monkeypatch)
+    job_id = _submit(client).json()["job_id"]
+    assert _poll(client, job_id)["status"] == "done"
+
+    # Signed in, same bearer surface — a different account.
+    main.app.dependency_overrides[current_user] = lambda: {
+        "id": 2, "username": "stranger", "consent_status": "granted",
+    }
+    try:
+        assert client.get(f"/lessons/process/{job_id}", headers=AUTH).status_code == 404
+        # An ownerless row (nothing creates one today; it is the guard's other leg)
+        # stays readable by any signed-in caller.
+        orphan = jobs.create(user_id=None)
+        assert client.get(f"/lessons/process/{orphan.id}", headers=AUTH).status_code == 200
+    finally:
+        main.app.dependency_overrides[current_user] = lambda: {
+            "id": 1, "username": "t", "consent_status": "granted",
+        }
+
+    # …and the owner still gets their own job back.
+    assert client.get(f"/lessons/process/{job_id}", headers=AUTH).status_code == 200
+
+
 def test_process_is_off_by_default_when_deferred(client, monkeypatch):
     """Disabled + empty allowlist: everyone is turned away with a 503 before a
     provider is ever touched."""
@@ -616,6 +727,48 @@ def test_enabled_endpoint_reflects_the_allowlist(client, monkeypatch):
         assert client.get("/lessons/enabled").json() == {"enabled": False}
     finally:
         main.app.dependency_overrides.pop(viewer, None)
+
+
+def test_an_expired_transcript_is_neither_served_nor_kept(client, monkeypatch):
+    """Creating a job is the rarest write in the system, so hanging the TTL off it
+    left the tail case open: one lesson completes, nobody submits another, the
+    container is not restarted, and that transcript sits there past its 24h. Reads
+    enforce it too now — polling is the commonest event there is."""
+    from app.lessons import db as ldb
+    from app.lessons import jobs
+
+    stale = jobs.create(user_id=1)
+    conn = ldb.connect()
+    try:
+        conn.execute(
+            "UPDATE lesson_jobs SET status = ?, result = ?, updated_at = ? WHERE id = ?",
+            (jobs.DONE, '{"transcript": "every word of the lesson"}',
+             jobs.iso_days_ago(3.0), stale.id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Sweep throttled off (what a poll two seconds into a live lesson sees): the
+    # expired transcript is still not handed out.
+    monkeypatch.setattr(jobs, "_last_sweep", time.monotonic())
+    body = client.get(f"/lessons/process/{stale.id}", headers=AUTH).json()
+    assert body["status"] == "done"
+    assert body["result"] is None
+
+    # Sweep due: it also goes from the row, with no restart and no unrelated
+    # account having had to submit a lesson first.
+    monkeypatch.setattr(jobs, "_last_sweep", 0.0)
+    client.get(f"/lessons/process/{stale.id}", headers=AUTH)
+    conn = ldb.connect()
+    try:
+        row = conn.execute(
+            "SELECT result FROM lesson_jobs WHERE id = ?", (stale.id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None, "the row itself stays — it is the cost record"
+    assert row["result"] is None
 
 
 def test_expired_transcripts_are_dropped_without_waiting_for_a_restart(client):
