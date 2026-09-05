@@ -56,6 +56,37 @@ export function classCardStatus(
   return { dueSoon, fresh };
 }
 
+/** What the server answers a turn-in with — the fields a card repaints from. */
+export interface TurnInResult {
+  submitted: boolean;
+  done: boolean;
+  score: number | null;
+}
+
+/**
+ * Fold a turn-in's server answer into the assignment in the cached class.
+ *
+ * It has to be the SERVER's answer. `submitted` is the field the recorder, the
+ * `dueSoon` count above, the Stream's Upcoming rail and the red "Missing" chip
+ * all read; the write-through used to set `done` instead, so every one of them
+ * went on saying the homework had never been handed in — the card re-offered the
+ * recorder, inviting a duplicate submission of the same take, and `done_count`
+ * was incremented for an assignment nobody had ticked.
+ */
+export function applyTurnIn(a: Assignment, res: TurnInResult): Assignment {
+  return {
+    ...a,
+    submitted: res.submitted,
+    done: res.done,
+    done_count: a.done_count + (res.done && !a.done ? 1 : 0),
+    submitted_count: (a.submitted_count ?? 0) + (a.submitted ? 0 : 1),
+    // An ungraded take (a PDF part, a piece-less recording) comes back with no
+    // score — the teacher's mark becomes it, so leave what was there.
+    submitted_best:
+      res.score != null ? Math.max(res.score, a.submitted_best ?? 0) : a.submitted_best,
+  };
+}
+
 /** The card's one-line status, or null when there's nothing to say. */
 export function classCardLabel(s: ClassCardStatus): string | null {
   const parts: string[] = [];

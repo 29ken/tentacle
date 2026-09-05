@@ -21,6 +21,12 @@ import { useMetronome } from "../metronome/useMetronome.ts";
 
 type Stage = "idle" | "recording" | "review" | "sending" | "sent";
 
+/** What the server says the turn-in did. The card has to repaint from THIS —
+ *  `submitted` is the field every surface reads (the recorder, the "N due this
+ *  week" chip, the Stream's Upcoming rail, the red "Missing"), and guessing
+ *  `done` in its place left all four saying the homework was never handed in. */
+export type TurnedIn = Awaited<ReturnType<typeof community.submitAssignmentTake>>;
+
 export function RecordTurnIn({
   token,
   classId,
@@ -30,8 +36,9 @@ export function RecordTurnIn({
   token: string;
   classId: number;
   assignmentId: number;
-  /** Called once the take is with the teacher, so the card can restate itself. */
-  onTurnedIn: () => void;
+  /** Called once the take is with the teacher, so the card can restate itself
+   *  from what the server recorded rather than from a guess. */
+  onTurnedIn: (result: TurnedIn) => void;
 }) {
   const recorder = usePerformanceRecorder();
   // An optional click to play against. It sounds through the speakers and so
@@ -102,13 +109,13 @@ export function RecordTurnIn({
     setError(null);
     try {
       // No `score`: nothing graded this, and the server refuses to invent one.
-      await community.submitAssignmentTake(token, classId, assignmentId, {
+      const result = await community.submitAssignmentTake(token, classId, assignmentId, {
         audio: take.blob,
         duration_s: take.durationS,
       });
       setStage("sent");
       swapPreview(null);
-      onTurnedIn();
+      onTurnedIn(result);
     } catch (e) {
       setError((e as Error).message);
       setStage("review");

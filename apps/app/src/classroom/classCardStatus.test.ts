@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Assignment, ClassroomDetail, StreamPost } from "../api/community.ts";
-import { classCardLabel, classCardStatus, dayAfter } from "./classCardStatus.ts";
+import { applyTurnIn, classCardLabel, classCardStatus, dayAfter } from "./classCardStatus.ts";
 
 const me = { username: "amy", display_name: "Amy", instrument: "", avatar: "" };
 
@@ -112,6 +112,50 @@ describe("classCardStatus", () => {
 
   it("is quiet with no detail yet", () => {
     expect(classCardStatus(undefined, "2026-08-29", null)).toEqual({ dueSoon: 0, fresh: 0 });
+  });
+});
+
+describe("applyTurnIn", () => {
+  const graded = assignment({
+    id: 3,
+    due_at: "2026-08-25",
+    requires_recording: true,
+    submitted: false,
+    submitted_count: 4,
+  });
+
+  it("records what the SERVER said was submitted, not a guessed done", () => {
+    const after = applyTurnIn(graded, { submitted: true, done: true, score: 88 });
+    expect(after.submitted).toBe(true);
+    expect(after.done).toBe(true);
+    expect(after.submitted_best).toBe(88);
+    expect(after.submitted_count).toBe(5);
+    expect(after.done_count).toBe(1);
+  });
+
+  it("clears the card's own 'due this week' count, which reads submitted", () => {
+    // The bug in one line: writing `done` alone left this counting the
+    // assignment the student had just handed in.
+    const before = cls({ assignments: [graded] });
+    expect(classCardStatus(before, "2026-08-24", null).dueSoon).toBe(1);
+
+    const turnedIn = applyTurnIn(graded, { submitted: true, done: true, score: 88 });
+    expect(classCardStatus(cls({ assignments: [turnedIn] }), "2026-08-24", null).dueSoon).toBe(0);
+  });
+
+  it("leaves the mark alone for a take nothing graded", () => {
+    // A PDF part or a piece-less recording: the teacher's mark becomes the score.
+    const after = applyTurnIn(graded, { submitted: true, done: true, score: null });
+    expect(after.submitted).toBe(true);
+    expect(after.submitted_best).toBeUndefined();
+  });
+
+  it("doesn't double-count a second take of the same assignment", () => {
+    const once = applyTurnIn(graded, { submitted: true, done: true, score: 71 });
+    const twice = applyTurnIn(once, { submitted: true, done: true, score: 64 });
+    expect(twice.submitted_count).toBe(5);
+    expect(twice.done_count).toBe(1);
+    expect(twice.submitted_best).toBe(71); // the best take stands
   });
 });
 
