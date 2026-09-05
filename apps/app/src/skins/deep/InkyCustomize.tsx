@@ -354,7 +354,17 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
       if (e.key === "Escape") onCloseRef.current();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    // The den behind is a page-flow screen, still scrolled and still scrollable, and
+    // iOS carries `position: fixed` layers along when the document rubber-bands — so
+    // any travel that reached it slid this sheet off its own edges and showed the den
+    // through. The CSS contains the overscroll; taking the document's scroll away for
+    // as long as the sheet is up is the half that cannot be flicked past.
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prevOverflow;
+    };
   }, []);
   useEffect(() => {
     const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;

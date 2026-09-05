@@ -2561,10 +2561,18 @@ html[data-skin="deep"] .ink-cust {
   --md-on-surface: #eef5f7;
   --md-on-surface-variant: #a8c2c7;
   color: var(--md-on-surface);
+  /* not even a bounce: the drag that runs out of sheet stops dead rather than
+     travelling on into the den behind it (see .sk-collection) */
+  overscroll-behavior: none;
 }
 html[data-skin="deep"] .ink-cust::before {
   content: "";
-  position: absolute;
+  /* FIXED, not absolute. An absolutely positioned child of a scroll container
+     is laid against the scrolled content, so on any screen the sheet still
+     scrolls (below the pinned layout's height gate) the scrim used to slide
+     off the top and leave the bare photograph under the tiles. Viewport-fixed,
+     it stays over the whole sheet however far the tiles have travelled. */
+  position: fixed;
   inset: 0;
   z-index: -1;
   background: linear-gradient(180deg, rgba(2, 6, 14, 0.7), rgba(2, 6, 14, 0.45) 40%, rgba(2, 6, 14, 0.85));
@@ -2711,6 +2719,65 @@ html[data-skin="deep"] .ink-face-opt img {
      rarely tall enough to trip it, so name it here too */
   html[data-skin="deep"] .ink-cust .den-hint {
     margin-top: 6px;
+  }
+}
+
+/* THE SHEET IS A FRAME; ONLY THE COSMETICS SCROLL (Ken, 2026-09-05). The whole
+   sheet used to be one scroller, so a flick moved *everything* — him, the purse,
+   the rail — and at either end the leftover travel went to the document behind,
+   which on iOS drags fixed layers along with it: the sheet slid off its own
+   edges and the den showed through. Now the frame is pinned (nothing above the
+   tiles can move) and the tile grid is the only scroll region on the screen, so
+   you are always looking at the Inky you are dressing while you pick.
+
+   HEIGHT-GATED, and the gate is the point: a landscape phone is ~390-430px tall,
+   which the header + Inky + rail + footnote already spend, so pinning there
+   would leave the tiles a sliver. Those screens keep the scrolling sheet — the
+   overscroll containment above is what stops the reveal for them. The gate is
+   the chrome (~90 + 26vh + 64 + 80 + 40) plus two rows of tiles, which resolves
+   to ~640px; every phone upright and every tablet clears it. */
+@media (min-height: 640px) {
+  html[data-skin="deep"] .ink-cust {
+    overflow: hidden;
+  }
+  /* flex-basis 0, not auto: the panel takes the room the frame leaves instead of
+     asking for its content's height and then being shrunk back down to it */
+  html[data-skin="deep"] .ink-cust-section {
+    flex: 1 1 0;
+    min-height: 0;
+  }
+  /* the size dial belongs to the frame — it is a control, not a cosmetic */
+  html[data-skin="deep"] .ink-cust .ink-size {
+    flex: none;
+  }
+  html[data-skin="deep"] .ink-cust .ink-parts {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+/* The two-pane tablet wants the same thing, but its rows are grid rows. Named
+   EXPLICITLY because auto-placement slides every control up a row whenever the
+   try-on bar is absent, and the flexible row has to land under the TILES either
+   way — an empty auto row simply resolves to zero. */
+@media (min-width: 900px) and (orientation: landscape) and (min-height: 640px) {
+  html[data-skin="deep"] .ink-cust {
+    grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  }
+  html[data-skin="deep"] .ink-cust .ink-tryon {
+    grid-row: 2;
+  }
+  html[data-skin="deep"] .ink-cust .ink-cat-rail {
+    grid-row: 3;
+  }
+  html[data-skin="deep"] .ink-cust .ink-cust-section {
+    grid-row: 4;
+  }
+  html[data-skin="deep"] .ink-cust .den-hint {
+    grid-row: 5;
   }
 }
 
