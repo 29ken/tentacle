@@ -123,6 +123,29 @@ def test_content_filter_blocks_objectionable_text(client):
     assert client.post(f"/community/posts/{pid}/comments", json={"text": "nice work"}, headers=auth).status_code == 200
 
 
+def test_content_filter_covers_the_profile_too(client):
+    """A name and bio are read on every roster and practice board — wider than any
+    caption — so they go through the same gate."""
+    auth, _ = register(client, "anna")
+    assert client.patch("/community/me", json={"display_name": "bitch"}, headers=auth).status_code == 400
+    assert client.patch("/community/me", json={"bio": "sh1t at scales"}, headers=auth).status_code == 400
+    ok = client.patch("/community/me", json={"display_name": "Anna K", "bio": "violinist"}, headers=auth)
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["display_name"] == "Anna K"
+    # And at sign-up, before the name ever renders anywhere.
+    assert client.post(
+        "/community/register",
+        json={
+            "username": "bob",
+            "email": "bob@example.com",
+            "password": GOOD_PW,
+            "display_name": "bastard",
+            "birth_year": 1995,
+            "accepted_terms": True,
+        },
+    ).status_code == 400
+
+
 def test_block_hides_posts_both_ways_and_prevents_follow(client):
     a, _ = register(client, "anna")
     b, _ = register(client, "bob")
@@ -145,6 +168,45 @@ def test_report_content(client):
     assert ok.status_code == 200, ok.text
     assert client.post("/community/reports", json={"target_type": "post", "target_id": 999999, "reason": "spam"}, headers=b).status_code == 404
     assert client.post("/community/reports", json={"target_type": "bogus", "target_id": pid, "reason": "x"}, headers=b).status_code == 400
+
+
+def test_moderation_queue_reads_and_closes_reports(client, monkeypatch):
+    """The queue is the half that makes reporting a real control — without it the
+    rows are written and never read by anyone."""
+    a, _ = register(client, "anna")
+    b, _ = register(client, "bob")
+    pid = client.post("/community/posts", json={"caption": "hello"}, headers=a).json()["id"]
+    assert client.post(
+        "/community/reports",
+        json={"target_type": "post", "target_id": pid, "reason": "bullying", "note": "mean"},
+        headers=b,
+    ).status_code == 200
+
+    # No token configured -> the surface doesn't admit it exists.
+    assert client.get("/community/reports").status_code == 404
+    monkeypatch.setenv("TENTACLE_MODERATION_TOKEN", "s3cret")
+    assert client.get("/community/reports").status_code == 401
+    assert client.get("/community/reports", headers={"X-Moderation-Token": "wrong"}).status_code == 401
+
+    mod = {"X-Moderation-Token": "s3cret"}
+    got = client.get("/community/reports", headers=mod)
+    assert got.status_code == 200, got.text
+    (rep,) = got.json()["reports"]
+    assert rep["reporter"] == "bob"
+    assert rep["status"] == "open"
+    assert rep["reason"] == "bullying"
+    assert rep["note"] == "mean"
+    assert rep["author"]["username"] == "anna"  # who wrote the reported post
+    assert rep["text"] == "hello"
+
+    # Closing it out is the only write of `status`, and it leaves the open queue empty.
+    assert client.patch(f"/community/reports/{rep['id']}", json={"status": "bogus"}, headers=mod).status_code == 422
+    done = client.patch(f"/community/reports/{rep['id']}", json={"status": "actioned"}, headers=mod)
+    assert done.status_code == 200, done.text
+    assert done.json()["status"] == "actioned"
+    assert client.get("/community/reports", headers=mod).json()["reports"] == []
+    assert len(client.get("/community/reports?status=actioned", headers=mod).json()["reports"]) == 1
+    assert client.patch("/community/reports/999999", json={"status": "reviewed"}, headers=mod).status_code == 404
 
 
 def test_register_requires_terms_and_age(client):

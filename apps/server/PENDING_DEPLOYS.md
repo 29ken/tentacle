@@ -259,6 +259,63 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       `difficulty` band; a huge orchestral .mxl imports promptly with
       `"difficulty": null` instead of hanging the request.
 
+- [ ] **Abuse reports now reach a human** (branch `community`, commit "community:
+      make abuse reports reach a human", 2026-09-04 audit N160) — API image roll
+      only, no stack change, no migration. `INSERT INTO reports` was the table's only
+      writer and the reporter's own GDPR export its only reader, so a child's report
+      went nowhere and `reports.status` was never written by any code path. Now:
+      filing one notifies the reported account's class owner (a new `report`
+      notification kind), and an operator queue — `GET /community/reports` (open by
+      default, with the reported text and its author) and `PATCH /community/reports/{id}`
+      `{"status": "reviewed"|"actioned"|"dismissed"}` — is gated on a new
+      **`TENTACLE_MODERATION_TOKEN`** (SSM SecureString + an `ecs.yaml` env line on
+      the `infra` branch; see DEPLOY.md's env table). **Until that token is set the
+      queue answers 404 and only the teacher notification is live** — set it, or
+      accept that reports about accounts outside a classroom still reach nobody.
+      Note: `content_filter`'s `blocklist.txt` is still the 18-line starter set it
+      says it is; curating it is a separate, unshipped piece of work.
+      *Verify:* `curl -s -o /dev/null -w '%{http_code}' https://api.jointentacle.com/v1/community/reports`
+      → **404** on the new image with no token (was **405**, the POST-only route), and
+      **401** once the token is set; with the header it returns `{"reports":[...]}`.
+
+- [ ] **Profile text goes through the content filter** (branch `community`, commit
+      "community: filter the display name and bio too", 2026-09-04 audit N160) — API
+      image only, no stack or migration. `content_filter.assert_clean` guarded post
+      captions and comments and nothing else, so a display name and bio — which
+      render on every class roster, practice board and byline — were unfiltered. Now
+      `PATCH /community/me` (name + bio) and the display name a user TYPES at sign-up
+      (`/register` and `/oauth/firebase`) go through it; a name supplied by the
+      identity provider deliberately does not, so a real name can't lock anyone out
+      of sign-in. Same starter `blocklist.txt` as before — still 18 words, still
+      uncurated.
+      *Verify:* a signed-in `PATCH /v1/community/me` with `{"bio":"sh1t at scales"}`
+      → **400** "that bio contains language that isn't allowed in the community";
+      `{"bio":"violinist"}` → **200** with the bio set.
+
+- [ ] **Account deletion now erases the Firebase identity** (branch `community`,
+      commit "community: erase the Firebase identity on delete", 2026-09-04 audit
+      N010) — API image roll, **plus a new secret**; no stack template change beyond
+      wiring the env var, no migration. `DELETE /community/me` erased every store we
+      own and nothing at Google, so a deleted child's email address, password
+      credential and linked Google identity stayed in Firebase Authentication
+      indefinitely under a response that said `{"deleted": true}`. It now calls the
+      Identity Toolkit `accounts:delete` admin endpoint, best-effort and logged like
+      the other side stores. **No new Python dependency** — `google-auth` (already
+      required for token verification) mints the access token and `httpx` makes the
+      call.
+      **What it needs from you:** a Firebase service-account key with the *Firebase
+      Authentication Admin* role, in SSM as a SecureString, exposed to the task as
+      `TENTACLE_FIREBASE_SERVICE_ACCOUNT` (add the env line to `ecs.yaml` on the
+      `infra` branch — see DEPLOY.md § "Erasing the Firebase identity"). **Until that
+      key is set the identity still survives deletion**; the only change is that the
+      server now logs a warning naming the uid it left behind instead of leaving no
+      trace. If it is decided not to set it, `apps/site/privacy.html`'s Retention
+      paragraph needs to name the identity provider next to the transcription/AI
+      processors, because today it does not.
+      *Verify:* `curl -s https://api.jointentacle.com/v1/health` sha is this commit or
+      later; then delete a throwaway Firebase-signed-in test account and confirm it is
+      gone from the Firebase console's Authentication → Users list (it used to remain).
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **About to work the list?** Re-derive it first — `curl /v1/health` for the sha,

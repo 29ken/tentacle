@@ -78,7 +78,8 @@ export type NotificationKind =
   | "announcement"
   | "submission"
   | "join_request"
-  | "join_approved";
+  | "join_approved"
+  | "report";
 
 /** One line of the inbox. `ref` is what tapping it should open — "" (the actor's
  *  profile), "post:<id>", "class:<id>", "class:<id>:assignment:<id>" or

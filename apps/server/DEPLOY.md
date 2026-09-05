@@ -54,9 +54,27 @@ It auto-starts Docker and runs `aws sso login` if the session has expired.
 | `TENTACLE_CORS_ORIGINS` | allowed app origins (`capacitor://localhost`, `https://localhost`) | ecs.yaml param |
 | `TENTACLE_FIREBASE_PROJECT_ID` | Firebase token audience (empty ⇒ classic auth) | ecs.yaml param |
 | `TENTACLE_ANALYZE_MAX_PER_HOUR` | per-IP budget for CPU-heavy `/analyze` + `/compare` (default 60) | ecs.yaml |
+| `TENTACLE_MODERATION_TOKEN` | opens the abuse-report queue (`GET/PATCH /community/reports`); empty ⇒ 404 | SSM `/tentacle/moderation-token` |
+| `TENTACLE_FIREBASE_SERVICE_ACCOUNT` | service-account key JSON; lets account deletion erase the Firebase identity | SSM `/tentacle/firebase-service-account` |
+| `TENTACLE_FIREBASE_SERVICE_ACCOUNT_FILE` | …or a path to read that JSON from | — |
 | `TUNNEL_TOKEN` | Cloudflare tunnel credential (cloudflared sidecar) | SSM `/tentacle/cloudflared-token` |
 
 Secrets live in **SSM Parameter Store** (SecureString), never in git.
+
+### Erasing the Firebase identity on account deletion
+
+`DELETE /community/me` erases every store the app owns, but the account's **email
+address, password credential and linked Google identity are Firebase's records** —
+only an admin call removes them. That call is signed with a service-account key, so
+**until `TENTACLE_FIREBASE_SERVICE_ACCOUNT` is set the identity survives an erasure
+the app reports as complete** (the server logs a warning naming the uid it left
+behind). No extra dependency is involved: `google-auth` mints the token and `httpx`
+makes the call, and both are already in `requirements.txt`.
+
+Firebase console → Project settings → **Service accounts** → Generate new private
+key, then give that service account the **Firebase Authentication Admin** role in
+the Google Cloud IAM console (`firebaseauth.users.delete` is the permission that
+matters). Put the JSON in SSM as a SecureString.
 
 ## Push notifications (APNs)
 
