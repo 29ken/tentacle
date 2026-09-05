@@ -89,6 +89,7 @@ import { BreakScreen } from "./studio/BreakScreen.tsx";
 import { StudioBrowseBar } from "./studio/StudioBrowseBar.tsx";
 import { StudioTimePill } from "./studio/StudioTimePill.tsx";
 import { useFullscreenReader } from "./state/useFullscreenReader.ts";
+import { useHomeShowing } from "./state/useHomeShowing.ts";
 import { useStudioPlayingMonitor } from "./studio/useStudioPlayingMonitor.ts";
 import { StudioSummary } from "./studio/StudioSummary.tsx";
 import { useStudioSession } from "./state/useStudioSession.ts";
@@ -752,6 +753,15 @@ export function App() {
     if (welcomeOpen || tourOpen || isTourSeen()) return;
     setTourOpen(true);
   }, [bootPhase, tab, pushed, tourOpen, welcomeOpen]);
+  // Publish "the player is standing on the home screen" for the surfaces mounted
+  // beside App (main.tsx). The streak-restore prompt hangs off this: a broken
+  // streak is asked about on the way IN, not in the middle of a scale.
+  const setHomeShowing = useHomeShowing((s) => s.setShowing);
+  useEffect(() => {
+    setHomeShowing(
+      bootPhase === "done" && tab === "home" && pushed === null && !welcomeOpen && !tourOpen,
+    );
+  }, [bootPhase, tab, pushed, welcomeOpen, tourOpen, setHomeShowing]);
   const replayTour = () => {
     setStack([]);
     setPushAnim("");

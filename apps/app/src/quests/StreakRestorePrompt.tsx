@@ -11,17 +11,37 @@
  * tab switches and pushed views. Its layer sits under the boot veil, Welcome and
  * WelcomeBack, so a launch, onboarding or a sign-in greeting is never talked
  * over — the prompt is simply already there when they lift.
+ *
+ * IT BELONGS TO ARRIVING, NOT TO PRACTISING. A standing offer is not enough to
+ * open it: the player has to be standing on the home screen (useHomeShowing —
+ * boot veil down, home tab, nothing pushed, no first-run overlay), which is
+ * where opening the app puts them. So the question is asked on the way in, and
+ * never lands in the middle of a scale — the way it did while the offer was
+ * still measured at today, so grading a take could conjure one mid-session
+ * (see history.brokenStreak).
+ *
+ * Once it opens it LATCHES until it is answered, so nothing behind it can pull
+ * it back off screen mid-decision; answering clears the offer, which unlatches
+ * it for whatever streak breaks next.
  */
+import { useEffect, useState } from "react";
 import { useGamification, useStreakRestoreOffer } from "../state/useGamification.ts";
+import { useHomeShowing } from "../state/useHomeShowing.ts";
 import { Mascot } from "./widgets.tsx";
 
 export function StreakRestorePrompt() {
   const offer = useStreakRestoreOffer();
+  const onHome = useHomeShowing((s) => s.showing);
   const freezes = useGamification((s) => s.freezes);
   const restore = useGamification((s) => s.restoreStreak);
   const decline = useGamification((s) => s.declineRestore);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!offer) setOpen(false);
+    else if (onHome) setOpen(true);
+  }, [offer, onHome]);
 
-  if (!offer) return null;
+  if (!offer || !open) return null;
 
   // One freeze per missed day, and the bank always covers the gap here.
   const cost = offer.days.length;
@@ -34,7 +54,7 @@ export function StreakRestorePrompt() {
           <span className="streak-restore-flake">❄</span>
         </span>
 
-        <h2>Your {offer.streak}-day streak broke</h2>
+        <h2>Your {offer.broke}-day streak broke</h2>
         <p className="streak-restore-body">
           {cost === 1 ? "You missed a day — a freeze" : `You missed ${cost} days — ${cost} freezes`}{" "}
           can bring it back.

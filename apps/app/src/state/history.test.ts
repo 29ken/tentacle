@@ -18,6 +18,8 @@ import {
   lastPracticedDay,
   missedDays,
   monthOf,
+  brokenStreak,
+  streakEndedOn,
   planFreezes,
   restoreOffer,
   pruneSheets,
@@ -463,6 +465,34 @@ describe("streak freeze", () => {
     expect(planFreezes(runs, new Set(), 1, now)).toEqual([]);
   });
 
+  it("today's practice can't conjure an offer that wasn't there this morning", () => {
+    // The 10th practiced, the 11th missed: one day is not a streak worth saving,
+    // and grading a scale on the 12th must not turn it into one — that's what
+    // made the prompt appear mid-session instead of on the way in.
+    const runs = [run({ date: "2026-06-10T19:00:00" })];
+    expect(planFreezes(runs, new Set(), 1, now)).toEqual([]);
+    const afterAScale = [run({ date: "2026-06-12T09:00:00" }), ...runs];
+    expect(planFreezes(afterAScale, new Set(), 1, now)).toEqual([]);
+  });
+
+  it("brokenStreak counts up to the day the streak ended, not up to today", () => {
+    const runs = [run({ date: "2026-06-10T19:00:00" }), run({ date: "2026-06-09T19:00:00" })];
+    expect(brokenStreak(runs, new Set(), now)).toBe(2);
+    expect(streakEndedOn(runs, new Set(), now)).toBe("2026-06-10");
+    // Practising today extends the streak's future, not the streak that broke —
+    // and it must not move the anchor a refusal is remembered by.
+    const afterAScale = [run({ date: "2026-06-12T09:00:00" }), ...runs];
+    expect(brokenStreak(afterAScale, new Set(), now)).toBe(2);
+    expect(streakEndedOn(afterAScale, new Set(), now)).toBe("2026-06-10");
+    // A freeze already spent earlier bridges the days behind the gap.
+    const older = [run({ date: "2026-06-10T19:00:00" }), run({ date: "2026-06-08T19:00:00" })];
+    expect(brokenStreak(older, new Set(["2026-06-09"]), now)).toBe(2);
+    // Nothing broken (practiced yesterday) and no history at all.
+    expect(brokenStreak([run({ date: "2026-06-11T19:00:00" })], new Set(), now)).toBe(0);
+    expect(brokenStreak([], new Set(), now)).toBe(0);
+    expect(streakEndedOn([], new Set(), now)).toBe("");
+  });
+
   it("lastPracticedDay is the streak's stable identity as the gap widens", () => {
     const runs = [run({ date: "2026-06-10T19:00:00" }), run({ date: "2026-06-09T19:00:00" })];
     expect(lastPracticedDay(runs)).toBe("2026-06-10");
@@ -474,7 +504,24 @@ describe("streak freeze", () => {
     expect(restoreOffer(runs, new Set(), 1, now)).toEqual({
       days: ["2026-06-11"],
       streak: 2,
+      broke: 2,
       anchor: "2026-06-10",
+    });
+  });
+
+  it("restoreOffer's headline number ignores today's take", () => {
+    // 9th + 10th practiced, 11th missed, and a scale graded today: the streak
+    // that BROKE is still 2 — only the streak that would survive counts today.
+    const runs = [
+      run({ date: "2026-06-12T09:00:00" }),
+      run({ date: "2026-06-10T19:00:00" }),
+      run({ date: "2026-06-09T19:00:00" }),
+    ];
+    expect(restoreOffer(runs, new Set(), 1, now)).toEqual({
+      days: ["2026-06-11"],
+      streak: 3, // what a restore would leave standing, today included
+      broke: 2, // what actually broke, today excluded
+      anchor: "2026-06-10", // and today didn't move the identity of it either
     });
   });
 
@@ -485,6 +532,7 @@ describe("streak freeze", () => {
     expect(restoreOffer(runs, new Set(), 2, now)).toEqual({
       days: ["2026-06-11", "2026-06-10"],
       streak: 2,
+      broke: 2,
       anchor: "2026-06-09",
     });
   });

@@ -510,6 +510,55 @@ export function missedDays(
   return out;
 }
 
+/** Local Date for a YYYY-MM-DD day key, at midday so a DST shift can't slide it
+ *  onto the day either side. */
+function dayDate(day: string): Date {
+  const [y, m, d] = day.split("-").map(Number);
+  return new Date(y, (m || 1) - 1, d || 1, 12);
+}
+
+/**
+ * The day the broken streak ENDED: the last day practiced before the gap, or ""
+ * when nothing is broken.
+ *
+ * Not simply lastPracticedDay — practising today moves that to today, which
+ * would both rename the streak the player is being asked about and hand a
+ * declined offer a fresh identity, so "let it go" would come undone the moment
+ * they played a scale. Measured from the gap instead, it holds still.
+ */
+export function streakEndedOn(
+  runs: PracticeRun[],
+  frozen: ReadonlySet<string> = NO_FROZEN,
+  now: Date = new Date(),
+): string {
+  const gap = missedDays(runs, now, frozen);
+  if (gap.length === 0) return "";
+  const before = dayDate(gap[gap.length - 1]); // oldest missed day…
+  before.setDate(before.getDate() - 1); // …and the day before it was practiced
+  return dayOf(before.toISOString());
+}
+
+/**
+ * The streak that BROKE: consecutive practice days counted up to the day it
+ * ended, never up to today.
+ *
+ * Measured at today it would fold today's own practice into a streak that
+ * ended before the gap, and the offer would then change shape during the day —
+ * a single day correctly ignored at breakfast becomes a "2-day streak" the
+ * moment a scale is graded, so the prompt springs up in the middle of
+ * practising instead of on the way in. Anchored at the day it ended it reads
+ * the same all day, which is what lets the prompt belong to arriving (see
+ * quests/StreakRestorePrompt).
+ */
+export function brokenStreak(
+  runs: PracticeRun[],
+  frozen: ReadonlySet<string> = NO_FROZEN,
+  now: Date = new Date(),
+): number {
+  const ended = streakEndedOn(runs, frozen, now);
+  return ended ? streakDays(runs, dayDate(ended), frozen) : 0;
+}
+
 /**
  * Which missed days a restore would cover, given the freezes on hand. Returns
  * [] when there's nothing worth saving: practiced recently (no gap), no real
@@ -530,8 +579,8 @@ export function planFreezes(
   if (freezesAvailable <= 0) return [];
   const gap = missedDays(runs, now, frozen);
   if (gap.length === 0 || gap.length > freezesAvailable || gap.length > MAX_FREEZE_GAP) return [];
-  const bridged = new Set([...frozen, ...gap]);
-  if (streakDays(runs, now, bridged) < 2) return []; // a 1-day "streak" isn't worth a freeze
+  // Measured at the day the streak ENDED, never at today — see brokenStreak.
+  if (brokenStreak(runs, frozen, now) < 2) return []; // a 1-day "streak" isn't worth a freeze
   return gap;
 }
 
@@ -541,8 +590,11 @@ export interface RestoreOffer {
   days: string[];
   /** The streak that survives if the offer is taken. */
   streak: number;
+  /** The streak that broke — measured up to `anchor`, so it doesn't move when
+   *  the player practises today. This is the number the prompt says out loud. */
+  broke: number;
   /** Day the broken streak ended — the offer's stable identity (see
-   *  lastPracticedDay), so a decline can be remembered. */
+   *  streakEndedOn), so a decline can be remembered. */
   anchor: string;
 }
 
@@ -560,7 +612,12 @@ export function restoreOffer(
   const days = planFreezes(runs, frozen, freezesAvailable, now);
   if (days.length === 0) return null;
   const bridged = new Set([...frozen, ...days]);
-  return { days, streak: streakDays(runs, now, bridged), anchor: lastPracticedDay(runs) };
+  return {
+    days,
+    streak: streakDays(runs, now, bridged),
+    broke: brokenStreak(runs, frozen, now),
+    anchor: streakEndedOn(runs, frozen, now),
+  };
 }
 
 /** Tiny unique-enough id without pulling a dependency. */
