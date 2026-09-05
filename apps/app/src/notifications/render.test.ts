@@ -63,6 +63,17 @@ describe("notificationText", () => {
     expect(notificationText(n).detail).toBe("Minuet in G · scored 88");
   });
 
+  it("names the reported account, never the child who reported it", () => {
+    const post = make({ kind: "report", meta: { target: "post", reason: "bullying" } });
+    expect(notificationText(post)).toEqual({
+      title: "Anna K's post was reported",
+      detail: "bullying",
+    });
+    // A report against the account itself, not one of its posts.
+    const who = make({ kind: "report", meta: { target: "user", reason: "harassment" } });
+    expect(notificationText(who).title).toBe("Anna K was reported");
+  });
+
   it("renders nothing for a kind this build doesn't know", () => {
     const n = make({ kind: "some_future_kind" as AppNotification["kind"] });
     expect(notificationText(n).title).toBe("");

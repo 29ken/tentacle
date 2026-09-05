@@ -72,6 +72,14 @@ export function notificationText(n: AppNotification): NotificationText {
       const cls = str(n.meta, "class");
       return { title: cls ? `You've joined ${cls}` : "Your join request was approved", detail: "" };
     }
+    case "report": {
+      // The actor is the REPORTED account, not whoever filed it — the teacher needs
+      // to reach the former, and the child who reported stays unnamed.
+      const target = str(n.meta, "target");
+      const what =
+        target === "post" ? `${who}'s post` : target === "comment" ? `${who}'s comment` : who;
+      return { title: `${what} was reported`, detail: str(n.meta, "reason") };
+    }
     default:
       // A kind this build doesn't know (newer server). Rendering nothing is what
       // lets the caller drop the row rather than show an empty line.
