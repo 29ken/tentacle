@@ -479,15 +479,19 @@ export function PlayAlong({
   }, [stageOnly, onExit, live.phase]);
 
   // A finished take hands the screen back to the report below — unless Loop is on, when the
-  // sheet stays up for the next pass through the selection.
+  // sheet stays up for the next pass through the selection. A take stopped early ("Stop &
+  // analyze") is the exception even with Loop on: the player asked to look at the partial
+  // analysis, so hand the screen back rather than covering it with the next count-in.
   useEffect(() => {
-    if (live.phase === "done" && !loop) setStageOpen(false);
-  }, [live.phase, loop]);
+    if (live.phase === "done" && (!loop || live.partial)) setStageOpen(false);
+  }, [live.phase, loop, live.partial]);
 
   // Loop: when a run completes with Loop on, play the selection again after a
-  // breath. Stop exits via phase "idle", so it can never re-trigger.
+  // breath. Stop exits via phase "idle", so it can never re-trigger — and a take
+  // stopped early is excluded too, so "Stop & analyze" shows its report instead of
+  // relaunching the loop over it.
   useEffect(() => {
-    if (!loop || live.phase !== "done" || !play) return;
+    if (!loop || live.phase !== "done" || live.partial || !play) return;
     const t = window.setTimeout(() => {
       void startRun({ ...play.tl, bpm: bpm ?? play.tl.bpm });
     }, 1500);
