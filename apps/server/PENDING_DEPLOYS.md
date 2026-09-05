@@ -164,6 +164,18 @@ these five are what a deploy would actually change.
       ahead → **422** naming the device clock (today: 201), and the same POST
       with `started_at` an hour ago → **201** as before.
 
+- [ ] **Student-model: chunked session bodies hit the session cap, not 100 MB**
+      (branch `student-model`) — API image only, no stack or migration.
+      `POST /student/sessions` bounds its body on Content-Length, which a chunked
+      request omits, and its 6 MB model-level cap runs only *after* FastAPI has
+      parsed the JSON — so a signed-in caller sending ~100 MB with
+      `Transfer-Encoding: chunked` had it fully parsed (a 5-10x expansion) on the
+      one 2 GB task first. The route now has its own entry in `_body_limit_for`,
+      so the ingress middleware cuts the stream off at ~7 MB.
+      *Verify:* a signed-in chunked `POST /v1/student/sessions` of ~20 MB → **413**
+      "request body too large" (today: 422 after the whole body is parsed); an
+      ordinary session POST is unchanged (**201**).
+
 ### Can't tell from git — confirm, don't guess
 
 Stacks, migrations and task config leave no trace in the image's commit history.

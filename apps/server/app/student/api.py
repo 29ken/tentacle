@@ -87,8 +87,10 @@ def bounded_body(request: Request) -> None:
     validator runs the JSON has already been parsed — which is itself the
     expensive part on a 2 GB task. Content-Length is advertised by every client
     we have, so rejecting on it here is what actually keeps a huge body from
-    being read. A chunked request omits it; that case falls through to the
-    model-level cap, which is why both exist.
+    being read. A chunked request omits it, and the model-level cap does NOT
+    cover that case — it runs after the parse — so the route also has its own
+    entry in main._body_limit_for, where BodyLimitMiddleware's streaming counter
+    cuts a chunked body off at the ceiling. All three, in that order.
     """
     raw = request.headers.get("content-length")
     if raw is None:
