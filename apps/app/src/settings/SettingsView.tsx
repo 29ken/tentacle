@@ -1,7 +1,7 @@
 import { useAnalyticsPrefs } from "../state/useAnalyticsPrefs.ts";
 import { track } from "../analytics/track.ts";
 import { useEffect, useState } from "react";
-import { apiBaseUrl, defaultApiBaseUrl, setApiBaseUrl } from "../api/client.ts";
+import { apiBaseUrl, defaultApiBaseUrl, isAllowedApiBase, setApiBaseUrl } from "../api/client.ts";
 import { community } from "../api/community.ts";
 import { currentDeviceToken } from "../notifications/push.ts";
 import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
@@ -413,6 +413,14 @@ function ServerRow() {
     const v = value.trim();
     if (v && !/^https?:\/\//i.test(v)) {
       setMsg("Must start with http:// or https://");
+      return;
+    }
+    // This row is reachable from Home without signing in, and what it saves is a
+    // device-global key that outlives sign-out — so an arbitrary host here aims
+    // the NEXT person's sign-in at it. Only our own domain and a local/LAN dev
+    // machine are accepted (api/client.ts → isAllowedApiBase).
+    if (v && !isAllowedApiBase(v)) {
+      setMsg("Only a jointentacle.com address, or a computer on this network.");
       return;
     }
     setApiBaseUrl(v || null);
