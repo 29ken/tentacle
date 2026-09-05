@@ -284,6 +284,11 @@ function WheelColumn({
     mounted.current = true;
   }, [value, values]);
 
+  // A flick, then Done inside the settle window: EditFooter unmounts but the timer
+  // still fires and commits — persisting whichever row the drum happened to be
+  // nearest at the last scroll event rather than where it came to rest.
+  useEffect(() => () => window.clearTimeout(settleTimer.current), []);
+
   const onScroll = () => {
     const el = ref.current;
     if (!el) return;
