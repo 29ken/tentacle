@@ -208,14 +208,48 @@ export function SkinHome(props: SkinHomeProps) {
   // make headroom — a rule the den has no equivalent of. Copying the rendered
   // box inherits both for free. No dependency list: it re-reads on every
   // render, which is when any of that can have changed.
-  useLayoutEffect(() => {
+  //
+  // BOTH numbers have to be real, and coming back from the background is exactly
+  // where they are not. iOS reports a stale — sometimes zero — `innerHeight` for a
+  // frame or two while the box below already measures the settled layout, so their
+  // ratio can be anything from slightly wrong to Infinity. This writes to the ROOT
+  // element, so one bad frame mis-sizes the den for as long as the home screen
+  // happens not to render again — and returning to the app is precisely when it
+  // renders, because the intro replay (App.tsx) drives the tree through four boot
+  // phases on the way in. Refuse to measure rather than latch a wrong number.
+  const sizeHero = () => {
     const sw = document.querySelector(".inky-hero .inky-swim");
     if (!sw) return;
     const h = sw.getBoundingClientRect().height;
-    if (h > 0) {
-      document.documentElement.style.setProperty("--inky-home-vh", String((h / window.innerHeight) * 100));
+    const vh = window.innerHeight;
+    if (h > 0 && vh > 0) {
+      document.documentElement.style.setProperty("--inky-home-vh", String((h / vh) * 100));
     }
-  });
+  };
+  const sizeHeroRef = useRef(sizeHero);
+  sizeHeroRef.current = sizeHero;
+  useLayoutEffect(sizeHero);
+
+  // …and measure again once the viewport settles. Skipping a bad frame above only
+  // keeps the OLD number, which is just as wrong after a rotation or a return from
+  // the background; the resize that follows is what makes it right. A frame's delay
+  // lets iOS finish reporting the new size before it is read.
+  useEffect(() => {
+    let raf = 0;
+    const remeasure = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => sizeHeroRef.current());
+    };
+    window.addEventListener("resize", remeasure);
+    window.addEventListener("orientationchange", remeasure);
+    document.addEventListener("visibilitychange", remeasure);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", remeasure);
+      window.removeEventListener("orientationchange", remeasure);
+      document.removeEventListener("visibilitychange", remeasure);
+    };
+  }, []);
 
   // The Deep adopts on first home render (idempotent): existing progress is
   // backfilled as already-collected so the den never queues a ceremony spam.
