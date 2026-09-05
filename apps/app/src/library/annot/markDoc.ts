@@ -36,6 +36,7 @@ import { create } from "zustand";
 import { accountScope } from "../../state/accountScope.ts";
 import { addTombstones, mergeDocs, parseTombstones } from "./markMerge.ts";
 import {
+  MARK_ACCOUNTS_FOLDER,
   MARK_FS_FOLDER,
   markFileFor,
   markKeyFor,
@@ -726,7 +727,7 @@ async function listMarkOwners(): Promise<string[]> {
   if (!native) return [];
   try {
     const { files } = await Filesystem.readdir({
-      path: `${MARK_FS_FOLDER}/u`,
+      path: MARK_ACCOUNTS_FOLDER,
       directory: Directory.Data,
     });
     return files.filter((f) => f.type === "directory").map((f) => decodeURIComponent(f.name));
