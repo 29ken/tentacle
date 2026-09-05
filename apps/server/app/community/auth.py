@@ -245,15 +245,20 @@ def oauth_google(
     """Sign in (or sign up) with Google. The app sends a Google ID token; we
     verify it, then find-or-create the matching account and issue a session —
     the same ``{token, user}`` shape as register/login."""
-    # A Google sign-in can create an account, so it shares register's per-IP brake.
+    # A Google sign-in can create an account, so it shares register's per-IP brake
+    # — but only creation SPENDS it (see /oauth/firebase).
     ip_key = f"oauth:ip:{_client_ip(request)}"
     _rate_check(ip_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
-    _rate_record(ip_key, _REGISTER_WINDOW_S)
 
-    identity = google_oauth.verify_google_id_token(body.id_token)
+    try:
+        identity = google_oauth.verify_google_id_token(body.id_token)
+    except HTTPException:
+        _rate_record(ip_key, _REGISTER_WINDOW_S)  # a token that doesn't verify still costs
+        raise
     if not identity.email_verified:
         # An unverified Google email could belong to someone else — don't trust it
         # for account linking or creation.
+        _rate_record(ip_key, _REGISTER_WINDOW_S)
         raise HTTPException(status_code=401, detail="Your Google email isn't verified.")
     email = identity.email.lower() if identity.email else None
 
@@ -292,6 +297,7 @@ def oauth_google(
         # absent; the client answers with the age screen and retries). New-account
         # branch only — a returning Google user is never re-asked.
         consent_status = _check_age_and_terms(body)
+        _rate_record(ip_key, _REGISTER_WINDOW_S)  # a NEW account is what the brake is for
         username = _unique_username(conn, email, identity.name)
         salt = cdb.new_salt()
         cur = conn.execute(
@@ -332,16 +338,26 @@ def oauth_firebase(
     session — the same ``{token, user}`` shape as register/login. Firebase owns
     the credentials (verification emails, password reset); the Tentacle session
     stays the per-request credential."""
-    # Can create an account, so it shares the oauth/register per-IP brake.
+    # Can create an account, so it shares the oauth/register per-IP brake — but
+    # only account CREATION spends it. Recording every call made a school's shared
+    # egress IP the limit: this is the only sign-in path once Firebase is
+    # configured, so a class rotating one set of iPads hit "too many attempts" on
+    # the 21st student of the hour, with nothing to tell the teacher why. A
+    # returning student's sign-in now costs nothing; a token that fails to verify
+    # still costs, so junk can't be hammered for free.
     ip_key = f"oauth:ip:{_client_ip(request)}"
     _rate_check(ip_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
-    _rate_record(ip_key, _REGISTER_WINDOW_S)
 
-    identity = firebase_oauth.verify_firebase_id_token(body.id_token)
+    try:
+        identity = firebase_oauth.verify_firebase_id_token(body.id_token)
+    except HTTPException:
+        _rate_record(ip_key, _REGISTER_WINDOW_S)
+        raise
     if not identity.email_verified:
         # Firebase sets email_verified once the user clicks the emailed link (or
         # signs in via a provider that vouches for the address). Until then the
         # address could belong to someone else — no account linking or creation.
+        _rate_record(ip_key, _REGISTER_WINDOW_S)
         raise HTTPException(
             status_code=401,
             detail="verify your email first — tap the link we sent, then try again",
@@ -392,6 +408,7 @@ def oauth_firebase(
         # (/register is closed), so this gate is load-bearing. 400s if the fields
         # are absent; the client answers with the age screen and retries.
         consent_status = _check_age_and_terms(body)
+        _rate_record(ip_key, _REGISTER_WINDOW_S)  # a NEW account is what the brake is for
         tos_at, tos_ver = cdb.utcnow_iso(), TOS_VERSION
         # The name the user TYPED is theirs to choose, so it is filtered like any
         # other profile text; the one the identity provider supplies is not, and a

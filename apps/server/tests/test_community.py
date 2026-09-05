@@ -536,7 +536,9 @@ def test_google_sign_in_creates_then_reuses_account(client, google):
     assert r2.status_code == 200, r2.text
     assert r2.json()["user"]["username"] == "anna"
     assert r2.json()["token"] != first_token
-    assert client.get("/community/users/anna/repertoire").status_code == 200
+    assert client.get(
+        "/community/users/anna/repertoire", headers={"Authorization": f"Bearer {first_token}"}
+    ).status_code == 200
 
 
 def test_google_sign_in_unverified_email_rejected(client, google):
@@ -1400,22 +1402,22 @@ def _piece(ext_id="123", title="Gavotte"):
 
 def test_repertoire_add_list_remove(client):
     auth, _ = register(client, "anna")
-    assert client.get("/community/users/anna/repertoire").json()["repertoire"] == []
+    assert client.get("/community/users/anna/repertoire", headers=auth).json()["repertoire"] == []
 
     item = client.post("/community/me/repertoire", json=_piece(), headers=auth).json()
     assert item["title"] == "Gavotte"
     assert item["source"] == "pdmx"
 
-    rep = client.get("/community/users/anna/repertoire").json()["repertoire"]
+    rep = client.get("/community/users/anna/repertoire", headers=auth).json()["repertoire"]
     assert [r["ext_id"] for r in rep] == ["123"]
 
     # Re-saving the same piece is a no-op (no duplicate, same id).
     again = client.post("/community/me/repertoire", json=_piece(), headers=auth).json()
     assert again["id"] == item["id"]
-    assert len(client.get("/community/users/anna/repertoire").json()["repertoire"]) == 1
+    assert len(client.get("/community/users/anna/repertoire", headers=auth).json()["repertoire"]) == 1
 
     assert client.delete(f"/community/me/repertoire/{item['id']}", headers=auth).status_code == 200
-    assert client.get("/community/users/anna/repertoire").json()["repertoire"] == []
+    assert client.get("/community/users/anna/repertoire", headers=auth).json()["repertoire"] == []
 
 
 def test_repertoire_requires_auth_and_ownership(client):
@@ -2430,6 +2432,71 @@ def test_turning_in_a_take_stores_recording_with_its_grade(client):
     assert audio.status_code == 200, audio.text
     assert audio.content == b"RIFFviolin"
     assert audio.headers["content-type"].startswith("audio/webm")
+
+
+def test_a_take_cannot_carry_a_non_finite_duration(client):
+    """One `duration_s=inf` in the run log made the teacher's progress roster 500
+    for ever — "Out of range float values are not JSON compliant" out of
+    JSONResponse — and there is no route to delete a single take. The multipart
+    form now carries the same bounds as AssignmentRunIn, which is what the JSON
+    twin of this route has always had."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+    aid = _piece_assignment(client, auth_t, cid)
+
+    for bad in ("inf", "-inf", "nan", "1e400", "-1"):
+        r = _take(client, cid, aid, auth_s, duration_s=bad)
+        assert r.status_code == 422, f"duration_s={bad} was accepted: {r.text}"
+    for bad in ("inf", "-1", "999999999"):
+        assert _take(client, cid, aid, auth_s, notes_hit=bad).status_code == 422
+
+    # A real take still lands, and the roster the teacher opens still renders.
+    assert _take(client, cid, aid, auth_s, duration_s=91.5).status_code == 200
+    assert client.get(
+        f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t
+    ).status_code == 200
+
+
+def test_leaving_the_class_takes_the_recordings_with_it(client):
+    """Leaving only ever dropped the membership row, so a child's turned-in audio
+    stayed in a class they are no longer in — unreachable to them, still playable
+    by the teacher, and with no route anywhere to delete a single take. The score
+    stays (it is the teacher's record); the recording goes."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+    aid = _piece_assignment(client, auth_t, cid)
+    run_id = _take(client, cid, aid, auth_s, score=82.0).json()["submission_id"]
+    url = f"/community/classrooms/{cid}/assignments/{aid}/submissions/{run_id}/audio"
+    assert client.get(url, headers=auth_t).status_code == 200
+
+    assert client.post(f"/community/classrooms/{cid}/leave", headers=auth_s).status_code == 200
+    assert client.get(url, headers=auth_t).status_code == 404
+
+
+def test_removing_a_student_takes_their_recordings_with_them(client):
+    """Same for the other direction — the teacher's Remove button."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+    aid = _piece_assignment(client, auth_t, cid)
+    run_id = _take(client, cid, aid, auth_s, score=71.0).json()["submission_id"]
+    url = f"/community/classrooms/{cid}/assignments/{aid}/submissions/{run_id}/audio"
+
+    assert client.post(
+        f"/community/classrooms/{cid}/members/student/deny", headers=auth_t
+    ).status_code == 200
+    assert client.get(url, headers=auth_t).status_code == 404
 
 
 def test_only_the_teacher_and_the_owner_can_hear_a_take(client):

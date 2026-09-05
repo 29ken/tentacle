@@ -522,6 +522,103 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       later; then delete a throwaway Firebase-signed-in test account and confirm it is
       gone from the Firebase console's Authentication → Users list (it used to remain).
 
+- [ ] **A school-consented student can reply in their own feedback thread** (branch
+      `community`, commit "community: let a school-consented student reply",
+      2026-09-04 audit N072) — API image only, no stack or migration. `POST
+      /classrooms/{c}/assignments/{a}/comments` depended on `consented_user` — a
+      PARENT's consent — while turn-in, done, runs and practice on the same
+      assignment all use `classroom_user`. So the one population the school-consent
+      route exists for, a class of under-13s their teacher approved, got 403 with
+      `X-Consent-Required: parental_consent_required` when answering their own
+      teacher: the private feedback loop ran one way only. Now `classroom_user`,
+      which `classroom_user`'s own docstring already listed this route under.
+      *Verify:* as an under-13 approved into a class, POST a comment on your own
+      assignment → **200** (was **403**); a `pending` account in no class still 403.
+
+- [ ] **Only a teacher account can grant school consent** (branch `community`,
+      commit "community: need a teacher account to approve a student", 2026-09-04
+      audit N074) — API image only, no stack or migration. Approving a join request
+      is THE school-consent act: it stamps `users.school_consent_at`, permanently,
+      and that unlocks classwork and the student model for the child in every class.
+      `approve_member` gated on `_require_teacher` alone, i.e. the teacher ROLE in
+      that class — so a co-teacher, who is whoever the owner promoted and may be a
+      'student' account with `consent_status='pending'` (a child), could consent on
+      another parent's behalf. It now also requires the approver's ACCOUNT role to be
+      `teacher` with `consent_status='granted'`. Promotion to co-teacher is unchanged.
+      *Verify:* promote a student-account member to co-teacher, then POST
+      `/classrooms/{c}/members/{u}/approve` as them → **403** "only a teacher account
+      can approve a student — ask the class owner"; the owner's approve still **200**.
+
+- [ ] **The multipart turn-in's numbers are bounded** (branch `community`, commit
+      "community: bound the turn-in's numeric form fields", 2026-09-04 audit N073) —
+      API image only, no stack or migration. `POST
+      /classrooms/{c}/assignments/{a}/submissions` took `duration_s`, `notes_hit` and
+      `notes_total` as bare `Form(None)`, while the JSON twin of the same columns
+      (`AssignmentRunIn`) has always had `ge`/`le`. So any student could turn in
+      `duration_s=inf`, get a 200, and make every teacher's `GET .../progress` 500 for
+      ever — `ValueError: Out of range float values are not JSON compliant` out of
+      JSONResponse — with no route to delete a single take. The form now carries the
+      same bounds (and `max_length` on the two piece strings).
+      **This does not repair a row already stored.** If any live class has a poisoned
+      take, find it with `SELECT id, assignment_id, user_id, duration_s FROM
+      assignment_runs WHERE duration_s <> duration_s OR duration_s > 36000` and null
+      the column.
+      *Verify:* POST a take with `duration_s=inf` → **422** (was **200**), and that
+      assignment's `/progress` still **200**.
+
+- [ ] **Leaving or being removed takes the recordings with it** (branch `community`,
+      commit "community: drop a leaver's recordings from the class", 2026-09-04 audit
+      N144) — API image only, no stack or migration. `POST /classrooms/{c}/leave` and
+      `POST /classrooms/{c}/members/{u}/deny` deleted only the `classroom_members`
+      row. Nothing on the assignment tables keys off membership, so a child's
+      turned-in audio stayed in a class they are no longer in: unreachable to them,
+      still playable by the teacher through
+      `GET .../submissions/{run_id}/audio`, and with no DELETE route for a submission
+      anywhere in the API. Both handlers now drop that student's
+      `assignment_recordings` for the class in the same transaction — the same trade
+      the MAX_SUBMISSIONS_KEPT cap already makes, so scores, comments and practice
+      (the teacher's record) are untouched. **Destructive on the departing student's
+      audio only**, and only from the moment it is live.
+      *Verify:* turn in a take as a student, leave the class, then
+      `GET .../submissions/{run_id}/audio` as the teacher → **404** (was **200**);
+      the same class's `/grades` still shows the score.
+
+- [ ] **The last three open/over-broad community reads are closed** (branch
+      `community`, commit "community: close the last open community reads",
+      2026-09-04 audit N075/N077, N145, N146) — API image only, no stack or
+      migration. Commit 5d6835fd made profiles, search and the boards sign-in-only;
+      three reads it did not reach:
+      (a) `GET /community/users/{u}/repertoire` had **no auth dependency at all** —
+      the pieces a named child is practising, with the client-supplied
+      `musicxml_url`s, served to the open internet, and 404-for-an-unknown-handle
+      made it a username oracle. Now `Depends(current_user)`, like `get_profile`.
+      (b) `GET /community/users?q=` did not escape LIKE wildcards, so `q=%` returned
+      the first 50 age-gated accounts ordered by username — the directory the
+      route's own docstring exists to forbid. `%`/`_`/`\` are now escaped with
+      `ESCAPE '\'`.
+      (c) `GET /community/studios/live` was anonymous and ran 1-2 extra queries per
+      live room on a POOL_MAX=6 pool. Now `Depends(current_user)` (the app only ever
+      calls it with a token, and behind a disabled flag). **The per-row query
+      fan-out is NOT fixed** — batching it is still open.
+      *Verify:* unauthenticated `GET /v1/community/users/anna/repertoire` → **401**
+      (was 200 or 404); signed-in `GET /v1/community/users?q=%25` → `{"users":[]}`;
+      unauthenticated `GET /v1/community/studios/live` → **401**.
+
+- [ ] **The sign-up brake is charged to sign-ups, not sign-ins** (branch `community`,
+      commit "community: charge the sign-up brake to sign-ups", 2026-09-04 audit
+      N078) — API image only, no stack or migration. `/oauth/firebase` and
+      `/oauth/google` both `_rate_record`ed register's 20/hour per-IP budget on
+      **every** call, returning users included. `/oauth/firebase` is the only sign-in
+      path once `TENTACLE_FIREBASE_PROJECT_ID` is set (`/register` is closed), and a
+      school is one egress IP — so on the brief's primary deployment, shared iPads
+      behind a NAT, the 21st student to sign in within the hour got `429 too many
+      attempts — wait a bit and try again` with a Retry-After of up to an hour and
+      nothing to tell the teacher why. The `_rate_check` still runs on every call;
+      the record now happens only on the new-account branch, or when the token fails
+      to verify (so junk still can't be hammered for free).
+      *Verify:* sign the same returning account in 25× from one IP → all **200** (the
+      21st used to be **429**); 25 junk `id_token`s from one IP still ends in **429**.
+      `TENTACLE_REGISTER_MAX` / `TENTACLE_REGISTER_WINDOW_S` still tune the budget.
 - [ ] **Deep report: grade timing against the click, and say which way you leant**
       (branch `karaoke`, commit "karaoke: grade timing against the click the take was
       played to", 2026-09-06) — API image only. Ken's ruling on the two-definitions
