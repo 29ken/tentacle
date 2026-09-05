@@ -157,6 +157,24 @@ def test_imports_list_and_delete_are_owner_scoped(client):
     assert client.get("/library/imports", headers=anna).json() == []
 
 
+def test_an_imported_score_has_a_note_timeline(client):
+    """Play-along, live grading, the Listen part picker and the practice-a-bar drill all
+    read GET /library/{source}/{id}/notes. The `user` provider keeps its scores in
+    Postgres, so `musicxml_path` is None for every import — which was an unconditional
+    404 here, leaving an imported (or teacher-assigned) piece viewable but unplayable."""
+    auth = register(client)
+    ext = _upload(client, auth).json()["ext_id"]
+
+    r = client.get(f"/library/user/{ext}/notes")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [n["pitch_name"] for n in body["notes"] if not n["is_rest"]] == ["A4"]
+    assert body["parts"]  # the part picker has something to show
+
+    # A score that isn't there is still a 404, not a 500 from the fallback.
+    assert client.get("/library/user/nope/notes").status_code == 404
+
+
 def test_import_requires_sign_in(client):
     assert _upload(client, {}).status_code == 401
 
