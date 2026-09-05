@@ -522,6 +522,27 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       later; then delete a throwaway Firebase-signed-in test account and confirm it is
       gone from the Firebase console's Authentication → Users list (it used to remain).
 
+- [ ] **Deep report: grade timing against the click, and say which way you leant**
+      (branch `karaoke`, commit "karaoke: grade timing against the click the take was
+      played to", 2026-09-06) — API image only. Ken's ruling on the two-definitions
+      split: the deep report and the on-screen score must answer the same question.
+      New optional form field on `POST /v1/analyze`, **`click_bpm`** — the metronome
+      tempo a live take was clocked at, which the app could not previously tell the
+      server at all (PlayAlong's tempo is a slider that overrides the score's own
+      marking). When present, per-note `timing_ms_off` is measured against that grid
+      instead of the tempo fitted to the take; the fitted tempo still sizes the search
+      windows. Absent — every upload, and any older client — grades exactly as today,
+      so this is self-resolving across the deploy gap. Adds `timing_bpm` to the report
+      (the grid timing was measured against) and `analysis.timing_tendency_ms` (signed
+      mean ms off the beat), which turns the rhythm cue from "practise with the
+      metronome" into "you ran ahead of the beat (~130 ms early) — listen to the
+      metronome rather than leading it".
+      *Verify:* `POST /v1/analyze` with a live take + `click_bpm=<the run's tempo>` →
+      `timing_bpm` equals it, and a take played evenly but faster than the click has
+      NEGATIVE `timing_ms_off` growing through the piece. The SAME take posted without
+      `click_bpm` returns `timing_bpm == tempo_bpm` and today's timings — that pair is
+      the whole check. `analysis.timing_tendency_ms` is present and signed.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **About to work the list?** Re-derive it first — `curl /v1/health` for the sha,

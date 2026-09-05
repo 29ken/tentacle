@@ -1116,6 +1116,58 @@ def test_tempo_fit_settles_mid_take_when_the_tempo_ramps_throughout():
     assert fitted == pytest.approx(mean_bpm, rel=0.05), (fitted, mean_bpm)
 
 
+def test_grade_bpm_measures_against_the_click_not_the_players_own_tempo():
+    """A live take is clocked by the app's metronome, and the on-device score grades
+    every onset against exactly that click. Give the deep report the same grid and it
+    agrees; leave it out (a plain upload, no click) and the fitted tempo grades, so a
+    recording made at whatever tempo suited is not punished for a marking nobody heard.
+
+    Here the player holds a steady tempo 20% faster than the click. Against their own
+    tempo that is flawless; against the click every note is progressively early — which
+    is what the player was actually asked to do."""
+    from app.scoring.scoring import align_notes, beats_to_ms
+
+    click_bpm, played_bpm, n = 80.0, 96.0, 12
+    notes = [
+        ExpectedNote(index=i, pitch_name=f"N{i}", target_hz=220.0 * (2 ** (i / 12.0)),
+                     beat_start=float(i), duration_beats=1.0)
+        for i in range(n)
+    ]
+    onsets = [i * beats_to_ms(1.0, played_bpm) for i in range(n)]
+
+    plain = align_notes(notes, played_bpm, onsets)
+    clicked = align_notes(notes, played_bpm, onsets, grade_bpm=click_bpm)
+
+    own = [w[2] for w in plain]
+    assert all(t is not None and abs(t) < 1.0 for t in own), own
+
+    vs_click = [w[2] for w in clicked]
+    assert vs_click[0] == pytest.approx(0.0, abs=1.0)
+    assert all(t is not None and t < 0 for t in vs_click[1:]), vs_click
+    assert vs_click[-1] < vs_click[1], "being early must accumulate against a fixed click"
+    # The click only moves the verdict, never which sound was measured.
+    assert [w[:2] for w in plain] == [w[:2] for w in clicked]
+
+
+def test_report_analysis_names_which_way_the_take_leant():
+    """Rhythm 70/100 leaves the player to work out what to change; rushing and dragging
+    want opposite corrections. The cue must name the direction and point at the click."""
+    from app.scoring.analysis import TIMING_LEAN_MS, _recommendations
+    from app.scoring.contract import PerformanceReport, ReportAnalysis
+
+    def cue(lean):
+        rep = PerformanceReport(overall_score=70.0, pitch_score=90.0, rhythm_score=60.0)
+        a = ReportAnalysis(timing_tendency_ms=lean)
+        return " ".join(r for r in _recommendations(rep, a) if "beat" in r or "Rhythm" in r)
+
+    early = cue(-3 * TIMING_LEAN_MS)
+    assert "ahead of the beat" in early and "metronome" in early
+    late = cue(3 * TIMING_LEAN_MS)
+    assert "behind the beat" in late and "metronome" in late
+    scattered = cue(0.0)
+    assert "either side of the beat" in scattered
+
+
 def test_align_notes_rest_does_not_swallow_the_next_note_onset():
     from app.scoring.scoring import align_notes, beats_to_ms
 
@@ -1172,7 +1224,7 @@ def _synth_varispeed(names, durs_s, sr=SR):
     return np.concatenate(chunks)
 
 
-def _legacy_single_tempo_align(expected, bpm, onsets, points=None):
+def _legacy_single_tempo_align(expected, bpm, onsets, points=None, grade_bpm=None):
     """The pre-DTW single-tempo grid fit (monotone onset match on one rigid grid) —
     kept here only to show the DTW warp beats it on a rubato take."""
     from app.scoring.scoring import beats_to_ms

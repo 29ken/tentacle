@@ -524,8 +524,12 @@ export function PlayAlong({
         live.partial && (play?.lo ?? 0) === 0
           ? live.notes.reduce((m, n, i) => (n.grade !== null ? i + 1 : m), 0)
           : undefined;
+      // The tempo this run was clocked at — the metronome the player heard, and the
+      // grid the on-screen score already graded every onset against. The uploaded
+      // score can't supply it: the tempo slider overrides the file's own marking.
+      const click = bpm ?? play?.tl.bpm ?? undefined;
       const r = target
-        ? await api.analyze(file, target, live.a4, expressive, true, lead, gradedNotes)
+        ? await api.analyze(file, target, live.a4, expressive, true, lead, gradedNotes, click)
         : await api.analyzeWithScore(
             file,
             analyzeScoreFile!,
@@ -534,6 +538,7 @@ export function PlayAlong({
             true,
             lead,
             gradedNotes,
+            click,
           );
       setFullReport(r);
       // The deep report graded the SAME take — offline, from the recording, with
