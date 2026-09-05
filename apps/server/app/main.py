@@ -36,7 +36,7 @@ from .bodylimit import BodyLimitMiddleware
 from .idempotency import IdempotencyMiddleware
 from .community.api import _client_ip, router as community_router
 from .analytics.api import router as analytics_router
-from .student.api import router as student_router
+from .student.api import MAX_SESSION_BYTES, router as student_router
 from .audio.api import router as audio_router
 from .lessons import jobs as lesson_jobs
 from .lessons.api import router as lessons_router
@@ -139,6 +139,13 @@ def _body_limit_for(path: str) -> int:
         mb = MAX_AUDIO_MB + MAX_SCORE_MB + _BODY_SLACK_MB
     elif route in ("/score/notes", "/library/import"):
         mb = MAX_SCORE_MB + _BODY_SLACK_MB
+    elif route == "/student/sessions":
+        # The one JSON route with a cap of its own, so it gets it here in bytes.
+        # Its Content-Length guard (student.api.bounded_body) only sees a DECLARED
+        # length and its model-level cap runs AFTER the body is parsed — which is
+        # the expensive part — so a chunked session body rode the 100 MB global
+        # ceiling and was parsed in full first. This cuts it off as it streams.
+        return MAX_SESSION_BYTES + _BODY_SLACK_MB * 1024 * 1024
     else:
         mb = MAX_BODY_MB
     return mb * 1024 * 1024
