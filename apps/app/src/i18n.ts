@@ -72,10 +72,6 @@ const en = {
   "widgetstyle.deep": "Deep",
   "widgetstyle.hint":
     "The look of the Tentacle widgets on your Home Screen. Match app follows the UI style above; Original is the brass-on-cream widget; Deep is the octopus world's teal.",
-  "home.title": "Home layout",
-  "home.classic": "Classic",
-  "home.spotlight": "Spotlight",
-  "home.hint": "How the home feed below Daily practice is arranged.",
   "studiolayout.title": "Studio layout",
   "studiolayout.hint":
     "Different rooms for different reasons to practise. Your time, streak and set are the same in all of them.",
@@ -116,10 +112,6 @@ const es: Record<MsgKey, string> = {
   "widgetstyle.deep": "Deep",
   "widgetstyle.hint":
     "El aspecto de los widgets de Tentacle en tu pantalla de inicio. «Igual que la app» sigue el estilo de arriba; «Original» es el widget en latón sobre crema; «Deep» usa el turquesa del mundo del pulpo.",
-  "home.title": "Diseño de inicio",
-  "home.classic": "Clásico",
-  "home.spotlight": "Destacado",
-  "home.hint": "Cómo se organiza el inicio debajo de Práctica diaria.",
   "studiolayout.title": "Diseño del estudio",
   "studiolayout.hint":
     "Salas distintas para motivos distintos para practicar. Tu tiempo, tu racha y tu rutina son los mismos en todas.",
@@ -158,10 +150,6 @@ const fr: Record<MsgKey, string> = {
   "widgetstyle.deep": "Deep",
   "widgetstyle.hint":
     "L'apparence des widgets Tentacle sur votre écran d'accueil. « Comme l'app » suit le style ci-dessus ; « Original » est le widget laiton sur crème ; « Deep » adopte le turquoise du monde de la pieuvre.",
-  "home.title": "Disposition de l'accueil",
-  "home.classic": "Classique",
-  "home.spotlight": "En vedette",
-  "home.hint": "Comment le fil d'accueil sous Pratique quotidienne est organisé.",
   "studiolayout.title": "Disposition du studio",
   "studiolayout.hint":
     "Des salles différentes pour des raisons différentes de travailler. Votre temps, votre série et votre séance restent les mêmes.",
@@ -200,10 +188,6 @@ const de: Record<MsgKey, string> = {
   "widgetstyle.deep": "Deep",
   "widgetstyle.hint":
     "Das Aussehen der Tentacle-Widgets auf deinem Home-Bildschirm. „Wie die App“ folgt dem Stil oben; „Original“ ist das Widget in Messing auf Creme; „Deep“ trägt das Türkis der Oktopus-Welt.",
-  "home.title": "Startseiten-Layout",
-  "home.classic": "Klassisch",
-  "home.spotlight": "Spotlight",
-  "home.hint": "Wie der Startbereich unter „Tägliche Übung“ angeordnet ist.",
   "studiolayout.title": "Studio-Layout",
   "studiolayout.hint":
     "Verschiedene Räume für verschiedene Gründe zu üben. Zeit, Serie und Pensum bleiben in allen gleich.",
@@ -242,10 +226,6 @@ const it: Record<MsgKey, string> = {
   "widgetstyle.deep": "Deep",
   "widgetstyle.hint":
     "L'aspetto dei widget Tentacle sulla schermata Home. «Come l'app» segue lo stile qui sopra; «Originale» è il widget ottone su crema; «Deep» indossa il turchese del mondo del polpo.",
-  "home.title": "Layout della home",
-  "home.classic": "Classico",
-  "home.spotlight": "In evidenza",
-  "home.hint": "Come è organizzata la home sotto Pratica quotidiana.",
   "studiolayout.title": "Layout dello studio",
   "studiolayout.hint":
     "Stanze diverse per motivi diversi per esercitarsi. Tempo, serie e sessione restano gli stessi in tutte.",
@@ -284,10 +264,6 @@ const ru: Record<MsgKey, string> = {
   "widgetstyle.deep": "Deep",
   "widgetstyle.hint":
     "Облик виджетов Tentacle на экране «Домой». «Как в приложении» следует стилю выше; «Оригинальный» — латунь по кремовому; «Deep» — бирюза мира осьминога.",
-  "home.title": "Макет главной",
-  "home.classic": "Классический",
-  "home.spotlight": "Акцент",
-  "home.hint": "Как устроена главная лента под «Ежедневной практикой».",
   "studiolayout.title": "Вид студии",
   "studiolayout.hint":
     "Разные комнаты для разных причин заниматься. Время, серия и набор во всех одинаковые.",
@@ -326,10 +302,6 @@ const zh: Record<MsgKey, string> = {
   "widgetstyle.deep": "Deep",
   "widgetstyle.hint":
     "主屏幕上 Tentacle 小组件的外观。“跟随应用”沿用上方的界面风格；“原始”是奶油底黄铜色的小组件；“Deep”采用章鱼世界的青绿色。",
-  "home.title": "首页布局",
-  "home.classic": "经典",
-  "home.spotlight": "聚焦",
-  "home.hint": "「每日练习」下方的首页内容如何排列。",
   "studiolayout.title": "练习室布局",
   "studiolayout.hint":
     "不同的练习室，对应不同的练习理由。你的时长、连续天数和练习内容在每个里都一样。",
@@ -368,10 +340,6 @@ const ja: Record<MsgKey, string> = {
   "widgetstyle.deep": "Deep",
   "widgetstyle.hint":
     "ホーム画面に置く Tentacle ウィジェットの見た目です。「アプリに合わせる」は上のUIスタイルに従い、「オリジナル」はクリーム地に真鍮色、「Deep」はタコの世界のターコイズになります。",
-  "home.title": "ホームのレイアウト",
-  "home.classic": "クラシック",
-  "home.spotlight": "スポットライト",
-  "home.hint": "「デイリー練習」の下のホームの並び方。",
   "studiolayout.title": "スタジオのレイアウト",
   "studiolayout.hint":
     "練習する理由に合わせて部屋を選べます。時間も連続日数もセットも、どの部屋でも同じです。",
@@ -410,10 +378,6 @@ const ko: Record<MsgKey, string> = {
   "widgetstyle.deep": "Deep",
   "widgetstyle.hint":
     "홈 화면에 놓인 Tentacle 위젯의 모습입니다. '앱과 동일'은 위의 UI 스타일을 따르고, '오리지널'은 크림 바탕에 황동색 위젯, 'Deep'은 문어 세계의 청록색입니다.",
-  "home.title": "홈 레이아웃",
-  "home.classic": "클래식",
-  "home.spotlight": "스포트라이트",
-  "home.hint": "'매일 연습' 아래 홈 피드의 배치 방식.",
   "studiolayout.title": "스튜디오 레이아웃",
   "studiolayout.hint":
     "연습하는 이유에 맞춰 방을 고르세요. 시간과 연속 일수, 오늘의 세트는 어느 방에서나 같습니다.",

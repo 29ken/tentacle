@@ -11,14 +11,12 @@ import { canLaunchRef } from "../student/launchRef.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { groupByPiece, streakDays, type PieceGroup, type SheetMap } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
-import { useHomeLayout } from "../state/useHomeLayout.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useStreakOverride } from "../state/useStreakOverride.ts";
 import { HomeWidgets } from "../quests/QuestsView.tsx";
 import { Mascot, streakTier } from "../quests/widgets.tsx";
 import { Logo } from "../ui/Logo.tsx";
 import { scoreBand } from "../community/share.ts";
-import { timeAgo } from "../community/timeago.ts";
 import { useNotifications } from "../notifications/useNotifications.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useFeedEnabled } from "../state/useFeedEnabled.ts";
@@ -123,14 +121,13 @@ export function HomeView({
   // (the same rule The Deep's home follows, where he is the whole stage).
   const signedIn = useCommunityAuth((s) => s.token != null && s.user != null);
   const recent = groupByPiece(runs).slice(0, 8);
-  const layout = useHomeLayout((s) => s.layout);
   const frozenDays = useGamification((s) => s.frozenDays);
   const streakOverride = useStreakOverride((s) => s.value);
   const streak = streakOverride != null ? streakOverride : streakDays(runs, new Date(), new Set(frozenDays));
   const hour = new Date().getHours();
   const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
 
-  // Resume a history group back into its play session (shared by both layouts).
+  // Resume a history group back into its play session.
   const resume = (g: PieceGroup) => {
     const score = libraryScoreFromGroup(g);
     if (score) return onPlayScore(score, "live");
@@ -212,19 +209,12 @@ export function HomeView({
 
       <TodayPanel onOpen={onOpenPracticeSet} onLaunchRef={onLaunchRef} onOpenClass={onOpenClass} />
 
-      {layout === "spotlight" ? (
-        <HomeSpotlight
-          groups={recent}
-          onResume={resume}
-          onOpenKaraoke={onOpenKaraoke}
-          onOpenCommunity={onOpenCommunity}
-        />
-      ) : (
-        <>
-          <CommunityPeek onOpenCommunity={onOpenCommunity} />
-          <ResumePiece groups={recent} onOpenKaraoke={onOpenKaraoke} onResume={resume} />
-        </>
-      )}
+      <HomeSpotlight
+        groups={recent}
+        onResume={resume}
+        onOpenKaraoke={onOpenKaraoke}
+        onOpenCommunity={onOpenCommunity}
+      />
     </div>
   );
 }
@@ -374,83 +364,8 @@ function TodayPanel({
 }
 
 /**
- * "Resume a piece" — a rail of the player's recent pieces, tapped to jump back
- * into them. New players with no history instead see a prompt to start playing,
- * which sends them to the Karaoke screen ("Let's play something").
- */
-function ResumePiece({
-  groups,
-  onResume,
-  onOpenKaraoke,
-}: {
-  groups: PieceGroup[];
-  onResume: (group: PieceGroup) => void;
-  onOpenKaraoke: () => void;
-}) {
-  return (
-    <section className="feed-section">
-      <div className="feed-section-head">
-        <h2>Resume a piece</h2>
-        {groups.length > 0 && (
-          <button className="text-btn" onClick={onOpenKaraoke}>
-            Find more
-          </button>
-        )}
-      </div>
-      {groups.length === 0 ? (
-        <div className="panel feed-empty">
-          <p className="hint" style={{ margin: 0 }}>
-            Nothing to resume yet — start by playing something.
-          </p>
-          <button className="primary" onClick={onOpenKaraoke}>
-            Let's play something
-          </button>
-        </div>
-      ) : (
-        <>
-          {/* Featured: pick up the most recently played piece. */}
-          <button className="hb-continue" onClick={() => onResume(groups[0])}>
-            <span className="hb-continue-art" aria-hidden="true">
-              {groups[0].title.trim()[0]?.toUpperCase() ?? "♪"}
-            </span>
-            <span className="hb-continue-body">
-              <span className="hb-continue-kicker">Pick up where you left off</span>
-              <span className="hb-continue-title">{groups[0].title}</span>
-              <span className="hb-continue-sub">
-                {groups[0].runs.length} run{groups[0].runs.length === 1 ? "" : "s"} · best{" "}
-                {Math.round(groups[0].best)}
-              </span>
-            </span>
-            <span className="hb-continue-go" aria-hidden="true">
-              <PlayIcon />
-            </span>
-          </button>
-          {groups.length > 1 && (
-            <div className="feed-rail">
-              {groups.slice(1).map((g) => (
-                <button key={g.key} className="continue-card hb-resume-card" onClick={() => onResume(g)}>
-                  <span className="hb-resume-art" aria-hidden="true">
-                    {g.title.trim()[0]?.toUpperCase() ?? "♪"}
-                    <span className={`chip grade-${scoreBand(g.best)}`}>{Math.round(g.best)}</span>
-                  </span>
-                  <span className="continue-title">{g.title}</span>
-                  <span className="continue-sub">
-                    {g.runs.length} run{g.runs.length === 1 ? "" : "s"}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-        </>
-      )}
-    </section>
-  );
-}
-
-/**
- * Spotlight layout (Settings → Home layout = "Spotlight"): the area below Daily
- * practice as a bento — a big "continue" spotlight for the most-recent piece,
- * then a 2-up grid of your other pieces and a community tile.
+ * The area below Daily practice, as a bento — a big "continue" spotlight for the
+ * most-recent piece, then a 2-up grid of your other pieces and a community tile.
  */
 function HomeSpotlight({
   groups,
@@ -660,71 +575,5 @@ function PlanBar({
           );
         })}
       </div>
-  );
-}
-
-
-function CommunityPeek({ onOpenCommunity }: { onOpenCommunity: () => void }) {
-  // The feed is deferred (state/useFeedEnabled): while it's off the server 503s
-  // this, so don't ask — the section hides on an empty list either way.
-  const feedOn = useFeedEnabled((s) => s.enabled);
-  const [posts, setPosts] = useState<Post[] | null>(null);
-
-  useEffect(() => {
-    if (!feedOn) {
-      setPosts([]);
-      return;
-    }
-    let live = true;
-    community
-      // As above: block filtering is per viewer, so send the token.
-      .recentPosts(useCommunityAuth.getState().token)
-      .then((r) => live && setPosts(r.posts.slice(0, 3)))
-      .catch(() => live && setPosts([]));
-    return () => {
-      live = false;
-    };
-  }, [feedOn]);
-
-  if (posts && posts.length === 0) return null; // feed off / server down / nothing to show
-
-  return (
-    <section className="feed-section">
-      <div className="feed-section-head">
-        <h2>Community activity</h2>
-        <button className="text-btn" onClick={onOpenCommunity}>
-          See all
-        </button>
-      </div>
-      {posts == null ? (
-        <p className="hint" style={{ margin: 0 }}>
-          Loading…
-        </p>
-      ) : (
-        <div className="feed-rail hb-activity-rail">
-          {posts.map((p) => (
-            <button key={p.id} className="hb-activity-card" onClick={onOpenCommunity}>
-              <span className="hb-activity-head">
-                <span className="avatar" aria-hidden="true">
-                  {p.author.avatar ? (
-                    <img src={p.author.avatar} alt="" className="avatar-img" />
-                  ) : (
-                    (p.author.display_name.trim()[0] ?? "?").toUpperCase()
-                  )}
-                </span>
-                {p.score != null && (
-                  <span className={`chip grade-${scoreBand(p.score)}`}>{Math.round(p.score)}</span>
-                )}
-              </span>
-              <span className="hb-activity-name">{p.author.display_name}</span>
-              <span className="hb-activity-text">
-                {p.caption || (p.piece_title ? `practiced ${p.piece_title}` : "shared a run")}
-              </span>
-              <span className="hb-activity-time mono">{timeAgo(p.created_at)}</span>
-            </button>
-          ))}
-        </div>
-      )}
-    </section>
   );
 }

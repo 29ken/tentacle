@@ -7,7 +7,6 @@ import { currentDeviceToken } from "../notifications/push.ts";
 import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
 import { useTheme, type ThemeMode, type WidgetStyle } from "../state/useTheme.ts";
 import { SKINS } from "../skins/index.ts";
-import { useHomeLayout, type HomeLayout } from "../state/useHomeLayout.ts";
 import { STUDIO_LAYOUT_META, useStudioLayout } from "../state/useStudioLayout.ts";
 import { LayoutThumb } from "../studio/LayoutThumb.tsx";
 import { usePreviewStats } from "../state/usePreviewStats.ts";
@@ -43,11 +42,6 @@ const MODES: { id: ThemeMode; key: MsgKey }[] = [
   { id: "system", key: "theme.system" },
   { id: "light", key: "theme.light" },
   { id: "dark", key: "theme.dark" },
-];
-
-const HOME_LAYOUTS: { id: HomeLayout; key: MsgKey }[] = [
-  { id: "classic", key: "home.classic" },
-  { id: "spotlight", key: "home.spotlight" },
 ];
 
 
@@ -1056,8 +1050,6 @@ export function SettingsView({
   const setSkin = useTheme((s) => s.setSkin);
   const widgetStyle = useTheme((s) => s.widgetStyle);
   const setWidgetStyle = useTheme((s) => s.setWidgetStyle);
-  const homeLayout = useHomeLayout((s) => s.layout);
-  const setHomeLayout = useHomeLayout((s) => s.setLayout);
   const studioLayout = useStudioLayout((s) => s.layout);
   const setStudioLayout = useStudioLayout((s) => s.setLayout);
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
@@ -1152,23 +1144,6 @@ export function SettingsView({
           ))}
         </div>
         <p className="hint">{t("widgetstyle.hint")}</p>
-        <div className="row" style={{ marginTop: 18 }}>
-          <strong>{t("home.title")}</strong>
-        </div>
-        <div className="segmented" role="radiogroup" aria-label={t("home.title")} style={{ marginTop: 12 }}>
-          {HOME_LAYOUTS.map((l) => (
-            <button
-              key={l.id}
-              role="radio"
-              aria-checked={homeLayout === l.id}
-              className={`segment ${homeLayout === l.id ? "segment-active" : ""}`}
-              onClick={() => setHomeLayout(l.id)}
-            >
-              {t(l.key)}
-            </button>
-          ))}
-        </div>
-        <p className="hint">{t("home.hint")}</p>
         <div className="row" style={{ marginTop: 18 }}>
           <strong>{t("studiolayout.title")}</strong>
         </div>
