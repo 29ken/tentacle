@@ -141,6 +141,12 @@ export const SCOPED_BASES = [
   // Which run Inky last celebrated on the Deep home (skins/SkinHome), so he doesn't
   // cheer the same take twice. Same reasoning as the ledger above.
   "tentacle.deep.cheered",
+  // How strictly this PLAYER is graded, and what they play. Device settings until
+  // now, which on a shared iPad graded the next student against the previous one's
+  // bands and handed a cellist violin drills — onboarding is a device flag, so they
+  // are never re-asked (see state/useSkillLevel, state/useInstrument).
+  "tentacle.skillLevel",
+  "tentacle.instrument",
 ] as const;
 
 /** The slice of the Storage API we use (injectable for tests). */
