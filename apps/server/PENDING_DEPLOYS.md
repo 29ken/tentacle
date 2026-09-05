@@ -640,6 +640,20 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       `click_bpm` returns `timing_bpm == tempo_bpm` and today's timings — that pair is
       the whole check. `analysis.timing_tendency_ms` is present and signed.
 
+- [ ] **Auth brakes count the attempt they admit** (branch `community`, commit
+      "community: reserve the rate-limit slot up front", 2026-08-25 audit P042) —
+      API image only, no stack or migration. The guessing brakes checked the cap
+      and recorded the attempt in two separate lock acquisitions, so N concurrent
+      requests all read the same under-the-cap count before any of them recorded:
+      a burst bought one guess per request instead of eight in total, on login,
+      verify-email and class-code join. `_rate_reserve` now does both under one
+      lock and a correct password/code/code-hit refunds its slot, so a legitimate
+      caller is still never charged. No API change.
+      *Verify:* 200 parallel `POST /v1/community/login` with a wrong password for
+      one username → at most `TENTACLE_LOGIN_MAX_FAILS` (8) come back **401** and
+      the rest **429** (was: all 200 of them 401); the right password then still
+      signs in once the window passes, and a first correct password never counts.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **About to work the list?** Re-derive it first — `curl /v1/health` for the sha,

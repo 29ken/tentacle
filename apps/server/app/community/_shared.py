@@ -160,6 +160,45 @@ def _rate_record(key: str, window_s: float) -> None:
         _rl_sweep(now, window_s)  # keep the table bounded (see _RL_MAX_KEYS)
 
 
+def _rate_reserve(key: str, max_hits: int, window_s: float) -> None:
+    """Check AND record in ONE lock acquisition — the guessing brakes' entry point.
+
+    ``_rate_check`` then ``_rate_record`` takes the lock twice, so N concurrent
+    requests all read the same under-the-cap count before any of them has written:
+    a burst of 1000 buys 1000 guesses against an 8-guess cap. Reserving the slot up
+    front makes the cap hold under concurrency; an attempt that turns out not to
+    count (a *correct* password/code) gives its slot back with ``_rate_refund``.
+    """
+    now = time.monotonic()
+    with _rl_lock:
+        hits = _rl_prune(key, window_s, now)
+        if len(hits) >= max_hits:
+            retry = int(window_s - (now - hits[0])) + 1 if hits else int(window_s)
+            raise HTTPException(
+                status_code=429,
+                detail="too many attempts — wait a bit and try again",
+                headers={"Retry-After": str(max(1, retry))},
+            )
+        hits.append(now)
+        _rl_hits[key] = hits
+        _rl_sweep(now, window_s)  # keep the table bounded (see _RL_MAX_KEYS)
+
+
+def _rate_refund(key: str) -> None:
+    """Give ONE reserved hit back (the attempt didn't count after all).
+
+    Pops the newest timestamp, which under concurrency may be a different request's
+    — harmless, since the entries are interchangeable within the window and only
+    the count is read.
+    """
+    with _rl_lock:
+        hits = _rl_hits.get(key)
+        if hits:
+            hits.pop()
+            if not hits:
+                del _rl_hits[key]
+
+
 def _rate_clear(key: str) -> None:
     with _rl_lock:
         _rl_hits.pop(key, None)

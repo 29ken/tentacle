@@ -19,8 +19,7 @@ def register(
         raise HTTPException(status_code=403, detail="Sign-in has moved — please update to the latest app.")
     # Throttle account creation per source IP (stops mass-signup / username squatting).
     ip_key = f"register:ip:{_client_ip(request)}"
-    _rate_check(ip_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
-    _rate_record(ip_key, _REGISTER_WINDOW_S)
+    _rate_reserve(ip_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
     username = creds.username.lower().strip()
     if not USERNAME_RE.match(username):
         raise HTTPException(
@@ -101,9 +100,13 @@ def login(
     ip_key = f"login:ip:{ip}"
     user_key = f"login:user:{username}"
     # Brute-force / credential-stuffing brake: block once too many FAILED attempts
-    # pile up for this username or this IP within the window.
-    _rate_check(ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S)
-    _rate_check(user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S)
+    # pile up for this username or this IP within the window. The slot is RESERVED
+    # before the password is checked and handed back below when it turns out to be
+    # right — checking first and recording only on failure let a burst of concurrent
+    # requests all pass the check before any of them recorded, so the cap bought
+    # one guess per request instead of eight in total.
+    _rate_reserve(ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S)
+    _rate_reserve(user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S)
     user = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
     if user is None:
         # Hash a dummy so the no-such-user path costs the SAME as a real check —
@@ -112,11 +115,10 @@ def login(
     else:
         ok = cdb.verify_password(creds.password, user["pass_salt"], user["pass_hash"])
     if not ok:
-        _rate_record(ip_key, _LOGIN_WINDOW_S)
-        _rate_record(user_key, _LOGIN_WINDOW_S)
         # One message for both cases — don't confirm which usernames exist.
         raise HTTPException(status_code=401, detail="wrong username or password")
-    _rate_clear(user_key)  # a good password clears this account's failure streak
+    _rate_refund(ip_key)  # a good password isn't a failed attempt — give the slot back
+    _rate_clear(user_key)  # ...and it clears this account's failure streak outright
     token = cdb.new_token()
     conn.execute(
         "INSERT INTO sessions (token_hash, user_id, created_at) VALUES (?, ?, ?)",
@@ -140,37 +142,38 @@ def verify_email(
     # total guesses against an account regardless of source IP). Mirrors login.
     ip_key = f"verify:ip:{ip}"
     user_key = f"verify:user:{username}"
-    _rate_check(ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S)
-    _rate_check(user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S)
+    # Reserved up front, exactly as login does, so a burst of concurrent guesses
+    # can't all clear the cap before any of them is counted; the exits that are NOT
+    # a wrong code hand their slot back (_uncharge).
+    _rate_reserve(ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S)
+    _rate_reserve(user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S)
 
     # Uniform failure for every "your code is no good" case — the SAME 400 body,
-    # each recording both brakes — so this endpoint can't be used to probe whether a
+    # each charging both brakes — so this endpoint can't be used to probe whether a
     # username exists or is verified/pending/expired (its own anti-enumeration
     # contract). "too many attempts" (429) is the sole distinct case, and only ever
     # reached after real guessing against a real pending account.
     GENERIC = "that code didn't match — try again, or request a new one"
 
-    def _fail() -> None:
-        _rate_record(ip_key, _LOGIN_WINDOW_S)
-        _rate_record(user_key, _LOGIN_WINDOW_S)
+    def _uncharge() -> None:
+        _rate_refund(ip_key)
+        _rate_refund(user_key)
 
     user = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
     if user is None or user["email_verified"]:
-        _fail()
         raise HTTPException(status_code=400, detail=GENERIC)
 
     row = conn.execute(
         "SELECT * FROM email_verifications WHERE user_id = ?", (user["id"],)
     ).fetchone()
     if row is None:
-        _fail()
         raise HTTPException(status_code=400, detail=GENERIC)
     if row["attempts"] >= EMAIL_CODE_MAX_ATTEMPTS:
+        _uncharge()  # the DB counter already stopped this one — don't charge twice
         raise HTTPException(status_code=429, detail="too many attempts — request a new code")
     if cdb.utcnow_iso() > row["expires_at"]:
         conn.execute("DELETE FROM email_verifications WHERE user_id = ?", (user["id"],))
         conn.commit()  # get_db only commits on a clean return; persist before raising
-        _fail()
         raise HTTPException(status_code=400, detail=GENERIC)
     if not hmac.compare_digest(row["code_hash"], cdb.token_digest(body.code.strip())):
         # Persist the attempt BEFORE raising — get_db commits only on a clean return,
@@ -180,7 +183,6 @@ def verify_email(
             (user["id"],),
         )
         conn.commit()
-        _fail()
         raise HTTPException(status_code=400, detail=GENERIC)
 
     # Correct code. Two guards against two pending accounts sharing an email:
@@ -195,12 +197,15 @@ def verify_email(
     ).fetchone():
         conn.execute("DELETE FROM email_verifications WHERE user_id = ?", (user["id"],))
         conn.commit()  # persist the cleanup before raising (get_db won't on a raise)
+        _uncharge()  # the code was RIGHT — this 409 isn't a guess
         raise HTTPException(status_code=409, detail="an account already uses that email")
     try:
         conn.execute("UPDATE users SET email_verified = 1 WHERE id = ?", (user["id"],))
     except db_pg.IntegrityError:
         conn.rollback()
+        _uncharge()
         raise HTTPException(status_code=409, detail="an account already uses that email")
+    _uncharge()
     conn.execute("DELETE FROM email_verifications WHERE user_id = ?", (user["id"],))
     user = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
     token = cdb.new_token()
@@ -224,10 +229,8 @@ def resend_verification(
     # Per-IP AND per-account caps: each resend mints a fresh code and resets the
     # attempt counter, so the per-account cap is what bounds how many codes can be
     # recycled against one account across many IPs (defeats distributed guessing).
-    _rate_check(ip_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
-    _rate_check(user_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
-    _rate_record(ip_key, _REGISTER_WINDOW_S)
-    _rate_record(user_key, _REGISTER_WINDOW_S)
+    _rate_reserve(ip_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
+    _rate_reserve(user_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
 
     user = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
     resp: dict = {"ok": True}

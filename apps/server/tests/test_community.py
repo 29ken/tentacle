@@ -2860,6 +2860,38 @@ def test_rate_limiter_table_stays_bounded(monkeypatch):
     assert exc.value.status_code == 429
 
 
+def test_the_guessing_brake_holds_under_concurrency():
+    """A burst must not buy one guess per request.
+
+    _rate_check then _rate_record takes the lock TWICE, so N concurrent callers all
+    read the same under-the-cap count before any of them has written — the login /
+    class-code brakes admitted every one of them. _rate_reserve does the check and
+    the record in a single acquisition, and _rate_refund is how an attempt that
+    turns out not to count (a correct password) gives its slot back.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.community import _shared as capi
+
+    capi._reset_rate_limits()
+
+    def attempt() -> bool:
+        try:
+            capi._rate_reserve("guess:hot", max_hits=5, window_s=60)
+            return True
+        except HTTPException:
+            return False
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        admitted = sum(pool.map(lambda _: attempt(), range(200)))
+    assert admitted == 5, admitted
+
+    # A refund frees exactly one slot again — no more.
+    capi._rate_refund("guess:hot")
+    assert attempt() is True
+    assert attempt() is False
+
+
 def test_auth_dependencies_do_not_pin_a_db_connection():
     """current_user/viewer must resolve the token with a short-lived connection,
     NOT a Depends(get_db) held for the whole request. Holding one made every

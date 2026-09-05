@@ -197,8 +197,7 @@ def create_report(
     target = conn.execute(f"SELECT * FROM {table} WHERE id = ?", (body.target_id,)).fetchone()
     if target is None:
         raise HTTPException(status_code=404, detail="that content no longer exists")
-    _rate_check(f"report:{user['id']}", 30, 3600.0)
-    _rate_record(f"report:{user['id']}", 3600.0)
+    _rate_reserve(f"report:{user['id']}", 30, 3600.0)
     conn.execute(
         "INSERT INTO reports (reporter_id, target_type, target_id, reason, note, "
         "created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
