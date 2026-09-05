@@ -351,6 +351,11 @@ accountScope.register({
     return scans ? { scans } : null;
   },
   discardAnon: () => {
+    // The list goes NOW, not when the dynamic import resolves: answering the claim wakes
+    // the shelf sync in the same tick (library/shelf/shelfSync), and it must not find
+    // these scans still sitting here to file into the account that just disowned them.
+    saveList([]);
+    useImports.setState({ list: [] });
     void import("../library/purgeLibrary.ts").then((m) => m.purgeLocalLibrary());
   },
 });
