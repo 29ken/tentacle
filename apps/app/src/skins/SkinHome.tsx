@@ -60,7 +60,6 @@ import {
   nextMilestone,
 } from "./milestones.ts";
 import { useHeroStats } from "./useHeroStats.ts";
-import { SkinCollection } from "./SkinCollection.tsx";
 import { reducedMotion } from "./deep/reducedMotion.ts";
 import { inkyStage } from "./deep/inkyStages.ts";
 import { InkyCustomize } from "./deep/InkyCustomize.tsx";
@@ -170,7 +169,6 @@ export function SkinHome(props: SkinHomeProps) {
   // "Your Inky". Read for every skin (hooks are unconditional); only The Deep,
   // which is where accessories live, actually renders it.
   const glimmers = useGlimmerBalance();
-  const [collectionOpen, setCollectionOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [hatcheryOpen, setHatcheryOpen] = useState(false);
   // the two monotone writes that keep the derived purse honest (see the hook)
@@ -353,17 +351,13 @@ export function SkinHome(props: SkinHomeProps) {
     setCustomizeOpen(true);
   };
 
+  // The collection IS the Hatchery now: the den is gone, and what a player
+  // collects is what they draw. With no account there is no Inky and nothing to
+  // draw for, so the door asks you in first.
   const openCollection = () => {
     tapLight();
-    // In The Deep the collection IS the Hatchery now: the den is gone, and what
-    // a player collects is what they draw. With no account there is no Inky and
-    // nothing to draw for, so the door asks you in first.
-    if (skin === "deep") {
-      if (!signedIn) return props.onSignIn();
-      setHatcheryOpen(true);
-      return;
-    }
-    setCollectionOpen(true);
+    if (!signedIn) return props.onSignIn();
+    setHatcheryOpen(true);
   };
 
   return (
@@ -604,13 +598,6 @@ export function SkinHome(props: SkinHomeProps) {
         <Suspense fallback={null}>
           <Hatchery onClose={() => setHatcheryOpen(false)} />
         </Suspense>
-      )}
-
-      {/* The Deep has no collection screen any more — the den is gone and the
-          Hatchery is what "your collection" means here. The other skins keep
-          theirs. */}
-      {collectionOpen && skin !== "deep" && (
-        <SkinCollection skin={skin} stats={stats} onClose={() => setCollectionOpen(false)} />
       )}
     </div>
   );

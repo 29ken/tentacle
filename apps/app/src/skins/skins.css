@@ -9,7 +9,8 @@
      · re-registered type (working sans + ceremonial serif) and rounder shapes
      · glow instead of shadow — depth comes from light, not lift
      · an icon-only tab bar, a glassy floating session pill
-     · the hero home (.sk-home) and the collection overlay (.sk-collection)
+     · the hero home (.sk-home) and the full-screen overlay shell
+       (.sk-collection, worn by "Your Inky")
 
    Imported AFTER styles.css (main.tsx), so equal-specificity overrides win by
    source order. Everything colors through tokens; the --sk-* hooks used by the
@@ -43,12 +44,6 @@ html[data-skin] {
   --sk-iris-a: var(--accent);
   --sk-iris-b: color-mix(in srgb, var(--accent) 50%, #ffffff);
   --sk-iris-c: var(--md-on-surface-variant);
-  --sk-sigil-hi: color-mix(in srgb, #ffffff 70%, var(--accent));
-  --sk-sigil-lo: var(--accent);
-  --sk-sigil-rim: color-mix(in srgb, var(--accent) 70%, #ffffff);
-  --sk-sigil-facet: #ffffff;
-  --sk-sigil-locked: var(--md-surface-container-high);
-  --sk-sigil-locked-rim: var(--md-outline-variant);
 }
 
 /* The classic parchment grain and the light-mode white page tabs are classic's
@@ -1080,7 +1075,7 @@ button.sk-plan-seg {
   object-fit: cover;
 }
 
-/* ---- 6. The collection --------------------------------------------------- */
+/* ---- 6. The full-screen overlay shell ("Your Inky") ---------------------- */
 
 .sk-collection {
   position: fixed;
@@ -1133,60 +1128,12 @@ button.sk-plan-seg {
   color: var(--md-on-surface);
 }
 
-.sk-collection-body {
-  display: flex;
-  flex-direction: column;
-  gap: 26px;
-  padding: 10px 18px calc(30px + env(safe-area-inset-bottom, 0px));
-}
-
 .sk-ladder {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-.sk-ladder-row {
-  display: grid;
-  grid-template-columns: 40px 1fr;
-  grid-template-areas: "sigil text" "sigil track";
-  column-gap: 14px;
-  row-gap: 8px;
-  align-items: center;
-  padding: 12px 14px;
-  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 50%, transparent);
-  border-radius: var(--shape-l);
-  background: color-mix(in srgb, var(--md-surface-container) 80%, transparent);
-}
-.sk-ladder-row.is-earned {
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
-  box-shadow: 0 0 24px -10px var(--glow-hero);
-}
-.sk-ladder-row .sk-sigil {
-  grid-area: sigil;
-  width: 40px;
-  height: 40px;
-}
-.sk-ladder-text {
-  grid-area: text;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-}
-.sk-ladder-row .sk-track {
-  grid-area: track;
-}
-.sk-ladder-name {
-  font-family: var(--font-display);
-  font-size: 18px;
-  color: var(--md-on-surface);
-}
-.sk-ladder-row:not(.is-earned) .sk-ladder-name {
-  color: var(--md-on-surface-variant);
-  font-family: var(--font-body);
-  font-size: 15px;
-}
 .sk-ladder-sub {
   font-size: 12px;
   color: var(--md-on-surface-variant);
