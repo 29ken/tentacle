@@ -276,7 +276,23 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Tentacle API", version=__version__, lifespan=lifespan)
+def _docs_kwargs() -> dict[str, None]:
+    """Whether FastAPI's interactive docs are served, as constructor kwargs.
+
+    ON by default (local dev), OFF wherever TENTACLE_DISABLE_DOCS is set — the ECS task
+    sets it. /docs, /redoc and /openapi.json are unauthenticated and publish the whole
+    route map: every path (including the legacy bare mount a caller would otherwise have
+    to discover), every request-body field, and the prose FastAPI lifts out of route
+    docstrings as the operation description. /docs additionally loads and runs a
+    floating-range swagger-ui bundle from a CDN, with no SRI, on the API's own origin —
+    the origin the maintainer uses "Try it out" from.
+    """
+    if os.environ.get("TENTACLE_DISABLE_DOCS", "").strip().lower() in ("1", "true", "yes", "on"):
+        return {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    return {}
+
+
+app = FastAPI(title="Tentacle API", version=__version__, lifespan=lifespan, **_docs_kwargs())
 
 # One router carries EVERY route — the six section routers plus the scoring/health
 # endpoints below. It is mounted twice at the bottom of this file (canonically under

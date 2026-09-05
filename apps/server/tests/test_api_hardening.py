@@ -95,6 +95,29 @@ def test_rate_limit_disabled_at_zero(monkeypatch):
             assert client.post("/analyze", files=files).status_code == 400
 
 
+def test_interactive_docs_are_off_when_the_deployment_says_so(monkeypatch):
+    """/docs, /redoc and /openapi.json publish the whole route map — every path, every
+    body field, and every route docstring — to anyone, and /docs runs a floating-range
+    swagger-ui bundle from a CDN on the API's own origin. The ECS task sets
+    TENTACLE_DISABLE_DOCS; local dev leaves them on."""
+    monkeypatch.delenv("TENTACLE_DISABLE_DOCS", raising=False)
+    assert main._docs_kwargs() == {}
+
+    for on in ("1", "true", "YES", "on"):
+        monkeypatch.setenv("TENTACLE_DISABLE_DOCS", on)
+        assert main._docs_kwargs() == {
+            "docs_url": None,
+            "redoc_url": None,
+            "openapi_url": None,
+        }, on
+
+    # Unset/blank must not turn them off by accident — dev would lose the explorer.
+    monkeypatch.setenv("TENTACLE_DISABLE_DOCS", "")
+    assert main._docs_kwargs() == {}
+    with TestClient(main.app) as client:
+        assert client.get("/openapi.json").status_code == 200  # this process: dev default
+
+
 def test_rate_limiter_table_stays_bounded(monkeypatch):
     """The /analyze limiter table must not grow without bound.
 

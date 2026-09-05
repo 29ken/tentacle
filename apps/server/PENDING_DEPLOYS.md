@@ -162,6 +162,20 @@ these five are what a deploy would actually change.
       *Verify:* `GET /v1/health` sha matches this commit or later, and `POST
       /v1/analyze` past the 60/h budget from one address still returns **429**
       (unchanged), while normal `/v1/analyze` latency is unchanged under load.
+- [ ] **Public /docs, /redoc and /openapi.json turned off** (branch `infra`,
+      2026-09-05 audit N061/N134) — **stack update AND image roll**, in either order
+      (each half is inert without the other, so neither can break anything on its own).
+      `infra/aws/ecs.yaml` adds `TENTACLE_DISABLE_DOCS=1` to the api container's
+      `Environment`; the image reads it and passes `docs_url/redoc_url/openapi_url=None`
+      to FastAPI. Today all three answer unauthenticated on the internet with the full
+      route map — every path (including the legacy bare mount), every request-body field
+      and every route docstring — and `/docs` also fetches and runs an unpinned
+      `swagger-ui-dist@5` bundle from jsDelivr on the api.jointentacle.com origin. Local
+      dev is unaffected (unset = on).
+      *Verify:* after `aws cloudformation deploy --template-file infra/aws/ecs.yaml
+      --stack-name <ecs stack>` **and** `./deploy.sh`:
+      `curl -s -o /dev/null -w '%{http_code}' https://api.jointentacle.com/openapi.json`
+      → **404** (today: 200), same for `/docs` and `/redoc`; `/v1/health` still 200.
 
 ### Can't tell from git — confirm, don't guess
 
