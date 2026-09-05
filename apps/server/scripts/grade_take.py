@@ -47,7 +47,7 @@ def main() -> int:
     points = analyze_audio(args.take)
     onsets = detect_onsets(args.take)
     if args.auto_tempo:
-        fitted = fit_tempo_from_onsets(expected, onsets, bpm)
+        fitted = fit_tempo_from_onsets(expected, onsets, bpm, points=points)
         print(f"tempo: score marks {bpm:g} bpm, take fitted to {fitted:g} bpm")
         bpm = fitted
 

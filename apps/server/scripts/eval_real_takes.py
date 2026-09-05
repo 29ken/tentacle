@@ -85,7 +85,7 @@ def _grade(wav: str, sheet: Path):
     expected = parse_score(str(sheet), annotate_expressive=False)
     points, raw_points = analyze_audio_tracks(wav, engine=None)
     onsets = detect_onsets(wav)
-    fitted = fit_tempo_from_onsets(expected, onsets, bpm)
+    fitted = fit_tempo_from_onsets(expected, onsets, bpm, points=points)
     chords = ChordAnalyzer(wav)
     report = build_report(expected, fitted, points, onsets, 440.0, False,
                           chord_analyzer=chords, bands=bands_for_level(None))

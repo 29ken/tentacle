@@ -231,25 +231,129 @@ def infer_tempo_bpm(expected: list[ExpectedNote], duration_s: float, fallback_bp
     return fallback_bpm
 
 
+def _fit_tempo_to_starts(expected, starts, score_bpm, lo, hi) -> float | None:
+    """Best single tempo through note entries we already KNOW (the pitch warp).
+
+    ``fit_tempo_from_onsets`` has to work without knowing which onset is which note,
+    so it scores a candidate tempo by the distance from each grid position to the
+    NEAREST onset — and on a take that speeds up, a grid laid at the take's fastest
+    tempo still finds some onset near every position, because the onsets have
+    bunched up to meet it. The fit then reports the tempo of the last few bars
+    rather than the take's tempo (measured: 110 bpm on a synthetic take whose best
+    single tempo is 102), and every note is graded against a grid the player never
+    played to.
+
+    The warp removes the guesswork: it says when each note actually sounded, so a
+    candidate tempo can be scored on THIS note against THIS note. The loss is capped
+    at a QUARTER beat, which is what keeps it musical rather than merely
+    least-squares: a note that far off the pulse says nothing about where the pulse
+    is, so the passage a player rushed cannot drag the estimate off the tempo the
+    rest of the take actually held (measured: a scale held at 80 and then rushed
+    over its last third fits 80.0 at a quarter beat and 82.1 at a half, and at 82
+    every note of the steady two-thirds is reported dragging). A take with no steady
+    section to find — one that ramps throughout — has no such majority and settles
+    in its middle, which is the best single tempo through it.
+
+    Returns None when the warp is unusable or too little of the take sits on any one
+    pulse, so the caller falls back to the onset fit.
+    """
+    keep = [(n.beat_start, float(s)) for n, s in zip(expected, starts)
+            if not n.is_rest and math.isfinite(float(s))]
+    if len(keep) < 3:
+        return None
+    b = np.array([k[0] for k in keep], dtype=float)
+    t = np.array([k[1] for k in keep], dtype=float)
+    best_cost, best_bpm, best_inliers = float("inf"), score_bpm, 0.0
+    for bpm in np.linspace(score_bpm * lo, score_bpm * hi, 240):
+        spb = 60000.0 / bpm
+        cap = TEMPO_FIT_CAP_FRAC * spb
+        resid = t - b * spb
+        # Robust phase for this tempo: a constant lead/lag is not a tempo error.
+        resid = np.abs(resid - float(np.median(resid)))
+        cost = float(np.mean(np.minimum(resid, cap))) / spb
+        if cost < best_cost:
+            best_cost, best_bpm = cost, bpm
+            best_inliers = float(np.mean(resid <= cap))
+    # Nothing to call a pulse (wrong piece, unusable take): let the onset fit answer.
+    if best_inliers < TEMPO_FIT_MIN_INLIERS:
+        return None
+    return round(float(best_bpm), 1)
+
+
+def _tempo_misfit(expected, starts, bpm) -> float:
+    """Mean squared distance, in ms, from the played note entries to a grid at
+    ``bpm`` (best constant lead/lag removed). The referee between two tempo
+    hypotheses: it asks only "which of these actually describes where the notes
+    were", with no robustness of its own — the hypotheses are already robust, and
+    an unbiased referee is what stops a robust estimator's blind spot from winning.
+    """
+    keep = [(n.beat_start, float(v)) for n, v in zip(expected, starts)
+            if not n.is_rest and math.isfinite(float(v))]
+    if len(keep) < 3:
+        return float("inf")
+    b = np.array([k[0] for k in keep], dtype=float)
+    t = np.array([k[1] for k in keep], dtype=float)
+    resid = t - b * (60000.0 / bpm)
+    return float(np.mean((resid - float(np.mean(resid))) ** 2))
+
+
 def fit_tempo_from_onsets(
     expected: list[ExpectedNote],
     onsets: list[float],
     score_bpm: float,
     lo: float = 0.5,
     hi: float = 2.0,
+    points: list[PitchPoint] | None = None,
 ) -> float:
-    """Estimate the tempo the player ACTUALLY used by fitting the score's note
-    onsets to the detected audio onsets.
+    """Estimate the tempo the player ACTUALLY used.
 
     Why not duration-based: a global average tempo applied as a rigid grid drifts
     over a long piece (a 1-2% error pushes later notes a whole note off, so every
     window grades the wrong pitch — the "all notes right yet a 37" bug). Instead we
-    search tempos around the score marking and pick the one whose note grid best
-    lands on the real onsets (robust mean of capped nearest-onset distances). This
-    is robust to a handful of spurious onsets and recovers the right tempo even from
-    a wrong/absent score marking (e.g. a 2x-off default). Falls back to the score
-    tempo when nothing aligns well (bad take / wrong piece).
+    search tempos around the score marking for the one that best explains the take,
+    which recovers the right tempo even from a wrong/absent score marking (e.g. a
+    2x-off default), and fall back to the score tempo when nothing fits at all (bad
+    take / wrong piece).
+
+    TWO hypotheses, refereed by the take itself. ``_fit_tempo_to_onsets`` is the
+    original correspondence-free search (nearest onset to each grid position); it is
+    unbiased when the take holds one tempo but reads an accelerating take as faster
+    than it was, because once the onsets bunch up a too-fast grid still finds one
+    near every position. ``_fit_tempo_to_starts`` scores each note against its own
+    played entry, which cannot alias that way, but its capped loss goes blunt on a
+    take that is merely scattered. Their blind spots do not overlap, so rather than
+    pick one for good we take whichever grid the played entries actually sit closer
+    to (``_tempo_misfit``) — an unbiased referee over two robust estimates. Needs
+    ``points``; without a usable pitch contour there is no referee and the onset
+    search answers alone, exactly as before.
     """
+    from_onsets = _fit_tempo_to_onsets(expected, onsets, score_bpm, lo, hi)
+    warp = _pitch_warp(expected, score_bpm, points) if points else None
+    if warp is None:
+        return from_onsets
+    from_starts = _fit_tempo_to_starts(expected, warp, score_bpm, lo, hi)
+    if from_starts is None or from_starts == from_onsets:
+        return from_onsets
+    misfit_o = _tempo_misfit(expected, warp, from_onsets)
+    misfit_s = _tempo_misfit(expected, warp, from_starts)
+    # Only overrule the onset search on clear evidence. The two agree on almost every
+    # take, and where they differ by a hair the onset search is the better estimate —
+    # it is unbiased on a steady or merely scattered take, while the capped loss goes
+    # blunt there. Its failure is not subtle when it comes: on an accelerating take it
+    # aliases onto the closing tempo and the played entries sit several times further
+    # from its grid. Requiring the entries to fit the alternative at least this much
+    # better keeps the incumbent for the near-ties and still catches that.
+    return from_starts if misfit_s < TEMPO_FIT_OVERRIDE * misfit_o else from_onsets
+
+
+def _fit_tempo_to_onsets(
+    expected: list[ExpectedNote],
+    onsets: list[float],
+    score_bpm: float,
+    lo: float,
+    hi: float,
+) -> float:
+    """The correspondence-free tempo search — see ``fit_tempo_from_onsets``."""
     starts = np.array([n.beat_start for n in expected if not n.is_rest], dtype=float)
     ons = np.array(sorted(float(o) for o in onsets), dtype=float)
     if len(ons) < 3 or len(starts) < 3:
@@ -288,8 +392,34 @@ def fit_tempo_from_onsets(
 
 
 # How close a detected onset must sit to a note's expected position (as a fraction
-# of the note's own length) to anchor it (for timing / rhythm).
+# of the note's own length) to anchor it (for timing / rhythm). Only used by the
+# grid fallback — the warp-anchored path below windows on the played entries.
 ANCHOR_TOL_FRAC = 0.6
+# Warp-anchored attack search (see _warp_anchors): how far either side of a note's
+# PLAYED entry an onset may sit and still be that note's attack.
+#
+# The reach is absolute, not a fraction of the note, because what separates an attack
+# from its settled pitch is physics rather than tempo — the detector's frame latency
+# plus the bow's speaking time, measured at 23-96 ms across real takes. Sized as a
+# share of the note instead, it lands wrong at both ends: on a 1 s note a third of a
+# beat is far more room than any attack needs, and the search swallows a bow change
+# in the middle of the PREVIOUS note (a take that was in time read 200-700 ms early);
+# on a 4 s double stop a fifth of a note reaches a full second past the entry and
+# accepts a mid-note re-attack as the entry.
+#
+# The fractions remain as caps only, so at a quick tempo neighbouring windows still
+# cannot overlap: they sum to <1, which keeps the match one onset, one note.
+ATTACK_WINDOW_MS = 150.0
+ATTACK_LOOKBACK_FRAC = 0.35   # cap: of the gap back to the previous sounding entry
+ATTACK_FORWARD_FRAC = 0.60    # cap: of this note's own played span
+# Tempo fit against known note entries (_fit_tempo_to_starts): how far off the pulse
+# a note may sit and still be evidence about where the pulse is, and how much of the
+# take must sit on one pulse for the answer to mean anything.
+TEMPO_FIT_CAP_FRAC = 0.25
+TEMPO_FIT_MIN_INLIERS = 0.25
+# How much better the entry fit must explain the played entries before it overrules
+# the onset search (ratio of mean squared residuals).
+TEMPO_FIT_OVERRIDE = 0.5
 # Pitch-warp (DTW) knobs.
 WARP_HOP_BEATS = 0.25       # score sampled this fine → warp resolves sub-beat rubato
 WARP_MAX_FRAMES = 1500      # cap performed frames so the ref x perf DTW stays bounded
@@ -337,6 +467,68 @@ def _greedy_anchors(expected, grid, onset_list, spb_ms):
             oi = k + 1  # consume it (and drop the earlier skipped ones)
         else:
             oi = k  # no match, but don't reconsider onsets now behind this note
+    return anchors
+
+
+def _warp_anchors(expected, starts, onset_list, spb_ms):
+    """Monotone onset->note match anchored on the PLAYED note entries (the pitch
+    warp), not the score's rigid grid. Returns (note_index, onset_ms) pairs.
+
+    Why this replaces "nearest onset to the grid position" for timing: the grid is
+    where the note SHOULD have been, so the moment a player drifts, the grid stops
+    being a description of the audio. On a take that rushes progressively the grid
+    falls further and further BEHIND the playing, and the detector's spurious
+    mid-note onsets (bow changes, string crossings, a détaché re-attack) sit closer
+    to it than the real attack does — so the nearest-to-grid match hands each note
+    an onset from ~200 ms later inside its own sound. Every one of those reads as
+    ON TIME or LATE, and a take the player rushed is reported as dragging: the
+    measurement's sign flips on exactly the takes it exists to catch.
+
+    The pitch warp already knows where each note actually entered (it is a DTW over
+    the pitch contour, so it bends with the player and does not care that onsets are
+    sparse or spurious). Anchoring on it separates the two jobs cleanly:
+
+      * WHICH onset is this note's attack   -> the warp says (identification)
+      * how far off the beat that attack is -> the grid says (measurement)
+
+    so ``timing_ms_off`` still measures the performance against the score's grid —
+    it is just no longer the grid that decides which sound is being measured.
+
+    A note's attack is the FIRST unconsumed onset within ATTACK_WINDOW_MS of its
+    played entry — first, not nearest, because a later onset inside a sounding note
+    is a bow change rather than an entry. A note whose attack was never detected (a
+    slurred arrival), or whose entry the warp could not separate from its
+    neighbour's, simply gets no anchor and stays unmeasured: no verdict is a better
+    answer than a neighbour's re-attack dressed up as this note's.
+    """
+    anchors: list[tuple[int, float]] = []
+    oi = 0  # first onset not yet consumed
+    n = len(expected)
+    prev_sounding: int | None = None
+    for i, note in enumerate(expected):
+        if note.is_rest:
+            continue
+        span = max(note.duration_beats, 0.25) * spb_ms
+        # Measure the reach back to the previous SOUNDING note, not the previous
+        # entry. A rest has no pitch of its own, so the warp is free to place its
+        # start anywhere in the silence and routinely puts it at the far end, right
+        # up against the note that follows — leaving that note a window a few ms
+        # wide and no anchor at all, which is why entries after a rest were the one
+        # place this lost timings outright.
+        prev_gap = float(starts[i] - starts[prev_sounding]) if prev_sounding is not None else span
+        next_gap = float(starts[i + 1] - starts[i]) if i + 1 < n else span
+        prev_sounding = i
+        if oi >= len(onset_list):
+            continue
+        lo = float(starts[i]) - min(ATTACK_WINDOW_MS,
+                                    ATTACK_LOOKBACK_FRAC * max(prev_gap, 0.0))
+        hi = float(starts[i]) + min(ATTACK_WINDOW_MS,
+                                    ATTACK_FORWARD_FRAC * max(next_gap, 0.0))
+        while oi < len(onset_list) and onset_list[oi] < lo:
+            oi += 1  # belongs to an earlier note, or is spurious — never reconsidered
+        if oi < len(onset_list) and onset_list[oi] <= hi:
+            anchors.append((i, onset_list[oi]))
+            oi += 1  # consume it: one onset anchors at most one note
     return anchors
 
 
@@ -443,28 +635,35 @@ def align_notes(expected: list[ExpectedNote], bpm: float, onsets: list[float],
     wrong pitch in each window. When there's no usable pitch contour (or it doesn't
     resemble the score) we fall back to the onset/grid windows, exactly as before.
 
-    timing_off is UNCHANGED: still the anchored onset's deviation from its fitted-
-    global-tempo grid position (so rhythm / tempo-adherence scoring is untouched), and
-    None for rests and notes with no onset. ``points`` is optional so the older
-    onset-only callers keep working.
+    timing_off is still the anchored onset's deviation from its grid position — the
+    performance measured against the score — but WHICH onset a note is anchored to
+    now comes from the warp too (``_warp_anchors``) rather than from proximity to
+    that same grid. Anchoring on the grid made the measurement circular: once a
+    player drifts, the grid no longer describes the audio, and each note was handed
+    a spurious mid-note onset that happened to land near it — so a rushed take was
+    reported as on-time or dragging. None for rests and notes with no detected
+    attack. ``points`` is optional so the older onset-only callers keep working.
     """
     spb_ms = (60.0 / bpm) * 1000.0
     grid = [beats_to_ms(n.beat_start, bpm) for n in expected]
     # Sort onsets defensively (the detector should emit them ascending; the match and
     # the fallback windows both assume it).
     onset_list = sorted(float(o) for o in onsets) if onsets else []
-    anchored = dict(_greedy_anchors(expected, grid, onset_list, spb_ms))  # note -> onset_ms
 
     # WINDOW STARTS. Prefer the pitch-warp; else the onset-anchored grid (old behaviour).
     warp = _pitch_warp(expected, bpm, points) if points else None
     if warp is not None:
-        starts = np.asarray(warp, dtype=float)
+        starts = np.maximum.accumulate(np.maximum(np.asarray(warp, dtype=float), 0.0))
+        anchored = dict(_warp_anchors(expected, starts, onset_list, spb_ms))
     else:
+        # No usable contour to warp: fall back to matching onsets against the grid,
+        # exactly as before (it is the only note-position estimate available).
+        anchored = dict(_greedy_anchors(expected, grid, onset_list, spb_ms))
         starts = np.array(
             [anchored[i] if i in anchored else grid[i] for i in range(len(expected))],
             dtype=float,
         )
-    starts = np.maximum.accumulate(np.maximum(starts, 0.0))  # never move backwards
+        starts = np.maximum.accumulate(np.maximum(starts, 0.0))  # never move backwards
 
     windows = []
     for i, n in enumerate(expected):

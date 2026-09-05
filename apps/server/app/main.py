@@ -677,7 +677,7 @@ def _analyze_impl(
         # measured downstream, needs both the intended and the fitted tempo).
         score_bpm = bpm
         if auto_tempo:
-            bpm = fit_tempo_from_onsets(expected, onsets, bpm)
+            bpm = fit_tempo_from_onsets(expected, onsets, bpm, points=points)
         # Double stops / chords are measured straight from the spectrum by the
         # ChordAnalyzer (score-informed multi-pitch); single notes use the pYIN points.
         chord_analyzer = ChordAnalyzer(graded_path)
