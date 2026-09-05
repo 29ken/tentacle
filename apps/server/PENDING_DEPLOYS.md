@@ -398,6 +398,22 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       (was 200 or 404); signed-in `GET /v1/community/users?q=%25` → `{"users":[]}`;
       unauthenticated `GET /v1/community/studios/live` → **401**.
 
+- [ ] **The sign-up brake is charged to sign-ups, not sign-ins** (branch `community`,
+      commit "community: charge the sign-up brake to sign-ups", 2026-09-04 audit
+      N078) — API image only, no stack or migration. `/oauth/firebase` and
+      `/oauth/google` both `_rate_record`ed register's 20/hour per-IP budget on
+      **every** call, returning users included. `/oauth/firebase` is the only sign-in
+      path once `TENTACLE_FIREBASE_PROJECT_ID` is set (`/register` is closed), and a
+      school is one egress IP — so on the brief's primary deployment, shared iPads
+      behind a NAT, the 21st student to sign in within the hour got `429 too many
+      attempts — wait a bit and try again` with a Retry-After of up to an hour and
+      nothing to tell the teacher why. The `_rate_check` still runs on every call;
+      the record now happens only on the new-account branch, or when the token fails
+      to verify (so junk still can't be hammered for free).
+      *Verify:* sign the same returning account in 25× from one IP → all **200** (the
+      21st used to be **429**); 25 junk `id_token`s from one IP still ends in **429**.
+      `TENTACLE_REGISTER_MAX` / `TENTACLE_REGISTER_WINDOW_S` still tune the budget.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **About to work the list?** Re-derive it first — `curl /v1/health` for the sha,
