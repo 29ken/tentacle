@@ -187,6 +187,22 @@ these five are what a deploy would actually change.
       `TENTACLE_DEPLOY_ANY_COMMIT=1 ./deploy.sh`.
       *Verify:* `cd apps/server && git status --porcelain -- .` prints nothing before
       you deploy; the build banner reads `0 ahead / 0 behind origin/main`.
+- [ ] **Verification codes stop going to CloudWatch** (branch `infra`, 2026-09-05 audit
+      N089) — API image only, no stack or migration. `ecs.yaml` injects no SMTP config,
+      so every classic sign-up and every "resend" fell through to
+      `log.info("… verification code for %s: %s", email, code)` — a live code next to a
+      child's email address, at INFO on the `tentacle` logger, shipped to CloudWatch by
+      awslogs. The code is now logged only when `TENTACLE_EMAIL_DEV_ECHO` is on (local
+      dev); otherwise the line says delivery was skipped and omits the code.
+      **Still open, needs a decision:** with no SMTP wired up, `/community/register`
+      still answers 200 `email_verification_required` and no code can ever reach the
+      user — either add `TENTACLE_SMTP_*` to `ecs.yaml` (host/port/user/from as
+      Environment, password as an SSM SecureString + its ARN in `ExecutionRole`, and the
+      parameter has to exist in SSM *before* the stack update or the task won't start),
+      or have those routes fail closed with 503.
+      *Verify:* `/v1/health` sha matches this commit or later, then a sign-up and a grep
+      of the `/ecs/tentacle-api` log group for the returned code → **no match** (today:
+      the code is in the log).
 
 ### Can't tell from git — confirm, don't guess
 
