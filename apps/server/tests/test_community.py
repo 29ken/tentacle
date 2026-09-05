@@ -2431,6 +2431,44 @@ def test_a_take_cannot_carry_a_non_finite_duration(client):
     ).status_code == 200
 
 
+def test_leaving_the_class_takes_the_recordings_with_it(client):
+    """Leaving only ever dropped the membership row, so a child's turned-in audio
+    stayed in a class they are no longer in — unreachable to them, still playable
+    by the teacher, and with no route anywhere to delete a single take. The score
+    stays (it is the teacher's record); the recording goes."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+    aid = _piece_assignment(client, auth_t, cid)
+    run_id = _take(client, cid, aid, auth_s, score=82.0).json()["submission_id"]
+    url = f"/community/classrooms/{cid}/assignments/{aid}/submissions/{run_id}/audio"
+    assert client.get(url, headers=auth_t).status_code == 200
+
+    assert client.post(f"/community/classrooms/{cid}/leave", headers=auth_s).status_code == 200
+    assert client.get(url, headers=auth_t).status_code == 404
+
+
+def test_removing_a_student_takes_their_recordings_with_them(client):
+    """Same for the other direction — the teacher's Remove button."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    auth_s, _ = register(client, "student", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    _join(client, auth_s, cls["code"])
+    _approve(client, auth_t, cid, "student")
+    aid = _piece_assignment(client, auth_t, cid)
+    run_id = _take(client, cid, aid, auth_s, score=71.0).json()["submission_id"]
+    url = f"/community/classrooms/{cid}/assignments/{aid}/submissions/{run_id}/audio"
+
+    assert client.post(
+        f"/community/classrooms/{cid}/members/student/deny", headers=auth_t
+    ).status_code == 200
+    assert client.get(url, headers=auth_t).status_code == 404
+
+
 def test_only_the_teacher_and_the_owner_can_hear_a_take(client):
     """A submitted recording is a student's playing: their teacher can hear it,
     they can hear their own, and a classmate cannot."""

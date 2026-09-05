@@ -360,6 +360,23 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       *Verify:* POST a take with `duration_s=inf` → **422** (was **200**), and that
       assignment's `/progress` still **200**.
 
+- [ ] **Leaving or being removed takes the recordings with it** (branch `community`,
+      commit "community: drop a leaver's recordings from the class", 2026-09-04 audit
+      N144) — API image only, no stack or migration. `POST /classrooms/{c}/leave` and
+      `POST /classrooms/{c}/members/{u}/deny` deleted only the `classroom_members`
+      row. Nothing on the assignment tables keys off membership, so a child's
+      turned-in audio stayed in a class they are no longer in: unreachable to them,
+      still playable by the teacher through
+      `GET .../submissions/{run_id}/audio`, and with no DELETE route for a submission
+      anywhere in the API. Both handlers now drop that student's
+      `assignment_recordings` for the class in the same transaction — the same trade
+      the MAX_SUBMISSIONS_KEPT cap already makes, so scores, comments and practice
+      (the teacher's record) are untouched. **Destructive on the departing student's
+      audio only**, and only from the moment it is live.
+      *Verify:* turn in a take as a student, leave the class, then
+      `GET .../submissions/{run_id}/audio` as the teacher → **404** (was **200**);
+      the same class's `/grades` still shows the score.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **About to work the list?** Re-derive it first — `curl /v1/health` for the sha,

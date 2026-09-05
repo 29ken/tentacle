@@ -237,6 +237,23 @@ def delete_classroom(
     return {"ok": True}
 
 
+def _drop_takes_audio(conn: sqlite3.Connection, class_id: int, user_id: int) -> None:
+    """Erase a departing student's turned-in RECORDINGS for this class.
+
+    Leaving (or being removed) only ever dropped the membership row, so a child's
+    audio stayed in the class they are no longer in — unreachable to them, still
+    playable by the teacher, with no route anywhere to delete a single take. The
+    scores and the feedback thread stay: they are the teacher's record, and this
+    is the same trade the submission cap already makes ("older submissions keep
+    their score in the attempt log but drop their audio")."""
+    conn.execute(
+        "DELETE FROM assignment_recordings WHERE run_id IN ("
+        "  SELECT r.id FROM assignment_runs r JOIN assignments a ON a.id = r.assignment_id"
+        "  WHERE a.classroom_id = ? AND r.user_id = ?)",
+        (class_id, user_id),
+    )
+
+
 @router.post("/classrooms/{class_id}/leave")
 def leave_classroom(
     class_id: int,
@@ -257,6 +274,7 @@ def leave_classroom(
         raise HTTPException(status_code=403, detail="you're not in this class")
     if classroom["owner_id"] == user["id"]:
         raise HTTPException(status_code=400, detail="delete the class instead of leaving it")
+    _drop_takes_audio(conn, class_id, user["id"])
     conn.execute(
         "DELETE FROM classroom_members WHERE classroom_id = ? AND user_id = ?",
         (class_id, user["id"]),
@@ -338,6 +356,7 @@ def deny_member(
     member = _member_for_username(conn, class_id, username)
     if member["role"] == "teacher":
         raise HTTPException(status_code=400, detail="you can't remove yourself — delete the class")
+    _drop_takes_audio(conn, class_id, member["user_id"])
     conn.execute(
         "DELETE FROM classroom_members WHERE classroom_id = ? AND user_id = ?",
         (class_id, member["user_id"]),
