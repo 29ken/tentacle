@@ -130,6 +130,15 @@ export const SCOPED_BASES = [
   // The shelf sync's own bookkeeping: the rev it last agreed with the server, and the
   // manifest of pieces this account holds that the server does not already know about.
   "tentacle.library.shelf.v1",
+  // Where a beginner is on the foundation ladder (practice/useFoundation.ts), and
+  // the scale set-ups they starred plus the last one they used (scales/setups.ts).
+  // These were bare global keys, so on a shared iPad a first-week beginner's rung
+  // replaced a three-year player's "Scales & arpeggios" row, seeded the Fundamentals
+  // suggestion, and opened the Tuner in the guided layout. The anonymous bucket keeps
+  // the "survives signing out" property the ladder was written for.
+  "tentacle.foundation.v1",
+  "tentacle.scaleFavorites",
+  "tentacle.scaleLast",
   // The daily minutes goal (practice/dailyTarget.ts). It was written through
   // scopedKey but never listed here, so it survived sign-out AND account deletion
   // on a shared device — and a rename orphaned it, silently reverting the goal to
