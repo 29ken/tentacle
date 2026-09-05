@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from statistics import pstdev
 
 from . import diagnostic
@@ -273,9 +273,14 @@ def trend_per_week(points: list[tuple[str, float]]) -> float | None:
     points or under a week of span. Least squares (not last-minus-first) so one
     noisy take doesn't masquerade as a trend."""
     try:
-        parsed = [(_parse_iso(p[0]), float(p[1])) for p in points if p[1] is not None]
+        parsed = [(_as_utc(_parse_iso(p[0])), float(p[1])) for p in points if p[1] is not None]
     except ValueError:
         return None
+    # A stamp from the future is a device's clock, not practice that has happened —
+    # and one of them sits ahead of every real point, so the trailing window below
+    # empties and velocity reads "unknown" until that date actually arrives.
+    now = datetime.now(timezone.utc)
+    parsed = [(t, lv) for t, lv in parsed if t <= now]
     if len(parsed) < 3:
         return None
     # Keep only the trailing window, measured back from the most recent point.
@@ -302,6 +307,12 @@ def trend_per_week(points: list[tuple[str, float]]) -> float | None:
 
 def _parse_iso(ts: str):
     return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
+def _as_utc(dt: datetime) -> datetime:
+    """Rows written before timestamps were normalised can still be naive; read one
+    as UTC rather than let it meet an aware datetime and raise."""
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
 # ---------------------------------------------------------------------------
@@ -631,6 +642,12 @@ class BaselineUpdater(StudentModelUpdater):
         stats.sources[session.source] = stats.sources.get(session.source, 0) + 1
 
         today, last = _day(session.started_at), _day(prev.last_session_at or "")
+        # A watermark in the FUTURE is a device's clock, not practice: left standing
+        # it never moves (nothing real is ever `>=` it), so every later session reads
+        # a negative gap and resets the streak to 1 for ever. Drop it and let this
+        # session re-seat it — the same self-healing as an unreadable day below.
+        if last > _day(now_iso()):
+            last = ""
         # An unreadable day (a legacy row written before timestamps were validated)
         # contributes nothing rather than raising: the streak simply doesn't advance,
         # and the next good session overwrites last_session_at, so the account heals.

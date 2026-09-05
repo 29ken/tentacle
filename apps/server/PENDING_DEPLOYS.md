@@ -152,6 +152,18 @@ these five are what a deploy would actually change.
       `GET /v1/health` keeps answering in its usual few ms *while* a ~5 MB .mxl is
       being read on `/v1/score/notes` (was: the loop stalled for the whole inflate).
 
+- [ ] **Student-model: a future-dated session no longer freezes the record**
+      (branch `student-model`) — API image only, no stack or migration.
+      `started_at` was checked for FORMAT but not RANGE, so one session from a
+      device with a wrong clock pinned `last_session_at` in the future (the
+      practice streak reset to 1 for ever) and pushed the learning-velocity
+      window past every real point (trend read "unknown"). Neither healed. The
+      boundary now refuses a stamp more than 24 h ahead of the server, or older
+      than 2000, with **422**; rows already stored heal on the next session.
+      *Verify:* a signed-in `POST /v1/student/sessions` with `started_at` a year
+      ahead → **422** naming the device clock (today: 201), and the same POST
+      with `started_at` an hour ago → **201** as before.
+
 ### Can't tell from git — confirm, don't guess
 
 Stacks, migrations and task config leave no trace in the image's commit history.

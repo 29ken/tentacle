@@ -1,11 +1,14 @@
 """Student Model: domain round-trips, baseline engines, and the /student/* API."""
 
 import math
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from app import main
+from app.student.api import MAX_CLOCK_SKEW_HOURS, SessionIn
 from app.student.baseline import (
     BaselineDiagnosisEngine,
     BaselineRecommendationEngine,
@@ -519,6 +522,19 @@ def test_trend_per_week_velocity():
     assert trend_per_week(dense) is not None and trend_per_week(dense) > 0
 
 
+def test_a_future_point_does_not_silence_the_trend():
+    """One session from a device with a wrong clock used to cost the whole
+    velocity: the trailing window is measured back from the newest point, so a
+    stamp years ahead left every real point outside it and the trend read None
+    until that date arrived. Future stamps are dropped before the window."""
+    now = datetime.now(timezone.utc)
+    real = [((now - timedelta(days=21 - 7 * i)).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+             50.0 + 10.0 * i) for i in range(4)]
+    assert trend_per_week(real) == pytest.approx(10.0, abs=0.01)
+    ahead = (now + timedelta(days=400)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    assert trend_per_week(real + [(ahead, 60.0)]) == pytest.approx(10.0, abs=0.01)
+
+
 def test_source_counts_and_trend_persist_through_ingest(client):
     auth = register(client, "prov")
     # Three graded days over two weeks, intonation climbing (24c -> 14c -> 4c off)
@@ -612,6 +628,40 @@ def test_updater_ewma_and_stats():
     assert intonation.observations == 2
     assert delta2.stats.current_streak_days == 2   # consecutive days
     assert delta2.stats.total_minutes == 30.0
+
+
+def test_a_future_watermark_does_not_freeze_the_streak_for_ever():
+    """A session stamped ahead by a wrong device clock used to pin
+    `last_session_at` there: nothing real is ever `>=` it, so the watermark never
+    moved and every later session read a negative gap and reset the streak to 1.
+    The boundary refuses new ones; a row already stored heals on the next session."""
+    upd = BaselineUpdater()
+    model = StudentModel(user_id=1)
+    ahead = datetime.now(timezone.utc) + timedelta(days=400)
+    model.stats.last_session_at = ahead.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    today = datetime.now(timezone.utc)
+    day1 = PracticeSession(id="s1", user_id=1, duration_minutes=10.0,
+                           started_at=(today - timedelta(days=1)).strftime("%Y-%m-%dT10:00:00.000Z"))
+    model.stats = upd.update(model, day1).stats
+    assert model.stats.last_session_at == day1.started_at   # watermark re-seated
+
+    day2 = PracticeSession(id="s2", user_id=1, duration_minutes=10.0,
+                           started_at=today.strftime("%Y-%m-%dT10:00:00.000Z"))
+    assert upd.update(model, day2).stats.current_streak_days == 2
+
+
+def test_a_future_started_at_is_refused_at_the_door():
+    """Format was checked, range was not — and a future stamp is stored verbatim
+    and then read for ever, freezing the streak and the trend with no way back
+    through the API. Ordinary clock skew still passes."""
+    ok = datetime.now(timezone.utc) + timedelta(hours=MAX_CLOCK_SKEW_HOURS - 1)
+    assert SessionIn(started_at=ok.isoformat()).started_at.endswith("Z")
+    for bad in (datetime.now(timezone.utc) + timedelta(days=400), datetime(1999, 12, 31,
+                                                                          tzinfo=timezone.utc)):
+        with pytest.raises(ValidationError) as e:
+            SessionIn(started_at=bad.isoformat())
+        assert "clock" in str(e.value)
 
 
 # --- API flow -------------------------------------------------------------------
