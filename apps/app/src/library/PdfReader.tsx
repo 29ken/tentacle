@@ -3896,10 +3896,28 @@ export function PdfReader({
     return () => host.removeEventListener("touchmove", onTouchMove);
   }, []);
 
+  /**
+   * Is a layer of the reader's OWN up, one that owns Escape itself?
+   *
+   * Read through a ref because the keydown listener below is registered once (re-registering
+   * it per state change would re-read `document.body.style.overflow` after it had already
+   * been locked, and leave the page unscrollable after the reader closed).
+   *
+   * Escape used to reach that listener from behind every one of these and close the whole
+   * reader: the page organizer's unsaved arrangement was thrown away without the save/discard
+   * dialog its own Done flow insists on, a text mark being typed took the reader with it, and
+   * an export composing in the background had `releaseDoc()` destroy the pdf.js document its
+   * `getPage()` calls were still riding. None of those is "close the reader" — they are
+   * "back", which each layer answers for itself.
+   */
+  const layerOpenRef = useRef(false);
+  layerOpenRef.current =
+    organize || exportSheet || editingName || pendingText !== null || exporting !== null;
+
   // Esc to close; lock the background scroll while the overlay is up.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !layerOpenRef.current) onClose();
     };
     window.addEventListener("keydown", onKey);
     const prev = document.body.style.overflow;
@@ -3945,8 +3963,8 @@ export function PdfReader({
     window.addEventListener("scroll", pin, { passive: true });
     return () => {
       window.removeEventListener("scroll", pin);
-      // Closing the READER while the field is still up (the ✕ sits under the panel, and Escape in
-      // the input reaches the close handler) tears this listener down before iOS has finished
+      // Closing the READER while the field is still up (the ✕ sits under the panel) tears this
+      // listener down before iOS has finished
       // dismissing the keyboard — and React runs cleanups in declaration order, so the grace
       // period the `pendingText` effect sets below would arrive too late to be honoured by
       // anything. One last correction here is what actually closes that window.

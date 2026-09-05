@@ -84,8 +84,13 @@ export interface ReaderCrash {
   session: ReaderSession;
 }
 
-const KEY = "tentacle.reader.session.v1";
-const DIAG_DIR = "tentacle-diagnostics";
+/** The live marker's key, and the folder the detected crashes are appended to. Both are
+ *  exported for the sign-out purge: a marker or a history left behind names the PREVIOUS
+ *  student's document to the next one ("The reader restarted while you were on page 3 of
+ *  …"), and the file records which pieces which pupils read. See purgeLibrary.ts. */
+export const READER_SESSION_KEY = "tentacle.reader.session.v1";
+export const DIAG_DIR = "tentacle-diagnostics";
+const KEY = READER_SESSION_KEY;
 const DIAG_FILE = `${DIAG_DIR}/reader-crashes.json`;
 /** Enough history to see a pattern; small enough that the file stays a single cheap read. */
 const KEEP_CRASHES = 20;

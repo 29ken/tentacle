@@ -8,6 +8,7 @@ import { QuestsView } from "../quests/QuestsView.tsx";
 import { YourSkillsCard } from "./YourSkillsCard.tsx";
 import { Avatar } from "../community/CommunityView.tsx";
 import { ChevronRightIcon, PersonIcon } from "../ui/icons.tsx";
+import { appLocale } from "../i18n.ts";
 
 /**
  * Account — the player's personal hub: a profile header, the full gamification
@@ -86,7 +87,7 @@ export function AccountView({
           <strong>{user.display_name}</strong>
           <span className="post-handle mono">@{user.username}</span>
           <span className="hint" style={{ margin: 0 }}>
-            Level {level} · {xp.toLocaleString()} XP
+            Level {level} · {xp.toLocaleString(appLocale())} XP
             {practisedMinutes > 0 && ` · ${formatPractisedTime(practisedMinutes)} practised`}
           </span>
         </div>

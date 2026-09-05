@@ -54,15 +54,17 @@ export interface Hatchery {
 export function drawRun(bannerId: BannerId, n: number): Draw[] {
   const b = BANNERS[bannerId];
   let purse = currentGlimmers();
-  // WHO IS PAYING decides what the receipt says. Under the testing dial the
-  // purse IS the dial (forcedBalance), so the run is funded by it and nothing
-  // comes out of the real ledger — a receipt stamped PULL_COST would be a debt
-  // against practice that never bought anything, and because the draw log is
-  // PERMANENT while the dial is not, it outlives the switch: put the dial away
-  // and the real purse quietly pays for every test pull, for ever, clamped to
-  // zero so it does not even look wrong. This is the same invented debt the v2
-  // migration had to undo (gacha.ts, LEGACY_T) — the parts stay owned; the
-  // receipt is empty.
+  // WHO IS PAYING decides what is KEPT. Under the testing dial the purse IS the
+  // dial (forcedBalance), so nothing this run delivers was practised for — and
+  // the draw log is PERMANENT while the dial is not, so anything written here
+  // outlives the switch. Stamping the receipt at zero was only half of it: the
+  // records still PAID IN. potionGlimmers and refine's rebateGlimmers fold the
+  // log straight into the real balance, chargesOf rescues real short days out of
+  // it, and an XP potion banks real XP on the account's public level. Put the
+  // dial away and the purse had been MINTED up rather than merely left alone.
+  // So a dialled run writes nothing anywhere: the cards are dealt and returned,
+  // the dial pays for them, and the record is exactly as it was — the contract
+  // usePreviewStats states for every other dial it owns.
   const dialled = usePreviewStats.getState().walletOn;
   const g = useGacha.getState();
   const unlocked = useGlimmers.getState().unlocked;
@@ -92,11 +94,14 @@ export function drawRun(bannerId: BannerId, n: number): Draw[] {
     purse -= PULL_COST;
     out.push(got);
   }
-  if (keys.length > 0) useGacha.getState().grant(keys, dayKey(), dialled ? 0 : PULL_COST); // ONE write
-  // Under the testing dial the dial IS the purse, so a draw writes it down —
-  // the tester sees N, draws, and sees N minus what it cost.
-  const pv = usePreviewStats.getState();
-  if (dialled && keys.length > 0) pv.set({ glimmers: Math.max(0, pv.glimmers - keys.length * PULL_COST) });
+  if (dialled) {
+    // The dial IS the purse, so a draw writes it down — the tester sees N,
+    // draws, and sees N minus what it cost. Nothing else moves.
+    const pv = usePreviewStats.getState();
+    if (keys.length > 0) pv.set({ glimmers: Math.max(0, pv.glimmers - keys.length * PULL_COST) });
+    return out;
+  }
+  if (keys.length > 0) useGacha.getState().grant(keys, dayKey(), PULL_COST); // ONE write
   // An XP potion is paid the moment it lands. Banked, like a quest's XP, and
   // merged the same way (max) — the one place a potion touches a banked number,
   // because XP has always been banked and is read in a dozen places.

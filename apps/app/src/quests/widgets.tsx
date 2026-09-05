@@ -11,6 +11,7 @@ import { QUEST_GLIMMERS, levelFromXp, type Glyph, type QuestProgress } from "../
 import { TIER_GLIMMERS, type AchievementDef, type AchievementProgress } from "../state/achievements.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { appLocale } from "../i18n.ts";
 
 /* ----------------------------------------------------------- glyphs ------ */
 
@@ -291,7 +292,7 @@ export function weekDots(
     d.setDate(d.getDate() - i);
     const key = dayOf(d.toISOString());
     out.push({
-      label: d.toLocaleDateString(undefined, { weekday: "narrow" }),
+      label: d.toLocaleDateString(appLocale(), { weekday: "narrow" }),
       practiced: days.has(key),
       frozen: !days.has(key) && frozen.has(key),
       isToday: i === 0,
@@ -554,7 +555,7 @@ export function Badge({
           and a figure there would read as something still to collect. */}
       <span className="badge-blurb">
         {unlocked
-          ? new Date(unlockedDate).toLocaleDateString(undefined, { month: "short", day: "numeric" })
+          ? new Date(unlockedDate).toLocaleDateString(appLocale(), { month: "short", day: "numeric" })
           : `${def.blurb} · ✦${TIER_GLIMMERS[def.tier]}`}
       </span>
       {bar && (
@@ -564,11 +565,11 @@ export function Badge({
           aria-valuenow={pct}
           aria-valuemin={0}
           aria-valuemax={100}
-          title={`${bar.current.toLocaleString()} / ${bar.target.toLocaleString()}${unit}`}
+          title={`${bar.current.toLocaleString(appLocale())} / ${bar.target.toLocaleString(appLocale())}${unit}`}
         >
           <i style={{ width: `${pct}%` }} />
           <em className="mono">
-            {bar.current.toLocaleString()} / {bar.target.toLocaleString()}
+            {bar.current.toLocaleString(appLocale())} / {bar.target.toLocaleString(appLocale())}
             {unit}
           </em>
         </span>

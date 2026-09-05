@@ -13,6 +13,7 @@ import { useLessonAudioUrl } from "./useLessonAudio.ts";
 import { LessonPlayer } from "./LessonPlayer.tsx";
 import { parseHomework } from "./homework.ts";
 import { buildRows } from "./transcriptRows.ts";
+import { appLocale } from "../i18n.ts";
 
 function fmtDuration(s: number): string {
   // Round FIRST so 119.7s is "2m 0s", never the impossible "1m 60s".
@@ -253,7 +254,7 @@ export function LessonDetail({ lesson, onBack }: { lesson: Lesson; onBack: () =>
           }}
         />
         <p className="hint" style={{ margin: "2px 0 0" }}>
-          {new Date(lesson.createdAt).toLocaleDateString()} · {fmtDuration(lesson.durationS)}
+          {new Date(lesson.createdAt).toLocaleDateString(appLocale())} · {fmtDuration(lesson.durationS)}
           {lesson.languages.length ? ` · ${lesson.languages.join(", ")}` : ""}
         </p>
       </section>

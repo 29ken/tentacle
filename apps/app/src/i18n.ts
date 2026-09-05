@@ -475,6 +475,22 @@ export const useLocale = create<LocaleState>((set) => ({
   },
 }));
 
+/**
+ * The APP's locale, as a tag for Intl.
+ *
+ * Every toLocale* call in the app used to pass `undefined`, which is the DEVICE
+ * locale — and the standard case is a school iPad provisioned in English with a
+ * student who picked their own language in Settings. So "Sep 4", "September
+ * 2026" and "1,204" sat inside a Japanese or Russian screen, permanently.
+ *
+ * Read imperatively rather than through the hook so the plain modules that
+ * format (timeago, share, growth, studioStats) can use it too; a component
+ * re-renders on a locale change through useLocale in any case.
+ */
+export function appLocale(): Locale {
+  return useLocale.getState().locale;
+}
+
 /** Set <html lang> from the persisted locale before first paint (called in main.tsx). */
 export function initLocale(): void {
   apply(useLocale.getState().locale);
@@ -511,9 +527,25 @@ function ensureDict(locale: Locale): void {
 // ─── Live DOM translator (everything outside the keyed Settings screen) ──────
 // Look one rendered string up by its exact English text. English (and anything
 // not in the dictionary — dynamic/user content) passes straight through.
+/**
+ * One exact-match lookup, and the reason it is not a bare index.
+ *
+ * The dictionaries are plain object literals, so `dict[text]` reads
+ * Object.prototype for a string of exactly "constructor", "toString",
+ * "valueOf", "hasOwnProperty" or "__proto__" — all reachable as a chosen
+ * display name, folder, piece title, class name or annotation. `?? text`
+ * cannot catch it: a function is not nullish, so the node was rewritten to
+ * "function Object() { [native code] }" and doText cached that.
+ *
+ * Split out from translateText so it can be tested without a DOM.
+ */
+export function lookup(dict: Record<string, string> | undefined, text: string): string {
+  return dict && Object.hasOwn(dict, text) ? dict[text] : text;
+}
+
 function translateText(text: string, locale: Locale): string {
   if (locale === "en") return text;
-  return dicts[locale]?.[text] ?? text;
+  return lookup(dicts[locale], text);
 }
 
 // We only mutate existing text-node values and a few text-bearing attributes —

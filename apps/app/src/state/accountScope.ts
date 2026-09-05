@@ -81,6 +81,11 @@ export const SCOPED_BASES = [
   // When this player last changed their strings — their instrument, not the
   // device's, so it must not follow the device to the next account.
   "tentacle.stringage.v1",
+  // Which notifications the player wants. Device-global, these followed a shared
+  // iPad to the next student: they inherited the switches — and with `community`
+  // off, useUnreadPoll never registered their device for push at all, so their
+  // homework and announcements silently stopped arriving.
+  "tentacle.notifications",
   // assignment id → the local library import of the teacher's PDF part (see
   // classroom/PartTurnIn). Assignment ids are global, so unscoped this handed the
   // next student on a shared device the previous one's copy, annotations included.
@@ -130,6 +135,23 @@ export const SCOPED_BASES = [
   // The shelf sync's own bookkeeping: the rev it last agreed with the server, and the
   // manifest of pieces this account holds that the server does not already know about.
   "tentacle.library.shelf.v1",
+  // The daily minutes goal the practice set measures against (practice/dailyTarget) —
+  // one student's instruction from their teacher, not the device's.
+  "tentacle.practice.dailyTargetMin",
+  // The support note's ledger (ui/supportNote): how many sessions this account has
+  // finished, when it was last shown the note and when it read it. Low-sensitivity,
+  // but the key NAMES the account that used the device, which is the whole point of
+  // the purge.
+  "tentacle.support.v1",
+  // Which run Inky last celebrated on the Deep home (skins/SkinHome), so he doesn't
+  // cheer the same take twice. Same reasoning as the ledger above.
+  "tentacle.deep.cheered",
+  // How strictly this PLAYER is graded, and what they play. Device settings until
+  // now, which on a shared iPad graded the next student against the previous one's
+  // bands and handed a cellist violin drills — onboarding is a device flag, so they
+  // are never re-asked (see state/useSkillLevel, state/useInstrument).
+  "tentacle.skillLevel",
+  "tentacle.instrument",
 ] as const;
 
 /** The slice of the Storage API we use (injectable for tests). */

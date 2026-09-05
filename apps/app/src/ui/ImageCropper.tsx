@@ -21,6 +21,7 @@ export function ImageCropper({
   onConfirm: (dataUrl: string) => void;
 }) {
   const [img, setImg] = useState<HTMLImageElement | null>(null);
+  const [failed, setFailed] = useState(false);
   const [box, setBox] = useState(0); // square stage side, in CSS px
   const [zoom, setZoom] = useState(1); // multiplier over the cover-fit base scale
   const [offset, setOffset] = useState({ x: 0, y: 0 }); // image top-left within the stage
@@ -36,9 +37,17 @@ export function ImageCropper({
   }, []);
 
   // Decode the image to learn its natural size.
+  //
+  // The error path is not theoretical: pickImage hands us whatever FileReader
+  // base64'd, and FileReader succeeds on any bytes at all — a truncated JPEG, a
+  // renamed file, a format WKWebView won't decode. Without onerror `img` stays
+  // null for ever, so the stage is blank, the zoom slider does nothing and "Use
+  // photo" is permanently disabled with nothing on screen saying why.
   useEffect(() => {
     const im = new Image();
+    setFailed(false);
     im.onload = () => setImg(im);
+    im.onerror = () => setFailed(true);
     im.src = src;
   }, [src]);
 
@@ -126,6 +135,11 @@ export function ImageCropper({
           )}
           <div className="cropper-ring" aria-hidden="true" />
         </div>
+        {failed && (
+          <p className="form-error" role="alert">
+            That image couldn&rsquo;t be opened — try another one.
+          </p>
+        )}
         <input
           className="cropper-zoom"
           type="range"
@@ -140,8 +154,15 @@ export function ImageCropper({
           <button type="button" className="tonal" onClick={onCancel}>
             Cancel
           </button>
-          <button type="button" className="primary" onClick={confirm} disabled={!img}>
-            Use photo
+          {/* On a failed decode the primary is the way OUT, not a dead button:
+              closing the cropper is what lets the picker be opened again. */}
+          <button
+            type="button"
+            className="primary"
+            onClick={failed ? onCancel : confirm}
+            disabled={!img && !failed}
+          >
+            {failed ? "Pick another" : "Use photo"}
           </button>
         </div>
       </div>

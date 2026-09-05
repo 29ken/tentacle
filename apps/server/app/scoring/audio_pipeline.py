@@ -35,6 +35,10 @@ SILENCE_TOP_DB = 30
 # bytes ≠ duration: 30 MB of AAC is ~31 minutes, which decodes to a ~360 MB float32 array
 # on a 2 GB box. 10 minutes is far longer than any real practice take.
 MAX_DECODE_SECONDS = int(os.environ.get("TENTACLE_MAX_DECODE_SECONDS", "600"))
+# Wall-clock ceiling on ONE ffmpeg decode. A real take decodes far faster than realtime
+# (seconds for a 10-minute file), so this only ever fires on a wedged/pathological input,
+# which must not hold a heavy-pool worker past the request's own ANALYZE_TIMEOUT_S.
+FFMPEG_DECODE_TIMEOUT_S = int(os.environ.get("TENTACLE_FFMPEG_DECODE_TIMEOUT_S", "60"))
 # How far from the local register a frame must be before we treat it as an
 # octave error. ~1.9x leaves real melodic leaps (even a major 7th, ~1.89x)
 # untouched but folds a true octave jump (2.0x) back into place.
@@ -131,17 +135,33 @@ def _ffmpeg_decode(path: str):
     # fall back to a standard rate and let ffmpeg resample to it, instead of bailing
     # (this is what made the phone's "get full report" always fail).
     sr = int(sr_str) if sr_str.isdigit() else 48000
+    # Clamp the DECLARED rate to an audio-sane band. A container can name any rate it
+    # likes (AAC's explicit-frequency field is 24 bits — up to ~16 MHz), ffprobe reports
+    # it verbatim, and an unclamped `-ar` would ask ffmpeg to resample the whole take to
+    # it: 16 MHz × 600 s × 4 B ≈ 38 GB of raw PCM buffered right here → OOM of the API.
+    # `-t` alone doesn't help — it bounds seconds, and seconds × a limitless rate is a
+    # limitless sample count. YIN resamples to 16 kHz downstream and onsets/chord-FFT are
+    # happy at 48 k, so a real take loses nothing when a wild rate falls back to 48 k.
+    if not (8000 <= sr <= 192_000):
+        sr = 48000
     # Bound the DECODED duration, not just the upload's byte size. The route caps bytes
     # (MAX_AUDIO_MB), but 30 MB of AAC is ~31 minutes, which lands here as one mono
     # float32 array of ~360 MB — and several can be resident at once (lru_cache) on a
     # 2 GB task. `-t` makes a long take cost a bounded amount of RAM instead of an OOM.
     # The protocol whitelist pins every nested open to the file protocol: nothing a
-    # container names can reach the network.
-    proc = subprocess.run(
-        ["ffmpeg", "-v", "error", "-protocol_whitelist", PROTOCOL_WHITELIST, "-i", path,
-         "-t", str(MAX_DECODE_SECONDS), "-f", "f32le", "-ac", "1", "-ar", str(sr), "-"],
-        capture_output=True,
-    )
+    # container names can reach the network. `timeout=` kills a decode that grinds
+    # (a wedged/pathological input) so it can't hold a heavy-pool worker indefinitely.
+    try:
+        proc = subprocess.run(
+            ["ffmpeg", "-v", "error", "-protocol_whitelist", PROTOCOL_WHITELIST, "-i", path,
+             "-t", str(MAX_DECODE_SECONDS), "-f", "f32le", "-ac", "1", "-ar", str(sr), "-"],
+            capture_output=True,
+            timeout=FFMPEG_DECODE_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired as e:
+        # A hung/pathological decode is refused, not retried through the last-resort
+        # librosa tier — that spawns its own un-pinned, un-timed ffmpeg (see _read_audio).
+        raise UnsafeMediaError("recording decode timed out") from e
     if proc.returncode != 0 or not proc.stdout:
         err = proc.stderr.decode("utf-8", "replace").strip()[-300:]
         raise RuntimeError(f"ffmpeg decode failed (rc={proc.returncode}): {err}")

@@ -82,6 +82,32 @@ function isLocalHost(host: string): boolean {
   );
 }
 
+/** The app's own domain. `api.` today, but match the apex and every subdomain so
+ *  a staging host stays reachable without another release. */
+const API_DOMAIN = "jointentacle.com";
+
+/** Hosts the Settings override is allowed to point at: our own domain, and the
+ *  local-dev set above.
+ *
+ *  Anything else is refused. The Practice server row is reachable from Home
+ *  WITHOUT signing in, and the override is device-global and outlives sign-out —
+ *  so a host typed here by one person on a shared iPad would collect the NEXT
+ *  person's sign-in (their password, or a Firebase ID token good for an hour
+ *  against the real backend) and everything the resulting session uploads. The
+ *  cleartext guard below only refuses http:// to a remote host; https:// to an
+ *  attacker's host was accepted, which is what this closes. */
+export function isAllowedApiBase(url: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+  const h = u.hostname.toLowerCase();
+  return h === API_DOMAIN || h.endsWith(`.${API_DOMAIN}`) || isLocalHost(h);
+}
+
 /** True iff `url` would send a bearer token in the clear: an http:// base to a
  *  NON-local host. localhost/LAN/Tailscale stay exempt so on-device dev keeps working. */
 export function isCleartextBase(url: string = apiBaseUrl()): boolean {

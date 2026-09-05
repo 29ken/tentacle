@@ -20,7 +20,7 @@
 import { isDownbeat } from "./metronome.ts";
 import { playTick } from "../metronome/useMetronome.ts";
 import { buildBody, buildSampleBus, chordVoiceScale, scheduleVoice, vibratoRateFor } from "./melodyPlayer.ts";
-import { soundingHzsFor, type PlayTimeline } from "./timeline.ts";
+import { soundingHzsFor, type PlayTimeline, type TimelineNote } from "./timeline.ts";
 import {
   ACCOMPANIMENT_DEFAULT_ON,
   ACCOMPANIMENT_LEVEL,
@@ -118,17 +118,65 @@ export async function startAccompaniment(
   const beatsPerMeasure = timeline.beatsPerMeasure || 4;
   const pickupBeats = timeline.pickupBeats || 0;
 
-  if (args.options.metronome) {
-    const totalBeats = args.countInBeats + pieceBeats;
-    for (let b = 0; b < totalBeats; b++) {
-      const accent = isDownbeat(b, args.countInBeats, beatsPerMeasure, pickupBeats);
-      scheduleClick(ctx, audio0 + b * beatSec, accent);
-    }
-  }
+  // All three voices — the metronome click, the melody guide, and the multi-part
+  // accompaniment — stream off ONE rolling look-ahead pump on a single 100 ms interval,
+  // each scheduling only the next WINDOW seconds of audio at a time. Building a long
+  // movement's whole graph up front inside the user's tap allocated tens of thousands of
+  // AudioNodes at once (playTick ~3 per click, scheduleVoice ~8-10 per note) — enough
+  // main-thread jank to swallow the count-in. Web Audio still schedules each node by its
+  // absolute `when`, so the sound is identical; only the allocation is spread out. They
+  // share pieceAudio0, beatSec and `disposed`, and one pump clears them all in dispose.
+  let pump: ReturnType<typeof setInterval> | null = null;
+  let disposed = false;
+  const WINDOW = 0.5; // seconds of audio kept scheduled ahead of the clock
 
-  if (args.options.melody) {
-    const bus = buildBody(ctx);
-    for (const n of timeline.notes) {
+  // Metronome: count-in + per-beat click.
+  const metroBeats = args.options.metronome ? args.countInBeats + pieceBeats : 0;
+  let mb = 0;
+
+  // Melody guide: the player's own line, in the violin voice, all on one bus.
+  const melodyBus = args.options.melody ? buildBody(ctx) : null;
+  const melodyNotes = args.options.melody ? timeline.notes : [];
+  let mi = 0;
+
+  // Multi-part accompaniment: the OTHER parts, sounded under the player through the
+  // RESONANCE-FREE bus (buildSampleBus) — buildBody's violin air-mode/bridge-hill peaks
+  // are wrong for a piano part. A dense accompaniment can be far more notes than the
+  // melody line, so `budgetVoices` first caps the SIMULTANEOUS voice count (the densest
+  // overlaps past the cap are dropped). What survives, in sounding order with its absolute
+  // start time, is what the pump then streams. All on this run's clock (pieceAudio0).
+  const acc = args.accompaniment;
+  let accBus: ReturnType<typeof buildSampleBus> | null = null;
+  let accScheduled: { n: TimelineNote; startAt: number }[] = [];
+  if (args.options.accompaniment && acc && acc.notes.some((n) => !n.isRest)) {
+    accBus = buildSampleBus(ctx);
+    const spans = voiceSpansFor(acc, args.a4);
+    const keep = budgetVoices(
+      spans.map((s) => s.span),
+      MAX_ACCOMPANIMENT_VOICES,
+    );
+    accScheduled = spans
+      .filter((_, i) => keep[i])
+      .map(({ note }) => {
+        const n = acc.notes[note];
+        return { n, startAt: pieceAudio0 + n.beatStart * beatSec };
+      });
+  }
+  let ai = 0;
+
+  const fill = () => {
+    if (disposed) return;
+    const horizon = ctx.currentTime + WINDOW;
+    // Metronome clicks up to the horizon.
+    while (mb < metroBeats && audio0 + mb * beatSec <= horizon) {
+      const accent = isDownbeat(mb, args.countInBeats, beatsPerMeasure, pickupBeats);
+      scheduleClick(ctx, audio0 + mb * beatSec, accent);
+      mb++;
+    }
+    // Melody-guide notes up to the horizon (timeline notes are in beat order).
+    while (mi < melodyNotes.length && pieceAudio0 + melodyNotes[mi].beatStart * beatSec <= horizon) {
+      const n = melodyNotes[mi];
+      mi++;
       if (n.isRest) continue;
       const hzs = soundingHzsFor(n, args.a4);
       if (!hzs.length) continue;
@@ -142,69 +190,37 @@ export async function startAccompaniment(
       // wobble or beat (chord voices are pure single saws — see voiceDetunes).
       const vibrato = vibratoRateFor(hzs[0]);
       for (const hz of hzs)
-        scheduleVoice(ctx, bus, hz, startAt, dur, level, "normal", vibrato, hzs.length > 1);
+        scheduleVoice(ctx, melodyBus!, hz, startAt, dur, level, "normal", vibrato, hzs.length > 1);
     }
-  }
-
-  // Multi-part accompaniment: the OTHER parts, sounded under the player through the
-  // RESONANCE-FREE bus (buildSampleBus) — buildBody's violin air-mode/bridge-hill
-  // peaks are wrong for a piano part. A dense accompaniment can be far more notes
-  // than the single melody line above, so two guards: `budgetVoices` caps the
-  // SIMULTANEOUS voice count (the densest overlaps past the cap are dropped), and a
-  // rolling look-ahead builds each surviving note's oscillators just before it
-  // sounds rather than spawning the whole piece's graph up front (which would jank
-  // an iPad). Both stay on this run's clock (pieceAudio0) so they line up with grading.
-  let pump: ReturnType<typeof setInterval> | null = null;
-  let disposed = false;
-  const acc = args.accompaniment;
-  if (args.options.accompaniment && acc && acc.notes.some((n) => !n.isRest)) {
-    const bus = buildSampleBus(ctx);
-    const spans = voiceSpansFor(acc, args.a4);
-    const keep = budgetVoices(
-      spans.map((s) => s.span),
-      MAX_ACCOMPANIMENT_VOICES,
-    );
-    // The notes that survive the voice budget, in sounding order, each with its
-    // absolute audio start time — so the look-ahead can stop at the horizon edge.
-    const scheduled = spans
-      .filter((_, i) => keep[i])
-      .map(({ note }) => {
-        const n = acc.notes[note];
-        return { n, startAt: pieceAudio0 + n.beatStart * beatSec };
-      });
-    const WINDOW = 0.5; // seconds of audio kept scheduled ahead of the clock
-    let next = 0;
-    const fill = () => {
-      if (disposed) return;
-      const horizon = ctx.currentTime + WINDOW;
-      while (next < scheduled.length && scheduled[next].startAt <= horizon) {
-        const { n, startAt } = scheduled[next];
-        const hzs = soundingHzsFor(n, args.a4);
-        const dur = Math.max(0.06, n.durationBeats * beatSec * 0.92);
-        const level = ACCOMPANIMENT_LEVEL * chordVoiceScale(hzs.length, dur);
-        const vibrato = vibratoRateFor(hzs[0]); // one rate per note — see scheduleVoice
-        for (const hz of hzs)
-          scheduleVoice(
-            ctx,
-            bus,
-            hz,
-            startAt,
-            dur,
-            level,
-            n.articulation ?? "normal",
-            vibrato,
-            hzs.length > 1,
-          );
-        next++;
-      }
-      if (next >= scheduled.length && pump != null) {
-        clearInterval(pump);
-        pump = null;
-      }
-    };
-    fill(); // seed the first window now; the rest streams in
-    if (next < scheduled.length) pump = setInterval(fill, 100);
-  }
+    // Accompaniment notes up to the horizon.
+    while (ai < accScheduled.length && accScheduled[ai].startAt <= horizon) {
+      const { n, startAt } = accScheduled[ai];
+      ai++;
+      const hzs = soundingHzsFor(n, args.a4);
+      const dur = Math.max(0.06, n.durationBeats * beatSec * 0.92);
+      const level = ACCOMPANIMENT_LEVEL * chordVoiceScale(hzs.length, dur);
+      const vibrato = vibratoRateFor(hzs[0]); // one rate per note — see scheduleVoice
+      for (const hz of hzs)
+        scheduleVoice(
+          ctx,
+          accBus!,
+          hz,
+          startAt,
+          dur,
+          level,
+          n.articulation ?? "normal",
+          vibrato,
+          hzs.length > 1,
+        );
+    }
+    if (mb >= metroBeats && mi >= melodyNotes.length && ai >= accScheduled.length && pump != null) {
+      clearInterval(pump);
+      pump = null;
+    }
+  };
+  fill(); // seed the first window inside the tap; the rest streams in
+  if (mb < metroBeats || mi < melodyNotes.length || ai < accScheduled.length)
+    pump = setInterval(fill, 100);
 
   return {
     beatZeroPerf,

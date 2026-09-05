@@ -27,10 +27,17 @@ vi.mock("@capacitor/filesystem", () => ({
       files.delete(path);
       return Promise.resolve();
     },
+    rename: ({ from, to }: { from: string; to: string }) => {
+      if (!files.has(from)) return Promise.reject(new Error("ENOENT"));
+      files.set(to, files.get(from)!);
+      files.delete(from);
+      return Promise.resolve();
+    },
   },
 }));
 vi.mock("../api/student.ts", () => ({ recordStudioSession: vi.fn().mockResolvedValue(true) }));
 
+import { accountScope } from "./accountScope.ts";
 import { emptyTotals, todayMs } from "./studioTime.ts";
 import { hydrateFromMirror, useStudioSession } from "./useStudioSession.ts";
 
@@ -89,6 +96,30 @@ describe("useStudioSession — the durable copy of practice time", () => {
 
     await hydrateFromMirror();
     expect(todayMs(useStudioSession.getState().totals)).toBe(15 * 60_000);
+  });
+
+  it("takes the mirror with it when the account is renamed", async () => {
+    accountScope.switchTo("ken");
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(15 * 60_000);
+    useStudioSession.getState().flush();
+    await settle();
+    expect(files.size).toBe(1);
+
+    accountScope.rename("ken", "kenny");
+    await settle();
+
+    // One file, under the NEW name: the renamed account can still read its minutes…
+    expect(files.size).toBe(1);
+    restartWithNoWebViewStorage();
+    await hydrateFromMirror();
+    expect(todayMs(useStudioSession.getState().totals)).toBe(15 * 60_000);
+
+    // …and signing out leaves nothing behind. Without the rename hook the file
+    // stayed under u<hash("ken")>, which no purge ever asks for again.
+    accountScope.switchTo(null);
+    await settle();
+    expect(files.size).toBe(0);
   });
 
   it("re-reads it, unchanged, however many times it is asked", async () => {

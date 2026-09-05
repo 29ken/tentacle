@@ -207,6 +207,11 @@ TRILL_NOTE_SEC = 0.08     # one note of the alternation: ~12 a second, a comfort
 ORNAMENT_NOTE_SEC = 0.08  # the quick notes of a mordent / turn are at most this long
 GRACE_NOTE_SEC = 0.08     # a crushed (acciaccatura) grace note
 DEFAULT_BPM = 120.0       # what an unmarked score plays at (see ``get_tempo_bpm``)
+# The most notes ONE ornament may realize to. music21 builds duration/quarterLength Note
+# objects, so a trill/turn on a note with a vast quarterLength — or paced by a near-zero
+# tempo — would allocate billions here, before the span check downstream can reject the
+# score. No real ornament comes near this; the cap only ever bites a degenerate note.
+MAX_ORNAMENT_NOTES = 512
 
 
 def _beats(seconds: float, bpm: float) -> float:
@@ -235,10 +240,16 @@ def _realize_ornament(element, key_sig, bpm: float, dur_beats: float, in_force=N
     # to the cached parse, which must stay pristine.
     src = copy.deepcopy(element)
     quick = _beats(ORNAMENT_NOTE_SEC, bpm)
+    # Floor each ornament note's length so ONE ornament can never realize to more than
+    # MAX_ORNAMENT_NOTES notes (music21 builds duration/quarterLength of them). For a real
+    # note this floor sits far below `quick`, so `max(min_note, min(ql, quick))` leaves the
+    # pacing exactly as before; it only lifts the length — and caps the count — for a note
+    # whose duration is degenerate.
+    min_note = dur_beats / MAX_ORNAMENT_NOTES
     for e in src.expressions:
         ql = getattr(e, "quarterLength", None)
-        if ql is not None and ql > quick:
-            e.quarterLength = quick
+        if ql is not None:
+            e.quarterLength = max(min_note, min(ql, quick))
     try:
         out = expressions.realizeOrnaments(src, keySig=key_sig)
     except Exception:
@@ -268,6 +279,8 @@ def _trill_notes(main, aux, bpm: float, dur_beats: float) -> list[tuple[str, flo
     count = max(3, round(seconds / TRILL_NOTE_SEC))
     if count % 2 == 0:
         count += 1
+    if count > MAX_ORNAMENT_NOTES:  # cap a degenerate note; keep the count odd
+        count = MAX_ORNAMENT_NOTES - 1 if MAX_ORNAMENT_NOTES % 2 == 0 else MAX_ORNAMENT_NOTES
     each = dur_beats / count
     pair = (
         (main.nameWithOctave, round(main.pitch.frequency, 3)),
@@ -441,7 +454,10 @@ def _parse_score_uncached(
                 bpm = value
             else:
                 break
-        return bpm
+        # Clamp to an audio-sane band before it PACES anything: a catalog score can carry a
+        # near-zero (or absurd) MetronomeMark, and the ornament realizer divides by this to
+        # size its note list — a 1e-6 bpm would spell one trill into billions of notes.
+        return min(400.0, max(20.0, bpm))
 
     # …and so does the bar, which the key signature can't tell us: an accidental printed
     # earlier in the bar holds for the rest of it, ornaments included (see
@@ -579,6 +595,21 @@ def _parse_score_uncached(
     for element in sounding.notesAndRests:
         beat_start = float(element.offset)
         duration_beats = float(element.quarterLength)
+        # Reject a hostile magnitude BEFORE anything sizes an array by it — chiefly the
+        # ornament realizer below, which builds duration/quarterLength notes. The span
+        # check at the end of parse catches the same scores, but only AFTER that
+        # allocation has already happened. Non-finite or negative timing is unplayable;
+        # a single note longer than the whole allowed score can only be a crafted payload.
+        if (
+            not (math.isfinite(beat_start) and math.isfinite(duration_beats))
+            or beat_start < 0
+            or duration_beats < 0
+            or beat_start + duration_beats > MAX_SCORE_BEATS
+        ):
+            raise ValueError(
+                f"unplayable note timing at beat {beat_start} "
+                f"({beat_start + duration_beats:.0f} beats)"
+            )
         measure = measure_for(beat_start)
 
         if getattr(element.duration, "isGrace", False):

@@ -188,12 +188,13 @@ export function computeTone(notes: LiveNoteState[], steadiness: number[]): LiveT
 /**
  * The take's three parts, kept separate.
  *
- * `liveOverall` fuses these into one number that is 80% pitch — which is why a
- * beginner's score barely moves: their weakest axis carries the mark, and a take
- * with clean rhythm and shaky intonation is indistinguishable from one that was
- * shaky throughout. Reporting them apart is what lets a player see WHICH of the
- * three moved, without touching the fused number that XP, badges, personal
- * bests and the gradebook are all built on.
+ * `liveOverall` fuses these into one number — equal pitch/rhythm weight, then
+ * completeness scales the whole result (see overallScore in grade.ts) — which is
+ * why a beginner's score barely moves: a shaky note is docked on pitch AND drags
+ * completeness across the whole take, so clean rhythm alone can't lift it far.
+ * Reporting them apart is what lets a player see WHICH of the three moved, without
+ * touching the fused number that XP, badges, personal bests and the gradebook are
+ * all built on.
  */
 export interface ScoreParts {
   /** Mean cents-credit over the notes actually heard, 0-100. */
@@ -202,7 +203,7 @@ export interface ScoreParts {
   completeness: number;
   /** Mean timing credit 0-100, or null when no onset was measurable. */
   rhythm: number | null;
-  /** The fused score of record. Unchanged: 0.8·(pitch·completeness) + 0.2·rhythm. */
+  /** The fused score of record: completeness · (PITCH_WEIGHT·pitch + RHYTHM_WEIGHT·rhythm) — see overallScore in grade.ts. */
   overall: number;
 }
 
@@ -655,7 +656,8 @@ export function useLiveScore(): UseLiveScore {
         });
       }
       // The parts as well as the fused number: the report shows WHICH of the
-      // three moved, which one score at 80% pitch can never say.
+      // three moved, which the fused number (equal-weighted, completeness-scaled)
+      // can never say.
       const parts = tl
         ? liveParts(notesRef.current, tl, a4Ref.current, expressiveRef.current, partial)
         : null;

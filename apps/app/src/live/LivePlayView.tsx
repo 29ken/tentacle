@@ -53,9 +53,9 @@ interface LivePlayViewProps {
    * How this take compares with their last go at the same piece.
    *
    * Computed by the caller (which is what knows the history key) and passed in,
-   * so this view stays a dumb renderer. The score itself is 80% intonation, so
-   * for a beginner the absolute number barely moves for months — this line is
-   * the part of the result that reflects what they actually did today.
+   * so this view stays a dumb renderer. The score docks every shaky note on both
+   * pitch and completeness, so for a beginner the absolute number barely moves for
+   * months — this line is the part of the result that reflects what they did today.
    */
   improvement?: Improvement | null;
   /**
@@ -207,10 +207,10 @@ export function LivePlayView({
           {supersededBy == null && (
             <span className="big-score" aria-hidden="true">{live.overall}</span>
           )}
-          {/* The line a beginner can actually act on. The score is 80%
-              intonation, which is their weakest axis — so the absolute number
-              sits in the 30s for months while they genuinely improve. Against
-              their own last go it says something true at every level. */}
+          {/* The line a beginner can actually act on. The score docks every shaky
+              note on both pitch and completeness — their weakest axes — so the
+              absolute number sits in the 30s for months while they genuinely
+              improve. Against their own last go it says something true at every level. */}
           <ImprovementLine value={improvement} />
           <span className="hint" aria-hidden="true">
             {supersededBy == null ? (

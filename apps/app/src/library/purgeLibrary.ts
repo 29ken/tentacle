@@ -30,7 +30,10 @@ import { purgeAllMarkFiles, useAnnot } from "./annot/markDoc.ts";
 import { isPending } from "./annot/markPending.ts";
 import { MARK_KEY_PREFIX, parseMarkKey } from "./annot/markScope.ts";
 import { bookmarkKey, useBookmarks } from "./bookmarks.ts";
+import { serverDocsKey } from "./libraryCache.ts";
+import { planKey } from "./reader/pagePlan.ts";
 import { clearAllRecordingAudio } from "./recordingAudio.ts";
+import { DIAG_DIR, READER_SESSION_KEY } from "./readerForensics.ts";
 import { recordingsKey, useRecordings } from "./recordings.ts";
 import { useImports } from "../state/useImports.ts";
 import { purgeSharedInbox } from "../state/useSharedImport.ts";
@@ -43,10 +46,26 @@ import { purgeSharedInbox } from "../state/useSharedImport.ts";
  *  bare prefix here still takes every owner's copy with the rest of the library,
  *  which is the stricter of the two and what a shared device wants — with one
  *  exception, below: a document the account never acknowledged. */
-const PURGE_PREFIXES = [recordingsKey(""), bookmarkKey(""), MARK_KEY_PREFIX];
+const PURGE_PREFIXES = [
+  recordingsKey(""),
+  bookmarkKey(""),
+  MARK_KEY_PREFIX,
+  // The reader's page ARRANGEMENT — pages deleted, reordered and cropped. Keyed by the
+  // scan's content hash like the rest, so a re-import of the same PDF opened as the
+  // previous student had arranged it, and Share/Export handed out their arrangement
+  // rather than the file (bulkActions.fileForDoc).
+  planKey(""),
+  // The per-user snapshot of the account's imports and starred repertoire. Namespaced by
+  // username, so the next student never saw it — but it is a durable list of what a named
+  // minor is studying, and no sign-out or erasure request removed it (libraryCache.ts).
+  serverDocsKey(""),
+];
 const PURGE_KEYS = [
   "tentacle.imports", // useImports LIST_KEY
   "tentacle.pagecache.index", // pageStore INDEX_KEY
+  // The reader's live crash marker. Left behind, the next student's first open reads it
+  // and is shown a banner naming the previous student's document (readerForensics.ts).
+  READER_SESSION_KEY,
 ];
 
 /**
@@ -96,11 +115,26 @@ export async function purgeLocalLibrary(): Promise<void> {
   await purgeAllMarkFiles();
   await rmdir("tentacle-pages", Directory.LibraryNoCloud); // rendered pages (pageStore FS_FOLDER)
   await rmdir("tentacle-covers", Directory.LibraryNoCloud); // board covers (covers FS_FOLDER)
+  // The durable half of the crash forensics: every detected reader kill, with the document's
+  // title and its import id. Diagnostic value only while the person who hit it is still the
+  // person using the device — after that it is a record of what the last student read.
+  await rmdir(DIAG_DIR, Directory.Data);
   try {
     await caches.delete("tentacle-imports-v1"); // web pin bucket (useImports CACHE)
     await caches.delete("tentacle-covers-v1"); // web cover bucket (covers CACHE)
   } catch {
     /* no Cache Storage here */
+  }
+  // The score caches: the durable MusicXML bucket (omr/xmlStore) and the in-memory XML +
+  // rendered-SVG maps beside it. Same reasoning as the buckets above — they are keyed by
+  // URL, not by account, so a class part the signed-out student opened kept rendering with
+  // no server check. Lazily imported for the same reason signOut imports this file lazily:
+  // the purge must not pull OSMD into its chunk.
+  try {
+    const { clearScoreCaches } = await import("../omr/ScoreView.tsx");
+    clearScoreCaches();
+  } catch {
+    /* the reader was never loaded — nothing cached to clear */
   }
   // The live stores may still hold what was just purged — point them at nothing,
   // so the next open() reloads from (now empty) storage instead of trusting a

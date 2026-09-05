@@ -398,9 +398,19 @@ export function createStage(host: HTMLElement, opts: StageOpts = {}): Stage | nu
         else if (m) kill(m);
       });
       renderer.dispose();
+      // dispose() releases three's own caches but NOT the GL context: without
+      // this the context lives until the browser collects the detached canvas,
+      // which WKWebView does lazily. One Draw x5 builds six of these (one
+      // Approach + one Gate per reveal) and "Draw x5 again" builds six more
+      // without leaving the screen, so at dpr 3 and full viewport the run walks
+      // straight into the ~16-context cap — past which createStage returns null
+      // and the reveal silently degrades to the DOM gate.
+      renderer.forceContextLoss();
       canvas.remove();
       target?.dispose();
-      const postMat = (postScene?.children[0] as THREE.Mesh | undefined)?.material;
+      const postQuad = postScene?.children[0] as THREE.Mesh | undefined;
+      postQuad?.geometry?.dispose();
+      const postMat = postQuad?.material;
       if (postMat && !Array.isArray(postMat)) postMat.dispose();
     },
   };

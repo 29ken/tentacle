@@ -1,12 +1,12 @@
 /**
  * "Better than your last go" — the number a player can actually act on.
  *
- * The take's score is 80% intonation and 20% rhythm and nothing else
- * (PITCH_WEIGHT / RHYTHM_WEIGHT in grade.ts). That is the cruellest possible
- * arrangement for a beginner: intonation is their weakest axis and it carries
- * most of the mark, so a student who is genuinely improving sits in the 30s and
- * 40s for months. At the other end it saturates — two very different takes from
- * a good player land on the same number.
+ * The take's score weights pitch and rhythm equally, then completeness scales the
+ * whole result (PITCH_WEIGHT / RHYTHM_WEIGHT and overallScore in grade.ts). That is
+ * still an unforgiving arrangement for a beginner: intonation is their weakest axis,
+ * and every shaky note is docked on pitch AND on completeness, so a student who is
+ * genuinely improving sits in the 30s and 40s for months. At the other end it
+ * saturates — two very different takes from a good player land on the same number.
  *
  * The absolute score is left alone on purpose: it feeds XP, badges, personal
  * bests, the tempo ladder's clear bar and the teacher's gradebook, and moving
