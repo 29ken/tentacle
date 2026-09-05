@@ -852,6 +852,45 @@ export function App() {
   // mounted underneath it. That keeps an intro *replay* (after a long absence)
   // from tearing down the current screen — the veil just washes over it.
 
+  // Everything that belongs at EVERY altitude, declared once and rendered by
+  // both branches below. A pushed screen returns early, so anything living only
+  // in the tab shell is unmounted the moment you open Settings, the tuner or a
+  // session — and these are exactly the overlays a pushed screen provokes:
+  // AgeGatePrompt answers a consent block the API client raises from any screen
+  // (and its cleanup clears the handler, so without this the caller sees a bare
+  // 403), LockPrompt only ever fires mid-session, and Settings' own "Sign out"
+  // and every "Sign in" affordance set welcomeOpen from a pushed view.
+  // Tour is the one that stays root-only: it points at the home screen.
+  const overlays = (
+    <>
+      {/* DEV builds only, and off there unless switched on in Settings: dials
+          the stats the skins draw from, so every state can be seen without
+          practising for it. A release build must not be able to mint the
+          economy the whole practice loop pays into. */}
+      {import.meta.env.DEV && <PreviewPanel />}
+      <LockPrompt />
+      {/* Asks the one question a pre-gate account was never asked. The block it
+          answers can come from any screen — the API client raises it, and
+          replays the blocked request once it's answered. */}
+      <AgeGatePrompt />
+      {/* Outside the shell, not in it: the Library's readers are portalled over
+          the whole tab shell, and this has to be readable on top of one. */}
+      <StudioTimePill show={studioPill} onReturn={returnToStudio} />
+      {/* Full-screen while the practice clock is paused — it covers the studio
+          lobby and any tool the session opened into. */}
+      <BreakScreen />
+      {/* And once the session ends — same reasoning: you can walk out from the
+          lobby, the break screen, or the studio's trip to the Library. */}
+      <StudioSummary />
+      {welcomeOpen && <Welcome onClose={closeWelcome} />}
+      {greetName && <WelcomeBack name={greetName} onDone={() => setGreetName(null)} />}
+      {/* Asks whether the practice done signed out on this device belongs to the
+          account that just signed in — held back until the join/greeting flow that
+          provoked it has cleared, so it doesn't stack on top of it. */}
+      {!welcomeOpen && !greetName && <ClaimAnonPrompt />}
+    </>
+  );
+
   // --- Pushed full-screen view (tool / practice session / settings) ---
   if (pushed !== null) {
     const meta = PUSH_META[pushed];
@@ -934,14 +973,7 @@ export function App() {
             <ErrorBoundary key={pushed}>{node}</ErrorBoundary>
           </main>
         </div>
-        {/* Same reasoning one size down: on a tool screen this pill is the only
-            thing that says the clock is running (and what it says). */}
-        <StudioTimePill show={studioPill} onReturn={returnToStudio} />
-        {/* The studio's full-screen states belong at every altitude, not just on
-            the tab shell: a pushed screen used to render neither, so an idle
-            break here stopped the clock with nothing on screen to say so. */}
-        <BreakScreen />
-        <StudioSummary />
+        {overlays}
       </>
     );
   }
@@ -1082,31 +1114,7 @@ export function App() {
             the mini-bar pins to the bottom in its place. */}
         {!hideNav && <BottomNav active={tab} onSelect={selectTab} />}
       </div>
-      {/* DEV builds only, and off there unless switched on in Settings: dials
-          the stats the skins draw from, so every state can be seen without
-          practising for it. A release build must not be able to mint the
-          economy the whole practice loop pays into. */}
-      {import.meta.env.DEV && <PreviewPanel />}
-      <LockPrompt />
-      {/* Asks the one question a pre-gate account was never asked. At the root
-          because the block it answers can come from any screen — the API client
-          raises it, and replays the blocked request once it's answered. */}
-      <AgeGatePrompt />
-      {/* Outside the shell, not in it: the Library's readers are portalled over
-          the whole tab shell, and this has to be readable on top of one. */}
-      <StudioTimePill show={studioPill} onReturn={returnToStudio} />
-      {/* Full-screen while the practice clock is paused — at the root, so it
-          covers the studio lobby and any tool the session opened into. */}
-      <BreakScreen />
-      {/* And once the session ends — same reasoning: you can walk out from the
-          lobby, the break screen, or the studio's trip to the Library. */}
-      <StudioSummary />
-      {welcomeOpen && <Welcome onClose={closeWelcome} />}
-      {greetName && <WelcomeBack name={greetName} onDone={() => setGreetName(null)} />}
-      {/* Asks whether the practice done signed out on this device belongs to the
-          account that just signed in — held back until the join/greeting flow that
-          provoked it has cleared, so it doesn't stack on top of it. */}
-      {!welcomeOpen && !greetName && <ClaimAnonPrompt />}
+      {overlays}
       {/* Done and Skip both land here (both mark the tour seen), and both
           release the sheet-music prompt queued behind it. */}
       {tourOpen && tab === "home" && (
