@@ -848,6 +848,151 @@ function SkillCheckRow() {
 }
 
 /**
+ * The testing dials, and every one of them is DEV-ONLY.
+ *
+ * They mint the economy the whole practice loop pays into — a forced purse, a
+ * forced streak, and a two-tap wipe of the Hatchery — so a release build must
+ * not render them, and usePreviewStats/useStreakOverride refuse to load an
+ * override outside DEV for the same reason. Its own component so the release
+ * build drops the block, the stores it subscribes to, and the imports with it.
+ */
+function TestingSection() {
+  const streakOverride = useStreakOverride((s) => s.value);
+  const previewOn = usePreviewStats((s) => s.on);
+  const walletOn = usePreviewStats((s) => s.walletOn);
+  const glimmers = usePreviewStats((s) => s.glimmers);
+  const [resetArmed, setResetArmed] = useState(false);
+  const setPreview = usePreviewStats((s) => s.set);
+  const setStreakOverride = useStreakOverride((s) => s.setValue);
+
+  return (
+    <>
+      <div className="row" style={{ marginTop: 18 }}>
+        <strong>Testing</strong>
+      </div>
+      <div className="settings-row">
+        <div className="settings-row-text">
+          <span className="settings-row-title">Preview panel</span>
+          <span className="settings-row-sub">
+            A draggable set of sliders for lifetime hours, streak, today's minutes and glimmers — so
+            every state of a skin can be seen without practising for it. Display only: your real
+            record is untouched and comes straight back when you switch this off.
+          </span>
+        </div>
+        <Toggle checked={previewOn} onChange={(on) => setPreview({ on })} label="Preview panel" />
+      </div>
+      <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+        <div className="row" style={{ gap: 12, alignItems: "flex-start" }}>
+          <div className="settings-row-text">
+            <span className="settings-row-title">Force glimmers</span>
+            <span className="settings-row-sub">
+              Set the purse by hand so Inky's shop can be tried without practising for it. Your record
+              is untouched — switch it off and the real balance comes straight back. Spending still
+              comes off the amount you set.
+            </span>
+          </div>
+          <Toggle checked={walletOn} onChange={(walletOn) => setPreview({ walletOn })} label="Force glimmers" />
+        </div>
+        {/* the amount gets its own line and the four shortcuts theirs: side by
+            side they do not fit a 390px phone, and one wrapped button reads
+            like a primary action rather than a shortcut */}
+        {walletOn && (
+          <>
+            <div className="row" style={{ gap: 10, alignItems: "center" }}>
+              <span aria-hidden="true" style={{ fontSize: 18 }}>
+                ✦
+              </span>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={0}
+                step={5}
+                value={glimmers}
+                // select on focus: the store clamps as you type, so replacing
+                // the whole amount beats editing digits
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => setPreview({ glimmers: e.target.value === "" ? 0 : Number(e.target.value) })}
+                aria-label="Glimmers to hold"
+                style={{ flex: 1, minWidth: 0 }}
+              />
+            </div>
+            <div className="row" style={{ gap: 8 }}>
+              {/* nothing, one draw, a ten, the whole collection */}
+              {[0, 130, 650, 5070].map((n) => (
+                <button key={n} className="tonal" onClick={() => setPreview({ glimmers: n })} style={{ flex: 1 }}>
+                  {n}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+      {/* Testing: start the Hatchery over. Clears every draw, every worn day,
+          the earned floor, the opened days, and the shop's old purchases, and
+          undresses Inky so he is not wearing a ghost. The next sync pushes the
+          empty state; a second device that still holds the old log would
+          union it straight back, because the ledger is append-only by design. */}
+      <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+        <div className="settings-row-text">
+          <span className="settings-row-title">Reset the Hatchery</span>
+          <span className="settings-row-sub">
+            Forget everything drawn and owned, and put Inky back in his own look. Cannot be undone.
+          </span>
+        </div>
+        {/* Two taps, not window.confirm: WKWebView only shows a JS confirm
+            when the host implements it, and a swallowed confirm returns false
+            — which read as "the reset does nothing". */}
+        <button
+          className="tonal"
+          onClick={() => {
+            if (!resetArmed) {
+              setResetArmed(true);
+              window.setTimeout(() => setResetArmed(false), 4000);
+              return;
+            }
+            setResetArmed(false);
+            useGacha.getState().reset();
+            useGlimmers.getState().reset(); // setState alone would not persist, and the purchases would be back on reload
+            const look = useInkyLook.getState();
+            look.resetFace();
+            look.setColorway("ink");
+            look.setPart("hat", null);
+            look.setPart("cosmetic", null);
+          }}
+        >
+          {resetArmed ? "Tap again to reset" : "Reset the Hatchery"}
+        </button>
+      </div>
+      <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+        <div className="settings-row-text">
+          <span className="settings-row-title">Force streak count</span>
+          <span className="settings-row-sub">
+            Preview the streak flame and Inky's fire-eyes at any value. "Auto" uses your real streak.
+          </span>
+        </div>
+        <div className="row" style={{ gap: 12, alignItems: "center" }}>
+          <input
+            type="range"
+            min={0}
+            max={40}
+            value={streakOverride ?? 0}
+            onChange={(e) => setStreakOverride(Number(e.target.value))}
+            aria-label="Force streak count"
+            style={{ flex: 1 }}
+          />
+          <span className="mono" style={{ minWidth: 66, textAlign: "right" }}>
+            {streakOverride == null ? "Auto" : `${streakOverride} day${streakOverride === 1 ? "" : "s"}`}
+          </span>
+        </div>
+        <button className="tonal" onClick={() => setStreakOverride(null)} disabled={streakOverride == null}>
+          Reset to Auto
+        </button>
+      </div>
+    </>
+  );
+}
+
+/**
  * App settings. Today: appearance (System/Light/Dark), the player's instrument,
  * Sound Check, the skill check, the per-device latency calibration, the
  * practice-server address, replaying the guided tour, notification opt-ins, and
@@ -873,13 +1018,6 @@ export function SettingsView({
   const setHomeLayout = useHomeLayout((s) => s.setLayout);
   const studioLayout = useStudioLayout((s) => s.layout);
   const setStudioLayout = useStudioLayout((s) => s.setLayout);
-  const streakOverride = useStreakOverride((s) => s.value);
-  const previewOn = usePreviewStats((s) => s.on);
-  const walletOn = usePreviewStats((s) => s.walletOn);
-  const glimmers = usePreviewStats((s) => s.glimmers);
-  const [resetArmed, setResetArmed] = useState(false);
-  const setPreview = usePreviewStats((s) => s.set);
-  const setStreakOverride = useStreakOverride((s) => s.setValue);
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
   const setLockDuringPractice = useSessionLock((s) => s.setLockDuringPractice);
   const autoSession = useStudioPrefs((s) => s.autoSession);
@@ -1020,127 +1158,7 @@ export function SettingsView({
           ))}
         </div>
         <p className="hint">{t("studiolayout.hint")}</p>
-        <div className="row" style={{ marginTop: 18 }}>
-          <strong>Testing</strong>
-        </div>
-        <div className="settings-row">
-          <div className="settings-row-text">
-            <span className="settings-row-title">Preview panel</span>
-            <span className="settings-row-sub">
-              A draggable set of sliders for lifetime hours, streak, today's minutes and glimmers — so
-              every state of a skin can be seen without practising for it. Display only: your real
-              record is untouched and comes straight back when you switch this off.
-            </span>
-          </div>
-          <Toggle checked={previewOn} onChange={(on) => setPreview({ on })} label="Preview panel" />
-        </div>
-        <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
-          <div className="row" style={{ gap: 12, alignItems: "flex-start" }}>
-            <div className="settings-row-text">
-              <span className="settings-row-title">Force glimmers</span>
-              <span className="settings-row-sub">
-                Set the purse by hand so Inky's shop can be tried without practising for it. Your record
-                is untouched — switch it off and the real balance comes straight back. Spending still
-                comes off the amount you set.
-              </span>
-            </div>
-            <Toggle checked={walletOn} onChange={(walletOn) => setPreview({ walletOn })} label="Force glimmers" />
-          </div>
-          {/* the amount gets its own line and the four shortcuts theirs: side by
-              side they do not fit a 390px phone, and one wrapped button reads
-              like a primary action rather than a shortcut */}
-          {walletOn && (
-            <>
-              <div className="row" style={{ gap: 10, alignItems: "center" }}>
-                <span aria-hidden="true" style={{ fontSize: 18 }}>
-                  ✦
-                </span>
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={0}
-                  step={5}
-                  value={glimmers}
-                  // select on focus: the store clamps as you type, so replacing
-                  // the whole amount beats editing digits
-                  onFocus={(e) => e.currentTarget.select()}
-                  onChange={(e) => setPreview({ glimmers: e.target.value === "" ? 0 : Number(e.target.value) })}
-                  aria-label="Glimmers to hold"
-                  style={{ flex: 1, minWidth: 0 }}
-                />
-              </div>
-              <div className="row" style={{ gap: 8 }}>
-                {/* nothing, one draw, a ten, the whole collection */}
-                {[0, 130, 650, 5070].map((n) => (
-                  <button key={n} className="tonal" onClick={() => setPreview({ glimmers: n })} style={{ flex: 1 }}>
-                    {n}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
-        {/* Testing: start the Hatchery over. Clears every draw, every worn day,
-            the earned floor, the opened days, and the shop's old purchases, and
-            undresses Inky so he is not wearing a ghost. The next sync pushes the
-            empty state; a second device that still holds the old log would
-            union it straight back, because the ledger is append-only by design. */}
-        <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
-          <div className="settings-row-text">
-            <span className="settings-row-title">Reset the Hatchery</span>
-            <span className="settings-row-sub">
-              Forget everything drawn and owned, and put Inky back in his own look. Cannot be undone.
-            </span>
-          </div>
-          {/* Two taps, not window.confirm: WKWebView only shows a JS confirm
-              when the host implements it, and a swallowed confirm returns false
-              — which read as "the reset does nothing". */}
-          <button
-            className="tonal"
-            onClick={() => {
-              if (!resetArmed) {
-                setResetArmed(true);
-                window.setTimeout(() => setResetArmed(false), 4000);
-                return;
-              }
-              setResetArmed(false);
-              useGacha.getState().reset();
-              useGlimmers.getState().reset(); // setState alone would not persist, and the purchases would be back on reload
-              const look = useInkyLook.getState();
-              look.resetFace();
-              look.setColorway("ink");
-              look.setPart("hat", null);
-              look.setPart("cosmetic", null);
-            }}
-          >
-            {resetArmed ? "Tap again to reset" : "Reset the Hatchery"}
-          </button>
-        </div>
-        <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
-          <div className="settings-row-text">
-            <span className="settings-row-title">Force streak count</span>
-            <span className="settings-row-sub">
-              Preview the streak flame and Inky's fire-eyes at any value. "Auto" uses your real streak.
-            </span>
-          </div>
-          <div className="row" style={{ gap: 12, alignItems: "center" }}>
-            <input
-              type="range"
-              min={0}
-              max={40}
-              value={streakOverride ?? 0}
-              onChange={(e) => setStreakOverride(Number(e.target.value))}
-              aria-label="Force streak count"
-              style={{ flex: 1 }}
-            />
-            <span className="mono" style={{ minWidth: 66, textAlign: "right" }}>
-              {streakOverride == null ? "Auto" : `${streakOverride} day${streakOverride === 1 ? "" : "s"}`}
-            </span>
-          </div>
-          <button className="tonal" onClick={() => setStreakOverride(null)} disabled={streakOverride == null}>
-            Reset to Auto
-          </button>
-        </div>
+        {import.meta.env.DEV && <TestingSection />}
         <div className="settings-row" style={{ marginTop: 12 }}>
           <div className="settings-row-text">
             <span className="settings-row-title">{t("colorblind.title")}</span>

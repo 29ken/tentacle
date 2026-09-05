@@ -1082,9 +1082,11 @@ export function App() {
             the mini-bar pins to the bottom in its place. */}
         {!hideNav && <BottomNav active={tab} onSelect={selectTab} />}
       </div>
-      {/* Testing only, off unless switched on in Settings: dials the stats the
-          skins draw from, so every state can be seen without practising for it. */}
-      <PreviewPanel />
+      {/* DEV builds only, and off there unless switched on in Settings: dials
+          the stats the skins draw from, so every state can be seen without
+          practising for it. A release build must not be able to mint the
+          economy the whole practice loop pays into. */}
+      {import.meta.env.DEV && <PreviewPanel />}
       <LockPrompt />
       {/* Asks the one question a pre-gate account was never asked. At the root
           because the block it answers can come from any screen — the API client

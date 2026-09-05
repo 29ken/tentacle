@@ -69,7 +69,11 @@ export interface PreviewState {
 const DEFAULTS = { on: false, walletOn: false, hours: 50, streak: 7, todayMin: 30, glimmers: 120 };
 
 function load(): typeof DEFAULTS {
-  if (!canStore()) return { ...DEFAULTS };
+  // TESTING ONLY, and the gate is here rather than only on the controls: the
+  // panel and its Settings block are DEV-only (App.tsx, SettingsView), so a
+  // release build that still honoured a stored dial would force the purse or
+  // the record with nothing on screen to switch it back off.
+  if (!import.meta.env.DEV || !canStore()) return { ...DEFAULTS };
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return { ...DEFAULTS };
