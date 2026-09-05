@@ -75,7 +75,7 @@ import {
   type PageCrop,
 } from "./annot/exportPdf.ts";
 import { type InkMark, type Mark, type MarkPt, type StampSymbol, type TapeMark, type TextMark } from "./annot/types.ts";
-import { fountainOutline, simplifyStroke } from "./annot/fountain.ts";
+import { FOUNTAIN_FALLBACK_PRESSURE, fountainOutline, simplifyStroke } from "./annot/fountain.ts";
 import type { EraserMode, PenStyle } from "./annot/StampPalette.tsx";
 import { onPencilDoubleTap } from "./pencil.ts";
 import {
@@ -4444,11 +4444,12 @@ export function PdfReader({
   /** Pointer force 0..1 for a fountain stroke. A finger/mouse reports 0, which would draw a
    *  hairline forever, so anything non-positive falls back to a mid press. */
   const pressureOf = (e: ReactPointerEvent<SVGSVGElement>): number =>
-    e.pressure > 0 && e.pressure <= 1 ? e.pressure : 0.5;
+    e.pressure > 0 && e.pressure <= 1 ? e.pressure : FOUNTAIN_FALLBACK_PRESSURE;
 
   /**
-   * The Pencil-hover preview: a ring at the tip's projected landing spot, sized and coloured to the
-   * armed tool. On an M-series iPad the Pencil reports `pen` pointermoves with `buttons: 0` while
+   * The Pencil-hover preview: the MARK the armed tool would leave, drawn at the tip's projected
+   * landing spot — same size, same thickness, same colour and opacity, at the current zoom (see
+   * `hoverCursor`). On an M-series iPad the Pencil reports `pen` pointermoves with `buttons: 0` while
    * hovering above the glass, before it touches — so this shows where a stroke would begin, which
    * is the "where the tip would land" the user asked for. Positioned imperatively so a 120 Hz hover
    * costs no re-renders. Hidden on any contact and when the pen leaves.
@@ -4458,7 +4459,12 @@ export function PdfReader({
     const glyphEl = hoverGlyphRef.current;
     if (!dotEl || !glyphEl) return;
     const spec = hoverCursor({
-      tool: routeTool(tool),
+      // The RAW tool, deliberately not `routeTool(tool)`. That rename answers "who moves this
+      // pointer" and folds text into stamp because both place on one tap — but a preview answers
+      // "what will this tap LEAVE", and those two land completely different marks. Routed, the
+      // text tool previewed whatever stamp happened to be armed: hover with Text selected and the
+      // pointer said `mp`, a symbol the tap would never place.
+      tool,
       pageHeightPx: box.height * (zoomRef.current.scale || 1),
       inkWidthScale,
       inkColor,
@@ -4466,8 +4472,12 @@ export function PdfReader({
       eraserMode,
     });
     // The pen position is in client coords and both elements are `position: fixed`, so the same
-    // transform places whichever one is showing.
-    const at = `translate(${e.clientX}px, ${e.clientY}px) translate(-50%, -50%)`;
+    // translate places whichever one is showing. Round shapes and the stamp sit CENTRED on the
+    // tip; the text caret does not — text is laid out `textAnchor: start`, i.e. it begins at the
+    // tap and runs rightwards, so the caret stands at its left edge and is only centred
+    // vertically (`dominantBaseline: central`).
+    const to = `translate(${e.clientX}px, ${e.clientY}px)`;
+    const at = `${to} translate(-50%, -50%)`;
     if (spec.kind === "glyph") {
       dotEl.style.display = "none";
       // The symbol is rendered ONCE at `HOVER_GLYPH_ART_PX` and scaled here, so a 120 Hz hover
@@ -4483,15 +4493,23 @@ export function PdfReader({
       return;
     }
     const ring = spec.kind === "ring";
-    dotEl.style.width = `${spec.diameter}px`;
-    dotEl.style.height = `${spec.diameter}px`;
+    const caret = spec.kind === "caret";
+    dotEl.style.width = `${caret ? spec.width : spec.diameter}px`;
+    dotEl.style.height = `${caret ? spec.height : spec.diameter}px`;
+    // Every branch sets every property any other branch touches: these are inline styles on one
+    // long-lived element, so whatever the last tool wrote is still there when the next one shows.
+    //
     // A disc is JUST the colour that will land. The border and the dark halo the eraser needs are
     // the two things that made a pen look like a hole punched in the page, so a disc carries
-    // neither — and they are cleared explicitly, because the eraser may have set them.
+    // neither. Its `opacity` is the ink's own — a highlighter previewed opaque promises a solid
+    // stripe it does not draw — and the eraser's ring stays fully opaque, because the ring is
+    // chrome bounding the bite rather than a picture of anything that lands.
+    dotEl.style.borderRadius = caret ? "0" : "50%";
     dotEl.style.border = ring ? `2px solid ${spec.color}` : "none";
     dotEl.style.boxShadow = ring ? "0 0 0 1px rgba(0,0,0,.4)" : "none";
     dotEl.style.background = ring ? "transparent" : spec.color;
-    dotEl.style.transform = at;
+    dotEl.style.opacity = spec.kind === "dot" ? `${spec.opacity}` : "1";
+    dotEl.style.transform = caret ? `${to} translate(0, -50%)` : at;
     dotEl.style.display = "block";
   };
 
@@ -6205,13 +6223,16 @@ export function PdfReader({
         </p>
       )}
 
-      {/* The Pencil-hover landing preview: a disc for the ink tools, a ring for the eraser, the
-          symbol itself for a stamp. Both elements stay mounted and are positioned, sized and
+      {/* The Pencil-hover landing preview: a disc for the ink tools, a ring for the eraser, a
+          caret for text, the symbol itself for a stamp. Both elements stay mounted and are sized,
+          positioned and
           shown imperatively (see `showHoverCursor`), so a hover stream never re-renders the
           reader — the only thing that does is arming a different symbol, which is a palette tap. */}
       <div ref={hoverCursorRef} style={hoverCursorStyle} aria-hidden />
       <div ref={hoverGlyphRef} style={hoverGlyphStyle} aria-hidden>
-        <StampGlyph symbol={stampSymbol} size={HOVER_GLYPH_ART_PX} />
+        {/* `fit="mark"` — the preview must be the STAMP, not the palette button: a text stamp
+            lands at the full stamp height, while a button steps long labels down to fit its tile. */}
+        <StampGlyph symbol={stampSymbol} size={HOVER_GLYPH_ART_PX} fit="mark" />
       </div>
 
       {/* --- top bar ---------------------------------------------------------------

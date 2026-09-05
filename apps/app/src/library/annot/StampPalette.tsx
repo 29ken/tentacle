@@ -829,8 +829,28 @@ export function stampVectorNodes(
  * One stamp drawn at UI size, from the same descriptors the page and the export use.
  *
  * `currentColor` throughout so a button can invert on selection without a second art table.
+ *
+ * `fit` picks which of two jobs the glyph is doing, and it only ever changes a TEXT stamp:
+ *
+ *   - `"button"` (the default) is a PICKER TILE. Every symbol has to sit legibly inside the same
+ *     small square next to 74 others, so a long label is stepped down until it fits the unit box
+ *     (`stampTextFontSize`) — "a tempo" set at "3"'s size would run out of its tile.
+ *   - `"mark"` is what actually LANDS. `drawStamp` and `MarkShape` both set a text stamp at the
+ *     full stamp height (`markFont(size)` / `fontSize={size}`) with no per-length step-down, so a
+ *     preview claiming to show the mark must do the same. Rendered at button fit, the Pencil-hover
+ *     preview of "a tempo" was a fifth of the height of the stamp it was previewing.
+ *
+ * Vector and poly art is identical either way: it is authored inside the unit box already.
  */
-export function StampGlyph({ symbol, size }: { symbol: StampSymbol; size: number }) {
+export function StampGlyph({
+  symbol,
+  size,
+  fit = "button",
+}: {
+  symbol: StampSymbol;
+  size: number;
+  fit?: "button" | "mark";
+}) {
   const art = STAMP_ART[symbol];
   if (!art) return null;
   return (
@@ -841,8 +861,9 @@ export function StampGlyph({ symbol, size }: { symbol: StampSymbol; size: number
           y={0}
           fill="currentColor"
           fontFamily={MARK_FONT_FAMILY}
-          // The multi-character labels ("sul G", "a tempo") have to fit the same unit box as "3".
-          fontSize={stampTextFontSize(art.text.length)}
+          // On a button the multi-character labels ("sul G", "a tempo") have to fit the same unit
+          // box as "3"; as a mark they are set at the full stamp height, like the page draws them.
+          fontSize={fit === "mark" ? 1 : stampTextFontSize(art.text.length)}
           textAnchor="middle"
           dominantBaseline="central"
         >
