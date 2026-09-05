@@ -165,8 +165,20 @@ export function mergeLook(a: SavedLook, b: SavedLook): SavedLook {
  * and then upload it over the one they actually made. Move it into their scope
  * instead: once, only while their scope is empty, and clearing the bare key
  * after, so the next account on a shared device doesn't inherit their Inky.
+ *
+ * `legacyKey` null turns that pickup OFF, which is what a SCOPE SWITCH passes.
+ * Signing in is precisely when the bare key is not ours to take: it is the
+ * anonymous bucket, and whether the signing-in player may have it is the claim
+ * question (accountScope.pendingClaim). Adopting it here ran inside reload(),
+ * before the prompt was even raised — and deleted it, so a "no, that wasn't me"
+ * had nothing left to refuse. absorbAnon below does the adopting instead, after
+ * the claim resolves.
  */
-export function loadLook(store: ScopedStorage, key: string, legacyKey: string): SavedLook {
+export function loadLook(
+  store: ScopedStorage,
+  key: string,
+  legacyKey: string | null,
+): SavedLook {
   const read = (k: string): SavedLook | null => {
     const raw = store.getItem(k);
     if (!raw) return null;
@@ -178,7 +190,7 @@ export function loadLook(store: ScopedStorage, key: string, legacyKey: string): 
   };
   const own = read(key);
   if (own) return own;
-  if (key === legacyKey) return defaultLook(); // signed out: the bare key IS ours
+  if (legacyKey === null || key === legacyKey) return defaultLook(); // signed out: the bare key IS ours
   const legacy = read(legacyKey);
   if (!legacy) return defaultLook();
   try {
@@ -190,10 +202,13 @@ export function loadLook(store: ScopedStorage, key: string, legacyKey: string): 
   return legacy;
 }
 
-function load(): SavedLook {
+/** `adoptLegacy` only at BOOT, where the active scope was resolved from the saved
+ *  profile and the bare key really is this account's pre-sync look — the same
+ *  premise as accountScope's own first-run adoption. Never on a scope switch. */
+function load(adoptLegacy = false): SavedLook {
   if (!canStore()) return defaultLook();
   try {
-    return loadLook(localStorage, scopedKey(KEY), KEY);
+    return loadLook(localStorage, scopedKey(KEY), adoptLegacy ? KEY : null);
   } catch {
     return defaultLook();
   }
@@ -231,7 +246,7 @@ export const useInkyLook = create<LookState>((set, get) => {
     set(stamped);
   };
   return {
-    ...load(),
+    ...load(true),
     setColorway: (colorway) => {
       if (!COLORWAYS.some((c) => c.id === colorway)) return;
       commit({ colorway, face: get().face });
@@ -266,9 +281,10 @@ accountScope.register({
   reload: () => useInkyLook.setState(load()),
   absorbAnon: (readAnon) => {
     // The Inky you dressed before signing in is yours — unless this account has
-    // already dressed one of its own, which is the one to keep. In practice the
-    // reload() just above has usually adopted it already (loadLook, same guard);
-    // this stays as the belt-and-braces path for when that write couldn't land.
+    // already dressed one of its own, which is the one to keep. This is the ONLY
+    // place the anonymous look is adopted: it runs after the claim is answered,
+    // so a player who says the signed-out practice was not theirs keeps their own
+    // Inky (and the bare key is dropped with the rest of the bucket).
     if (useInkyLook.getState().updatedAt != null) return;
     const raw = readAnon(KEY);
     if (!raw) return;

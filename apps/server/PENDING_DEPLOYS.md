@@ -207,6 +207,23 @@ these five are what a deploy would actually change.
       `/v1/library/scans/<id>` (was: the loop stalled for the whole upload); a normal
       scan sync from the app still returns `{"scan_id":…,"bytes":…}`.
 
+- [ ] **OAuth links only to a VERIFIED email** (branch `account-security`, commit
+      "account-security: link OAuth only to verified accounts", 2026-09-04 audit
+      N158) — API image only, no stack or migration. `/oauth/google` and
+      `/oauth/firebase` linked a provider identity to any existing row with a
+      matching email. `/register` deliberately does not reserve an email for an
+      unverified account, so anyone could POST a victim's address with a password
+      of their own choosing and wait: the victim's first Google/Firebase sign-in
+      linked their identity to that row, handing over the session, classroom
+      memberships, student model and practice backup. Both link steps now require
+      `email_verified = 1`; an unverified squatter row is left alone and the
+      provider identity gets a fresh account. Latent today (`/oauth/google` is 503
+      without `TENTACLE_GOOGLE_CLIENT_IDS`, and Firebase accounts pre-dating the
+      cut-over are the exposure), but it is a takeover, not a nuisance.
+      *Verify:* `GET /v1/health` sha matches this commit or later; a legitimate
+      pre-Firebase account with a VERIFIED email still links on
+      `POST /v1/community/oauth/firebase` (same username back, not a new one).
+
 ### Can't tell from git — confirm, don't guess
 
 Stacks, migrations and task config leave no trace in the image's commit history.

@@ -23,6 +23,7 @@
  */
 
 import type { Auth, User } from "firebase/auth";
+import { canStore } from "./canStore.ts";
 
 const API_KEY = import.meta.env.VITE_FIREBASE_API_KEY ?? "";
 const PROJECT_ID = import.meta.env.VITE_FIREBASE_PROJECT_ID ?? "";
@@ -44,7 +45,7 @@ function auth(): Promise<Auth> {
   }
   cachedAuth ??= (async () => {
     const { initializeApp, getApps } = await import("firebase/app");
-    const { initializeAuth, getAuth, browserLocalPersistence } = await import("firebase/auth");
+    const { initializeAuth, getAuth, inMemoryPersistence } = await import("firebase/auth");
     const existing = getApps()[0];
     if (existing) return getAuth(existing);
     const app = initializeApp({
@@ -54,10 +55,18 @@ function auth(): Promise<Auth> {
       ...(APP_ID ? { appId: APP_ID } : {}),
     });
     // getAuth() auto-probes IndexedDB for persistence, which HANGS in the iOS
-    // WKWebView (capacitor://) — sign-in never resolves. Pin persistence to
-    // localStorage: reliable in the WebView, still keeps the user signed in
-    // across launches, and skips the probe entirely.
-    return initializeAuth(app, { persistence: browserLocalPersistence });
+    // WKWebView (capacitor://) — sign-in never resolves. Pinning persistence
+    // explicitly skips the probe entirely.
+    //
+    // In MEMORY, not localStorage. Firebase is not the session (see the header):
+    // nothing here is read across launches — sign-in, sign-up, the "I tapped the
+    // link" retry and the resend all live inside one run, and Welcome holds the
+    // pending sign-up in React state that a relaunch drops anyway. Persisting to
+    // localStorage bought none of that and left `firebase:authUser:<apiKey>:
+    // [DEFAULT]` — the child's email, their Firebase uid and a long-lived refresh
+    // token — in the WebView after a sign-out, which firebaseSignOut() could not
+    // reach in a fresh JS context.
+    return initializeAuth(app, { persistence: inMemoryPersistence });
   })();
   return cachedAuth;
 }
@@ -184,15 +193,34 @@ export async function firebaseSignInWithGoogleIdToken(googleIdToken: string): Pr
   }
 }
 
+/** Firebase's own persisted records, out of a list of localStorage keys — the
+ *  signed-in user (`firebase:authUser:<apiKey>:[DEFAULT]`) and the redirect
+ *  bookkeeping beside it. Pure, so the sweep below is testable (same shape as
+ *  library/purgeLibrary's libraryKeysToPurge). */
+export function firebaseKeysToClear(allKeys: readonly string[]): string[] {
+  return allKeys.filter((k) => k.startsWith("firebase:"));
+}
+
 /** Best-effort Firebase sign-out, for the app's sign-out path. Never throws —
- *  the Tentacle session is already gone; a Firebase hiccup must not block it. */
+ *  the Tentacle session is already gone; a Firebase hiccup must not block it.
+ *
+ *  The signOut() call only matters when the SDK was actually loaded this run;
+ *  the key sweep is what makes the promise true on a device that signed in on an
+ *  earlier launch, or on a build that still persisted to localStorage. */
 export async function firebaseSignOut(): Promise<void> {
-  if (!isFirebaseAuthEnabled() || !cachedAuth) return;
+  if (isFirebaseAuthEnabled() && cachedAuth) {
+    try {
+      const a = await auth();
+      const { signOut } = await import("firebase/auth");
+      await signOut(a);
+    } catch {
+      /* ignore */
+    }
+  }
+  if (!canStore()) return;
   try {
-    const a = await auth();
-    const { signOut } = await import("firebase/auth");
-    await signOut(a);
+    for (const k of firebaseKeysToClear(Object.keys(localStorage))) localStorage.removeItem(k);
   } catch {
-    /* ignore */
+    /* storage unavailable — nothing persisted to leave behind */
   }
 }
