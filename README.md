@@ -24,7 +24,7 @@ branch checks, commit style, end-of-day push) in [`CLAUDE.md`](./CLAUDE.md).
 |---------|--------|------------------------------------------------|
 | Library | `library` | `library/`, `omr/` |
 | Profile | `account-security` | `account/` |
-| Community | `community` | `community/`, `classroom/`, `apps/server/_community/` |
+| Community | `community` | `community/`, `classroom/`, `apps/server/app/community/` |
 | Karaoke | `karaoke` | `karaoke/`, `live/`, `compare/`, `scoring/`, `audio/` |
 | UI / theme | `ui-theme` | `ui/`, `styles.css`, `state/useTheme.ts`, `onboarding/`, skins |
 | Tuner | `tuner` | `tuner/`, `pitch/` |
@@ -34,6 +34,7 @@ branch checks, commit style, end-of-day push) in [`CLAUDE.md`](./CLAUDE.md).
 | Home | `home` | `home/` |
 | Settings | `settings` | `settings/` |
 | Analytics | `analytics` | `analytics/`, `state/useAnalyticsPrefs.ts`, `apps/server/app/analytics/` |
+| Student model | `student-model` | `apps/server/app/student/` (sessions, skill estimates, `/student/*`) |
 | Infra | `infra` | native/Capacitor build config (`android/**`, `ios/**`), tooling |
 
 Section branches are long-lived; topic/feature/`worktree-*` branches are deleted once their PR merges.

@@ -72,7 +72,7 @@ redeployed by Ken's collaborator, on their machine. The handoff is
 |------------|-------------|------------------------------------------------------------------|
 | Library    | `library`   | `library/`, `omr/`                                               |
 | Profile    | `account-security` | `account/` (profile picture, account/data sync)          |
-| Community  | `community` | `community/`, `classroom/`, `apps/server/_community/`            |
+| Community  | `community` | `community/`, `classroom/`, `apps/server/app/community/`          |
 | Karaoke    | `karaoke`   | `karaoke/`, `live/`, `compare/`, `scoring/`, `audio/`           |
 | UI / theme | `ui-theme`  | `ui/`, `styles.css`, `state/useTheme.ts`, `onboarding/`, skins/appearance |
 | Tuner      | `tuner`     | `tuner/`, `pitch/`                                               |
