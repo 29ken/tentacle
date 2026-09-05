@@ -20,8 +20,13 @@
  * (this project has no jsdom — see library/bookmarks.ts for the same shape).
  * Parsing FILTERS rather than trusts: a truncated or hand-edited value must not
  * put a bogus family into the picker, where it would render an empty exercise.
+ *
+ * Account-scoped (accountScope.ts): starred set-ups and the last one used are the
+ * player's, not the iPad's, so on a shared device they must not mix. Signed out
+ * they stay under the bare keys, and the first sign-in adopts them.
  */
 import { create } from "zustand";
+import { accountScope, scopedKey } from "../state/accountScope.ts";
 import { ROOTS, SCALE_TYPES, INSTRUMENTS, rootByName, scaleTypeById } from "./scales.ts";
 import type { ScaleDirection } from "./scales.ts";
 import { exerciseLabel } from "./exercises.ts";
@@ -57,6 +62,7 @@ const FAMILIES: ExerciseFamily[] = [
 const INTERVALS: DoubleStopInterval[] = ["thirds", "sixths", "octaves"];
 const PATTERNS: ShiftPattern[] = ["shiftReturn", "oneFinger"];
 
+// Base keys — suffixed per signed-in account (see accountScope.ts, SCOPED_BASES).
 export const FAVORITES_KEY = "tentacle.scaleFavorites";
 export const LAST_KEY = "tentacle.scaleLast";
 
@@ -208,14 +214,16 @@ interface SetupsState {
   toggle: (s: ScaleSetup, storage?: SetupStorage) => void;
   /** Remember the current controls, so re-entering the section restores them. */
   remember: (s: ScaleSetup, storage?: SetupStorage) => void;
+  /** Re-read the active account's bucket (scope switch). */
+  reload: () => void;
 }
 
 /** Read both persisted values once at module load, like state/useA4. */
 function initial(storage: SetupStorage = defaultStorage): { favorites: ScaleSetup[]; last: ScaleSetup | null } {
-  const favorites = parseSetups(storage.getItem(FAVORITES_KEY));
+  const favorites = parseSetups(storage.getItem(scopedKey(FAVORITES_KEY)));
   let last: ScaleSetup | null = null;
   try {
-    const raw = storage.getItem(LAST_KEY);
+    const raw = storage.getItem(scopedKey(LAST_KEY));
     last = raw ? parseSetup(JSON.parse(raw)) : null;
   } catch {
     last = null;
@@ -227,13 +235,31 @@ export const useScaleSetups = create<SetupsState>((set, get) => ({
   ...initial(),
   toggle: (s, storage = defaultStorage) => {
     const next = toggleSetup(get().favorites, s);
-    storage.setItem(FAVORITES_KEY, JSON.stringify(next));
+    storage.setItem(scopedKey(FAVORITES_KEY), JSON.stringify(next));
     set({ favorites: next });
   },
   remember: (s, storage = defaultStorage) => {
     const prev = get().last;
     if (prev && setupId(prev) === setupId(s) && prev.bpm === s.bpm) return;
-    storage.setItem(LAST_KEY, JSON.stringify(s));
+    storage.setItem(scopedKey(LAST_KEY), JSON.stringify(s));
     set({ last: s });
   },
+  reload: () => set(initial()),
 }));
+
+accountScope.register({
+  reload: () => useScaleSetups.getState().reload(),
+  absorbAnon: (readAnon) => {
+    // Set-ups starred before signing in are this player's. Stars UNION (starring
+    // is additive and losing one is the complaint the store exists to answer);
+    // the account's own "last used" wins, since that is where it left this player.
+    const anonFavorites = parseSetups(readAnon(FAVORITES_KEY));
+    if (anonFavorites.length === 0) return;
+    const merged = anonFavorites.reduce(
+      (acc, s) => (isSaved(acc, s) ? acc : [...acc, s]),
+      useScaleSetups.getState().favorites,
+    );
+    defaultStorage.setItem(scopedKey(FAVORITES_KEY), JSON.stringify(merged));
+    useScaleSetups.setState({ favorites: merged });
+  },
+});

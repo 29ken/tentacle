@@ -2,15 +2,25 @@
  * Pure sync logic: normalizing the account's opaque backup, merging it with the
  * device (losing nothing, never double-counting XP), and the change signature.
  * Runs in vitest's Node environment (no localStorage — the stores degrade to
- * in-memory), so only the pure helpers are exercised, not the React hook.
+ * in-memory), so the React hook itself is not mounted — but `pushSnapshot` is a
+ * plain async function over the stores, so its 409 lane is exercised directly.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("../api/community.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../api/community.ts")>();
+  return { ...actual, community: { ...actual.community, getState: vi.fn(), putState: vi.fn() } };
+});
+
+import { community } from "../api/community.ts";
+import { useHistory } from "./useHistory.ts";
 import { emptyDeepBackup, type DeepBackup } from "../skins/deep/deepBackup.ts";
 import { runId, type PracticeRun } from "./history.ts";
 import { normalizePersisted, type Persisted } from "./useGamification.ts";
 import {
   mergeSnapshots,
   normalizeSnapshot,
+  pushSnapshot,
   snapshotSignature,
   type PracticeSnapshot,
 } from "./usePracticeSync.ts";
@@ -150,5 +160,35 @@ describe("The Deep rides the account backup", () => {
     const before = snapshotSignature(snap());
     const after = snapshotSignature(snap({ deep: ledger({ collected: ["h5"] }) }));
     expect(after).not.toBe(before);
+  });
+});
+
+describe("pushSnapshot on a 409", () => {
+  it("keeps a run recorded while the re-pull was in flight", async () => {
+    // The 409 lane re-pulls the account and applies the merge over the device
+    // wholesale. It used to merge the snapshot captured BEFORE the put, so a run
+    // graded during those two round-trips was replaced away — gone from history,
+    // its XP never paid, and absent from the next upload.
+    const inFlight = run({ date: "2026-06-20T10:00:00.000Z" });
+    useHistory.getState().hydrate([], {});
+    const stale = snap();
+
+    vi.mocked(community.putState)
+      .mockImplementationOnce(async () => {
+        useHistory.getState().hydrate([inFlight], {}); // the run lands mid-request
+        throw Object.assign(new Error("conflict"), { status: 409 });
+      })
+      .mockImplementationOnce(async () => ({ updated_at: "2026-06-20T10:00:01Z", version: 8 }));
+    vi.mocked(community.getState).mockResolvedValueOnce({
+      data: { runs: [run({ date: "2026-06-19T10:00:00.000Z" })], sheets: {}, gamify: {}, deep: {} },
+      updated_at: "2026-06-19T10:00:00Z",
+      version: 7,
+    });
+
+    await pushSnapshot("tok", stale, { current: 1 }, { current: null });
+
+    const ids = useHistory.getState().runs.map((r) => r.id);
+    expect(ids).toContain(inFlight.id); // the run survived the merge…
+    expect(ids).toHaveLength(2); // …and the account's own run came back with it
   });
 });

@@ -135,8 +135,20 @@ export const SCOPED_BASES = [
   // The shelf sync's own bookkeeping: the rev it last agreed with the server, and the
   // manifest of pieces this account holds that the server does not already know about.
   "tentacle.library.shelf.v1",
-  // The daily minutes goal the practice set measures against (practice/dailyTarget) —
-  // one student's instruction from their teacher, not the device's.
+  // Where a beginner is on the foundation ladder (practice/useFoundation.ts), and
+  // the scale set-ups they starred plus the last one they used (scales/setups.ts).
+  // These were bare global keys, so on a shared iPad a first-week beginner's rung
+  // replaced a three-year player's "Scales & arpeggios" row, seeded the Fundamentals
+  // suggestion, and opened the Tuner in the guided layout. The anonymous bucket keeps
+  // the "survives signing out" property the ladder was written for.
+  "tentacle.foundation.v1",
+  "tentacle.scaleFavorites",
+  "tentacle.scaleLast",
+  // The daily minutes goal (practice/dailyTarget.ts). It was written through
+  // scopedKey but never listed here, so it survived sign-out AND account deletion
+  // on a shared device — and a rename orphaned it, silently reverting the goal to
+  // the twenty-minute default with no way left to erase the old row. No ScopedStore:
+  // the value only ever lives in localStorage.
   "tentacle.practice.dailyTargetMin",
   // The support note's ledger (ui/supportNote): how many sessions this account has
   // finished, when it was last shown the note and when it read it. Low-sensitivity,
