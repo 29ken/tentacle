@@ -693,6 +693,18 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       filename*=UTF-8''<name>` and the PDF still opens; an ordinary name is
       unchanged from today's.
 
+- [ ] **Device tokens must be APNs-shaped** (branch `community`, commit
+      "community: require a real shape for a device token", 2026-08-25 audit P089)
+      — API image only, no stack or migration. `POST /community/push/register`
+      accepted any 8-512 character string and `push._send_batch` interpolates it
+      into the APNs request path, so a stored token carrying `/`, `?` or `..` was a
+      caller-chosen URL against Apple's host. Registration now requires 64-200 hex
+      characters (what iOS actually hands over) and the send skips any legacy row
+      that doesn't match, rather than requesting it.
+      *Verify:* signed in, `POST /v1/community/push/register` with
+      `{"token":"../../x"}` → **422** (today: 200 and the row is stored); the real
+      app's 64-hex token still registers **200** and push still arrives.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **About to work the list?** Re-derive it first — `curl /v1/health` for the sha,

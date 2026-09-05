@@ -66,7 +66,10 @@ class ReadRequest(BaseModel):
 
 
 class DeviceRegistration(BaseModel):
-    token: str = Field(min_length=8, max_length=512)
+    # Shape-checked, not just bounded: the token is interpolated into the APNs
+    # request path (push._send_batch), so a token carrying '/', '?' or '..' would
+    # be a caller-chosen URL against Apple's host. Real ones are hex.
+    token: str = Field(min_length=64, max_length=200, pattern=r"^[0-9a-fA-F]+$")
     platform: str = Field(default="ios", max_length=16)
 
 
