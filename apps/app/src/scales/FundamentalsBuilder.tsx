@@ -13,6 +13,7 @@ import {
   INTERVAL_OPTIONS,
   SHIFT_OPTIONS,
   baseTypeLabel,
+  defaultPedal,
   defaultTypeFor,
   typeOptionsFor,
 } from "./options.ts";
@@ -244,8 +245,16 @@ export function FundamentalsBuilder({
   };
 
   // The preview copy omits the tempo mark, so dragging the slider does not re-engrave
-  // on every frame; the SAVED document carries it (see sheetXml's `withTempo`).
-  const xml = useMemo(() => (sheet ? sheetXml(sheet, false) : ""), [sheet]);
+  // on every frame; the SAVED document carries it (see sheetXml's `withTempo`). The
+  // NAME is left out for the same reason and then some: the reader draws with
+  // `drawTitle: false`, so the engraving is identical whatever it says, but the name
+  // is in the XML — so every character typed into the Name field used to re-parse and
+  // re-engrave the whole sheet for pixel-identical output. `sheet` keeps the real
+  // title for saving and for Listen.
+  const xml = useMemo(
+    () => (shaped ? sheetXml({ title: "", bpm, instrumentId, exercise: shaped }, false) : ""),
+    [shaped, bpm, instrumentId],
+  );
   const timeline = useMemo(() => (sheet ? sheetToTimeline(sheet) : null), [sheet]);
   const [listenBeat, setListenBeat] = useState<number | null>(null);
   const listenRef = useRef<ListenHandle>(null);
@@ -739,6 +748,15 @@ function ExerciseComposer({
 
   const root = rootByName(rootName);
   const instrument = instrumentById(instrumentId);
+  // The pedal string, derived exactly as ScalePractice derives it. Null — nothing
+  // picked — has to resolve to the string the dropdown is SHOWING: reporting
+  // `undefined` let the generator fall back to the scale's TONIC, so for any root
+  // that isn't an open string the saved sheet alternated against a stopped note in
+  // the same hand position (no crossing at all) while the control read "D (open)".
+  const pedal =
+    pedalMidi != null && strings.some((s) => s.midi === pedalMidi)
+      ? pedalMidi
+      : defaultPedal(strings, root);
   // Start octaves that keep the exercise on the chosen instrument.
   const octaveOptions = useMemo(
     () => playableStartOctaves(root, octaves, instrument),
@@ -781,9 +799,9 @@ function ExerciseComposer({
       direction,
       interval: family === "doubleStops" ? interval : undefined,
       shiftPattern: family === "shifting" ? shiftPattern : undefined,
-      pedalMidi: family === "stringCrossing" ? pedalMidi : undefined,
+      pedalMidi: family === "stringCrossing" ? pedal : undefined,
     });
-  }, [family, rootName, typeId, octaves, startOctave, direction, interval, shiftPattern, pedalMidi]);
+  }, [family, rootName, typeId, octaves, startOctave, direction, interval, shiftPattern, pedal]);
 
   // Switching family keeps the current base type where the new family still offers it.
   const changeFamily = (f: ExerciseFamily) => {
@@ -839,7 +857,7 @@ function ExerciseComposer({
           <label className="a-ref">
             Pedal string
             <Select
-              value={String(pedalMidi ?? strings[1]?.midi ?? strings[0]?.midi ?? 55)}
+              value={String(pedal)}
               onChange={(v) => setPedalMidi(Number(v))}
               options={strings.map((s) => ({ value: String(s.midi), label: `${s.name} (open)` }))}
             />

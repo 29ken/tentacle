@@ -14,7 +14,8 @@
  * A PERFORMANCE CANNOT BE RE-PLAYED, so whatever was captured must reach the caller on every
  * path out — including the ones nobody chose. The panel's ✕ is disabled mid-record, but the
  * reader's ✕, Escape, a re-tap of 🎙 and a route pop all unmount this hook; that teardown now
- * hands the take over (`onCaptured`) instead of dropping it.
+ * hands the take over (`onCaptured`) instead of dropping it. The recorder can also end ITSELF
+ * — an interrupted audio session — which nothing was watching for at all: see `rec.onstop`.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getMicStream } from "../audio/mic.ts";
@@ -129,6 +130,34 @@ export function usePerformanceRecorder(opts: PerformanceRecorderOptions = {}): P
       rec.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) chunksRef.current.push(e.data);
       };
+      rec.onstop = () => {
+        // An end NOBODY asked for: the audio session was interrupted (an incoming call,
+        // another app taking the mic, iOS reclaiming the input) and the recorder went
+        // "inactive" on its own. stop() and the unmount teardown install their own onstop
+        // before asking, so only that case reaches this handler.
+        //
+        // Same rule as the teardown below: a performance cannot be re-played, so what was
+        // captured is handed over here and now. Waiting for Stop would have left the panel
+        // counting up against a dead recorder — a student watching "Stop 4:31" tick while
+        // nothing was being recorded, and then a re-tap of Record clearing the chunks.
+        if (stoppingRef.current) return;
+        stoppingRef.current = true;
+        if (tickRef.current != null) {
+          window.clearInterval(tickRef.current);
+          tickRef.current = null;
+        }
+        const take = takeChunks(rec.mimeType);
+        if (take) optsRef.current.onCaptured?.(take);
+        streamRef.current?.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+        recorderRef.current = null;
+        setError(
+          take
+            ? "Recording stopped — the take up to that point was saved."
+            : "Recording stopped before anything was captured.",
+        );
+        setStatus("error");
+      };
       rec.start();
       recorderRef.current = rec;
       startedRef.current = Date.now();
@@ -144,7 +173,7 @@ export function usePerformanceRecorder(opts: PerformanceRecorderOptions = {}): P
       setError(e instanceof Error ? e.message : String(e));
       setStatus("error");
     }
-  }, []);
+  }, [takeChunks]);
 
   const stop = useCallback(async (): Promise<RecordedTake | null> => {
     const rec = recorderRef.current;
@@ -158,9 +187,14 @@ export function usePerformanceRecorder(opts: PerformanceRecorderOptions = {}): P
       recorderRef.current = null;
     };
     if (!rec || rec.state === "inactive") {
+      // The recorder ended itself and the handler above has not (or cannot) hand the take
+      // over — anything still in `chunksRef` is a performance nobody can play again, so it
+      // goes back to the caller rather than being dropped unread. `takeChunks` clears the
+      // buffer, so this and the handler cannot both save the same take.
+      const take = takeChunks(rec?.mimeType);
       cleanup();
       setStatus("idle");
-      return null;
+      return take;
     }
     stoppingRef.current = true; // this stop() owns the take; the unmount must not take it too
     const take = await new Promise<RecordedTake | null>((resolve) => {

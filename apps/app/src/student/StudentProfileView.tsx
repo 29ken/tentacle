@@ -41,6 +41,7 @@ import {
   experimentsToShow,
 } from "./experiments.ts";
 import { canLaunchRef } from "./launchRef.ts";
+import { appLocale } from "../i18n.ts";
 
 const KIND_TITLES: Record<string, string> = {
   habit: "Practice habits",
@@ -120,7 +121,7 @@ function fmtWhen(iso: string | null): string {
   if (Number.isNaN(t)) return iso;
   const days = Math.floor((Date.now() - t) / 86_400_000);
   const rel = days <= 0 ? "today" : days === 1 ? "1 day ago" : `${days} days ago`;
-  return `${rel} · ${new Date(iso).toLocaleDateString()}`;
+  return `${rel} · ${new Date(iso).toLocaleDateString(appLocale())}`;
 }
 
 function EvRow({ label, value }: { label: string; value: string | number }) {

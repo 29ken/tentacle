@@ -11,6 +11,7 @@
 import { create } from "zustand";
 import { Capacitor } from "@capacitor/core";
 import type { Profile } from "../api/community.ts";
+import { setApiBaseUrl } from "../api/client.ts";
 import { accountScope } from "./accountScope.ts";
 import { renamePersisted } from "./offlineCache.ts";
 import { clearCache } from "./resourceCache.ts";
@@ -157,6 +158,19 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
         }
       }
     }
+    if (token && !user) {
+      // A token with no profile: localStorage was evicted AND the durable copy is
+      // missing or unreadable. The app then renders as signed OUT — Settings even
+      // hides the Account panel, so there is no way to sign the token out — while
+      // api/client's authToken() keeps reading it straight from secure storage. The
+      // next child to pick the device up would have their graded takes, annotations
+      // and studio minutes POSTed into an account nobody here can see. A session we
+      // cannot name is not a session, so let the token go with the profile.
+      await clearToken();
+      if (authEpoch !== epoch) return;
+      set({ token: null, user: null, hydrated: true });
+      return;
+    }
     if (recovered && user) {
       // Whatever evicted the profile evicted the scope marker with it, so
       // accountScope resolved this boot as ANONYMOUS (it peeks the very key that
@@ -232,6 +246,12 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     // and class-private parts. Lazy import, like the Firebase sign-out above, so
     // auth doesn't pull the library into its module graph.
     void import("../library/purgeLibrary.ts").then((m) => m.purgeLocalLibrary());
+    // The Settings server override is device-global, not account-scoped, and
+    // survives a relaunch — so left in place it would aim the NEXT person's
+    // sign-in (their password, or a Firebase ID token good against the real
+    // backend) at whatever host this one typed. Back to the build default; a
+    // dev pointing at their laptop re-enters it after signing out.
+    setApiBaseUrl(null);
     // Signed out IS a settled boot state: a hydrate() still in flight bails on the
     // epoch, and must not be re-run later to "finish" what it never needed to.
     set({ token: null, user: null, hydrated: true });

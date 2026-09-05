@@ -111,25 +111,22 @@ export function writeStudioMirror(mirror: StudioMirror): void {
 }
 
 /**
- * Follow a username change. The file is named after its owner, so without this the
- * account's durable copy is orphaned under the old name: the store keeps writing —
- * and the sign-out purge keeps deleting — the file for whichever name it last
- * reloaded under, which is no longer the live one. Same shape as
- * offlineCache.renamePersisted: if it cannot be moved it must not survive under the
- * old name either, so drop it instead.
+ * Follow a username change: move the account's mirror file to the new name.
+ *
+ * The file is named after the owner (`filePath`), so a rename otherwise strands the
+ * practice-minute buckets under the old name — invisible to the renamed account and
+ * missed by the sign-out purge, which only ever asks for the CURRENT name. Same move-
+ * or-drop rule as offlineCache.renamePersisted: losing a mirror is fine (the account
+ * backup restores the minutes), leaving one behind is not.
  */
-export async function renameStudioMirror(from: string, to: string): Promise<void> {
+export function renameStudioMirror(from: string, to: string): void {
   if (!native || !from || !to || from === to) return;
-  try {
-    await Filesystem.rename({
-      from: filePath(from),
-      to: filePath(to),
-      directory: Directory.Data,
-      toDirectory: Directory.Data,
-    });
-  } catch {
-    clearStudioMirror(from); // never written, or unmovable — it must not stay under the old name
-  }
+  void Filesystem.rename({
+    from: filePath(from),
+    to: filePath(to),
+    directory: Directory.Data,
+    toDirectory: Directory.Data,
+  }).catch(() => clearStudioMirror(from));
 }
 
 /** Drop an account's durable copy (sign-out, same as clearAccount does for the

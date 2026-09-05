@@ -104,7 +104,7 @@ export function StageControls({
   return (
     <div style={wrapStyle}>
       {panel && (
-        <div style={panelStyle} role="dialog">
+        <div style={panelStyle} role="dialog" aria-modal="true" aria-label={PANEL_TITLE[panel]}>
           <div style={panelHeadStyle}>
             <strong style={{ fontSize: "0.85rem" }}>{PANEL_TITLE[panel]}</strong>
             <button

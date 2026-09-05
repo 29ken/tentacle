@@ -29,9 +29,16 @@ export interface MarkPt {
 /**
  * Where a mark lives.
  *
- * `measure` is the MusicXML measure NUMBER (what the score prints and what the user types
- * into the page-break editor), not a zero-based index — the two diverge on pickup bars and
- * repeats, and using the printed number keeps every user-facing surface consistent.
+ * `measure` is OSMD's RUNNING measure counter — one per source-measure, 1-based, unique
+ * across the score — which is what `MeasureBox.measure` carries and what every producer and
+ * consumer here stores. It is NOT the number engraved above the bar: the two diverge on
+ * exactly the editions this app targets (pickup bars, split bars "12a"/"12b", offset
+ * critical-edition numbering), and printed numbers repeat, which an anchor key cannot.
+ *
+ * The engraved number — what a musician reads and what the page-turn editor speaks in — is
+ * `MeasureBox.printed` (layout/printedNumber.ts). These marks are a PERSISTED, account-synced
+ * document, so matching a mark's `measure` against a page-break number would attach it to the
+ * wrong bar on those editions, silently and by a bar or three.
  */
 export type Anchor =
   /** Attached to one engraved note. The strongest anchor; use wherever possible. */

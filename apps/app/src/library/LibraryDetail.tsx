@@ -17,6 +17,7 @@ import type { SavedImport } from "../state/useImports.ts";
 import { useSwipeBack } from "../ui/useSwipeBack.ts";
 import { releaseReaderDoc } from "../state/useReaderSession.ts";
 import { NotationSkeleton } from "../ui/Skeleton.tsx";
+import { appLocale } from "../i18n.ts";
 
 // Reuse the OMR notation renderer; lazy so OSMD stays out of the main bundle.
 const ScoreView = lazy(() =>
@@ -444,7 +445,7 @@ export function LibraryDetail({
             // inline preview entirely and send big pieces straight to full screen.
             <button className="score-wrap" style={bigScorePlaceholder} onClick={requestFullscreen}>
               <ExpandIcon size={36} />
-              <span style={{ fontWeight: 600 }}>Large score ({score.n_notes?.toLocaleString()} notes)</span>
+              <span style={{ fontWeight: 600 }}>Large score ({score.n_notes?.toLocaleString(appLocale())} notes)</span>
               <span className="hint">Open full screen to view — it renders once, then it&apos;s cached.</span>
             </button>
           ) : (

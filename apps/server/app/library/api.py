@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
@@ -16,8 +17,10 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from ..scoring.score_pipeline import (
+    clear_parsed_score_cache,
     get_meter,
     get_repeat_segments,
     get_tempo_bpm,
@@ -818,36 +821,45 @@ async def put_scan(scan_id: str, request: Request, user=Depends(current_user)) -
         raise HTTPException(400, "that file is not a PDF")
 
     uid = int(user["id"])
-    conn = scanstore.connect()
-    try:
-        if scanstore.MAX_SCAN_TOTAL_BYTES:
-            other = scanstore.usage(conn, uid, exclude_scan_id=sid)
-            if other + len(data) > scanstore.MAX_SCAN_TOTAL_BYTES:
-                raise HTTPException(413, "your scans are using too much space")
-        key = scanstore.storage_key(uid, sid)
-        # Bytes first, row second: a row with no object behind it would be a tile that
-        # fails to open, while an object with no row is invisible and costs pennies until
-        # the next upload overwrites it.
-        #
-        # A storage failure is 503, not 500. The commonest cause by far is a bucket named
-        # in the environment that does not exist yet — the two stacks deploy separately,
-        # and between them the task is configured for storage it cannot reach. The client
-        # reads 503 as "no remote half", which is device-local behaviour and correct;
-        # a 500 would look like a bug in the app.
+
+    def _store() -> None:
+        conn = scanstore.connect()
         try:
-            scanstore.put_object(key, data)
-        except Exception as exc:  # noqa: BLE001 - any storage failure degrades the same way
-            raise HTTPException(503, "scan sync isn't available on this server") from exc
-        conn.execute(
-            "INSERT INTO user_scan_files (user_id, scan_id, storage_key, bytes) "
-            "VALUES (?, ?, ?, ?) "
-            "ON CONFLICT(user_id, scan_id) DO UPDATE SET "
-            "storage_key = excluded.storage_key, bytes = excluded.bytes",
-            (uid, sid, key, len(data)),
-        )
-        conn.commit()  # close() rolls back anything uncommitted (db_pg)
-    finally:
-        conn.close()
+            if scanstore.MAX_SCAN_TOTAL_BYTES:
+                other = scanstore.usage(conn, uid, exclude_scan_id=sid)
+                if other + len(data) > scanstore.MAX_SCAN_TOTAL_BYTES:
+                    raise HTTPException(413, "your scans are using too much space")
+            key = scanstore.storage_key(uid, sid)
+            # Bytes first, row second: a row with no object behind it would be a tile that
+            # fails to open, while an object with no row is invisible and costs pennies until
+            # the next upload overwrites it.
+            #
+            # A storage failure is 503, not 500. The commonest cause by far is a bucket named
+            # in the environment that does not exist yet — the two stacks deploy separately,
+            # and between them the task is configured for storage it cannot reach. The client
+            # reads 503 as "no remote half", which is device-local behaviour and correct;
+            # a 500 would look like a bug in the app.
+            try:
+                scanstore.put_object(key, data)
+            except Exception as exc:  # noqa: BLE001 - any storage failure degrades the same way
+                raise HTTPException(503, "scan sync isn't available on this server") from exc
+            conn.execute(
+                "INSERT INTO user_scan_files (user_id, scan_id, storage_key, bytes) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(user_id, scan_id) DO UPDATE SET "
+                "storage_key = excluded.storage_key, bytes = excluded.bytes",
+                (uid, sid, key, len(data)),
+            )
+            conn.commit()  # close() rolls back anything uncommitted (db_pg)
+        finally:
+            conn.close()
+
+    # OFF THE EVENT LOOP. The handler has to be `async def` for `request.stream()`, but
+    # everything after the read blocks: the psycopg pool checkout waits up to POOL_TIMEOUT
+    # (90 s) while Aurora Serverless wakes from 0 ACU, and boto3's `put_object` uploads the
+    # whole body synchronously — seconds for a 100 MB scan. Run inline, one student syncing
+    # a large scan froze every other request on this task, health checks included.
+    await run_in_threadpool(_store)
     return {"scan_id": sid, "bytes": len(data)}
 
 
@@ -960,20 +972,46 @@ def get_notes(
     graded against, and a realized trill would demand every note of it be played.
     """
     provider = _provider_or_404(source)
-    path = provider.musicxml_path(f"{source}:{ext_id}")
-    if path is None:
+    uid = f"{source}:{ext_id}"
+    path = provider.musicxml_path(uid)
+    if path is not None:
+        return _timeline(str(path), part, ornaments)
+    # A provider whose scores are not files. User imports live in Postgres
+    # (providers/user.py returns None here), so every one of them 404'd — and this
+    # endpoint is what play-along, live grading, the Listen part picker and the
+    # practice-this-bar drill all read, so the whole import feature was unplayable
+    # while /musicxml served the notation fine. The pipeline helpers take a path, so
+    # materialise the body first, exactly as POST /score/notes does with an upload.
+    try:
+        xml = provider.musicxml(uid)
+    except FileNotFoundError:
         raise HTTPException(404, "score file not found")
-    parts = list_parts(str(path))
-    part_index = part if (part is not None and 0 <= part < len(parts)) else solo_part_index(str(path))
-    beats_per_measure, pickup_beats = get_meter(str(path))
+    fd, tmp = tempfile.mkstemp(suffix=".musicxml")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(xml)
+    try:
+        return _timeline(tmp, part, ornaments)
+    finally:
+        # The temp path is unique per request, so the parse memo can never be reused —
+        # drop it rather than pinning a whole Score per import for the process's life.
+        clear_parsed_score_cache()
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def _timeline(path: str, part: int | None, ornaments: bool) -> dict:
+    """The notes + tempo payload for one MusicXML file. One body, two ways in."""
+    parts = list_parts(path)
+    part_index = part if (part is not None and 0 <= part < len(parts)) else solo_part_index(path)
+    beats_per_measure, pickup_beats = get_meter(path)
     return {
-        "tempo_bpm": get_tempo_bpm(str(path)),
+        "tempo_bpm": get_tempo_bpm(path),
         # Mid-piece tempo changes as [beat, bpm] (empty = single tempo throughout).
-        "tempo_changes": get_tempo_map(str(path)),
+        "tempo_changes": get_tempo_map(path),
         "beats_per_measure": beats_per_measure,
         "pickup_beats": pickup_beats,
         # Performance order for repeats/endings (empty = play straight through).
-        "repeats": get_repeat_segments(str(path)),
+        "repeats": get_repeat_segments(path),
         # Selectable instrument parts + the one these notes are from.
         "parts": parts,
         "part_index": part_index,
@@ -981,7 +1019,7 @@ def get_notes(
         "notes": [
             asdict(n)
             for n in parse_score(
-                str(path),
+                path,
                 annotate_expressive=True,
                 part_index=part_index,
                 ornaments=ornaments,

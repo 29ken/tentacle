@@ -93,7 +93,9 @@ describe("potions", () => {
 describe("reset", () => {
   it("forgets everything, and the server's old copy cannot bring it back", () => {
     useGacha.getState().markOpened(TODAY);
-    usePreviewStats.setState({ walletOn: true, glimmers: 5000 });
+    // a REAL purse: the testing dial writes nothing down, so it cannot stock
+    // the log this test needs the reset to forget
+    useGacha.setState({ ...useGacha.getState(), earnedHigh: 5000 });
     drawRun("crest", 5);
     const server = { ...useGacha.getState() }; // what the account still holds
     expect(server.draws).toHaveLength(5);

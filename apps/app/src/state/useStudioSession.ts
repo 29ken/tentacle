@@ -778,14 +778,12 @@ accountScope.register({
   // Disowned: drop the durable copy as well. clearStudioMirror(null) is the anon
   // mirror — without it hydrateFromMirror() would put the minutes straight back.
   discardAnon: () => clearStudioMirror(null),
-  // A username change. The mirror file is named after its owner, and rename() does
-  // NOT reload the stores, so without this `mirrorOwner` keeps pointing at the old
-  // name: the sign-out purge then deletes the file for a name nothing writes any
-  // more and leaves the live one behind, for the next holder of that username to
-  // hydrate. Same reasoning as renameArchiveOwner (see useHistory).
+  // The mirror file is named after the owner too, so a rename that only moved the
+  // localStorage keys orphaned it under the old name — out of reach of the app, of
+  // the sign-out purge and of account deletion, i.e. unerasable.
   rename: (from, to) => {
-    void renameStudioMirror(from, to);
-    mirrorOwner = to;
+    renameStudioMirror(from, to);
+    if (mirrorOwner === from) mirrorOwner = to;
   },
 });
 

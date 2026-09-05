@@ -29,6 +29,7 @@ import { useHistory } from "../state/useHistory.ts";
 import { scopedKey } from "../state/accountScope.ts";
 import { useTheme, type Skin } from "../state/useTheme.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useFeedEnabled } from "../state/useFeedEnabled.ts";
 import { dailyQuests, questProgress } from "../state/quests.ts";
 import { stepTitle, usePracticeSet, type StepKind } from "../state/usePracticeSet.ts";
 import { useDailyProgress } from "../state/useDailyProgress.ts";
@@ -59,7 +60,6 @@ import {
   nextMilestone,
 } from "./milestones.ts";
 import { useHeroStats } from "./useHeroStats.ts";
-import { SkinCollection } from "./SkinCollection.tsx";
 import { reducedMotion } from "./deep/reducedMotion.ts";
 import { inkyStage } from "./deep/inkyStages.ts";
 import { InkyCustomize } from "./deep/InkyCustomize.tsx";
@@ -169,7 +169,6 @@ export function SkinHome(props: SkinHomeProps) {
   // "Your Inky". Read for every skin (hooks are unconditional); only The Deep,
   // which is where accessories live, actually renders it.
   const glimmers = useGlimmerBalance();
-  const [collectionOpen, setCollectionOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [hatcheryOpen, setHatcheryOpen] = useState(false);
   // the two monotone writes that keep the derived purse honest (see the hook)
@@ -352,17 +351,13 @@ export function SkinHome(props: SkinHomeProps) {
     setCustomizeOpen(true);
   };
 
+  // The collection IS the Hatchery now: the den is gone, and what a player
+  // collects is what they draw. With no account there is no Inky and nothing to
+  // draw for, so the door asks you in first.
   const openCollection = () => {
     tapLight();
-    // In The Deep the collection IS the Hatchery now: the den is gone, and what
-    // a player collects is what they draw. With no account there is no Inky and
-    // nothing to draw for, so the door asks you in first.
-    if (skin === "deep") {
-      if (!signedIn) return props.onSignIn();
-      setHatcheryOpen(true);
-      return;
-    }
-    setCollectionOpen(true);
+    if (!signedIn) return props.onSignIn();
+    setHatcheryOpen(true);
   };
 
   return (
@@ -604,13 +599,6 @@ export function SkinHome(props: SkinHomeProps) {
           <Hatchery onClose={() => setHatcheryOpen(false)} />
         </Suspense>
       )}
-
-      {/* The Deep has no collection screen any more — the den is gone and the
-          Hatchery is what "your collection" means here. The other skins keep
-          theirs. */}
-      {collectionOpen && skin !== "deep" && (
-        <SkinCollection skin={skin} stats={stats} onClose={() => setCollectionOpen(false)} />
-      )}
     </div>
   );
 }
@@ -807,17 +795,28 @@ function SkinSpotlight({
   onOpenKaraoke: () => void;
   onOpenCommunity: () => void;
 }) {
+  // The feed is deferred (state/useFeedEnabled): while it's off the server 503s
+  // this, so don't ask — an empty list hides the strip either way. The classic
+  // home's copy of this tile has always had the guard; this one had not.
+  const feedOn = useFeedEnabled((s) => s.enabled);
   const [posts, setPosts] = useState<Post[] | null>(null);
   useEffect(() => {
+    if (!feedOn) {
+      setPosts([]);
+      return;
+    }
     let live = true;
     community
-      .recentPosts(null)
+      // The viewer's own token: the server only applies the block filter when
+      // it knows who is asking, so an anonymous read puts someone this child
+      // blocked back on their home screen.
+      .recentPosts(useCommunityAuth.getState().token)
       .then((r) => live && setPosts(r.posts.slice(0, 5)))
       .catch(() => live && setPosts([]));
     return () => {
       live = false;
     };
-  }, []);
+  }, [feedOn]);
 
   const top = groups[0];
   const rest = groups.slice(1, 4);

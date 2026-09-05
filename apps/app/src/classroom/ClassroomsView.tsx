@@ -159,7 +159,7 @@ function ClassCard({
   const label = classCardLabel(status);
   // Something unseen gets the accent (like a teacher's waiting requests); work
   // that's merely due is a plain chip — a reminder, not an alert.
-  const alert = { background: "var(--accent-community)", color: "#fff", borderColor: "transparent" };
+  const alert = { background: "var(--accent-community)", color: "var(--on-accent-community)", borderColor: "transparent" };
   return (
     <button className="class-card" onClick={() => onOpen(cls.id)}>
       <span className="class-card-banner">

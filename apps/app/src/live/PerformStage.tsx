@@ -281,6 +281,7 @@ export function PerformStage({
     () => stageReaderMode({ ...readerFacts, hasPixelInk: false }) === "perPage",
   );
   const readerResolvedRef = useRef(false);
+  const overlayRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (readerResolvedRef.current || !annotReady || running) return;
     readerResolvedRef.current = true;
@@ -362,7 +363,10 @@ export function PerformStage({
   }, [open, hideStatusBar]);
 
   // Lock the page behind the overlay, and let Escape leave — but only when nothing is sounding:
-  // Escape must not silently abandon a take that is being graded.
+  // Escape must not silently abandon a take that is being graded. And expose it as a real modal:
+  // move focus into the overlay on open, take the app root out of the tree (`inert`) so a screen
+  // reader / keyboard can't wander onto controls it can't see behind the sheet, and restore focus
+  // on close.
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -371,9 +375,15 @@ export function PerformStage({
     window.addEventListener("keydown", onKey);
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    const prevFocus = document.activeElement as HTMLElement | null;
+    const appRoot = document.getElementById("root");
+    appRoot?.setAttribute("inert", "");
+    overlayRef.current?.focus();
     return () => {
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = prevOverflow;
+      appRoot?.removeAttribute("inert");
+      prevFocus?.focus?.();
     };
   }, [open, running, onClose]);
 
@@ -381,7 +391,15 @@ export function PerformStage({
   const greens = live.notes.filter((n) => n.grade === "green").length;
 
   return createPortal(
-    <div style={overlayStyle(open)} aria-hidden={!open}>
+    <div
+      ref={overlayRef}
+      style={overlayStyle(open)}
+      aria-hidden={!open}
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      tabIndex={-1}
+    >
       {/* The sheet. A tap flips the chrome, the library readers' habit — seeking is not offered
           here at all (no `onSeekBeat`): during a take the line is the scorer's, not a handle.
           The one exception is measure picking, where the tap IS the answer to the question in the

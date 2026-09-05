@@ -409,15 +409,12 @@ accountScope.register({
     });
     void hydrateLessonsFromMirror();
   },
-  // A username change. The mirror file is named after its owner, and rename() does
-  // NOT reload the stores, so without this `mirrorOwner` keeps pointing at the old
-  // name: the sign-out purge then deletes the file for a name nothing writes any
-  // more and leaves the live one behind — and the next holder of that username
-  // hydrates a term of somebody else's lesson transcripts. Lessons have no server
-  // copy, so this file is the only one there is.
+  // The mirror file is named after the owner too, so a rename that only moved the
+  // localStorage keys orphaned it under the old name — out of reach of the app, of
+  // the sign-out purge and of account deletion, i.e. unerasable.
   rename: (from, to) => {
-    void renameLessonsMirror(from, to);
-    mirrorOwner = to;
+    renameLessonsMirror(from, to);
+    if (mirrorOwner === from) mirrorOwner = to;
   },
 });
 

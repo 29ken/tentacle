@@ -151,6 +151,78 @@ these five are what a deploy would actually change.
       /v1/score/notes` with a small MusicXML still returns its note list (200);
       `GET /v1/health` keeps answering in its usual few ms *while* a ~5 MB .mxl is
       being read on `/v1/score/notes` (was: the loop stalled for the whole inflate).
+- [ ] **Analyze: clamp the decoded sample rate + time-bound ffmpeg** (branch
+      `karaoke`, commit "karaoke: clamp ffprobe rate and time-bound decode",
+      2026-09-05 audit) — API image only, no stack or migration. A small AAC/M4A
+      whose container declares a huge sampling frequency (AAC's explicit-rate field
+      is 24 bits, up to ~16 MHz) reached the ffmpeg tier — libsndfile can't open
+      M4A — and `-ar <declared>` asked ffmpeg to resample the whole take to it:
+      16 MHz × 600 s × 4 B ≈ 38 GB of raw PCM buffered in the process → OOM of the
+      whole API from one unauthenticated `POST /analyze`. The probed rate is now
+      pinned to 8 kHz–192 kHz (else 48 k), and the decode carries a 60 s timeout so
+      a wedged input can't hold a heavy-pool worker. No change for real takes.
+      *Verify:* `GET /v1/health` sha matches this commit or later; a normal
+      `POST /v1/analyze` still returns a score, and the task's memory stays flat
+      (no multi-GB spike) under an M4A whose declared rate is absurd.
+- [ ] **Notes: bound ornament realization before the span check** (branch
+      `karaoke`, commit "karaoke: reject oversized ornaments before realizing",
+      2026-09-05 audit) — API image only, no stack or migration. `?ornaments=true`
+      realizes trills/turns via music21, which builds duration/quarterLength Note
+      objects — so a catalog score (PDMX/TheSession) with a trill on a note of huge
+      quarterLength, or a near-zero MetronomeMark, allocated billions of objects
+      before the end-of-parse span check could reject it → OOM. The parse now rejects
+      an out-of-range note timing at the top of the note loop (before realizing),
+      clamps the pacing tempo to 20–400 bpm, and caps one ornament at 512 notes. No
+      change to a real score's note stream; grading is unaffected (it never realizes).
+      *Verify:* `GET /v1/health` sha matches this commit or later; a normal
+      `GET /v1/scores/<piece with a trill>/notes?ornaments=true` still spells the
+      trill out, and a crafted score with a giant-duration trill returns 400
+      ("couldn't read that score") fast instead of spiking memory.
+
+- [ ] **Imported scores get a note timeline** (branch `library`, commit
+      "library: serve notes for a score kept off disk", 2026-09-05 audit N079) — API
+      image only, no stack or migration. `GET /library/user/{ext_id}/notes` always
+      404'd: the handler needs `provider.musicxml_path()`, and the `user` provider
+      keeps its scores in Postgres, so it returns None for every import. Play-along,
+      live grading, the Listen part picker and the practice-this-bar drill all read
+      that route, so an imported or teacher-assigned MusicXML rendered fine and was
+      unplayable. It now falls back to `provider.musicxml()` through a temp file, the
+      way `POST /score/notes` already does with an upload.
+      *Verify:* import a MusicXML (`POST /v1/library/import`), then
+      `GET /v1/library/user/<ext_id>/notes` → **200** with a populated `notes` array
+      and a non-empty `parts` (today: 404 `score file not found`); catalogue scores
+      (`/v1/library/pdmx/<id>/notes`) are unchanged.
+
+- [ ] **Scan upload no longer blocks the event loop** (branch `library`, commit
+      "library: store a scan off the event loop", 2026-09-05 audit N076) — API image
+      only, no stack or migration. `PUT /library/scans/{scan_id}` is `async def` (it
+      must be, for `request.stream()`), and after the streamed read it did the Aurora
+      pool checkout, the usage query, boto3's synchronous `put_object` of the whole
+      body and the commit ON the loop — so one 100 MB scan sync froze every other
+      request on the task for seconds, and up to `POOL_TIMEOUT` (90 s) on a cold DB.
+      That work now runs via `run_in_threadpool`. No API change; the same 413/503
+      responses come back the same way.
+      *Verify:* `GET /v1/health` sha matches this commit or later, and it keeps
+      answering in its usual few ms *while* a large scan is being PUT to
+      `/v1/library/scans/<id>` (was: the loop stalled for the whole upload); a normal
+      scan sync from the app still returns `{"scan_id":…,"bytes":…}`.
+
+- [ ] **OAuth links only to a VERIFIED email** (branch `account-security`, commit
+      "account-security: link OAuth only to verified accounts", 2026-09-04 audit
+      N158) — API image only, no stack or migration. `/oauth/google` and
+      `/oauth/firebase` linked a provider identity to any existing row with a
+      matching email. `/register` deliberately does not reserve an email for an
+      unverified account, so anyone could POST a victim's address with a password
+      of their own choosing and wait: the victim's first Google/Firebase sign-in
+      linked their identity to that row, handing over the session, classroom
+      memberships, student model and practice backup. Both link steps now require
+      `email_verified = 1`; an unverified squatter row is left alone and the
+      provider identity gets a fresh account. Latent today (`/oauth/google` is 503
+      without `TENTACLE_GOOGLE_CLIENT_IDS`, and Firebase accounts pre-dating the
+      cut-over are the exposure), but it is a takeover, not a nuisance.
+      *Verify:* `GET /v1/health` sha matches this commit or later; a legitimate
+      pre-Firebase account with a VERIFIED email still links on
+      `POST /v1/community/oauth/firebase` (same username back, not a new one).
 
 - [ ] **Lesson job errors stop echoing raw exception text** (branch `studio`,
       commit "studio: stop lesson errors echoing raw exceptions", 2026-09-05 audit)
