@@ -748,6 +748,9 @@ def test_ingest_updates_model_and_recommends(client):
 
     history = client.get("/student/skills/intonation/history", headers=auth).json()
     assert len(history["points"]) == 2
+    # Scoped in SQL, not filtered in Python — the route used to read every skill's
+    # whole series and keep one. A skill with no observations still answers empty.
+    assert client.get("/student/skills/shifting/history", headers=auth).json()["points"] == []
 
 
 def test_duration_only_studio_session_counts_time_not_skills(client):

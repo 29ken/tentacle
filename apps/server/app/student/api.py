@@ -343,7 +343,7 @@ def get_skill_history(
     conn: db_pg.Conn = Depends(get_db),
 ):
     return {"skill_id": skill_id,
-            "points": store.skill_history(conn, user["id"]).get(skill_id, [])}
+            "points": store.skill_history(conn, user["id"], skill_id=skill_id).get(skill_id, [])}
 
 
 @router.get("/sessions")

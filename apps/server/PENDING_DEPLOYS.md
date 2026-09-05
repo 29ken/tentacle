@@ -176,6 +176,16 @@ these five are what a deploy would actually change.
       "request body too large" (today: 422 after the whole body is parsed); an
       ordinary session POST is unchanged (**201**).
 
+- [ ] **Student-model: one skill's history reads one skill's rows**
+      (branch `student-model`) — API image only, no stack or migration.
+      `GET /student/skills/{id}/history` pulled the caller's ENTIRE
+      `student_skill_history` table — every skill, no window — built the full dict
+      and then kept one series of ~15. Now scoped in the WHERE clause, on the
+      index that already exists. Same response shape.
+      *Verify:* a signed-in `GET /v1/student/skills/intonation/history` returns the
+      same `points` array as today, and `.../shifting/history` (a skill with no
+      observations) returns `{"skill_id":"shifting","points":[]}`.
+
 ### Can't tell from git — confirm, don't guess
 
 Stacks, migrations and task config leave no trace in the image's commit history.
