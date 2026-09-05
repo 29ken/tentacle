@@ -654,6 +654,19 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       the rest **429** (was: all 200 of them 401); the right password then still
       signs in once the window passes, and a first correct password never counts.
 
+- [ ] **A block closes the studio too** (branch `community`, commit "community:
+      shut a blocked visitor out of the studio", 2026-08-25 audit P078) — API image
+      only, no stack or migration. `_can_view_studio` returned True for
+      `visibility='public'` without consulting the block list, so someone you had
+      blocked could still browse to your room in `/studios/live`, join it, sit on
+      the roster and post comments — the one surface where a block was not
+      symmetric. The check now runs before visibility, so it closes the public room
+      in both directions; `friends`/`private` rooms are unaffected.
+      *Verify:* with anna blocking ben, a signed-in `POST
+      /v1/community/studios/anna/join` as ben → **403** (today: 200 while anna's
+      room is public), `GET /v1/community/studios/live` as ben omits anna, and
+      after `DELETE /v1/community/users/ben/block` the join is **200** again.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **About to work the list?** Re-derive it first — `curl /v1/health` for the sha,

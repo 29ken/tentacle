@@ -1732,6 +1732,29 @@ def test_join_occupants_and_comment_flow(client):
     assert owner_state["occupants"][0]["current_tool"] == "Scales"
 
 
+def test_a_block_closes_the_public_studio_both_ways(client):
+    """A block is symmetric everywhere else; the public studio used to be the room
+    where the two still met — a blocked visitor could browse in, sit on the roster
+    and comment."""
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+    client.post("/community/me/studio/open", json={"visibility": "public"}, headers=auth_a)
+    assert client.post("/community/studios/anna/join", headers=auth_b).status_code == 200
+    assert client.put("/community/users/ben/block", headers=auth_a).status_code == 200
+    assert client.get("/community/studios/live", headers=auth_b).json()["studios"] == []
+    assert client.post("/community/studios/anna/join", headers=auth_b).status_code == 403
+    assert client.post("/community/studios/anna/heartbeat", headers=auth_b).status_code == 403
+    assert client.post(
+        "/community/studios/anna/comments", json={"text": "hi"}, headers=auth_b
+    ).status_code == 403
+    # …and the other way round: ben's own public room is shut to the blocker too.
+    client.post("/community/me/studio/open", json={"visibility": "public"}, headers=auth_b)
+    assert client.post("/community/studios/ben/join", headers=auth_a).status_code == 403
+    # Unblocking reopens both.
+    assert client.delete("/community/users/ben/block", headers=auth_a).status_code == 200
+    assert client.post("/community/studios/ben/join", headers=auth_a).status_code == 200
+
+
 def test_close_studio_ends_live(client):
     auth_a, _ = register(client, "anna")
     auth_b, _ = register(client, "ben")

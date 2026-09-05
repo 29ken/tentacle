@@ -1255,6 +1255,12 @@ def _can_view_studio(
 ) -> bool:
     if viewer_row is not None and viewer_row["id"] == owner_id:
         return True
+    # A block is symmetric everywhere else (posts, comments, follows), and a studio
+    # is the one room where the two would otherwise still meet: "public" used to let
+    # a blocked visitor walk in, sit on the roster and comment. Checked before
+    # visibility so it closes the public room too.
+    if viewer_row is not None and _is_blocked(conn, owner_id, viewer_row["id"]):
+        return False
     if visibility == "public":
         return True
     if visibility == "friends":
