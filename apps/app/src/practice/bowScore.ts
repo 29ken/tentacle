@@ -98,6 +98,121 @@ export const HOP_S = 1024 / 48000;
 // gate whenever the player happened to bow during its listening window.
 export const BOW_RMS_MIN = 0.005;
 
+// ── mic calibration (input level) ────────────────────────────────────────────────
+// The gate above is absolute, and so is the worklet's RMS_MIN under it, so how
+// loudly the player happens to be captured decides how much of their bowing is
+// graded at all. That is not a small effect and it does NOT wash out in the score:
+// replaying the 18 labelled takes 24 dB quieter (scripts/bowcheck-replay.mjs --gain)
+// moves the FAULTS, not the anchors —
+//
+//     bounce_A  41 -> 82     bulge_A  69 -> 93.5     fade_A  73 -> 87
+//     scratch_A 18 -> 40     clean_A  98 -> 99       warmup_A 97 -> 100
+//
+// — because a fault lives in the QUIET part of the envelope (a bounce's dropouts, a
+// swell's fade, the thin end of a scratchy stroke), and those are exactly the frames
+// a quiet capture pushes under the gate, where they are dropped from grading rather
+// than counted against the player. So a quiet mic doesn't score harshly, it scores
+// GENEROUSLY: it grades the loud half of the bowing and calls the rest silence.
+//
+// The fix is to normalise the SIGNAL, not to chase the thresholds. Every strand is
+// scale-invariant by construction — clarity is a normalised autocorrelation, evenness
+// is a coefficient of variation, continuity is a reversal RATE against a hysteresis
+// that is itself a fraction of the window mean — so multiplying the input by one
+// constant provably changes no grade. It only moves the operating point off the
+// absolute floors. Chasing thresholds cannot work: the usable band is bounded below
+// by the worklet's RMS_MIN (0.004, under which clarity reads 0 = broken sound) and
+// above by this gate, i.e. ~6 dB, against a 15-20 dB spread between players.
+//
+// This is NOT the room calibration that was removed (see THE GATE above), and the
+// difference is the whole point. That measured SILENCE, whose level in a quiet room
+// is always the same number — a constant wearing a measurement's clothes. This
+// measures the PLAYER, and players differ by 15-20 dB: Ken's phone puts his loudest
+// quarter of frames 3-5 dB over the gate where these takes sit at 19-26 dB.
+//
+// It is also NOT automatic gain control. AGC is time-varying, and continuously
+// flattening the loudness envelope would erase the swell-and-fade that evenness
+// exists to catch. This is ONE scalar, chosen before grading starts and held for the
+// whole take.
+
+/** Where the calibration recordings sit: median loudest-quartile rms over their
+ *  first CAL_WINDOW_S, i.e. ~26 dB over the gate. Aiming a player here puts them
+ *  in the band every constant above was tuned against. */
+export const CAL_TARGET_RMS = 0.1;
+/** Observation length. Long enough that a player who starts bowing a second or two
+ *  after tapping Start still fills the loud quartile with real bowing. */
+export const CAL_WINDOW_S = 4.0;
+export const CAL_FRAMES = Math.round(CAL_WINDOW_S / HOP_S);
+/** The window must hold a bow that stands this far over its own floor before it is
+ *  allowed to set a gain. Without it the estimator is a foot-gun: onescratch_A's
+ *  first 4 s is nearly all silence (loud quartile only 2 dB over the gate, 13 dB
+ *  over its floor, where every other take reads 32-43 dB), so a fixed-length window
+ *  would have "measured" that player as 16x too quiet and amplified the room.
+ *  Failing this returns null — keep listening — which is today's behaviour, so the
+ *  estimator's failure mode is "no change", never a wrong gain.
+ *
+ *  KNOWN LIMIT, deliberately not engineered around: the room floor comes from the
+ *  quiet tenth of the SAME rolling window, so a player who starts bowing within
+ *  ~0.3 s of tapping Start never gives it a quiet tenth, and it will decline to
+ *  measure for that take. That is safe (ungained = today) and self-correcting (the
+ *  next take almost certainly has a lead-in), and the on-screen `gain x1.0` on a
+ *  first take is the tell. It is left alone because the measured evidence says the
+ *  lead-in is real — every one of the 18 takes has 1.8-2.8 s of it, and Ken's phone
+ *  reads 0% sounding for the first 3-4 s. Building a cleverer estimator against a
+ *  scenario nothing has observed is how the room calibration got built and cut. */
+export const CAL_MIN_SNR = 10; // 20 dB
+/** Ceiling: after the gain, the room floor must still sit this far under the gate,
+ *  or amplified silence would read as sounding — and silence has no periodic pitch,
+ *  so it would be graded as broken sound, i.e. scored as a scratch. In a quiet room
+ *  this never binds (it is the signal that limits the gain); it exists so a noisy
+ *  room degrades to a smaller gain instead of to a wrong score. */
+export const CAL_NOISE_MARGIN = 2; // 6 dB
+export const CAL_MAX_GAIN = 32; // 30 dB — past this we would be amplifying nothing
+/** Under this input level the mic heard essentially nothing (covered, denied, dead);
+ *  no gain can rescue it and pretending otherwise amplifies the noise floor. */
+export const CAL_MIN_LEVEL = 5e-4;
+
+export interface MicCalibration {
+  /** Absolute linear gain to apply to the input (1 = leave the signal alone). */
+  gain: number;
+  /** Input-referred level of the player's bowing (loudest quartile). */
+  bowLevel: number;
+  /** Input-referred level of the room between strokes (10th percentile). */
+  roomLevel: number;
+  /** The room floor, not the bow level, set the gain — the room is loud enough (or
+   *  the mic far enough) that lifting the player all the way would lift the room
+   *  over the gate too. Worth surfacing: it means "move closer / quieter room". */
+  roomLimited: boolean;
+}
+
+/**
+ * Pick the input gain for this mic, this room and this player from a window of raw
+ * rms frames — or return null when the window hasn't shown a bow yet.
+ *
+ * `rms` are frames as CAPTURED, i.e. already multiplied by `currentGain`; the
+ * returned gain is absolute, so it can be handed straight to usePitch.setInputGain.
+ */
+export function calibrateMic(rms: number[], currentGain = 1): MicCalibration | null {
+  if (rms.length < CAL_FRAMES) return null;
+  const win = rms.slice(-CAL_FRAMES);
+  const asc = [...win].sort((a, b) => a - b);
+  const room = asc[Math.floor(0.1 * asc.length)];
+  const bow = mean(asc.slice(-Math.max(1, asc.length >> 2)));
+  // Nothing conclusive in this window: no bow yet, or no mic. Both mean "wait".
+  if (!(bow > 0) || bow < CAL_MIN_SNR * room) return null;
+  const bowLevel = bow / currentGain;
+  const roomLevel = room / currentGain;
+  if (bowLevel < CAL_MIN_LEVEL) return null;
+  const bySignal = CAL_TARGET_RMS / bowLevel;
+  // roomLevel can be a true zero on a digitally silent capture; Infinity is correct
+  // there (the room places no limit at all) and Math.min handles it.
+  const byNoise = BOW_RMS_MIN / CAL_NOISE_MARGIN / roomLevel;
+  const wanted = Math.min(bySignal, byNoise);
+  // Never below 1: a player who is already loud enough is already in the calibrated
+  // band, and attenuating them would only move them back toward the floor.
+  const gain = Math.min(CAL_MAX_GAIN, Math.max(1, wanted));
+  return { gain, bowLevel, roomLevel, roomLimited: byNoise < bySignal && gain > 1 };
+}
+
 // ── cleanliness ──────────────────────────────────────────────────────────────────
 // Mean-clarity ramp (unchanged; calibrated on minuet.wav, reconfirmed on the takes).
 export const CLARITY_FLOOR = 0.7;
