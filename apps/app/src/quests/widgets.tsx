@@ -7,7 +7,7 @@
  */
 import { useEffect, useState } from "react";
 import { dayOf, streakDays, type PracticeRun } from "../state/history.ts";
-import { QUEST_GLIMMERS, levelFromXp, type Glyph, type QuestProgress } from "../state/quests.ts";
+import { levelFromXp, type Glyph } from "../state/quests.ts";
 import { TIER_GLIMMERS, type AchievementDef, type AchievementProgress } from "../state/achievements.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useHistory } from "../state/useHistory.ts";
@@ -483,38 +483,6 @@ export function LevelRing({ xp, size = 76 }: { xp: number; size?: number }) {
         {level}
       </span>
     </div>
-  );
-}
-
-/* ------------------------------------------------------- quest card ------ */
-
-export function QuestCard({ q }: { q: QuestProgress }) {
-  const pct = Math.round((q.progress / q.def.target) * 100);
-  return (
-    <li className={["quest-card", q.done ? "quest-done" : ""].join(" ")}>
-      <span className="quest-glyph" aria-hidden="true">
-        {q.done ? (
-          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className="quest-check">
-            <path d="M4 10.5l4 4 8-9" />
-          </svg>
-        ) : (
-          <GlyphIcon glyph={q.def.glyph} />
-        )}
-      </span>
-      <span className="quest-text">
-        <span className="quest-title">{q.def.title}</span>
-        <span className="quest-blurb">{q.def.blurb}</span>
-        <span className="quest-bar" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
-          <i style={{ width: `${pct}%` }} />
-        </span>
-      </span>
-      <span className="quest-meta mono">
-        {q.progress}/{q.def.target}
-        <em>
-          +{q.def.xp} XP · ✦{QUEST_GLIMMERS}
-        </em>
-      </span>
-    </li>
   );
 }
 
