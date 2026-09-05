@@ -215,6 +215,21 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
       well below 90. On a steady take, `notes[].timing_ms_off` stays within ±50 and
       `rhythm_score` is unchanged from today's.
 
+- [ ] **`/score/notes` guards run in the right order** (branch `karaoke`, commit
+      "karaoke: rate-limit /score/notes before it reads", 2026-09-05 audit) — API
+      image only, no stack or migration. The handler read the upload and scanned it
+      for XML entities BEFORE the per-IP limiter, and did both in the coroutine
+      body — so an anonymous ~40 KB .mxl declaring tens of MB inflated on the uvicorn
+      event loop, and a flood past the 60/h budget still paid full CPU for every
+      request before returning 429. A few dozen requests a second could pin the loop
+      and stall `/health`, community, classrooms and lesson polling for everyone. The
+      limiter now runs first, and the read + entity scan moved into the bounded heavy
+      pool under the 90 s timeout, like the parse they precede. No API change.
+      *Verify:* `GET /v1/health` sha matches this commit or later, and `POST
+      /v1/score/notes` with a small MusicXML still returns its note list (200);
+      `GET /v1/health` keeps answering in its usual few ms *while* a ~5 MB .mxl is
+      being read on `/v1/score/notes` (was: the loop stalled for the whole inflate).
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **Merging a PR that touches `apps/server/` or `infra/aws/`?** Add one line to
