@@ -13,6 +13,24 @@ describe("libraryKeysToPurge", () => {
     expect(swept).toHaveLength(5);
   });
 
+  it("spares a mark document the account never acknowledged", () => {
+    // The sweep is justified by "the account has a copy and restores it on the next
+    // sign-in". For a push that never landed that is simply untrue, and this used to be
+    // the thing that destroyed the only copy — see annot/markPending.ts.
+    const unsynced = (_owner: string | null, scoreId: string) => scoreId === "unsent";
+    expect(
+      libraryKeysToPurge(
+        [
+          "tentacle.imports",
+          "tentacle.marks.unsent",
+          "tentacle.marks.unsent::u:ken",
+          "tentacle.marks.backedup::u:ken",
+        ],
+        unsynced,
+      ),
+    ).toEqual(["tentacle.imports", "tentacle.marks.backedup::u:ken"]);
+  });
+
   it("leaves account-scoped and unrelated keys for accountScope to manage", () => {
     // These die with the account (SCOPED_BASES) or belong to other subsystems —
     // sweeping them here would double-delete or take out live device prefs.

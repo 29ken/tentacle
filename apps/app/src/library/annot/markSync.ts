@@ -19,6 +19,12 @@
  * closed and re-opened. Coming back to the app is exactly the moment the other device's work is
  * waiting, and it costs one request. See `useAnnot.refresh`.
  *
+ * A PUSH THAT NEVER LANDED IS REMEMBERED (markPending.ts). Everything here fails soft, which
+ * is right for a local-first feature — but sign-out then erases the device's copy on the
+ * grounds that the account has a backup, and for a document the account never took that was
+ * simply untrue. So a queued document is listed as unsynced until the server acknowledges it,
+ * and the purges skip whatever is still listed.
+ *
  * PULLING IS MERGED INTO THE LIVE DOCUMENT, never assigned over it. The fetch resolves
  * some hundreds of ms after the score opens, by which time the player may already be
  * mid-stroke; replacing the document then would throw that stroke away. Merging into
@@ -29,6 +35,7 @@
 import { MarksConflict, fetchMarks, pushMarks } from "../../api/marks.ts";
 import { createSaver, parseDoc, serializeDoc, type Saver } from "./markDoc.ts";
 import { mergeDocs } from "./markMerge.ts";
+import { clearPending, notePending } from "./markPending.ts";
 import type { MarkDoc } from "./types.ts";
 
 export interface MarkSync {
@@ -103,7 +110,10 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
   const upload = async ({ doc, owner: mine }: Queued): Promise<void> => {
     if (owner() !== mine) return; // queued by an account that is no longer the one signed in
     try {
-      await pushMarks(doc.scoreId, serializeDoc(doc), doc.rev);
+      // Only a `true` here means the account HAS it. Offline, signed out, a 413 over the
+      // server's size cap and a 503 from an unconfigured marks db all come back false, and
+      // the document stays listed as unsynced so the sign-out purge leaves it alone.
+      if (await pushMarks(doc.scoreId, serializeDoc(doc), doc.rev)) clearPending(mine, doc.scoreId);
     } catch (e) {
       if (!(e instanceof MarksConflict)) return; // soft failure — the next push retries
       if (e.doc === null) return;
@@ -116,7 +126,8 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
       const merged = current();
       if (merged.scoreId !== doc.scoreId) return;
       try {
-        await pushMarks(merged.scoreId, serializeDoc(merged), merged.rev);
+        if (await pushMarks(merged.scoreId, serializeDoc(merged), merged.rev))
+          clearPending(mine, merged.scoreId);
       } catch {
         /* still contended — the document is on disk; the next open reconciles it */
       }
@@ -124,6 +135,13 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
   };
 
   const pusher: Saver<Queued> = createSaver(upload, deps.delayMs);
+
+  /** Queue an upload AND record that the account is behind, so a sign-out that beats the
+   *  debounce (or a push that never lands) can't take the only copy with it. */
+  const pushQueue = (item: Queued): void => {
+    notePending(item.owner, item.doc.scoreId);
+    pusher.queue(item);
+  };
 
   /**
    * The pull already running, if any, with the score it is for.
@@ -142,20 +160,34 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
    */
   let running: { scoreId: string; owner: string | null; done: Promise<void> } | null = null;
 
+  /**
+   * The account holds nothing for this score, so the device's copy is the ONLY copy.
+   *
+   * This used to be the early return — which meant the one case where the local document
+   * is irreplaceable was the one case that never pushed it. It waited for an edit instead,
+   * and if none came before sign-out (which erases the device's copy) the markings were
+   * gone for good. Sending it now costs one request that was already going to happen.
+   */
+  const pushLocal = (scoreId: string, mine: string | null): void => {
+    const local = current();
+    if (local.scoreId !== scoreId) return;
+    if (local.marks.length || local.deleted?.length) pushQueue({ doc: local, owner: mine });
+  };
+
   const runPull = async (scoreId: string, mine: string | null): Promise<void> => {
     const remote = await fetchMarks(scoreId);
-    if (!remote) return;
     // The reader may have moved on — or the account changed — while this was in flight.
     if (openScoreId() !== scoreId || owner() !== mine) return;
+    if (!remote) return pushLocal(scoreId, mine);
     const doc = parseDoc(scoreId, remote.doc);
-    if (!doc.marks.length && !doc.deleted?.length) return; // nothing to fold in
+    if (!doc.marks.length && !doc.deleted?.length) return pushLocal(scoreId, mine);
     const before = current();
     merge((d) => mergeDocs(d, doc));
     const after = current();
     // The merge is a no-op when the account had nothing this device lacks. When it
     // DID change things, the union may also contain marks the account has never seen
     // (drawn here while offline), so push it back rather than waiting for an edit.
-    if (after !== before) pusher.queue({ doc: after, owner: mine });
+    if (after !== before) pushQueue({ doc: after, owner: mine });
   };
 
   return {
@@ -168,7 +200,7 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
       running = { scoreId, owner: mine, done };
       return done;
     },
-    queue: (doc) => pusher.queue({ doc, owner: owner() }),
+    queue: (doc) => pushQueue({ doc, owner: owner() }),
     flush: () => pusher.flush(),
     drop: () => pusher.drop(),
   };
