@@ -24,7 +24,7 @@ import { pushMarks } from "../api/marks.ts";
 import { accountScope } from "../state/accountScope.ts";
 import { useLibraryFolders } from "../state/useLibraryFolders.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
-import { useReaderPrefs } from "../state/useReaderPrefs.ts";
+import { useReaderPrefs, WARM_TINT } from "../state/useReaderPrefs.ts";
 import {
   addMark,
   canRedo,
@@ -7414,7 +7414,7 @@ const warmOverlayStyle: CSSProperties = {
   inset: 0,
   zIndex: 1001,
   pointerEvents: "none",
-  background: "#ffe7bf",
+  background: WARM_TINT,
   mixBlendMode: "multiply",
 };
 

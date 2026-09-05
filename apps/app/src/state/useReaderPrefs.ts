@@ -42,6 +42,15 @@ import { create } from "zustand";
  *    Anything but `slide` makes the reader drive the finger's turn by hand instead of leaving it to
  *    native scroll-snap, because a native turn offers no release to act on — see `handTurn`.
  */
+/**
+ * The warm-paper tint: ONE amber layer over the pages with `mix-blend-mode: multiply`
+ * (`warmOverlayStyle`, mounted by all three readers), so what the screen shows is
+ * `paper x WARM / 255` per channel -- black notation stays black and only the white ground
+ * shifts. Defined here, beside the pref that switches it on, rather than three times over in
+ * the readers, because anything that has to UNDO the tint has to agree with it exactly.
+ */
+export const WARM_TINT = "#ffe7bf";
+
 export type SpreadMode = "auto" | "single";
 export type PageAnim = "slide" | "book" | "instant";
 
