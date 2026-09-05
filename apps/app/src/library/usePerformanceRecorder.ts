@@ -13,6 +13,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getMicStream } from "../audio/mic.ts";
+import { useOwnsMic } from "../audio/micOwners.ts";
 
 export type RecorderStatus = "idle" | "recording" | "error";
 
@@ -51,6 +52,9 @@ export interface PerformanceRecorder {
 
 export function usePerformanceRecorder(): PerformanceRecorder {
   const [status, setStatus] = useState<RecorderStatus>("idle");
+  // A take in progress owns the mic — the studio's loudness monitor must not open one
+  // beside it and put a second session on the same device mid-recording.
+  useOwnsMic(status === "recording");
   const [elapsedS, setElapsedS] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
