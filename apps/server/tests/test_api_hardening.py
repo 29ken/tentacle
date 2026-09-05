@@ -7,6 +7,7 @@ come back as 400s with a usable message — never a 500 echoing internals.
 """
 
 import io
+import threading
 
 from fastapi.testclient import TestClient
 
@@ -117,6 +118,36 @@ def test_score_notes_upload_is_rate_limited(monkeypatch):
         resp = client.post("/score/notes", files={"score": ("s.musicxml", io.BytesIO(_VALID_SCORE))})
         assert resp.status_code == 429
         assert "try again" in resp.json()["detail"].lower()
+
+
+def test_score_notes_reads_the_upload_after_the_limit_and_off_the_loop(monkeypatch):
+    """Order matters as much as the guards themselves.
+
+    Reading the upload means inflating an .mxl in full to scan it for entities, so a
+    40 KB body can ask for tens of MB of CPU. Done before the limiter, a flood past
+    the budget still costs that per request and merely ends in a 429; done in the
+    coroutine body, it burns the event loop and stalls every other route. So: the
+    refused request must never reach the reader, and the admitted one must do its
+    reading on a heavy-pool worker.
+    """
+    seen: list[str] = []
+    real_read = main._read_upload
+
+    def read_upload(up, max_mb, what):
+        seen.append(threading.current_thread().name)
+        return real_read(up, max_mb, what)
+
+    monkeypatch.setattr(main, "_read_upload", read_upload)
+    monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 1)
+    monkeypatch.setattr(main, "_rate_hits", {})
+    def files():
+        return {"score": ("s.musicxml", io.BytesIO(_VALID_SCORE))}
+
+    with _client() as client:
+        assert client.post("/score/notes", files=files()).status_code == 200
+        assert client.post("/score/notes", files=files()).status_code == 429
+    assert len(seen) == 1, "the 429'd upload was read before it was refused"
+    assert seen[0].startswith(main._HEAVY_POOL._thread_name_prefix)
 
 
 def test_cors_default_is_a_safe_allowlist_not_wildcard(monkeypatch):

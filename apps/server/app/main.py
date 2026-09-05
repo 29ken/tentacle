@@ -455,19 +455,25 @@ async def score_notes_from_upload(
     Listen preview (default: the soloist).
 
     Unauthenticated and CPU-bound (music21 parse), so it carries the same two guards
-    /analyze does: the per-IP hourly rate limit, and the bounded heavy pool (503 past
-    the timeout) so a burst of uploads can't oversubscribe every core. This was the
-    one music21-parse upload route with neither.
+    /analyze does, in the same order: the per-IP hourly rate limit FIRST — before a
+    byte of the upload is touched, so a flood is shed instead of paid for — then the
+    bounded heavy pool (503 past the timeout) so a burst of uploads can't
+    oversubscribe every core. This was the one music21-parse upload route with
+    neither.
     """
-    data = _read_upload(score, MAX_SCORE_MB, "score")
-    _check_score_payload(data)
     _check_rate_limit(request)
-    suffix = Path(score.filename or "").suffix or ".musicxml"
-    fd, tmp = tempfile.mkstemp(suffix=suffix)
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
 
     def _work() -> dict:
+        # Reading and vetting the upload belongs HERE, not in the coroutine body:
+        # both block, and an .mxl is inflated in full to scan it (a 40 KB body can
+        # declare tens of MB), which on the event loop stalls every other request
+        # in the process. On the pool it's bounded and timed out like the parse.
+        data = _read_upload(score, MAX_SCORE_MB, "score")
+        _check_score_payload(data)
+        suffix = Path(score.filename or "").suffix or ".musicxml"
+        fd, tmp = tempfile.mkstemp(suffix=suffix)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
         try:
             parts = list_parts(tmp)
             part_index = (
