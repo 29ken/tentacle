@@ -682,7 +682,8 @@ export function PlayAlong({
       live={live}
       title={title}
       // "6 better than your last go" — the part of the result a beginner can
-      // act on, since the absolute score is 80% intonation and barely moves.
+      // act on, since the absolute score docks every shaky note twice (pitch and
+      // completeness) and barely moves.
       improvement={
         loggedRun && live.overall != null
           ? improvement(live.overall, runs, loggedRun.key, loggedRun.id)
