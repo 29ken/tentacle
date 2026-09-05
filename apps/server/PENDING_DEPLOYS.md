@@ -377,6 +377,27 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       `GET .../submissions/{run_id}/audio` as the teacher → **404** (was **200**);
       the same class's `/grades` still shows the score.
 
+- [ ] **The last three open/over-broad community reads are closed** (branch
+      `community`, commit "community: close the last open community reads",
+      2026-09-04 audit N075/N077, N145, N146) — API image only, no stack or
+      migration. Commit 5d6835fd made profiles, search and the boards sign-in-only;
+      three reads it did not reach:
+      (a) `GET /community/users/{u}/repertoire` had **no auth dependency at all** —
+      the pieces a named child is practising, with the client-supplied
+      `musicxml_url`s, served to the open internet, and 404-for-an-unknown-handle
+      made it a username oracle. Now `Depends(current_user)`, like `get_profile`.
+      (b) `GET /community/users?q=` did not escape LIKE wildcards, so `q=%` returned
+      the first 50 age-gated accounts ordered by username — the directory the
+      route's own docstring exists to forbid. `%`/`_`/`\` are now escaped with
+      `ESCAPE '\'`.
+      (c) `GET /community/studios/live` was anonymous and ran 1-2 extra queries per
+      live room on a POOL_MAX=6 pool. Now `Depends(current_user)` (the app only ever
+      calls it with a token, and behind a disabled flag). **The per-row query
+      fan-out is NOT fixed** — batching it is still open.
+      *Verify:* unauthenticated `GET /v1/community/users/anna/repertoire` → **401**
+      (was 200 or 404); signed-in `GET /v1/community/users?q=%25` → `{"users":[]}`;
+      unauthenticated `GET /v1/community/studios/live` → **401**.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **About to work the list?** Re-derive it first — `curl /v1/health` for the sha,

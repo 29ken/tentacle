@@ -536,7 +536,9 @@ def test_google_sign_in_creates_then_reuses_account(client, google):
     assert r2.status_code == 200, r2.text
     assert r2.json()["user"]["username"] == "anna"
     assert r2.json()["token"] != first_token
-    assert client.get("/community/users/anna/repertoire").status_code == 200
+    assert client.get(
+        "/community/users/anna/repertoire", headers={"Authorization": f"Bearer {first_token}"}
+    ).status_code == 200
 
 
 def test_google_sign_in_unverified_email_rejected(client, google):
@@ -1372,22 +1374,22 @@ def _piece(ext_id="123", title="Gavotte"):
 
 def test_repertoire_add_list_remove(client):
     auth, _ = register(client, "anna")
-    assert client.get("/community/users/anna/repertoire").json()["repertoire"] == []
+    assert client.get("/community/users/anna/repertoire", headers=auth).json()["repertoire"] == []
 
     item = client.post("/community/me/repertoire", json=_piece(), headers=auth).json()
     assert item["title"] == "Gavotte"
     assert item["source"] == "pdmx"
 
-    rep = client.get("/community/users/anna/repertoire").json()["repertoire"]
+    rep = client.get("/community/users/anna/repertoire", headers=auth).json()["repertoire"]
     assert [r["ext_id"] for r in rep] == ["123"]
 
     # Re-saving the same piece is a no-op (no duplicate, same id).
     again = client.post("/community/me/repertoire", json=_piece(), headers=auth).json()
     assert again["id"] == item["id"]
-    assert len(client.get("/community/users/anna/repertoire").json()["repertoire"]) == 1
+    assert len(client.get("/community/users/anna/repertoire", headers=auth).json()["repertoire"]) == 1
 
     assert client.delete(f"/community/me/repertoire/{item['id']}", headers=auth).status_code == 200
-    assert client.get("/community/users/anna/repertoire").json()["repertoire"] == []
+    assert client.get("/community/users/anna/repertoire", headers=auth).json()["repertoire"] == []
 
 
 def test_repertoire_requires_auth_and_ownership(client):
