@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { emptyGacha, spentOnDraws, useGacha } from "./gacha.ts";
+import { dialDebt, emptyGacha, spentOnDraws, useGacha } from "./gacha.ts";
 import { MULTI, MULTI_COST, PULL_COST, useGlimmers } from "./glimmers.ts";
 import { currentGlimmers } from "./useGlimmerBalance.ts";
 import { drawRun } from "./useHatchery.ts";
@@ -30,7 +30,7 @@ describe("the purse the door reads", () => {
   });
 
   it("bills a duplicate exactly like any other draw", () => {
-    purse(10_000);
+    useGacha.setState({ ...emptyGacha(), earnedHigh: 10_000 });
     // drain the Crest so repeats become possible, then keep going
     drawRun("crest", 40);
     const before = useGacha.getState().draws.length;
@@ -90,7 +90,8 @@ describe("drawing", () => {
   });
 
   it("stamps every record with the day and the price in force", () => {
-    purse(1000);
+    // a REAL purse, so the receipt is the real one
+    useGacha.setState({ ...emptyGacha(), earnedHigh: 1000 });
     drawRun("crest", 2);
     for (const d of useGacha.getState().draws) {
       expect(d.c).toBe(PULL_COST);
@@ -112,5 +113,63 @@ describe("drawing", () => {
     // once the pool is well drained, some draw must have been a repeat
     const keys = useGacha.getState().draws.filter((d) => !isBoost(d.k)).map((d) => d.k);
     expect(keys.length).toBeGreaterThan(new Set(keys).size);
+  });
+});
+
+describe("what the testing dial leaves behind", () => {
+  it("bills a dialled draw to the dial and to nothing else", () => {
+    purse(1000);
+    drawRun("crest", 5);
+    // every record is a receipt for nothing: the dial paid, not the ledger
+    expect(spentOnDraws(useGacha.getState().draws)).toBe(0);
+    expect(useGacha.getState().draws).toHaveLength(5);
+  });
+
+  it("leaves the real purse whole once the dial is put away", () => {
+    purse(1000);
+    drawRun("crest", 5);
+    usePreviewStats.setState({ walletOn: false, glimmers: 120 });
+    // one real twenty-minute day, and it must be worth exactly its own glimmers
+    useGacha.setState({ ...useGacha.getState(), earnedHigh: 15 });
+    expect(currentGlimmers()).toBe(15);
+  });
+
+  it("clears the debt older builds ran up, keeping the collection", () => {
+    // what a pre-fix dialled run left: five records stamped at full price
+    const draws = Array.from({ length: 5 }, (_, i) => ({
+      i: `old-${i}`,
+      k: "crown",
+      t: `2026-08-0${i + 1}T00:00:00.000Z`,
+      d: `2026-08-0${i + 1}`,
+      c: PULL_COST,
+    }));
+    useGacha.setState({ ...emptyGacha(), draws, earnedHigh: 300 });
+    expect(dialDebt(useGacha.getState().draws)).toBe(5 * PULL_COST);
+    expect(currentGlimmers()).toBe(0);
+
+    useGacha.getState().forgive();
+
+    expect(dialDebt(useGacha.getState().draws)).toBe(0);
+    expect(spentOnDraws(useGacha.getState().draws)).toBe(0);
+    // the parts stay owned — only the receipts are emptied
+    expect(useGacha.getState().draws).toHaveLength(5);
+    expect(currentGlimmers()).toBe(300);
+  });
+
+  it("never offers back what was paid with practice after the fix", () => {
+    // one poisoned record and one honest one, either side of the cutoff
+    const rec = (i: string, t: string) => ({ i, k: "crown", t, d: t.slice(0, 10), c: PULL_COST });
+    useGacha.setState({
+      ...emptyGacha(),
+      draws: [rec("old", "2026-08-01T00:00:00.000Z"), rec("new", "2026-10-01T00:00:00.000Z")],
+    });
+    expect(dialDebt(useGacha.getState().draws)).toBe(PULL_COST);
+
+    useGacha.getState().forgive();
+
+    expect(dialDebt(useGacha.getState().draws)).toBe(0);
+    // the honest draw keeps its receipt
+    expect(spentOnDraws(useGacha.getState().draws)).toBe(PULL_COST);
+    expect(useGacha.getState().draws.find((d) => d.i === "new")?.c).toBe(PULL_COST);
   });
 });

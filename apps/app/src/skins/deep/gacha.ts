@@ -210,6 +210,32 @@ export function mergeDraws(a: DrawRec[], b: DrawRec[]): DrawRec[] {
 
 /* ---- the folds ----------------------------------------------------------- */
 
+/**
+ * When the dial stopped billing the real purse.
+ *
+ * Every draw minted before this was stamped at the full PULL_COST even when the
+ * preview dial was the thing that paid for it (fixed in useHatchery.drawRun),
+ * and the draw log is permanent — so a tester's pulls stayed charged to
+ * practice long after the dial was put away, and the purse read zero for ever.
+ * Nothing on the record says which draws those were, so the panel's repair is
+ * scoped by time instead: these receipts, and only these, can be cleared.
+ * Honest spending after it is never offered back.
+ *
+ * A week past the fix rather than the day of it, because the build reaches a
+ * phone by hand: a draw made on the old build while the new one waits to be
+ * installed is poisoned in exactly the same way, and leaving it charged would
+ * hand back a purse that is still short.
+ */
+export const DIAL_ERA_END = "2026-09-13T00:00:00.000Z";
+
+/** What the clearable era still says it charged — what the panel offers to
+ *  undo, and zero once it has been. */
+export function dialDebt(draws: DrawRec[]): number {
+  let n = 0;
+  for (const d of draws) if (d.t < DIAL_ERA_END) n += d.c;
+  return n;
+}
+
 /** THE RECEIPT. One draw appended one record carrying the price it was charged,
  *  so the spend is the fold — no boost, rank or future release may change it. */
 export function spentOnDraws(draws: DrawRec[]): number {
@@ -562,6 +588,24 @@ interface GachaStore extends GachaState {
   setPath: (key: string | null) => void;
   /** Testing: forget every draw, every worn day, the floor and the opened days. */
   reset: () => void;
+  /**
+   * Testing: clear the debt the dial ran up, keeping the collection.
+   *
+   * The one sanctioned rewrite of a minted record, and it is a rewrite DOWN.
+   * Draws funded by the preview dial used to be stamped at the full PULL_COST
+   * (fixed in useHatchery.drawRun), and because the log is permanent that debt
+   * is charged to the real purse for ever once the dial is put away — a tester
+   * who pulled a few times reads zero glimmers no matter how much they
+   * practise. There is no way to tell those records apart after the fact, so
+   * the repair is the v2 migration's, scoped to DIAL_ERA_END: those receipts go
+   * to nothing, the parts stay owned, and honest spending under this build is
+   * never handed back.
+   *
+   * It survives sync without any special case. K sorts on `c` as a string, so
+   * "0" precedes "130", and mergeDraws keeps the K-minimum — the cleared
+   * record wins against the copy the server and every other device still hold.
+   */
+  forgive: () => void;
   hydrate: (s: GachaState) => void;
 }
 
@@ -616,6 +660,16 @@ export const useGacha = create<GachaStore>((set, get) => ({
     // a new generation, not an empty one: an empty state would merge to
     // exactly what the server still holds
     const next = { ...emptyGacha(), gen: get().gen + 1 };
+    save(next);
+    set(next);
+  },
+  forgive: () => {
+    const cur = get();
+    if (dialDebt(cur.draws) === 0) return;
+    const next = {
+      ...cur,
+      draws: cur.draws.map((d) => (d.c !== 0 && d.t < DIAL_ERA_END ? { ...d, c: 0 } : d)),
+    };
     save(next);
     set(next);
   },
