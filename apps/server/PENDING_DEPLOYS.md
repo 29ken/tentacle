@@ -680,6 +680,19 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       `POST /v1/community/classrooms/{id}/posts` and
       `POST /v1/community/classrooms/{id}/assignments/{aid}/comments`.
 
+- [ ] **Part download quotes the stored filename** (branch `community`, commit
+      "community: quote the part's filename in the header", 2026-08-25 audit P088)
+      — API image only, no stack or migration. The attachment download
+      interpolated `assignment_attachments.filename` straight into
+      `Content-Disposition` and the upload only stripped/truncated it, so a name
+      carrying a `"` or a control character could close the quoted parameter and
+      have the rest read as more header. The header is now built from a scrubbed
+      ASCII fallback plus the RFC 5987 `filename*` form (existing rows included).
+      *Verify:* `GET /v1/community/classrooms/{id}/assignments/{aid}/attachment` as
+      a class member → `Content-Disposition: inline; filename="<name>";
+      filename*=UTF-8''<name>` and the PDF still opens; an ordinary name is
+      unchanged from today's.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **About to work the list?** Re-derive it first — `curl /v1/health` for the sha,

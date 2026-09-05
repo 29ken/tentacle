@@ -1822,6 +1822,20 @@ teacher marks it by ear.
 MAX_ATTACHMENT_BYTES = 8_000_000
 
 
+def _attachment_disposition(filename: str | None) -> str:
+    """Content-Disposition for a stored part name, which the uploader chose.
+
+    Interpolating it raw let a name carrying a `"` (or a control character) close
+    the quoted filename and have the rest read as further header parameters — the
+    browser then saves the part under a name the uploader dictated. Send a scrubbed
+    ASCII fallback for old clients plus the RFC 5987 form that carries the real
+    name, the way Starlette's own FileResponse does.
+    """
+    name = (filename or "part.pdf").strip() or "part.pdf"
+    plain = "".join(c for c in name if c.isascii() and c.isprintable() and c not in '"\\')
+    return f"inline; filename=\"{plain or 'part.pdf'}\"; filename*=UTF-8''{quote(name, safe='')}"
+
+
 @router.post("/classrooms/{class_id}/assignments/{assignment_id}/attachment")
 def upload_assignment_attachment(
     class_id: int,
@@ -1884,7 +1898,7 @@ def get_assignment_attachment(
     return Response(
         content=bytes(row["pdf"]),
         media_type="application/pdf",
-        headers={"Content-Disposition": f'inline; filename="{row["filename"]}"'},
+        headers={"Content-Disposition": _attachment_disposition(row["filename"])},
     )
 
 

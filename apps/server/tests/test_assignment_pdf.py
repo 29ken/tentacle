@@ -208,3 +208,36 @@ def test_an_assignment_with_no_part_is_unaffected(client):
     assert client.post(
         f"/community/classrooms/{cls['id']}/assignments/{aid}/done", headers=student
     ).status_code == 200
+
+
+def test_the_stored_filename_cannot_break_out_of_the_header(client):
+    """The name is whatever the uploader's client sent, and it goes into
+    Content-Disposition — a quote in it used to close the filename parameter and
+    have the rest read as more of the header. (Driven directly: an HTTP client
+    percent-escapes the quote on the way in, so only a hand-written multipart —
+    or an older row — carries one through to the column.)"""
+    from app.community.classroom import _attachment_disposition
+
+    cd = _attachment_disposition('part".pdf"; filename="evil.html')
+    assert cd.split("filename*=")[0] == 'inline; filename="part.pdf; filename=evil.html"; '
+    assert "filename*=UTF-8\'\'" in cd
+
+    # Control characters and non-ASCII drop out of the fallback; the real name
+    # still travels percent-encoded in the RFC 5987 parameter.
+    cd = _attachment_disposition("vi\r\nola — pärt.pdf")
+    assert "\r" not in cd and "\n" not in cd
+    assert cd.startswith('inline; filename="viola  prt.pdf"')
+    assert cd.endswith("filename*=UTF-8''vi%0D%0Aola%20%E2%80%94%20p%C3%A4rt.pdf")
+
+    # An empty or all-scrubbed name still yields something usable.
+    assert _attachment_disposition(None).startswith('inline; filename="part.pdf"')
+
+    # End to end, an ordinary name is unchanged.
+    teacher, cls, student = _setup(client)
+    aid = _assignment(client, teacher, cls["id"])
+    _upload(client, teacher, cls["id"], aid, name="viola-part.pdf")
+    got = client.get(
+        f"/community/classrooms/{cls['id']}/assignments/{aid}/attachment", headers=student
+    )
+    assert got.status_code == 200
+    assert got.headers["content-disposition"].startswith('inline; filename="viola-part.pdf"')
