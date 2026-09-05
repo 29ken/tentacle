@@ -368,6 +368,47 @@ interface StudioState {
   flush: () => void;
 }
 
+/** Every per-session field at rest — what "no session is open" looks like. A
+ *  session begins from here (begin() lays the new session on top), ends here
+ *  (leave()), and is discarded to here when the account it belongs to walks
+ *  away (the scope hook at the foot of this file). */
+function idleSession(): Pick<
+  StudioState,
+  | "session"
+  | "onBreak"
+  | "holding"
+  | "breakManual"
+  | "browsing"
+  | "screenKind"
+  | "absent"
+  | "absentSince"
+  | "breakSince"
+  | "activeTool"
+  | "sessionMs"
+  | "sessionIdleMs"
+  | "sessionTools"
+  | "sessionEvents"
+  | "sessionBreakMs"
+> {
+  return {
+    session: null,
+    onBreak: false,
+    holding: false,
+    breakManual: false,
+    browsing: false,
+    screenKind: "practice",
+    absent: false,
+    absentSince: null,
+    breakSince: null,
+    activeTool: "",
+    sessionMs: 0,
+    sessionIdleMs: 0,
+    sessionTools: [],
+    sessionEvents: [],
+    sessionBreakMs: 0,
+  };
+}
+
 export const useStudioSession = create<StudioState>((set, get) => {
   /** Append a journal event stamped with the current wall/active clocks. */
   const journal = (
@@ -410,42 +451,15 @@ export const useStudioSession = create<StudioState>((set, get) => {
   const begin = (visibility: StudioVisibility, origin: StudioOrigin) => {
     resetStudioListener(); // passive observation starts with the session
     set({
+      ...idleSession(),
       session: { startedAt: new Date().toISOString(), visibility, origin },
-      onBreak: false,
-      holding: false,
-      breakManual: false,
-      browsing: false,
-      screenKind: "practice",
-      absent: false,
-      absentSince: null,
-      breakSince: null,
-      activeTool: "",
-      sessionMs: 0,
-      sessionIdleMs: 0,
-      sessionTools: [],
-      sessionEvents: [],
-      sessionBreakMs: 0,
       summary: null, // a new session clears the last one's report
     });
   };
 
   return {
-    session: null,
-    onBreak: false,
-    holding: false,
-    breakManual: false,
-    browsing: false,
-    screenKind: "practice",
-    absent: false,
-    absentSince: null,
-    breakSince: null,
+    ...idleSession(),
     ...loadStored(),
-    activeTool: "",
-    sessionMs: 0,
-    sessionIdleMs: 0,
-    sessionTools: [],
-    sessionEvents: [],
-    sessionBreakMs: 0,
     summary: null,
 
     enter: (visibility = "private") => begin(visibility, "studio"),
@@ -510,21 +524,7 @@ export const useStudioSession = create<StudioState>((set, get) => {
         });
       }
       set({
-        session: null,
-        onBreak: false,
-        holding: false,
-        breakManual: false,
-        browsing: false,
-        screenKind: "practice",
-        absent: false,
-        absentSince: null,
-        breakSince: null,
-        activeTool: "",
-        sessionMs: 0,
-        sessionIdleMs: 0,
-        sessionTools: [],
-        sessionEvents: [],
-        sessionBreakMs: 0,
+        ...idleSession(),
         breakTotals,
         summary: session ? buildSummary(state, session, sessionBreakMs, endedBy) : null,
       });
@@ -714,16 +714,32 @@ function isEmpty(t: StudioTotals): boolean {
 let mirrorOwner: string | null = accountScope.owner();
 
 accountScope.register({
-  // The live session (if any) keeps running — only whose totals we accrue
-  // into changes with the scope.
   reload: () => {
     const prev = mirrorOwner;
     mirrorOwner = accountScope.owner();
-    // Walking away from an account (sign-out) drops its durable copy too —
-    // accountScope.clearAccount purges its localStorage buckets for the same
-    // reason, so that a recycled username on a shared device inherits nothing.
-    // Nothing real is lost: the next sign-in restores from the account mirror.
-    if (prev !== null && prev !== mirrorOwner) clearStudioMirror(prev);
+    // Walking away from an account (sign-out, or straight into another one)
+    // drops its durable copy too — accountScope.clearAccount purges its
+    // localStorage buckets for the same reason, so that a recycled username on a
+    // shared device inherits nothing. Nothing real is lost: the next sign-in
+    // restores from the account mirror.
+    if (prev !== null && prev !== mirrorOwner) {
+      clearStudioMirror(prev);
+      // …and the LIVE session goes with its owner. It used to survive, because
+      // it is runtime state that only reload() touches and nothing auto-closes
+      // an ambient one (BreakScreen excludes those from the countdown), so the
+      // next account's leave() posted THIS account's session, timeline and
+      // passive observation to the student model — recordStudioSession re-reads
+      // the token at post time — and a public/friends session re-opened its
+      // studio room under the new token.
+      //
+      // Discarded rather than leave()d: the outgoing token is already being torn
+      // down by the time this runs, so the post could not land under its owner
+      // anyway, and a summary screen for the account that just left is the last
+      // thing the next one should see. The practice minutes are not lost — they
+      // were accrued into that account's day buckets a second at a time.
+      resetStudioListener();
+      useStudioSession.setState({ ...idleSession(), summary: null });
+    }
     useStudioSession.setState(loadStored());
     void hydrateFromMirror();
   },
