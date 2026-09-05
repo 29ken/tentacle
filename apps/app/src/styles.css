@@ -7531,7 +7531,58 @@ html:not(.dark) .app-shell.shell-account .panel {
   line-height: 1.15;
   text-align: center;
   overflow-wrap: break-word;
+  /* WebKit still wants the prefix, and without it the hyphen never lands on
+     the device — "Fundamentals" hard-breaks to "Fundament/als" instead. */
+  -webkit-hyphens: auto;
   hyphens: auto;
+}
+
+/* One shelf, not five boxes.
+   ------------------------------------------------------------------------
+   Five outlined tiles read as five unrelated buttons parked above the trail.
+   One enclosure with the tools set inside it reads as a single place — "the
+   things you can reach from here" — which is what the shelf actually is. The
+   frame moves out to the row, the tiles give theirs up, and a short hairline
+   in each seam keeps them told apart without redrawing the grid.
+
+   Scoped to `.is-shelf` (the classic lobby): the focus sheet reuses
+   .studio-chips as a loose wrapping grid and still wants separate tiles. */
+.studio-chips.is-shelf {
+  /* No gap — the tiles meet edge to edge so the seam is an exact line to hang
+     the divider on, and the padding inside each tile does the spacing. */
+  gap: 0;
+  padding: clamp(4px, 0.7dvh, 8px);
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--shape-xl);
+  background: var(--md-surface-container-low);
+}
+/* The tile keeps its size, its icon and its press, and gives up its frame —
+   the shelf carries both now. */
+.studio-chips.is-shelf .studio-tool {
+  position: relative;
+  border: 0;
+  border-radius: var(--shape-m);
+  background: none;
+}
+/* The short line between two tools: a hairline centred on the seam, less than
+   half the tile tall, so it divides without boxing anything in. */
+.studio-chips.is-shelf .studio-tool + .studio-tool::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 1px;
+  height: 44%;
+  transform: translate(-50%, -50%);
+  background: var(--md-outline-variant);
+}
+@media (hover: hover) {
+  /* Hover lifts the tile off the shelf rather than outlining it — an outline
+     here would put back the box this whole shape removes. */
+  .studio-chips.is-shelf .studio-tool:hover {
+    border-color: transparent;
+    background: var(--md-surface-container-high);
+  }
 }
 
 /* --- the path -----------------------------------------------------------
@@ -14162,6 +14213,7 @@ body.lib-dragging .lib-face {
   line-height: 1.15;
   text-align: center;
   overflow-wrap: break-word;
+  -webkit-hyphens: auto;
   hyphens: auto;
 }
 /* The shelf's disc, at tile scale — the lobby's is sized off the viewport and
