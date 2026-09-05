@@ -370,9 +370,19 @@ export async function removeDoc(
   // …and the account's own record of the piece, so the other device drops it too
   // instead of handing it back on the next sync (see library/shelf/).
   notePieceGone(doc.key);
-  // A scan also has BYTES stored against the account. The grave above stops the piece
-  // coming back; this stops paying to keep pages nobody can reach any more.
-  const scanId = doc.scan?.id ?? (doc.key.startsWith("scan:") ? doc.key.slice(5) : null);
+  // A scan destroyed HERE also has BYTES stored against the account. The grave above stops
+  // the piece coming back; this stops paying to keep pages nobody can reach any more.
+  //
+  // Only for a scan this device actually destroyed. An "elsewhere" tile is the same piece
+  // seen from the device that does NOT hold the file, and its confirmation promises the
+  // file survives on the one that does — while this call deletes the account's copy of the
+  // pages, the only copy left if that device is ever wiped. It would not even stick: the
+  // holding device's next sweep compares its imports against the account's stored set and
+  // re-uploads the same megabytes.
+  const scanId =
+    doc.origin === "scan"
+      ? (doc.scan?.id ?? (doc.key.startsWith("scan:") ? doc.key.slice(5) : null))
+      : null;
   if (scanId) void forgetScan(scanId);
   return true;
 }
