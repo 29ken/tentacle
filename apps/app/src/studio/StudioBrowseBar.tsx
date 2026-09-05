@@ -30,18 +30,26 @@ export function StudioBrowseBar({ onReturn }: { onReturn: () => void }) {
   // one stretch where the clock stops without a break was also the one stretch
   // this bar got wrong, in the direction that matters most.
   const holding = useStudioSession((s) => s.holding);
+  // Which kind of not-practising screen this is — the bar is the only thing that
+  // says so, and "paused while you browse" is plainly wrong over Settings.
+  const kind = useStudioSession((s) => s.screenKind);
+  // The player has actually gone: the full-screen break is up over this bar with
+  // a countdown on it, so the bar has nothing left to add.
+  const absent = useStudioSession((s) => s.absent);
   const today = useStudioSession((s) => todayMs(s.totals));
 
   // An ambient session (auto-started by a graded run) keeps the studio chrome
   // away until the player walks in — the mini-bar speaks for it instead, same
   // rule as BreakScreen.
-  if (!session || !browsing || session.origin === "ambient") return null;
+  if (!session || !browsing || absent || session.origin === "ambient") return null;
 
   const stopped = paused || holding;
   const label = manual
     ? "You're on a break"
     : paused
-      ? "Paused while you browse"
+      ? kind === "away"
+        ? "Paused — this isn't practice time"
+        : "Paused while you browse"
       : holding
         ? "Paused — play to resume"
         : "Counting — we can hear you playing";

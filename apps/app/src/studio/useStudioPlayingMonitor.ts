@@ -77,6 +77,11 @@ export function useStudioPlayingMonitor(enabled: boolean): void {
   // its own. Nothing else can — the browse bar is deliberately not a takeover with
   // a Resume button on it.
   const browsing = useStudioSession((s) => s.browsing);
+  // ...but only while somebody is still here. A screen pause used to hold the mic
+  // for as long as the picker was open, which on an abandoned session meant
+  // forever; now that absence is detected on those screens too (the takeover with
+  // its Resume button is up), there is nothing left for an open mic to do.
+  const absent = useStudioSession((s) => s.absent);
   // A full-screen reader is the same exception for the same reason, and needs it
   // more: the reader covers the break screen, so the Resume button is not on the
   // screen to be tapped. The one piece of studio chrome that reaches over a
@@ -88,7 +93,7 @@ export function useStudioPlayingMonitor(enabled: boolean): void {
   // recorder, any grading screen. Nothing is lost: usePitch feeds the very same
   // activity signal this monitor exists to feed.
   const micBusy = useMicOwners((s) => s.count > 0);
-  const on = enabled && active && !micBusy && (!onBreak || browsing || readerOpen);
+  const on = enabled && active && !micBusy && (!onBreak || readerOpen || (browsing && !absent));
 
   useEffect(() => {
     if (!on) return; // no session, wrong screen, or idle — hold no mic

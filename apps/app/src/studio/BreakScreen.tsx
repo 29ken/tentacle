@@ -28,23 +28,35 @@ import {
  * countdown says what will happen instead of waiting for you to notice.
  *
  * Two ways in (see useStudioSession):
- *   • the idle detector — a minute of silence (useStudioTicker). Playing again
- *     clears it on the next tick, so this screen also dismisses itself.
+ *   • the presence detector — a few minutes with no sound, no touch and nothing
+ *     playing back (AWAY_AFTER_MS in useStudioTicker). Playing again clears it on
+ *     the next tick, so this screen also dismisses itself.
  *   • the player choosing "Take a break" — holds until Resume, whatever the mic
  *     hears.
  *
- * A third pause deliberately does NOT come here: parking on a browse screen to
- * pick what to play next (`browsing`). Taking over the Library with a full-screen
- * break would destroy the search that stopped the clock in the first place, so
- * StudioBrowseBar states it in a slim bar instead — and, since no countdown is
- * shown there, browsing is never what closes a session.
+ * A third pause deliberately does NOT come here: a clock stopped by the SCREEN —
+ * parking on a browse screen to pick what to play next, or stepping into Settings.
+ * Taking over the Library with a full-screen break would destroy the search that
+ * stopped the clock in the first place, so StudioBrowseBar states it in a slim bar
+ * instead. That pause can still become this screen if the player then actually
+ * walks away, which is what makes it safe for the bar to carry no countdown.
+ *
+ * What is NOT a way in any more: silence. Silence used to be the only sensor, so
+ * sitting through the report at the end of a run — listening back to your own
+ * take, which the microphone cannot hear you doing — was ambushed by this screen
+ * a minute in, and the minutes were booked against the focus score as attention
+ * lost. Being quiet is not being gone.
  */
 export function BreakScreen() {
   const session = useStudioSession((s) => s.session);
   const onBreak = useStudioSession((s) => s.onBreak);
   const manual = useStudioSession((s) => s.breakManual);
-  const browsing = useStudioSession((s) => s.browsing);
-  const since = useStudioSession((s) => s.breakSince);
+  const absent = useStudioSession((s) => s.absent);
+  // Two clocks, and the takeover counts down the right one. A break the player
+  // chose starts when they chose it; an automatic one starts when the room went
+  // empty — which is not the same moment as the pause when the clock had already
+  // stopped for the screen they were on (see useStudioSession.setAbsent).
+  const since = useStudioSession((s) => (s.breakManual ? s.breakSince : s.absentSince));
   const today = useStudioSession((s) => todayMs(s.totals));
   const breaksToday = useStudioSession((s) => todayMs(s.breakTotals));
   const resume = useStudioSession((s) => s.resume);
@@ -58,13 +70,21 @@ export function BreakScreen() {
   //     full-screen takeover would be an ambush, and closing their session on a
   //     timer they were never shown doubly so. The mini-bar shows "On a break"
   //     instead; walking into the room adopts the session and restores this.
-  //   • browsing for something to play belongs to the slim bar (StudioBrowseBar).
-  //     A break the player *chose* still takes over — they asked to stop, and the
-  //     only way back out of that one is the Resume button below.
+  //   • a clock stopped by the SCREEN — browsing for something to play, or a trip
+  //     to Settings — belongs to the slim bar (StudioBrowseBar). Nobody has gone
+  //     anywhere; the app just isn't calling it practice. A break the player
+  //     *chose* still takes over — they asked to stop, and the only way back out
+  //     of that one is the Resume button below.
+  //
+  // So the takeover is for exactly two states: a break you asked for, and a room
+  // that has gone empty (`absent` — no sound, no touch, nothing playing back; see
+  // useStudioTicker). It follows that a screen pause can still become a takeover
+  // later, if the player really does walk off while the picker is open — which is
+  // how a browse pause finally became something that can close a session.
   //
   // Passing a null `since` while hidden is what keeps the countdown off in those
   // cases: no clock, and nothing that can expire.
-  const visible = !!session && onBreak && session.origin !== "ambient" && (!browsing || manual);
+  const visible = !!session && onBreak && session.origin !== "ambient" && (manual || absent);
 
   const expire = useCallback(() => {
     // Guarded because React runs effects twice in StrictMode: a second leave()
@@ -87,7 +107,7 @@ export function BreakScreen() {
         <p className="break-sub">
           {manual
             ? "Your practice clock is paused. Take five — if the break runs out, we'll wrap this session up for you."
-            : "It's been quiet for a minute, so your practice clock paused."}
+            : "Nothing's been playing, touched or heard for a few minutes, so your practice clock paused."}
         </p>
         <div className="break-clock-wrap">
           <span className="break-clock-label">Break ends in</span>

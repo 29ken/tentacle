@@ -93,7 +93,8 @@ import { StudioTimePill } from "./studio/StudioTimePill.tsx";
 import { useFullscreenReader } from "./state/useFullscreenReader.ts";
 import { useHomeShowing } from "./state/useHomeShowing.ts";
 import { useStudioPlayingMonitor } from "./studio/useStudioPlayingMonitor.ts";
-import { studioIsBrowsing, studioShouldListen } from "./studio/studioScreens.ts";
+import { studioScreenKind, studioShouldListen } from "./studio/studioScreens.ts";
+import { useStudioActivityWatch } from "./studio/activitySignal.ts";
 import { StudioSummary } from "./studio/StudioSummary.tsx";
 import { useStudioSession } from "./state/useStudioSession.ts";
 import { useSessionLock, useStudioLock } from "./state/useSessionLock.ts";
@@ -117,30 +118,6 @@ type Push =
 
 /** Pushed views where a bad mic setup would corrupt grading — they get the nudge. */
 const NUDGE_PUSHES: Push[] = ["tuner", "scales", "play"];
-
-/**
- * Pushed views you open to *choose* what to practise rather than to practise on.
- * The studio clock stops the moment one appears — searching your library is not
- * practice — and says so in a slim bar rather than a full-screen break that would
- * bury the search (see useStudioSession `browsing`). The studio's trip to the
- * Library is the same thing by another route and joins them below.
- */
-const BROWSE_PUSHES: Push[] = ["practiceset"];
-
-/**
- * Pushed views over which the studio may keep its loudness monitor open, because
- * you might be playing with nothing else listening. Everything absent from this
- * list either runs its own mic (tuner, scales, play, bowcheck, soundcheck,
- * lessons — two concurrent mic sessions fight on iOS) or is not a screen anyone
- * practises on (settings, skills, growth, profile, notifications).
- *
- * The metronome IS here, which it could not be while the monitor ran with echo
- * cancellation off: it would have heard the app's own click and billed an empty
- * room as practice. Cancellation subtracts the app's output from what the mic
- * receives, so what's left is the player — and playing to a click is practice
- * that used to go uncounted, since this screen held no mic at all.
- */
-const MIC_FREE_PUSHES: Push[] = [...BROWSE_PUSHES, "metronome"];
 
 interface PushMeta {
   title: string;
@@ -514,8 +491,10 @@ export function App() {
   // about it by being told. Read before the browse decision below, which turns
   // on it.
   const readerOpen = useFullscreenReader((s) => s.count > 0);
-  // Parked on a screen for picking what to play next. Pauses the clock at once
-  // (not 60s in) and shows the browse bar instead of the break takeover.
+  // What the screen on show is FOR — practice, browsing for music, or none of the
+  // app's business (see studio/studioScreens, which holds the table and the
+  // reasoning for every row). Anything but "practice" pauses the clock at once —
+  // not 60s in — and shows the slim browse bar instead of the break takeover.
   //
   // Opening a sheet ENDS the browse — that is how the search finishes, and what
   // is on the screen from then on is the music you are playing from. It has to
@@ -527,11 +506,9 @@ export function App() {
   // that used to clear it was the score reader's "Play along", because THAT
   // pushes a screen and this line recomputed; which made the pause look like a
   // MusicXML-versus-PDF difference when it was the same stop for both.
-  const studioBrowsing = studioIsBrowsing({
-    studioActive,
-    readerOpen,
-    onBrowseScreen: studioLibrary || (pushed !== null && BROWSE_PUSHES.includes(pushed)),
-  });
+  const studioScreen = { studioActive, readerOpen, tab, pushed };
+  const screenKind = studioScreenKind(studioScreen);
+  const studioBrowsing = screenKind !== "practice";
   // Where the clock has to speak for itself, because no other studio chrome
   // reaches the screen:
   //   • a pushed tool — the tuner, the metronome, a play session — renders no
@@ -552,19 +529,14 @@ export function App() {
   // and the pill's "play to resume" had nothing listening to make it true. The
   // hook stands itself down when a tool (the reader's own tuner, its recorder)
   // holds the mic, so this no longer has to name every screen that owns one.
-  useStudioPlayingMonitor(
-    studioShouldListen({
-      studioActive,
-      readerOpen,
-      onMicFreeScreen:
-        pushed === null
-          ? tab === "karaoke" || studioLibrary
-          : MIC_FREE_PUSHES.includes(pushed),
-    }),
-  );
+  useStudioPlayingMonitor(studioShouldListen(studioScreen));
+  // The other half of "is the player still here": a hand on the app, or a take
+  // playing back. Neither reaches a microphone, and between them they are most of
+  // what happens on the screen at the end of a run — see studio/activitySignal.
+  useStudioActivityWatch(studioActive);
   useEffect(() => {
-    useStudioSession.getState().setBrowsing(studioBrowsing);
-  }, [studioBrowsing]);
+    useStudioSession.getState().setScreen(screenKind);
+  }, [screenKind]);
   const returnToStudio = () => selectTab("karaoke");
 
   const pop = () => {
@@ -1084,11 +1056,15 @@ export function App() {
           "app-shell",
           `shell-${tab}`,
           studioLibrary ? "no-nav" : "",
-          studioBrowsing ? "with-studio-bar" : "",
+          studioLibrary ? "with-studio-bar" : "",
         ].join(" ")}
       >
         <OfflineBar />
-        <StudioBrowseBar onReturn={returnToStudio} />
+        {/* Only on the studio's own trip to the Library, which hides the nav and
+            with it the mini-bar's usual home. Every other root tab already has
+            the mini-bar above the nav saying the same thing, and two bars saying
+            "paused" on one screen is one bar too many. */}
+        {studioLibrary && <StudioBrowseBar onReturn={returnToStudio} />}
         {showSheetPrompt && !welcomeOpen && !tourPending && (
           <SheetPrefsPrompt onDone={dismissSheetPrompt} />
         )}

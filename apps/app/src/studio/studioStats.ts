@@ -37,12 +37,18 @@ const SCATTER_SPAN_PER_HOUR = 6;
 const MIN_RATE_HOURS = 0.5;
 
 /**
- * Not every pause is the same lapse. An idle-detector break (no detail) means
- * attention drifted without a decision; walking onto a browse screen is a
- * context switch; a break the player chose is deliberate rest — the healthiest
- * of the three, so it costs the least.
+ * Not every pause is the same lapse. A presence break (no detail) means the
+ * player left without saying so; walking onto a browse screen, or out to Settings,
+ * is a context switch; a break the player chose is deliberate rest — the
+ * healthiest of them, so it costs the least.
+ *
+ * The full-weight case is now a much stronger claim than it was. It used to mean
+ * "went quiet for a minute", which fired on anyone listening back to their own
+ * take; it now means no sound, no touch and nothing playing for minutes on end
+ * (see useStudioTicker), which is as close to "they walked off" as the app can
+ * honestly get — and only that deserves to read as attention lost.
  */
-const BREAK_WEIGHT: Record<string, number> = { manual: 0.5, browsing: 0.75 };
+const BREAK_WEIGHT: Record<string, number> = { manual: 0.5, browsing: 0.75, away: 0.75 };
 
 /** What the focus score weighs: mostly time-on-task, then how unbroken the
  *  playing was, then how often it was interrupted. */
