@@ -30,9 +30,11 @@ vi.mock("./firebaseAuth.ts", () => ({ firebaseSignOut: vi.fn() }));
 vi.mock("../library/purgeLibrary.ts", () => ({ purgeLocalLibrary: vi.fn() }));
 
 import { accountScope } from "./accountScope.ts";
+import { clearToken } from "./secureToken.ts";
 import { useCommunityAuth } from "./useCommunityAuth.ts";
 
 beforeEach(() => {
+  vi.clearAllMocks();
   keychain.token = null;
   keychain.blob = null;
   accountScope.switchTo(null); // an evicted boot resolves as anonymous
@@ -77,6 +79,23 @@ describe("useCommunityAuth.hydrate — recovering an evicted boot", () => {
 
     expect(useCommunityAuth.getState().user).toBeNull();
     expect(accountScope.owner()).toBeNull();
+  });
+
+  it("drops a token it cannot name, rather than uploading as an invisible account", async () => {
+    keychain.token = "still-valid";
+    keychain.blob = null; // the secure-storage write failed at sign-in, or the read did
+
+    await useCommunityAuth.getState().hydrate();
+
+    // Keeping the token here is the leak: the UI reads signed out (and Settings
+    // hides the Account panel, so it cannot be signed out), yet api/client's
+    // authToken() reads secure storage — so the NEXT child's takes and annotations
+    // would be POSTed into the previous account. Clearing it is what makes the
+    // signed-out screen true.
+    expect(useCommunityAuth.getState().token).toBeNull();
+    expect(useCommunityAuth.getState().user).toBeNull();
+    expect(useCommunityAuth.getState().hydrated).toBe(true);
+    expect(clearToken).toHaveBeenCalled();
   });
 
   it("does not run twice — a second call is a no-op", async () => {
