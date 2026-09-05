@@ -11,6 +11,7 @@ import { useHistory } from "../state/useHistory.ts";
 import { countArchivedRuns, listArchivedRuns } from "../state/runArchive.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { RunDetail } from "./RunDetail.tsx";
+import { appLocale } from "../i18n.ts";
 
 /** Cap a long "a → b → c" chain to its recent tail so the row never runs off screen. */
 const TRAIL = 6;
@@ -20,7 +21,7 @@ function trail(parts: string[]): string {
 
 function dateLabel(iso: string): string {
   const d = new Date(iso);
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return d.toLocaleDateString(appLocale(), { month: "short", day: "numeric" });
 }
 
 /**
@@ -78,6 +79,17 @@ export function HistoryView() {
     // the edit has to be reflected here too — annotate() persisted it, but this
     // list is what's on screen.
     setOlder((prev) => prev.map((r) => (r.id === run.id ? withNote(r, note) : r)));
+  };
+
+  const removeRun = (id: string) => {
+    remove(id);
+    // Same reason saveNote reaches into `older`: a run paged in from the archive
+    // is NOT in the store, so remove() deleted it from the archive and filtered a
+    // list this row isn't in — and the row stayed on screen, looking like Delete
+    // had done nothing. The count goes down with it (its effect only re-reads when
+    // the cached list changes, which deleting an archive-only run doesn't).
+    setOlder((prev) => prev.filter((r) => r.id !== id));
+    setArchived((n) => Math.max(0, n - 1));
   };
 
   const loadOlder = async () => {
@@ -306,7 +318,7 @@ export function HistoryView() {
                             )}
                             <strong className="history-score">{Math.round(r.overall)}</strong>
                           </button>
-                          <button className="text-btn" onClick={() => remove(r.id)} aria-label="Delete run">
+                          <button className="text-btn" onClick={() => removeRun(r.id)} aria-label="Delete run">
                             Delete
                           </button>
                         </div>

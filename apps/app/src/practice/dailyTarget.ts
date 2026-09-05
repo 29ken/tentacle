@@ -24,7 +24,11 @@ export const MAX_TARGET_MIN = 23 * 60 + 55;
  *  to cross the whole range in a few taps. */
 export const TARGET_STEP_MIN = 5;
 
-const KEY = "tentacle.practice.dailyTargetMin";
+/** The goal is the player's, not the device's, so it is account-scoped — which
+ *  means it must also be listed in accountScope's SCOPED_BASES (it needs no
+ *  ScopedStore: the value lives only in localStorage). Exported so the two
+ *  cannot drift apart; dailyTarget.test.ts asserts they agree. */
+export const DAILY_TARGET_KEY = "tentacle.practice.dailyTargetMin";
 
 export function clampTarget(n: number): number {
   if (!Number.isFinite(n)) return DEFAULT_TARGET_MIN;
@@ -33,7 +37,7 @@ export function clampTarget(n: number): number {
 
 export function readDailyTarget(): number {
   try {
-    const raw = localStorage.getItem(scopedKey(KEY));
+    const raw = localStorage.getItem(scopedKey(DAILY_TARGET_KEY));
     if (raw == null) return DEFAULT_TARGET_MIN;
     return clampTarget(Number(raw));
   } catch {
@@ -43,7 +47,7 @@ export function readDailyTarget(): number {
 
 export function writeDailyTarget(n: number): void {
   try {
-    localStorage.setItem(scopedKey(KEY), String(clampTarget(n)));
+    localStorage.setItem(scopedKey(DAILY_TARGET_KEY), String(clampTarget(n)));
   } catch {
     // degraded storage: the goal resets to 20 next visit, nothing breaks
   }

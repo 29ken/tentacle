@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
 import {
   STEP_PRESETS,
   stepReady,
@@ -280,9 +287,17 @@ function WheelColumn({
     if (idx !== curIdx) {
       el.scrollTo({ top: idx * WHEEL_ITEM_H, behavior: mounted.current ? "smooth" : "auto" });
       setLiveIdx(idx);
+      // Roving tabindex just moved to this row; keep focus with it, but only when it
+      // was already in the drum — a thumb flick must not pull focus off the page.
+      if (el.contains(document.activeElement)) (el.children[idx] as HTMLElement | undefined)?.focus();
     }
     mounted.current = true;
   }, [value, values]);
+
+  // A flick, then Done inside the settle window: EditFooter unmounts but the timer
+  // still fires and commits — persisting whichever row the drum happened to be
+  // nearest at the last scroll event rather than where it came to rest.
+  useEffect(() => () => window.clearTimeout(settleTimer.current), []);
 
   const onScroll = () => {
     const el = ref.current;
@@ -297,14 +312,37 @@ function WheelColumn({
     }, 140);
   };
 
+  // Arrow keys move the goal — the drum is otherwise pointer-only, and a paired
+  // keyboard or switch control is a supported way onto a school iPad. The scroll
+  // effect above then glides the drum and (only when focus is already inside)
+  // carries focus to the newly checked row, so a flick never steals it.
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const delta = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    if (delta === 0) return;
+    e.preventDefault();
+    const idx = Math.max(0, Math.min(values.length - 1, nearestIdx(values, value) + delta));
+    if (values[idx] !== value) onChange(values[idx]);
+  };
+
   return (
-    <div className="practice-wheel" ref={ref} onScroll={onScroll} role="listbox" aria-label={label}>
+    // A radiogroup of radios, not a listbox of buttons: an `option` must not be a
+    // button, and that pairing left the announced state disagreeing with the
+    // highlight. Roving tabindex, so Tab reaches the drum once rather than 24 times.
+    <div
+      className="practice-wheel"
+      ref={ref}
+      onScroll={onScroll}
+      onKeyDown={onKeyDown}
+      role="radiogroup"
+      aria-label={label}
+    >
       {values.map((v, i) => (
         <button
           key={v}
           className={i === liveIdx ? "practice-wheel-item on" : "practice-wheel-item"}
-          role="option"
-          aria-selected={v === value}
+          role="radio"
+          aria-checked={v === value}
+          tabIndex={v === value ? 0 : -1}
           onClick={() => onChange(v)}
         >
           {v}
@@ -464,14 +502,19 @@ function EditList({
       return { ...d, y, target };
     });
   };
+  /** Move one step to another slot — the single reorder, shared by the drag's
+   *  release and the grip's arrow keys, so the two can never diverge. */
+  const moveStep = (from: number, to: number) => {
+    const cur = [...usePracticeSet.getState().steps];
+    if (from === to || to < 0 || to >= cur.length) return;
+    const [moved] = cur.splice(from, 1);
+    cur.splice(to, 0, moved);
+    usePracticeSet.getState().setSteps(cur);
+  };
+
   const onGripUp = () => {
     setDrag((d) => {
-      if (d && d.target !== d.from) {
-        const cur = [...usePracticeSet.getState().steps];
-        const [moved] = cur.splice(d.from, 1);
-        cur.splice(d.target, 0, moved);
-        usePracticeSet.getState().setSteps(cur);
-      }
+      if (d) moveStep(d.from, d.target);
       return null;
     });
   };
@@ -541,11 +584,21 @@ function EditList({
             </span>
             <span
               className="practice-grip"
-              aria-label="Drag to reorder"
+              // A bare span took the pointer and nothing else, so reordering the
+              // routine was impossible without one — no role, no focus, no keys.
+              role="button"
+              tabIndex={0}
+              aria-label={`Reorder ${stepTitle(step)}, ${i + 1} of ${steps.length}. Use the up and down arrows.`}
               onPointerDown={(e) => onGripDown(e, step.id, i)}
               onPointerMove={onGripMove}
               onPointerUp={onGripUp}
               onPointerCancel={onGripUp}
+              onKeyDown={(e) => {
+                const delta = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+                if (delta === 0) return;
+                e.preventDefault();
+                moveStep(i, i + delta);
+              }}
             >
               <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
                 <path

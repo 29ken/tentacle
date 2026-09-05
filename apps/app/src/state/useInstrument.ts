@@ -1,17 +1,21 @@
 /**
- * The player's instrument — a single app-wide setting (persisted) for the string
+ * The player's instrument — a per-ACCOUNT setting (persisted) for the string
  * family Tentacle targets: violin, viola, cello, double bass.
  *
  * One choice here drives everything that used to assume "violin": the scale
  * section's default instrument + root, the practice drills (open-string scales in
  * the right register), and the clef/range hint sent to the OMR server so a part
- * written in alto/bass clef is read and range-checked correctly.
+ * written in alto/bass clef is read and range-checked correctly. All of which is
+ * why it cannot be a device setting: onboarding is a device flag, so on a shared
+ * iPad the cellist who signs in after a violinist is never asked, and gets violin
+ * open-string drills and the wrong range checks.
  *
  * `STRING_INSTRUMENTS` is the canonical spec (open strings, clef, range, a
  * sensible default scale root). Guarded localStorage (no-ops under Node/vitest),
  * same pattern as state/useA4 and state/useAnalysisEngine.
  */
 import { create } from "zustand";
+import { accountScope, scopedKey } from "./accountScope.ts";
 import { canStore } from "./canStore.ts";
 
 export type InstrumentId = "violin" | "viola" | "cello" | "bass";
@@ -108,21 +112,28 @@ export function instrumentSpec(id: string): StringInstrument {
   return STRING_INSTRUMENTS.find((i) => i.id === id) ?? STRING_INSTRUMENTS[0];
 }
 
+/** What this account actually chose, or null when it never has — the difference
+ *  matters to absorbAnon, which must not overwrite a real choice with the
+ *  device's, and cannot tell the two apart through the violin default. */
+function storedInstrument(): InstrumentId | null {
+  if (!canStore()) return null;
+  try {
+    const v = localStorage.getItem(scopedKey(KEY));
+    return v && IDS.has(v) ? (v as InstrumentId) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The persisted instrument id (or the default) — also readable outside React. */
 export function loadInstrument(): InstrumentId {
-  if (!canStore()) return DEFAULT_ID;
-  try {
-    const v = localStorage.getItem(KEY);
-    return v && IDS.has(v) ? (v as InstrumentId) : DEFAULT_ID;
-  } catch {
-    return DEFAULT_ID;
-  }
+  return storedInstrument() ?? DEFAULT_ID;
 }
 
 function persist(id: InstrumentId): void {
   if (!canStore()) return;
   try {
-    localStorage.setItem(KEY, id);
+    localStorage.setItem(scopedKey(KEY), id);
   } catch {
     /* ignore */
   }
@@ -146,4 +157,18 @@ export const useInstrument = create<InstrumentState>((set) => {
       set({ id, instrument: instrumentSpec(id) });
     },
   };
+});
+
+accountScope.register({
+  reload: () => {
+    const id = loadInstrument();
+    useInstrument.setState({ id, instrument: instrumentSpec(id) });
+  },
+  // An instrument picked at onboarding — which runs signed out — belongs to
+  // whoever then signs in, but never over one the account has already chosen.
+  absorbAnon: (readAnon) => {
+    if (storedInstrument() !== null) return;
+    const anon = readAnon(KEY);
+    if (anon && IDS.has(anon)) useInstrument.getState().setInstrument(anon as InstrumentId);
+  },
 });

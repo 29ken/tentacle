@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
-import { authToken, guardCleartext, isCleartextBase, setApiBaseUrl } from "./client.ts";
+import {
+  authToken,
+  guardCleartext,
+  isAllowedApiBase,
+  isCleartextBase,
+  setApiBaseUrl,
+} from "./client.ts";
 
 describe("isCleartextBase", () => {
   it("treats https as encrypted", () => {
@@ -56,6 +62,39 @@ describe("isCleartextBase", () => {
   });
   it("is safe on garbage input", () => {
     expect(isCleartextBase("not a url")).toBe(false);
+  });
+});
+
+describe("isAllowedApiBase — what Settings may point the app at", () => {
+  it("accepts our own domain and its subdomains", () => {
+    expect(isAllowedApiBase("https://api.jointentacle.com/v1")).toBe(true);
+    expect(isAllowedApiBase("https://jointentacle.com/v1")).toBe(true);
+    expect(isAllowedApiBase("https://staging.jointentacle.com/v1")).toBe(true);
+  });
+
+  it("accepts the local-dev set, which is what the row is for", () => {
+    expect(isAllowedApiBase("http://localhost:8000")).toBe(true);
+    expect(isAllowedApiBase("http://192.168.1.20:8000")).toBe(true);
+    expect(isAllowedApiBase("http://studio.local:8000")).toBe(true);
+  });
+
+  it("refuses any other host, https included", () => {
+    // The whole point: the cleartext guard already stops http:// to a remote
+    // host, so an attacker just types https:// and collects the next sign-in.
+    expect(isAllowedApiBase("https://evil.example.com/v1")).toBe(false);
+    expect(isAllowedApiBase("http://evil.example.com/v1")).toBe(false);
+    expect(isAllowedApiBase("https://203.0.113.7")).toBe(false);
+  });
+
+  it("is not fooled by a domain that merely ends in ours", () => {
+    expect(isAllowedApiBase("https://jointentacle.com.evil.example")).toBe(false);
+    expect(isAllowedApiBase("https://notjointentacle.com")).toBe(false);
+  });
+
+  it("refuses a non-http scheme and unparseable junk", () => {
+    expect(isAllowedApiBase("javascript:alert(1)")).toBe(false);
+    expect(isAllowedApiBase("not a url")).toBe(false);
+    expect(isAllowedApiBase("")).toBe(false);
   });
 });
 

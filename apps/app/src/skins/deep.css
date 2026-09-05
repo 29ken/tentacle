@@ -143,210 +143,6 @@ html[data-skin="deep"].dark .sk-atmo {
   background: var(--sk-page);
 }
 
-/* ---- hero scene: per-variant light levels --------------------------------
-   By day the shafts carry the scene and the far shapes sit in bright haze;
-   by night the rays are a memory of the surface and the glow does the work. */
-html[data-skin="deep"] .sk-hero-deep .sk-deep-rays {
-  opacity: 0.55;
-}
-html[data-skin="deep"].dark .sk-hero-deep .sk-deep-rays {
-  opacity: 0.3;
-}
-html[data-skin="deep"] .sk-hero-deep .sk-deep-whale {
-  opacity: 0.5;
-}
-html[data-skin="deep"].dark .sk-hero-deep .sk-deep-whale {
-  opacity: 0.45;
-}
-html[data-skin="deep"] .sk-hero-deep .sk-deep-caustic {
-  opacity: 0.2;
-}
-html[data-skin="deep"].dark .sk-hero-deep .sk-deep-caustic {
-  opacity: 0.3;
-}
-
-/* ---- idle motion (transform/opacity only; 6–14s; all guarded below) ------ */
-
-/* the whole pearl breathes — a slow neutral-buoyancy rise and settle */
-html[data-skin="deep"] .sk-hero-deep .sk-deep-pearl-g {
-  animation: deep-float 11s ease-in-out infinite alternate;
-}
-
-/* nacre luster slowly turns across the pearl's shoulder */
-html[data-skin="deep"] .sk-hero-deep .sk-deep-sheen {
-  transform: rotate(-24deg); /* resting pose when motion is reduced */
-  transform-box: fill-box;
-  transform-origin: center;
-  opacity: 0.2;
-  animation: deep-luster 13s ease-in-out infinite alternate;
-}
-
-/* light shafts sway from their anchor at the surface */
-html[data-skin="deep"] .sk-hero-deep .sk-deep-ray {
-  transform-box: fill-box;
-  transform-origin: 50% 0%;
-  animation: deep-ray 12s ease-in-out infinite alternate;
-}
-html[data-skin="deep"] .sk-hero-deep .sk-deep-ray:nth-of-type(2) {
-  animation-duration: 9.5s;
-  animation-delay: -4s;
-}
-html[data-skin="deep"] .sk-hero-deep .sk-deep-ray:nth-of-type(3) {
-  animation-duration: 14s;
-  animation-delay: -7s;
-}
-
-/* motes drift upward like slow plankton; three staggered tempos */
-html[data-skin="deep"] .sk-hero-deep .sk-deep-mote {
-  animation: deep-mote 11s ease-in-out infinite alternate;
-}
-html[data-skin="deep"] .sk-hero-deep .sk-deep-mote-1 {
-  animation-duration: 13.5s;
-  animation-delay: -5s;
-}
-html[data-skin="deep"] .sk-hero-deep .sk-deep-mote-2 {
-  animation-duration: 8.5s;
-  animation-delay: -2.5s;
-}
-
-/* kelp sways from its roots */
-html[data-skin="deep"] .sk-hero-deep .sk-deep-kelp path {
-  transform-box: fill-box;
-  transform-origin: 50% 100%;
-  animation: deep-kelp 10s ease-in-out infinite alternate;
-}
-html[data-skin="deep"] .sk-hero-deep .sk-deep-kelp path:nth-of-type(odd) {
-  animation-duration: 12.5s;
-  animation-delay: -6s;
-}
-
-/* the school noses along together */
-html[data-skin="deep"] .sk-hero-deep .sk-deep-school {
-  animation: deep-school 14s ease-in-out infinite alternate;
-}
-
-/* the whale barely moves — distance reads as slowness */
-html[data-skin="deep"] .sk-hero-deep .sk-deep-whale {
-  animation: deep-far 14s ease-in-out infinite alternate;
-}
-
-/* the anglerfish lure blinks its invitation */
-html[data-skin="deep"] .sk-hero-deep .sk-deep-lure-spark {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: deep-lure 7s ease-in-out infinite;
-}
-
-/* the caustic ring dilates with the water */
-html[data-skin="deep"] .sk-hero-deep .sk-deep-caustic {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: deep-caustic 9s ease-in-out infinite alternate;
-}
-
-/* tier 9: the orbit ring shimmers — rationed iridescence at full earn */
-html[data-skin="deep"] .sk-hero-deep .sk-deep-orbit {
-  opacity: 0.75;
-  animation: deep-orbit 11s ease-in-out infinite alternate;
-}
-
-@keyframes deep-float {
-  from {
-    transform: translateY(0);
-  }
-  to {
-    transform: translateY(-3px);
-  }
-}
-@keyframes deep-luster {
-  from {
-    transform: rotate(-31deg);
-    opacity: 0.15;
-  }
-  to {
-    transform: rotate(-17deg);
-    opacity: 0.27;
-  }
-}
-@keyframes deep-ray {
-  from {
-    transform: skewX(0deg);
-  }
-  to {
-    transform: skewX(2.5deg);
-  }
-}
-@keyframes deep-mote {
-  from {
-    transform: translate(0, 0);
-  }
-  to {
-    transform: translate(2px, -6px);
-  }
-}
-@keyframes deep-kelp {
-  from {
-    transform: rotate(-1.6deg);
-  }
-  to {
-    transform: rotate(1.8deg);
-  }
-}
-@keyframes deep-school {
-  from {
-    transform: translate(0, 0);
-  }
-  to {
-    transform: translate(9px, -4px);
-  }
-}
-@keyframes deep-far {
-  from {
-    transform: translate(0, 0);
-  }
-  to {
-    transform: translate(7px, 2px);
-  }
-}
-@keyframes deep-lure {
-  0%,
-  100% {
-    opacity: 0.45;
-    transform: scale(1);
-  }
-  12% {
-    opacity: 1;
-    transform: scale(1.35);
-  }
-  24% {
-    opacity: 0.55;
-    transform: scale(1);
-  }
-}
-@keyframes deep-caustic {
-  from {
-    transform: scale(1);
-  }
-  to {
-    transform: scale(1.045);
-  }
-}
-@keyframes deep-orbit {
-  from {
-    opacity: 0.55;
-  }
-  to {
-    opacity: 0.9;
-  }
-}
-
-/* ---- calm under reduced motion ------------------------------------------- */
-@media (prefers-reduced-motion: reduce) {
-  html[data-skin="deep"] .sk-hero-deep * {
-    animation: none !important;
-  }
-}
-
 /* ============================================================================
    INKY, THE DEN & THE RETRIEVAL — The Deep's creature layer (v1, procedural)
    All scoped under html[data-skin="deep"]; ceremony/den portal to <body>,
@@ -439,16 +235,6 @@ html[data-skin="deep"] .sk-den-waiting {
   background: var(--sk-hero-glow);
   box-shadow: 0 0 12px 2px var(--sk-hero-glow);
   animation: inky-freckle 5s ease-in-out infinite;
-}
-
-/* ---- the 3D hosts ---- */
-html[data-skin="deep"] .cer3d-host {
-  width: min(100%, 460px);
-  aspect-ratio: 320 / 300;
-}
-html[data-skin="deep"] .lift3d-host {
-  width: min(70%, 300px);
-  aspect-ratio: 4 / 3;
 }
 
 /* ---- the banner: real water, edge to edge -------------------------------
@@ -1079,14 +865,6 @@ html[data-skin="deep"] .cer-egg-shell.is-cracking {
     opacity: 0.7;
   }
 }
-html[data-skin="deep"] .cer3d-host {
-  width: min(100%, 460px);
-  aspect-ratio: 320 / 300;
-}
-html[data-skin="deep"] .lift3d-host {
-  width: min(70%, 300px);
-  aspect-ratio: 4 / 3;
-}
 
 /* ---- the ceremony stage ---- */
 /* Every reveal is a dive: the stage is dark in BOTH variants, so the material
@@ -1317,10 +1095,6 @@ html[data-skin="deep"] .den-stage {
   flex: 1;
   min-height: 46vh;
   width: 100%;
-}
-html[data-skin="deep"] .den3d-host {
-  position: absolute;
-  inset: 0;
 }
 /* Sized from --den-piece, which Den.tsx computes with the SAME rule the 3D
    scene scales its rocks by (denLayout's itemPx) — the slot itself only ever
@@ -3173,8 +2947,11 @@ html[data-skin="deep"] .hx-blurb {
   to { filter: blur(1.4px) brightness(2.2); }
 }
 
-@keyframes hx-hinge-top { to { transform: translateY(-14%) rotate(-9deg); opacity: 0.9; } }
-@keyframes hx-hinge-bottom { to { transform: translateY(8%) rotate(4deg); opacity: 0.9; } }
+/* hx-hinge-top / hx-hinge-bottom / hx-flash / hx-ray / hx-prize-rise are all
+   defined by the v2 reveal further down, and @keyframes resolves to the LAST
+   definition — so the v1 copies that used to sit in this section never ran, and
+   tuning them changed nothing. The v1 RULES stay: they still style live
+   elements where v2 does not override the property. */
 
 html[data-skin="deep"] .hx-flash {
   position: fixed;
@@ -3185,12 +2962,6 @@ html[data-skin="deep"] .hx-flash {
   background: radial-gradient(60% 40% at 50% 45%, #fff 0%, rgba(255, 217, 138, 0.6) 38%, transparent 72%);
   animation: hx-flash 460ms ease-out both;
   pointer-events: none;
-}
-@keyframes hx-flash {
-  0% { opacity: 0; }
-  10% { opacity: 0.5; }
-  55% { opacity: 0; }
-  100% { opacity: 0; }
 }
 html[data-skin="deep"] .hx-pillar {
   position: fixed;
@@ -3234,11 +3005,6 @@ html[data-skin="deep"] .hx-ray {
   mix-blend-mode: screen;
   animation: hx-ray 900ms ease-out both;
 }
-@keyframes hx-ray {
-  0% { opacity: 0; scale: 0.2 0.3; }
-  30% { opacity: 0.62; scale: 1 1; }
-  100% { opacity: 0; scale: 1 1.25; }
-}
 
 /* 6 · rise — the ceremony's canonical treasure motion, not a card sliding up */
 html[data-skin="deep"] .hx-prize {
@@ -3251,11 +3017,6 @@ html[data-skin="deep"] .hx-prize {
   pointer-events: none;
 }
 html[data-skin="deep"] .hx-prize img { width: 100%; object-fit: contain; }
-@keyframes hx-prize-rise {
-  0% { opacity: 0; transform: translate(-50%, 26%) scale(0.42); }
-  55% { opacity: 1; }
-  100% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
-}
 
 /* ---- the prize card ---- */
 /* Paints its own ground and ink rather than inheriting them: the reveal is the

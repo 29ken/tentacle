@@ -25,6 +25,7 @@ import { toolIcon } from "./studioTools.tsx";
 import { EmptySet, stepSub, streakLabel, type StudioLayoutProps } from "./studioParts.tsx";
 import { stepTitle } from "../state/usePracticeSet.ts";
 import { formatDuration, formatSpan, type StudioSegment } from "../state/studioTime.ts";
+import { appLocale } from "../i18n.ts";
 
 /** Where a stretch sits in the visit: "+12:31" after walking in. Deliberately
  *  relative — the wall clock time you started tuning is not the question this
@@ -109,7 +110,7 @@ export function StudioJournal(p: StudioLayoutProps) {
             as the log having stuttered. */}
         <p className="log-start">
           Walked in at{" "}
-          {new Date(p.session.startedAt).toLocaleTimeString(undefined, {
+          {new Date(p.session.startedAt).toLocaleTimeString(appLocale(), {
             hour: "numeric",
             minute: "2-digit",
           })}

@@ -1,13 +1,12 @@
 import { useAnalyticsPrefs } from "../state/useAnalyticsPrefs.ts";
 import { track } from "../analytics/track.ts";
 import { useEffect, useState } from "react";
-import { apiBaseUrl, defaultApiBaseUrl, setApiBaseUrl } from "../api/client.ts";
-import { community } from "../api/community.ts";
+import { apiBaseUrl, defaultApiBaseUrl, isAllowedApiBase, setApiBaseUrl } from "../api/client.ts";
+import { ApiError, community } from "../api/community.ts";
 import { currentDeviceToken } from "../notifications/push.ts";
 import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
 import { useTheme, type ThemeMode, type WidgetStyle } from "../state/useTheme.ts";
 import { SKINS } from "../skins/index.ts";
-import { useHomeLayout, type HomeLayout } from "../state/useHomeLayout.ts";
 import { STUDIO_LAYOUT_META, useStudioLayout } from "../state/useStudioLayout.ts";
 import { LayoutThumb } from "../studio/LayoutThumb.tsx";
 import { usePreviewStats } from "../state/usePreviewStats.ts";
@@ -37,16 +36,12 @@ import { useStudioPrefs } from "../state/useStudioPrefs.ts";
 import { useDiagnostic } from "../state/useDiagnostic.ts";
 import { DiagnosticRunner } from "../onboarding/Diagnostic.tsx";
 import { LOCALES, useLocale, useT, type MsgKey } from "../i18n.ts";
+import { LegalLinks } from "../ui/legalLinks.tsx";
 
 const MODES: { id: ThemeMode; key: MsgKey }[] = [
   { id: "system", key: "theme.system" },
   { id: "light", key: "theme.light" },
   { id: "dark", key: "theme.dark" },
-];
-
-const HOME_LAYOUTS: { id: HomeLayout; key: MsgKey }[] = [
-  { id: "classic", key: "home.classic" },
-  { id: "spotlight", key: "home.spotlight" },
 ];
 
 
@@ -401,6 +396,19 @@ function PrivacyPanel() {
       <p className="hint">
         We only measure what helps us improve the app. Turn this off and nothing is collected or sent.
       </p>
+      {/* The consent checkboxes name these two documents; until now the only way
+          to read them was to be standing on one of those three gates. A parent
+          looking for the policy after the fact had nowhere to look. */}
+      <div className="settings-row">
+        <div className="settings-row-text">
+          <span className="settings-row-title">Terms &amp; Privacy</span>
+          <span className="settings-row-sub">
+            What you agreed to when the account was created, and what we keep. Opens in your
+            browser.
+          </span>
+        </div>
+      </div>
+      <LegalLinks />
     </div>
   );
 }
@@ -413,6 +421,14 @@ function ServerRow() {
     const v = value.trim();
     if (v && !/^https?:\/\//i.test(v)) {
       setMsg("Must start with http:// or https://");
+      return;
+    }
+    // This row is reachable from Home without signing in, and what it saves is a
+    // device-global key that outlives sign-out — so an arbitrary host here aims
+    // the NEXT person's sign-in at it. Only our own domain and a local/LAN dev
+    // machine are accepted (api/client.ts → isAllowedApiBase).
+    if (v && !isAllowedApiBase(v)) {
+      setMsg("Only a jointentacle.com address, or a computer on this network.");
       return;
     }
     setApiBaseUrl(v || null);
@@ -462,8 +478,10 @@ function ServerRow() {
  * hands control back to the shell via onSignedOut (which returns to Welcome).
  * Renders nothing when signed out — there's no account to act on.
  */
-/** Change-password sub-form: current + new, with the same 15-char passphrase floor
- *  the server enforces. On success the server revokes this account's other sessions. */
+/** Change-password sub-form: current + new, with the same passphrase floor the
+ *  server enforces (MIN_PASSWORD_LENGTH above — never spell the number out again,
+ *  the copy below reads it). On success the server revokes this account's other
+ *  sessions. */
 function ChangePassword({ token }: { token: string }) {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
@@ -509,7 +527,7 @@ function ChangePassword({ token }: { token: string }) {
           onChange={(e) => setNext(e.target.value)}
           autoComplete="new-password"
           minLength={MIN_PASSWORD_LENGTH}
-          placeholder="at least 15 characters"
+          placeholder={`at least ${MIN_PASSWORD_LENGTH} characters`}
         />
       </label>
       {next.length > 0 && remaining > 0 && (
@@ -668,19 +686,29 @@ function ResetProgress({ token }: { token: string }) {
     setErr(null);
     try {
       const empty = normalizePersisted(undefined);
-      // Wipe the device stores first (persisted empty under the account's scoped
-      // keys)…
-      useHistory.getState().clear();
-      useGamification.getState().hydrate(empty);
-      // …then overwrite the server backup so a later pull/merge can't bring it
-      // back, and clear the mirrored profile stats (XP, badges, featured badges).
+      // Land the server half FIRST: overwrite the backup so a later pull/merge
+      // can't bring it back, then clear the mirrored profile stats (XP, badges,
+      // featured badges). The device half below is irreversible the instant it
+      // runs — useHistory.clear() also empties the IndexedDB archive, which is
+      // the only UNCAPPED copy of the history (both the localStorage cache and
+      // the account backup stop at MAX_RUNS). Wiping first meant a failed call
+      // destroyed months of practice and then said nothing had happened, which
+      // is not an edge case: every one of these 403s for an under-13 account
+      // still waiting on parental consent.
       await community.putState(token, { v: 1, runs: [], sheets: {}, gamify: empty });
       await community.syncStats(token, 0, []);
       await community.editProfile(token, { featured_badges: [] });
+      // …and only now the device stores (persisted empty under the scoped keys).
+      useHistory.getState().clear();
+      useGamification.getState().hydrate(empty);
       setDone(true);
       setConfirming(false);
-    } catch {
-      setErr("Couldn't reset — check your connection and try again.");
+    } catch (e) {
+      setErr(
+        e instanceof ApiError && e.consentRequired === "parental_consent_required"
+          ? "A parent needs to approve this account before it can be reset. Nothing on this device was cleared."
+          : "Couldn't reset — check your connection and try again. Nothing on this device was cleared.",
+      );
     } finally {
       setBusy(false);
     }
@@ -848,6 +876,159 @@ function SkillCheckRow() {
 }
 
 /**
+ * The testing dials, and every one of them is DEV-ONLY.
+ *
+ * They mint the economy the whole practice loop pays into — a forced purse, a
+ * forced streak, and a two-tap wipe of the Hatchery — so a release build must
+ * not render them, and usePreviewStats/useStreakOverride refuse to load an
+ * override outside DEV for the same reason. Its own component so the release
+ * build drops the block, the stores it subscribes to, and the imports with it.
+ */
+function TestingSection() {
+  const streakOverride = useStreakOverride((s) => s.value);
+  const previewOn = usePreviewStats((s) => s.on);
+  const walletOn = usePreviewStats((s) => s.walletOn);
+  const glimmers = usePreviewStats((s) => s.glimmers);
+  const [resetArmed, setResetArmed] = useState(false);
+  const setPreview = usePreviewStats((s) => s.set);
+  const setStreakOverride = useStreakOverride((s) => s.setValue);
+
+  return (
+    <>
+      <div className="row" style={{ marginTop: 18 }}>
+        <strong>Testing</strong>
+      </div>
+      <div className="settings-row">
+        <div className="settings-row-text">
+          <span className="settings-row-title">Preview panel</span>
+          <span className="settings-row-sub">
+            A draggable set of sliders for lifetime hours, streak, today's minutes and glimmers — so
+            every state of a skin can be seen without practising for it. Display only: your real
+            record is untouched and comes straight back when you switch this off.
+          </span>
+        </div>
+        <Toggle checked={previewOn} onChange={(on) => setPreview({ on })} label="Preview panel" />
+      </div>
+      <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+        <div className="row" style={{ gap: 12, alignItems: "flex-start" }}>
+          <div className="settings-row-text">
+            <span className="settings-row-title">Force glimmers</span>
+            <span className="settings-row-sub">
+              Set the purse by hand so Inky's shop can be tried without practising for it. Your record
+              is untouched — switch it off and the real balance comes straight back. Spending still
+              comes off the amount you set.
+            </span>
+          </div>
+          <Toggle checked={walletOn} onChange={(walletOn) => setPreview({ walletOn })} label="Force glimmers" />
+        </div>
+        {/* the amount gets its own line and the four shortcuts theirs: side by
+            side they do not fit a 390px phone, and one wrapped button reads
+            like a primary action rather than a shortcut */}
+        {walletOn && (
+          <>
+            <div className="row" style={{ gap: 10, alignItems: "center" }}>
+              <span aria-hidden="true" style={{ fontSize: 18 }}>
+                ✦
+              </span>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={0}
+                step={5}
+                value={glimmers}
+                // select on focus: the store clamps as you type, so replacing
+                // the whole amount beats editing digits
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => setPreview({ glimmers: e.target.value === "" ? 0 : Number(e.target.value) })}
+                aria-label="Glimmers to hold"
+                style={{ flex: 1, minWidth: 0 }}
+              />
+            </div>
+            <div className="row" style={{ gap: 8 }}>
+              {/* nothing, one draw, a ten, the whole collection */}
+              {[0, 130, 650, 5070].map((n) => (
+                <button key={n} className="tonal" onClick={() => setPreview({ glimmers: n })} style={{ flex: 1 }}>
+                  {n}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+      {/* Testing: start the Hatchery over. Clears every draw, every worn day,
+          the earned floor and the opened days, and undresses Inky so he is not
+          wearing a ghost. The next sync pushes the empty state; a second device
+          that still holds the old log would union it straight back, because the
+          ledger is append-only by design.
+          The DRAW log really does stay gone: reset() bumps `gen` and mergeGacha
+          honours it. The shop's old purchases do NOT — `unlocked` carries no
+          generation, and useGlimmers.hydrate and mergeDeepBackups both union
+          it, so a signed-in account gets them handed straight back on the next
+          pull. Said in the caption rather than papered over: they are the one
+          thing here that was bought, and repossessing them on a reset is worse
+          than keeping them. */}
+      <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+        <div className="settings-row-text">
+          <span className="settings-row-title">Reset the Hatchery</span>
+          <span className="settings-row-sub">
+            Forget every draw and put Inky back in his own look. Cannot be undone. Accessories bought
+            back when the shop existed stay owned — a signed-in account syncs those back anyway.
+          </span>
+        </div>
+        {/* Two taps, not window.confirm: WKWebView only shows a JS confirm
+            when the host implements it, and a swallowed confirm returns false
+            — which read as "the reset does nothing". */}
+        <button
+          className="tonal"
+          onClick={() => {
+            if (!resetArmed) {
+              setResetArmed(true);
+              window.setTimeout(() => setResetArmed(false), 4000);
+              return;
+            }
+            setResetArmed(false);
+            useGacha.getState().reset();
+            useGlimmers.getState().reset(); // setState alone would not persist, and the purchases would be back on reload
+            const look = useInkyLook.getState();
+            look.resetFace();
+            look.setColorway("ink");
+            look.setPart("hat", null);
+            look.setPart("cosmetic", null);
+          }}
+        >
+          {resetArmed ? "Tap again to reset" : "Reset the Hatchery"}
+        </button>
+      </div>
+      <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+        <div className="settings-row-text">
+          <span className="settings-row-title">Force streak count</span>
+          <span className="settings-row-sub">
+            Preview the streak flame and Inky's fire-eyes at any value. "Auto" uses your real streak.
+          </span>
+        </div>
+        <div className="row" style={{ gap: 12, alignItems: "center" }}>
+          <input
+            type="range"
+            min={0}
+            max={40}
+            value={streakOverride ?? 0}
+            onChange={(e) => setStreakOverride(Number(e.target.value))}
+            aria-label="Force streak count"
+            style={{ flex: 1 }}
+          />
+          <span className="mono" style={{ minWidth: 66, textAlign: "right" }}>
+            {streakOverride == null ? "Auto" : `${streakOverride} day${streakOverride === 1 ? "" : "s"}`}
+          </span>
+        </div>
+        <button className="tonal" onClick={() => setStreakOverride(null)} disabled={streakOverride == null}>
+          Reset to Auto
+        </button>
+      </div>
+    </>
+  );
+}
+
+/**
  * App settings. Today: appearance (System/Light/Dark), the player's instrument,
  * Sound Check, the skill check, the per-device latency calibration, the
  * practice-server address, replaying the guided tour, notification opt-ins, and
@@ -869,17 +1050,8 @@ export function SettingsView({
   const setSkin = useTheme((s) => s.setSkin);
   const widgetStyle = useTheme((s) => s.widgetStyle);
   const setWidgetStyle = useTheme((s) => s.setWidgetStyle);
-  const homeLayout = useHomeLayout((s) => s.layout);
-  const setHomeLayout = useHomeLayout((s) => s.setLayout);
   const studioLayout = useStudioLayout((s) => s.layout);
   const setStudioLayout = useStudioLayout((s) => s.setLayout);
-  const streakOverride = useStreakOverride((s) => s.value);
-  const previewOn = usePreviewStats((s) => s.on);
-  const walletOn = usePreviewStats((s) => s.walletOn);
-  const glimmers = usePreviewStats((s) => s.glimmers);
-  const [resetArmed, setResetArmed] = useState(false);
-  const setPreview = usePreviewStats((s) => s.set);
-  const setStreakOverride = useStreakOverride((s) => s.setValue);
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
   const setLockDuringPractice = useSessionLock((s) => s.setLockDuringPractice);
   const autoSession = useStudioPrefs((s) => s.autoSession);
@@ -973,23 +1145,6 @@ export function SettingsView({
         </div>
         <p className="hint">{t("widgetstyle.hint")}</p>
         <div className="row" style={{ marginTop: 18 }}>
-          <strong>{t("home.title")}</strong>
-        </div>
-        <div className="segmented" role="radiogroup" aria-label={t("home.title")} style={{ marginTop: 12 }}>
-          {HOME_LAYOUTS.map((l) => (
-            <button
-              key={l.id}
-              role="radio"
-              aria-checked={homeLayout === l.id}
-              className={`segment ${homeLayout === l.id ? "segment-active" : ""}`}
-              onClick={() => setHomeLayout(l.id)}
-            >
-              {t(l.key)}
-            </button>
-          ))}
-        </div>
-        <p className="hint">{t("home.hint")}</p>
-        <div className="row" style={{ marginTop: 18 }}>
           <strong>{t("studiolayout.title")}</strong>
         </div>
         {/* A list, not a segmented strip: nine names squeezed into pills would
@@ -1020,127 +1175,7 @@ export function SettingsView({
           ))}
         </div>
         <p className="hint">{t("studiolayout.hint")}</p>
-        <div className="row" style={{ marginTop: 18 }}>
-          <strong>Testing</strong>
-        </div>
-        <div className="settings-row">
-          <div className="settings-row-text">
-            <span className="settings-row-title">Preview panel</span>
-            <span className="settings-row-sub">
-              A draggable set of sliders for lifetime hours, streak, today's minutes and glimmers — so
-              every state of a skin can be seen without practising for it. Display only: your real
-              record is untouched and comes straight back when you switch this off.
-            </span>
-          </div>
-          <Toggle checked={previewOn} onChange={(on) => setPreview({ on })} label="Preview panel" />
-        </div>
-        <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
-          <div className="row" style={{ gap: 12, alignItems: "flex-start" }}>
-            <div className="settings-row-text">
-              <span className="settings-row-title">Force glimmers</span>
-              <span className="settings-row-sub">
-                Set the purse by hand so Inky's shop can be tried without practising for it. Your record
-                is untouched — switch it off and the real balance comes straight back. Spending still
-                comes off the amount you set.
-              </span>
-            </div>
-            <Toggle checked={walletOn} onChange={(walletOn) => setPreview({ walletOn })} label="Force glimmers" />
-          </div>
-          {/* the amount gets its own line and the four shortcuts theirs: side by
-              side they do not fit a 390px phone, and one wrapped button reads
-              like a primary action rather than a shortcut */}
-          {walletOn && (
-            <>
-              <div className="row" style={{ gap: 10, alignItems: "center" }}>
-                <span aria-hidden="true" style={{ fontSize: 18 }}>
-                  ✦
-                </span>
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={0}
-                  step={5}
-                  value={glimmers}
-                  // select on focus: the store clamps as you type, so replacing
-                  // the whole amount beats editing digits
-                  onFocus={(e) => e.currentTarget.select()}
-                  onChange={(e) => setPreview({ glimmers: e.target.value === "" ? 0 : Number(e.target.value) })}
-                  aria-label="Glimmers to hold"
-                  style={{ flex: 1, minWidth: 0 }}
-                />
-              </div>
-              <div className="row" style={{ gap: 8 }}>
-                {/* nothing, one draw, a ten, the whole collection */}
-                {[0, 130, 650, 5070].map((n) => (
-                  <button key={n} className="tonal" onClick={() => setPreview({ glimmers: n })} style={{ flex: 1 }}>
-                    {n}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
-        {/* Testing: start the Hatchery over. Clears every draw, every worn day,
-            the earned floor, the opened days, and the shop's old purchases, and
-            undresses Inky so he is not wearing a ghost. The next sync pushes the
-            empty state; a second device that still holds the old log would
-            union it straight back, because the ledger is append-only by design. */}
-        <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
-          <div className="settings-row-text">
-            <span className="settings-row-title">Reset the Hatchery</span>
-            <span className="settings-row-sub">
-              Forget everything drawn and owned, and put Inky back in his own look. Cannot be undone.
-            </span>
-          </div>
-          {/* Two taps, not window.confirm: WKWebView only shows a JS confirm
-              when the host implements it, and a swallowed confirm returns false
-              — which read as "the reset does nothing". */}
-          <button
-            className="tonal"
-            onClick={() => {
-              if (!resetArmed) {
-                setResetArmed(true);
-                window.setTimeout(() => setResetArmed(false), 4000);
-                return;
-              }
-              setResetArmed(false);
-              useGacha.getState().reset();
-              useGlimmers.getState().reset(); // setState alone would not persist, and the purchases would be back on reload
-              const look = useInkyLook.getState();
-              look.resetFace();
-              look.setColorway("ink");
-              look.setPart("hat", null);
-              look.setPart("cosmetic", null);
-            }}
-          >
-            {resetArmed ? "Tap again to reset" : "Reset the Hatchery"}
-          </button>
-        </div>
-        <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
-          <div className="settings-row-text">
-            <span className="settings-row-title">Force streak count</span>
-            <span className="settings-row-sub">
-              Preview the streak flame and Inky's fire-eyes at any value. "Auto" uses your real streak.
-            </span>
-          </div>
-          <div className="row" style={{ gap: 12, alignItems: "center" }}>
-            <input
-              type="range"
-              min={0}
-              max={40}
-              value={streakOverride ?? 0}
-              onChange={(e) => setStreakOverride(Number(e.target.value))}
-              aria-label="Force streak count"
-              style={{ flex: 1 }}
-            />
-            <span className="mono" style={{ minWidth: 66, textAlign: "right" }}>
-              {streakOverride == null ? "Auto" : `${streakOverride} day${streakOverride === 1 ? "" : "s"}`}
-            </span>
-          </div>
-          <button className="tonal" onClick={() => setStreakOverride(null)} disabled={streakOverride == null}>
-            Reset to Auto
-          </button>
-        </div>
+        {import.meta.env.DEV && <TestingSection />}
         <div className="settings-row" style={{ marginTop: 12 }}>
           <div className="settings-row-text">
             <span className="settings-row-title">{t("colorblind.title")}</span>
