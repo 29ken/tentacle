@@ -22,15 +22,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Receive audio/video shared from another app (Recorder, Files, etc.).
-                 The MainActivity must read Intent.EXTRA_STREAM and hand it to JS — see
-                 the useSharedImport hook + the on-device TODO in that file. -->
-            <intent-filter>
-                <action android:name="android.intent.action.SEND" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="audio/*" />
-                <data android:mimeType="video/*" />
-            </intent-filter>
+            <!-- NO ACTION_SEND filter yet, deliberately. Android delivers a share in
+                 Intent.EXTRA_STREAM, and MainActivity is a bare BridgeActivity: it never
+                 reads the extra, so Capacitor's appUrlOpen never fires and the file is
+                 silently dropped while the app opens as if the share worked. That is the
+                 outcome useSharedImport.ts calls out as worse than offering no share
+                 target at all — the same reason application/pdf isn't advertised here.
+                 Add this back together with the MainActivity bridge (read EXTRA_STREAM,
+                 copy the content:// URI into the files dir, then
+                 bridge.triggerWindowJSEvent("appUrlOpen", …)). -->
 
         </activity>
 

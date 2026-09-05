@@ -14,15 +14,17 @@
  *      extension usually cannot pop the app to the front itself — see ShareViewController).
  *   2. Document types (Info.plist CFBundleDocumentTypes) — the lower "Copy to Tentacle"
  *      action, for audio/video/PDF. iOS copies the file into Inbox and fires `appUrlOpen`.
- * Android: an ACTION_SEND intent-filter (AndroidManifest) routes the share here.
+ * Android: NOT wired up. The manifest advertises no share target at all — see below.
  *
  * ⚠️ NOT YET VERIFIED ON-DEVICE. Known rough edges to expect when we test:
  *   - Filesystem.readFile on the iOS Inbox file:// URL may need a different path/Directory.
  *   - Android SEND delivers the file in Intent.EXTRA_STREAM (a content:// URI) which
- *     `appUrlOpen` does NOT reliably surface — Android likely needs a MainActivity bridge
- *     (read EXTRA_STREAM → notify JS). iOS is the path most likely to work first. That is
- *     also why the Android manifest deliberately does NOT advertise application/pdf yet:
- *     offering a share target that silently drops the file is worse than offering none.
+ *     `appUrlOpen` does NOT surface at all — MainActivity is a bare BridgeActivity, so
+ *     nothing reads the extra and the share is silently dropped while the app opens as
+ *     if it worked. Offering a share target that drops the file is worse than offering
+ *     none, so the ACTION_SEND filter is withheld until the MainActivity bridge exists
+ *     (read EXTRA_STREAM → copy into the files dir → notify JS), the same call already
+ *     made for application/pdf. iOS is the path most likely to work first.
  */
 import { useEffect, useRef } from "react";
 import { Capacitor, registerPlugin } from "@capacitor/core";
