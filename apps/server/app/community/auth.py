@@ -525,6 +525,13 @@ def delete_account(
     lesson with their teacher), every annotation, the shelf, and the scanned sheet
     music itself — all still keyed to the deleted user's id.
 
+    The account's IDENTITY is further out still: on a Firebase deployment the email
+    address, the password credential and the linked Google identity are Google's
+    records, not ours, and only an admin call can remove them. That call needs a
+    service-account key (see firebase_oauth.delete_user); WITHOUT ONE the identity
+    survives this endpoint, which logs the gap rather than reporting a complete
+    erasure it did not perform.
+
     Best-effort per store: a failure to reach one of them must not block deleting the
     account itself. Each store COMMITS its own transaction — these connections are not
     the request's, and db_pg's close() rolls back anything uncommitted, so a delete
@@ -562,6 +569,10 @@ def delete_account(
         log.exception("lessons erase failed for user %s", uid)
 
     _erase_library_data(uid)
+
+    # The identity provider holds the email + credentials; nothing local can reach it.
+    if user["firebase_uid"]:
+        firebase_oauth.delete_user(user["firebase_uid"])
 
     conn.execute("DELETE FROM users WHERE id = ?", (uid,))
     return {"deleted": True}

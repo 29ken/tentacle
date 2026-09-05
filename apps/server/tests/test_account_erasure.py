@@ -205,3 +205,71 @@ def test_delete_account_survives_an_unreachable_side_store(client, store, monkey
 
     assert client.delete("/community/me", headers=auth).status_code == 200
     assert client.get("/community/me", headers=auth).status_code == 401
+
+
+# --- The identity provider ------------------------------------------------------
+#
+# On a Firebase deployment the email address, the password credential and the linked
+# Google identity are Google's records. No cascade of ours reaches them, so a
+# deletion that skips the admin call leaves a child's email at Google indefinitely
+# while telling them the erasure is done.
+
+def _link_firebase(username: str, uid: str) -> None:
+    from app.community import db as cdb
+
+    with closing(cdb.connect()) as conn:
+        conn.execute("UPDATE users SET firebase_uid = ? WHERE username = ?", (uid, username))
+        conn.commit()
+
+
+def test_delete_account_deletes_the_firebase_identity(client, monkeypatch):
+    from app.community import firebase_oauth
+
+    auth, user = register(client)
+    _link_firebase(user["username"], "fb-uid-1")
+    # Configure Firebase only now: with a project id set, /register is closed.
+    monkeypatch.setenv("TENTACLE_FIREBASE_PROJECT_ID", "tentacle-test")
+    monkeypatch.setenv("TENTACLE_FIREBASE_SERVICE_ACCOUNT", '{"type": "service_account"}')
+    calls = []
+    monkeypatch.setattr(firebase_oauth, "_delete", lambda uid, pid, info: calls.append((uid, pid)))
+
+    assert client.delete("/community/me", headers=auth).status_code == 200
+    assert calls == [("fb-uid-1", "tentacle-test")]
+
+
+def test_delete_account_survives_an_unreachable_firebase(client, monkeypatch):
+    """Google being unreachable must not lock a user out of deleting their account —
+    the identity is logged as residue, not raised."""
+    from app.community import firebase_oauth
+
+    auth, user = register(client)
+    _link_firebase(user["username"], "fb-uid-2")
+    monkeypatch.setenv("TENTACLE_FIREBASE_PROJECT_ID", "tentacle-test")
+    monkeypatch.setenv("TENTACLE_FIREBASE_SERVICE_ACCOUNT", '{"type": "service_account"}')
+
+    def boom(*_a, **_k):
+        raise RuntimeError("identitytoolkit is down")
+
+    monkeypatch.setattr(firebase_oauth, "_delete", boom)
+
+    assert client.delete("/community/me", headers=auth).status_code == 200
+    assert client.get("/community/me", headers=auth).status_code == 401
+
+
+def test_delete_account_without_a_service_account_key_still_deletes(client, monkeypatch):
+    """No key configured = the identity stays at Google. The rest of the erasure must
+    still happen, and `can_delete_users()` is how an operator knows which it is."""
+    from app.community import firebase_oauth
+
+    auth, user = register(client)
+    _link_firebase(user["username"], "fb-uid-3")
+    monkeypatch.setenv("TENTACLE_FIREBASE_PROJECT_ID", "tentacle-test")
+    monkeypatch.delenv("TENTACLE_FIREBASE_SERVICE_ACCOUNT", raising=False)
+    monkeypatch.delenv("TENTACLE_FIREBASE_SERVICE_ACCOUNT_FILE", raising=False)
+    assert firebase_oauth.can_delete_users() is False
+    monkeypatch.setattr(
+        firebase_oauth, "_delete", lambda *a, **k: pytest.fail("called without a key")
+    )
+
+    assert client.delete("/community/me", headers=auth).status_code == 200
+    assert client.get("/community/me", headers=auth).status_code == 401

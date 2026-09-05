@@ -248,6 +248,30 @@ Last verified live deploy: between `9668bd31` (First Songs — confirmed live) a
       → **400** "that bio contains language that isn't allowed in the community";
       `{"bio":"violinist"}` → **200** with the bio set.
 
+- [ ] **Account deletion now erases the Firebase identity** (branch `community`,
+      commit "community: erase the Firebase identity on delete", 2026-09-04 audit
+      N010) — API image roll, **plus a new secret**; no stack template change beyond
+      wiring the env var, no migration. `DELETE /community/me` erased every store we
+      own and nothing at Google, so a deleted child's email address, password
+      credential and linked Google identity stayed in Firebase Authentication
+      indefinitely under a response that said `{"deleted": true}`. It now calls the
+      Identity Toolkit `accounts:delete` admin endpoint, best-effort and logged like
+      the other side stores. **No new Python dependency** — `google-auth` (already
+      required for token verification) mints the access token and `httpx` makes the
+      call.
+      **What it needs from you:** a Firebase service-account key with the *Firebase
+      Authentication Admin* role, in SSM as a SecureString, exposed to the task as
+      `TENTACLE_FIREBASE_SERVICE_ACCOUNT` (add the env line to `ecs.yaml` on the
+      `infra` branch — see DEPLOY.md § "Erasing the Firebase identity"). **Until that
+      key is set the identity still survives deletion**; the only change is that the
+      server now logs a warning naming the uid it left behind instead of leaving no
+      trace. If it is decided not to set it, `apps/site/privacy.html`'s Retention
+      paragraph needs to name the identity provider next to the transcription/AI
+      processors, because today it does not.
+      *Verify:* `curl -s https://api.jointentacle.com/v1/health` sha is this commit or
+      later; then delete a throwaway Firebase-signed-in test account and confirm it is
+      gone from the Firebase console's Authentication → Users list (it used to remain).
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **Merging a PR that touches `apps/server/` or `infra/aws/`?** Add one line to
