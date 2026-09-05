@@ -18,6 +18,7 @@
  * classroom component survives to listen — but this module does.
  */
 import { community, pieceKey, type Assignment, type AssignmentPiece } from "../api/community.ts";
+import { accountScope } from "../state/accountScope.ts";
 import type { PracticeRun } from "../state/history.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useHistory } from "../state/useHistory.ts";
@@ -229,11 +230,27 @@ function offerTurnIn(claim: ArmedHomework, run: PracticeRun): void {
   emit();
 }
 
-/** Test seam: forget every claim and every run this module has seen. */
-export function _resetHomeworkReporter(): void {
+/** Forget every claim and every run this module has seen. */
+export function resetHomeworkReporter(): void {
   armed = null;
   pending = null;
   reported.clear();
   turnedIn.clear();
   emit();
 }
+
+/**
+ * A claim outlives the tab it was armed from — that is the point — so it has to
+ * go when the ACCOUNT changes.
+ *
+ * On a shared school iPad, student A opening an assignment's piece and then
+ * signing out left the claim standing for its two-hour window. B signs in, plays
+ * the same piece in the graded live view, and the run is filed as practice on A's
+ * assignment under B's token, with the results screen offering to "turn in this
+ * take" to an assignment B has never opened.
+ */
+accountScope.register({
+  reload: resetHomeworkReporter,
+  // Nothing here is persisted, so there is no anonymous bucket to merge.
+  absorbAnon: () => {},
+});

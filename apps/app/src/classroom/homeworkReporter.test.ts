@@ -7,6 +7,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Assignment, AssignmentPiece } from "../api/community.ts";
+import { accountScope } from "../state/accountScope.ts";
 import { runId, type PracticeRun } from "../state/history.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useHistory } from "../state/useHistory.ts";
@@ -24,7 +25,7 @@ const {
   lastTakeSubmitted,
   pendingTurnIn,
   turnInTake,
-  _resetHomeworkReporter,
+  resetHomeworkReporter,
 } = await import("./homeworkReporter.ts");
 
 const PIECE: AssignmentPiece = {
@@ -66,7 +67,7 @@ describe("homework turn-in", () => {
   beforeEach(() => {
     submitAssignmentRun.mockClear();
     submitAssignmentTake.mockClear();
-    _resetHomeworkReporter();
+    resetHomeworkReporter();
     useHistory.setState({ runs: [], sheets: {} });
     useCommunityAuth.setState({ token: "tok" } as never);
     // turnInTake reads the take back out of its object URL.
@@ -165,13 +166,26 @@ describe("homework turn-in", () => {
     expect(submitAssignmentTake).toHaveBeenCalledTimes(1);
   });
 
+  it("drops the claim when the account changes", () => {
+    // A shared school iPad: A arms a piece and signs out, B signs in and plays
+    // the same piece. Without this B's run is filed on A's assignment, under B's
+    // token, and B is offered A's assignment title to turn it in to.
+    armHomework(1, ASSIGNMENT, PIECE);
+    accountScope.switchTo(null); // sign out
+    accountScope.switchTo("student-b"); // the next student signs in
+
+    useHistory.setState({ runs: [liveRun()] });
+    expect(submitAssignmentRun).not.toHaveBeenCalled();
+    expect(pendingTurnIn()).toBeNull();
+  });
+
   it("ignores runs of another piece, and won't submit with nothing armed", async () => {
     armHomework(1, ASSIGNMENT, PIECE);
     useHistory.setState({ runs: [liveRun({ key: "pdmx:something-else" })] });
     expect(submitAssignmentRun).not.toHaveBeenCalled();
     expect(pendingTurnIn()).toBeNull();
 
-    _resetHomeworkReporter();
+    resetHomeworkReporter();
     await expect(turnInTake("blob:take")).rejects.toThrow(/no graded take/i);
   });
 });
