@@ -15,16 +15,27 @@ import { CAL_MAX_GAIN } from "./bowScore.ts";
 
 const KEY = "tentacle.bow.micGain.v1";
 
+/**
+ * Validate a stored gain, or null when it can't be trusted.
+ *
+ * Separate from the storage read, and exported, so the rule can be tested without
+ * standing up a localStorage: a test that installs a working one changes global
+ * behaviour for every other module that persists through it, and at least one
+ * unrelated store's tests quietly depend on storage being absent under node.
+ */
+export function parseMicGain(raw: string | null): number | null {
+  if (!raw) return null;
+  const n = Number(raw);
+  // Out of range means a changed constant or a corrupted entry; treating it as
+  // "never measured" re-runs the pre-roll, which is the safe read.
+  return Number.isFinite(n) && n >= 1 && n <= CAL_MAX_GAIN ? n : null;
+}
+
 /** The stored gain, or null when this device has never been measured. */
 export function loadMicGain(): number | null {
   if (!canStore()) return null;
   try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return null;
-    const n = Number(raw);
-    // A stored value out of range means a changed constant or a corrupted entry;
-    // treating it as "never measured" re-runs the pre-roll, which is the safe read.
-    return Number.isFinite(n) && n >= 1 && n <= CAL_MAX_GAIN ? n : null;
+    return parseMicGain(localStorage.getItem(KEY));
   } catch {
     return null;
   }
