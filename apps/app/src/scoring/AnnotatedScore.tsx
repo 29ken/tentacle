@@ -454,6 +454,7 @@ function NoteDetailPopup({
       className={`note-popup${sel.flip ? " below" : ""}`}
       style={{ left: sel.left, top: sel.top }}
       role="dialog"
+      aria-label={`${res.pitch_name} — ${res.grade}`}
       onClick={(e) => e.stopPropagation()}
     >
       <button
