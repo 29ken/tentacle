@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { SCOPED_BASES } from "../state/accountScope.ts";
 import {
+  DAILY_TARGET_KEY,
   DEFAULT_TARGET_MIN,
   MAX_TARGET_MIN,
   MIN_TARGET_MIN,
@@ -20,6 +22,12 @@ describe("daily target", () => {
 
   it("falls back to the default without storage (node has no localStorage)", () => {
     expect(readDailyTarget()).toBe(DEFAULT_TARGET_MIN);
+  });
+
+  it("is registered as account-personal data", () => {
+    // Scoped by key but unlisted, it outlived sign-out and account deletion on a
+    // shared device, and a rename orphaned it under the old username.
+    expect(SCOPED_BASES).toContain(DAILY_TARGET_KEY);
   });
 });
 

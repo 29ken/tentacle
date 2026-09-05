@@ -130,6 +130,12 @@ export const SCOPED_BASES = [
   // The shelf sync's own bookkeeping: the rev it last agreed with the server, and the
   // manifest of pieces this account holds that the server does not already know about.
   "tentacle.library.shelf.v1",
+  // The daily minutes goal (practice/dailyTarget.ts). It was written through
+  // scopedKey but never listed here, so it survived sign-out AND account deletion
+  // on a shared device — and a rename orphaned it, silently reverting the goal to
+  // the twenty-minute default with no way left to erase the old row. No ScopedStore:
+  // the value only ever lives in localStorage.
+  "tentacle.practice.dailyTargetMin",
 ] as const;
 
 /** The slice of the Storage API we use (injectable for tests). */
