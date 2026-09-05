@@ -511,9 +511,25 @@ function ensureDict(locale: Locale): void {
 // ─── Live DOM translator (everything outside the keyed Settings screen) ──────
 // Look one rendered string up by its exact English text. English (and anything
 // not in the dictionary — dynamic/user content) passes straight through.
+/**
+ * One exact-match lookup, and the reason it is not a bare index.
+ *
+ * The dictionaries are plain object literals, so `dict[text]` reads
+ * Object.prototype for a string of exactly "constructor", "toString",
+ * "valueOf", "hasOwnProperty" or "__proto__" — all reachable as a chosen
+ * display name, folder, piece title, class name or annotation. `?? text`
+ * cannot catch it: a function is not nullish, so the node was rewritten to
+ * "function Object() { [native code] }" and doText cached that.
+ *
+ * Split out from translateText so it can be tested without a DOM.
+ */
+export function lookup(dict: Record<string, string> | undefined, text: string): string {
+  return dict && Object.hasOwn(dict, text) ? dict[text] : text;
+}
+
 function translateText(text: string, locale: Locale): string {
   if (locale === "en") return text;
-  return dicts[locale]?.[text] ?? text;
+  return lookup(dicts[locale], text);
 }
 
 // We only mutate existing text-node values and a few text-bearing attributes —

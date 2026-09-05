@@ -4,7 +4,8 @@
  * vitest's Node environment.
  */
 import { describe, expect, it } from "vitest";
-import { sourceText } from "./i18n.ts";
+import { lookup, sourceText } from "./i18n.ts";
+import es from "./i18n-dict/es.ts";
 
 describe("sourceText", () => {
   it("uses the DOM value when nothing has been translated yet", () => {
@@ -31,5 +32,24 @@ describe("sourceText", () => {
   it("keeps working when the translation equals the source", () => {
     // An untranslated locale writes the original back; the node still matches.
     expect(sourceText("Play", "Play", "Play")).toBe("Play");
+  });
+});
+
+describe("dictionary lookup", () => {
+  it("never answers from Object.prototype", () => {
+    // Every one of these is reachable as a display name, folder, piece title or
+    // class name, and each used to render as native function source.
+    for (const k of ["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"]) {
+      expect(lookup(es, k)).toBe(k);
+    }
+  });
+
+  it("still answers from a real entry", () => {
+    const [key] = Object.keys(es);
+    expect(lookup(es, key)).toBe(es[key]);
+  });
+
+  it("passes the text through when the dictionary has not landed yet", () => {
+    expect(lookup(undefined, "Play")).toBe("Play");
   });
 });
