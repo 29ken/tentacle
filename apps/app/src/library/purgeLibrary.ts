@@ -125,6 +125,17 @@ export async function purgeLocalLibrary(): Promise<void> {
   } catch {
     /* no Cache Storage here */
   }
+  // The score caches: the durable MusicXML bucket (omr/xmlStore) and the in-memory XML +
+  // rendered-SVG maps beside it. Same reasoning as the buckets above — they are keyed by
+  // URL, not by account, so a class part the signed-out student opened kept rendering with
+  // no server check. Lazily imported for the same reason signOut imports this file lazily:
+  // the purge must not pull OSMD into its chunk.
+  try {
+    const { clearScoreCaches } = await import("../omr/ScoreView.tsx");
+    clearScoreCaches();
+  } catch {
+    /* the reader was never loaded — nothing cached to clear */
+  }
   // The live stores may still hold what was just purged — point them at nothing,
   // so the next open() reloads from (now empty) storage instead of trusting a
   // stale "already open" id.
