@@ -91,6 +91,7 @@ import { StudioTimePill } from "./studio/StudioTimePill.tsx";
 import { useFullscreenReader } from "./state/useFullscreenReader.ts";
 import { useHomeShowing } from "./state/useHomeShowing.ts";
 import { useStudioPlayingMonitor } from "./studio/useStudioPlayingMonitor.ts";
+import { studioIsBrowsing, studioShouldListen } from "./studio/studioScreens.ts";
 import { StudioSummary } from "./studio/StudioSummary.tsx";
 import { useStudioSession } from "./state/useStudioSession.ts";
 import { useSessionLock, useStudioLock } from "./state/useSessionLock.ts";
@@ -506,14 +507,29 @@ export function App() {
   // leaving you with no chrome at all.
   const studioLibrary =
     pushed === null && tab === "library" && libraryFromStudio && studioActive;
-  // Parked on a screen for picking what to play next. Pauses the clock at once
-  // (not 60s in) and shows the browse bar instead of the break takeover.
-  const studioBrowsing =
-    studioActive && (studioLibrary || (pushed !== null && BROWSE_PUSHES.includes(pushed)));
   // A Library reader is on top of everything (see useFullscreenReader) — it is
   // opened from component state three levels down, so the shell can only learn
-  // about it by being told.
+  // about it by being told. Read before the browse decision below, which turns
+  // on it.
   const readerOpen = useFullscreenReader((s) => s.count > 0);
+  // Parked on a screen for picking what to play next. Pauses the clock at once
+  // (not 60s in) and shows the browse bar instead of the break takeover.
+  //
+  // Opening a sheet ENDS the browse — that is how the search finishes, and what
+  // is on the screen from then on is the music you are playing from. It has to
+  // be said explicitly because a reader is not a route change: both readers are
+  // portals mounted from component state, so `tab` and the push stack still read
+  // "Library", and the shell went on believing you were hunting for a piece for
+  // as long as the sheet was open — with the clock stopped and the browse bar
+  // that would have explained it hidden underneath the reader. The one thing
+  // that used to clear it was the score reader's "Play along", because THAT
+  // pushes a screen and this line recomputed; which made the pause look like a
+  // MusicXML-versus-PDF difference when it was the same stop for both.
+  const studioBrowsing = studioIsBrowsing({
+    studioActive,
+    readerOpen,
+    onBrowseScreen: studioLibrary || (pushed !== null && BROWSE_PUSHES.includes(pushed)),
+  });
   // Where the clock has to speak for itself, because no other studio chrome
   // reaches the screen:
   //   • a pushed tool — the tuner, the metronome, a play session — renders no
@@ -527,13 +543,22 @@ export function App() {
   const studioPill =
     studioActive && (readerOpen || (pushed !== null && !studioBrowsing));
   // Keep listening wherever practice could happen with nothing else on the mic:
-  // the studio's own lobby, the browse screens, the metronome. Never over a tool
-  // that runs its own — this is what lets playing un-pause a browse stop.
+  // the studio's own lobby, the browse screens, the metronome — and sheet music
+  // open in a full-screen reader, whatever tab it was opened from. That last one
+  // is the screen people practise from most and it held no mic at all, so the
+  // idle detector stopped the clock a minute in however hard they were playing,
+  // and the pill's "play to resume" had nothing listening to make it true. The
+  // hook stands itself down when a tool (the reader's own tuner, its recorder)
+  // holds the mic, so this no longer has to name every screen that owns one.
   useStudioPlayingMonitor(
-    studioActive &&
-      (pushed === null
-        ? tab === "karaoke" || studioLibrary
-        : MIC_FREE_PUSHES.includes(pushed)),
+    studioShouldListen({
+      studioActive,
+      readerOpen,
+      onMicFreeScreen:
+        pushed === null
+          ? tab === "karaoke" || studioLibrary
+          : MIC_FREE_PUSHES.includes(pushed),
+    }),
   );
   useEffect(() => {
     useStudioSession.getState().setBrowsing(studioBrowsing);

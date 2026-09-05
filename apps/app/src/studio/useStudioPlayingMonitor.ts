@@ -1,6 +1,8 @@
 import { useEffect } from "react";
 import { getMicStream } from "../audio/mic.ts";
 import { markPlaying } from "../audio/playingSignal.ts";
+import { useMicOwners } from "../audio/micOwners.ts";
+import { useFullscreenReader } from "../state/useFullscreenReader.ts";
 import { useStudioSession } from "../state/useStudioSession.ts";
 
 /**
@@ -31,9 +33,12 @@ const SUSTAIN_POSTS = 8;
  *
  * Mounted once at the app root (App.tsx) rather than inside StudioView, because
  * the screens that need it most are the ones you leave the lobby for: the picker
- * for today's set, and the Library. `enabled` is the caller's promise that the
- * screen on show owns no mic of its own — pass false for anything running
- * usePitch or a recorder, since two concurrent mic sessions fight on iOS.
+ * for today's set, the Library, and the sheet music open on top of it. `enabled`
+ * is the caller's statement of which of those is on screen; whether anything is
+ * holding the mic is no longer part of that promise, because it stopped being a
+ * property of the screen — a reader owns no mic until you open its floating
+ * tuner or tap 🎙, and then it does. That is read from `useMicOwners` below, so
+ * this hook can never be the second concurrent session (they fight on iOS).
  *
  * A pure loudness gate can't tell a violin from a loud TV; the threshold + sustain
  * window reject typical room noise, and the billing grace absorbs brief dips.
@@ -53,7 +58,18 @@ export function useStudioPlayingMonitor(enabled: boolean): void {
   // its own. Nothing else can — the browse bar is deliberately not a takeover with
   // a Resume button on it.
   const browsing = useStudioSession((s) => s.browsing);
-  const on = enabled && active && (!onBreak || browsing);
+  // A full-screen reader is the same exception for the same reason, and needs it
+  // more: the reader covers the break screen, so the Resume button is not on the
+  // screen to be tapped. The one piece of studio chrome that reaches over a
+  // reader is the pill, and what the pill says is "Paused — play to resume" —
+  // a promise only this monitor can keep, so the mic stays open through a break
+  // for as long as sheet music is up.
+  const readerOpen = useFullscreenReader((s) => s.count > 0);
+  // Stand down whenever a tool holds the mic itself — the reader's tuner, its 🎙
+  // recorder, any grading screen. Nothing is lost: usePitch feeds the very same
+  // activity signal this monitor exists to feed.
+  const micBusy = useMicOwners((s) => s.count > 0);
+  const on = enabled && active && !micBusy && (!onBreak || browsing || readerOpen);
 
   useEffect(() => {
     if (!on) return; // no session, wrong screen, or idle — hold no mic

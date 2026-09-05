@@ -8,6 +8,7 @@ import { graceAfter, micAction, GRACE_MS, WATCH_MS } from "./micWatchdog.ts";
 import { getMicStream } from "../audio/mic.ts";
 import { restoreAudioSession } from "../metronome/audioSession.ts";
 import { markPlayingPitched } from "../audio/playingSignal.ts";
+import { useOwnsMic } from "../audio/micOwners.ts";
 import { feedStudioPitch } from "../state/studioListener.ts";
 import { useA4 } from "../state/useA4.ts";
 import { useInstrument } from "../state/useInstrument.ts";
@@ -140,6 +141,10 @@ export interface UsePitch {
  */
 export function usePitch(options: UsePitchOptions = {}): UsePitch {
   const [status, setStatus] = useState<PitchStatus>("idle");
+  // Say so app-wide while this hook holds the mic, so the studio's passive loudness
+  // monitor stands down rather than opening a second session beside it (they fight on
+  // iOS). Claimed from "requesting" because the mic is ours from the moment we ask.
+  useOwnsMic(status === "requesting" || status === "running");
   const [reading, setReading] = useState<NoteReading | null>(null);
   const [clarity, setClarity] = useState(0);
   // One A4 app-wide: read/write the shared persisted store so the tuner, scales,
