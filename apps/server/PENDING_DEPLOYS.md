@@ -411,6 +411,23 @@ these five are what a deploy would actually change.
       *Verify:* `DATABASE_URL=<prod, from SSM> python -m app.migrate status` lists
       `0010_catchup` as **applied** and nothing else pending; `SELECT count(*) FROM
       notifications;` still answers (nothing was dropped or recreated).
+- [ ] **Server dependencies pinned to exact versions** (branch `infra`, commit
+      "infra: pin the server dependencies to exact versions", 2026-09-06) — API image
+      only, no stack or migration, but the next `./deploy.sh` **rebuilds the heavy pip
+      layer** (`COPY requirements.txt` busts its cache), so allow the extra time on a
+      home connection. `requirements.txt` carried `>=` floors, so the image resolved
+      fresh at build time while CI reused a venv keyed on that file's hash — production
+      ran a dependency set CI had never executed. Resolving the old and new files side
+      by side for cp311 says what that was worth: an image built today would have
+      installed **anthropic 1.4.0**, a major version, where every test runs against
+      0.109.2 (`>=0.69` had no ceiling), plus cryptography 50.0.1 for 49.0.0 and
+      psycopg 3.3.5 for 3.3.4. The pins are the versions the suite passes on; no route
+      behaviour changes.
+      *Verify:* `GET /v1/health` sha matches this commit or later — the pins change what
+      a rebuild installs, not any response — then `POST /v1/analyze` with a short take
+      still scores (numpy/librosa/soundfile), and, if the LLM keys are set, a
+      `POST /v1/lessons/process` submission still returns a summary (the anthropic pin is
+      what keeps that path off an untested major).
 
 ### Can't tell from git — confirm, don't guess
 
