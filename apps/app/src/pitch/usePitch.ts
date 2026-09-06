@@ -12,6 +12,7 @@ import { useOwnsMic } from "../audio/micOwners.ts";
 import { feedStudioPitch } from "../state/studioListener.ts";
 import { useA4 } from "../state/useA4.ts";
 import { useInstrument } from "../state/useInstrument.ts";
+import { nextDisplayClarity, nextDisplayReading } from "../tuner/steady.ts";
 
 export type PitchStatus = "idle" | "requesting" | "running" | "error";
 
@@ -238,9 +239,17 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
     setRecordingUrl(url);
   }, []);
 
+  // ~47 analysis frames a second land here, and a fresh reading object in state
+  // on every one of them re-rendered the whole tuner 47 times a second even while
+  // a held note sat perfectly still. The deadband that stops the needle twitching
+  // (tuner/steady.ts) was applied in the views, which is one render too late to
+  // prevent any of that — so the STATE goes through it as well: holding the
+  // previous object and the previous clarity is what lets React skip the render.
+  // onReading/onFrame are deliberately untouched, so the live scorer and the
+  // practice drills still see every frame exactly as before.
   const emit = useCallback((r: NoteReading | null, c: number) => {
-    setReading(r);
-    setClarity(c);
+    setReading((prev) => nextDisplayReading(prev, r));
+    setClarity((prev) => nextDisplayClarity(prev, c));
     onReadingRef.current?.(r, c);
   }, []);
 
