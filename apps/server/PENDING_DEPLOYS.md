@@ -736,6 +736,32 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       `{"bio":"scat singing over the changes"}` → **200** with the bio set (the
       curation must not swallow music vocabulary).
 
+- [ ] **Community: the data export matches what deletion erases** (branch `community`,
+      commit "community: export what the erase destroys", 2026-09-06) — API image
+      only, no stack or migration. `GET /community/me/export` returned 13 collections
+      from the community DB while `DELETE /community/me` empties five databases: a
+      player who asked for a copy of their data got their feed and none of their
+      classwork, practice model, lesson transcripts, annotations or scans, and a
+      player who asked for erasure lost all of it. The bundle now also carries the
+      classroom half (memberships, classes owned, class posts, assignments authored,
+      done/practice/runs/recordings/feedback thread), studios and presence, the
+      notification inbox, sessions and devices by timestamp, the reporter's own note
+      on reports they filed, and the four side stores (student model, analytics,
+      lesson jobs, library marks/shelf/scans/imports). Recordings, PDFs, MusicXML,
+      annotation docs and practice-session payloads are listed with size + a
+      `download` path, not inlined; every collection is capped at 5,000 rows with
+      whatever was cut named in `truncated`. Credentials and other people's text stay
+      out — the bundle's own `notes` says so. Read-only: no schema or write path moved.
+      *Verify:* a signed-in `GET /v1/community/me/export` → 200 with top-level
+      `notes`, `truncated`, `student_model`, `analytics_events`, `lessons`, `library`,
+      `notifications`, `assignment_runs` and `classroom_memberships` keys (today: none
+      of them), `profile` still without `pass_hash`/`pass_salt`, and every
+      `assignment_recordings[]` entry carrying `download` and no `audio`.
+      Note: this reads the student/analytics/lessons/library databases on their own
+      connections. On a deployment where one is unconfigured the endpoint still
+      answers 200 with that section empty, and logs one exception per call — the same
+      behaviour account deletion already has.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **About to work the list?** Re-derive it first — `curl /v1/health` for the sha,

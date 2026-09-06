@@ -279,7 +279,53 @@ def test_export_my_data(client):
     assert data["profile"]["username"] == "anna"
     assert "pass_hash" not in data["profile"] and "pass_salt" not in data["profile"]
     assert len(data["posts"]) == 1 and len(data["comments"]) == 1
+    # The bundle says of itself what it leaves out, so the person holding the file
+    # doesn't have to read the source to know its shape.
+    assert data["notes"]["omitted"] and data["truncated"] == []
     assert client.get("/community/me/export").status_code == 401
+
+
+def test_export_leaves_other_peoples_words_out(client):
+    """A copy of your data is not a copy of everyone who spoke to you. Bob's comment
+    on Anna's post, Bob's block and Bob's report are Bob's — Anna can see the comment
+    in the app, but it is not hers to take away, and the block and report are things
+    she is not even told about."""
+    import json
+
+    anna, _ = register(client, "anna")
+    bob, _ = register(client, "bob")
+    pid = client.post("/community/posts", json={"caption": "scales today"}, headers=anna).json()["id"]
+    client.post(f"/community/posts/{pid}/comments", json={"text": "bob was here"}, headers=bob)
+    assert client.put("/community/users/anna/block", headers=bob).status_code == 200
+    assert client.post(
+        "/community/reports",
+        json={"target_type": "post", "target_id": pid, "reason": "spam", "note": "bob's note"},
+        headers=bob,
+    ).status_code == 200
+
+    data = client.get("/community/me/export", headers=anna).json()
+    assert data["comments"] == [], "someone else's comment on your post is not your data"
+    assert data["blocks"] == [] and data["reports_filed"] == []
+    # The notification that it happened is hers; the words in it are Bob's.
+    assert [n["kind"] for n in data["notifications"]] == ["comment"]
+    assert "meta" not in data["notifications"][0]
+    blob = json.dumps(data)
+    assert "bob was here" not in blob and "bob's note" not in blob
+
+
+def test_export_returns_the_note_the_reporter_wrote(client):
+    """The other side of the same rule: what YOU wrote when reporting is yours, and
+    it was the one column of `reports` the export used to drop."""
+    anna, _ = register(client, "anna")
+    bob, _ = register(client, "bob")
+    pid = client.post("/community/posts", json={"caption": "hi"}, headers=bob).json()["id"]
+    client.post(
+        "/community/reports",
+        json={"target_type": "post", "target_id": pid, "reason": "spam", "note": "anna's note"},
+        headers=anna,
+    )
+    filed = client.get("/community/me/export", headers=anna).json()["reports_filed"]
+    assert [r["note"] for r in filed] == ["anna's note"]
 
 
 def test_under_13_cannot_post_until_consent(client):

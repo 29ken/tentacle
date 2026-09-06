@@ -655,42 +655,376 @@ def _erase_library_data(uid: int) -> None:
         log.exception("library erase failed for user %s", uid)
 
 
+# --- Data export ----------------------------------------------------------------
+#
+# The rule this export follows is the ERASE/EXPORT symmetry with delete_account
+# above: anything the product destroys as "your data" has to come back out of here
+# as "your data", or it is claiming ownership on the way in that it denies on the
+# way out. Three deliberate departures from a literal "everything the cascade
+# reaches", each of which makes the bundle SMALLER than the erase:
+#
+#   * CREDENTIALS are never exported — the password salt/hash, session token
+#     hashes, the emailed verification code, the APNs device tokens. Handing those
+#     back hands over the account (and, for a device token, the ability to push to
+#     a child's phone). Sessions and devices are still LISTED, by their timestamps,
+#     because "where am I signed in" is the useful half and carries no secret.
+#   * OTHER PEOPLE'S WORDS are not this account's to take away: comments other
+#     members left on its posts, other members' classroom posts, the reports and
+#     blocks filed ABOUT it. All of that is readable in the app; none of it was
+#     written by the requester, and Art.20 portability covers what the subject
+#     provided. The ONE place someone else's text is exported is the private
+#     feedback thread on this student's own work — assignment_comments and
+#     assignment_runs.override_note — which is addressed to them, which they
+#     already read in the app, and without which a copy of a student's data would
+#     be missing every word their teacher said about their playing.
+#   * DOCUMENTS AND BLOBS are listed, not inlined. At the quotas in library/*.py
+#     and student/api.py one account can hold 100 MB of annotations, 50 MB of
+#     imported MusicXML, a bucket of scan PDFs, a recording per submission and
+#     20,000 practice sessions of up to 6 MB each — an inline copy would be
+#     gigabytes of base64 in one response. Each is exported as its metadata plus
+#     the authenticated path that serves it; the same bearer token fetches them.
+#
+# The side stores (student model, analytics, lessons, library) have no FK back to
+# `users`, so they are read on their own connections — best-effort per store, for
+# the same reason the erase is: one unreachable database must not cost someone
+# their whole export.
+#
+# Every collection is capped. The bundle is built in memory and serialized as one
+# response, and an account's analytics log and skill history are unbounded in a way
+# posts and classrooms are not; whatever is cut is named in `truncated`.
+_EXPORT_ROW_CAP = 5_000
+
+_EXPORT_NOTES = {
+    "blobs": (
+        "Recordings, scan PDFs, imported MusicXML, annotation documents and practice-"
+        "session payloads are listed with their size and a `download` path rather than "
+        "inlined. Fetch each with the same bearer token that fetched this export."
+    ),
+    "omitted": (
+        "Password material, session tokens, the email verification code and device push "
+        "tokens are credentials and are never exported. Text other people wrote is theirs, "
+        "not yours: comments left on your posts, other members' classroom posts, and "
+        "reports or blocks filed about you are not included, and a notification records "
+        "that someone commented rather than what they said. Your own private feedback "
+        "thread with your teacher IS included, replies and all."
+    ),
+    "truncated": (
+        f"Collections named in `truncated` were cut at {_EXPORT_ROW_CAP} rows; ask support "
+        "for the remainder."
+    ),
+}
+
+
 @router.get("/me/export")
 def export_my_data(
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Export everything this account owns as one JSON bundle (GDPR Art.15/20
-    access+portability, CCPA right-to-know). Excludes password material, session
-    tokens and other users' data."""
+    access+portability, CCPA right-to-know). What is deliberately left out, and
+    why, is in the note above — and in the bundle's own `notes`, so the person
+    reading the file can see the shape of it without reading this source."""
     uid = user["id"]
+    truncated: list[str] = []
 
-    def rows(sql: str, *params) -> list[dict]:
+    def rows(name: str, sql: str, *params) -> list[dict]:
+        """One capped collection. A table this build doesn't have is an empty list,
+        not a failed export — and on Postgres the aborted transaction has to be
+        rolled back or every read after it fails too."""
         try:
-            return [dict(r) for r in conn.execute(sql, params).fetchall()]
+            cur = conn.execute(f"{sql} LIMIT {_EXPORT_ROW_CAP + 1}", params)
+            out = [dict(r) for r in cur.fetchall()]
         except db_pg.Error:
-            conn.rollback()  # clear the aborted tx so later reads still run
-            return []  # table not present in this build
+            conn.rollback()
+            return []
+        if len(out) > _EXPORT_ROW_CAP:
+            truncated.append(name)
+            del out[_EXPORT_ROW_CAP:]
+        return out
 
     profile = {k: user[k] for k in user.keys() if k not in ("pass_salt", "pass_hash")}
-    return {
+    bundle: dict = {
         "exported_at": cdb.utcnow_iso(),
+        "notes": _EXPORT_NOTES,
         "profile": profile,
-        "posts": rows("SELECT * FROM posts WHERE user_id = ? ORDER BY id", uid),
-        "comments": rows("SELECT * FROM comments WHERE user_id = ? ORDER BY id", uid),
-        "likes": rows("SELECT post_id, created_at FROM likes WHERE user_id = ?", uid),
-        "following": rows("SELECT followee_id, created_at FROM follows WHERE follower_id = ?", uid),
-        "followers": rows("SELECT follower_id, created_at FROM follows WHERE followee_id = ?", uid),
-        "repertoire": rows("SELECT * FROM repertoire WHERE user_id = ? ORDER BY id", uid),
-        "practice_state": rows("SELECT data, updated_at FROM practice_state WHERE user_id = ?", uid),
-        "practice_minutes": rows("SELECT day, minutes, updated_at FROM practice_minutes WHERE user_id = ?", uid),
-        "studio_comments": rows("SELECT * FROM studio_comments WHERE user_id = ?", uid),
-        "classroom_memberships": rows("SELECT * FROM classroom_members WHERE user_id = ?", uid),
-        "blocks": rows("SELECT blocked_id, created_at FROM user_blocks WHERE blocker_id = ?", uid),
+        # Where this account is signed in, and on what. Never the token itself.
+        "sessions": rows(
+            "sessions", "SELECT created_at FROM sessions WHERE user_id = ? ORDER BY created_at", uid
+        ),
+        "devices": rows(
+            "devices",
+            "SELECT platform, enabled, created_at, seen_at FROM device_tokens WHERE user_id = ?",
+            uid,
+        ),
+        # --- The feed ---
+        "posts": rows("posts", "SELECT * FROM posts WHERE user_id = ? ORDER BY id", uid),
+        "comments": rows("comments", "SELECT * FROM comments WHERE user_id = ? ORDER BY id", uid),
+        "likes": rows("likes", "SELECT post_id, created_at FROM likes WHERE user_id = ?", uid),
+        "following": rows(
+            "following", "SELECT followee_id, created_at FROM follows WHERE follower_id = ?", uid
+        ),
+        "followers": rows(
+            "followers", "SELECT follower_id, created_at FROM follows WHERE followee_id = ?", uid
+        ),
+        # The inbox as the structured FACT it is stored as — who did what, when,
+        # and whether it was read. Not `meta`: that carries render data lifted from
+        # the other person's post (their comment's first 140 characters, their
+        # piece title), which is theirs, and the rule above holds here too.
+        "notifications": rows(
+            "notifications",
+            "SELECT id, kind, actor_id, ref, created_at, read_at FROM notifications "
+            "WHERE user_id = ? ORDER BY id",
+            uid,
+        ),
+        # --- Practice ---
+        "repertoire": rows("repertoire", "SELECT * FROM repertoire WHERE user_id = ? ORDER BY id", uid),
+        "practice_state": rows(
+            "practice_state", "SELECT data, updated_at FROM practice_state WHERE user_id = ?", uid
+        ),
+        "practice_minutes": rows(
+            "practice_minutes",
+            "SELECT day, minutes, updated_at FROM practice_minutes WHERE user_id = ?",
+            uid,
+        ),
+        # --- Studios ---
+        "studios": rows("studios", "SELECT * FROM studios WHERE owner_id = ?", uid),
+        "studio_presence": rows(
+            "studio_presence", "SELECT * FROM studio_presence WHERE user_id = ?", uid
+        ),
+        "studio_comments": rows("studio_comments", "SELECT * FROM studio_comments WHERE user_id = ?", uid),
+        # --- Classroom. A teacher owns classes and writes assignments; a student
+        # ticks them done, practises them and turns in takes. Both shapes are here
+        # because one account can be either.
+        "classrooms_owned": rows(
+            "classrooms_owned", "SELECT * FROM classrooms WHERE owner_id = ? ORDER BY id", uid
+        ),
+        "classroom_memberships": rows(
+            "classroom_memberships", "SELECT * FROM classroom_members WHERE user_id = ?", uid
+        ),
+        "classroom_posts": rows(
+            "classroom_posts", "SELECT * FROM classroom_posts WHERE author_id = ? ORDER BY id", uid
+        ),
+        "assignments_authored": rows(
+            "assignments_authored", "SELECT * FROM assignments WHERE author_id = ? ORDER BY id", uid
+        ),
+        "assignment_done": rows(
+            "assignment_done", "SELECT * FROM assignment_done WHERE user_id = ?", uid
+        ),
+        "assignment_practice": rows(
+            "assignment_practice", "SELECT * FROM assignment_practice WHERE user_id = ?", uid
+        ),
+        # override_note is the teacher's mark and their reason for it, on this
+        # student's own take — the half of the grade that explains the number.
+        "assignment_runs": rows(
+            "assignment_runs", "SELECT * FROM assignment_runs WHERE user_id = ? ORDER BY id", uid
+        ),
+        "assignment_comments": rows(
+            "assignment_comments",
+            "SELECT * FROM assignment_comments WHERE student_id = ? OR author_id = ? ORDER BY id",
+            uid,
+            uid,
+        ),
+        # --- Safety. Filed BY this account: what it reported and who it blocked.
+        # Reports and blocks filed ABOUT it belong to whoever filed them.
+        "blocks": rows("blocks", "SELECT blocked_id, created_at FROM user_blocks WHERE blocker_id = ?", uid),
         "reports_filed": rows(
-            "SELECT target_type, target_id, reason, status, created_at FROM reports WHERE reporter_id = ?", uid
+            "reports_filed",
+            "SELECT target_type, target_id, reason, note, status, created_at "
+            "FROM reports WHERE reporter_id = ?",
+            uid,
         ),
     }
+
+    # The blobs, as pointers. Each path is the route that already serves that object
+    # to its owner, so the export never becomes a second, unauthenticated way in.
+    bundle["assignment_recordings"] = [
+        dict(
+            r,
+            download=(
+                f"/v1/community/classrooms/{r['classroom_id']}/assignments/"
+                f"{r['assignment_id']}/submissions/{r['run_id']}/audio"
+            ),
+        )
+        for r in rows(
+            "assignment_recordings",
+            "SELECT rec.run_id, rec.mime, rec.size_bytes, rec.created_at, "
+            "r.assignment_id, a.classroom_id FROM assignment_recordings rec "
+            "JOIN assignment_runs r ON r.id = rec.run_id "
+            "JOIN assignments a ON a.id = r.assignment_id "
+            "WHERE r.user_id = ? ORDER BY rec.run_id",
+            uid,
+        )
+    ]
+    bundle["assignment_attachments"] = [
+        dict(
+            r,
+            download=(
+                f"/v1/community/classrooms/{r['classroom_id']}/assignments/"
+                f"{r['assignment_id']}/attachment"
+            ),
+        )
+        for r in rows(
+            "assignment_attachments",
+            "SELECT att.assignment_id, att.filename, att.size_bytes, att.created_at, "
+            "a.classroom_id FROM assignment_attachments att "
+            "JOIN assignments a ON a.id = att.assignment_id "
+            "WHERE att.uploaded_by = ? ORDER BY att.assignment_id",
+            uid,
+        )
+    ]
+
+    bundle.update(_export_side_stores(uid, truncated))
+    bundle["truncated"] = truncated
+    return bundle
+
+
+# Same four stores delete_account erases, read instead of emptied. Keyed by the name
+# the bundle uses, so a reader can line the export up against the erase.
+_STUDENT_EXPORT_TABLES = {
+    "skill_state": "student_skill_state",
+    "skill_history": "student_skill_history",
+    "progress_snapshots": "student_progress_snapshots",
+    "meta": "student_meta",
+    "hypotheses": "student_hypotheses",
+    "experiment_assignments": "student_assignments",
+    "goals": "student_goals",
+    "events": "student_events",
+    "teacher_notes": "student_teacher_notes",
+    "recommendations": "student_recommendations",
+    "rebuild_jobs": "student_rebuild_jobs",
+}
+
+
+def _capped(conn, truncated: list[str], name: str, sql: str, *params) -> list[dict]:
+    """A capped read on a side store. A table absent from this build is an empty
+    list; the rollback is what lets the next read on the same Postgres connection
+    still run after that."""
+    try:
+        cur = conn.execute(f"{sql} LIMIT {_EXPORT_ROW_CAP + 1}", params)
+        out = [dict(r) for r in cur.fetchall()]
+    except Exception:  # noqa: BLE001 - absent table / unreachable store
+        conn.rollback()
+        return []
+    if len(out) > _EXPORT_ROW_CAP:
+        truncated.append(name)
+        del out[_EXPORT_ROW_CAP:]
+    return out
+
+
+def _export_side_stores(uid: int, truncated: list[str]) -> dict:
+    """Read this account out of the databases the community cascade cannot reach.
+
+    Best-effort per store, exactly as the erase is: a student DB that is down must
+    not deny someone the analytics, lessons and library halves of their export."""
+    out: dict = {"student_model": {}, "analytics_events": [], "lessons": [], "library": {}}
+
+    try:
+        from ..student import store as student_store
+
+        with closing(student_store.connect()) as sconn:
+            model: dict = {
+                # `payload` is the whole /analyze report, up to MAX_SESSION_BYTES a
+                # session — listed here, served by the route below.
+                "practice_sessions": _capped(
+                    sconn,
+                    truncated,
+                    "practice_sessions",
+                    "SELECT id, started_at, schema_version, octet_length(payload) AS bytes "
+                    "FROM student_sessions WHERE user_id = ? ORDER BY started_at",
+                    uid,
+                ),
+                "practice_sessions_download": "/v1/student/sessions",
+            }
+            for key, table in _STUDENT_EXPORT_TABLES.items():
+                model[key] = _capped(
+                    sconn, truncated, f"student_{key}",
+                    f"SELECT * FROM {table} WHERE user_id = ?",  # noqa: S608
+                    uid,
+                )
+            out["student_model"] = model
+    except Exception:  # noqa: BLE001 — never let one store cost the whole export
+        log.exception("student-model export failed for user %s", uid)
+
+    try:
+        from ..analytics import db as analytics_db
+
+        with closing(analytics_db.connect()) as aconn:
+            out["analytics_events"] = _capped(
+                aconn, truncated, "analytics_events",
+                "SELECT id, session_id, name, props, platform, app_version, client_ts, server_ts "
+                "FROM events WHERE user_id = ? ORDER BY id",
+                uid,
+            )
+    except Exception:  # noqa: BLE001
+        log.exception("analytics export failed for user %s", uid)
+
+    try:
+        from ..lessons import db as lessons_db
+
+        with closing(lessons_db.connect()) as lconn:
+            # `result` IS the lesson — transcript and summary — so it is inlined
+            # rather than pointed at: a job is retained for days, this file is the
+            # copy the user keeps.
+            out["lessons"] = _capped(
+                lconn, truncated, "lessons",
+                "SELECT * FROM lesson_jobs WHERE user_id = ? ORDER BY created_at",
+                uid,
+            )
+    except Exception:  # noqa: BLE001
+        log.exception("lessons export failed for user %s", uid)
+
+    out["library"] = _export_library_data(uid, truncated)
+    return out
+
+
+def _export_library_data(uid: int, truncated: list[str]) -> dict:
+    """The library's per-user stores — annotations, the shelf, imported scores and
+    the scan index. Every one of them is a DOCUMENT under a multi-megabyte quota, so
+    each is listed with its size and the route that serves it. The four tables share
+    one database (see _LIBRARY_USER_TABLES), so one connection reads them all."""
+    out: dict = {"marks": [], "shelf": None, "imported_scores": [], "scans": []}
+    try:
+        from ..library import marksdb
+    except Exception:  # noqa: BLE001 - library half not present in this build
+        return out
+
+    try:
+        with closing(marksdb.connect()) as lconn:
+            out["marks"] = [
+                dict(r, download=f"/v1/library/marks/doc?score_id={quote(r['score_id'], safe='')}")
+                for r in _capped(
+                    lconn, truncated, "library_marks",
+                    "SELECT score_id, rev, bytes, updated_at FROM user_marks "
+                    "WHERE user_id = ? ORDER BY updated_at",
+                    uid,
+                )
+            ]
+            shelf = _capped(
+                lconn, truncated, "library_shelf",
+                "SELECT rev, bytes, updated_at FROM user_shelf WHERE user_id = ?", uid,
+            )
+            out["shelf"] = dict(shelf[0], download="/v1/library/shelf") if shelf else None
+            out["imported_scores"] = [
+                dict(r, download=f"/v1/library/user/{r['ext_id']}/musicxml")
+                for r in _capped(
+                    lconn, truncated, "library_imported_scores",
+                    "SELECT ext_id, title, composer, instrument, bytes, created_at "
+                    "FROM user_scores WHERE user_id = ? ORDER BY created_at",
+                    uid,
+                )
+            ]
+            out["scans"] = [
+                dict(r, download=f"/v1/library/scans/{r['scan_id']}")
+                for r in _capped(
+                    lconn, truncated, "library_scans",
+                    "SELECT scan_id, bytes, created_at FROM user_scan_files "
+                    "WHERE user_id = ? ORDER BY created_at",
+                    uid,
+                )
+            ]
+    except Exception:  # noqa: BLE001
+        log.exception("library export failed for user %s", uid)
+    return out
 
 
 @router.get("/username-available")

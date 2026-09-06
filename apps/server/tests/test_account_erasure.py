@@ -273,3 +273,148 @@ def test_delete_account_without_a_service_account_key_still_deletes(client, monk
 
     assert client.delete("/community/me", headers=auth).status_code == 200
     assert client.get("/community/me", headers=auth).status_code == 401
+
+
+# --- The export half of the same promise ----------------------------------------
+#
+# Erase and export are two readings of one claim about ownership: whatever the
+# product destroys as "your data" it has to hand back as "your data". The export
+# returned the feed and little else while the erase emptied five databases — so a
+# player who asked for a copy of their data got their posts and none of their
+# schoolwork, practice model, lesson transcripts, annotations or scans, while a
+# player who asked for deletion lost all of it. These pin the halves together.
+
+
+def _seed_community_data(uid: int, teacher_id: int) -> None:
+    """The classroom, studio and inbox rows a real account accumulates. Seeded
+    straight into the tables — what is under test is the export's reach, not the
+    write paths, which have their own suites."""
+    from app.community import db as cdb
+
+    now = "2026-08-01T10:00:00.000Z"
+    with closing(cdb.connect()) as conn:
+        cid = conn.execute(
+            "INSERT INTO classrooms (owner_id, name, code, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?) RETURNING id",
+            (teacher_id, "Strings 7", f"CODE{uid}", now, now),
+        ).fetchone()["id"]
+        conn.execute(
+            "INSERT INTO classroom_members (classroom_id, user_id, role, status, joined_at) "
+            "VALUES (?, ?, 'student', 'active', ?)",
+            (cid, uid, now),
+        )
+        aid = conn.execute(
+            "INSERT INTO assignments (classroom_id, author_id, title, body, created_at) "
+            "VALUES (?, ?, ?, ?, ?) RETURNING id",
+            (cid, teacher_id, "G major, three octaves", "slowly, listen to the thirds", now),
+        ).fetchone()["id"]
+        conn.execute(
+            "INSERT INTO classroom_posts (classroom_id, author_id, body, created_at) "
+            "VALUES (?, ?, ?, ?)",
+            (cid, uid, "is the scale slurred?", now),
+        )
+        conn.execute(
+            "INSERT INTO assignment_done (assignment_id, user_id, done_at) VALUES (?, ?, ?)",
+            (aid, uid, now),
+        )
+        conn.execute(
+            "INSERT INTO assignment_practice (assignment_id, user_id, seconds, updated_at) "
+            "VALUES (?, ?, ?, ?)",
+            (aid, uid, 900, now),
+        )
+        run_id = conn.execute(
+            "INSERT INTO assignment_runs (assignment_id, user_id, score, created_at, submitted_at) "
+            "VALUES (?, ?, ?, ?, ?) RETURNING id",
+            (aid, uid, 88.5, now, now),
+        ).fetchone()["id"]
+        conn.execute(
+            "INSERT INTO assignment_recordings (run_id, audio, mime, size_bytes, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (run_id, b"RIFF a turned-in take", "audio/wav", 21, now),
+        )
+        conn.execute(
+            "INSERT INTO assignment_comments (assignment_id, student_id, author_id, body, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (aid, uid, teacher_id, "third finger is flat in bar 12", now),
+        )
+        conn.execute(
+            "INSERT INTO notifications (user_id, kind, actor_id, ref, meta, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (uid, "assignment", teacher_id, f"classroom:{cid}", "{}", now),
+        )
+        studio_id = conn.execute(
+            "INSERT INTO studios (owner_id, name, visibility, created_at, updated_at) "
+            "VALUES (?, ?, 'private', ?, ?) RETURNING id",
+            (uid, "Anna's room", now, now),
+        ).fetchone()["id"]
+        conn.execute(
+            "INSERT INTO studio_presence (studio_id, user_id, role, joined_at, last_seen_at) "
+            "VALUES (?, ?, 'owner', ?, ?)",
+            (studio_id, uid, now, now),
+        )
+        conn.commit()
+
+
+def test_export_reaches_every_side_store_the_erase_empties(client, store):
+    auth, user = register(client)
+    uid = _uid(user["username"])
+    _seed_side_stores(uid, store)
+
+    r = client.get("/community/me/export", headers=auth)
+    assert r.status_code == 200, r.text
+    data = r.json()
+
+    model = data["student_model"]
+    assert [s["id"] for s in model["practice_sessions"]] == [f"s{uid}"]
+    # The /analyze report inside a session runs to megabytes: listed, not inlined.
+    assert "payload" not in model["practice_sessions"][0]
+    assert model["practice_sessions_download"] == "/v1/student/sessions"
+    assert len(model["skill_state"]) == 1
+
+    assert [e["name"] for e in data["analytics_events"]] == ["app_open"]
+    # The lesson transcript IS the lesson — the one document that is inlined.
+    assert "keep your bow straight" in data["lessons"][0]["result"]
+
+    lib = data["library"]
+    assert lib["marks"][0]["score_id"] == "imslp:123" and "doc" not in lib["marks"][0]
+    assert lib["marks"][0]["download"] == "/v1/library/marks/doc?score_id=imslp%3A123"
+    assert lib["shelf"]["download"] == "/v1/library/shelf"
+    assert lib["scans"][0]["download"] == f"/v1/library/scans/{'a' * 64}"
+    assert data["truncated"] == []
+
+
+def test_export_covers_the_classroom_studio_and_inbox(client):
+    auth, anna = register(client, "anna")
+    _, teacher = register(client, "mr_ross")
+    uid, teacher_id = _uid(anna["username"]), _uid(teacher["username"])
+    _seed_community_data(uid, teacher_id)
+
+    data = client.get("/community/me/export", headers=auth).json()
+    for key in (
+        "classroom_memberships", "classroom_posts", "assignment_done",
+        "assignment_practice", "assignment_runs", "assignment_comments",
+        "assignment_recordings", "notifications", "studios", "studio_presence",
+    ):
+        assert data[key], f"{key} is empty — the erase would still have destroyed it"
+
+    rec = data["assignment_recordings"][0]
+    assert "audio" not in rec, "a recording must be referenced, not inlined"
+    assert rec["download"].endswith(f"/submissions/{rec['run_id']}/audio")
+    # A teacher's feedback on this student's own take is addressed to them and shown
+    # to them in the app; leaving it out would make the copy of their data useless.
+    assert data["assignment_comments"][0]["body"] == "third finger is flat in bar 12"
+
+
+def test_export_carries_no_credentials(client, store):
+    """The one thing an export must never do is hand over the account."""
+    import json as _json
+
+    auth, user = register(client)
+    _seed_side_stores(_uid(user["username"]), store)
+
+    data = client.get("/community/me/export", headers=auth).json()
+    assert data["profile"].keys().isdisjoint({"pass_salt", "pass_hash"})
+    assert data["sessions"] and set(data["sessions"][0]) == {"created_at"}
+    blob = _json.dumps(data)
+    for secret in ("pass_hash", "token_hash", "code_hash"):
+        assert secret not in blob
