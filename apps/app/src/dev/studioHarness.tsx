@@ -125,6 +125,7 @@ function fakePieces(): PieceGroup[] {
       kind: "live",
       overall: scores[scores.length - 1 - i],
     })) as PieceGroup["runs"],
+    totalRuns: backs.length,
     best: Math.max(...scores),
     trend: scores,
     tendencyTrend: scores.map(() => null),

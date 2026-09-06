@@ -34,6 +34,7 @@ from fastapi import (
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .. import db_pg
+from ..ratelimit import client_ip
 # Request-auth dependencies live in app.auth so any router can share them without a
 # cycle (see app/auth/__init__.py). Imported here for this module's own routes and
 # to keep `from ..community.api import current_user/viewer` working for the
@@ -160,6 +161,45 @@ def _rate_record(key: str, window_s: float) -> None:
         _rl_sweep(now, window_s)  # keep the table bounded (see _RL_MAX_KEYS)
 
 
+def _rate_reserve(key: str, max_hits: int, window_s: float) -> None:
+    """Check AND record in ONE lock acquisition — the guessing brakes' entry point.
+
+    ``_rate_check`` then ``_rate_record`` takes the lock twice, so N concurrent
+    requests all read the same under-the-cap count before any of them has written:
+    a burst of 1000 buys 1000 guesses against an 8-guess cap. Reserving the slot up
+    front makes the cap hold under concurrency; an attempt that turns out not to
+    count (a *correct* password/code) gives its slot back with ``_rate_refund``.
+    """
+    now = time.monotonic()
+    with _rl_lock:
+        hits = _rl_prune(key, window_s, now)
+        if len(hits) >= max_hits:
+            retry = int(window_s - (now - hits[0])) + 1 if hits else int(window_s)
+            raise HTTPException(
+                status_code=429,
+                detail="too many attempts — wait a bit and try again",
+                headers={"Retry-After": str(max(1, retry))},
+            )
+        hits.append(now)
+        _rl_hits[key] = hits
+        _rl_sweep(now, window_s)  # keep the table bounded (see _RL_MAX_KEYS)
+
+
+def _rate_refund(key: str) -> None:
+    """Give ONE reserved hit back (the attempt didn't count after all).
+
+    Pops the newest timestamp, which under concurrency may be a different request's
+    — harmless, since the entries are interchangeable within the window and only
+    the count is read.
+    """
+    with _rl_lock:
+        hits = _rl_hits.get(key)
+        if hits:
+            hits.pop()
+            if not hits:
+                del _rl_hits[key]
+
+
 def _rate_clear(key: str) -> None:
     with _rl_lock:
         _rl_hits.pop(key, None)
@@ -172,25 +212,10 @@ def _reset_rate_limits() -> None:
         _rl_hits.clear()
 
 
-def _client_ip(request: Request | None) -> str:
-    """The real client IP for rate-limit keys.
-
-    ``request.client.host`` is NOT trustworthy here. The task runs uvicorn with
-    ``--forwarded-allow-ips='*'``, so uvicorn takes the LEFTMOST X-Forwarded-For
-    entry — which the caller fully controls. Keying a limiter on it means anyone
-    defeats every per-IP brake (login brute-force, signup spam, analysis, analytics)
-    by rotating one header.
-
-    Cloudflare fronts the deployment (a cloudflared sidecar dials out; the task
-    exposes NO inbound port), and Cloudflare sets ``CF-Connecting-IP`` to the true
-    client at the edge and strips any client-supplied copy. So prefer it — it's the
-    one address in the chain an attacker can't forge. Fall back to the socket peer
-    for local dev, where there's no edge and no header.
-    """
-    cf = request.headers.get("cf-connecting-ip") if request else None
-    if cf:
-        return cf.strip()
-    return request.client.host if request and request.client else "?"
+# The rate-limit IP-keying helper moved to app/ratelimit.py (a leaf module the
+# library/analysis routers can import without a cycle). Re-exported under its old
+# name so `from ..community.api import _client_ip` keeps working.
+_client_ip = client_ip
 
 MAX_CAPTION = 500
 MAX_COMMENT = 300
@@ -1216,6 +1241,12 @@ def _can_view_studio(
 ) -> bool:
     if viewer_row is not None and viewer_row["id"] == owner_id:
         return True
+    # A block is symmetric everywhere else (posts, comments, follows), and a studio
+    # is the one room where the two would otherwise still meet: "public" used to let
+    # a blocked visitor walk in, sit on the roster and comment. Checked before
+    # visibility so it closes the public room too.
+    if viewer_row is not None and _is_blocked(conn, owner_id, viewer_row["id"]):
+        return False
     if visibility == "public":
         return True
     if visibility == "friends":

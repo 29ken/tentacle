@@ -87,10 +87,14 @@ def close_studio(
 
 @router.get("/studios/live")
 def live_studios(
-    viewer_row: sqlite3.Row | None = Depends(viewer),
+    viewer_row: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    """Studios that are live right now and visible to you — the browse/join list."""
+    """Studios that are live right now and visible to you — the browse/join list.
+
+    Signed-in only, like profiles, search and the boards: it names who is at their
+    instrument right now, children included, and it was also the one anonymous
+    route that ran a query per live room."""
     cutoff = cdb.seconds_ago_iso(PRESENCE_TTL_S)
     rows = conn.execute(
         "SELECT s.id AS studio_id, s.name, s.visibility, s.owner_id, "
@@ -188,6 +192,7 @@ def add_studio_comment(
     text = body.text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="comment can't be empty")
+    content_filter.assert_clean(text, field="comment")
     conn.execute(
         "INSERT INTO studio_comments (studio_id, user_id, text, created_at) VALUES (?, ?, ?, ?)",
         (studio["id"], user["id"], text[:MAX_COMMENT], cdb.utcnow_iso()),

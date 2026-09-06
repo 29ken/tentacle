@@ -80,4 +80,31 @@ describe("gradebookCsv", () => {
   it("ends with a final newline", () => {
     expect(lines[lines.length - 1]).toBe("");
   });
+
+  // A display name is whatever a child in the class typed, and the export lands
+  // on the adult holding every child's marks — so no cell may open as a formula.
+  it("defuses a name or title that a spreadsheet would run", () => {
+    const rows = gradebookCsv({
+      assignments: [
+        {
+          id: 1,
+          title: "@SUM(A1:A9)",
+          due_at: null,
+          topic_id: null,
+          requires_recording: true,
+          average: null,
+        },
+      ],
+      students: [
+        {
+          user: user('=HYPERLINK("https://x.example","grades")', "-mallory"),
+          average: null,
+          cells: [cell({ assignment_id: 1 })],
+        },
+      ],
+    }).split("\r\n");
+
+    expect(rows[0]).toBe("﻿Student,Username,Average,'@SUM(A1:A9)");
+    expect(rows[2]).toBe("\"'=HYPERLINK(\"\"https://x.example\"\",\"\"grades\"\")\",'-mallory,,");
+  });
 });

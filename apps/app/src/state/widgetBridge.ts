@@ -9,7 +9,7 @@
  * @capacitor/core lazily (so tests and SSR never touch it) and is a no-op
  * everywhere but iOS — widgets are decoration and must never break practice.
  */
-import { dayOf, streakDays, type PracticeRun } from "./history.ts";
+import { dayOf, streakDays, type PieceBestsMap, type PracticeRun } from "./history.ts";
 import { dailyQuests, levelFromXp, questProgress } from "./quests.ts";
 
 export interface WidgetSnapshot {
@@ -31,6 +31,7 @@ export function buildWidgetSnapshot(
   xp: number,
   now: Date = new Date(),
   frozen: ReadonlySet<string> = new Set(),
+  bests: PieceBestsMap = {},
 ): WidgetSnapshot {
   const day = dayOf(now.toISOString());
   const practicedDays = new Set(runs.map((r) => dayOf(r.date)));
@@ -40,7 +41,7 @@ export function buildWidgetSnapshot(
     d.setDate(d.getDate() - i);
     weekDots.push(practicedDays.has(dayOf(d.toISOString())));
   }
-  const quests = questProgress(dailyQuests(day), runs, now);
+  const quests = questProgress(dailyQuests(day), runs, now, bests);
   const { level, into, toNext } = levelFromXp(xp);
   return {
     day,

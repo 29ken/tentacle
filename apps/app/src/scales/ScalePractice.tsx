@@ -493,7 +493,10 @@ export function ScalePractice({
       // not the tempo-stripped notation copy used for on-screen rendering.
       const xml = gradedXml;
       const lead = live.recordingLeadMs ?? undefined;
-      const rep = await api.analyzeWithScore(file, xml, a4, expressive, true, lead);
+      // `bpm` is the tempo the metronome clicked this run at, so the deep report
+      // grades timing against the same click the live score did.
+      const rep = await api.analyzeWithScore(file, xml, a4, expressive, true, lead,
+                                             undefined, bpm);
       setFullReport(rep);
       // Fold the graded take into the server-side student model (best-effort;
       // signed-out / offline are silent no-ops). Under a diagnostic preset the

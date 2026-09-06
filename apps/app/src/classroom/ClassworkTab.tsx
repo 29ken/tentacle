@@ -31,7 +31,8 @@ import { useCachedResource } from "../state/resourceCache.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 import { usePendingPassage } from "../state/usePendingPassage.ts";
 import { FeedbackThread } from "./Feedback.tsx";
-import { RecordTurnIn } from "./RecordTurnIn.tsx";
+import { RecordTurnIn, type TurnedIn } from "./RecordTurnIn.tsx";
+import { applyTurnIn } from "./classCardStatus.ts";
 import { PartTurnIn } from "./PartTurnIn.tsx";
 import type { LibraryScore } from "../api/client.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
@@ -139,6 +140,12 @@ export function ClassworkTab({
             assignments: cls.assignments.map((x) =>
               x.id === a.id ? { ...x, done, done_count: x.done_count + (done ? 1 : -1) } : x,
             ),
+          })
+        }
+        onSubmitted={(res) =>
+          onChanged({
+            ...cls,
+            assignments: cls.assignments.map((x) => (x.id === a.id ? applyTurnIn(x, res) : x)),
           })
         }
       />
@@ -433,7 +440,9 @@ function AssignmentComposer({
       // The teacher is looking at the whole form, so an edit sends the whole
       // form — the server's "only write what's sent" rule is what protects a
       // caller that deliberately sends a subset, not this one.
-      const updated = editing
+      // `assignment_id` rides along only on the add response (and only on a server
+      // new enough to send it), so the variable carries it as optional.
+      const updated: ClassroomDetail & { assignment_id?: number } = editing
         ? await community.editAssignment(token, classId, editing.id, {
             title: title.trim(),
             body: body.trim(),
@@ -451,9 +460,10 @@ function AssignmentComposer({
             needs_recording: pieces.length === 0 && wantRecording,
           });
       // The part hangs off the assignment's id, so it can only go up once the
-      // assignment exists. On a new one that's the newest in the class the
-      // server just sent back (assignments come newest-first).
-      const targetId = editing?.id ?? updated.assignments[0]?.id;
+      // assignment exists. On a new one the server echoes the row it just wrote;
+      // "the newest in the class" is the fallback for an older server, and is the
+      // wrong row as soon as a co-teacher posts at the same moment.
+      const targetId = editing?.id ?? updated.assignment_id ?? updated.assignments[0]?.id;
       let after = updated;
       if (targetId != null && (part || dropPart)) {
         if (part) {
@@ -694,6 +704,7 @@ function AssignmentCard({
   topics,
   onChanged,
   onDoneToggled,
+  onSubmitted,
   onPlayScore,
   onOpenScales,
 }: {
@@ -705,6 +716,8 @@ function AssignmentCard({
   topics: ClassTopic[];
   onChanged: (updated: ClassroomDetail) => void;
   onDoneToggled: (done: boolean) => void;
+  /** A take reached the teacher — repaint from what the server recorded. */
+  onSubmitted: (result: TurnedIn) => void;
   onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
   onOpenScales?: () => void;
 }) {
@@ -945,7 +958,7 @@ function AssignmentCard({
               assignmentId={assignment.id}
               filename={assignment.attachment.filename}
               submitted={!!assignment.submitted}
-              onTurnedIn={() => onDoneToggled(true)}
+              onTurnedIn={onSubmitted}
             />
           )}
 
@@ -964,7 +977,7 @@ function AssignmentCard({
                   token={token}
                   classId={classId}
                   assignmentId={assignment.id}
-                  onTurnedIn={() => onDoneToggled(true)}
+                  onTurnedIn={onSubmitted}
                 />
               )}
             </>
@@ -975,6 +988,7 @@ function AssignmentCard({
               token={token}
               classId={classId}
               assignmentId={assignment.id}
+              isTeacher={isTeacher}
               placeholder="Ask about this homework…"
             />
           )}
@@ -1315,6 +1329,7 @@ function ProgressPanel({
                   classId={classId}
                   assignmentId={assignmentId}
                   student={s.user.username}
+                  isTeacher
                   placeholder={`Tell ${s.user.display_name} what to work on…`}
                   onCountChanged={() => void refreshRoster()}
                 />

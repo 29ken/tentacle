@@ -35,6 +35,7 @@ import {
   OpenStringsIcon,
   PersonIcon,
   TargetIcon,
+  TrophyIcon,
   TuneIcon,
   TunerIcon,
 } from "./ui/icons.tsx";
@@ -47,6 +48,7 @@ import { useTheme } from "./state/useTheme.ts";
 import { KaraokeView } from "./karaoke/KaraokeView.tsx";
 import { AccountView } from "./account/AccountView.tsx";
 import { GrowthTimelineView } from "./account/GrowthTimelineView.tsx";
+import { BadgeCabinetView } from "./account/BadgeCabinetView.tsx";
 import { BottomNav, type RootTab } from "./ui/BottomNav.tsx";
 import { PreviewPanel } from "./ui/PreviewPanel.tsx";
 import { useDailyProgress } from "./state/useDailyProgress.ts";
@@ -113,6 +115,7 @@ type Push =
   | "practiceset"
   | "skills"
   | "growth"
+  | "badges"
   | "profile"
   | "lessons";
 
@@ -139,6 +142,7 @@ const PUSH_META: Record<Push, PushMeta> = {
   soundcheck: { title: "Sound Check", icon: <TuneIcon />, hue: "violet" },
   skills: { title: "Your playing", icon: <TargetIcon />, hue: "violet" },
   growth: { title: "Your growth", icon: <TargetIcon />, hue: "green" },
+  badges: { title: "Achievements", icon: <TrophyIcon />, hue: "green" },
   profile: { title: "Your profile", icon: <PersonIcon />, hue: "blue" },
   lessons: { title: "Lessons", icon: <MicIcon />, hue: "violet" },
 };
@@ -1066,6 +1070,7 @@ export function App() {
             onOpenProfile={openOwnProfile}
             onOpenGrowth={() => push("growth")}
             onOpenSkills={() => push("skills")}
+            onOpenBadges={() => push("badges")}
           />
         );
     }
@@ -1200,6 +1205,8 @@ function pushedNode(
       return <StudentProfileView onLaunchRef={cb.onLaunchRef} />;
     case "growth":
       return <GrowthTimelineView />;
+    case "badges":
+      return <BadgeCabinetView />;
     case "profile":
       // Your own public profile, opened from the Account header. It is rendered by
       // Community — that is where a profile lives, along with its drill-ins

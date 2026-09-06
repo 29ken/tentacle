@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { runId, type PracticeRun } from "./history.ts";
+import { runId, type PieceBestsMap, type PracticeRun } from "./history.ts";
 import {
   dailyQuests,
   hashDay,
@@ -186,5 +186,45 @@ describe("tempo-up quest", () => {
   it("a first-ever cleared tempo is a mark, not a climb", () => {
     const first = run({ bpm: 100, overall: 95, date: todayAt(9) });
     expect(questProgress([q], [first], NOW)[0].done).toBe(false);
+  });
+
+  it("does not re-award a tempo the archive says was already beaten", () => {
+    // The run list is a 200-run display cache. A player who cleared 120 bpm long
+    // enough ago for that take to be trimmed out looks, to the cache alone, like
+    // someone setting a personal record at 90 — and used to be paid for it.
+    const prior = run({ bpm: 72, overall: 88, date: "2026-06-10T10:00:00.000Z" });
+    const today = run({ bpm: 90, overall: 92, date: todayAt(11) });
+    const cache = [prior, today];
+    expect(questProgress([q], cache, NOW)[0].done).toBe(true); // cache alone: a "record"
+
+    const bests: PieceBestsMap = {
+      "builtin:minuet_g": {
+        key: "builtin:minuet_g",
+        title: "Minuet in G",
+        best: 95,
+        bestTempo: 120, // …but the archive remembers 120
+        runs: 400,
+        lastAt: todayAt(11),
+      },
+    };
+    expect(questProgress([q], cache, NOW, bests)[0].done).toBe(false);
+  });
+
+  it("still awards a genuine record, which the index already holds", () => {
+    // The run is archived before the quest is judged, so the index's fastest
+    // tempo IS this run's — it can veto a climb, never invent one.
+    const prior = run({ bpm: 72, overall: 88, date: "2026-06-10T10:00:00.000Z" });
+    const today = run({ bpm: 96, overall: 92, date: todayAt(11) });
+    const bests: PieceBestsMap = {
+      "builtin:minuet_g": {
+        key: "builtin:minuet_g",
+        title: "Minuet in G",
+        best: 92,
+        bestTempo: 96,
+        runs: 400,
+        lastAt: todayAt(11),
+      },
+    };
+    expect(questProgress([q], [prior, today], NOW, bests)[0].done).toBe(true);
   });
 });

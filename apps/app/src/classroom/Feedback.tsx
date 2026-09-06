@@ -26,6 +26,7 @@ export function FeedbackThread({
   classId,
   assignmentId,
   student,
+  isTeacher,
   placeholder,
   onCountChanged,
 }: {
@@ -34,6 +35,9 @@ export function FeedbackThread({
   assignmentId: number;
   /** Whose thread — the teacher names a student; a student omits it. */
   student?: string;
+  /** Whether the reader teaches this class — a teacher may delete any line in
+   *  it, a student only their own. */
+  isTeacher: boolean;
   placeholder: string;
   /** Lets the card badge update without re-reading the whole class. */
   onCountChanged?: (count: number) => void;
@@ -131,14 +135,22 @@ export function FeedbackThread({
                 </span>
                 <span style={{ wordBreak: "break-word" }}>{c.body}</span>
               </span>
-              <button
-                className="text-btn"
-                onClick={() => void remove(c.id)}
-                disabled={busy || !online}
-                aria-label="Delete this comment"
-              >
-                ×
-              </button>
+              {/* Only what the reader may actually delete. The × sat on every
+                  line, so a student tapping it beside their teacher's remark got
+                  a red "that comment isn't yours" on a child-facing screen — for
+                  a control the app itself offered. `from_teacher` is "not written
+                  by the thread's student", so in a student's own thread its
+                  negation is exactly their own lines. */}
+              {(isTeacher || !c.from_teacher) && (
+                <button
+                  className="text-btn"
+                  onClick={() => void remove(c.id)}
+                  disabled={busy || !online}
+                  aria-label="Delete this comment"
+                >
+                  ×
+                </button>
+              )}
             </div>
           ))}
           <div ref={endRef} />

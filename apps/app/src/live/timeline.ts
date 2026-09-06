@@ -436,7 +436,9 @@ export function mergeTimelines(parts: PlayTimeline[], title?: string): PlayTimel
  * Notes *starting* inside [fromBeat, toBeat) are kept and rebased so the slice
  * starts at beat 0 (a note may ring past `toBeat` — that's musical). Callers
  * should pass measure-aligned bounds (see `snapToMeasures`) so the metronome's
- * downbeat accents stay truthful; the slice itself has no pickup.
+ * downbeat accents stay truthful. A cut on a barline has no pickup; a "bars 1–N"
+ * window starts at beat 0 and so carries the piece's anacrusis with it, and keeps
+ * it — the count-in length and the barline accents are both derived from it.
  */
 export function sliceTimeline(
   tl: PlayTimeline,
@@ -448,7 +450,11 @@ export function sliceTimeline(
   const notes = tl.notes
     .filter((n) => n.beatStart >= fromBeat - EPS && n.beatStart < toBeat - EPS)
     .map((n) => ({ ...n, beatStart: Math.max(0, n.beatStart - fromBeat) }));
-  return withTotal(title ?? tl.title, tl.bpm, notes, tl.beatsPerMeasure, 0);
+  // Whatever of the pickup the cut left in front of the first barline. Hardcoding 0
+  // here counted a bars-1–N drill in over a full bar and put every accent an
+  // anacrusis early, for a slice that still opened with the anacrusis.
+  const pickupBeats = Math.max(0, (tl.pickupBeats || 0) - fromBeat);
+  return withTotal(title ?? tl.title, tl.bpm, notes, tl.beatsPerMeasure, pickupBeats);
 }
 
 /** Widen [fromBeat, toBeat) to whole-measure bounds (respecting any pickup). */

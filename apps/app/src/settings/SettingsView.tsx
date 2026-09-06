@@ -7,7 +7,6 @@ import { currentDeviceToken } from "../notifications/push.ts";
 import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
 import { useTheme, type ThemeMode, type WidgetStyle } from "../state/useTheme.ts";
 import { SKINS } from "../skins/index.ts";
-import { useHomeLayout, type HomeLayout } from "../state/useHomeLayout.ts";
 import { STUDIO_LAYOUT_META, useStudioLayout } from "../state/useStudioLayout.ts";
 import { LayoutThumb } from "../studio/LayoutThumb.tsx";
 import { usePreviewStats } from "../state/usePreviewStats.ts";
@@ -29,6 +28,7 @@ import { useStringAge } from "../state/useStringAge.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
 import { isoDay, stringStatus, STRING_INTERVAL_CHOICES } from "./stringAge.ts";
 import { Select } from "../ui/Select.tsx";
+import { shareOrSaveFile } from "../ui/share.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { usePedalPrefs } from "../library/reader/usePagePedal.ts";
 import { Toggle } from "../ui/Toggle.tsx";
@@ -43,11 +43,6 @@ const MODES: { id: ThemeMode; key: MsgKey }[] = [
   { id: "system", key: "theme.system" },
   { id: "light", key: "theme.light" },
   { id: "dark", key: "theme.dark" },
-];
-
-const HOME_LAYOUTS: { id: HomeLayout; key: MsgKey }[] = [
-  { id: "classic", key: "home.classic" },
-  { id: "spotlight", key: "home.spotlight" },
 ];
 
 
@@ -563,21 +558,26 @@ function ChangePassword({ token }: { token: string }) {
 /** Data export ("download my data") — GDPR Art.20 / CCPA right-to-know. */
 function DownloadData({ token }: { token: string }) {
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
   const download = async () => {
     setBusy(true);
+    setErr(null);
     try {
       const data = await community.exportData(token);
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "tentacle-data.json";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      // Through the app's own share/save path, like every other export here.
+      // An <a download> is inert in the WKWebView the iOS build runs in — the
+      // tap looked like it worked and no file ever arrived, which is the whole
+      // right this row exists to serve. Share hands the JSON to Save to Files,
+      // Mail or AirDrop; desktop browsers still get the plain download.
+      await shareOrSaveFile(
+        new File([JSON.stringify(data, null, 2)], "tentacle-data.json", {
+          type: "application/json",
+        }),
+      );
     } catch {
-      /* ignore — a failed export isn't worth a crash */
+      // ...and a failure has to SAY so: a silent catch here left the button
+      // going back to "Download" as though the export had been delivered.
+      setErr("Couldn't prepare your data — check your connection and try again.");
     }
     setBusy(false);
   };
@@ -586,6 +586,11 @@ function DownloadData({ token }: { token: string }) {
       <div className="settings-row-text">
         <span className="settings-row-title">Download my data</span>
         <span className="settings-row-sub">Export your account, posts and practice data as JSON.</span>
+        {err && (
+          <span className="settings-row-sub" style={{ color: "var(--md-sys-color-error)" }}>
+            {err}
+          </span>
+        )}
       </div>
       <button className="tonal" onClick={download} disabled={busy}>
         {busy ? "Preparing…" : "Download"}
@@ -1056,8 +1061,6 @@ export function SettingsView({
   const setSkin = useTheme((s) => s.setSkin);
   const widgetStyle = useTheme((s) => s.widgetStyle);
   const setWidgetStyle = useTheme((s) => s.setWidgetStyle);
-  const homeLayout = useHomeLayout((s) => s.layout);
-  const setHomeLayout = useHomeLayout((s) => s.setLayout);
   const studioLayout = useStudioLayout((s) => s.layout);
   const setStudioLayout = useStudioLayout((s) => s.setLayout);
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
@@ -1152,23 +1155,6 @@ export function SettingsView({
           ))}
         </div>
         <p className="hint">{t("widgetstyle.hint")}</p>
-        <div className="row" style={{ marginTop: 18 }}>
-          <strong>{t("home.title")}</strong>
-        </div>
-        <div className="segmented" role="radiogroup" aria-label={t("home.title")} style={{ marginTop: 12 }}>
-          {HOME_LAYOUTS.map((l) => (
-            <button
-              key={l.id}
-              role="radio"
-              aria-checked={homeLayout === l.id}
-              className={`segment ${homeLayout === l.id ? "segment-active" : ""}`}
-              onClick={() => setHomeLayout(l.id)}
-            >
-              {t(l.key)}
-            </button>
-          ))}
-        </div>
-        <p className="hint">{t("home.hint")}</p>
         <div className="row" style={{ marginTop: 18 }}>
           <strong>{t("studiolayout.title")}</strong>
         </div>

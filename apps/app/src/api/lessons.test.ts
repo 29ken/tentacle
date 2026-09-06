@@ -98,6 +98,22 @@ describe("processLesson", () => {
     expect(out).toEqual({ ok: false, error: "unconfigured", detail: "set GEMINI_API_KEY" });
   });
 
+  it("stops polling when the token expires mid-job instead of spinning to the timeout", async () => {
+    vi.useFakeTimers();
+    mockedGetToken.mockResolvedValue("tok-123");
+    const responses = [
+      { ok: true, status: 200, json: async () => ({ job_id: "j3", stage: "uploading", progress: 5 }) },
+      { ok: false, status: 401, json: async () => ({ detail: "token expired" }) },
+    ];
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(responses.shift()));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const p = processLesson(new Blob(["x"]));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await p).toEqual({ ok: false, error: "signed-out" });
+    expect(fetchMock).toHaveBeenCalledTimes(2); // submit + the one refused poll
+  });
+
   it("swallows a network failure on submit", async () => {
     mockedGetToken.mockResolvedValue("tok-123");
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));

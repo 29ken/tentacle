@@ -44,6 +44,12 @@ apps/app/android/.gradle/
 
 # Capacitor native project files — generated per-clone by `npx cap sync`, kept local (see CLAUDE.md)
 apps/app/ios/App/App.xcodeproj/project.pbxproj
+# Same treatment, same reason: cap sync rewrites CapApp-SPM from package.json's installed
+# plugins, so a committed copy goes stale the moment the plugin list moves. The tracked one
+# listed 3 of the 10 iOS-capable plugins, which is not a build error — registerPlugin()
+# returns a proxy that only rejects at call time — so a clone that built without a
+# successful `cap sync ios` shipped without Filesystem, SecureStorage, push, etc.
+apps/app/ios/App/CapApp-SPM/Package.swift
 apps/app/android/app/capacitor.build.gradle
 apps/app/android/capacitor.settings.gradle
 apps/app/android/app/src/main/assets/capacitor.plugins.json

@@ -161,6 +161,18 @@ describe("sliceTimeline (measure drills)", () => {
   it("keeps the source title when none is given", () => {
     expect(sliceTimeline(tl, 0, 4).title).toBe("Piece");
   });
+
+  it("carries the anacrusis into a slice that starts at beat 0", () => {
+    // 4/4 with an eighth-note pickup: bar 1 starts at beat 0.5. A "bars 1–2" cut
+    // keeps the pickup note, so the slice keeps the pickup too — otherwise the drill
+    // counted in for a whole bar and accented beat 0 instead of the barline.
+    const anacrusis = timelineFromNotes("Anacrusis", 120, piece, 4, 0.5);
+    const s = sliceTimeline(anacrusis, 0, 8);
+    expect(s.pickupBeats).toBe(0.5);
+    expect(countInBeatsFor(s)).toBe(3.5);
+    // A cut on a later barline still has none.
+    expect(sliceTimeline(anacrusis, 4.5, 8.5).pickupBeats).toBe(0);
+  });
 });
 
 describe("barCount / barAtBeat (the section picker's bar numbers)", () => {

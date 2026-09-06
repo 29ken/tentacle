@@ -449,6 +449,25 @@ def test_notification_endpoints_require_auth(client):
 
 # --- Device tokens --------------------------------------------------------------
 
+def test_a_device_token_must_be_apns_shaped(client):
+    """The token is interpolated into the APNs request PATH, so a name-shaped
+    string would be a caller-chosen URL against Apple's host."""
+    a_auth, _ = register(client, "anna")
+    for junk in ("../../3/device/" + "a" * 64, "f" * 63, "g" * 64, "f" * 201):
+        assert client.post(
+            "/community/push/register", json={"token": junk}, headers=a_auth
+        ).status_code == 422, junk
+    assert client.post(
+        "/community/push/register", json={"token": "A" * 64}, headers=a_auth
+    ).json()["ok"]
+
+    # And a legacy row that predates the check is skipped rather than sent.
+    from app.community import push
+
+    assert push.TOKEN_RE.fullmatch("tok123") is None
+    assert push.TOKEN_RE.fullmatch("a" * 64) is not None
+
+
 def test_registering_a_device_moves_it_between_accounts(client):
     a_auth, _ = register(client, "anna")
     b_auth, _ = register(client, "bruno")

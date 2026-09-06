@@ -18,6 +18,12 @@ export interface MeasureCell {
 /** The server's weak-measure cutoff — kept identical so map and plan agree. */
 export const HEAT_WEAK = 85;
 
+/** How many cells the strip will bridge gaps across. Printed measure numbers come
+ *  from the score, so the first-to-last span is author-controlled: one legal
+ *  `<measure number="900000">` used to mean a cell here — and a DOM node in
+ *  `Heatmap` — for every integer in between. Comfortably past any real movement. */
+export const MAX_HEAT_CELLS = 2000;
+
 /** Per-measure cells, first to last printed measure, gaps included as no-data. */
 export function measureHeat(notes: NoteResult[]): MeasureCell[] {
   const by = new Map<number, NoteResult[]>();
@@ -30,8 +36,15 @@ export function measureHeat(notes: NoteResult[]): MeasureCell[] {
   if (by.size === 0) return [];
   const lo = Math.min(...by.keys());
   const hi = Math.max(...by.keys());
+  // Gaps become no-data cells so the strip reads as one continuous piece — unless the
+  // span is wider than any real piece, in which case show only the measures that
+  // actually carry notes (never more cells than there are graded notes).
+  const measures =
+    hi - lo < MAX_HEAT_CELLS
+      ? Array.from({ length: hi - lo + 1 }, (_, i) => lo + i)
+      : [...by.keys()].sort((a, b) => a - b);
   const out: MeasureCell[] = [];
-  for (let m = lo; m <= hi; m++) {
+  for (const m of measures) {
     const rs = by.get(m);
     if (!rs) {
       out.push({ measure: m, credit: null, notes: 0 });

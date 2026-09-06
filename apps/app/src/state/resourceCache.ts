@@ -15,7 +15,12 @@
  * an empty grid telling you to check the server address.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { clearPersisted, readPersisted, writePersisted } from "./offlineCache.ts";
+import {
+  clearPersisted,
+  deletePersistedDeep,
+  readPersisted,
+  writePersisted,
+} from "./offlineCache.ts";
 
 interface Entry<T> {
   data: T;
@@ -101,6 +106,23 @@ function hydrate<T>(key: string, data: T, ts: number): void {
 
 export function dropCache(key: string): void {
   store.delete(key);
+}
+
+/**
+ * Forget a key and everything nested under it, in BOTH tiers.
+ *
+ * What a class that is left, deleted or revoked needs: its roster, join code,
+ * gradebook, turn-in rosters and private feedback threads are separate entries
+ * under `community:class:<id>`, and dropping the in-memory copy alone leaves the
+ * durable one on disk — a class the app said was "deleted for everyone" stayed
+ * fully readable offline, for ever, with nothing able to reach it.
+ */
+export function dropCacheDeep(root: string): void {
+  // The ':' boundary matters: class 1 must not take class 12's cache with it.
+  const under = (key: string) => key === root || key.startsWith(`${root}:`);
+  for (const key of [...store.keys()]) if (under(key)) store.delete(key);
+  for (const key of [...persistent]) if (under(key)) persistent.delete(key);
+  void deletePersistedDeep(root);
 }
 
 /**

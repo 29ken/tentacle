@@ -167,6 +167,47 @@ async function pinFile(id: string, srcUri: string): Promise<boolean> {
   }
 }
 
+/**
+ * Pin a COPY of a file this store already holds, under a second id.
+ *
+ * The Library's duplicate used to read the original back as base64 and hand it straight to
+ * `pinBytes` — the whole scan through the bridge twice, which is exactly the path `pinFile`
+ * exists to avoid. Copying is the same trick one step over: on native the file never enters
+ * JS at all. Off native there is no file, so the stored response is re-put as it stands.
+ */
+async function pinCopy(fromId: string, id: string): Promise<boolean> {
+  if (!native) {
+    const store = await bucket();
+    if (!store) return false;
+    try {
+      const r = await store.match(fromId);
+      if (!r) return false;
+      await store.put(id, new Response(await r.blob(), { headers: { "Content-Type": "application/pdf" } }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    await Filesystem.mkdir({ path: FS_FOLDER, directory: Directory.Data, recursive: true });
+  } catch {
+    /* already there */
+  }
+  // Same occupied-destination rule as `pinFile`.
+  await deleteFileAt(fileFor(id), Directory.Data);
+  try {
+    await Filesystem.copy({
+      from: fileFor(fromId),
+      directory: Directory.Data,
+      to: fileFor(id),
+      toDirectory: Directory.Data,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function readBytesBase64(id: string): Promise<string | null> {
   if (native) {
     try {
@@ -219,6 +260,9 @@ interface ImportsState {
    *  copied into place rather than pushed through the bridge as base64. Use this whenever a
    *  path is available — `add` only for bytes that were made here in JS. */
   addFile: (meta: Omit<SavedImport, "addedAt">, srcUri: string) => Promise<SavedImport | null>;
+  /** Same again, for a copy of a scan this store ALREADY holds — the Library's duplicate.
+   *  The bytes are copied where they lie, so duplicating a 50 MB scan costs no base64. */
+  addCopy: (meta: Omit<SavedImport, "addedAt">, fromId: string) => Promise<SavedImport | null>;
   /** Rename a saved scan. The title is trimmed; an empty result is a no-op so a doc can
    *  never lose its name. No-op too if the id isn't present. Persists + notifies subscribers,
    *  so the library grid and any open reader re-derive the new name. */
@@ -272,6 +316,11 @@ export const useImports = create<ImportsState>((set, get) => {
 
     addFile: async (meta, srcUri) => {
       if (!get().has(meta.id) && !(await pinFile(meta.id, srcUri))) return null;
+      return record(meta);
+    },
+
+    addCopy: async (meta, fromId) => {
+      if (!get().has(meta.id) && !(await pinCopy(fromId, meta.id))) return null;
       return record(meta);
     },
 

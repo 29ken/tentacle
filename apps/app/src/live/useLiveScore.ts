@@ -39,6 +39,7 @@ import {
   type TimedCents,
 } from "./liveMetrics.ts";
 import { countInBeatsFor, soundingHzsFor, targetHzFor, type PlayTimeline } from "./timeline.ts";
+import { clickIndex } from "./metronome.ts";
 import { useSkillLevel } from "../state/useSkillLevel.ts";
 import { useStudioSession } from "../state/useStudioSession.ts";
 
@@ -708,7 +709,7 @@ export function useLiveScore(): UseLiveScore {
     // Drive the on-screen metronome: the click index from the top of the
     // count-in (clicks 0..countIn-1 are the count-in, countIn is the downbeat).
     // Pushed only when it changes — once per beat, never 60×/sec.
-    const click = Math.max(0, Math.floor(heardMs / beatMs) + countInBeatsRef.current);
+    const click = clickIndex(heardMs / beatMs, countInBeatsRef.current);
     if (click !== beatRef.current) {
       beatRef.current = click;
       sync({ beat: click });
@@ -850,15 +851,19 @@ export function useLiveScore(): UseLiveScore {
         recordingLeadMs: null,
       });
 
-      // Create the accompaniment's context NOW, synchronously inside the user's
-      // tap: mobile browsers only let a context make sound when it was
-      // created/resumed during a gesture, and the mic-permission await below
-      // consumes the gesture — created any later it stays suspended and the
-      // whole metronome plays late (badly so on phones).
-      const ctx = new AudioContext();
-      void ctx.resume();
-
+      let ctx: AudioContext | null = null;
       try {
+        // Create the accompaniment's context NOW, synchronously inside the user's
+        // tap: mobile browsers only let a context make sound when it was
+        // created/resumed during a gesture, and the mic-permission await below
+        // consumes the gesture — created any later it stays suspended and the
+        // whole metronome plays late (badly so on phones). Inside the try because
+        // the constructor itself throws once the tab is at its AudioContext limit,
+        // and that escaped the `void live.start(...)` callers as a rejected promise:
+        // the phase stayed on "countin" forever with no way out but Reset.
+        ctx = new AudioContext();
+        void ctx.resume();
+
         const micLive = await pitch.start();
         // Stopped while the mic was opening (Reset, or Reset then Play): the run that owns
         // `timelineRef` now is not this one — the mic is its, or stop() already released
@@ -902,8 +907,7 @@ export function useLiveScore(): UseLiveScore {
         // pitch.start() opened above, which would otherwise stay live (recording
         // indicator + battery drain) until a later run replaces it.
         if (timelineRef.current !== timeline) {
-          acc.dispose();
-          void ctx.close();
+          acc.dispose(); // closes ctx as well — a second close() here only rejects
           // NOT stopPitch(): the stop() that replaced us already released the mic this run
           // opened, and if a new run has started since, the live mic is THAT run's — stopping
           // it here is what left a Reset+Play retry counting in over silence.
@@ -925,7 +929,7 @@ export function useLiveScore(): UseLiveScore {
         // Callers do `void live.start(...)`, so without this the phase stayed on "countin"
         // forever with the mic ALREADY OPEN and no rAF running — a frozen count-in that
         // only Reset escaped. Release everything and go back to idle.
-        void ctx.close();
+        void ctx?.close();
         // …unless this run was superseded mid-await: the newer run owns the mic and the
         // phase, and releasing either here would tear down ITS run instead.
         if (timelineRef.current !== timeline) return;

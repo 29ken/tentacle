@@ -5,15 +5,46 @@ import pytest
 TESTDATA = Path(__file__).resolve().parent.parent / "testdata" / "scores"
 
 
+# Every env var that would let a provider be reached for real. Each of these is
+# something .env.example tells a developer to fill in, and run.sh sources .env with
+# `set -a` — so a developer with a working local config had a pytest run deliver
+# hundreds of real verification emails to <name>@example.com (one per `register()`
+# call site), fire APNs pushes, and spend money at Gladia/Gemini. Deleting the vars
+# is enough: every provider is gated on its own `configured()`/`is_configured()`
+# check, and the handful of tests that exercise a configured provider set the vars
+# back in the test body, which runs after this fixture.
+_OUTBOUND_ENV = (
+    # LLM / transcription
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GLADIA_API_KEY",
+    # Transactional email (app/community/email_send.py)
+    "TENTACLE_SMTP_HOST",
+    "TENTACLE_SMTP_PORT",
+    "TENTACLE_SMTP_USER",
+    "TENTACLE_SMTP_PASSWORD",
+    "TENTACLE_SMTP_FROM",
+    # APNs push (app/community/push.py)
+    "TENTACLE_APNS_KEY",
+    "TENTACLE_APNS_KEY_FILE",
+    "TENTACLE_APNS_KEY_ID",
+    "TENTACLE_APNS_TEAM_ID",
+    "TENTACLE_APNS_TOPIC",
+)
+
+
 @pytest.fixture(autouse=True)
 def _hermetic(monkeypatch):
-    """Keep the suite offline: no Claude API, no live IMSLP HTTP.
+    """Keep the suite offline: no outbound provider is reachable.
 
     Tests that exercise repair inject a fake client; the IMSLP tests set their own
-    fetch_json mock (which overrides this stub). Everything else must hit no network.
+    fetch_json mock (which overrides this stub). Everything else must hit no network,
+    send no mail and deliver no push — see _OUTBOUND_ENV.
     """
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    for var in _OUTBOUND_ENV:
+        monkeypatch.delenv(var, raising=False)
     # Default IMSLP search to an empty response so the "all sources" merge never
     # makes a real HTTP call unless a test explicitly mocks it.
     monkeypatch.setattr(
@@ -24,13 +55,17 @@ def _hermetic(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _reset_rate_limits():
-    """The community rate limiter is per-process module state; wipe it between
-    tests so one test's login/register attempts don't trip the next test's limit."""
+    """Both rate limiters are per-process module state; wipe them between tests so
+    one test's login/register attempts — or its library/analysis requests, which all
+    key on the same TestClient IP — don't trip the next test's limit."""
+    from app import ratelimit
     from app.community import api
 
     api._reset_rate_limits()
+    ratelimit.reset()
     yield
     api._reset_rate_limits()
+    ratelimit.reset()
 
 
 @pytest.fixture(scope="session")
@@ -43,28 +78,67 @@ def errors_xml() -> str:
     return (TESTDATA / "scale_c_major_errors.musicxml").read_text(encoding="utf-8")
 
 
+# What the skip messages say, so the warning travels with the invitation.
+TEST_PG_SKIP = (
+    "set TENTACLE_TEST_PG to a SCRATCH Postgres DSN to run the DB-backed tests "
+    "— every such test DROPs and recreates that database's `public` schema"
+)
+
+
+def _wipe_public_schema(dsn: str) -> None:
+    """Give one test an empty ``public`` schema on a SCRATCH database.
+
+    This DESTROYS everything in that database — users and password hashes, sessions,
+    classroom submissions (minors' recordings), analytics, lesson transcripts all live
+    in `public`. The skip message asks for a DSN, and the one nearest to hand is often a
+    real one (``DATABASE_URL`` out of apps/server/.env, or the SSM value in DEPLOY.md),
+    so refuse anything that doesn't look like a scratch DB rather than trusting the
+    caller. Local Postgres or a database with "test" in its name; never DATABASE_URL.
+    """
+    import os
+    from urllib.parse import urlparse
+
+    import psycopg
+
+    if dsn == os.environ.get("DATABASE_URL"):
+        pytest.exit(
+            "TENTACLE_TEST_PG is the same DSN as DATABASE_URL. Running these tests "
+            "would DROP that database's public schema. Point it at a scratch DB.",
+            returncode=2,
+        )
+    parsed = urlparse(dsn)
+    host = (parsed.hostname or "").lower()
+    dbname = (parsed.path or "").lstrip("/")
+    if host not in ("localhost", "127.0.0.1", "::1") and "test" not in dbname:
+        pytest.exit(
+            f"TENTACLE_TEST_PG points at {host or '?'}/{dbname or '?'}, which does not look "
+            "like a scratch database. These tests DROP its public schema. Use a local "
+            'Postgres, or a database with "test" in its name.',
+            returncode=2,
+        )
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute("DROP SCHEMA IF EXISTS public CASCADE")
+        conn.execute("CREATE SCHEMA public")
+
+
 @pytest.fixture()
 def pg_db(monkeypatch):
     """Point the community + analytics data layers at a throwaway Postgres schema.
 
     The community/analytics stores run on Postgres, so their tests need a live DB.
     Set ``TENTACLE_TEST_PG`` to a base DSN (a scratch database you don't mind being
-    wiped); each test that uses this fixture gets an empty ``public`` schema. When
-    the env var is unset the DB-backed tests skip, so the rest of the suite still
-    runs without Postgres.
+    wiped — see ``_wipe_public_schema``); each test that uses this fixture gets an
+    empty ``public`` schema. When the env var is unset the DB-backed tests skip, so
+    the rest of the suite still runs without Postgres.
     """
     import os
-
-    import psycopg
 
     from app import db_pg
 
     dsn = os.environ.get("TENTACLE_TEST_PG")
     if not dsn:
-        pytest.skip("set TENTACLE_TEST_PG to a Postgres DSN to run the community/analytics tests")
-    with psycopg.connect(dsn, autocommit=True) as c:
-        c.execute("DROP SCHEMA IF EXISTS public CASCADE")
-        c.execute("CREATE SCHEMA public")
+        pytest.skip(TEST_PG_SKIP)
+    _wipe_public_schema(dsn)
     db_pg.reset_init_cache()  # forget "schema already created" so connect() rebuilds it
     monkeypatch.setenv("TENTACLE_COMMUNITY_DB", dsn)
     monkeypatch.setenv("TENTACLE_ANALYTICS_DB", dsn)

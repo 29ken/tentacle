@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { accountScope } from "./accountScope.ts";
-import { clearPersisted, readPersisted, writePersisted } from "./offlineCache.ts";
+import {
+  clearPersisted,
+  deletePersistedDeep,
+  readPersisted,
+  writePersisted,
+} from "./offlineCache.ts";
 
 /**
  * A minimal in-memory stand-in for the Cache Storage API — enough of it for the
@@ -125,6 +130,21 @@ describe("offlineCache", () => {
     await cache.put(url, new Response(raw));
 
     expect(await readPersisted("bad")).toBeNull();
+  });
+
+  it("forgets a class and everything nested under it, and nothing else", async () => {
+    await writePersisted("community:class:1", { roster: ["amy"] }, 1);
+    await writePersisted("community:class:1:grades", { rows: [] }, 1);
+    await writePersisted("community:class:12", { roster: ["bo"] }, 1);
+
+    // What leaving or deleting a class owes the device: the roster, the join
+    // code, the gradebook and the feedback threads all go with it.
+    await deletePersistedDeep("community:class:1");
+
+    expect(await readPersisted("community:class:1")).toBeNull();
+    expect(await readPersisted("community:class:1:grades")).toBeNull();
+    // …and the ':' boundary holds — class 1 doesn't take class 12 with it.
+    expect(await readPersisted("community:class:12")).not.toBeNull();
   });
 
   it("survives a platform with no Cache Storage at all", async () => {

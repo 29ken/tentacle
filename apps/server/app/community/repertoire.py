@@ -10,8 +10,14 @@ router = APIRouter()
 @router.get("/users/{username}/repertoire")
 def get_repertoire(
     username: str,
+    user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
+    """What a player is working on — for signed-in players, like their profile.
+
+    Sign-in-only for the same reason get_profile is: the list names the pieces a
+    child is practising, and answering 404 for an unknown handle made the open
+    route a username oracle besides."""
     target = _user_or_404(conn, username)
     rows = conn.execute(
         "SELECT * FROM repertoire WHERE user_id = ? ORDER BY id DESC", (target["id"],)

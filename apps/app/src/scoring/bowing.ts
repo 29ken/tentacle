@@ -1,6 +1,7 @@
 /**
  * String-crossing hints from the graded score. First-position heuristic: a note
- * sits on the highest violin string whose open pitch it reaches; consecutive
+ * sits on the highest string of the player's instrument whose open pitch it
+ * reaches (callers pass the open strings; violin is only the default); consecutive
  * sounding notes on different strings are a crossing, and a crossing that skips
  * a string is the genuinely awkward kind. Correlating crossings with the take's
  * misses turns decoration into coaching ("most of your misses land right after

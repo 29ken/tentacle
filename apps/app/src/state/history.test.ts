@@ -6,6 +6,7 @@ import {
   CONSISTENCY_DAYS,
   consistency,
   countGrades,
+  foldBests,
   groupByPiece,
   MAX_DETAILED,
   MAX_RUNS,
@@ -31,6 +32,8 @@ import {
   tempoLadder,
   troubleSpot,
   withDeepScore,
+  type PieceBests,
+  type PieceBestsMap,
   type PracticeRun,
   type SheetMap,
 } from "./history.ts";
@@ -389,6 +392,80 @@ describe("groupByPiece", () => {
       run({ key: "builtin:minuet_g", overall: 80, date: "2026-06-10T10:00:00Z" }),
     ];
     expect(groupByPiece(runs)[0].key).toBe("scale:A");
+  });
+});
+
+
+describe("foldBests", () => {
+  const fold = (runs: PracticeRun[]): PieceBests =>
+    runs.reduce<PieceBests | undefined>((acc, r) => foldBests(acc, r), undefined)!;
+
+  it("seeds from the first run", () => {
+    const b = fold([run({ overall: 71, bpm: 60 })]);
+    expect(b).toMatchObject({ key: "builtin:minuet_g", best: 71, runs: 1 });
+    expect(b.bestTempo).toBeNull(); // 71 is below TEMPO_CLEAR — not a cleared tempo
+  });
+
+  it("keeps the best score and the fastest CLEARED tempo, and counts every run", () => {
+    const b = fold([
+      run({ overall: 91, bpm: 60, date: "2026-06-10T10:00:00.000Z" }),
+      run({ overall: 74, bpm: 120, date: "2026-06-11T10:00:00.000Z" }), // fast but not cleared
+      run({ overall: 88, bpm: 88, date: "2026-06-12T10:00:00.000Z" }),
+    ]);
+    expect(b.best).toBe(91);
+    expect(b.bestTempo).toBe(88);
+    expect(b.runs).toBe(3);
+  });
+
+  it("takes the newest run's title and date whatever order they arrive in", () => {
+    const older = run({ date: "2026-06-01T10:00:00.000Z", title: "Old name" });
+    const newer = run({ date: "2026-06-20T10:00:00.000Z", title: "New name" });
+    for (const order of [[older, newer], [newer, older]]) {
+      const b = fold(order);
+      expect(b.title).toBe("New name");
+      expect(b.lastAt).toBe("2026-06-20T10:00:00.000Z");
+    }
+  });
+});
+
+describe("bests survive the display cap", () => {
+  // The bug this exists for: MAX_RUNS trims the run that holds the record, so
+  // groupByPiece over the cache alone silently hands the player a smaller best.
+  const record = run({ overall: 97, bpm: 132, date: "2026-01-01T10:00:00.000Z" });
+  const later = Array.from({ length: MAX_RUNS + 20 }, (_, i) =>
+    run({
+      overall: 70,
+      bpm: 60,
+      date: new Date(Date.UTC(2026, 2, 1) + i * 86_400_000).toISOString(),
+    }),
+  );
+  // Everything is archived; only the newest MAX_RUNS stay in the display cache.
+  const archived = [record, ...later];
+  const cache = later.reduce<PracticeRun[]>((acc, r) => addRun(acc, r), [record]);
+  const bests: PieceBestsMap = {
+    "builtin:minuet_g": archived.reduce<PieceBests | undefined>(
+      (acc, r) => foldBests(acc, r),
+      undefined,
+    )!,
+  };
+
+  it("loses the record without the archive's index", () => {
+    expect(cache).toHaveLength(MAX_RUNS);
+    expect(cache.some((r) => r.id === record.id)).toBe(false); // trimmed
+    expect(groupByPiece(cache)[0].best).toBe(70); // the reset the player sees
+  });
+
+  it("keeps the record, the take count and the tempo when handed the index", () => {
+    const [g] = groupByPiece(cache, bests);
+    expect(g.best).toBe(97);
+    expect(g.totalRuns).toBe(archived.length);
+    expect(g.tempoLadder[g.tempoLadder.length - 1]).toBe(132);
+  });
+
+  it("still prefers the cache when it holds something the index has not seen", () => {
+    // The archive write is fire-and-forget, so the index can be one run behind.
+    const fresh = run({ overall: 99, date: "2026-12-01T10:00:00.000Z" });
+    expect(groupByPiece(addRun(cache, fresh), bests)[0].best).toBe(99);
   });
 });
 

@@ -136,6 +136,19 @@ interface MarkBase {
   layer: "student" | "teacher";
   /** ms since epoch, for ordering and for "what changed since the lesson". */
   at: number;
+  /**
+   * ms since epoch, when this mark was last CHANGED in place — absent on one nobody has
+   * edited since it was drawn.
+   *
+   * Separate from `at` because `at` is DRAW time and paint order is semantic: marks render
+   * in document order and tape exists to cover what came before it (see
+   * `markMerge.byDrawOrder`), so moving `at` for an edit would lift an edited stroke above
+   * the tape laid over it. But an edit still has to be able to WIN a merge — without a
+   * stamp of its own, two devices holding the same id at the same `at` fall through to
+   * `pickMark`'s arbitrary tie-break and the edit is silently discarded on both. Same split,
+   * and the same reason, as `SavedSheet.updatedAt` (library/generatedSheets.ts).
+   */
+  editedAt?: number;
 }
 
 export interface StampMark extends MarkBase {

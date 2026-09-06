@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nextDisplayReading } from "./steady.ts";
+import { CLARITY_DEADBAND, nextDisplayClarity, nextDisplayReading } from "./steady.ts";
 import type { NoteReading } from "../pitch/notes.ts";
 
 function reading(midi: number, cents: number): NoteReading {
@@ -32,5 +32,21 @@ describe("nextDisplayReading", () => {
     const prev = reading(69, 0);
     const next = reading(71, 0.2); // different note
     expect(nextDisplayReading(prev, next)).toBe(next);
+  });
+});
+
+describe("nextDisplayClarity", () => {
+  it("holds the previous value through the detector's own wobble", () => {
+    // The bar shows Math.round(clarity * 100); this much never reaches it.
+    expect(nextDisplayClarity(0.93, 0.93 + CLARITY_DEADBAND / 2)).toBe(0.93);
+    expect(nextDisplayClarity(0.93, 0.93 - CLARITY_DEADBAND / 2)).toBe(0.93);
+  });
+
+  it("updates once the bar would visibly move", () => {
+    expect(nextDisplayClarity(0.5, 0.5 + CLARITY_DEADBAND)).toBe(0.5 + CLARITY_DEADBAND);
+  });
+
+  it("snaps to zero when the signal is gated out", () => {
+    expect(nextDisplayClarity(0.95, 0)).toBe(0);
   });
 });

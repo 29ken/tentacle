@@ -209,6 +209,11 @@ function readSheet(v: unknown, key: string): SavedSheet | null {
     id: key,
     sheet: v.sheet as unknown as SavedSheet["sheet"],
     addedAt: typeof v.addedAt === "number" ? v.addedAt : 0,
+    // The sync stamp of a re-saved sheet (`shelfLocal.sheetStamp`). Dropping it here sent
+    // every pulled sheet back to its `addedAt`, so the device that renamed one then
+    // advertised a stamp OLDER than the copy it had just beaten — and the next merge
+    // handed the stale name back and buried the rename.
+    ...(typeof v.updatedAt === "number" ? { updatedAt: v.updatedAt } : {}),
   };
 }
 

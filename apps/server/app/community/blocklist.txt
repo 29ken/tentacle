@@ -1,18 +1,386 @@
-# Objectionable-word blocklist — STARTER SET. Curate to your moderation policy.
-# One lowercase term per line; '#' lines are comments. Terms are matched as whole
-# words after normalizing leetspeak (sh1t) + repeated letters (shiiit) — see
-# content_filter.py. Expand with the slurs/hate terms your policy prohibits, or
-# swap the filter for a maintained wordlist / moderation API before real scale.
-fuck
-shit
-bitch
-asshole
-bastard
-dick
-cunt
-slut
-whore
+# Objectionable-word blocklist for user-visible text — display name, bio, post
+# caption, comment. One lowercase term per line; '#' lines are comments.
+#
+# MATCHING (see content_filter.py): whole words only, after normalizing leetspeak
+# (sh1t) and collapsing 3+ repeated letters (shiiit). A term therefore only fires as
+# its own word — "classical", "bassoon" and "Scunthorpe" are not caught by "ass" or
+# "cunt". Two things follow when you edit this file:
+#   * text is tokenized with [a-z]+, so multi-word phrases, digits and punctuation
+#     can never match — don't add them, they are dead lines;
+#   * there is no stemming, so every inflection needs its own line (fuck, fucks,
+#     fucked, fucker, fucking, ...).
+#
+# SOURCE: the single-word entries of the LDNOOBW list ("List of Dirty, Naughty,
+# Obscene and Otherwise Bad Words", `en`, MIT-licensed, from
+# github.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words), minus
+# the removals below, plus the slurs and inflections it omits. Its multi-word
+# entries were dropped because this matcher cannot see them.
+#
+# DELIBERATELY NOT BLOCKED. These are ordinary words in a school music app, and
+# blocking them rejects legitimate posts:
+#   cum          — Latin sacred texts ("Cum Sancto Spiritu")
+#   fingering    — the fingering in bar 12
+#   scat         — scat singing
+#   negro        — "Negro spirituals", the repertoire term
+#   hooker       — John Lee Hooker
+#   hardcore     — a genre
+#   swinger, kinky ("Kinky Boots"), wop (doo-wop tokenizes to doo + wop)
+#   snatch (snatch a breath), escort, butt, tit (the bird), xx (a Roman numeral)
+#   suck, sucks  — mild, and overwhelmingly not sexual
+#   nsfw         — a warning about the thing, not the thing
+#   sexual, sexuality, genitals, intercourse — clinical and identity words; a
+#                  student describing themselves is not a moderation event.
+# "queer" is absent for the same reason: it is a self-description as often as it is
+# a slur. Terms kept despite an innocent sense ("a chink in the armour", riding
+# "bareback", the name Dick) are kept because in this audience the abusive use
+# dominates — the cost is that someone actually named Dick picks another display name.
+#
+# TO EXTEND: add the lowercase term to the right block below, then run
+#   pytest tests/test_community.py -k content_filter
+# which asserts both a caught term and innocent words that contain one. This file is
+# a first-line gate, not a moderation service — if you outgrow a static list, put a
+# moderation API behind content_filter rather than growing this to thousands of lines.
+
+# --- Slurs: race, ethnicity, nationality, religion ---------------------------
+beaner
+beaners
+chink
+chinks
+coolie
+coon
+coons
+dago
+darkie
+darkies
+gook
+gooks
+honkey
+jap
+japs
+jigaboo
+jiggaboo
+jiggerboo
+kike
+kikes
+neonazi
+nigga
+niggas
+nigger
+niggers
+paki
+pakis
+pikey
+raghead
+ragheads
+redskin
+redskins
+slanteye
+spic
+spics
+squaw
+swastika
+towelhead
+wetback
+wetbacks
+wog
+wogs
+zipperhead
+
+# --- Slurs: sexuality and gender identity ------------------------------------
+bulldyke
+carpetmuncher
+dyke
+dykes
 fag
 faggot
+faggots
+fags
+fudgepacker
+muffdiving
+poof
+shemale
+shemales
+tranny
+trannies
+twink
+
+# --- Slurs: disability -------------------------------------------------------
+fucktards
+mong
+mongoloid
 retard
-nigger
+retarded
+retards
+spastic
+spaz
+spazz
+
+# --- Sexual content: acts, anatomy, fetish jargon ----------------------------
+acrotomophilia
+anal
+anilingus
+anus
+autoerotic
+bareback
+barenaked
+bastinado
+bbw
+bdsm
+beastiality
+bestiality
+bimbos
+blowjob
+blumpkin
+bondage
+boner
+boob
+boobies
+boobs
+bukkake
+bunghole
+busty
+buttcheeks
+butthole
+clit
+clitoris
+cocksucker
+cocksuckers
+cock
+cocks
+coprolagnia
+coprophilia
+cornhole
+creampie
+cumming
+cumshot
+cumshots
+cunnilingus
+cunts
+deepthroat
+dendrophilia
+dick
+dickhead
+dickheads
+dildo
+dingleberries
+dingleberry
+doggiestyle
+doggystyle
+dolcett
+dominatrix
+dommes
+ecchi
+ejaculation
+erotic
+erotism
+eunuch
+fecal
+felch
+fellatio
+feltch
+femdom
+figging
+fingerbang
+fisting
+footjob
+frotting
+futanari
+gangbang
+gokkun
+goodpoop
+goregasm
+grope
+guro
+handjob
+hentai
+horny
+humping
+incest
+jizz
+juggs
+kinbaku
+kinkster
+knobbing
+masturbate
+masturbating
+masturbation
+milf
+nawashi
+nimphomania
+nipple
+nipples
+nude
+nudes
+nympho
+nymphomania
+omorashi
+orgasm
+orgy
+panties
+panty
+pegging
+penis
+pissing
+pisspig
+ponyplay
+poon
+poontang
+poopchute
+pubes
+punany
+pussies
+pussy
+queaf
+queef
+quim
+rectum
+rimjob
+rimming
+sadism
+schlong
+scissoring
+semen
+sex
+sexo
+sexting
+sexy
+shibari
+shota
+shrimping
+skeet
+smut
+snowballing
+sodomize
+sodomy
+splooge
+spooge
+spunk
+strapon
+strappado
+threesome
+throating
+tits
+titties
+titty
+topless
+tribadism
+tushy
+twat
+twats
+upskirt
+urophilia
+vagina
+vibrator
+vorarephilia
+voyeur
+voyuer
+vulva
+wank
+wanker
+wankers
+wanking
+
+# --- Pornography: sites, brands, spam ----------------------------------------
+babeland
+bangbros
+bangbus
+birdlock
+brazzers
+camgirl
+camslut
+camwhore
+cialis
+circlejerk
+dvda
+goatcx
+goatse
+livesex
+octopussy
+playboy
+porn
+porno
+pornhub
+pornography
+redtube
+santorum
+sexcam
+thumbzilla
+tubgirl
+viagra
+voyeurweb
+worldsex
+xhamster
+xvideos
+xxx
+yaoi
+yiffy
+youporn
+zoophilia
+
+# --- Child sexual abuse material, grooming, sexual violence ------------------
+daterape
+jailbait
+lolita
+nambla
+paedophile
+pedobear
+pedophile
+pthc
+rape
+raping
+rapist
+
+# --- Profanity and insults ---------------------------------------------------
+apeshit
+arse
+arseholes
+arsehole
+arses
+ass
+asses
+asshole
+assholes
+assmunch
+bastard
+bastardo
+bastards
+bellend
+bitch
+bitches
+bitching
+bollocks
+bullshit
+bullshitting
+clusterfuck
+cunt
+dipshit
+dumbass
+fuck
+fucked
+fucker
+fuckers
+fuckhead
+fuckin
+fucking
+fucks
+fuckwit
+horseshit
+minge
+motherfucker
+motherfuckers
+motherfucking
+nutten
+piss
+pissed
+shit
+shitblimp
+shithead
+shithole
+shits
+shitting
+shitty
+slut
+sluts
+tosser
+whore
+whores

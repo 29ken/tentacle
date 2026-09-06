@@ -120,18 +120,21 @@ def join_classroom(
     # exactly like login: record only MISSES, per account and per source IP, so a
     # legitimate join is never charged and neither one account nor one host can grind
     # the ~1.07e9 space.
-    ip_key = f"classjoin:ip:{_client_ip(request)}"
-    user_key = f"classjoin:user:{user['id']}"
-    _rate_check(ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S)
-    _rate_check(user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S)
     code = body.code.strip().upper()
     if not code:
         raise HTTPException(status_code=400, detail="enter a class code")
+    ip_key = f"classjoin:ip:{_client_ip(request)}"
+    user_key = f"classjoin:user:{user['id']}"
+    # Reserved before the lookup and refunded on a hit, so a burst of concurrent
+    # guesses can't all clear the cap before any of them is counted (see
+    # _rate_reserve) — that race is what turned an 8-guess cap into 8 per request.
+    _rate_reserve(ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S)
+    _rate_reserve(user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S)
     classroom = conn.execute("SELECT * FROM classrooms WHERE code = ?", (code,)).fetchone()
     if classroom is None:
-        _rate_record(ip_key, _LOGIN_WINDOW_S)
-        _rate_record(user_key, _LOGIN_WINDOW_S)
         raise HTTPException(status_code=404, detail="no class has that code")
+    _rate_refund(ip_key)  # a real code is not a miss — a legitimate join isn't charged
+    _rate_refund(user_key)
     existing = _membership(conn, classroom["id"], user["id"])
     if existing is not None:
         # Re-joining is a no-op: return your current role + status unchanged (never
@@ -237,6 +240,23 @@ def delete_classroom(
     return {"ok": True}
 
 
+def _drop_takes_audio(conn: sqlite3.Connection, class_id: int, user_id: int) -> None:
+    """Erase a departing student's turned-in RECORDINGS for this class.
+
+    Leaving (or being removed) only ever dropped the membership row, so a child's
+    audio stayed in the class they are no longer in — unreachable to them, still
+    playable by the teacher, with no route anywhere to delete a single take. The
+    scores and the feedback thread stay: they are the teacher's record, and this
+    is the same trade the submission cap already makes ("older submissions keep
+    their score in the attempt log but drop their audio")."""
+    conn.execute(
+        "DELETE FROM assignment_recordings WHERE run_id IN ("
+        "  SELECT r.id FROM assignment_runs r JOIN assignments a ON a.id = r.assignment_id"
+        "  WHERE a.classroom_id = ? AND r.user_id = ?)",
+        (class_id, user_id),
+    )
+
+
 @router.post("/classrooms/{class_id}/leave")
 def leave_classroom(
     class_id: int,
@@ -257,6 +277,7 @@ def leave_classroom(
         raise HTTPException(status_code=403, detail="you're not in this class")
     if classroom["owner_id"] == user["id"]:
         raise HTTPException(status_code=400, detail="delete the class instead of leaving it")
+    _drop_takes_audio(conn, class_id, user["id"])
     conn.execute(
         "DELETE FROM classroom_members WHERE classroom_id = ? AND user_id = ?",
         (class_id, user["id"]),
@@ -271,9 +292,22 @@ def approve_member(
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    """Approve a student's pending join request (teacher only) — moves them into the
-    class. Re-approving an already-active member is a harmless no-op."""
+    """Approve a student's pending join request — moves them into the class.
+    Re-approving an already-active member is a harmless no-op.
+
+    Needs a real TEACHER ACCOUNT, not merely the teacher role in this class:
+    approving stamps school consent (below), and a co-teacher is whoever the owner
+    promoted — possibly a 'student' account, possibly a child whose own consent is
+    still pending. Consenting on another parent's behalf is not theirs to do."""
     _require_teacher(conn, class_id, user)
+    keys = user.keys()
+    approver_role = _normalize_role(user["role"] if "role" in keys else None)
+    approver_consent = user["consent_status"] if "consent_status" in keys else "none"
+    if approver_role != "teacher" or approver_consent != "granted":
+        raise HTTPException(
+            status_code=403,
+            detail="only a teacher account can approve a student — ask the class owner",
+        )
     member = _member_for_username(conn, class_id, username)
     if member["role"] == "teacher":
         raise HTTPException(status_code=400, detail="the teacher is already in the class")
@@ -325,6 +359,7 @@ def deny_member(
     member = _member_for_username(conn, class_id, username)
     if member["role"] == "teacher":
         raise HTTPException(status_code=400, detail="you can't remove yourself — delete the class")
+    _drop_takes_audio(conn, class_id, member["user_id"])
     conn.execute(
         "DELETE FROM classroom_members WHERE classroom_id = ? AND user_id = ?",
         (class_id, member["user_id"]),
@@ -512,7 +547,11 @@ def add_assignment(
         },
         push_text=(f"New homework · {classroom['name']}", title[:MAX_ASSIGN_TITLE]),
     )
-    return _classroom_detail(conn, classroom, user)
+    # The whole class comes back (the caller re-renders Classwork from it), plus the
+    # id of the assignment just created. Without that echo a client attaching a part
+    # had to guess "the newest one", which is the wrong row as soon as two teachers
+    # post at the same moment.
+    return {**_classroom_detail(conn, classroom, user), "assignment_id": assignment_id}
 
 
 @router.patch("/classrooms/{class_id}/assignments/{assignment_id}")
@@ -673,6 +712,7 @@ def add_class_post(
     text = body.body.strip()
     if not text:
         raise HTTPException(status_code=400, detail="write the announcement first")
+    content_filter.assert_clean(text, field="announcement")
     count = conn.execute(
         "SELECT COUNT(*) FROM classroom_posts WHERE classroom_id = ?", (class_id,)
     ).fetchone()[0]
@@ -936,11 +976,15 @@ def submit_assignment_take(
     assignment_id: int,
     audio: UploadFile = File(...),
     score: float | None = Form(None),
-    notes_hit: int | None = Form(None),
-    notes_total: int | None = Form(None),
-    duration_s: float | None = Form(None),
-    piece_source: str | None = Form(None),
-    piece_ext_id: str | None = Form(None),
+    # Same bounds as AssignmentRunIn — these write the same columns, and a bare
+    # Form took inf/nan happily. One stored inf then made the teacher's progress
+    # roster 500 for ever ("Out of range float values are not JSON compliant"),
+    # with no route to delete the take that did it.
+    notes_hit: int | None = Form(None, ge=0, le=100_000),
+    notes_total: int | None = Form(None, ge=0, le=100_000),
+    duration_s: float | None = Form(None, ge=0, le=36_000),
+    piece_source: str | None = Form(None, max_length=40),
+    piece_ext_id: str | None = Form(None, max_length=200),
     user: sqlite3.Row = Depends(classroom_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
@@ -1171,7 +1215,12 @@ def add_assignment_comment(
     class_id: int,
     assignment_id: int,
     body: AssignmentCommentNew,
-    user: sqlite3.Row = Depends(consented_user),
+    # classroom_user, not consented_user: a student's own feedback thread is
+    # schoolwork, so the school-consent route admits them here exactly as it does
+    # for turning in, ticking done and practising. Under consented_user the loop
+    # was one-way for the whole population that route exists for — a class of
+    # under-13s whose teacher approved them.
+    user: sqlite3.Row = Depends(classroom_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Say something back about a student's work — the teacher's reply, or the
@@ -1183,6 +1232,7 @@ def add_assignment_comment(
     text = body.body.strip()
     if not text:
         raise HTTPException(status_code=400, detail="write something first")
+    content_filter.assert_clean(text, field="comment")
     depth = conn.execute(
         "SELECT COUNT(*) FROM assignment_comments WHERE assignment_id = ? AND student_id = ?",
         (assignment_id, owner["id"]),
@@ -1776,6 +1826,20 @@ teacher marks it by ear.
 MAX_ATTACHMENT_BYTES = 8_000_000
 
 
+def _attachment_disposition(filename: str | None) -> str:
+    """Content-Disposition for a stored part name, which the uploader chose.
+
+    Interpolating it raw let a name carrying a `"` (or a control character) close
+    the quoted filename and have the rest read as further header parameters — the
+    browser then saves the part under a name the uploader dictated. Send a scrubbed
+    ASCII fallback for old clients plus the RFC 5987 form that carries the real
+    name, the way Starlette's own FileResponse does.
+    """
+    name = (filename or "part.pdf").strip() or "part.pdf"
+    plain = "".join(c for c in name if c.isascii() and c.isprintable() and c not in '"\\')
+    return f"inline; filename=\"{plain or 'part.pdf'}\"; filename*=UTF-8''{quote(name, safe='')}"
+
+
 @router.post("/classrooms/{class_id}/assignments/{assignment_id}/attachment")
 def upload_assignment_attachment(
     class_id: int,
@@ -1838,7 +1902,7 @@ def get_assignment_attachment(
     return Response(
         content=bytes(row["pdf"]),
         media_type="application/pdf",
-        headers={"Content-Disposition": f'inline; filename="{row["filename"]}"'},
+        headers={"Content-Disposition": _attachment_disposition(row["filename"])},
     )
 
 
