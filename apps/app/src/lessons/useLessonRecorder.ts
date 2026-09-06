@@ -13,6 +13,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getMicStream } from "../audio/mic.ts";
+import { markPresence } from "../studio/activitySignal.ts";
 
 export type RecorderStatus = "idle" | "recording" | "error";
 
@@ -135,10 +136,17 @@ export function useLessonRecorder(opts: LessonRecorderOptions = {}): LessonRecor
       recorderRef.current = rec;
       const started = Date.now();
       setElapsedS(0);
-      tickRef.current = window.setInterval(
-        () => setElapsedS(Math.floor((Date.now() - started) / 1000)),
-        1000,
-      );
+      tickRef.current = window.setInterval(() => {
+        setElapsedS(Math.floor((Date.now() - started) / 1000));
+        // A lesson being recorded is the player being here, and it is the one
+        // kind of presence the studio cannot see for itself: this recorder owns
+        // the mic (so the loudness monitor stands down — studio/studioScreens
+        // marks `lessons` mic:false), nothing is playing back, and nobody taps
+        // the phone through their lesson. Without this the break takeover covers
+        // the recorder three minutes in — "Stop & process" included — and then
+        // counts down to closing the session out from under a live take.
+        markPresence();
+      }, 1000);
       setStatus("recording");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
