@@ -2,6 +2,7 @@ import type { PerformanceReport, ReportAnalysis } from "../api/client.ts";
 import { practiceSummary } from "./summary.ts";
 import { crossingHints, crossingTrouble } from "./bowing.ts";
 import { useSkillLevel } from "../state/useSkillLevel.ts";
+import { useInstrument } from "../state/useInstrument.ts";
 
 function tendencyLabel(cents: number | null): string {
   if (cents == null) return "—";
@@ -29,7 +30,15 @@ export function ReportSummary({ report }: { report: PerformanceReport }) {
   // needs ±20/40¢ bands needs "a little sharp", not "9¢".
   const plainWords = useSkillLevel((s) => s.level) === "beginner";
   const summary = practiceSummary(report, { plainWords });
-  const bowing = crossingHints(report.notes);
+  // Which string a note sits on depends on the instrument's tuning. Read against
+  // violin opens, a cello/bass take loses every note below G3 (they're under the
+  // lowest "string") and puts the rest on the wrong ones — so the crossing count
+  // and the misses-after-a-crossing hint were fiction for anyone but a violinist.
+  const instrument = useInstrument((s) => s.instrument);
+  const bowing = crossingHints(
+    report.notes,
+    instrument.strings.map((st) => st.midi),
+  );
 
   return (
     <>

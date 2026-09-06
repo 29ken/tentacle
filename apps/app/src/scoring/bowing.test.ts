@@ -3,6 +3,9 @@ import type { NoteResult } from "../api/client.ts";
 import { crossingHints, crossingTrouble, midiOf, stringFor, VIOLIN_OPENS } from "./bowing.ts";
 
 const HZ: Record<string, number> = {
+  C2: 65.41,
+  G2: 98,
+  D3: 146.83,
   G3: 196,
   A3: 220,
   D4: 293.66,
@@ -85,5 +88,14 @@ describe("crossingHints", () => {
     const viola = [48, 55, 62, 69];
     expect(stringFor(50, viola)).toBe(0);
     expect(VIOLIN_OPENS).toHaveLength(4);
+  });
+
+  it("counts crossings on the caller's instrument, not the violin", () => {
+    // A cello line across C2/G2/D3/A3: on cello opens that's three crossings, but
+    // read against the violin's it is four notes below the G string and no hints.
+    const cello = [36, 43, 50, 57];
+    const line = [note("C2", 0), note("G2", 1), note("D3", 2), note("A3", 3)];
+    expect(crossingHints(line, cello)!.crossings).toBe(3);
+    expect(crossingHints(line)!.crossings).toBe(0);
   });
 });

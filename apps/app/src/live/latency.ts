@@ -121,75 +121,85 @@ export async function measureRoundTripLatency(opts: CalibrationOptions = {}): Pr
   const stream = await getMicStream({
     audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
   });
-  const ctx = new AudioContext();
-  await ctx.resume();
-  const source = ctx.createMediaStreamSource(stream);
+  // Everything below here can throw — the AudioContext constructor once the tab is at
+  // its context limit, resume() when the browser refuses it, the analysis itself. Without
+  // the finallys the mic track stayed live on any of them: the OS recording indicator
+  // stuck on until the tab closed, and a retry opened a second stream on top of it.
+  try {
+    const ctx = new AudioContext();
+    try {
+      await ctx.resume();
+      const source = ctx.createMediaStreamSource(stream);
 
-  // Capture mic samples via a ScriptProcessor (deprecated but universal + precise
-  // for a one-off measurement). Route through a silent gain so it keeps running
-  // without feeding the mic back to the speakers.
-  const bufSize = 2048;
-  const proc = ctx.createScriptProcessor(bufSize, 1, 1);
-  const silent = ctx.createGain();
-  silent.gain.value = 0;
-  const chunks: Float32Array[] = [];
-  let recStartCtxTime = -1;
-  proc.onaudioprocess = (e) => {
-    if (recStartCtxTime < 0) {
-      // First callback already holds `bufSize` captured samples.
-      recStartCtxTime = ctx.currentTime - bufSize / ctx.sampleRate;
+      // Capture mic samples via a ScriptProcessor (deprecated but universal + precise
+      // for a one-off measurement). Route through a silent gain so it keeps running
+      // without feeding the mic back to the speakers.
+      const bufSize = 2048;
+      const proc = ctx.createScriptProcessor(bufSize, 1, 1);
+      const silent = ctx.createGain();
+      silent.gain.value = 0;
+      const chunks: Float32Array[] = [];
+      let recStartCtxTime = -1;
+      proc.onaudioprocess = (e) => {
+        if (recStartCtxTime < 0) {
+          // First callback already holds `bufSize` captured samples.
+          recStartCtxTime = ctx.currentTime - bufSize / ctx.sampleRate;
+        }
+        chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+      };
+      source.connect(proc).connect(silent).connect(ctx.destination);
+
+      // Schedule the clicks.
+      const t0 = ctx.currentTime + 0.3;
+      const clickTimes: number[] = [];
+      for (let i = 0; i < clicks; i++) {
+        const when = t0 + i * intervalSec;
+        clickTimes.push(when);
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.frequency.value = 1000;
+        gain.gain.setValueAtTime(0.0001, when);
+        gain.gain.exponentialRampToValueAtTime(0.6, when + 0.001);
+        gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.03);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start(when);
+        osc.stop(when + 0.04);
+        opts.onProgress?.(i + 1, clicks);
+      }
+
+      const endTime = t0 + (clicks - 1) * intervalSec + SEARCH_WINDOW_SEC + 0.2;
+      await new Promise<void>((resolve) => {
+        const waitMs = (endTime - ctx.currentTime) * 1000 + 100;
+        setTimeout(resolve, Math.max(0, waitMs));
+      });
+
+      // Tear down audio (the context and the mic track are released by the finallys below).
+      proc.onaudioprocess = null;
+      source.disconnect();
+      proc.disconnect();
+      silent.disconnect();
+      const outputLatencySec = (ctx as AudioContext & { outputLatency?: number }).outputLatency ?? ctx.baseLatency ?? 0;
+
+      // Concatenate the recording.
+      const total = chunks.reduce((s, c) => s + c.length, 0);
+      const samples = new Float32Array(total);
+      let off = 0;
+      for (const c of chunks) {
+        samples.set(c, off);
+        off += c.length;
+      }
+
+      return estimateLatency({
+        samples,
+        sampleRate: ctx.sampleRate,
+        recStartCtxTime: recStartCtxTime < 0 ? 0 : recStartCtxTime,
+        clickCtxTimes: clickTimes,
+        outputLatencySec,
+      });
+    } finally {
+      void ctx.close();
     }
-    chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
-  };
-  source.connect(proc).connect(silent).connect(ctx.destination);
-
-  // Schedule the clicks.
-  const t0 = ctx.currentTime + 0.3;
-  const clickTimes: number[] = [];
-  for (let i = 0; i < clicks; i++) {
-    const when = t0 + i * intervalSec;
-    clickTimes.push(when);
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.frequency.value = 1000;
-    gain.gain.setValueAtTime(0.0001, when);
-    gain.gain.exponentialRampToValueAtTime(0.6, when + 0.001);
-    gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.03);
-    osc.connect(gain).connect(ctx.destination);
-    osc.start(when);
-    osc.stop(when + 0.04);
-    opts.onProgress?.(i + 1, clicks);
+  } finally {
+    stream.getTracks().forEach((t) => t.stop());
   }
-
-  const endTime = t0 + (clicks - 1) * intervalSec + SEARCH_WINDOW_SEC + 0.2;
-  await new Promise<void>((resolve) => {
-    const waitMs = (endTime - ctx.currentTime) * 1000 + 100;
-    setTimeout(resolve, Math.max(0, waitMs));
-  });
-
-  // Tear down audio.
-  proc.onaudioprocess = null;
-  source.disconnect();
-  proc.disconnect();
-  silent.disconnect();
-  stream.getTracks().forEach((t) => t.stop());
-  const outputLatencySec = (ctx as AudioContext & { outputLatency?: number }).outputLatency ?? ctx.baseLatency ?? 0;
-  void ctx.close();
-
-  // Concatenate the recording.
-  const total = chunks.reduce((s, c) => s + c.length, 0);
-  const samples = new Float32Array(total);
-  let off = 0;
-  for (const c of chunks) {
-    samples.set(c, off);
-    off += c.length;
-  }
-
-  return estimateLatency({
-    samples,
-    sampleRate: ctx.sampleRate,
-    recStartCtxTime: recStartCtxTime < 0 ? 0 : recStartCtxTime,
-    clickCtxTimes: clickTimes,
-    outputLatencySec,
-  });
 }

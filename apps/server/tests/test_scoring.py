@@ -685,6 +685,19 @@ def test_octave_error_flagged_but_grade_stays_green():
     assert off.notes[0].octave_off == 1
 
 
+def test_octave_off_note_keeps_its_detector_confidence():
+    # Confidence answers "did the detector track ONE pitch", not "was it the right
+    # one". The frames are raw, so scoring their agreement against the octave-SNAPPED
+    # reading put every frame 1200c away and read ~0 — least confident on the note the
+    # detector was most consistent about, and the one the report most wants to explain.
+    note = ExpectedNote(index=0, pitch_name="A4", target_hz=440.0,
+                        beat_start=0.0, duration_beats=1.0)
+    clean = build_report([note], bpm=60.0, points=_flat_points(440.0, 0.0))
+    off = build_report([note], bpm=60.0, points=_flat_points(440.0, 1200.0))
+    assert off.notes[0].octave_off == 1
+    assert off.notes[0].confidence == clean.notes[0].confidence == 1.0
+
+
 def test_octave_flag_ignores_in_octave_and_non_octave_errors():
     note = ExpectedNote(index=0, pitch_name="A4", target_hz=440.0,
                         beat_start=0.0, duration_beats=1.0)

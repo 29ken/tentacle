@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { NoteResult } from "../api/client.ts";
-import { heatGrade, measureHeat } from "./heatmap.ts";
+import { heatGrade, MAX_HEAT_CELLS, measureHeat } from "./heatmap.ts";
 
 function note(over: Partial<NoteResult> = {}): NoteResult {
   return {
@@ -33,6 +33,20 @@ describe("measureHeat", () => {
       { measure: 3, credit: null, notes: 0 },
       { measure: 4, credit: 45, notes: 2 },
     ]);
+  });
+
+  it("does not bridge an implausible measure span cell by cell", () => {
+    // Measure numbers are the score's own, so a crafted (or mis-parsed) one used to
+    // allocate a cell — and a rendered element — for every integer up to it.
+    const cells = measureHeat([note({ measure: 1 }), note({ measure: 900000 })]);
+    expect(cells).toEqual([
+      { measure: 1, credit: 100, notes: 1 },
+      { measure: 900000, credit: 100, notes: 1 },
+    ]);
+    // A real movement still gets its gaps bridged.
+    expect(measureHeat([note({ measure: 1 }), note({ measure: MAX_HEAT_CELLS })])).toHaveLength(
+      MAX_HEAT_CELLS,
+    );
   });
 
   it("returns nothing when notes carry no measure info (older servers, live runs)", () => {

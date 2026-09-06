@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isDownbeat } from "./metronome.ts";
+import { clickIndex, isDownbeat } from "./metronome.ts";
 
 const COUNT_IN = 4;
 
@@ -40,5 +40,32 @@ describe("isDownbeat", () => {
     for (let b = 0; b < total; b++) {
       expect(isDownbeat(b, COUNT_IN, 4, 0)).toBe(b % 4 === 0);
     }
+  });
+});
+
+describe("clickIndex", () => {
+  it("counts whole clicks from the top of a whole-beat count-in", () => {
+    expect(clickIndex(-4, COUNT_IN)).toBe(0);
+    expect(clickIndex(-0.2, COUNT_IN)).toBe(3); // last count-in click
+    expect(clickIndex(0, COUNT_IN)).toBe(4); // the piece's downbeat
+    expect(clickIndex(2.9, COUNT_IN)).toBe(6);
+  });
+
+  it("clamps to the first click before the count-in has started", () => {
+    expect(clickIndex(-9, COUNT_IN)).toBe(0);
+  });
+
+  it("stays a whole click through a fractional (eighth-note) pickup", () => {
+    // 4/4 after an eighth pickup: countInBeatsFor gives 3.5, so the clicks land on
+    // the piece's half beats. A fractional index matched no metronome dot
+    // (`i === posInBar`) and no accent, so the on-screen metronome sat dead for the
+    // whole take on any piece with an anacrusis shorter than a beat.
+    const countIn = 3.5;
+    for (const heard of [-3.5, -1.2, 0.2, 0.6, 3.4]) {
+      expect(Number.isInteger(clickIndex(heard, countIn))).toBe(true);
+    }
+    expect(clickIndex(0.2, countIn)).toBe(3); // inside the pickup — still counting in
+    expect(clickIndex(0.6, countIn)).toBe(4); // the barline click
+    expect(isDownbeat(4, countIn, 4, 0.5)).toBe(true); // …and it is accented
   });
 });

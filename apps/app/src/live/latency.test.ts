@@ -1,5 +1,19 @@
-import { describe, expect, it } from "vitest";
-import { estimateLatency } from "./latency.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { estimateLatency, measureRoundTripLatency } from "./latency.ts";
+
+const mic = vi.hoisted(() => ({ tracks: [] as { stopped: boolean; stop: () => void }[] }));
+vi.mock("../audio/mic.ts", () => ({
+  getMicStream: async () => {
+    const track = {
+      stopped: false,
+      stop() {
+        this.stopped = true;
+      },
+    };
+    mic.tracks.push(track);
+    return { getTracks: () => [track] } as unknown as MediaStream;
+  },
+}));
 
 const SR = 44100;
 
@@ -55,5 +69,26 @@ describe("estimateLatency", () => {
       outputLatencySec: 0,
     });
     expect(res.clicksDetected).toBe(0);
+  });
+});
+
+describe("measureRoundTripLatency", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("releases the mic when the audio context cannot be created", async () => {
+    mic.tracks.length = 0;
+    // Chrome throws here once the tab is at its AudioContext limit — the mic is
+    // already open by then, so it has to be stopped on the way out.
+    vi.stubGlobal(
+      "AudioContext",
+      class {
+        constructor() {
+          throw new Error("too many contexts");
+        }
+      },
+    );
+    await expect(measureRoundTripLatency()).rejects.toThrow("too many contexts");
+    expect(mic.tracks).toHaveLength(1);
+    expect(mic.tracks[0].stopped).toBe(true);
   });
 });

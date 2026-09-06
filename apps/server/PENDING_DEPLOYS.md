@@ -230,6 +230,18 @@ these five are what a deploy would actually change.
       `GET /v1/scores/<piece with a trill>/notes?ornaments=true` still spells the
       trill out, and a crafted score with a giant-duration trill returns 400
       ("couldn't read that score") fast instead of spiking memory.
+- [ ] **Per-note confidence measured against the raw reading** (branch `karaoke`,
+      commit "karaoke: score confidence against the raw reading", 2026-08-25 audit
+      P092) — API image only, no stack or migration. `confidence` in the deep report
+      is frame-to-frame pitch agreement, but it was measured against the
+      octave-SNAPPED reading while the frames are raw — so a note cleanly played a
+      whole octave off had every frame 1200c from the reference and reported ~0
+      confidence, on exactly the note the annotated sheet flags as `octave_off`.
+      Display-only; grades, scores and the octave flag are unchanged.
+      *Verify:* `GET /v1/health` sha matches this commit or later; `POST /v1/analyze`
+      with a take played an octave off a held note → that note keeps `octave_off: ±1`
+      and `grade: "green"` as today, but `confidence` now reads near 1.0 (was ~0.0);
+      an in-tune take's confidences are unchanged.
 
 - [ ] **Imported scores get a note timeline** (branch `library`, commit
       "library: serve notes for a score kept off disk", 2026-09-05 audit N079) — API

@@ -32,17 +32,20 @@ const POLL_MS = 1500;
 /** How long to wait before re-reading the switch to confirm a flip TO silent. */
 const CONFIRM_MS = 400;
 
+/**
+ * Drop gains whose context has closed. A GainNode strongly references its AudioContext,
+ * and this Set is strong — so a closed context is pinned in memory until it's swept, and
+ * play-along makes a fresh one per run.
+ */
+function pruneDead(): void {
+  for (const g of liveGains) if (g.context.state === "closed") liveGains.delete(g);
+}
+
 /** Push the current state to every registered gain / media element. */
 function applyAll(): void {
   const target = muted ? 0 : 1;
+  pruneDead();
   for (const g of liveGains) {
-    // A GainNode strongly references its AudioContext, and this Set is strong — so a
-    // closed context was pinned in memory forever (play-along makes a fresh one per run)
-    // and got re-walked every poll. Drop dead ones as we go.
-    if (g.context.state === "closed") {
-      liveGains.delete(g);
-      continue;
-    }
     try {
       // Short ramp so toggling doesn't click; ctx may be closed — guard.
       const now = g.context.currentTime;
@@ -125,6 +128,10 @@ export function subscribeSilent(fn: (silent: boolean) => void): () => void {
 export function gatedDestination(ctx: AudioContext): AudioNode {
   let g = gains.get(ctx);
   if (!g || g.context !== ctx) {
+    // Sweep on the way in as well: applyAll only runs when the ring/silent switch
+    // actually changes, which on most devices never happens, so a long session would
+    // otherwise accumulate one dead context per run and never let go of any of them.
+    pruneDead();
     g = ctx.createGain();
     g.gain.value = muted ? 0 : 1;
     g.connect(ctx.destination);

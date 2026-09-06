@@ -832,11 +832,14 @@ def score_note(
     cents = cents_between(detected_hz, target_hz)
     # How sure the detector is about this note's reading — frame-to-frame pitch
     # agreement over the graded window (see note_confidence). Surfaced per note so the
-    # report can show it; additive, does not affect the grade.
-    confidence = note_confidence(matched, detected_hz)
+    # report can show it; additive, does not affect the grade. Measured against the RAW
+    # median, because `matched` is raw: scored against the octave-SNAPPED reading, a
+    # note cleanly played an octave off had every frame 1200c away and read ~0 — the
+    # detector reported "unsure" about the one note it was surest of.
+    confidence = note_confidence(matched, raw_detected)
     # Right note, wrong octave? Surfaced separately (annotate-only) — the grade below
-    # stays octave-invariant. Gated on the RAW median's self-agreement, not the snapped
-    # confidence (which reads ~0 exactly when a whole note sits an octave off).
+    # stays octave-invariant, on the raw median's self-agreement (same reading as
+    # `confidence` above).
     octave_off = _octave_error(matched, raw_detected, target_hz)
     # Grade on the EFFECTIVE cents (expressive sharp-leniency); report true cents.
     # Carry the note's raw leading-tone allowance so the pitch-score uses the same
