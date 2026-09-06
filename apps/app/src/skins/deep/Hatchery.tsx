@@ -34,7 +34,7 @@ export function Hatchery({ onClose }: { onClose: () => void }) {
   const again =
     purse >= MULTI_COST
       ? () => {
-          const d = drawRun(banner, MULTI);
+          const d = drawRun(banner, MULTI, true);
           if (d.length === 0) return;
           tapLight();
           setRun(d);

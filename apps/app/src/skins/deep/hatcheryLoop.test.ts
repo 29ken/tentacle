@@ -5,7 +5,7 @@
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import { emptyGacha, normalizeGacha, potionGlimmers, spentOnDraws, useGacha } from "./gacha.ts";
-import { OPEN_REWARD, PULL_COST, WELCOME, useGlimmers } from "./glimmers.ts";
+import { MULTI_UNIT, OPEN_REWARD, PULL_COST, WELCOME, useGlimmers } from "./glimmers.ts";
 import { currentGlimmers, loopEarnings } from "./useGlimmerBalance.ts";
 import { drawRun } from "./useHatchery.ts";
 import { usePreviewStats } from "../../state/usePreviewStats.ts";
@@ -72,8 +72,8 @@ describe("potions", () => {
   it("a glimmer potion pays into the purse", () => {
     useGacha.getState().markOpened(TODAY);
     useGacha.getState().grant(["potion:glimmerJar"], TODAY, PULL_COST);
-    expect(potionGlimmers(useGacha.getState().draws)).toBe(100);
-    expect(currentGlimmers()).toBe(WELCOME - PULL_COST + 100);
+    expect(potionGlimmers(useGacha.getState().draws)).toBe(120);
+    expect(currentGlimmers()).toBe(WELCOME - PULL_COST + 120);
   });
 
   it("an XP potion pays into the level", () => {
@@ -85,7 +85,8 @@ describe("potions", () => {
     for (const k of ["potion:glimmerVial", "potion:glimmerFlask", "potion:glimmerJar"]) {
       useGacha.setState(emptyGacha());
       useGacha.getState().grant([k], TODAY, PULL_COST);
-      expect(potionGlimmers(useGacha.getState().draws)).toBeLessThan(PULL_COST);
+      // …not even a draw at the bundle rate
+      expect(potionGlimmers(useGacha.getState().draws)).toBeLessThan(MULTI_UNIT);
     }
   });
 });

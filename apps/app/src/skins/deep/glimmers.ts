@@ -8,7 +8,7 @@
  *   • the day        — fifteen minutes at the instrument earns DAILY, and every
  *                      further stretch earns more (earnedOnDay);
  *   • turning up — a day the app was opened pays OPEN_REWARD (openGlimmers);
- *   • the day's quests — QUEST_GLIMMERS each, so a day cleared is sixty;
+ *   • the day's quests — QUEST_GLIMMERS each, so a day cleared is seventy-five;
  *   • the medal cabinet — TIER_GLIMMERS, once per badge, for the long haul.
  *
  * Time is the floor and quests are the ceiling on purpose: the clock pays for
@@ -49,8 +49,10 @@ const KEY = "tentacle.deep.glimmers.v1";
 
 /** Minutes in a day that earn the day's reward. */
 export const DAILY_AT_MIN = 15;
-/** What reaching it is worth. */
-export const DAILY = 15;
+/** What reaching it is worth — the same as turning up (OPEN_REWARD), so the
+ *  first quarter-hour at the instrument is never worth less than the tap that
+ *  opened the app. */
+export const DAILY = 20;
 /** Past that, every further stretch of this many minutes… */
 export const STEP_MIN = 10;
 /** …pays this. Practice keeps paying: more time at the instrument is the
@@ -58,16 +60,17 @@ export const STEP_MIN = 10;
 export const PER_STEP = 5;
 /**
  * The most a day at the instrument can pay. With OPEN_REWARD that makes a day
- * worth SEVENTY at most: twenty for turning up, fifty for the time. Reached at
- * DAILY_AT_MIN + 7 * STEP_MIN = 85 minutes; practising past that is its own
- * reward, and an uncapped step would have let a long day outweigh a week.
+ * worth SEVENTY-FIVE at most: twenty for turning up, fifty-five for the time.
+ * Reached at DAILY_AT_MIN + 7 * STEP_MIN = 85 minutes; practising past that is
+ * its own reward, and an uncapped step would have let a long day outweigh a week.
  */
-export const DAY_CAP = 50;
+export const DAY_CAP = 55;
 /** What opening the app pays, once a day, whether or not you practise. */
 export const OPEN_REWARD = 20;
-/** The first open ever pays a full draw, so a new player can pull on day one
- *  rather than discovering the Hatchery and then waiting a week for it. */
-export const WELCOME = 130;
+/** The first open ever pays a full draw (PULL_COST — hatcheryLoop.test pins the
+ *  two together), so a new player can pull on day one rather than discovering
+ *  the Hatchery and then waiting a week for it. */
+export const WELCOME = 150;
 
 const DAILY_AT_MS = DAILY_AT_MIN * 60_000;
 const STEP_MS = STEP_MIN * 60_000;
@@ -322,8 +325,8 @@ export function earnedGlimmers(totals: StudioTotals, ctx: EarnCtx = NO_EARN_CTX)
 /**
  * What the daily quests have paid, over every one ever cleared.
  *
- * Three quests a day, twenty each, so a day cleared is sixty — the largest
- * single thing a day can be worth. `questsDone` is guarded rather than trusted:
+ * Three quests a day, twenty-five each, so a day cleared is seventy-five — the
+ * largest single thing a day can be worth. `questsDone` is guarded rather than trusted:
  * a corrupt or hand-edited snapshot must not be able to mint a purse.
  */
 export function questGlimmers(questsDone: number): number {
@@ -387,24 +390,37 @@ export function loopGlimmers(loop: LoopEarnings = NO_LOOP): number {
  * 90-glimmer crown is Legendary because it was always the dearest thing on the
  * shelf).
  *
- * 130 rather than 160 because the pool now holds potions as well as parts: at a
- * measured 19.35% potion share, a draw that yields a COSMETIC still effectively
- * costs 161, so the crown chase is not one draw slower for the dilution.
+ * THE DAY IS PRICED OFF THIS NUMBER, not the other way round (Ken, 2026-09-06):
+ * a perfect ordinary day — OPEN_REWARD + DAY_CAP + the day's three quests — is
+ * exactly one draw (glimmers.test pins it). Every other earner is a fraction of
+ * it: WELCOME is one draw, the dearest potion four-fifths, the overflow rebate
+ * under a half, the whole cabinet about three. Move the price and they all move.
+ *
+ * The pool holds potions as well as parts: at a measured 19.35% potion share, a
+ * draw that yields a COSMETIC effectively costs about 186.
  */
-export const PULL_COST = 130;
+export const PULL_COST = 150;
 
 /**
- * Five draws. Never a discount — the receipt is stamped per draw, so a
- * discounted pull would be re-billed at full price on the next recompute.
+ * Five draws, for a shade under five singles.
  *
- * Five and not ten because of what a day can now pay: OPEN_REWARD + DAY_CAP +
- * a day's three quests is 130, exactly one draw, so ×5 is five perfect days
- * and ×10 would be a fortnight of them. (The old note here said ten draws was
- * ten WEEKS — true before the day paid for turning up and before quests were
- * priced, and badly stale after.)
+ * The bundle is the one discount in the purse, and the receipt keeps it honest:
+ * each of the five records is stamped MULTI_UNIT, never PULL_COST, so the fold
+ * over the log (spentOnDraws) charges exactly what was paid, and a later price
+ * change never reprices history (DrawRec.c). MULTI_UNIT is the number that is
+ * chosen and MULTI_COST derives from it, because a receipt is an integer per
+ * draw — a bundle price that did not divide by five could not be stamped.
+ *
+ * The bundle is bought whole or not at all (useHatchery.drawRun): delivering
+ * three of the five at the bundle rate would be a discount on singles.
+ *
+ * Five and not ten because of what a day can pay: a perfect day is one draw,
+ * so the bundle is a little under five perfect days and ×10 would be a
+ * fortnight of them.
  */
 export const MULTI = 5;
-export const MULTI_COST = PULL_COST * MULTI;
+export const MULTI_UNIT = 140;
+export const MULTI_COST = MULTI_UNIT * MULTI;
 
 /** What the unlocked set cost.
  *

@@ -15,7 +15,7 @@ that break at this scale and should be settled before the art is commissioned.
 
 ## 1. Why this many
 
-The Hatchery is a shuffled deck: `PULL_COST` is 130 glimmers a draw, and today the whole deck is
+The Hatchery is a shuffled deck: `PULL_COST` is 150 glimmers a draw (five for 700), and today the whole deck is
 **39 accessories + 8 potions**. A player who practises daily draws it out in a couple of months and
 then the door has nothing left to say. The expansion below takes the deck to **148 accessories**,
 split so the two banners stay balanced:

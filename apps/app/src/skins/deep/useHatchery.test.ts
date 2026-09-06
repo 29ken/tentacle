@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dialDebt, emptyGacha, mulberry32, potionGlimmers, spentOnDraws, useGacha } from "./gacha.ts";
-import { MULTI, MULTI_COST, PULL_COST, useGlimmers } from "./glimmers.ts";
+import { DAILY, MULTI, MULTI_COST, MULTI_UNIT, PULL_COST, useGlimmers } from "./glimmers.ts";
+import { REBATE } from "./refine.ts";
 import { currentGlimmers } from "./useGlimmerBalance.ts";
 import { drawRun } from "./useHatchery.ts";
 import { usePreviewStats } from "../../state/usePreviewStats.ts";
@@ -58,7 +59,7 @@ describe("the purse the door reads", () => {
   it("never goes negative", () => {
     // a REAL purse (no dial): nothing earned, one draw recorded — empty, not in debt
     usePreviewStats.setState({ walletOn: false });
-    useGacha.setState({ ...emptyGacha(), draws: [{ i: "x", k: "crown", t: "2026-01-01T00:00:00.000Z", d: "", c: 130 }] });
+    useGacha.setState({ ...emptyGacha(), draws: [{ i: "x", k: "crown", t: "2026-01-01T00:00:00.000Z", d: "", c: PULL_COST }] });
     expect(currentGlimmers()).toBe(0);
   });
 
@@ -91,10 +92,40 @@ describe("drawing", () => {
     expect(useGacha.getState().draws).toHaveLength(0);
   });
 
-  it("a multi costs its parts, never a discount", () => {
-    expect(MULTI_COST).toBe(MULTI * PULL_COST);
+  it("prices the draw at 150 and the bundle of five at 700", () => {
+    expect(PULL_COST).toBe(150);
+    expect(MULTI).toBe(5);
+    expect(MULTI_COST).toBe(700);
+    // the bundle rate is what each of its five receipts says, so it must be whole
+    expect(MULTI_UNIT * MULTI).toBe(MULTI_COST);
+    expect(Number.isInteger(MULTI_UNIT)).toBe(true);
+    expect(MULTI_UNIT).toBeLessThan(PULL_COST);
+  });
+
+  it("a bundle stamps each of its five at the bundle rate, so the receipt is honest", () => {
+    // a REAL purse, so the receipt is the real one
+    earned(MULTI_COST);
+    expect(drawRun("crest", MULTI, true)).toHaveLength(MULTI);
+    const draws = useGacha.getState().draws;
+    expect(draws).toHaveLength(MULTI);
+    for (const d of draws) expect(d.c).toBe(MULTI_UNIT);
+    expect(spentOnDraws(draws)).toBe(MULTI_COST);
+    expect(currentGlimmers()).toBe(paidBack());
+  });
+
+  it("a bundle is bought whole or not at all", () => {
+    dial(MULTI_COST - 1);
+    expect(drawRun("crest", MULTI, true)).toHaveLength(0);
+    expect(useGacha.getState().draws).toHaveLength(0);
+    expect(currentGlimmers()).toBe(MULTI_COST - 1);
+    // …whereas five SINGLES from the same purse deliver what it covers, at full price
+    expect(drawRun("crest", MULTI)).toHaveLength(4);
+    expect(currentGlimmers()).toBe(MULTI_COST - 1 - 4 * PULL_COST);
+  });
+
+  it("the testing dial pays the bundle rate too", () => {
     dial(MULTI_COST);
-    expect(drawRun("crest", MULTI)).toHaveLength(MULTI);
+    expect(drawRun("crest", MULTI, true)).toHaveLength(MULTI);
     expect(currentGlimmers()).toBe(0);
   });
 
@@ -102,6 +133,12 @@ describe("drawing", () => {
     dial(PULL_COST * 3 + 20);
     expect(drawRun("crest", MULTI)).toHaveLength(3);
     expect(currentGlimmers()).toBe(20);
+  });
+
+  it("an overflow copy pays under half a draw, so a duplicate is never a reason to draw", () => {
+    expect(REBATE.five).toBeLessThan(PULL_COST / 2);
+    expect(REBATE.three).toBeLessThan(REBATE.four);
+    expect(REBATE.four).toBeLessThan(REBATE.five);
   });
 
   it("stamps every record with the day and the price in force", () => {
@@ -153,8 +190,8 @@ describe("what the testing dial leaves behind", () => {
     drawRun("crest", 5);
     usePreviewStats.setState({ walletOn: false, glimmers: 120 });
     // one real twenty-minute day, and it must be worth exactly its own glimmers
-    earned(15);
-    expect(currentGlimmers()).toBe(15);
+    earned(DAILY);
+    expect(currentGlimmers()).toBe(DAILY);
   });
 
   it("clears the debt older builds ran up, keeping the collection", () => {
