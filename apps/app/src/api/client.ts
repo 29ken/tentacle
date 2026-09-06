@@ -17,10 +17,15 @@ import { readPersistedTimeline, writePersistedTimeline } from "../state/scoreCac
 import { useConnectivity } from "../state/useConnectivity.ts";
 import { getToken } from "../state/secureToken.ts";
 
-// The app always talks to the production cloud API — no localhost fallback.
-// Routes are versioned under /v1 (server keeps the bare paths one cycle w/ a
-// Deprecation header). A custom override in Settings should include /v1 too.
-const DEFAULT_BASE_URL = "https://api.jointentacle.com/v1";
+// The app talks to the production cloud API unless a build points it elsewhere —
+// no localhost fallback. A self-hosted build sets VITE_API_BASE_URL (see
+// apps/app/.env.example). Routes are versioned under /v1 (server keeps the bare
+// paths one cycle w/ a Deprecation header), so a build-time or Settings override
+// should include /v1 too.
+const BUILD_BASE_URL = ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "").trim();
+const DEFAULT_BASE_URL = BUILD_BASE_URL
+  ? BUILD_BASE_URL.replace(/\/$/, "")
+  : "https://api.jointentacle.com/v1";
 
 /** Settings can still point the app at a different server at runtime (persisted;
  *  essential on a phone, and the escape hatch for local dev). Empty = the default above. */
