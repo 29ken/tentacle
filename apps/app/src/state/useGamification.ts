@@ -20,6 +20,7 @@ import {
   monthOf,
   restoreOffer,
   streakDays,
+  type PieceBestsMap,
   type PracticeRun,
   type RestoreOffer,
 } from "./history.ts";
@@ -35,6 +36,7 @@ import {
 import { dailyQuests, levelFromXp, questProgress, runXp, type Glyph } from "./quests.ts";
 import { buildWidgetSnapshot, publishWidgetSnapshot } from "./widgetBridge.ts";
 import { useHistory } from "./useHistory.ts";
+import { usePieceBests } from "./usePieceBests.ts";
 import { useStudioSession } from "./useStudioSession.ts";
 import { canStore } from "./canStore.ts";
 
@@ -175,7 +177,7 @@ interface GamifyState extends Persisted {
   /** Pending celebration toasts, oldest first (not persisted). */
   celebrations: Celebration[];
   /** `practiceMs` is the Studio lifetime clock (see AchievementCtx.practiceMs). */
-  sync: (runs: PracticeRun[], now?: Date, practiceMs?: number) => void;
+  sync: (runs: PracticeRun[], now?: Date, practiceMs?: number, bests?: PieceBestsMap) => void;
   /** Replace the persisted snapshot wholesale (account sync, after a merge). */
   hydrate: (p: Persisted) => void;
   dismissCelebration: () => void;
@@ -210,7 +212,7 @@ export const useGamification = create<GamifyState>((set, get) => ({
   ...load(),
   celebrations: [],
 
-  sync: (runs, now = new Date(), practiceMs = 0) => {
+  sync: (runs, now = new Date(), practiceMs = 0, bests = {}) => {
     const s = get();
     const fresh: Celebration[] = [];
 
@@ -266,7 +268,7 @@ export const useGamification = create<GamifyState>((set, get) => ({
     // so the hundred-key cap can never resurrect a quest to be paid twice.
     const awarded = [...s.awarded];
     let questsDone = s.questsDone;
-    for (const q of questProgress(dailyQuests(dayOf(now.toISOString())), runs, now)) {
+    for (const q of questProgress(dailyQuests(dayOf(now.toISOString())), runs, now, bests)) {
       if (q.done && !awarded.includes(q.awardKey)) {
         awarded.push(q.awardKey);
         track("practice_completed", { kind: "quest" });
@@ -396,17 +398,24 @@ accountScope.register({
  */
 export function useGamificationEngine(): void {
   const runs = useHistory((s) => s.runs);
+  // The quests that ask about a personal record need the archive's bests: the
+  // run list is a 200-run display cache, and this is the writer that PAYS for a
+  // quest, so judging it on the cache alone would hand out XP for a "new
+  // fastest tempo" the player had already beaten. See state/usePieceBests.
+  const bests = usePieceBests();
   const sync = useGamification((s) => s.sync);
   // The Studio clock advances without producing runs, so the time badges need
   // it as a second trigger. Watching whole minutes (not raw ms) keeps this to
   // one re-sync a minute while a session is live, instead of one a tick.
   const practiceMinutes = useStudioSession((s) => Math.floor(s.totals.lifetimeMs / 60_000));
   useEffect(() => {
-    sync(runs, new Date(), practiceMinutes * 60_000);
+    sync(runs, new Date(), practiceMinutes * 60_000, bests);
     // Mirror the new state onto the iOS home-screen widgets (no-op elsewhere).
     const g = useGamification.getState();
-    void publishWidgetSnapshot(buildWidgetSnapshot(runs, g.xp, new Date(), new Set(g.frozenDays)));
-  }, [runs, sync, practiceMinutes]);
+    void publishWidgetSnapshot(
+      buildWidgetSnapshot(runs, g.xp, new Date(), new Set(g.frozenDays), bests),
+    );
+  }, [runs, sync, practiceMinutes, bests]);
 }
 
 /**

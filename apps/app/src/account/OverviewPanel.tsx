@@ -11,6 +11,7 @@
  */
 import { useStudioSession } from "../state/useStudioSession.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { usePieceBests } from "../state/usePieceBests.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useTheme } from "../state/useTheme.ts";
 import { useDeepState } from "../skins/deep/deepState.ts";
@@ -47,6 +48,7 @@ export const INKY_EDITION: Record<InkyStage, string> = {
 export function OverviewPanel({ onOpenBadges }: { onOpenBadges: () => void }) {
   const totals = useStudioSession((s) => s.totals);
   const runs = useHistory((s) => s.runs);
+  const bests = usePieceBests(); // lifetime records the run cache can no longer answer
   const xp = useGamification((s) => s.xp);
   const bestStreak = useGamification((s) => s.bestStreak);
   const skin = useTheme((s) => s.skin);
@@ -57,7 +59,7 @@ export function OverviewPanel({ onOpenBadges }: { onOpenBadges: () => void }) {
 
   const now = new Date();
   const week = weekSummary(totals.daily, now);
-  const quests = questProgress(dailyQuests(dayOf(now.toISOString())), runs, now);
+  const quests = questProgress(dailyQuests(dayOf(now.toISOString())), runs, now, bests);
   const doneCount = quests.filter((q) => q.done).length;
 
   return (

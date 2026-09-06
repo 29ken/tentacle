@@ -336,7 +336,7 @@ export function SkinHome(props: SkinHomeProps) {
 
   // Quests today (same computation as the classic HomeWidgets).
   const now = new Date();
-  const quests = questProgress(dailyQuests(dayOf(now.toISOString())), runs, now);
+  const quests = questProgress(dailyQuests(dayOf(now.toISOString())), runs, now, bests);
   const questsDone = quests.filter((q) => q.done).length;
 
   // Same resume routing as the classic home: library piece → play session,

@@ -6,6 +6,7 @@
  */
 import { type CSSProperties } from "react";
 import { dailyQuests, questProgress } from "../state/quests.ts";
+import { usePieceBests } from "../state/usePieceBests.ts";
 import { useStudioSession } from "../state/useStudioSession.ts";
 import { formatPractisedTime, weekMs } from "../state/studioTime.ts";
 import { dayOf, streakDays, type PracticeRun } from "../state/history.ts";
@@ -32,6 +33,10 @@ export function HomeWidgets({ onOpen, onSignIn }: { onOpen: () => void; onSignIn
   const user = useCommunityAuth((s) => s.user);
   const signedIn = token != null && user != null;
   const runs = useHistory((s) => s.runs);
+  // The tempo quest asks about a personal record, which the 200-run cache can
+  // no longer answer once a player passes it — see state/usePieceBests. Read
+  // above the signed-out return so the hook order never changes.
+  const bests = usePieceBests();
   const xp = useGamification((s) => s.xp);
   const frozenDays = useGamification((s) => s.frozenDays);
   // Select the whole minutes, not the totals object: a live studio session
@@ -62,7 +67,7 @@ export function HomeWidgets({ onOpen, onSignIn }: { onOpen: () => void; onSignIn
 
   const now = new Date();
   const today = dayOf(now.toISOString());
-  const quests = questProgress(dailyQuests(today), runs, now);
+  const quests = questProgress(dailyQuests(today), runs, now, bests);
   const doneCount = quests.filter((q) => q.done).length;
   // Quests warm from light red (none done) to green (all done).
   const questRatio = quests.length ? doneCount / quests.length : 0;
