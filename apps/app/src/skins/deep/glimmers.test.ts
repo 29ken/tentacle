@@ -25,6 +25,7 @@ import {
 } from "./glimmers.ts";
 import { emptyTotals } from "../../state/studioTime.ts";
 import { ACHIEVEMENTS, TIER_GLIMMERS } from "../../state/achievements.ts";
+import { QUEST_GLIMMERS } from "../../state/quests.ts";
 import { CHEEK_PARTS, COSMETIC_PARTS, EYE_PARTS, HAT_PARTS, MOUTH_PARTS } from "./parts.ts";
 import { COLORWAYS } from "./useInkyLook.ts";
 
@@ -204,9 +205,10 @@ describe("spending glimmers", () => {
 });
 
 describe("what the quests pay", () => {
-  it("is twenty a quest, so a day's three is sixty", () => {
-    expect(questGlimmers(1)).toBe(20);
-    expect(questGlimmers(3)).toBe(60);
+  it("is the quest rate, so a day's three is three of it", () => {
+    // the rate itself is pinned in useGamification.test.ts (the rate card)
+    expect(questGlimmers(1)).toBe(QUEST_GLIMMERS);
+    expect(questGlimmers(3)).toBe(3 * QUEST_GLIMMERS);
   });
 
   it("pays nothing for none", () => {
@@ -224,20 +226,21 @@ describe("what the quests pay", () => {
 describe("what the cabinet pays", () => {
   const idOf = (tier: string) => ACHIEVEMENTS.find((a) => a.tier === tier)!.id;
 
-  it("pays one, ten and twenty by tier", () => {
-    expect(achievementGlimmers([idOf("bronze")])).toBe(1);
-    expect(achievementGlimmers([idOf("silver")])).toBe(10);
-    expect(achievementGlimmers([idOf("gold")])).toBe(20);
+  it("pays by tier", () => {
+    // the tiers' worth is pinned in useGamification.test.ts (the rate card)
+    expect(achievementGlimmers([idOf("bronze")])).toBe(TIER_GLIMMERS.bronze);
+    expect(achievementGlimmers([idOf("silver")])).toBe(TIER_GLIMMERS.silver);
+    expect(achievementGlimmers([idOf("gold")])).toBe(TIER_GLIMMERS.gold);
   });
 
   it("pays a badge once, however the sets merged", () => {
     const id = idOf("gold");
-    expect(achievementGlimmers([id, id, id])).toBe(20);
+    expect(achievementGlimmers([id, id, id])).toBe(TIER_GLIMMERS.gold);
   });
 
   it("ignores an id we no longer ship rather than throwing", () => {
     expect(achievementGlimmers(["no-such-badge"])).toBe(0);
-    expect(achievementGlimmers([idOf("silver"), "no-such-badge"])).toBe(10);
+    expect(achievementGlimmers([idOf("silver"), "no-such-badge"])).toBe(TIER_GLIMMERS.silver);
   });
 
   it("pays nothing for an empty cabinet", () => {
@@ -263,7 +266,7 @@ describe("the purse, with every earner in it", () => {
 
   it("adds the quests and the cabinet to what practice earned", () => {
     const loop = { questsDone: 3, badges: [gold], opened: [], potions: 0 };
-    expect(balanceOf(totals(), [], 0, undefined, 0, loop)).toBe(DAILY + 60 + 20);
+    expect(balanceOf(totals(), [], 0, undefined, 0, loop)).toBe(DAILY + 3 * QUEST_GLIMMERS + TIER_GLIMMERS.gold);
   });
 
   it("leaves the answer alone when no loop earnings are passed", () => {
@@ -272,14 +275,14 @@ describe("the purse, with every earner in it", () => {
 
   it("still comes off for a draw", () => {
     const loop = { questsDone: 30, badges: [], opened: [], potions: 0 };
-    expect(balanceOf(totals(), [], 130, undefined, 0, loop)).toBe(DAILY + 600 - 130);
+    expect(balanceOf(totals(), [], 130, undefined, 0, loop)).toBe(DAILY + 30 * QUEST_GLIMMERS - 130);
   });
 
   it("adds the loop OUTSIDE the floor, so a stale high cannot swallow it", () => {
     // A high of 500 stands in for a pruned studio record; the quests are new
     // income and must land on top of it, not be absorbed by the max.
     const loop = { questsDone: 3, badges: [], opened: [], potions: 0 };
-    expect(balanceOf(emptyTotals(), [], 0, undefined, 500, loop)).toBe(500 + 60);
+    expect(balanceOf(emptyTotals(), [], 0, undefined, 500, loop)).toBe(500 + 3 * QUEST_GLIMMERS);
   });
 
   it("never goes into debt", () => {
