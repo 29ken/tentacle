@@ -36,7 +36,7 @@ def _setup(client, student_birth_year=ADULT):
     aid = client.post(
         f"/community/classrooms/{cls['id']}/assignments", json={"title": "Concert part"},
         headers=teacher,
-    ).json()["assignments"][-1]["id"]
+    ).json()["assignment_id"]
     return teacher, cls, student, aid
 
 

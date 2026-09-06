@@ -120,18 +120,21 @@ def join_classroom(
     # exactly like login: record only MISSES, per account and per source IP, so a
     # legitimate join is never charged and neither one account nor one host can grind
     # the ~1.07e9 space.
-    ip_key = f"classjoin:ip:{_client_ip(request)}"
-    user_key = f"classjoin:user:{user['id']}"
-    _rate_check(ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S)
-    _rate_check(user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S)
     code = body.code.strip().upper()
     if not code:
         raise HTTPException(status_code=400, detail="enter a class code")
+    ip_key = f"classjoin:ip:{_client_ip(request)}"
+    user_key = f"classjoin:user:{user['id']}"
+    # Reserved before the lookup and refunded on a hit, so a burst of concurrent
+    # guesses can't all clear the cap before any of them is counted (see
+    # _rate_reserve) — that race is what turned an 8-guess cap into 8 per request.
+    _rate_reserve(ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S)
+    _rate_reserve(user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S)
     classroom = conn.execute("SELECT * FROM classrooms WHERE code = ?", (code,)).fetchone()
     if classroom is None:
-        _rate_record(ip_key, _LOGIN_WINDOW_S)
-        _rate_record(user_key, _LOGIN_WINDOW_S)
         raise HTTPException(status_code=404, detail="no class has that code")
+    _rate_refund(ip_key)  # a real code is not a miss — a legitimate join isn't charged
+    _rate_refund(user_key)
     existing = _membership(conn, classroom["id"], user["id"])
     if existing is not None:
         # Re-joining is a no-op: return your current role + status unchanged (never
@@ -544,7 +547,11 @@ def add_assignment(
         },
         push_text=(f"New homework · {classroom['name']}", title[:MAX_ASSIGN_TITLE]),
     )
-    return _classroom_detail(conn, classroom, user)
+    # The whole class comes back (the caller re-renders Classwork from it), plus the
+    # id of the assignment just created. Without that echo a client attaching a part
+    # had to guess "the newest one", which is the wrong row as soon as two teachers
+    # post at the same moment.
+    return {**_classroom_detail(conn, classroom, user), "assignment_id": assignment_id}
 
 
 @router.patch("/classrooms/{class_id}/assignments/{assignment_id}")
@@ -705,6 +712,7 @@ def add_class_post(
     text = body.body.strip()
     if not text:
         raise HTTPException(status_code=400, detail="write the announcement first")
+    content_filter.assert_clean(text, field="announcement")
     count = conn.execute(
         "SELECT COUNT(*) FROM classroom_posts WHERE classroom_id = ?", (class_id,)
     ).fetchone()[0]
@@ -1224,6 +1232,7 @@ def add_assignment_comment(
     text = body.body.strip()
     if not text:
         raise HTTPException(status_code=400, detail="write something first")
+    content_filter.assert_clean(text, field="comment")
     depth = conn.execute(
         "SELECT COUNT(*) FROM assignment_comments WHERE assignment_id = ? AND student_id = ?",
         (assignment_id, owner["id"]),
@@ -1817,6 +1826,20 @@ teacher marks it by ear.
 MAX_ATTACHMENT_BYTES = 8_000_000
 
 
+def _attachment_disposition(filename: str | None) -> str:
+    """Content-Disposition for a stored part name, which the uploader chose.
+
+    Interpolating it raw let a name carrying a `"` (or a control character) close
+    the quoted filename and have the rest read as further header parameters — the
+    browser then saves the part under a name the uploader dictated. Send a scrubbed
+    ASCII fallback for old clients plus the RFC 5987 form that carries the real
+    name, the way Starlette's own FileResponse does.
+    """
+    name = (filename or "part.pdf").strip() or "part.pdf"
+    plain = "".join(c for c in name if c.isascii() and c.isprintable() and c not in '"\\')
+    return f"inline; filename=\"{plain or 'part.pdf'}\"; filename*=UTF-8''{quote(name, safe='')}"
+
+
 @router.post("/classrooms/{class_id}/assignments/{assignment_id}/attachment")
 def upload_assignment_attachment(
     class_id: int,
@@ -1879,7 +1902,7 @@ def get_assignment_attachment(
     return Response(
         content=bytes(row["pdf"]),
         media_type="application/pdf",
-        headers={"Content-Disposition": f'inline; filename="{row["filename"]}"'},
+        headers={"Content-Disposition": _attachment_disposition(row["filename"])},
     )
 
 

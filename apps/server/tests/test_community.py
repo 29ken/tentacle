@@ -123,6 +123,31 @@ def test_content_filter_blocks_objectionable_text(client):
     assert client.post(f"/community/posts/{pid}/comments", json={"text": "nice work"}, headers=auth).status_code == 200
 
 
+def test_content_filter_matches_whole_words_only():
+    """The Scunthorpe problem: a blocklist matched as a substring bans "classical",
+    "bassoon" and half the Latin mass. content_filter tokenizes with [a-z]+ and
+    intersects, so a term only ever fires as its own word — this pins that, and the
+    music vocabulary the list is deliberately curated around (see blocklist.txt)."""
+    from app.community import content_filter
+
+    for caught in ("fuck this", "sh1t", "n1gger", "FAGGOT", "shiiit", "a55hole"):
+        assert content_filter.contains_blocked(caught), caught
+    innocent = (
+        "Scunthorpe",                     # the canonical case: contains "cunt"
+        "classical bassoon assai",        # contains "ass"
+        "analysis of the titles",         # contains "anal" and "tit"
+        "Cum Sancto Spiritu in gloria",   # Latin, and why "cum" is not blocked
+        "check your fingering in bar 12",
+        "Negro spirituals",
+        "scat singing over the changes",
+        "doo-wop harmonies",
+        "John Lee Hooker plays hardcore punk",
+        "Allegro assai, Op. 45 No. 3",
+    )
+    for text in innocent:
+        assert not content_filter.contains_blocked(text), text
+
+
 def test_content_filter_covers_the_profile_too(client):
     """A name and bio are read on every roster and practice board — wider than any
     caption — so they go through the same gate."""
@@ -254,7 +279,53 @@ def test_export_my_data(client):
     assert data["profile"]["username"] == "anna"
     assert "pass_hash" not in data["profile"] and "pass_salt" not in data["profile"]
     assert len(data["posts"]) == 1 and len(data["comments"]) == 1
+    # The bundle says of itself what it leaves out, so the person holding the file
+    # doesn't have to read the source to know its shape.
+    assert data["notes"]["omitted"] and data["truncated"] == []
     assert client.get("/community/me/export").status_code == 401
+
+
+def test_export_leaves_other_peoples_words_out(client):
+    """A copy of your data is not a copy of everyone who spoke to you. Bob's comment
+    on Anna's post, Bob's block and Bob's report are Bob's — Anna can see the comment
+    in the app, but it is not hers to take away, and the block and report are things
+    she is not even told about."""
+    import json
+
+    anna, _ = register(client, "anna")
+    bob, _ = register(client, "bob")
+    pid = client.post("/community/posts", json={"caption": "scales today"}, headers=anna).json()["id"]
+    client.post(f"/community/posts/{pid}/comments", json={"text": "bob was here"}, headers=bob)
+    assert client.put("/community/users/anna/block", headers=bob).status_code == 200
+    assert client.post(
+        "/community/reports",
+        json={"target_type": "post", "target_id": pid, "reason": "spam", "note": "bob's note"},
+        headers=bob,
+    ).status_code == 200
+
+    data = client.get("/community/me/export", headers=anna).json()
+    assert data["comments"] == [], "someone else's comment on your post is not your data"
+    assert data["blocks"] == [] and data["reports_filed"] == []
+    # The notification that it happened is hers; the words in it are Bob's.
+    assert [n["kind"] for n in data["notifications"]] == ["comment"]
+    assert "meta" not in data["notifications"][0]
+    blob = json.dumps(data)
+    assert "bob was here" not in blob and "bob's note" not in blob
+
+
+def test_export_returns_the_note_the_reporter_wrote(client):
+    """The other side of the same rule: what YOU wrote when reporting is yours, and
+    it was the one column of `reports` the export used to drop."""
+    anna, _ = register(client, "anna")
+    bob, _ = register(client, "bob")
+    pid = client.post("/community/posts", json={"caption": "hi"}, headers=bob).json()["id"]
+    client.post(
+        "/community/reports",
+        json={"target_type": "post", "target_id": pid, "reason": "spam", "note": "anna's note"},
+        headers=anna,
+    )
+    filed = client.get("/community/me/export", headers=anna).json()["reports_filed"]
+    assert [r["note"] for r in filed] == ["anna's note"]
 
 
 def test_under_13_cannot_post_until_consent(client):
@@ -1732,6 +1803,29 @@ def test_join_occupants_and_comment_flow(client):
     assert owner_state["occupants"][0]["current_tool"] == "Scales"
 
 
+def test_a_block_closes_the_public_studio_both_ways(client):
+    """A block is symmetric everywhere else; the public studio used to be the room
+    where the two still met — a blocked visitor could browse in, sit on the roster
+    and comment."""
+    auth_a, _ = register(client, "anna")
+    auth_b, _ = register(client, "ben")
+    client.post("/community/me/studio/open", json={"visibility": "public"}, headers=auth_a)
+    assert client.post("/community/studios/anna/join", headers=auth_b).status_code == 200
+    assert client.put("/community/users/ben/block", headers=auth_a).status_code == 200
+    assert client.get("/community/studios/live", headers=auth_b).json()["studios"] == []
+    assert client.post("/community/studios/anna/join", headers=auth_b).status_code == 403
+    assert client.post("/community/studios/anna/heartbeat", headers=auth_b).status_code == 403
+    assert client.post(
+        "/community/studios/anna/comments", json={"text": "hi"}, headers=auth_b
+    ).status_code == 403
+    # …and the other way round: ben's own public room is shut to the blocker too.
+    client.post("/community/me/studio/open", json={"visibility": "public"}, headers=auth_b)
+    assert client.post("/community/studios/ben/join", headers=auth_a).status_code == 403
+    # Unblocking reopens both.
+    assert client.delete("/community/users/ben/block", headers=auth_a).status_code == 200
+    assert client.post("/community/studios/ben/join", headers=auth_a).status_code == 200
+
+
 def test_close_studio_ends_live(client):
     auth_a, _ = register(client, "anna")
     auth_b, _ = register(client, "ben")
@@ -1986,6 +2080,24 @@ def test_teacher_posts_assignment_students_see_and_tick_it(client):
     # Un-tick brings it back.
     client.delete(f"/community/classrooms/{cid}/assignments/{aid}/done", headers=auth_s)
     assert client.get(f"/community/classrooms/{cid}", headers=auth_s).json()["assignments"][0]["done"] is False
+
+
+def test_posting_an_assignment_echoes_its_own_id(client):
+    """The response is the whole class, so a client attaching a PDF part had to
+    guess which row it had just made — "the newest one" is the wrong row the
+    moment a co-teacher posts at the same time."""
+    auth_t, _ = register(client, "teacher", role="teacher")
+    cid = _make_class(client, auth_t)["id"]
+    first = client.post(
+        f"/community/classrooms/{cid}/assignments", json={"title": "Warm-ups"}, headers=auth_t
+    ).json()
+    second = client.post(
+        f"/community/classrooms/{cid}/assignments", json={"title": "Concert part"}, headers=auth_t
+    ).json()
+    assert first["assignment_id"] != second["assignment_id"]
+    by_id = {a["id"]: a["title"] for a in second["assignments"]}
+    assert by_id[first["assignment_id"]] == "Warm-ups"
+    assert by_id[second["assignment_id"]] == "Concert part"
 
 
 def test_assignment_with_attached_library_piece(client):
@@ -2860,6 +2972,38 @@ def test_rate_limiter_table_stays_bounded(monkeypatch):
     assert exc.value.status_code == 429
 
 
+def test_the_guessing_brake_holds_under_concurrency():
+    """A burst must not buy one guess per request.
+
+    _rate_check then _rate_record takes the lock TWICE, so N concurrent callers all
+    read the same under-the-cap count before any of them has written — the login /
+    class-code brakes admitted every one of them. _rate_reserve does the check and
+    the record in a single acquisition, and _rate_refund is how an attempt that
+    turns out not to count (a correct password) gives its slot back.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.community import _shared as capi
+
+    capi._reset_rate_limits()
+
+    def attempt() -> bool:
+        try:
+            capi._rate_reserve("guess:hot", max_hits=5, window_s=60)
+            return True
+        except HTTPException:
+            return False
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        admitted = sum(pool.map(lambda _: attempt(), range(200)))
+    assert admitted == 5, admitted
+
+    # A refund frees exactly one slot again — no more.
+    capi._rate_refund("guess:hot")
+    assert attempt() is True
+    assert attempt() is False
+
+
 def test_auth_dependencies_do_not_pin_a_db_connection():
     """current_user/viewer must resolve the token with a short-lived connection,
     NOT a Depends(get_db) held for the whole request. Holding one made every
@@ -3201,6 +3345,28 @@ def _class_with_students(client, *names):
         _approve(client, auth_t, cid, n)
         auths.append(a)
     return auth_t, cid, auths
+
+
+def test_content_filter_covers_studio_and_classroom_text(client):
+    """The gate used to guard the (off-by-default) feed only, so the surfaces that
+    are actually on — a studio room and a class — stored whatever was typed."""
+    auth_t, cid, (auth_a,) = _class_with_students(client, "anna")
+    aid = _piece_assignment(client, auth_t, cid)
+    # The teacher's noticeboard and a student's own feedback thread.
+    assert client.post(
+        f"/community/classrooms/{cid}/posts", json={"body": "fuck the recital"}, headers=auth_t
+    ).status_code == 400
+    assert _say(client, cid, aid, auth_a, "you b1tch").status_code == 400
+    assert _say(client, cid, aid, auth_a, "I'll drill it slowly.").status_code == 200
+    # …and a visitor's comment in someone's studio.
+    client.post("/community/me/studio/open", json={"visibility": "public"}, headers=auth_t)
+    client.post("/community/studios/teacher/join", headers=auth_a)
+    assert client.post(
+        "/community/studios/teacher/comments", json={"text": "sh1t"}, headers=auth_a
+    ).status_code == 400
+    assert client.post(
+        "/community/studios/teacher/comments", json={"text": "sounding great!"}, headers=auth_a
+    ).status_code == 200
 
 
 def test_teacher_replies_privately_to_a_students_work(client):

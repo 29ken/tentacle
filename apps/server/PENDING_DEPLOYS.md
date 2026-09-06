@@ -510,8 +510,9 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       the `infra` branch; see DEPLOY.md's env table). **Until that token is set the
       queue answers 404 and only the teacher notification is live** — set it, or
       accept that reports about accounts outside a classroom still reach nobody.
-      Note: `content_filter`'s `blocklist.txt` is still the 18-line starter set it
-      says it is; curating it is a separate, unshipped piece of work.
+      Note: `content_filter`'s `blocklist.txt` was still the 18-line starter set it
+      said it was; it has since been replaced (see the blocklist entry at the end of
+      this queue), which ships in the same image.
       *Verify:* `curl -s -o /dev/null -w '%{http_code}' https://api.jointentacle.com/v1/community/reports`
       → **404** on the new image with no token (was **405**, the POST-only route), and
       **401** once the token is set; with the header it returns `{"reports":[...]}`.
@@ -524,8 +525,8 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       `PATCH /community/me` (name + bio) and the display name a user TYPES at sign-up
       (`/register` and `/oauth/firebase`) go through it; a name supplied by the
       identity provider deliberately does not, so a real name can't lock anyone out
-      of sign-in. Same starter `blocklist.txt` as before — still 18 words, still
-      uncurated.
+      of sign-in. The starter `blocklist.txt` this filtered against has since been
+      replaced (see the blocklist entry at the end of this queue).
       *Verify:* a signed-in `PATCH /v1/community/me` with `{"bio":"sh1t at scales"}`
       → **400** "that bio contains language that isn't allowed in the community";
       `{"bio":"violinist"}` → **200** with the bio set.
@@ -671,6 +672,127 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       NEGATIVE `timing_ms_off` growing through the piece. The SAME take posted without
       `click_bpm` returns `timing_bpm == tempo_bpm` and today's timings — that pair is
       the whole check. `analysis.timing_tendency_ms` is present and signed.
+
+- [ ] **Auth brakes count the attempt they admit** (branch `community`, commit
+      "community: reserve the rate-limit slot up front", 2026-08-25 audit P042) —
+      API image only, no stack or migration. The guessing brakes checked the cap
+      and recorded the attempt in two separate lock acquisitions, so N concurrent
+      requests all read the same under-the-cap count before any of them recorded:
+      a burst bought one guess per request instead of eight in total, on login,
+      verify-email and class-code join. `_rate_reserve` now does both under one
+      lock and a correct password/code/code-hit refunds its slot, so a legitimate
+      caller is still never charged. No API change.
+      *Verify:* 200 parallel `POST /v1/community/login` with a wrong password for
+      one username → at most `TENTACLE_LOGIN_MAX_FAILS` (8) come back **401** and
+      the rest **429** (was: all 200 of them 401); the right password then still
+      signs in once the window passes, and a first correct password never counts.
+
+- [ ] **A block closes the studio too** (branch `community`, commit "community:
+      shut a blocked visitor out of the studio", 2026-08-25 audit P078) — API image
+      only, no stack or migration. `_can_view_studio` returned True for
+      `visibility='public'` without consulting the block list, so someone you had
+      blocked could still browse to your room in `/studios/live`, join it, sit on
+      the roster and post comments — the one surface where a block was not
+      symmetric. The check now runs before visibility, so it closes the public room
+      in both directions; `friends`/`private` rooms are unaffected.
+      *Verify:* with anna blocking ben, a signed-in `POST
+      /v1/community/studios/anna/join` as ben → **403** (today: 200 while anna's
+      room is public), `GET /v1/community/studios/live` as ben omits anna, and
+      after `DELETE /v1/community/users/ben/block` the join is **200** again.
+
+- [ ] **Moderation gate reaches the surfaces that are on** (branch `community`,
+      commit "community: filter studio and classroom text too", 2026-08-25 audit
+      P028) — API image only, no stack or migration. `content_filter.assert_clean`
+      guarded only the post caption and post comment — both behind the
+      off-by-default feed — so the free text that ships enabled went in unfiltered:
+      studio room comments, class Stream announcements and the assignment feedback
+      thread. All three now go through the same gate (400 with the usual message).
+      *Verify:* signed in, `POST /v1/community/studios/<a live owner>/comments` with
+      a blocklisted word → **400** "contains language that isn't allowed" (today:
+      200); an ordinary comment is still **200**, and the same for
+      `POST /v1/community/classrooms/{id}/posts` and
+      `POST /v1/community/classrooms/{id}/assignments/{aid}/comments`.
+
+- [ ] **Part download quotes the stored filename** (branch `community`, commit
+      "community: quote the part's filename in the header", 2026-08-25 audit P088)
+      — API image only, no stack or migration. The attachment download
+      interpolated `assignment_attachments.filename` straight into
+      `Content-Disposition` and the upload only stripped/truncated it, so a name
+      carrying a `"` or a control character could close the quoted parameter and
+      have the rest read as more header. The header is now built from a scrubbed
+      ASCII fallback plus the RFC 5987 `filename*` form (existing rows included).
+      *Verify:* `GET /v1/community/classrooms/{id}/assignments/{aid}/attachment` as
+      a class member → `Content-Disposition: inline; filename="<name>";
+      filename*=UTF-8''<name>` and the PDF still opens; an ordinary name is
+      unchanged from today's.
+
+- [ ] **Device tokens must be APNs-shaped** (branch `community`, commit
+      "community: require a real shape for a device token", 2026-08-25 audit P089)
+      — API image only, no stack or migration. `POST /community/push/register`
+      accepted any 8-512 character string and `push._send_batch` interpolates it
+      into the APNs request path, so a stored token carrying `/`, `?` or `..` was a
+      caller-chosen URL against Apple's host. Registration now requires 64-200 hex
+      characters (what iOS actually hands over) and the send skips any legacy row
+      that doesn't match, rather than requesting it.
+      *Verify:* signed in, `POST /v1/community/push/register` with
+      `{"token":"../../x"}` → **422** (today: 200 and the row is stored); the real
+      app's 64-hex token still registers **200** and push still arrives.
+
+- [ ] **A new assignment comes back with its own id** (branch `community`, commit
+      "community: echo the new assignment's id", 2026-08-25 audit P053) — API image
+      only, no stack or migration. `POST /classrooms/{id}/assignments` answered with
+      the whole class and nothing to say which row it had just written, so the app
+      attached a PDF part to `assignments[0]` — "the newest one" — which is another
+      teacher's assignment as soon as two are posted at the same moment. The
+      response now carries `assignment_id` alongside the class; the client falls
+      back to the old guess against an older server, so this is additive.
+      *Verify:* `POST /v1/community/classrooms/{id}/assignments` as the teacher →
+      the body has an `assignment_id` matching the new row in `assignments[]` (and
+      not the classroom's own `id`); posting two in a row gives two different ones.
+- [ ] **Community: a real blocklist behind `content_filter`** (branch `community`,
+      commit "community: replace the starter word blocklist", 2026-09-06) — API image
+      only, no stack or migration. `blocklist.txt` was the 18-word starter set the file
+      itself said to replace before real scale: on a child-facing classroom feed it
+      caught almost no racial, homophobic, transphobic or ableist slur and nothing
+      sexual. It is now ~330 terms — the single-word entries of the MIT-licensed
+      LDNOOBW `en` list, minus a documented set of removals that are ordinary words in
+      a music app (`cum` — "Cum Sancto Spiritu"; `fingering`; `scat`; `negro`, as in
+      "Negro spirituals"; `hooker`; `hardcore`; `wop`, since doo-wop tokenizes to
+      doo + wop), plus the slurs and inflections that list omits. The matcher is
+      untouched — still whole-word after leet/repeat normalization, so "classical" and
+      "Scunthorpe" still pass — and the same gate covers display name, bio, caption and
+      comment.
+      *Verify:* on a scratch account, `PATCH /v1/community/me` with
+      `{"bio":"you are a retard"}` → **400** "that bio contains language that isn't
+      allowed" (today **200** — the term is not in the starter list), and
+      `{"bio":"scat singing over the changes"}` → **200** with the bio set (the
+      curation must not swallow music vocabulary).
+
+- [ ] **Community: the data export matches what deletion erases** (branch `community`,
+      commit "community: export what the erase destroys", 2026-09-06) — API image
+      only, no stack or migration. `GET /community/me/export` returned 13 collections
+      from the community DB while `DELETE /community/me` empties five databases: a
+      player who asked for a copy of their data got their feed and none of their
+      classwork, practice model, lesson transcripts, annotations or scans, and a
+      player who asked for erasure lost all of it. The bundle now also carries the
+      classroom half (memberships, classes owned, class posts, assignments authored,
+      done/practice/runs/recordings/feedback thread), studios and presence, the
+      notification inbox, sessions and devices by timestamp, the reporter's own note
+      on reports they filed, and the four side stores (student model, analytics,
+      lesson jobs, library marks/shelf/scans/imports). Recordings, PDFs, MusicXML,
+      annotation docs and practice-session payloads are listed with size + a
+      `download` path, not inlined; every collection is capped at 5,000 rows with
+      whatever was cut named in `truncated`. Credentials and other people's text stay
+      out — the bundle's own `notes` says so. Read-only: no schema or write path moved.
+      *Verify:* a signed-in `GET /v1/community/me/export` → 200 with top-level
+      `notes`, `truncated`, `student_model`, `analytics_events`, `lessons`, `library`,
+      `notifications`, `assignment_runs` and `classroom_memberships` keys (today: none
+      of them), `profile` still without `pass_hash`/`pass_salt`, and every
+      `assignment_recordings[]` entry carrying `download` and no `audio`.
+      Note: this reads the student/analytics/lessons/library databases on their own
+      connections. On a deployment where one is unconfigured the endpoint still
+      answers 200 with that section empty, and logs one exception per call — the same
+      behaviour account deletion already has.
 
 ## Keeping this file honest (both Claudes, both humans)
 

@@ -1,9 +1,11 @@
 """Baseline objectionable-content filter for user text (post captions, comments).
 
 Normalizes common obfuscation (leetspeak, repeated letters) then matches a curated
-word blocklist. This is a first-line gate, NOT a full moderation service: the
-blocklist (blocklist.txt) is a STARTER the owner must curate to their policy, and a
-production deployment should pair it with a maintained list or a moderation API.
+word blocklist. Matching is WHOLE-WORD — the text is tokenized with [a-z]+ and
+intersected with the list — so "classical" and "Scunthorpe" are not caught by "ass"
+and "cunt". This is a first-line gate, NOT a full moderation service: blocklist.txt
+says where its terms came from and what it deliberately leaves out, and a deployment
+at real scale should put a moderation API behind this module.
 """
 from __future__ import annotations
 
