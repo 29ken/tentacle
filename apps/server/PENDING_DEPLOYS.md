@@ -287,6 +287,78 @@ these five are what a deploy would actually change.
       *Verify:* `GET /v1/health` sha matches this commit or later; a legitimate
       pre-Firebase account with a VERIFIED email still links on
       `POST /v1/community/oauth/firebase` (same username back, not a new one).
+- [ ] **A rate-limited write is no longer cached for 24h** (branch `infra`, 2026-08-25
+      audit P047) — API image only, no stack or migration. The Idempotency-Key
+      middleware cached every response under 500, so a 429 raised inside a handler by
+      `community._shared._rate_check` was stored and replayed for the full 24h TTL: a
+      client that hit the limiter once got the same refusal back for a day, long after
+      the limiter's own window had passed, and the write it was retrying never
+      happened. 408/425/429 now join the 5xx as "not cached — let a retry actually
+      retry".
+      *Verify:* with the same `Idempotency-Key`, trip a limited route (e.g. repeated
+      `POST /v1/community/login` with a bad password) until it answers **429**, wait out
+      the limiter's window, then retry that same key → the handler runs again (no
+      `Idempotency-Replayed: true` header). Today it replays 429 for 24h.
+- [ ] **A flood can no longer evict an in-flight idempotency claim** (branch `infra`,
+      2026-08-25 audit P083) — API image only, no stack or migration. The `_MAX_KEYS`
+      cap evicted strictly oldest-first, and the keys are attacker-chosen: 10k distinct
+      keys from an anonymous caller pushed out the claim of a request that was still
+      running, so its concurrent retry no longer got the 409 and ran the handler a
+      second time, and the finished handler found no entry left to store its response
+      in. Eviction now skips unfinished claims and drops the oldest completed entry.
+      *Verify:* `/v1/health` sha is this commit or later; behaviour is unchanged for
+      ordinary traffic (a repeated `Idempotency-Key` still replays with
+      `Idempotency-Replayed: true`), so there is no separate prod probe — the cover is
+      `tests/test_idempotency.py::test_a_flood_cannot_evict_an_in_flight_claim`.
+- [ ] **uvicorn trusts forwarding headers from loopback only** (branch `infra`,
+      2026-08-25 audit P113) — API image only, no stack or migration. The CMD passed
+      `--forwarded-allow-ips='*'`, so *any* peer that reached port 8000 could name its
+      own client IP with `X-Forwarded-For` and uvicorn would believe it. The one peer
+      that legitimately does is the cloudflared sidecar, which shares the task's
+      network namespace and forwards to `localhost:8000` (DEPLOY.md), so the flag is
+      now `127.0.0.1,::1`. Nothing in the app reads the forwarded scheme or
+      `request.client.host` for a decision — the rate limiters already prefer
+      `CF-Connecting-IP` — so this is defence in depth, not a behaviour change.
+      *Verify:* `/v1/health` sha is this commit or later and still answers **200**
+      through the tunnel (that alone proves the sidecar's hop is still trusted); the
+      app's own behaviour is unchanged.
+
+- [ ] **Migration `0010_catchup.sql`** (branch `infra`, commit "infra: add 0010_catchup
+      for the schema only init_db had", 2026-09-06) — **DB migration; no stack, and the
+      image change beside it is a test only.** Twelve tables (classwork topics + posts,
+      assignment pieces/runs/recordings/attachments/practice/comments, the notification
+      inbox, push device tokens, the planner's calendar, student rebuild jobs) and four
+      columns (`users.school_consent_at`, `practice_state.version`,
+      `assignments.topic_id`, `assignments.needs_recording`) had only ever landed in the
+      sections' `init_db`, never in a numbered file — so `migrate up` on an empty
+      database produced a schema the app does **not** have, and anything built from
+      migrations alone (a restore rehearsal, a second region) came up missing class
+      pages and notifications. On the live database this is a **no-op**: the auto-init
+      built all of it long ago and every statement is `IF NOT EXISTS`. Verified locally
+      both ways on Postgres 18 — applied to a migrations-only database it reproduces the
+      init_db schema exactly (only `schema_migrations` and the two vestigial
+      `lesson_jobs` columns differ, both explained in the file's header), and applied
+      twice to an init_db-built schema it changes nothing.
+      *Verify:* `DATABASE_URL=<prod, from SSM> python -m app.migrate status` lists
+      `0010_catchup` as **applied** and nothing else pending; `SELECT count(*) FROM
+      notifications;` still answers (nothing was dropped or recreated).
+- [ ] **Server dependencies pinned to exact versions** (branch `infra`, commit
+      "infra: pin the server dependencies to exact versions", 2026-09-06) — API image
+      only, no stack or migration, but the next `./deploy.sh` **rebuilds the heavy pip
+      layer** (`COPY requirements.txt` busts its cache), so allow the extra time on a
+      home connection. `requirements.txt` carried `>=` floors, so the image resolved
+      fresh at build time while CI reused a venv keyed on that file's hash — production
+      ran a dependency set CI had never executed. Resolving the old and new files side
+      by side for cp311 says what that was worth: an image built today would have
+      installed **anthropic 1.4.0**, a major version, where every test runs against
+      0.109.2 (`>=0.69` had no ceiling), plus cryptography 50.0.1 for 49.0.0 and
+      psycopg 3.3.5 for 3.3.4. The pins are the versions the suite passes on; no route
+      behaviour changes.
+      *Verify:* `GET /v1/health` sha matches this commit or later — the pins change what
+      a rebuild installs, not any response — then `POST /v1/analyze` with a short take
+      still scores (numpy/librosa/soundfile), and, if the LLM keys are set, a
+      `POST /v1/lessons/process` submission still returns a summary (the anthropic pin is
+      what keeps that path off an untested major).
 
 - [ ] **Lesson job errors stop echoing raw exception text** (branch `studio`,
       commit "studio: stop lesson errors echoing raw exceptions", 2026-09-05 audit)

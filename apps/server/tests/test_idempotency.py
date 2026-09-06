@@ -25,6 +25,13 @@ def _app():
 
         raise HTTPException(status_code=500, detail="transient")
 
+    @app.post("/limited")
+    def limited():
+        calls["n"] += 1
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=429, detail="too many attempts")
+
     @app.get("/read")
     def read():
         calls["n"] += 1
@@ -75,6 +82,18 @@ def test_5xx_is_not_cached_so_a_retry_reruns():
     assert calls["n"] == 2                             # not cached -> ran twice
 
 
+def test_rate_limited_is_not_cached_so_a_retry_reruns():
+    """A 429 says "not now", not "here is your answer": caching it replayed the refusal
+    for the full 24h TTL, long after the limiter's window had passed, so the write the
+    client kept retrying could never happen."""
+    c, calls = _app()
+    r1 = c.post("/limited", headers={"Idempotency-Key": "r"})
+    r2 = c.post("/limited", headers={"Idempotency-Key": "r"})
+    assert r1.status_code == r2.status_code == 429
+    assert calls["n"] == 2                             # not cached -> ran twice
+    assert "Idempotency-Replayed" not in r2.headers
+
+
 def test_safe_method_passthrough():
     c, calls = _app()
     c.get("/read", headers={"Idempotency-Key": "g"})
@@ -107,3 +126,20 @@ def test_store_stays_bounded_under_a_flood_of_fresh_keys():
     for i in range(_MAX_KEYS + 200):
         c.post("/write", headers={"Idempotency-Key": f"k{i}"})
     assert len(_store) <= _MAX_KEYS
+
+
+def test_a_flood_cannot_evict_an_in_flight_claim():
+    """Evicting strictly oldest-first threw away the claim of a request still running:
+    its concurrent retry then lost the 409 guard and ran the handler a second time, and
+    the finished handler found no entry left to store its response in."""
+    import time
+
+    from app.idempotency import _MAX_KEYS, _store
+
+    c, _ = _app()
+    claim = "anon:testclient in-flight"
+    _store[claim] = {"fp": "POST /write", "ts": time.monotonic(), "done": False}
+    for i in range(_MAX_KEYS + 200):
+        c.post("/write", headers={"Idempotency-Key": f"k{i}"})
+    assert len(_store) <= _MAX_KEYS
+    assert claim in _store                             # the oldest, but still running

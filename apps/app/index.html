@@ -2,6 +2,97 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <!--
+      Content-Security-Policy for the Capacitor WebView. The app had none, which in a
+      WebView matters more than on a website: the sheet-music renderer's output is
+      re-parsed as HTML (OSMD's SVG is cached and replayed through
+      `dangerouslySetInnerHTML` in omr/ScoreView.tsx and library/PerPageScoreView.tsx),
+      and the notation reaching it comes from imported files and other people's posts.
+      `script-src` without 'unsafe-inline' is what stops an event handler smuggled
+      through that round-trip from ever running.
+
+      Delivered as <meta>, not a header, because nothing here can set one: on iOS the
+      page is served by Capacitor's own WKURLSchemeHandler (WebViewAssetHandler.swift
+      builds the response headers in Swift, with no config hook). That also rules out
+      Content-Security-Policy-Report-Only, which the spec ignores inside <meta> — so
+      this policy is enforcing from the first launch, and every source below is there
+      because something in the code demands it, not as a guess. What still wants a
+      device pass is listed at the bottom.
+
+        default-src  'self'      capacitor://localhost (iOS) / https://localhost (Android).
+        script-src   'self'      the Vite bundle, plus /worklets/{pitch,rms}-processor.js
+                                 (AudioWorklet.addModule is script-src-governed) and the
+                                 bundled pdf.js worker. Deliberately NO 'unsafe-inline':
+                                 that is the whole point of the directive here.
+                     'unsafe-eval' + 'wasm-unsafe-eval'
+                                 pdf.js instantiates openjpeg/jbig2 WASM to decode the
+                                 JPEG2000 and JBIG2 images in IMSLP scans. The narrow
+                                 'wasm-unsafe-eval' keyword only landed in WebKit 16.4
+                                 and this app deploys to iOS 15, where WASM is gated by
+                                 'unsafe-eval' instead — and the failure mode there is a
+                                 BLANK page, not an error (see library/pdfjs.ts). Drop
+                                 'unsafe-eval' the day IPHONEOS_DEPLOYMENT_TARGET reaches
+                                 16.4; the app itself calls neither eval nor Function.
+        style-src    'unsafe-inline'
+                                 unavoidable, not laziness: OSMD positions the cursor and
+                                 sizes the <svg> through CSSOM, then ScoreView serializes
+                                 that subtree to `innerHTML` and re-injects it, which turns
+                                 those into parsed style="" attributes. Hashes cannot help
+                                 — the values are per-render. Removing this means removing
+                                 the innerHTML round-trip first.
+        img-src      data:       CSS chevrons/masks/noise (styles.css, skins/deep.css),
+                                 avatars (the server REQUIRES a data: URL — see
+                                 community/profile.py), camera captures, OSMD's cursor
+                                 (canvas.toDataURL).
+                     blob:       page covers, PDF page renders, recordings artwork.
+                     https:      a score whose sheet URL comes back absolute
+                                 (api/client.ts libraryMusicXmlUrl, history/RunDetail.tsx).
+        media-src    blob:       every <audio> in the app plays a MediaRecorder object URL.
+        connect-src  http: https:
+                                 WIDE ON PURPOSE. Settings has a "Practice server" override
+                                 (api/client.ts) that accepts any LAN address — RFC1918,
+                                 *.local, Tailscale — and a CSP source list cannot express
+                                 those ranges. Narrowing this to the API + Firebase hosts
+                                 would silently kill that feature for whoever is using it.
+                     blob:       fetch() of a recording object URL (classroom/homeworkReporter.ts).
+        worker-src   blob:       pdf.js falls back to a blob-wrapped worker if its
+                                 same-origin check fails on the capacitor:// scheme.
+                                 child-src repeats it for WebKit versions predating worker-src.
+        frame-src               the IMSLP reader iframe (library/ExternalScoreView.tsx).
+                                 All five TLDs, because IMSLP redirects between them — the
+                                 same list the native controller allows
+                                 (TentacleViewController.swift); allowing only imslp.org
+                                 blanks the frame after a redirect.
+        object-src   'none'      no <object>/<embed> anywhere.
+        base-uri     'none'      no <base> tag; blocks base-tag injection outright.
+
+      NOT YET VERIFIED ON A DEVICE — check these on the next build, they fail quietly:
+        1. Open an IMSLP scan with a JPEG2000/JBIG2 image on the OLDEST supported iOS.
+           If it renders, the WASM allowance is right.
+        2. Sign up with email/password. If Firebase reCAPTCHA Enterprise is ever enabled
+           for the project, @firebase/auth injects a script from www.google.com /
+           www.gstatic.com on the `missing-recaptcha-token` retry, and script-src would
+           block it. It is off today, so nothing is loaded.
+      This tag is stripped for `vite dev` / `npm run ios:live` (see vite.config.ts):
+      @vitejs/plugin-react injects its React Refresh preamble as an INLINE module script,
+      which script-src blocks — dev would boot to a blank screen.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self';
+               script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval';
+               style-src 'self' 'unsafe-inline';
+               img-src 'self' data: blob: https:;
+               font-src 'self' data:;
+               media-src 'self' data: blob: https:;
+               connect-src 'self' blob: data: http: https:;
+               worker-src 'self' blob:;
+               child-src 'self' blob:;
+               frame-src https://imslp.org https://*.imslp.org https://imslp.eu https://*.imslp.eu https://imslp.info https://*.imslp.info https://imslp.net https://*.imslp.net https://imslp.ca https://*.imslp.ca;
+               object-src 'none';
+               base-uri 'none';
+               form-action 'self'"
+    />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#e8dbc0" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#100c0a" media="(prefers-color-scheme: dark)" />

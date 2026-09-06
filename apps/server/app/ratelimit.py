@@ -38,11 +38,12 @@ MAX_KEYS = int(os.environ.get("TENTACLE_RL_MAX_KEYS", "10000"))
 def client_ip(request: Request | None) -> str:
     """The real client IP for rate-limit keys.
 
-    ``request.client.host`` is NOT trustworthy here. The task runs uvicorn with
-    ``--forwarded-allow-ips='*'``, so uvicorn takes the LEFTMOST X-Forwarded-For
-    entry — which the caller fully controls. Keying a limiter on it means anyone
-    defeats every per-IP brake (login brute-force, signup spam, analysis, analytics)
-    by rotating one header.
+    ``request.client.host`` is NOT trustworthy here. When uvicorn trusts the peer's
+    forwarding headers it takes the LEFTMOST X-Forwarded-For entry, and everything
+    left of the edge's own hop is whatever the caller wrote. Keying a limiter on it
+    means anyone defeats every per-IP brake (login brute-force, signup spam,
+    analysis, analytics) by rotating one header. (The Dockerfile now trusts only
+    loopback, the cloudflared sidecar's hop — but that is one flag away from '*'.)
 
     Cloudflare fronts the deployment (a cloudflared sidecar dials out; the task
     exposes NO inbound port), and Cloudflare sets ``CF-Connecting-IP`` to the true

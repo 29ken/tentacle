@@ -32,6 +32,10 @@ from starlette.responses import JSONResponse, Response
 
 _METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _TTL_S = 24 * 3600.0
+# Statuses that say "not now", not "here is your answer". A 429 from the rate limiter
+# is the common one: caching it pins the caller to 429 for the full 24h TTL, long after
+# the limiter's own window has passed, so the write they retried never happens.
+_TRANSIENT = frozenset({408, 425, 429})
 # Don't hold giant bodies in memory; a larger response just isn't cached (a retry
 # re-runs, and the DB constraint still guards the row). Write responses here are small JSON.
 _MAX_BODY = 1 << 20  # 1 MiB
@@ -50,7 +54,7 @@ def _caller(request) -> str:
     — session token, profile and all — without ever authenticating as them. Scope
     every entry to the credential that created it: the bearer token for a signed-in
     caller, the edge-supplied IP for an anonymous one (``CF-Connecting-IP`` is the
-    one address in the chain a caller can't forge; see community._client_ip).
+    one address in the chain a caller can't forge; see ratelimit.client_ip).
     """
     auth = request.headers.get("authorization")
     if auth:
@@ -79,12 +83,21 @@ def _make_room(now: float) -> None:
     live 24h, so an unauthenticated flood of distinct keys grew the map without
     limit (12k entries against a 10k "cap"), each holding a response body — an easy
     OOM on the 2 GB task. Evict oldest-first once pruning isn't enough; losing a
-    claim only means a retry re-runs the handler, which the DB constraints already
-    cover.
+    finished entry only means a retry re-runs the handler, which the DB constraints
+    already cover.
+
+    An UNfinished entry is different: that claim is the only thing standing between a
+    concurrent retry and a second run of the handler (the 409 above), and dropping it
+    also throws away the response the running handler is about to store, so its own
+    retry re-runs too. Skip claims and evict the oldest *done* entry instead — under
+    the flood this exists for, that is almost always the very first one.
     """
     _prune_expired(now)
     while len(_store) >= _MAX_KEYS:
-        _store.popitem(last=False)
+        # Fall back to the oldest entry outright if the map somehow holds nothing but
+        # claims, so this always terminates.
+        victim = next((k for k, r in _store.items() if r["done"]), next(iter(_store)))
+        del _store[victim]
 
 
 def _replay(rec: dict) -> Response:
@@ -143,7 +156,11 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             raise
 
         # Cache only definitive outcomes. A 5xx is transient — let a retry actually retry.
-        cacheable = response.status_code < 500 and len(body) <= _MAX_BODY
+        cacheable = (
+            response.status_code < 500
+            and response.status_code not in _TRANSIENT
+            and len(body) <= _MAX_BODY
+        )
         with _lock:
             entry = _store.get(key)
             if not cacheable:

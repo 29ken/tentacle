@@ -1,9 +1,26 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
+// The CSP <meta> in index.html is a PRODUCTION artefact and has to come back out for
+// `vite dev` / `npm run ios:live`: @vitejs/plugin-react injects its React Refresh
+// preamble as an INLINE module script, and the policy's `script-src 'self'` blocks it —
+// the dev app boots to a blank screen with one line in the console. The policy still
+// LIVES in index.html rather than being injected here, because that is where a reviewer
+// (and the next audit) looks for it; this only takes it away where it cannot work.
+function stripCspForDevServer() {
+  return {
+    name: "tentacle-strip-csp-for-dev-server",
+    apply: "serve" as const,
+    transformIndexHtml(html: string) {
+      // The policy has no ">" in it, so a single tag match is enough.
+      return html.replace(/\s*<meta\s+http-equiv="Content-Security-Policy"[^>]*>/, "");
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), stripCspForDevServer()],
   build: {
     rollupOptions: {
       output: {

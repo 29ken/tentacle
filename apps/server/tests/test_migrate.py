@@ -62,18 +62,32 @@ def test_stamp_adopts_without_running(pg_db, monkeypatch):
 def _build_schema_like_boot():
     """Every Postgres-backed store's init_db, the way a live boot builds them.
 
-    0001 is a pg_dump of all five together, so a test that only inits community leaves
-    the other four's tables missing and a later migration ALTERing them fails on a
-    table that prod actually has.
+    0001 is a pg_dump of the lot together, so a test that only inits community leaves
+    the others' tables missing and a later migration ALTERing them fails on a table
+    that prod actually has. The library's user data is spread over four stores sharing
+    one DSN (scores, shelf, scans, marks) — all of them, or the comparison below is
+    only checking the ones it happened to build.
     """
     from app.analytics import db as analytics_db
     from app.community import db as community_db
     from app.lessons import db as lessons_db
-    from app.library import userdb as library_userdb
+    from app.library import marksdb, scanstore, shelfdb, userdb
     from app.student import store as student_store
 
-    for mod in (community_db, analytics_db, library_userdb, student_store, lessons_db):
+    for mod in (community_db, analytics_db, userdb, shelfdb, scanstore, marksdb,
+                student_store, lessons_db):
         mod.connect().close()
+
+
+def _wipe(dsn):
+    """Back to an empty public schema, mid-test — same DDL as the pg_db fixture's own
+    wipe (which already vetted this DSN as a scratch database)."""
+    from app import db_pg
+
+    with psycopg.connect(dsn, autocommit=True) as c:
+        c.execute("DROP SCHEMA IF EXISTS public CASCADE")
+        c.execute("CREATE SCHEMA public")
+    db_pg.reset_init_cache()  # forget "schema already created" so connect() rebuilds it
 
 
 def _columns(dsn, table):
@@ -112,3 +126,33 @@ def test_stamp_rejects_an_unknown_file(pg_db, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", pg_db)
     with pytest.raises(SystemExit):
         migrate.main(["stamp", "0009_nope.sql"])
+
+
+def test_up_builds_everything_boot_builds(pg_db, monkeypatch):
+    """`up` on an empty database must produce the schema the app actually runs on.
+
+    The auto-init safety net hides this: the schema kept growing in each section's
+    init_db, and for twelve tables (classwork, private comments, the notification
+    inbox, push tokens, the planner's calendar, rebuild jobs) plus four columns no
+    numbered file was ever added. Nothing broke in prod — boot created them — but
+    anything built from migrations ALONE (a restore rehearsal, a second region, a
+    reviewer's scratch DB) came up missing them, and 0010_catchup is what closed it.
+
+    Asserted as a SUBSET, not equality, in both directions that matter: migrations may
+    legitimately hold more than boot does (schema_migrations itself; lesson_jobs'
+    cost_cents/provider, which 0001 froze and init_db later dropped). What must never
+    happen again is boot having something migrations don't.
+    """
+    monkeypatch.setenv("DATABASE_URL", pg_db)
+
+    migrate.main(["up"])
+    migrated = _tables(pg_db)
+    migrated_cols = {(t, c) for t in migrated for c in _columns(pg_db, t)}
+
+    _wipe(pg_db)
+    _build_schema_like_boot()
+    booted = _tables(pg_db)
+    booted_cols = {(t, c) for t in booted for c in _columns(pg_db, t)}
+
+    assert booted - migrated == set(), "init_db builds tables no migration creates"
+    assert booted_cols - migrated_cols == set(), "init_db builds columns no migration creates"
