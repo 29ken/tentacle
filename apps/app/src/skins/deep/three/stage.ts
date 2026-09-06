@@ -384,7 +384,14 @@ export function createStage(host: HTMLElement, opts: StageOpts = {}): Stage | nu
       ro.disconnect();
       scene.traverse((obj) => {
         const mesh = obj as THREE.Mesh;
-        if (mesh.geometry) mesh.geometry.dispose();
+        // Sprites are the one thing here we do NOT own: three builds a single
+        // module-level quad on the first Sprite ever constructed and hands that
+        // same geometry to every sprite after it, in this stage and in every
+        // other one. Disposing it deletes the buffers under a stage still on
+        // screen (an Approach and a Gate overlap during a reveal) and under
+        // every sprite made later. Their materials and canvas textures ARE ours
+        // and are still freed below.
+        if (mesh.geometry && !(obj as THREE.Sprite).isSprite) mesh.geometry.dispose();
         const m = mesh.material as THREE.Material | THREE.Material[] | undefined;
         // A canvas-generated texture is not reachable from the geometry, and a
         // reveal builds several per run; leaking them leaks GPU memory for the

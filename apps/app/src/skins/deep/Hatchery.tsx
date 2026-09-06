@@ -12,6 +12,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { tapLight } from "../../ui/haptics.ts";
+import { useFocusTrap } from "../../ui/useFocusTrap.ts";
 import type { BannerId } from "./banners.ts";
 import { useInkyScaleVar } from "./deepState.ts";
 import type { Draw } from "./gacha.ts";
@@ -62,6 +63,9 @@ export function Hatchery({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     closeRef.current?.focus();
   }, []);
+  // ...and Tab keeps it here: the den behind is still tabbable otherwise, and
+  // its focus ring is invisible under a full-screen sheet.
+  useFocusTrap(rootRef);
 
   return createPortal(
     <div className="hx" role="dialog" aria-modal="true" aria-label="The Hatchery" ref={rootRef} style={scaleVar}>
