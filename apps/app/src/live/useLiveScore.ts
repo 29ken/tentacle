@@ -39,6 +39,7 @@ import {
   type TimedCents,
 } from "./liveMetrics.ts";
 import { countInBeatsFor, soundingHzsFor, targetHzFor, type PlayTimeline } from "./timeline.ts";
+import { clickIndex } from "./metronome.ts";
 import { useSkillLevel } from "../state/useSkillLevel.ts";
 import { useStudioSession } from "../state/useStudioSession.ts";
 
@@ -708,7 +709,7 @@ export function useLiveScore(): UseLiveScore {
     // Drive the on-screen metronome: the click index from the top of the
     // count-in (clicks 0..countIn-1 are the count-in, countIn is the downbeat).
     // Pushed only when it changes — once per beat, never 60×/sec.
-    const click = Math.max(0, Math.floor(heardMs / beatMs) + countInBeatsRef.current);
+    const click = clickIndex(heardMs / beatMs, countInBeatsRef.current);
     if (click !== beatRef.current) {
       beatRef.current = click;
       sync({ beat: click });
