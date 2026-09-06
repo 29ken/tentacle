@@ -2,7 +2,8 @@
 // lazy-loaded by i18n.ts for the active locale only. This header used to claim an
 // "extract + translate pipeline"; there is no such thing anywhere in the repo, which
 // is how the eight dictionaries fell hundreds of strings behind the app. Entries are
-// added by hand, to all eight locales, whose key sets must stay identical.
+// added by hand, to all eight locales, whose key sets must stay identical, and
+// i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
  "‹ Back": "‹ Atrás",
