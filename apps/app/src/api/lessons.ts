@@ -53,6 +53,14 @@ export const LESSON_TIMEOUT_MS = 8 * 60_000;
  *  surfaces that abort as an opaque "TypeError: Load failed". */
 export const MAX_UPLOAD_MB = 80;
 
+/** Past the cap the upload can never succeed. Exported so the UI can refuse a
+ *  recording BEFORE it takes the one pending slot — a saved-and-pending file that
+ *  is too big offers a "Try again" that can never work, and blocks every later
+ *  lesson behind it. */
+export function tooLargeToProcess(audio: Blob): boolean {
+  return audio.size > MAX_UPLOAD_MB * 1024 * 1024;
+}
+
 export type ProcessOutcome =
   | { ok: true; result: LessonResultOut }
   | { ok: false; error: LessonError; detail?: string };
@@ -118,7 +126,7 @@ export async function processLesson(
 ): Promise<ProcessOutcome> {
   // Before the token check — the size verdict is the actionable one, and it
   // must not depend on a Keychain read.
-  if (audio.size > MAX_UPLOAD_MB * 1024 * 1024) {
+  if (tooLargeToProcess(audio)) {
     const mb = Math.round(audio.size / (1024 * 1024));
     return { ok: false, error: "too-large", detail: `this file is ${mb} MB; the limit is ${MAX_UPLOAD_MB} MB` };
   }

@@ -7,7 +7,13 @@
  * a live recording, a processing spinner, and a selected lesson's detail.
  */
 import { useEffect, useRef, useState } from "react";
-import { processLesson, type LessonError, type LessonProgress } from "../api/lessons.ts";
+import {
+  MAX_UPLOAD_MB,
+  processLesson,
+  tooLargeToProcess,
+  type LessonError,
+  type LessonProgress,
+} from "../api/lessons.ts";
 import {
   lessonFromResult,
   MAX_LESSON_LANGS,
@@ -283,7 +289,17 @@ export function LessonsView() {
    * so a take that reaches here is offered back on this screen and on every later
    * launch — nothing is left resting in memory.
    */
-  async function preserve(audio: Blob, ext: string): Promise<string> {
+  async function preserve(audio: Blob, ext: string): Promise<string | null> {
+    // Size first. An oversized file is refused by the upload (api/lessons) and by
+    // the server, so saving it here would park an unprocessable recording in the
+    // one pending slot: its "Try again" could never work, and Record/Import stay
+    // blocked until it is discarded. Refuse it now instead — an import's file is
+    // still where it came from.
+    if (tooLargeToProcess(audio)) {
+      const mb = Math.round(audio.size / (1024 * 1024));
+      setError(`${ERROR_MESSAGE["too-large"]} (this file is ${mb} MB; the limit is ${MAX_UPLOAD_MB} MB)`);
+      return null;
+    }
     const id = newLessonId();
     try {
       await saveLessonAudio(id, audio);
@@ -316,6 +332,7 @@ export function LessonsView() {
     // an expired key, or iOS killing the app mid-upload. Awaited on purpose:
     // starting the upload before the write lands would reintroduce the race.
     const id = await preserve(audio, ext);
+    if (id === null) return; // too big to process — nothing was saved
     await transcribeSaved(id, audio, ext);
   }
 

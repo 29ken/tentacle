@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../state/secureToken.ts", () => ({ getToken: vi.fn() }));
 
 import { getToken } from "../state/secureToken.ts";
-import { MAX_UPLOAD_MB, processLesson } from "./lessons.ts";
+import { MAX_UPLOAD_MB, processLesson, tooLargeToProcess } from "./lessons.ts";
 
 const mockedGetToken = vi.mocked(getToken);
 
@@ -160,6 +160,13 @@ describe("processLesson", () => {
       mockedGetToken.mockResolvedValue(null);
       const out = await processLesson(blobOfSize(MAX_UPLOAD_MB * MB), "lesson.m4a");
       expect(out).toEqual({ ok: false, error: "signed-out" });
+    });
+
+    // LessonsView asks this BEFORE saving a recording as pending, so an
+    // unprocessable file never takes the one pending slot.
+    it("exposes the same verdict to the UI", () => {
+      expect(tooLargeToProcess(blobOfSize(320 * MB))).toBe(true);
+      expect(tooLargeToProcess(blobOfSize(MAX_UPLOAD_MB * MB))).toBe(false);
     });
   });
 });
