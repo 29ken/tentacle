@@ -123,6 +123,31 @@ def test_content_filter_blocks_objectionable_text(client):
     assert client.post(f"/community/posts/{pid}/comments", json={"text": "nice work"}, headers=auth).status_code == 200
 
 
+def test_content_filter_matches_whole_words_only():
+    """The Scunthorpe problem: a blocklist matched as a substring bans "classical",
+    "bassoon" and half the Latin mass. content_filter tokenizes with [a-z]+ and
+    intersects, so a term only ever fires as its own word — this pins that, and the
+    music vocabulary the list is deliberately curated around (see blocklist.txt)."""
+    from app.community import content_filter
+
+    for caught in ("fuck this", "sh1t", "n1gger", "FAGGOT", "shiiit", "a55hole"):
+        assert content_filter.contains_blocked(caught), caught
+    innocent = (
+        "Scunthorpe",                     # the canonical case: contains "cunt"
+        "classical bassoon assai",        # contains "ass"
+        "analysis of the titles",         # contains "anal" and "tit"
+        "Cum Sancto Spiritu in gloria",   # Latin, and why "cum" is not blocked
+        "check your fingering in bar 12",
+        "Negro spirituals",
+        "scat singing over the changes",
+        "doo-wop harmonies",
+        "John Lee Hooker plays hardcore punk",
+        "Allegro assai, Op. 45 No. 3",
+    )
+    for text in innocent:
+        assert not content_filter.contains_blocked(text), text
+
+
 def test_content_filter_covers_the_profile_too(client):
     """A name and bio are read on every roster and practice board — wider than any
     caption — so they go through the same gate."""

@@ -478,8 +478,9 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       the `infra` branch; see DEPLOY.md's env table). **Until that token is set the
       queue answers 404 and only the teacher notification is live** — set it, or
       accept that reports about accounts outside a classroom still reach nobody.
-      Note: `content_filter`'s `blocklist.txt` is still the 18-line starter set it
-      says it is; curating it is a separate, unshipped piece of work.
+      Note: `content_filter`'s `blocklist.txt` was still the 18-line starter set it
+      said it was; it has since been replaced (see the blocklist entry at the end of
+      this queue), which ships in the same image.
       *Verify:* `curl -s -o /dev/null -w '%{http_code}' https://api.jointentacle.com/v1/community/reports`
       → **404** on the new image with no token (was **405**, the POST-only route), and
       **401** once the token is set; with the header it returns `{"reports":[...]}`.
@@ -492,8 +493,8 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       `PATCH /community/me` (name + bio) and the display name a user TYPES at sign-up
       (`/register` and `/oauth/firebase`) go through it; a name supplied by the
       identity provider deliberately does not, so a real name can't lock anyone out
-      of sign-in. Same starter `blocklist.txt` as before — still 18 words, still
-      uncurated.
+      of sign-in. The starter `blocklist.txt` this filtered against has since been
+      replaced (see the blocklist entry at the end of this queue).
       *Verify:* a signed-in `PATCH /v1/community/me` with `{"bio":"sh1t at scales"}`
       → **400** "that bio contains language that isn't allowed in the community";
       `{"bio":"violinist"}` → **200** with the bio set.
@@ -716,6 +717,24 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       *Verify:* `POST /v1/community/classrooms/{id}/assignments` as the teacher →
       the body has an `assignment_id` matching the new row in `assignments[]` (and
       not the classroom's own `id`); posting two in a row gives two different ones.
+- [ ] **Community: a real blocklist behind `content_filter`** (branch `community`,
+      commit "community: replace the starter word blocklist", 2026-09-06) — API image
+      only, no stack or migration. `blocklist.txt` was the 18-word starter set the file
+      itself said to replace before real scale: on a child-facing classroom feed it
+      caught almost no racial, homophobic, transphobic or ableist slur and nothing
+      sexual. It is now ~330 terms — the single-word entries of the MIT-licensed
+      LDNOOBW `en` list, minus a documented set of removals that are ordinary words in
+      a music app (`cum` — "Cum Sancto Spiritu"; `fingering`; `scat`; `negro`, as in
+      "Negro spirituals"; `hooker`; `hardcore`; `wop`, since doo-wop tokenizes to
+      doo + wop), plus the slurs and inflections that list omits. The matcher is
+      untouched — still whole-word after leet/repeat normalization, so "classical" and
+      "Scunthorpe" still pass — and the same gate covers display name, bio, caption and
+      comment.
+      *Verify:* on a scratch account, `PATCH /v1/community/me` with
+      `{"bio":"you are a retard"}` → **400** "that bio contains language that isn't
+      allowed" (today **200** — the term is not in the starter list), and
+      `{"bio":"scat singing over the changes"}` → **200** with the bio set (the
+      curation must not swallow music vocabulary).
 
 ## Keeping this file honest (both Claudes, both humans)
 
