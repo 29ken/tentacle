@@ -311,6 +311,107 @@ these five are what a deploy would actually change.
       through the tunnel (that alone proves the sidecar's hop is still trusted); the
       app's own behaviour is unchanged.
 
+- [ ] **Lesson job errors stop echoing raw exception text** (branch `studio`,
+      commit "studio: stop lesson errors echoing raw exceptions", 2026-09-05 audit)
+      — API image only, no stack or migration. `GET /lessons/process/{id}` returns
+      the job's `error` verbatim, and the unclassified branch stored
+      `f"unexpected error: {e}"` — most plausibly a psycopg failure raised from the
+      progress callback while Aurora is paused or scaling, whose message names the
+      database host, its private IP and its port. That text now goes to CloudWatch
+      and the client gets a fixed sentence plus the `error_kind` it already renders;
+      `transcribe()` likewise scrubs the provider's message through
+      `llm.describe_cause` instead of re-raising it untouched (the 503-vs-502 kind
+      is preserved).
+      *Verify:* `GET /v1/health` sha matches this commit or later, and a lesson that
+      fails still polls back `"error_kind":"failed"` with a non-empty `error` — one
+      that names no host, IP or port.
+
+- [ ] **Lesson transcript TTL enforced on reads, not only on new jobs** (branch
+      `studio`, commit "studio: enforce the lesson transcript TTL on reads",
+      2026-09-05 audit) — API image only, no stack or migration. `lesson_jobs.result`
+      is a whole lesson transcript and the 24h TTL was swept only at boot and on job
+      creation — the two rarest events here — so on a quiet week the last transcript
+      simply stayed. `GET /lessons/process/{id}` now refuses to serve a result past
+      its TTL, and sweeps the table at most once every 15 min per process.
+      **Still open, deliberately:** a deployment serving no lesson traffic at all for
+      a day keeps its final transcript. Closing that needs a periodic tick, and a
+      tick dials the DB from an idle process and blocks Aurora's scale-to-zero — the
+      thing `min_size=0` was set for. That is a cost call, not a code one.
+      *Verify:* `GET /v1/health` sha matches this commit or later, and a freshly
+      finished lesson still polls back its full `result` (the TTL only bites past 24h).
+
+- [ ] **Lesson admission cannot be outrun by a burst** (branch `studio`, commit
+      "studio: cap concurrent lesson uploads with a real slot", 2026-09-05 audit) —
+      API image only, no stack or migration. `running_count()` and `_check_quota()`
+      both COUNT rows and none of a burst's rows exists until each request INSERTs
+      its own, so N simultaneous `POST /lessons/process` all passed every check and
+      each then read its whole upload (up to 80 MB) into memory on a worker thread —
+      Starlette runs 40 sync handlers at once by default, on a 2 GB task. A
+      per-process semaphore sized at `TENTACLE_MAX_LESSON_CONCURRENT` is now taken
+      *before* the body is read, so the cap is a real memory ceiling; the row count
+      stays as the cross-process view. **Still open, deliberately:** the daily/monthly
+      spend caps can still be overshot by up to `MAX_CONCURRENT - 1` per process per
+      burst — making them exact needs the whole admission (count, quota, INSERT) in
+      one transaction under `pg_advisory_xact_lock`, which is a bigger change than
+      this. Worth doing before Lessons carries real volume.
+      *Verify:* `GET /v1/health` sha matches this commit or later; a normal lesson
+      submit still returns a `job_id` (200) and polls through to `done`, and a burst
+      of more than three simultaneous submits gets **429** for the extras rather than
+      all being admitted.
+
+- [ ] **Student-model: a future-dated session no longer freezes the record**
+      (branch `student-model`) — API image only, no stack or migration.
+      `started_at` was checked for FORMAT but not RANGE, so one session from a
+      device with a wrong clock pinned `last_session_at` in the future (the
+      practice streak reset to 1 for ever) and pushed the learning-velocity
+      window past every real point (trend read "unknown"). Neither healed. The
+      boundary now refuses a stamp more than 24 h ahead of the server, or older
+      than 2000, with **422**; rows already stored heal on the next session.
+      *Verify:* a signed-in `POST /v1/student/sessions` with `started_at` a year
+      ahead → **422** naming the device clock (today: 201), and the same POST
+      with `started_at` an hour ago → **201** as before.
+
+- [ ] **Student-model: chunked session bodies hit the session cap, not 100 MB**
+      (branch `student-model`) — API image only, no stack or migration.
+      `POST /student/sessions` bounds its body on Content-Length, which a chunked
+      request omits, and its 6 MB model-level cap runs only *after* FastAPI has
+      parsed the JSON — so a signed-in caller sending ~100 MB with
+      `Transfer-Encoding: chunked` had it fully parsed (a 5-10x expansion) on the
+      one 2 GB task first. The route now has its own entry in `_body_limit_for`,
+      so the ingress middleware cuts the stream off at ~7 MB.
+      *Verify:* a signed-in chunked `POST /v1/student/sessions` of ~20 MB → **413**
+      "request body too large" (today: 422 after the whole body is parsed); an
+      ordinary session POST is unchanged (**201**).
+
+- [ ] **Student-model: one skill's history reads one skill's rows**
+      (branch `student-model`) — API image only, no stack or migration.
+      `GET /student/skills/{id}/history` pulled the caller's ENTIRE
+      `student_skill_history` table — every skill, no window — built the full dict
+      and then kept one series of ~15. Now scoped in the WHERE clause, on the
+      index that already exists. Same response shape.
+      *Verify:* a signed-in `GET /v1/student/skills/intonation/history` returns the
+      same `points` array as today, and `.../shifting/history` (a skill with no
+      observations) returns `{"skill_id":"shifting","points":[]}`.
+- [ ] **Migration `0010_catchup.sql`** (branch `infra`, commit "infra: add 0010_catchup
+      for the schema only init_db had", 2026-09-06) — **DB migration; no stack, and the
+      image change beside it is a test only.** Twelve tables (classwork topics + posts,
+      assignment pieces/runs/recordings/attachments/practice/comments, the notification
+      inbox, push device tokens, the planner's calendar, student rebuild jobs) and four
+      columns (`users.school_consent_at`, `practice_state.version`,
+      `assignments.topic_id`, `assignments.needs_recording`) had only ever landed in the
+      sections' `init_db`, never in a numbered file — so `migrate up` on an empty
+      database produced a schema the app does **not** have, and anything built from
+      migrations alone (a restore rehearsal, a second region) came up missing class
+      pages and notifications. On the live database this is a **no-op**: the auto-init
+      built all of it long ago and every statement is `IF NOT EXISTS`. Verified locally
+      both ways on Postgres 18 — applied to a migrations-only database it reproduces the
+      init_db schema exactly (only `schema_migrations` and the two vestigial
+      `lesson_jobs` columns differ, both explained in the file's header), and applied
+      twice to an init_db-built schema it changes nothing.
+      *Verify:* `DATABASE_URL=<prod, from SSM> python -m app.migrate status` lists
+      `0010_catchup` as **applied** and nothing else pending; `SELECT count(*) FROM
+      notifications;` still answers (nothing was dropped or recreated).
+
 ### Can't tell from git — confirm, don't guess
 
 Stacks, migrations and task config leave no trace in the image's commit history.
