@@ -222,6 +222,11 @@ export function LessonsView() {
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [processing, setProcessing] = useState(false);
+  // Between the tap on "Stop & process" and the recorder handing the take back there
+  // is a real gap — the whole recording arrives in one last chunk. `processing` is
+  // still false through it, so without this the button stays live and a second tap
+  // ingests the same take a second time (two uploads, two lessons).
+  const [stopping, setStopping] = useState(false);
   const [progress, setProgress] = useState<LessonProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The language step shown after tapping Record/Import, before the lesson starts.
@@ -374,21 +379,27 @@ export function LessonsView() {
   };
 
   async function stopAndProcess() {
-    const blob = await recorder.stop();
-    if (blob) {
-      await ingest(blob, recorder.ext);
-      return;
+    if (stopping) return;
+    setStopping(true);
+    try {
+      const blob = await recorder.stop();
+      if (blob) {
+        await ingest(blob, recorder.ext);
+        return;
+      }
+      // Nothing came back — but that is two different situations. If the take was
+      // interrupted (a phone call took the audio session), `onCaptured` already saved
+      // it and this Stop is just tidying up: telling the player nothing was recorded
+      // would be a lie about a lesson that is sitting right below them. Read the store
+      // rather than the subscribed value, which may not have re-rendered yet.
+      if (useLessons.getState().pending) {
+        setError("That recording was interrupted — it's saved below, ready to finish.");
+        return;
+      }
+      setError("Nothing was recorded — check microphone access.");
+    } finally {
+      setStopping(false);
     }
-    // Nothing came back — but that is two different situations. If the take was
-    // interrupted (a phone call took the audio session), `onCaptured` already saved
-    // it and this Stop is just tidying up: telling the player nothing was recorded
-    // would be a lie about a lesson that is sitting right below them. Read the store
-    // rather than the subscribed value, which may not have re-rendered yet.
-    if (useLessons.getState().pending) {
-      setError("That recording was interrupted — it's saved below, ready to finish.");
-      return;
-    }
-    setError("Nothing was recorded — check microphone access.");
   }
 
   // Toggle a declared lesson language. Auto = empty selection; at the cap the
@@ -465,7 +476,9 @@ export function LessonsView() {
         }} />
         <p className="mono" style={{ margin: 0, fontSize: "2rem" }}>{fmtClock(recorder.elapsedS)}</p>
         <p className="hint" style={{ margin: 0 }}>Recording the lesson…</p>
-        <button className="primary" onClick={stopAndProcess}>Stop &amp; process</button>
+        <button className="primary" disabled={stopping} onClick={stopAndProcess}>
+          Stop &amp; process
+        </button>
       </div>
     );
   }

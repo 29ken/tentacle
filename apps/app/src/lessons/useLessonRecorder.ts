@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getMicStream } from "../audio/mic.ts";
 import { markPresence } from "../studio/activitySignal.ts";
+import { createStopGate } from "./stopGate.ts";
 
 export type RecorderStatus = "idle" | "recording" | "error";
 
@@ -52,7 +53,12 @@ export interface LessonRecorder {
   error: string | null;
   ext: string;
   start: () => Promise<void>;
-  /** Stop and resolve the recorded audio (null if nothing was captured). */
+  /**
+   * Stop and resolve the recorded audio (null if nothing was captured).
+   *
+   * Idempotent for the life of a take: call it twice and both calls resolve with the
+   * same Blob, never with one take and one "nothing recorded".
+   */
   stop: () => Promise<Blob | null>;
 }
 
@@ -69,6 +75,9 @@ export function useLessonRecorder(opts: LessonRecorderOptions = {}): LessonRecor
   /** True while OUR stop() is driving the teardown, so the interruption handlers
    *  below stay out of its way — it is already returning the take to the caller. */
   const stoppingRef = useRef(false);
+  /** One settle per take, so a second stop() cannot race the first for `chunksRef`
+   *  while the final chunk is still on its way. See stopGate.ts. */
+  const gate = useRef(createStopGate()).current;
 
   // Read through a ref: the listeners are attached once per take and would
   // otherwise keep calling the callback this render happened to see first.
@@ -110,6 +119,7 @@ export function useLessonRecorder(opts: LessonRecorderOptions = {}): LessonRecor
       const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
       chunksRef.current = [];
       stoppingRef.current = false;
+      gate.reset(); // a new take: the next stop() settles it, not the last one
       rec.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) chunksRef.current.push(e.data);
       };
@@ -152,9 +162,9 @@ export function useLessonRecorder(opts: LessonRecorderOptions = {}): LessonRecor
       setError(e instanceof Error ? e.message : String(e));
       setStatus("error");
     }
-  }, [releaseMic, takeChunks]);
+  }, [gate, releaseMic, takeChunks]);
 
-  const stop = useCallback(async (): Promise<Blob | null> => {
+  const settle = useCallback(async (): Promise<Blob | null> => {
     const rec = recorderRef.current;
     stoppingRef.current = true;
     if (tickRef.current != null) {
@@ -184,6 +194,17 @@ export function useLessonRecorder(opts: LessonRecorderOptions = {}): LessonRecor
     setStatus("idle");
     return audio;
   }, [releaseMic, takeChunks]);
+
+  /**
+   * Every stop of one take resolves to the SAME outcome.
+   *
+   * Two taps on "Stop & process" used to be two independent runs of the settle above.
+   * `rec.stop()` goes inactive immediately but the take — all of it, there is no
+   * timeslice — arrives in a `dataavailable` one task later, so the second run took
+   * the inactive-recorder branch, emptied `chunksRef` before the first had its chunk,
+   * and told the student nothing was recorded about a lesson that saved fine.
+   */
+  const stop = useCallback(() => gate.stop(settle), [gate, settle]);
 
   // Nothing else releases the mic. If the view unmounts mid-recording (Back, or the
   // left-edge swipe-back), the MediaRecorder + MediaStream stay live — the iOS mic
