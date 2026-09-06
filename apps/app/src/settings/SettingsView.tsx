@@ -28,6 +28,7 @@ import { useStringAge } from "../state/useStringAge.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
 import { isoDay, stringStatus, STRING_INTERVAL_CHOICES } from "./stringAge.ts";
 import { Select } from "../ui/Select.tsx";
+import { shareOrSaveFile } from "../ui/share.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { usePedalPrefs } from "../library/reader/usePagePedal.ts";
 import { Toggle } from "../ui/Toggle.tsx";
@@ -557,21 +558,26 @@ function ChangePassword({ token }: { token: string }) {
 /** Data export ("download my data") — GDPR Art.20 / CCPA right-to-know. */
 function DownloadData({ token }: { token: string }) {
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
   const download = async () => {
     setBusy(true);
+    setErr(null);
     try {
       const data = await community.exportData(token);
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "tentacle-data.json";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      // Through the app's own share/save path, like every other export here.
+      // An <a download> is inert in the WKWebView the iOS build runs in — the
+      // tap looked like it worked and no file ever arrived, which is the whole
+      // right this row exists to serve. Share hands the JSON to Save to Files,
+      // Mail or AirDrop; desktop browsers still get the plain download.
+      await shareOrSaveFile(
+        new File([JSON.stringify(data, null, 2)], "tentacle-data.json", {
+          type: "application/json",
+        }),
+      );
     } catch {
-      /* ignore — a failed export isn't worth a crash */
+      // ...and a failure has to SAY so: a silent catch here left the button
+      // going back to "Download" as though the export had been delivered.
+      setErr("Couldn't prepare your data — check your connection and try again.");
     }
     setBusy(false);
   };
@@ -580,6 +586,11 @@ function DownloadData({ token }: { token: string }) {
       <div className="settings-row-text">
         <span className="settings-row-title">Download my data</span>
         <span className="settings-row-sub">Export your account, posts and practice data as JSON.</span>
+        {err && (
+          <span className="settings-row-sub" style={{ color: "var(--md-sys-color-error)" }}>
+            {err}
+          </span>
+        )}
       </div>
       <button className="tonal" onClick={download} disabled={busy}>
         {busy ? "Preparing…" : "Download"}
