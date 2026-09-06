@@ -179,6 +179,9 @@ class ReportAnalysis:
     pitch_tendency_cents: float | None = None
     sharp_note_count: int = 0
     flat_note_count: int = 0
+    # Timing tendency: signed mean ms off the beat (- you play early/rush, + late/drag).
+    # None when too few notes were timed to say anything honest.
+    timing_tendency_ms: float | None = None
     # Tone / steadiness: median within-note wobble across the take.
     steadiness_cents: float | None = None
     # Vibrato across sustained notes.
@@ -206,6 +209,10 @@ class PerformanceReport:
     notes: list[NoteResult] = field(default_factory=list)
     # Qualitative analysis (tendencies, tone, recommendations). None if not enriched.
     analysis: ReportAnalysis | None = None
+    # The tempo per-note timing was MEASURED against: the metronome the player had
+    # on a live take, else the fitted tempo. Distinct from tempo_bpm (what they
+    # actually played) and score_bpm (what the page says). None on older servers.
+    timing_bpm: float | None = None
     # Bad-take / low-coverage warnings ("clipping", "wrong piece?") — empty if fine.
     warnings: list[str] = field(default_factory=list)
     # Playback-cursor anchors (let the client sync a cursor to the played-back take):

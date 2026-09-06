@@ -55,7 +55,7 @@ const cache = new Map<string, ReaderCacheEntry>();
  */
 function releaseDoc(id: string): void {
   const entry = cache.get(id);
-  if (!entry) return;
+  if (!entry || entry.docReleased) return; // already handed back — don't destroy it twice
   // Best-effort: a doc torn down mid-render throws, and a failed destroy must not wedge close.
   try {
     void entry.doc.loadingTask.destroy();
@@ -65,9 +65,29 @@ function releaseDoc(id: string): void {
   entry.docReleased = true;
 }
 
+/**
+ * How many CLOSED scans keep their page snapshots.
+ *
+ * Keeping them is what makes reopening instant, but the entry survives the close, so a session
+ * spent dipping in and out of a shelf kept every scan's ~19MB of JPEGs with nothing able to free
+ * them — the same unbounded accumulation the doc release exists to prevent, one tier down. Two
+ * covers what a reader actually does (close, glance at something else, reopen); older ones go.
+ */
+const MAX_RELEASED = 2;
+
+/** Ids of closed scans still holding snapshots, most-recently-closed last. */
+const released: string[] = [];
+
+/** Forget a scan's place in the released list — it is being reopened or destroyed. */
+function unnote(id: string): void {
+  const at = released.indexOf(id);
+  if (at !== -1) released.splice(at, 1);
+}
+
 /** Drop an entry ENTIRELY — doc and snapshots. Only for switching to a different scan, where
  *  keeping the old one's pixels would grow without bound across a browsing session. */
 function destroyEntry(id: string): void {
+  unnote(id);
   const entry = cache.get(id);
   if (!entry) return;
   releaseDoc(id);
@@ -92,6 +112,7 @@ export const putReaderDoc = (id: string, doc: PdfDoc, numPages: number): ReaderC
   // goes entirely.
   const reopened = !!existing && existing.docReleased;
   if (existing && !reopened && existing.doc !== doc) destroyEntry(id);
+  unnote(id); // open again — it is no longer one of the closed scans holding snapshots
   const entry: ReaderCacheEntry = {
     doc,
     numPages,
@@ -138,7 +159,13 @@ export const useReaderSession = create<ReaderSessionState>((set, get) => ({
     const prev = get().open;
     // Hand back the doc (the memory that matters) but KEEP the page snapshots, so reopening this
     // scan paints instantly instead of re-decoding from blank. See `releaseDoc`.
-    if (prev) releaseDoc(prev.id);
+    if (prev) {
+      releaseDoc(prev.id);
+      unnote(prev.id); // closing the same scan twice must not spend two slots
+      released.push(prev.id);
+      // Retire the ones nobody is coming back to, oldest first.
+      while (released.length > MAX_RELEASED) destroyEntry(released[0]);
+    }
     set({ open: null });
   },
 }));

@@ -110,6 +110,24 @@ describe("mergeDocs — determinism", () => {
     expect(mergeDocs(doc([newer]), doc([older])).marks[0]).toEqual(newer);
   });
 
+  it("prefers the edited copy over the untouched one drawn at the same moment", () => {
+    // An in-place edit leaves `at` alone on purpose — it is the paint order — so without
+    // `editedAt` this pair falls to the arbitrary tie-break and the edit is thrown away on
+    // BOTH devices. The stamp is what makes the edit win instead.
+    const untouched: StampMark = { ...stamp("a", 5), symbol: "bowUp" };
+    const edited: StampMark = { ...stamp("a", 5), symbol: "bowDown", editedAt: 9 };
+    expect(mergeDocs(doc([untouched]), doc([edited])).marks[0]).toEqual(edited);
+    expect(mergeDocs(doc([edited]), doc([untouched])).marks[0]).toEqual(edited);
+  });
+
+  it("keeps an edited mark where it was drawn, not where it was edited", () => {
+    // The reason `editedAt` is a second field: bumping `at` would lift the edited stroke
+    // above the tape drawn over it on every device that merged the change.
+    const edited: StampMark = { ...stamp("early", 100), editedAt: 900 };
+    const merged = mergeDocs(doc([edited]), doc([stamp("late", 300)]));
+    expect(ids(merged)).toEqual(["early", "late"]);
+  });
+
   it("converges: both devices reach the same document from the same pair", () => {
     const local = removeMark(doc([stamp("a", 1), stamp("b", 2)]), "b");
     const remote = doc([stamp("b", 2), stamp("c", 3)]);

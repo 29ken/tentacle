@@ -58,17 +58,29 @@ function byDrawOrder(a: Mark, b: Mark): number {
 }
 
 /**
+ * When a version of a mark last CHANGED — its edit stamp if it has one, else the moment it
+ * was drawn. Not `at` alone: an in-place edit deliberately leaves `at` where it is (paint
+ * order is semantic, see `byDrawOrder`), so `at` cannot tell an edited copy from the
+ * original it replaced.
+ */
+function changedAt(m: Mark): number {
+  const at = typeof m.at === "number" && Number.isFinite(m.at) ? m.at : 0;
+  const edited = typeof m.editedAt === "number" && Number.isFinite(m.editedAt) ? m.editedAt : 0;
+  return Math.max(at, edited);
+}
+
+/**
  * Pick between two versions of the SAME mark id.
  *
  * Divergence here is rare — an id is minted once, so this only happens when both devices
- * edited the same mark (dragging a stamp, retyping a text mark). Newer `at` wins; when
- * that ties, the greater serialization wins. The second rule looks arbitrary because it
- * is: its only job is to be the SAME arbitrary choice on both devices, which "prefer
- * local" would not be.
+ * edited the same mark (dragging a stamp, retyping a text mark, re-anchoring it in the
+ * size-unlock migration). The one changed most recently wins; when that ties, the greater
+ * serialization wins. The second rule looks arbitrary because it is: its only job is to be
+ * the SAME arbitrary choice on both devices, which "prefer local" would not be.
  */
 function pickMark(a: Mark, b: Mark): Mark {
-  const aAt = typeof a.at === "number" && Number.isFinite(a.at) ? a.at : 0;
-  const bAt = typeof b.at === "number" && Number.isFinite(b.at) ? b.at : 0;
+  const aAt = changedAt(a);
+  const bAt = changedAt(b);
   if (aAt !== bAt) return aAt > bAt ? a : b;
   if (a === b) return a;
   const aj = JSON.stringify(a);

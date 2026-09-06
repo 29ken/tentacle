@@ -43,6 +43,7 @@ export const MASK_TOL_CENTS = 25;
 let scratchRe: Float64Array | null = null;
 let scratchIm: Float64Array | null = null;
 let scratchMag: Float64Array | null = null;
+let scratchSort: Float64Array | null = null;
 
 /** In-place iterative radix-2 Cooley–Tukey FFT (length must be a power of two). */
 function fft(re: Float64Array, im: Float64Array): void {
@@ -81,10 +82,15 @@ function fft(re: Float64Array, im: Float64Array): void {
   }
 }
 
-/** Median of the first `len` entries (used as a robust noise floor). Sorts a copy. */
+/** Median of the first `len` entries (used as a robust noise floor). Sorts a copy in
+ *  reused scratch: this runs once per analysis hop on the main thread, and copying into
+ *  a plain array (2049 boxed numbers) to sort with a comparator was the one allocation
+ *  left on that path. A typed array's own sort is numeric, so no comparator is needed. */
 function median(arr: Float64Array, len: number): number {
-  const copy = Array.prototype.slice.call(arr, 0, len) as number[];
-  copy.sort((a, b) => a - b);
+  if (!scratchSort || scratchSort.length !== len) scratchSort = new Float64Array(len);
+  const copy = scratchSort;
+  copy.set(arr.subarray(0, len));
+  copy.sort();
   return copy[len >> 1];
 }
 

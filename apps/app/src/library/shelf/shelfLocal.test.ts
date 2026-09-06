@@ -14,7 +14,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { useDocTitles } from "../../state/useDocTitles.ts";
 import { FUNDAMENTALS_FOLDER_ID, useLibraryFolders } from "../../state/useLibraryFolders.ts";
 import { useGeneratedSheets } from "../generatedSheets.ts";
-import { emptyShelf, type ShelfDoc } from "./shelfDoc.ts";
+import { emptyShelf, parseShelf, serializeShelf, type ShelfDoc } from "./shelfDoc.ts";
 import { applyShelf, localShelf } from "./shelfLocal.ts";
 import { mergeShelf, shelfSignature } from "./shelfMerge.ts";
 
@@ -116,6 +116,16 @@ describe("localShelf / applyShelf", () => {
     expect(read.at.folders.bach).toBe(200);
     expect(read.at.folders.sonatas).toBe(210);
     expect(read.gone.folders).toEqual(doc.gone.folders);
+  });
+
+  it("keeps a re-saved sheet's stamp across the wire", () => {
+    const doc = full();
+    // What comes back from the account is the document as PARSED, not the one this process
+    // built. A `updatedAt` lost in `normalizeShelf` reads as a sheet nobody ever re-saved,
+    // so this device then advertises a stamp older than the copy it just beat and the next
+    // merge hands the stale sheet back.
+    applyShelf(parseShelf(serializeShelf(doc)));
+    expect(localShelf().at.sheets).toEqual(doc.at.sheets);
   });
 
   it("settles: applying a merge leaves nothing more to say", () => {

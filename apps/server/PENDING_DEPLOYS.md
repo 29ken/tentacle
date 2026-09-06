@@ -230,6 +230,18 @@ these five are what a deploy would actually change.
       `GET /v1/scores/<piece with a trill>/notes?ornaments=true` still spells the
       trill out, and a crafted score with a giant-duration trill returns 400
       ("couldn't read that score") fast instead of spiking memory.
+- [ ] **Per-note confidence measured against the raw reading** (branch `karaoke`,
+      commit "karaoke: score confidence against the raw reading", 2026-08-25 audit
+      P092) — API image only, no stack or migration. `confidence` in the deep report
+      is frame-to-frame pitch agreement, but it was measured against the
+      octave-SNAPPED reading while the frames are raw — so a note cleanly played a
+      whole octave off had every frame 1200c from the reference and reported ~0
+      confidence, on exactly the note the annotated sheet flags as `octave_off`.
+      Display-only; grades, scores and the octave flag are unchanged.
+      *Verify:* `GET /v1/health` sha matches this commit or later; `POST /v1/analyze`
+      with a take played an octave off a held note → that note keeps `octave_off: ±1`
+      and `grade: "green"` as today, but `confidence` now reads near 1.0 (was ~0.0);
+      an in-tune take's confidences are unchanged.
 
 - [ ] **Imported scores get a note timeline** (branch `library`, commit
       "library: serve notes for a score kept off disk", 2026-09-05 audit N079) — API
@@ -310,6 +322,43 @@ these five are what a deploy would actually change.
       *Verify:* `/v1/health` sha is this commit or later and still answers **200**
       through the tunnel (that alone proves the sidecar's hop is still trusted); the
       app's own behaviour is unchanged.
+
+- [ ] **Migration `0010_catchup.sql`** (branch `infra`, commit "infra: add 0010_catchup
+      for the schema only init_db had", 2026-09-06) — **DB migration; no stack, and the
+      image change beside it is a test only.** Twelve tables (classwork topics + posts,
+      assignment pieces/runs/recordings/attachments/practice/comments, the notification
+      inbox, push device tokens, the planner's calendar, student rebuild jobs) and four
+      columns (`users.school_consent_at`, `practice_state.version`,
+      `assignments.topic_id`, `assignments.needs_recording`) had only ever landed in the
+      sections' `init_db`, never in a numbered file — so `migrate up` on an empty
+      database produced a schema the app does **not** have, and anything built from
+      migrations alone (a restore rehearsal, a second region) came up missing class
+      pages and notifications. On the live database this is a **no-op**: the auto-init
+      built all of it long ago and every statement is `IF NOT EXISTS`. Verified locally
+      both ways on Postgres 18 — applied to a migrations-only database it reproduces the
+      init_db schema exactly (only `schema_migrations` and the two vestigial
+      `lesson_jobs` columns differ, both explained in the file's header), and applied
+      twice to an init_db-built schema it changes nothing.
+      *Verify:* `DATABASE_URL=<prod, from SSM> python -m app.migrate status` lists
+      `0010_catchup` as **applied** and nothing else pending; `SELECT count(*) FROM
+      notifications;` still answers (nothing was dropped or recreated).
+- [ ] **Server dependencies pinned to exact versions** (branch `infra`, commit
+      "infra: pin the server dependencies to exact versions", 2026-09-06) — API image
+      only, no stack or migration, but the next `./deploy.sh` **rebuilds the heavy pip
+      layer** (`COPY requirements.txt` busts its cache), so allow the extra time on a
+      home connection. `requirements.txt` carried `>=` floors, so the image resolved
+      fresh at build time while CI reused a venv keyed on that file's hash — production
+      ran a dependency set CI had never executed. Resolving the old and new files side
+      by side for cp311 says what that was worth: an image built today would have
+      installed **anthropic 1.4.0**, a major version, where every test runs against
+      0.109.2 (`>=0.69` had no ceiling), plus cryptography 50.0.1 for 49.0.0 and
+      psycopg 3.3.5 for 3.3.4. The pins are the versions the suite passes on; no route
+      behaviour changes.
+      *Verify:* `GET /v1/health` sha matches this commit or later — the pins change what
+      a rebuild installs, not any response — then `POST /v1/analyze` with a short take
+      still scores (numpy/librosa/soundfile), and, if the LLM keys are set, a
+      `POST /v1/lessons/process` submission still returns a summary (the anthropic pin is
+      what keeps that path off an untested major).
 
 - [ ] **Lesson job errors stop echoing raw exception text** (branch `studio`,
       commit "studio: stop lesson errors echoing raw exceptions", 2026-09-05 audit)
@@ -392,42 +441,26 @@ these five are what a deploy would actually change.
       *Verify:* a signed-in `GET /v1/student/skills/intonation/history` returns the
       same `points` array as today, and `.../shifting/history` (a skill with no
       observations) returns `{"skill_id":"shifting","points":[]}`.
-- [ ] **Migration `0010_catchup.sql`** (branch `infra`, commit "infra: add 0010_catchup
-      for the schema only init_db had", 2026-09-06) — **DB migration; no stack, and the
-      image change beside it is a test only.** Twelve tables (classwork topics + posts,
-      assignment pieces/runs/recordings/attachments/practice/comments, the notification
-      inbox, push device tokens, the planner's calendar, student rebuild jobs) and four
-      columns (`users.school_consent_at`, `practice_state.version`,
-      `assignments.topic_id`, `assignments.needs_recording`) had only ever landed in the
-      sections' `init_db`, never in a numbered file — so `migrate up` on an empty
-      database produced a schema the app does **not** have, and anything built from
-      migrations alone (a restore rehearsal, a second region) came up missing class
-      pages and notifications. On the live database this is a **no-op**: the auto-init
-      built all of it long ago and every statement is `IF NOT EXISTS`. Verified locally
-      both ways on Postgres 18 — applied to a migrations-only database it reproduces the
-      init_db schema exactly (only `schema_migrations` and the two vestigial
-      `lesson_jobs` columns differ, both explained in the file's header), and applied
-      twice to an init_db-built schema it changes nothing.
-      *Verify:* `DATABASE_URL=<prod, from SSM> python -m app.migrate status` lists
-      `0010_catchup` as **applied** and nothing else pending; `SELECT count(*) FROM
-      notifications;` still answers (nothing was dropped or recreated).
-- [ ] **Server dependencies pinned to exact versions** (branch `infra`, commit
-      "infra: pin the server dependencies to exact versions", 2026-09-06) — API image
-      only, no stack or migration, but the next `./deploy.sh` **rebuilds the heavy pip
-      layer** (`COPY requirements.txt` busts its cache), so allow the extra time on a
-      home connection. `requirements.txt` carried `>=` floors, so the image resolved
-      fresh at build time while CI reused a venv keyed on that file's hash — production
-      ran a dependency set CI had never executed. Resolving the old and new files side
-      by side for cp311 says what that was worth: an image built today would have
-      installed **anthropic 1.4.0**, a major version, where every test runs against
-      0.109.2 (`>=0.69` had no ceiling), plus cryptography 50.0.1 for 49.0.0 and
-      psycopg 3.3.5 for 3.3.4. The pins are the versions the suite passes on; no route
-      behaviour changes.
-      *Verify:* `GET /v1/health` sha matches this commit or later — the pins change what
-      a rebuild installs, not any response — then `POST /v1/analyze` with a short take
-      still scores (numpy/librosa/soundfile), and, if the LLM keys are set, a
-      `POST /v1/lessons/process` submission still returns a summary (the anthropic pin is
-      what keeps that path off an untested major).
+
+- [ ] **Library reads get a per-IP budget** (branch `library`, 2026-09-04 audit N001
+      remainder) — API image only, no stack or migration. `GET /library/search`,
+      `/library/{source}/{id}/musicxml` and `/library/{source}/{id}/notes` take no
+      auth and do real work per request (an FTS query with a relevance-loosening
+      loop, an .mxl inflate, a music21 parse) and had no rate limit at all — only
+      `/analyze` and `/score/notes` were covered. One address could hold the whole
+      0.5 vCPU task. The limiter moved out of `main.py` into `app/ratelimit.py` (a
+      leaf module, so the library router can use it without an import cycle) and the
+      three routes now share a two-window per-IP budget: **240/min** burst and
+      **1800/h** sustained, sized for a classroom behind one school NAT (~30 pupils),
+      not for one player. `/analyze` keeps its own stricter 60/h. The cheap lookups
+      (`/library/sources`, `/library/{source}/{id}`, `/library/work-movements`) are
+      not budgeted. Env overrides: `TENTACLE_LIBRARY_BURST_PER_MIN`,
+      `TENTACLE_LIBRARY_MAX_PER_HOUR` (0 disables a window).
+      *Verify:* `GET /v1/health` sha matches this commit or later; a normal
+      `GET /v1/library/search?q=bach` is still **200** with the same body, and its
+      response to the 241st request in one minute from one address is **429** with a
+      `Retry-After` header. `POST /v1/analyze` past 60/h from one address is still
+      **429** (unchanged).
 
 ### Can't tell from git — confirm, don't guess
 
@@ -549,8 +582,9 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       the `infra` branch; see DEPLOY.md's env table). **Until that token is set the
       queue answers 404 and only the teacher notification is live** — set it, or
       accept that reports about accounts outside a classroom still reach nobody.
-      Note: `content_filter`'s `blocklist.txt` is still the 18-line starter set it
-      says it is; curating it is a separate, unshipped piece of work.
+      Note: `content_filter`'s `blocklist.txt` was still the 18-line starter set it
+      said it was; it has since been replaced (see the blocklist entry at the end of
+      this queue), which ships in the same image.
       *Verify:* `curl -s -o /dev/null -w '%{http_code}' https://api.jointentacle.com/v1/community/reports`
       → **404** on the new image with no token (was **405**, the POST-only route), and
       **401** once the token is set; with the header it returns `{"reports":[...]}`.
@@ -563,8 +597,8 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       `PATCH /community/me` (name + bio) and the display name a user TYPES at sign-up
       (`/register` and `/oauth/firebase`) go through it; a name supplied by the
       identity provider deliberately does not, so a real name can't lock anyone out
-      of sign-in. Same starter `blocklist.txt` as before — still 18 words, still
-      uncurated.
+      of sign-in. The starter `blocklist.txt` this filtered against has since been
+      replaced (see the blocklist entry at the end of this queue).
       *Verify:* a signed-in `PATCH /v1/community/me` with `{"bio":"sh1t at scales"}`
       → **400** "that bio contains language that isn't allowed in the community";
       `{"bio":"violinist"}` → **200** with the bio set.
@@ -592,6 +626,245 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       *Verify:* `curl -s https://api.jointentacle.com/v1/health` sha is this commit or
       later; then delete a throwaway Firebase-signed-in test account and confirm it is
       gone from the Firebase console's Authentication → Users list (it used to remain).
+
+- [ ] **A school-consented student can reply in their own feedback thread** (branch
+      `community`, commit "community: let a school-consented student reply",
+      2026-09-04 audit N072) — API image only, no stack or migration. `POST
+      /classrooms/{c}/assignments/{a}/comments` depended on `consented_user` — a
+      PARENT's consent — while turn-in, done, runs and practice on the same
+      assignment all use `classroom_user`. So the one population the school-consent
+      route exists for, a class of under-13s their teacher approved, got 403 with
+      `X-Consent-Required: parental_consent_required` when answering their own
+      teacher: the private feedback loop ran one way only. Now `classroom_user`,
+      which `classroom_user`'s own docstring already listed this route under.
+      *Verify:* as an under-13 approved into a class, POST a comment on your own
+      assignment → **200** (was **403**); a `pending` account in no class still 403.
+
+- [ ] **Only a teacher account can grant school consent** (branch `community`,
+      commit "community: need a teacher account to approve a student", 2026-09-04
+      audit N074) — API image only, no stack or migration. Approving a join request
+      is THE school-consent act: it stamps `users.school_consent_at`, permanently,
+      and that unlocks classwork and the student model for the child in every class.
+      `approve_member` gated on `_require_teacher` alone, i.e. the teacher ROLE in
+      that class — so a co-teacher, who is whoever the owner promoted and may be a
+      'student' account with `consent_status='pending'` (a child), could consent on
+      another parent's behalf. It now also requires the approver's ACCOUNT role to be
+      `teacher` with `consent_status='granted'`. Promotion to co-teacher is unchanged.
+      *Verify:* promote a student-account member to co-teacher, then POST
+      `/classrooms/{c}/members/{u}/approve` as them → **403** "only a teacher account
+      can approve a student — ask the class owner"; the owner's approve still **200**.
+
+- [ ] **The multipart turn-in's numbers are bounded** (branch `community`, commit
+      "community: bound the turn-in's numeric form fields", 2026-09-04 audit N073) —
+      API image only, no stack or migration. `POST
+      /classrooms/{c}/assignments/{a}/submissions` took `duration_s`, `notes_hit` and
+      `notes_total` as bare `Form(None)`, while the JSON twin of the same columns
+      (`AssignmentRunIn`) has always had `ge`/`le`. So any student could turn in
+      `duration_s=inf`, get a 200, and make every teacher's `GET .../progress` 500 for
+      ever — `ValueError: Out of range float values are not JSON compliant` out of
+      JSONResponse — with no route to delete a single take. The form now carries the
+      same bounds (and `max_length` on the two piece strings).
+      **This does not repair a row already stored.** If any live class has a poisoned
+      take, find it with `SELECT id, assignment_id, user_id, duration_s FROM
+      assignment_runs WHERE duration_s <> duration_s OR duration_s > 36000` and null
+      the column.
+      *Verify:* POST a take with `duration_s=inf` → **422** (was **200**), and that
+      assignment's `/progress` still **200**.
+
+- [ ] **Leaving or being removed takes the recordings with it** (branch `community`,
+      commit "community: drop a leaver's recordings from the class", 2026-09-04 audit
+      N144) — API image only, no stack or migration. `POST /classrooms/{c}/leave` and
+      `POST /classrooms/{c}/members/{u}/deny` deleted only the `classroom_members`
+      row. Nothing on the assignment tables keys off membership, so a child's
+      turned-in audio stayed in a class they are no longer in: unreachable to them,
+      still playable by the teacher through
+      `GET .../submissions/{run_id}/audio`, and with no DELETE route for a submission
+      anywhere in the API. Both handlers now drop that student's
+      `assignment_recordings` for the class in the same transaction — the same trade
+      the MAX_SUBMISSIONS_KEPT cap already makes, so scores, comments and practice
+      (the teacher's record) are untouched. **Destructive on the departing student's
+      audio only**, and only from the moment it is live.
+      *Verify:* turn in a take as a student, leave the class, then
+      `GET .../submissions/{run_id}/audio` as the teacher → **404** (was **200**);
+      the same class's `/grades` still shows the score.
+
+- [ ] **The last three open/over-broad community reads are closed** (branch
+      `community`, commit "community: close the last open community reads",
+      2026-09-04 audit N075/N077, N145, N146) — API image only, no stack or
+      migration. Commit 5d6835fd made profiles, search and the boards sign-in-only;
+      three reads it did not reach:
+      (a) `GET /community/users/{u}/repertoire` had **no auth dependency at all** —
+      the pieces a named child is practising, with the client-supplied
+      `musicxml_url`s, served to the open internet, and 404-for-an-unknown-handle
+      made it a username oracle. Now `Depends(current_user)`, like `get_profile`.
+      (b) `GET /community/users?q=` did not escape LIKE wildcards, so `q=%` returned
+      the first 50 age-gated accounts ordered by username — the directory the
+      route's own docstring exists to forbid. `%`/`_`/`\` are now escaped with
+      `ESCAPE '\'`.
+      (c) `GET /community/studios/live` was anonymous and ran 1-2 extra queries per
+      live room on a POOL_MAX=6 pool. Now `Depends(current_user)` (the app only ever
+      calls it with a token, and behind a disabled flag). **The per-row query
+      fan-out is NOT fixed** — batching it is still open.
+      *Verify:* unauthenticated `GET /v1/community/users/anna/repertoire` → **401**
+      (was 200 or 404); signed-in `GET /v1/community/users?q=%25` → `{"users":[]}`;
+      unauthenticated `GET /v1/community/studios/live` → **401**.
+
+- [ ] **The sign-up brake is charged to sign-ups, not sign-ins** (branch `community`,
+      commit "community: charge the sign-up brake to sign-ups", 2026-09-04 audit
+      N078) — API image only, no stack or migration. `/oauth/firebase` and
+      `/oauth/google` both `_rate_record`ed register's 20/hour per-IP budget on
+      **every** call, returning users included. `/oauth/firebase` is the only sign-in
+      path once `TENTACLE_FIREBASE_PROJECT_ID` is set (`/register` is closed), and a
+      school is one egress IP — so on the brief's primary deployment, shared iPads
+      behind a NAT, the 21st student to sign in within the hour got `429 too many
+      attempts — wait a bit and try again` with a Retry-After of up to an hour and
+      nothing to tell the teacher why. The `_rate_check` still runs on every call;
+      the record now happens only on the new-account branch, or when the token fails
+      to verify (so junk still can't be hammered for free).
+      *Verify:* sign the same returning account in 25× from one IP → all **200** (the
+      21st used to be **429**); 25 junk `id_token`s from one IP still ends in **429**.
+      `TENTACLE_REGISTER_MAX` / `TENTACLE_REGISTER_WINDOW_S` still tune the budget.
+- [ ] **Deep report: grade timing against the click, and say which way you leant**
+      (branch `karaoke`, commit "karaoke: grade timing against the click the take was
+      played to", 2026-09-06) — API image only. Ken's ruling on the two-definitions
+      split: the deep report and the on-screen score must answer the same question.
+      New optional form field on `POST /v1/analyze`, **`click_bpm`** — the metronome
+      tempo a live take was clocked at, which the app could not previously tell the
+      server at all (PlayAlong's tempo is a slider that overrides the score's own
+      marking). When present, per-note `timing_ms_off` is measured against that grid
+      instead of the tempo fitted to the take; the fitted tempo still sizes the search
+      windows. Absent — every upload, and any older client — grades exactly as today,
+      so this is self-resolving across the deploy gap. Adds `timing_bpm` to the report
+      (the grid timing was measured against) and `analysis.timing_tendency_ms` (signed
+      mean ms off the beat), which turns the rhythm cue from "practise with the
+      metronome" into "you ran ahead of the beat (~130 ms early) — listen to the
+      metronome rather than leading it".
+      *Verify:* `POST /v1/analyze` with a live take + `click_bpm=<the run's tempo>` →
+      `timing_bpm` equals it, and a take played evenly but faster than the click has
+      NEGATIVE `timing_ms_off` growing through the piece. The SAME take posted without
+      `click_bpm` returns `timing_bpm == tempo_bpm` and today's timings — that pair is
+      the whole check. `analysis.timing_tendency_ms` is present and signed.
+
+- [ ] **Auth brakes count the attempt they admit** (branch `community`, commit
+      "community: reserve the rate-limit slot up front", 2026-08-25 audit P042) —
+      API image only, no stack or migration. The guessing brakes checked the cap
+      and recorded the attempt in two separate lock acquisitions, so N concurrent
+      requests all read the same under-the-cap count before any of them recorded:
+      a burst bought one guess per request instead of eight in total, on login,
+      verify-email and class-code join. `_rate_reserve` now does both under one
+      lock and a correct password/code/code-hit refunds its slot, so a legitimate
+      caller is still never charged. No API change.
+      *Verify:* 200 parallel `POST /v1/community/login` with a wrong password for
+      one username → at most `TENTACLE_LOGIN_MAX_FAILS` (8) come back **401** and
+      the rest **429** (was: all 200 of them 401); the right password then still
+      signs in once the window passes, and a first correct password never counts.
+
+- [ ] **A block closes the studio too** (branch `community`, commit "community:
+      shut a blocked visitor out of the studio", 2026-08-25 audit P078) — API image
+      only, no stack or migration. `_can_view_studio` returned True for
+      `visibility='public'` without consulting the block list, so someone you had
+      blocked could still browse to your room in `/studios/live`, join it, sit on
+      the roster and post comments — the one surface where a block was not
+      symmetric. The check now runs before visibility, so it closes the public room
+      in both directions; `friends`/`private` rooms are unaffected.
+      *Verify:* with anna blocking ben, a signed-in `POST
+      /v1/community/studios/anna/join` as ben → **403** (today: 200 while anna's
+      room is public), `GET /v1/community/studios/live` as ben omits anna, and
+      after `DELETE /v1/community/users/ben/block` the join is **200** again.
+
+- [ ] **Moderation gate reaches the surfaces that are on** (branch `community`,
+      commit "community: filter studio and classroom text too", 2026-08-25 audit
+      P028) — API image only, no stack or migration. `content_filter.assert_clean`
+      guarded only the post caption and post comment — both behind the
+      off-by-default feed — so the free text that ships enabled went in unfiltered:
+      studio room comments, class Stream announcements and the assignment feedback
+      thread. All three now go through the same gate (400 with the usual message).
+      *Verify:* signed in, `POST /v1/community/studios/<a live owner>/comments` with
+      a blocklisted word → **400** "contains language that isn't allowed" (today:
+      200); an ordinary comment is still **200**, and the same for
+      `POST /v1/community/classrooms/{id}/posts` and
+      `POST /v1/community/classrooms/{id}/assignments/{aid}/comments`.
+
+- [ ] **Part download quotes the stored filename** (branch `community`, commit
+      "community: quote the part's filename in the header", 2026-08-25 audit P088)
+      — API image only, no stack or migration. The attachment download
+      interpolated `assignment_attachments.filename` straight into
+      `Content-Disposition` and the upload only stripped/truncated it, so a name
+      carrying a `"` or a control character could close the quoted parameter and
+      have the rest read as more header. The header is now built from a scrubbed
+      ASCII fallback plus the RFC 5987 `filename*` form (existing rows included).
+      *Verify:* `GET /v1/community/classrooms/{id}/assignments/{aid}/attachment` as
+      a class member → `Content-Disposition: inline; filename="<name>";
+      filename*=UTF-8''<name>` and the PDF still opens; an ordinary name is
+      unchanged from today's.
+
+- [ ] **Device tokens must be APNs-shaped** (branch `community`, commit
+      "community: require a real shape for a device token", 2026-08-25 audit P089)
+      — API image only, no stack or migration. `POST /community/push/register`
+      accepted any 8-512 character string and `push._send_batch` interpolates it
+      into the APNs request path, so a stored token carrying `/`, `?` or `..` was a
+      caller-chosen URL against Apple's host. Registration now requires 64-200 hex
+      characters (what iOS actually hands over) and the send skips any legacy row
+      that doesn't match, rather than requesting it.
+      *Verify:* signed in, `POST /v1/community/push/register` with
+      `{"token":"../../x"}` → **422** (today: 200 and the row is stored); the real
+      app's 64-hex token still registers **200** and push still arrives.
+
+- [ ] **A new assignment comes back with its own id** (branch `community`, commit
+      "community: echo the new assignment's id", 2026-08-25 audit P053) — API image
+      only, no stack or migration. `POST /classrooms/{id}/assignments` answered with
+      the whole class and nothing to say which row it had just written, so the app
+      attached a PDF part to `assignments[0]` — "the newest one" — which is another
+      teacher's assignment as soon as two are posted at the same moment. The
+      response now carries `assignment_id` alongside the class; the client falls
+      back to the old guess against an older server, so this is additive.
+      *Verify:* `POST /v1/community/classrooms/{id}/assignments` as the teacher →
+      the body has an `assignment_id` matching the new row in `assignments[]` (and
+      not the classroom's own `id`); posting two in a row gives two different ones.
+- [ ] **Community: a real blocklist behind `content_filter`** (branch `community`,
+      commit "community: replace the starter word blocklist", 2026-09-06) — API image
+      only, no stack or migration. `blocklist.txt` was the 18-word starter set the file
+      itself said to replace before real scale: on a child-facing classroom feed it
+      caught almost no racial, homophobic, transphobic or ableist slur and nothing
+      sexual. It is now ~330 terms — the single-word entries of the MIT-licensed
+      LDNOOBW `en` list, minus a documented set of removals that are ordinary words in
+      a music app (`cum` — "Cum Sancto Spiritu"; `fingering`; `scat`; `negro`, as in
+      "Negro spirituals"; `hooker`; `hardcore`; `wop`, since doo-wop tokenizes to
+      doo + wop), plus the slurs and inflections that list omits. The matcher is
+      untouched — still whole-word after leet/repeat normalization, so "classical" and
+      "Scunthorpe" still pass — and the same gate covers display name, bio, caption and
+      comment.
+      *Verify:* on a scratch account, `PATCH /v1/community/me` with
+      `{"bio":"you are a retard"}` → **400** "that bio contains language that isn't
+      allowed" (today **200** — the term is not in the starter list), and
+      `{"bio":"scat singing over the changes"}` → **200** with the bio set (the
+      curation must not swallow music vocabulary).
+
+- [ ] **Community: the data export matches what deletion erases** (branch `community`,
+      commit "community: export what the erase destroys", 2026-09-06) — API image
+      only, no stack or migration. `GET /community/me/export` returned 13 collections
+      from the community DB while `DELETE /community/me` empties five databases: a
+      player who asked for a copy of their data got their feed and none of their
+      classwork, practice model, lesson transcripts, annotations or scans, and a
+      player who asked for erasure lost all of it. The bundle now also carries the
+      classroom half (memberships, classes owned, class posts, assignments authored,
+      done/practice/runs/recordings/feedback thread), studios and presence, the
+      notification inbox, sessions and devices by timestamp, the reporter's own note
+      on reports they filed, and the four side stores (student model, analytics,
+      lesson jobs, library marks/shelf/scans/imports). Recordings, PDFs, MusicXML,
+      annotation docs and practice-session payloads are listed with size + a
+      `download` path, not inlined; every collection is capped at 5,000 rows with
+      whatever was cut named in `truncated`. Credentials and other people's text stay
+      out — the bundle's own `notes` says so. Read-only: no schema or write path moved.
+      *Verify:* a signed-in `GET /v1/community/me/export` → 200 with top-level
+      `notes`, `truncated`, `student_model`, `analytics_events`, `lessons`, `library`,
+      `notifications`, `assignment_runs` and `classroom_memberships` keys (today: none
+      of them), `profile` still without `pass_hash`/`pass_salt`, and every
+      `assignment_recordings[]` entry carrying `download` and no `audio`.
+      Note: this reads the student/analytics/lessons/library databases on their own
+      connections. On a deployment where one is unconfigured the endpoint still
+      answers 200 with that section empty, and logs one exception per call — the same
+      behaviour account deletion already has.
 
 ## Keeping this file honest (both Claudes, both humans)
 

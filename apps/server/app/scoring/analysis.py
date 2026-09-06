@@ -75,6 +75,11 @@ SUSTAINED_MS = 500.0
 TENDENCY_FLAG_CENTS = 7.0
 # Within-note wobble above this reads as an unsteady pitch centre.
 STEADY_FLAG_CENTS = 20.0
+# Mean ms off the beat beyond which a take reads as rushing / dragging rather than
+# merely scattered. Mirrors the client's summary.ts TIMING_LEAN_MS — the two describe
+# the same take and must not disagree about which way it leant.
+TIMING_LEAN_MS = 30.0
+MIN_TIMED_NOTES = 4          # fewer than this and a mean lean is noise
 
 # --- Intonation-gesture classifier (scoop / land-then-correct) ----------------
 # Detects HOW the player reached each note's pitch — a coaching cue layered on top
@@ -647,6 +652,11 @@ def build_analysis(report: PerformanceReport, engine: str | None = None) -> Repo
             counts[g] = counts.get(g, 0) + 1
     analysis.gesture_counts = counts or None
 
+    # --- Timing tendency (drives the rhythm cue) ---------------------------
+    offs = [r.timing_ms_off for r in report.notes if r.timing_ms_off is not None]
+    if len(offs) >= MIN_TIMED_NOTES:
+        analysis.timing_tendency_ms = round(sum(offs) / len(offs), 1)
+
     analysis.recommendations = _recommendations(report, analysis)
     return analysis
 
@@ -705,11 +715,29 @@ def _recommendations(report: PerformanceReport, a: ReportAnalysis) -> list[str]:
             f"Narrowing it will keep the pitch centre clearer."
         )
 
+    # Rhythm: say WHICH WAY the take went, not just that it scored low. "Rhythm 70,
+    # practise with the metronome" leaves the player to work out what to change;
+    # rushing and dragging want opposite corrections, and a player who is running
+    # ahead is usually not listening to the click at all — they are leading it.
     if report.rhythm_score is not None and report.rhythm_score < 75.0:
-        recs.append(
-            f"Rhythm came in at {report.rhythm_score:.0f}/100 — practise with the "
-            f"metronome and lock each note's start to the click."
-        )
+        lean = a.timing_tendency_ms
+        if lean is not None and lean <= -TIMING_LEAN_MS:
+            recs.append(
+                f"You ran ahead of the beat (~{abs(lean):.0f} ms early on average). "
+                f"Play it again at the same tempo and listen to the metronome rather "
+                f"than leading it — let each click arrive before you move."
+            )
+        elif lean is not None and lean >= TIMING_LEAN_MS:
+            recs.append(
+                f"You sat behind the beat (~{lean:.0f} ms late on average). Listen to "
+                f"the metronome and start each note ON the click, not just after it."
+            )
+        else:
+            recs.append(
+                f"Rhythm came in at {report.rhythm_score:.0f}/100 — your notes fell "
+                f"either side of the beat rather than leaning one way. Practise with "
+                f"the metronome and lock each note's start to the click."
+            )
 
     missing = sum(1 for r in report.notes if r.grade == "missing" and r.pitch_name != "rest")
     real = max(1, sum(1 for r in report.notes if r.pitch_name != "rest"))

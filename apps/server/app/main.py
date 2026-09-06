@@ -19,7 +19,6 @@ import logging
 import os
 import tempfile
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -31,12 +30,12 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import __version__, scorefile
+from . import __version__, ratelimit, scorefile
 from .bodylimit import BodyLimitMiddleware
 from .idempotency import IdempotencyMiddleware
-from .community.api import _client_ip, router as community_router
+from .community.api import router as community_router
 from .analytics.api import router as analytics_router
-from .student.api import router as student_router
+from .student.api import MAX_SESSION_BYTES, router as student_router
 from .audio.api import router as audio_router
 from .lessons import jobs as lesson_jobs
 from .lessons.api import router as lessons_router
@@ -139,6 +138,13 @@ def _body_limit_for(path: str) -> int:
         mb = MAX_AUDIO_MB + MAX_SCORE_MB + _BODY_SLACK_MB
     elif route in ("/score/notes", "/library/import"):
         mb = MAX_SCORE_MB + _BODY_SLACK_MB
+    elif route == "/student/sessions":
+        # The one JSON route with a cap of its own, so it gets it here in bytes.
+        # Its Content-Length guard (student.api.bounded_body) only sees a DECLARED
+        # length and its model-level cap runs AFTER the body is parsed — which is
+        # the expensive part — so a chunked session body rode the 100 MB global
+        # ceiling and was parsed in full first. This cuts it off as it streams.
+        return MAX_SESSION_BYTES + _BODY_SLACK_MB * 1024 * 1024
     else:
         mb = MAX_BODY_MB
     return mb * 1024 * 1024
@@ -147,60 +153,25 @@ def _body_limit_for(path: str) -> int:
 # unauthenticated until real auth (Firebase) lands, so bound what any single
 # address can burn. Sliding one-hour window; 0 disables (trusted LAN / load
 # tests). Behind a proxy this sees the client IP via --proxy-headers.
-# ponytail: per-process state — right for a single instance; move to an
-# ALB/WAF rate rule or a shared store when scaling past one instance.
+# The counters themselves live in app/ratelimit.py so the library router can
+# share them (it can't import main — main imports it).
 ANALYZE_MAX_PER_HOUR = int(os.environ.get("TENTACLE_ANALYZE_MAX_PER_HOUR", "60"))
 _RATE_WINDOW_S = 3600.0
-# Ceiling on the number of distinct client IPs held at once. Same reasoning (and the
-# same env var) as the community limiter's _RL_MAX_KEYS — see _rate_sweep.
-_RATE_MAX_KEYS = int(os.environ.get("TENTACLE_RL_MAX_KEYS", "10000"))
-_rate_hits: dict[str, list[float]] = {}
-_rate_lock = threading.Lock()
-
-
-def _rate_sweep(now: float) -> None:
-    """Hold _rate_hits to _RATE_MAX_KEYS. Caller must hold _rate_lock.
-
-    Reclaiming only *expired* keys is not a bound: inside a live 1h window nothing is
-    expired, so a spray of distinct source IPs against the unauthenticated /analyze and
-    /score/notes would grow the table without limit AND re-run the O(n) scan on every
-    request while holding _rate_lock — which serialises admission to both endpoints.
-    So: drop the expired keys first, and if that isn't enough, evict the coldest down to
-    a low-water mark (mirrors app/community/_shared.py's _rl_sweep, which has the long
-    version of this note).
-    """
-    if len(_rate_hits) <= _RATE_MAX_KEYS:
-        return
-    for k in [k for k, v in _rate_hits.items() if not v or now - v[-1] >= _RATE_WINDOW_S]:
-        del _rate_hits[k]
-    if len(_rate_hits) <= _RATE_MAX_KEYS:
-        return
-    target = int(_RATE_MAX_KEYS * 0.9)
-    coldest = sorted(_rate_hits, key=lambda k: _rate_hits[k][-1])
-    for k in coldest[: len(_rate_hits) - target]:
-        del _rate_hits[k]
 
 
 def _check_rate_limit(request: Request) -> None:
     """429 when one client IP exceeds the hourly analysis budget."""
     if ANALYZE_MAX_PER_HOUR <= 0:
         return
-    ip = _client_ip(request)  # trusts CF-Connecting-IP, not the spoofable XFF
-    now = time.monotonic()
-    with _rate_lock:
-        hits = [t for t in _rate_hits.get(ip, []) if now - t < _RATE_WINDOW_S]
-        if len(hits) >= ANALYZE_MAX_PER_HOUR:
-            raise HTTPException(
-                status_code=429,
-                detail="Too many analyses from this address — try again later.",
-            )
-        hits.append(now)
-        _rate_hits[ip] = hits
-        _rate_sweep(now)  # keep the table bounded (see _RATE_MAX_KEYS)
-
-
-
-
+    # trusts CF-Connecting-IP, not the spoofable XFF
+    key = f"analyze:{ratelimit.client_ip(request)}"
+    ratelimit.check(
+        key,
+        ANALYZE_MAX_PER_HOUR,
+        _RATE_WINDOW_S,
+        "Too many analyses from this address — try again later.",
+    )
+    ratelimit.record(key, _RATE_WINDOW_S)
 
 
 def _setup_logging() -> None:
@@ -588,6 +559,16 @@ async def analyze(
     # low C (65 Hz) or a double-bass E1 (41 Hz) is trackable — violin/viola (and
     # None/unknown) keep the fast default config, so existing grading is unchanged.
     instrument: str | None = Form(None),
+    # The tempo of the metronome this take was played to, when there was one. A live
+    # play-along run is clocked by the app's own click, and the on-device score grades
+    # every onset against exactly that grid — so the deep report must too, or the two
+    # numbers on the same screen answer different questions (a player who rushes sees
+    # the full report "refine" their score upward). Sent ONLY by the live paths, which
+    # know the tempo they clicked at; PlayAlong's is a slider that overrides the file's
+    # own marking, so the score alone cannot supply it. Absent for a plain upload —
+    # no click was playing, and the score's marking is often a default nobody heard —
+    # and there the fitted tempo still grades, exactly as before.
+    click_bpm: float | None = Form(None, gt=20.0, le=400.0),
 ) -> dict:
     """Score a recording against a score from any source.
 
@@ -603,7 +584,7 @@ async def analyze(
     _check_rate_limit(request)
     return await _run_bounded(lambda: _analyze_impl(
         audio, score_id, score, library_source, library_id, tuning_a, expressive,
-        auto_tempo, lead_ms, graded_notes, pitch_engine, level, instrument,
+        auto_tempo, lead_ms, graded_notes, pitch_engine, level, instrument, click_bpm,
     ))
 
 
@@ -621,6 +602,7 @@ def _analyze_impl(
     pitch_engine: str | None,
     level: str | None,
     instrument: str | None = None,
+    click_bpm: float | None = None,
 ) -> dict:
     """The blocking body of POST /analyze — see analyze() for the parameter docs.
 
@@ -728,12 +710,14 @@ def _analyze_impl(
         report = build_report(
             expected, bpm, points, onsets, tuning_a, expressive,
             chord_analyzer=chord_analyzer, bands=bands_for_level(level),
+            grade_bpm=click_bpm,
         )
         # Playback-cursor anchors: the tempo grading used + where sound starts in
         # the ORIGINAL take (untrimmed — the client plays the whole recording back),
         # so the client can sync a cursor to the played-back audio.
         report.tempo_bpm = round(bpm, 2)
         report.score_bpm = round(score_bpm, 2) if score_bpm else None
+        report.timing_bpm = round(click_bpm or bpm, 2)
         report.audio_offset_ms = round(leading_silence_ms(audio_path), 1)
         # Bad-take detection (clipping/too-quiet/empty) + low-coverage warning, so
         # the app can suggest a re-record instead of trusting a meaningless score.

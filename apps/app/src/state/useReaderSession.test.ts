@@ -20,8 +20,7 @@ const scan = (id: string) => ({ id }) as unknown as Parameters<
 beforeEach(() => {
   // Leave no scan open between cases; closing also releases whatever doc it held.
   useReaderSession.getState().closeReader();
-  releaseReaderDoc("a");
-  releaseReaderDoc("b");
+  for (const id of ["a", "b", "c", "d"]) releaseReaderDoc(id);
 });
 
 describe("closing a scan", () => {
@@ -80,5 +79,40 @@ describe("switching to a different scan", () => {
     // Keeping every browsed scan's pixels would grow without bound across a session.
     expect(a.destroy).toHaveBeenCalledTimes(1);
     expect(getReaderEntry("a")).toBeUndefined();
+  });
+});
+
+describe("closed scans holding snapshots", () => {
+  it("keeps only the last couple, so a browsing session can't stack them up", () => {
+    const docs = ["a", "b", "c", "d"].map((id) => {
+      const d = fakeDoc();
+      putReaderDoc(id, d.doc, 3).rasters.set(1, new Blob());
+      // Each one is opened and closed in turn, the way dipping through a shelf goes.
+      useReaderSession.getState().openReader(scan(id));
+      useReaderSession.getState().closeReader();
+      return d;
+    });
+
+    // The two most recently closed still paint instantly on reopen…
+    expect(getReaderEntry("c")?.rasters.get(1)).toBeInstanceOf(Blob);
+    expect(getReaderEntry("d")?.rasters.get(1)).toBeInstanceOf(Blob);
+    // …the older ones gave their pixels back.
+    expect(getReaderEntry("a")).toBeUndefined();
+    expect(getReaderEntry("b")).toBeUndefined();
+    // Every doc was handed back on its own close; retiring must not destroy twice.
+    for (const d of docs) expect(d.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("closing the same scan twice does not evict the other one", () => {
+    for (const id of ["a", "b"]) {
+      putReaderDoc(id, fakeDoc().doc, 3).rasters.set(1, new Blob());
+      useReaderSession.getState().openReader(scan(id));
+      useReaderSession.getState().closeReader();
+    }
+    useReaderSession.getState().openReader(scan("b"));
+    useReaderSession.getState().closeReader();
+
+    expect(getReaderEntry("a")?.rasters.get(1)).toBeInstanceOf(Blob);
+    expect(getReaderEntry("b")?.rasters.get(1)).toBeInstanceOf(Blob);
   });
 });

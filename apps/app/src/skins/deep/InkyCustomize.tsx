@@ -43,6 +43,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeftIcon } from "../../ui/icons.tsx";
 import { selectionChanged, tapLight } from "../../ui/haptics.ts";
+import { useFocusTrap } from "../../ui/useFocusTrap.ts";
 import { InkyImage, looksFor } from "./InkyHero.tsx";
 import { partKey, pickerOrder, priceOf, useGlimmers } from "./glimmers.ts";
 import { ownedSet, useGacha } from "./gacha.ts";
@@ -345,6 +346,7 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
   const swatch = COLORWAYS.find((c) => c.id === colorway)?.swatch ?? "#23272d";
 
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const backRef = useRef<HTMLButtonElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -371,9 +373,13 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
     backRef.current?.focus();
     return () => prev?.focus();
   }, []);
+  // Moving focus in and putting it back is only two thirds of it: the den behind
+  // is still in the tab order, so Tab walked out of the sheet onto controls no
+  // one can see under it. This keeps the ring inside for as long as it is up.
+  useFocusTrap(rootRef);
 
   return createPortal(
-    <div className="sk-collection ink-cust" role="dialog" aria-modal="true" aria-label="Your Inky">
+    <div className="sk-collection ink-cust" role="dialog" aria-modal="true" aria-label="Your Inky" ref={rootRef}>
       <header className="sk-collection-top">
         <button
           ref={backRef}

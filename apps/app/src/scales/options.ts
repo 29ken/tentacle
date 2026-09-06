@@ -9,6 +9,7 @@
  * one list, and it lives here.
  */
 import { SCALE_TYPES } from "./scales.ts";
+import type { Root } from "./scales.ts";
 import type { DoubleStopInterval, ExerciseFamily, ShiftPattern } from "./exercises.ts";
 
 // Scale/mode types stay grouped for the dropdown's section headings; arpeggios are
@@ -67,4 +68,23 @@ export function baseTypeLabel(family: ExerciseFamily): string {
 /** A valid default base type when switching into a family. */
 export function defaultTypeFor(family: ExerciseFamily): string {
   return family === "arpeggios" ? DEFAULT_ARP_TYPE : DEFAULT_SCALE_TYPE;
+}
+
+// Root pitch class, to pick a musical open-string pedal for string crossing.
+const LETTER_PC: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+function rootPc(root: Root): number {
+  return (((LETTER_PC[root.letter] + root.alter) % 12) + 12) % 12;
+}
+
+/** Default string-crossing pedal: the highest open string that's a tonic or
+ *  dominant of the key (a chord tone), else the 2nd-lowest string. Shared with the
+ *  sheet builder for the same reason the dropdowns above are: the pedal has to be an
+ *  OPEN string or the drill contains no crossing at all, and a second copy of that
+ *  rule was exactly the divergence this file exists to prevent. */
+export function defaultPedal(strings: readonly { midi: number }[], root: Root): number {
+  const pc = rootPc(root);
+  const chordTone = [...strings]
+    .reverse()
+    .find((s) => s.midi % 12 === pc || s.midi % 12 === (pc + 7) % 12);
+  return chordTone?.midi ?? strings[Math.min(1, strings.length - 1)]?.midi ?? 55;
 }

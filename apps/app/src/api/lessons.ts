@@ -172,6 +172,11 @@ export async function processLesson(
       continue; // transient network blip — keep polling until the deadline
     }
     if (status.status === 404) return { ok: false, error: "failed", detail: "lesson job expired" };
+    // A token that expired mid-job never comes back on the next poll: without this
+    // the loop spends the whole 8 minutes issuing rejected requests and then reports
+    // "timed-out", which sends the user to check their connection instead of signing
+    // back in. Anything else (5xx, a proxy hiccup) is worth another try.
+    if (status.status === 401 || status.status === 403) return { ok: false, error: "signed-out" };
     if (!status.ok) continue;
 
     const s = (await status.json()) as {

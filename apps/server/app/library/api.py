@@ -29,7 +29,7 @@ from ..scoring.score_pipeline import (
     parse_score,
     solo_part_index,
 )
-from .. import db_pg, scorefile
+from .. import db_pg, ratelimit, scorefile
 from ..community.api import current_user  # imports are owner-scoped; community owns auth
 from . import catalog, difficulty, marksdb, scanstore, shelfdb, userdb
 from .mxl import read_musicxml
@@ -46,6 +46,50 @@ _MUSICXML_MEDIA = "application/vnd.recordare.musicxml+xml"
 # stall OSMD rendering and aren't sensible play-along material. Direct get-by-id
 # still works. Override with TENTACLE_LIBRARY_MAX_NOTES.
 MAX_NOTES = int(os.environ.get("TENTACLE_LIBRARY_MAX_NOTES", "10000"))
+
+# --- Per-IP budget for the unauthenticated, CPU-bound routes --------------------
+# /search, /{source}/{id}/musicxml and /{source}/{id}/notes take no auth and do real
+# work per request (an FTS query with a relevance-loosening loop; inflating an .mxl;
+# a music21 parse). /analyze already had a budget; these did not, so one address
+# could spend the task's whole 0.5 vCPU on them.
+#
+# Sized for a SCHOOL, not for one player: a class sits behind one NAT, so the key
+# here is a whole classroom, not a pupil. Two windows rather than a flat hourly cap,
+# because the shape of classroom traffic is bursty — "everyone open the Bach" is 30
+# pupils x (musicxml + notes) inside a few seconds, which a flat cap either refuses
+# or has to be set so high it stops being a brake:
+#   * burst  — 240/min, i.e. 8 requests per pupil for a class of 30 in the same
+#              minute. Absorbs a whole class arriving at once.
+#   * hourly — 1800/h, i.e. 60 requests per pupil per hour. A 45-minute lesson of
+#              hard browsing is ~25 requests a pupil (LibrarySearch fires on submit,
+#              on each filter change and on "load more" — a dozen or so — plus two
+#              per score actually opened), so this is ~2.4x the real peak and only a
+#              sustained flood reaches it.
+# Anything past that is not a classroom, and the hourly window is what actually
+# bounds sustained CPU. 0 disables either window (trusted LAN / load tests).
+# ponytail: per-process, per-IP. A distributed flood is the edge's job — this is a
+# brake on amplification from one source, not a DDoS defence.
+LIBRARY_BURST_PER_MIN = int(os.environ.get("TENTACLE_LIBRARY_BURST_PER_MIN", "240"))
+LIBRARY_MAX_PER_HOUR = int(os.environ.get("TENTACLE_LIBRARY_MAX_PER_HOUR", "1800"))
+_BURST_WINDOW_S = 60.0
+_HOUR_WINDOW_S = 3600.0
+_BUSY = "Too many library requests from this address — try again in a moment."
+
+
+def _check_library_budget(request: Request) -> None:
+    """429 when one client IP outruns the library budget (both windows)."""
+    ip = ratelimit.client_ip(request)  # CF-Connecting-IP, not the spoofable XFF
+    windows = (
+        (f"library-burst:{ip}", LIBRARY_BURST_PER_MIN, _BURST_WINDOW_S),
+        (f"library-hour:{ip}", LIBRARY_MAX_PER_HOUR, _HOUR_WINDOW_S),
+    )
+    live = [w for w in windows if w[1] > 0]
+    # Check every window BEFORE recording in any of them, so a request refused by
+    # the hourly ceiling doesn't also burn a burst slot.
+    for key, max_hits, window_s in live:
+        ratelimit.check(key, max_hits, window_s, _BUSY)
+    for key, _max_hits, window_s in live:
+        ratelimit.record(key, window_s)
 
 
 class LibraryScore(BaseModel):
@@ -180,6 +224,7 @@ def list_sources() -> dict:
 
 @router.get("/search", response_model=LibrarySearchResponse)
 def search(
+    request: Request,
     # max_length: the route is unauthenticated, so bound what one GET can hand the
     # tokenizer (catalog._terms caps the word count too). 200 chars is far more
     # than a title + composer needs.
@@ -210,6 +255,7 @@ def search(
         "already determines the format.",
     ),
 ) -> LibrarySearchResponse:
+    _check_library_budget(request)
     if source is not None and source not in REGISTRY:
         raise HTTPException(404, f"unknown library source '{source}'. Have: {list(REGISTRY)}")
 
@@ -932,6 +978,7 @@ def get_score(source: str, ext_id: str) -> LibraryScore:
 
 @router.get("/{source}/{ext_id}/musicxml")
 def get_musicxml(source: str, ext_id: str, request: Request) -> Response:
+    _check_library_budget(request)
     provider = _provider_or_404(source)
     uid = f"{source}:{ext_id}"
     # Library files only change on re-ingest: a file-stat ETag lets the browser
@@ -959,7 +1006,7 @@ def get_musicxml(source: str, ext_id: str, request: Request) -> Response:
 
 @router.get("/{source}/{ext_id}/notes")
 def get_notes(
-    source: str, ext_id: str, part: int | None = None, ornaments: bool = False
+    source: str, ext_id: str, request: Request, part: int | None = None, ornaments: bool = False
 ) -> dict:
     """The score's note timeline (ExpectedNote[]) + tempo — for practice/play-along.
 
@@ -971,6 +1018,7 @@ def get_notes(
     for LISTENING. It's off by default because this stream is also what the player is
     graded against, and a realized trill would demand every note of it be played.
     """
+    _check_library_budget(request)
     provider = _provider_or_404(source)
     uid = f"{source}:{ext_id}"
     path = provider.musicxml_path(uid)

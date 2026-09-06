@@ -9,11 +9,11 @@
  * (ClassScreen.tsx), which is organised like a Google Classroom class:
  * Stream / Classwork / People / Grades tabs.
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { community, type ClassroomDetail, type ClassroomSummary } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
-import { useCachedResource } from "../state/resourceCache.ts";
+import { dropCacheDeep, useCachedResource } from "../state/resourceCache.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
 import {
@@ -25,6 +25,7 @@ import {
   localToday,
   useSavedCopy,
 } from "./shared.tsx";
+import { useDismissOnEscape } from "../community/useDismissOnEscape.ts";
 import { classCardLabel, classCardStatus } from "./classCardStatus.ts";
 import { classSeenAt } from "./classSeen.ts";
 
@@ -49,6 +50,21 @@ export function ClassroomsTab({
   );
   const list = classes.data ?? [];
   const savedCopy = useSavedCopy(classes.error, classes.data !== undefined);
+
+  // A class that has DROPPED OUT of the list — the owner deleted it, the teacher
+  // removed you, your request was denied — leaves no other trace to act on: the
+  // class screen is simply unreachable, while its roster, join code, gradebook
+  // and feedback threads sit on in the durable cache. Reconciling here is the one
+  // place that sees a class disappear, whichever way it went.
+  const known = useRef<number[]>([]);
+  useEffect(() => {
+    if (!classes.data) return;
+    const ids = classes.data.map((c) => c.id);
+    for (const id of known.current) {
+      if (!ids.includes(id)) dropCacheDeep(classKey(id));
+    }
+    known.current = ids;
+  }, [classes.data]);
 
   // A student account can't create classes — only teachers. (An account cached by
   // an older client has no role; the server enforces the gate regardless, so we
@@ -213,6 +229,7 @@ function PendingClassCard({
     setBusy(true);
     try {
       await community.leaveClassroom(token, cls.id);
+      dropCacheDeep(classKey(cls.id));
       onChanged();
     } catch {
       setBusy(false);
@@ -267,6 +284,8 @@ function JoinOrCreate({
   // Set after a join request is filed, so we can confirm "waiting for approval"
   // instead of opening a class the student isn't in yet.
   const [requested, setRequested] = useState<string | null>(null);
+
+  useDismissOnEscape(onClose);
 
   const effectiveMode = canCreate ? mode : "join";
   // Joining and creating are server acts — there's no offline version of "give me

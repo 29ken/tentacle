@@ -14,7 +14,7 @@ import time
 
 import httpx
 
-from ..llm import AllProvidersFailed, Attempt, Result, call_llm
+from ..llm import AllProvidersFailed, Attempt, Result, call_llm, describe_cause
 from .glossary import STRING_TERMS
 from .model import Transcript, TranscriptSegment
 
@@ -54,8 +54,13 @@ def transcribe(audio: bytes, filename: str, on_progress=None, languages=None) ->
     try:
         return call_llm("lesson-transcribe", [Attempt("gladia", "gladia@v2", run)]).value
     except AllProvidersFailed as e:
-        # Preserve the underlying kind (Unavailable=503 vs Error=400/502) upstream.
-        raise e.__cause__ or TranscriptionError(str(e))
+        # Preserve the underlying kind (Unavailable=503 vs Error=400/502) upstream,
+        # but not its raw text: this message is stored on the job and returned to the
+        # client verbatim (jobs.Job.public), and a provider error echoes the failing
+        # request. describe_cause is the same scrub the AllProvidersFailed text gets.
+        cause = e.__cause__
+        kind = TranscriptionUnavailable if isinstance(cause, TranscriptionUnavailable) else TranscriptionError
+        raise kind(describe_cause(cause) or str(e)) from e
 
 
 def _language_config(languages) -> dict:

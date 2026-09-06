@@ -261,6 +261,10 @@ export interface PieceGroup {
   key: string;
   title: string;
   runs: PracticeRun[]; // newest first
+  /** Runs of this piece ON RECORD — the archive's count when it has one, so the
+   *  take count doesn't stop climbing at the display cap like `runs.length`. */
+  totalRuns: number;
+  /** Best score on record: the archive's, which outlives the display cap. */
   best: number;
   /** Chronological score trend, oldest → newest, e.g. [72, 81, 88]. */
   trend: number[];
@@ -366,34 +370,118 @@ export function runTendency(run: PracticeRun): number | null {
 /** Score at/above which a tempo counts as "cleared" on the ladder. */
 export const TEMPO_CLEAR = 85;
 
+/**
+ * What the uncapped archive (state/runArchive) knows about one piece, as a
+ * handful of numbers.
+ *
+ * The run list this module's other functions take is the DISPLAY CACHE — capped
+ * at MAX_RUNS — so a personal best silently reset once a player passed 200 runs:
+ * the run that set it had been trimmed out and `Math.max` over what was left
+ * simply produced a smaller number. Rescanning the archive instead is exactly
+ * what the caps exist to avoid (every archived run carries its per-note detail),
+ * so the archive keeps this index alongside the runs and the bests are read from
+ * it. Everything here is a floor the cache is maxed against, never a
+ * replacement — an unavailable archive (private mode, older WebView) leaves an
+ * empty map and the cache answers on its own, exactly as before.
+ */
+export interface PieceBests {
+  key: string;
+  /** Newest naming seen for the piece, same rule groupByPiece follows. */
+  title: string;
+  /** Best `overall` across every archived run of this piece. */
+  best: number;
+  /** Fastest tempo it was CLEARED at (bpm at score ≥ TEMPO_CLEAR); null when
+   *  no archived run of it cleared with a tempo attached. */
+  bestTempo: number | null;
+  /** Archived runs of this piece. */
+  runs: number;
+  /** ISO date of its newest archived run. */
+  lastAt: string;
+}
+
+/** Piece key → its archived bests. */
+export type PieceBestsMap = Record<string, PieceBests>;
+
+/**
+ * Fold one run into a piece's bests row.
+ *
+ * Every field but `runs` is monotone, so replaying a run only ever re-asserts
+ * what is already there. `runs` is not, which is why the archive folds a run
+ * exactly once — when its row is first written — and recomputes the whole row
+ * from scratch whenever a run is deleted or rescored.
+ */
+export function foldBests(prev: PieceBests | undefined, run: PracticeRun): PieceBests {
+  const cleared = run.bpm != null && run.overall >= TEMPO_CLEAR ? run.bpm : null;
+  if (!prev) {
+    return {
+      key: run.key,
+      title: run.title,
+      best: run.overall,
+      bestTempo: cleared,
+      runs: 1,
+      lastAt: run.date,
+    };
+  }
+  const newer = run.date > prev.lastAt;
+  return {
+    key: prev.key,
+    title: newer ? run.title : prev.title, // newest naming wins, as in groupByPiece
+    best: Math.max(prev.best, run.overall),
+    bestTempo:
+      cleared == null ? prev.bestTempo : Math.max(prev.bestTempo ?? cleared, cleared),
+    runs: prev.runs + 1,
+    lastAt: newer ? run.date : prev.lastAt,
+  };
+}
+
 /** The piece's tempo ladder: every distinct metronome tempo it was cleared at
  *  (score ≥ TEMPO_CLEAR with a bpm attached), slowest first — the self-selected
- *  difficulty ramp a fixed score can't show. */
-export function tempoLadder(runs: PracticeRun[]): number[] {
+ *  difficulty ramp a fixed score can't show.
+ *
+ *  `archivedTop` is the fastest tempo the ARCHIVE has this piece cleared at (see
+ *  PieceBests). The archive keeps one number, not the whole ladder, so a rung
+ *  that has aged out of the display cache reappears only as the top of the
+ *  ladder — which is the rung the UI reads ("up to 120 bpm"). */
+export function tempoLadder(runs: PracticeRun[], archivedTop: number | null = null): number[] {
   const bpms = new Set<number>();
   for (const r of runs) if (r.bpm != null && r.overall >= TEMPO_CLEAR) bpms.add(r.bpm);
+  if (archivedTop != null) bpms.add(archivedTop);
   return [...bpms].sort((a, b) => a - b);
 }
 
-/** Group runs per piece, most recently practiced piece first. */
-export function groupByPiece(runs: PracticeRun[]): PieceGroup[] {
+/**
+ * Group runs per piece, most recently practiced piece first.
+ *
+ * `bests` is the archive's per-piece index (state/runArchive.listPieceBests).
+ * The counted-over-time figures — best score, take count, the top of the tempo
+ * ladder — are maxed against it, so they keep meaning "on record" rather than
+ * "in the last MAX_RUNS runs". Everything else here is a reading of the recent
+ * takes themselves (trends, trouble spots, measure movement) and stays on the
+ * cache: those need the run bodies, which is precisely what must not be scanned.
+ * Omit `bests` and the result is what it always was.
+ */
+export function groupByPiece(runs: PracticeRun[], bests: PieceBestsMap = {}): PieceGroup[] {
   const map = new Map<string, PracticeRun[]>();
   for (const r of runs) {
     const list = map.get(r.key) ?? [];
     list.push(r);
     map.set(r.key, list);
   }
-  return [...map.entries()].map(([key, list]) => ({
-    key,
-    title: list[0].title, // newest naming wins
-    runs: list,
-    best: Math.max(...list.map((r) => r.overall)),
-    trend: [...list].reverse().map((r) => r.overall),
-    tendencyTrend: [...list].reverse().map(runTendency),
-    trouble: troubleSpot(list),
-    tempoLadder: tempoLadder(list),
-    measureDiff: measureDiff(list),
-  }));
+  return [...map.entries()].map(([key, list]) => {
+    const onRecord = bests[key];
+    return {
+      key,
+      title: list[0].title, // newest naming wins
+      runs: list,
+      totalRuns: Math.max(list.length, onRecord?.runs ?? 0),
+      best: Math.max(...list.map((r) => r.overall), onRecord?.best ?? 0),
+      trend: [...list].reverse().map((r) => r.overall),
+      tendencyTrend: [...list].reverse().map(runTendency),
+      trouble: troubleSpot(list),
+      tempoLadder: tempoLadder(list, onRecord?.bestTempo ?? null),
+      measureDiff: measureDiff(list),
+    };
+  });
 }
 
 /** Local calendar day (YYYY-MM-DD) of an ISO date. */

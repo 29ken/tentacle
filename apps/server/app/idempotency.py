@@ -54,7 +54,7 @@ def _caller(request) -> str:
     — session token, profile and all — without ever authenticating as them. Scope
     every entry to the credential that created it: the bearer token for a signed-in
     caller, the edge-supplied IP for an anonymous one (``CF-Connecting-IP`` is the
-    one address in the chain a caller can't forge; see community._client_ip).
+    one address in the chain a caller can't forge; see ratelimit.client_ip).
     """
     auth = request.headers.get("authorization")
     if auth:

@@ -3,8 +3,23 @@
  *
  * Kept in its own module (no React/AudioContext imports) so the downbeat rule is
  * unit-testable in isolation. `useLiveScore` schedules one click per beat and asks
- * this which clicks are bar downbeats, so beat one is accented to mark each bar.
+ * this which clicks are bar downbeats, so beat one is accented to mark each bar,
+ * and which click is currently sounding (`clickIndex`).
  */
+
+/**
+ * Which click is sounding `heardBeats` into the piece (negative during the count-in),
+ * counted from the top of the count-in. Clicks sit one beat apart starting at click 0,
+ * so with a whole-beat count-in this is just the piece beat shifted along — but a
+ * fractional pickup makes the count-in fractional (3.5 beats in 4/4 after an eighth-note
+ * pickup) and the clicks then land on the piece's HALF beats. Flooring the sum keeps the
+ * index a whole click; flooring the piece beat first and adding the count-in published a
+ * fractional "click", which lit no metronome dot and accented no downbeat for the whole
+ * take. Identical to the old arithmetic whenever the count-in is a whole number.
+ */
+export function clickIndex(heardBeats: number, countIn: number): number {
+  return Math.max(0, Math.floor(heardBeats + countIn));
+}
 
 /**
  * Is metronome click `b` a bar downbeat (beat one)?

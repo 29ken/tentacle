@@ -52,8 +52,13 @@ const QUEUE_KEY = "tentacle.analytics.queue";
 const MAX_QUEUE = 500; // hard cap so a long offline stretch can't grow unbounded
 const MAX_BATCH = 100; // mirror the server's per-request cap
 
-/** A random id for this app launch, so anonymous sessions are still countable. */
-const SESSION_ID = newSessionId();
+/**
+ * A random id for the current analytics session, so anonymous sessions are still
+ * countable. Not per app LAUNCH: it is stored next to user_id server-side, so an
+ * id that outlived an account change would join two accounts on a shared device
+ * (see the accountScope hook below). Re-minted there instead.
+ */
+let sessionId = newSessionId();
 
 function newSessionId(): string {
   try {
@@ -119,7 +124,7 @@ export function track(name: AnalyticsEvent, props?: EventProps): void {
     queue.push({
       name,
       props,
-      session_id: SESSION_ID,
+      session_id: sessionId,
       platform: platform(),
       app_version: appVersion(),
       client_ts: new Date().toISOString(),
@@ -203,7 +208,14 @@ export function clearAnalyticsQueue(): void {
 // offline queue intact. The queue holds no per-account state to re-read or merge,
 // so reload() clears and absorbAnon() is a no-op.
 accountScope.register({
-  reload: clearAnalyticsQueue,
+  reload: () => {
+    clearAnalyticsQueue();
+    // The session belongs to the account too. Nothing restarts the process on a
+    // classroom hand-off (A signs out, B signs in on the same iPad), so a session
+    // id carried across it would sit beside both user_ids in the events table —
+    // one GROUP BY session_id links two children as the same person. Start fresh.
+    sessionId = newSessionId();
+  },
   absorbAnon: () => {},
 });
 
@@ -212,4 +224,5 @@ export function __resetAnalyticsForTest(): void {
   queue = [];
   saveQueue(queue);
   flushing = false;
+  sessionId = newSessionId();
 }

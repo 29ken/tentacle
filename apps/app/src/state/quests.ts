@@ -7,7 +7,14 @@
  * PracticeRuns; the persisted store (useGamification) only remembers which
  * quests already paid their XP so a quest can't pay twice.
  */
-import { dayOf, runTendency, TEMPO_CLEAR, troubleSpot, type PracticeRun } from "./history.ts";
+import {
+  dayOf,
+  runTendency,
+  TEMPO_CLEAR,
+  troubleSpot,
+  type PieceBestsMap,
+  type PracticeRun,
+} from "./history.ts";
 
 /** Small glyph vocabulary the quest/badge widgets know how to draw. */
 export type Glyph =
@@ -48,8 +55,10 @@ export interface QuestDef {
   glyph: Glyph;
   target: number;
   xp: number;
-  /** Progress over the day's runs (`today`); `all` for cross-day quests. */
-  progress: (today: PracticeRun[], all: PracticeRun[]) => number;
+  /** Progress over the day's runs (`today`); `all` for cross-day quests, and
+   *  `bests` (state/runArchive) for the ones asking about a personal record —
+   *  `all` is a 200-run display cache and cannot answer those on its own. */
+  progress: (today: PracticeRun[], all: PracticeRun[], bests: PieceBestsMap) => number;
 }
 
 const isScale = (r: PracticeRun) => r.key.startsWith("scale:");
@@ -170,9 +179,17 @@ export const QUEST_POOL: QuestDef[] = [
     glyph: "flame",
     target: 1,
     xp: 40,
-    progress: (today, all) =>
+    progress: (today, all, bests) =>
       today.filter((r) => {
         if (r.bpm == null || r.overall < TEMPO_CLEAR) return false;
+        // "A new fastest" has to mean fastest EVER, and `all` is a 200-run
+        // display cache: a player past it was handed this quest again for a
+        // tempo they had already cleared, because the take that proved it had
+        // aged out. The archive's bests row is the veto — it holds the fastest
+        // tempo this piece was ever cleared at, including this very run, so it
+        // can prove a tempo is not a record but never invents one.
+        const everFaster = bests[r.key]?.bestTempo;
+        if (everFaster != null && everFaster > r.bpm) return false;
         const prior = all
           .filter(
             (o) => o.key === r.key && o.date < r.date && o.bpm != null && o.overall >= TEMPO_CLEAR,
@@ -213,16 +230,20 @@ export interface QuestProgress {
   awardKey: string;
 }
 
-/** Progress of the given quests against the runs, for the day containing `now`. */
+/** Progress of the given quests against the runs, for the day containing `now`.
+ *  `bests` is the archive's per-piece index (state/usePieceBests); omitting it
+ *  judges on the display cache alone, which is what an unavailable archive
+ *  gives anyway. */
 export function questProgress(
   defs: QuestDef[],
   runs: PracticeRun[],
   now: Date = new Date(),
+  bests: PieceBestsMap = {},
 ): QuestProgress[] {
   const day = dayOf(now.toISOString());
   const today = runs.filter((r) => dayOf(r.date) === day);
   return defs.map((def) => {
-    const raw = def.progress(today, runs);
+    const raw = def.progress(today, runs, bests);
     return {
       def,
       progress: Math.min(raw, def.target),

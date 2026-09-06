@@ -8,6 +8,7 @@ import { useLessonsEnabled } from "../state/useLessonsEnabled.ts";
 import { stepReady, usePracticeSet, type PracticeStep } from "../state/usePracticeSet.ts";
 import { useDailyProgress } from "../state/useDailyProgress.ts";
 import { dayOf, groupByPiece, streakDays, type PieceGroup } from "../state/history.ts";
+import { usePieceBests } from "../state/usePieceBests.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useStreakOverride } from "../state/useStreakOverride.ts";
@@ -104,6 +105,8 @@ export function StudioView(props: StudioViewProps) {
   // The streak the room is protecting — same reckoning the studio door uses
   // (KaraokeView), so the number doesn't change when you walk through it.
   const runs = useHistory((s) => s.runs);
+  // Bests on record, not "best in the last 200 runs" — see state/usePieceBests.
+  const bests = usePieceBests();
   const frozenDays = useGamification((s) => s.frozenDays);
   const streakOverride = useStreakOverride((s) => s.value);
 
@@ -191,7 +194,7 @@ export function StudioView(props: StudioViewProps) {
   // The longer story, for the rooms built around motivation rather than
   // measurement. All of it is folded from history the app already keeps — the
   // studio adds no new bookkeeping to show any of it.
-  const pieces = groupByPiece(runs).slice(0, 12);
+  const pieces = groupByPiece(runs, bests).slice(0, 12);
   const chain = chainState(totals.daily);
   const theJourney = journey(runs, totals.lifetimeMs);
   // "Tuned this session" is read off the journal rather than tracked: opening

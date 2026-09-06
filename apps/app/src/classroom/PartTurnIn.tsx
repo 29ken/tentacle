@@ -18,7 +18,7 @@ import { useEffect, useState } from "react";
 import { community } from "../api/community.ts";
 import { PdfReader } from "../library/PdfReader.tsx";
 import { scopedKey } from "../state/accountScope.ts";
-import { RecordTurnIn } from "./RecordTurnIn.tsx";
+import { RecordTurnIn, type TurnedIn } from "./RecordTurnIn.tsx";
 import { useHeardPractice } from "./useHeardPractice.ts";
 
 /** Where a class part's local import id is remembered, so re-opening it doesn't
@@ -58,7 +58,7 @@ export function PartTurnIn({
   assignmentId: number;
   filename: string;
   submitted: boolean;
-  onTurnedIn: () => void;
+  onTurnedIn: (result: TurnedIn) => void;
 }) {
   const [importId, setImportId] = useState<string | null>(null);
   const [open, setOpen] = useState(false);

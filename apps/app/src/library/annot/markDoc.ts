@@ -229,6 +229,10 @@ export function replaceMarks(doc: MarkDoc, marks: Mark[]): MarkDoc {
 /**
  * Patch one mark in place. Unknown id is a no-op; `id` and `kind` in the patch are
  * ignored (see IMMUTABLE_MARK_FIELDS).
+ *
+ * The patch is stamped with `editedAt`, never with `at`: `at` is draw time and carries the
+ * paint order (see `markMerge.byDrawOrder`), while the merge needs to know this copy is the
+ * newer one or the edit loses to the other device's original on a tie (`markMerge.pickMark`).
  */
 export function updateMark(doc: MarkDoc, id: string, patch: Partial<Mark>): MarkDoc {
   const i = doc.marks.findIndex((m) => m.id === id);
@@ -237,7 +241,7 @@ export function updateMark(doc: MarkDoc, id: string, patch: Partial<Mark>): Mark
   for (const f of IMMUTABLE_MARK_FIELDS) delete clean[f];
   // Safe by construction: `kind` is preserved from the existing mark, so the union
   // discriminant and the fields it implies stay consistent.
-  const merged = { ...doc.marks[i], ...clean } as Mark;
+  const merged = { ...doc.marks[i], ...clean, editedAt: Date.now() } as Mark;
   const marks = doc.marks.slice();
   marks[i] = merged;
   return next(doc, marks);

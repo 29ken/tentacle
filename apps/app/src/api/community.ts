@@ -1353,24 +1353,33 @@ export const community = {
     return request<{ ok: boolean }>(`/community/classrooms/${id}/leave`, token, { method: "POST" });
   },
 
-  /** Post an assignment to a class (teacher only); returns the fresh class view. */
-  addAssignment(token: string, id: number, a: NewAssignment): Promise<ClassroomDetail> {
-    return request<ClassroomDetail>(`/community/classrooms/${id}/assignments`, token, {
-      method: "POST",
-      body: {
-        title: a.title,
-        body: a.body ?? "",
-        pieces: a.pieces ?? [],
-        // Also sent singly so a server that predates multi-piece still attaches
-        // the first piece rather than posting bare homework. A current server
-        // reads `pieces` and ignores this.
-        piece: a.pieces?.[0] ?? null,
-        piece_title: a.piece_title ?? null,
-        due_at: a.due_at ?? null,
-        topic_id: a.topic_id ?? null,
-        needs_recording: a.needs_recording ?? false,
+  /** Post an assignment to a class (teacher only); returns the fresh class view,
+   *  plus `assignment_id` — the row just created (absent from an older server). */
+  addAssignment(
+    token: string,
+    id: number,
+    a: NewAssignment,
+  ): Promise<ClassroomDetail & { assignment_id?: number }> {
+    return request<ClassroomDetail & { assignment_id?: number }>(
+      `/community/classrooms/${id}/assignments`,
+      token,
+      {
+        method: "POST",
+        body: {
+          title: a.title,
+          body: a.body ?? "",
+          pieces: a.pieces ?? [],
+          // Also sent singly so a server that predates multi-piece still attaches
+          // the first piece rather than posting bare homework. A current server
+          // reads `pieces` and ignores this.
+          piece: a.pieces?.[0] ?? null,
+          piece_title: a.piece_title ?? null,
+          due_at: a.due_at ?? null,
+          topic_id: a.topic_id ?? null,
+          needs_recording: a.needs_recording ?? false,
+        },
       },
-    });
+    );
   },
 
   /** Change a posted assignment (teacher only), keeping every attempt and

@@ -36,6 +36,7 @@ import base64
 import json
 import logging
 import os
+import re
 import threading
 import time
 
@@ -51,6 +52,12 @@ _TOKEN_TTL_S = 45 * 60
 # How many sends may be in flight before new ones are dropped. Push is best-effort;
 # a backlog behind an unreachable APNs must not grow without bound.
 _MAX_INFLIGHT = 64
+
+# An APNs device token is hex — 32 bytes today, and Apple has reserved the right to
+# grow it. The token is interpolated into the request PATH below, so anything else
+# would be a caller-chosen URL against Apple's host: register_device refuses one
+# that doesn't match, and the send skips any legacy row that predates that check.
+TOKEN_RE = re.compile(r"[0-9a-fA-F]{64,200}")
 
 _lock = threading.Lock()
 _cached_token: tuple[str, float] | None = None  # (jwt, minted_at)
@@ -221,6 +228,9 @@ def _send_batch(tokens: list[str], payload: dict) -> None:
         body = json.dumps(payload)
         with httpx.Client(http2=True, base_url=_host(), timeout=10.0) as client:
             for token in tokens:
+                if not TOKEN_RE.fullmatch(token):
+                    log.warning("skipping a device token that isn't APNs-shaped")
+                    continue
                 try:
                     res = client.post(f"/3/device/{token}", content=body, headers=headers)
                 except Exception:

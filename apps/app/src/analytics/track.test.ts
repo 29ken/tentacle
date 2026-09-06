@@ -11,7 +11,7 @@ import { accountScope } from "../state/accountScope.ts";
 
 interface FetchCall {
   url: string;
-  body: { events: { name: string; props?: Record<string, unknown> }[] };
+  body: { events: { name: string; props?: Record<string, unknown>; session_id: string }[] };
   headers: Record<string, string>;
 }
 
@@ -71,6 +71,23 @@ describe("track + flushAnalytics", () => {
     useCommunityAuth.setState({ token: "bobs-token" });
     await flushAnalytics();
     expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("starts a new session when the active account changes", async () => {
+    const fetchFn = mockFetch();
+    track("app_open");
+    await flushAnalytics();
+    const before = lastCall(fetchFn).body.events[0].session_id;
+    expect(before).toBeTruthy();
+
+    // The classroom hand-off: A signs out, B signs in on the same iPad and
+    // nothing restarts the process. session_id sits next to user_id server-side,
+    // so one carried across the switch links the two children as one person.
+    accountScope.switchTo("alice");
+    track("app_open");
+    await flushAnalytics();
+    expect(lastCall(fetchFn).body.events[0].session_id).not.toBe(before);
+    accountScope.switchTo(null);
   });
 
   it("clearAnalyticsQueue empties a pending queue", async () => {
