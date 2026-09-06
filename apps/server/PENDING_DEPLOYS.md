@@ -408,6 +408,22 @@ these five are what a deploy would actually change.
       of more than three simultaneous submits gets **429** for the extras rather than
       all being admitted.
 
+- [ ] **Lesson summarizer: fence the transcript, bound its length** (branch
+      `studio`, commit "studio: fence the transcript in the summarizer prompt",
+      2026-08-25 audit P090) — API image only, no stack or migration. The raw
+      transcript — untrusted text, since a lesson can be recorded off audio that
+      addresses the model directly — was inlined in the prompt inside a plain
+      triple-quote block, with nothing telling the model it was data and no length
+      bound at all. It now sits between markers it cannot close (copies of them are
+      stripped) that the system prompt names as a recording rather than a request,
+      and a transcript longer than the model could ever echo back
+      (`_MAX_TRANSCRIPT_CHARS`, 128k chars) is refused before the paid call instead
+      of coming back as `_truncated` after it. No API change; a normal lesson is
+      summarized exactly as before.
+      *Verify:* `GET /v1/health` sha matches this commit or later, and a normal
+      lesson submit still polls through to `done` with a populated `headline` and
+      `corrected_transcript`.
+
 - [ ] **Student-model: a future-dated session no longer freezes the record**
       (branch `student-model`) — API image only, no stack or migration.
       `started_at` was checked for FORMAT but not RANGE, so one session from a

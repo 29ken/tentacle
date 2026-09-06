@@ -166,6 +166,14 @@ export function LessonDetail({ lesson, onBack }: { lesson: Lesson; onBack: () =>
   // only witness to a playing tail after it (very common — the student plays
   // out the lesson), so the real duration unlocks the trailing 🎻 row.
   const [audioDuration, setAudioDuration] = useState(0);
+  // The title edit is held here until it is finished. `rename` re-serialises the
+  // WHOLE lesson list — every transcript with it — to localStorage and to the
+  // durable mirror file (state/lessons save()), so a rename per keystroke rewrote
+  // megabytes per character typed. Commit on blur or Enter, like every other
+  // rename in the app; null means "not being edited".
+  const [titleDraft, setTitleDraft] = useState<string | null>(null);
+  const titleDraftRef = useRef<string | null>(null);
+  titleDraftRef.current = titleDraft;
   const s = lesson.summary;
   const segments = lesson.segments;
 
@@ -179,6 +187,18 @@ export function LessonDetail({ lesson, onBack }: { lesson: Lesson; onBack: () =>
     () => rows.some((r) => r.kind === "speech" && r.speakerLabel !== ""),
     [rows],
   );
+
+  const commitTitle = useCallback(() => {
+    const draft = titleDraftRef.current;
+    if (draft === null) return;
+    titleDraftRef.current = null;
+    setTitleDraft(null);
+    rename(lesson.id, draft);
+  }, [lesson.id, rename]);
+
+  // Leaving must not lose the edit: the ← button blurs the input on its way out,
+  // but a left-edge swipe-back unmounts this view without ever blurring it.
+  useEffect(() => commitTitle, [commitTitle]);
 
   const activeIndex = useMemo(
     () => (audioUrl && playing ? activeRow(rows, currentTime) : -1),
@@ -240,8 +260,12 @@ export function LessonDetail({ lesson, onBack }: { lesson: Lesson; onBack: () =>
 
       <section className="feed-section">
         <input
-          value={lesson.title}
-          onChange={(e) => rename(lesson.id, e.target.value)}
+          value={titleDraft ?? lesson.title}
+          onChange={(e) => setTitleDraft(e.target.value)}
+          onBlur={commitTitle}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur();
+          }}
           aria-label="Lesson title"
           style={{
             font: "inherit",

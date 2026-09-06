@@ -7,7 +7,13 @@
  * a live recording, a processing spinner, and a selected lesson's detail.
  */
 import { useEffect, useRef, useState } from "react";
-import { processLesson, type LessonError, type LessonProgress } from "../api/lessons.ts";
+import {
+  MAX_UPLOAD_MB,
+  processLesson,
+  tooLargeToProcess,
+  type LessonError,
+  type LessonProgress,
+} from "../api/lessons.ts";
 import {
   lessonFromResult,
   MAX_LESSON_LANGS,
@@ -216,6 +222,11 @@ export function LessonsView() {
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [processing, setProcessing] = useState(false);
+  // Between the tap on "Stop & process" and the recorder handing the take back there
+  // is a real gap — the whole recording arrives in one last chunk. `processing` is
+  // still false through it, so without this the button stays live and a second tap
+  // ingests the same take a second time (two uploads, two lessons).
+  const [stopping, setStopping] = useState(false);
   const [progress, setProgress] = useState<LessonProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The language step shown after tapping Record/Import, before the lesson starts.
@@ -283,7 +294,17 @@ export function LessonsView() {
    * so a take that reaches here is offered back on this screen and on every later
    * launch — nothing is left resting in memory.
    */
-  async function preserve(audio: Blob, ext: string): Promise<string> {
+  async function preserve(audio: Blob, ext: string): Promise<string | null> {
+    // Size first. An oversized file is refused by the upload (api/lessons) and by
+    // the server, so saving it here would park an unprocessable recording in the
+    // one pending slot: its "Try again" could never work, and Record/Import stay
+    // blocked until it is discarded. Refuse it now instead — an import's file is
+    // still where it came from.
+    if (tooLargeToProcess(audio)) {
+      const mb = Math.round(audio.size / (1024 * 1024));
+      setError(`${ERROR_MESSAGE["too-large"]} (this file is ${mb} MB; the limit is ${MAX_UPLOAD_MB} MB)`);
+      return null;
+    }
     const id = newLessonId();
     try {
       await saveLessonAudio(id, audio);
@@ -316,6 +337,7 @@ export function LessonsView() {
     // an expired key, or iOS killing the app mid-upload. Awaited on purpose:
     // starting the upload before the write lands would reintroduce the race.
     const id = await preserve(audio, ext);
+    if (id === null) return; // too big to process — nothing was saved
     await transcribeSaved(id, audio, ext);
   }
 
@@ -357,21 +379,27 @@ export function LessonsView() {
   };
 
   async function stopAndProcess() {
-    const blob = await recorder.stop();
-    if (blob) {
-      await ingest(blob, recorder.ext);
-      return;
+    if (stopping) return;
+    setStopping(true);
+    try {
+      const blob = await recorder.stop();
+      if (blob) {
+        await ingest(blob, recorder.ext);
+        return;
+      }
+      // Nothing came back — but that is two different situations. If the take was
+      // interrupted (a phone call took the audio session), `onCaptured` already saved
+      // it and this Stop is just tidying up: telling the player nothing was recorded
+      // would be a lie about a lesson that is sitting right below them. Read the store
+      // rather than the subscribed value, which may not have re-rendered yet.
+      if (useLessons.getState().pending) {
+        setError("That recording was interrupted — it's saved below, ready to finish.");
+        return;
+      }
+      setError("Nothing was recorded — check microphone access.");
+    } finally {
+      setStopping(false);
     }
-    // Nothing came back — but that is two different situations. If the take was
-    // interrupted (a phone call took the audio session), `onCaptured` already saved
-    // it and this Stop is just tidying up: telling the player nothing was recorded
-    // would be a lie about a lesson that is sitting right below them. Read the store
-    // rather than the subscribed value, which may not have re-rendered yet.
-    if (useLessons.getState().pending) {
-      setError("That recording was interrupted — it's saved below, ready to finish.");
-      return;
-    }
-    setError("Nothing was recorded — check microphone access.");
   }
 
   // Toggle a declared lesson language. Auto = empty selection; at the cap the
@@ -448,7 +476,9 @@ export function LessonsView() {
         }} />
         <p className="mono" style={{ margin: 0, fontSize: "2rem" }}>{fmtClock(recorder.elapsedS)}</p>
         <p className="hint" style={{ margin: 0 }}>Recording the lesson…</p>
-        <button className="primary" onClick={stopAndProcess}>Stop &amp; process</button>
+        <button className="primary" disabled={stopping} onClick={stopAndProcess}>
+          Stop &amp; process
+        </button>
       </div>
     );
   }
