@@ -358,6 +358,26 @@ these five are what a deploy would actually change.
       same `points` array as today, and `.../shifting/history` (a skill with no
       observations) returns `{"skill_id":"shifting","points":[]}`.
 
+- [ ] **Library reads get a per-IP budget** (branch `library`, 2026-09-04 audit N001
+      remainder) — API image only, no stack or migration. `GET /library/search`,
+      `/library/{source}/{id}/musicxml` and `/library/{source}/{id}/notes` take no
+      auth and do real work per request (an FTS query with a relevance-loosening
+      loop, an .mxl inflate, a music21 parse) and had no rate limit at all — only
+      `/analyze` and `/score/notes` were covered. One address could hold the whole
+      0.5 vCPU task. The limiter moved out of `main.py` into `app/ratelimit.py` (a
+      leaf module, so the library router can use it without an import cycle) and the
+      three routes now share a two-window per-IP budget: **240/min** burst and
+      **1800/h** sustained, sized for a classroom behind one school NAT (~30 pupils),
+      not for one player. `/analyze` keeps its own stricter 60/h. The cheap lookups
+      (`/library/sources`, `/library/{source}/{id}`, `/library/work-movements`) are
+      not budgeted. Env overrides: `TENTACLE_LIBRARY_BURST_PER_MIN`,
+      `TENTACLE_LIBRARY_MAX_PER_HOUR` (0 disables a window).
+      *Verify:* `GET /v1/health` sha matches this commit or later; a normal
+      `GET /v1/library/search?q=bach` is still **200** with the same body, and its
+      response to the 241st request in one minute from one address is **429** with a
+      `Retry-After` header. `POST /v1/analyze` past 60/h from one address is still
+      **429** (unchanged).
+
 ### Can't tell from git — confirm, don't guess
 
 Stacks, migrations and task config leave no trace in the image's commit history.

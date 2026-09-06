@@ -12,6 +12,7 @@ import threading
 from fastapi.testclient import TestClient
 
 from app import main, ratelimit
+from app.library import api as lib_api
 
 ENTITY_XML = b"""<?xml version="1.0"?>
 <!DOCTYPE score-partwise [
@@ -189,6 +190,66 @@ def test_score_notes_reads_the_upload_after_the_limit_and_off_the_loop(monkeypat
         assert client.post("/score/notes", files=files()).status_code == 429
     assert len(seen) == 1, "the 429'd upload was read before it was refused"
     assert seen[0].startswith(main._HEAVY_POOL._thread_name_prefix)
+
+
+def test_library_reads_are_rate_limited(monkeypatch):
+    """/library/search, /musicxml and /notes take no auth and do real per-request work
+    (an FTS query, an .mxl inflate, a music21 parse). They had no budget at all — one
+    address could spend the whole task on them. Budget of 1 -> the 2nd read 429s."""
+    monkeypatch.setattr(lib_api, "LIBRARY_BURST_PER_MIN", 1)
+    ratelimit.reset()
+    with _client() as client:
+        assert client.get("/library/search", params={"q": "bach"}).status_code == 200
+        resp = client.get("/library/search", params={"q": "bach"})
+        assert resp.status_code == 429
+        assert "try again" in resp.json()["detail"].lower()
+        assert int(resp.headers["retry-after"]) >= 1
+        # Every unauthenticated CPU-bound route in the router shares the budget.
+        assert client.get("/library/pdmx/x/notes").status_code == 429
+        assert client.get("/library/pdmx/x/musicxml").status_code == 429
+
+
+def test_library_budget_windows_are_independently_disabled(monkeypatch):
+    """0 turns a window off (trusted LAN / load tests) without disabling the other."""
+    monkeypatch.setattr(lib_api, "LIBRARY_BURST_PER_MIN", 0)
+    monkeypatch.setattr(lib_api, "LIBRARY_MAX_PER_HOUR", 2)
+    ratelimit.reset()
+    with _client() as client:
+        for _ in range(2):
+            assert client.get("/library/search", params={"q": "b"}).status_code == 200
+        assert client.get("/library/search", params={"q": "b"}).status_code == 429
+
+
+def test_a_classroom_sized_burst_is_not_throttled():
+    """The budget is keyed on IP, and a whole class sits behind ONE school NAT.
+
+    So the number that matters is not "requests a player makes", it's "requests a
+    classroom makes". 30 pupils each firing 4 library requests inside the same
+    minute — a class told to look up the same piece at once — must all be served.
+    A naive 60/hour/IP would have thrown out 25 of those 30 children.
+    """
+    ratelimit.reset()
+    pupils, each = 30, 4
+    assert lib_api.LIBRARY_BURST_PER_MIN >= pupils * each
+    assert lib_api.LIBRARY_MAX_PER_HOUR >= pupils * each
+    with _client() as client:
+        codes = {
+            client.get("/library/search", params={"q": f"study {n}"}).status_code
+            for _ in range(each)
+            for n in range(pupils)
+        }
+    assert codes == {200}
+
+
+def test_cheap_library_routes_are_not_budgeted():
+    """The budget pays for CPU, so it only covers the routes that spend it. The
+    single-row lookups a score card makes stay free — otherwise browsing costs a
+    classroom twice as much budget as the work it actually causes."""
+    ratelimit.reset()
+    with _client() as client:
+        for _ in range(3):
+            client.get("/library/sources")
+    assert not [k for k in ratelimit._hits if k.startswith("library-")]
 
 
 def test_cors_default_is_a_safe_allowlist_not_wildcard(monkeypatch):
