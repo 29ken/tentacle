@@ -9,7 +9,6 @@
  * classic skin where that is still the reward), today's quests, and the
  * medal cabinet. Nothing here talks to the server.
  */
-import type { CSSProperties } from "react";
 import { useStudioSession } from "../state/useStudioSession.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { useGamification } from "../state/useGamification.ts";
@@ -29,10 +28,9 @@ import {
   levelFromXp,
   questProgress,
 } from "../state/quests.ts";
-import { ACHIEVEMENTS, closestAchievement, recentlyUnlocked } from "../state/achievements.ts";
 import { GlyphIcon, LevelRing, StreakWidget } from "../quests/widgets.tsx";
-import { ChevronRightIcon } from "../ui/icons.tsx";
 import { appLocale } from "../i18n.ts";
+import { AchievementsCard } from "./AchievementsCard.tsx";
 import { WeekBars } from "./charts.tsx";
 import { deltaLabel, hoursLabel, minutesLabel, nextPayout, weekSummary } from "./insights.ts";
 
@@ -46,27 +44,11 @@ export const INKY_EDITION: Record<InkyStage, string> = {
   deep: "Deep Inky",
 };
 
-/** The heading row of a card doubles as its control (the cabinet opens from
- *  it), so it drops the button chrome and reads as the heading it is. */
-const HEAD_BTN: CSSProperties = {
-  background: "none",
-  border: "none",
-  padding: 0,
-  width: "100%",
-  minHeight: 0,
-  font: "inherit",
-  color: "inherit",
-  textAlign: "left",
-  cursor: "pointer",
-};
-
 export function OverviewPanel({ onOpenBadges }: { onOpenBadges: () => void }) {
   const totals = useStudioSession((s) => s.totals);
   const runs = useHistory((s) => s.runs);
   const xp = useGamification((s) => s.xp);
   const bestStreak = useGamification((s) => s.bestStreak);
-  const unlocked = useGamification((s) => s.unlocked);
-  const lifetime = useGamification((s) => s.totals);
   const skin = useTheme((s) => s.skin);
   const adopted = useDeepState((s) => s.adopted);
   // Inky and the purse only mean something once The Deep has an Inky to spend
@@ -77,11 +59,6 @@ export function OverviewPanel({ onOpenBadges }: { onOpenBadges: () => void }) {
   const week = weekSummary(totals.daily, now);
   const quests = questProgress(dailyQuests(dayOf(now.toISOString())), runs, now);
   const doneCount = quests.filter((q) => q.done).length;
-  const { level } = levelFromXp(xp);
-  const badges = ACHIEVEMENTS.filter((a) => a.id in unlocked).length;
-  const ctx = { totals: lifetime, bestStreak, xp, level, practiceMs: totals.lifetimeMs };
-  const closest = closestAchievement(ctx, unlocked);
-  const recent = recentlyUnlocked(unlocked, now);
 
   return (
     <>
@@ -150,57 +127,7 @@ export function OverviewPanel({ onOpenBadges }: { onOpenBadges: () => void }) {
         </p>
       </section>
 
-      <section className="panel">
-        <button style={HEAD_BTN} className="acct-card-head" onClick={onOpenBadges} aria-label="Open the achievement cabinet">
-          <strong>Achievements</strong>
-          <span className="row" style={{ gap: 8, flex: "none" }}>
-            <span className="streak-chip">
-              {badges}/{ACHIEVEMENTS.length}
-            </span>
-            <span aria-hidden="true" style={{ display: "inline-flex", color: "var(--md-on-surface-variant)" }}>
-              <ChevronRightIcon />
-            </span>
-          </span>
-        </button>
-        {recent.length > 0 && (
-          <ul className="acct-recent">
-            {recent.slice(0, 3).map(({ def, at }) => (
-              <li key={def.id} className={`acct-recent-item badge-${def.tier}`}>
-                <span className="acct-recent-glyph" aria-hidden="true">
-                  <GlyphIcon glyph={def.glyph} />
-                </span>
-                <span className="acct-recent-title">{def.title}</span>
-                <span className="hint" style={{ margin: 0 }}>
-                  {new Date(at).toLocaleDateString(appLocale(), { month: "short", day: "numeric" })}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-        {closest ? (
-          <div className="acct-closest">
-            <span className="acct-recent-glyph" aria-hidden="true">
-              <GlyphIcon glyph={closest.def.glyph} />
-            </span>
-            <span className="acct-closest-text">
-              <span>
-                Closest: <strong>{closest.def.title}</strong>
-              </span>
-              <span className="acct-progress" role="progressbar" aria-valuenow={Math.round((closest.current / closest.target) * 100)} aria-valuemin={0} aria-valuemax={100}>
-                <i style={{ width: `${Math.min(100, Math.round((closest.current / closest.target) * 100))}%` }} />
-              </span>
-              <span className="hint" style={{ margin: 0 }}>
-                {closest.current.toLocaleString(appLocale())} / {closest.target.toLocaleString(appLocale())}
-                {closest.unit ? ` ${closest.unit}` : ""} — {closest.def.blurb.toLowerCase()}
-              </span>
-            </span>
-          </div>
-        ) : (
-          <p className="hint" style={{ margin: "8px 0 0" }}>
-            {badges === ACHIEVEMENTS.length ? "Every badge earned." : "Play a take to start on your first badge."}
-          </p>
-        )}
-      </section>
+      <AchievementsCard onOpen={onOpenBadges} />
     </>
   );
 }
