@@ -6924,60 +6924,102 @@ html:not(.dark) .app-shell.shell-account .panel {
   color: var(--grade-green);
 }
 
-/* Achievements card: just earned + closest. */
-.acct-recent {
-  list-style: none;
-  margin: 0 0 12px;
-  padding: 0;
+/* Achievements card: the cabinet's front — a shelf of medals, the whole card a
+   button. The medals reuse the cabinet's .badge-* markup and metal. */
+.acct-ach {
+  width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
+  border: none;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
 }
-.acct-recent-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.acct-ach:active {
+  transform: scale(0.99);
 }
-.acct-recent-glyph {
-  flex: none;
-  width: 32px;
-  height: 32px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--md-surface-container-high);
-  color: var(--md-on-surface-variant);
+.acct-ach .acct-progress {
+  height: 5px;
 }
-.acct-recent-item.badge-bronze .acct-recent-glyph {
-  color: #b87333;
-}
-.acct-recent-item.badge-silver .acct-recent-glyph {
-  color: #8a949e;
-}
-.acct-recent-item.badge-gold .acct-recent-glyph {
-  color: var(--accent);
-}
-.acct-recent-title {
-  flex: 1;
-  min-width: 0;
-  font-weight: 600;
-  font-size: 0.9rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.acct-closest {
+.acct-ach-shelf {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  justify-content: space-evenly;
+  gap: 8px;
+  padding: 6px 0 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
-.acct-closest-text {
-  flex: 1;
-  min-width: 0;
+.acct-ach-shelf::-webkit-scrollbar {
+  display: none;
+}
+.acct-medal {
+  flex: 1 1 0;
+  min-width: 72px;
+  max-width: 110px;
+  gap: 2px;
+}
+.acct-medal-disc {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  margin-bottom: 4px;
+}
+/* In the cabinet the medal is a flex item and so a block; here it sits in a
+   plain box, and as an inline span its 64px would collapse and the metal disc
+   would position against a line box. */
+.acct-medal-disc > .badge-medal {
+  display: block;
+}
+.acct-medal-ring {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.acct-medal-caption {
+  font-size: 0.6rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.acct-medal-title {
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.2;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.acct-medal-sub {
+  font-size: 0.64rem;
+  color: var(--md-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+.acct-medal-new {
+  color: var(--accent);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.acct-ach-tiers {
   display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 0.9rem;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 0.76rem;
+  color: var(--md-on-surface-variant);
+}
+.acct-ach-tier {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.acct-ach-tier strong {
+  color: var(--md-on-surface);
 }
 
 /* Stats: the record. */
