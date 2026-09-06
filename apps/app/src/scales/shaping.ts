@@ -148,7 +148,12 @@ export function sequenceIndices(id: SequenceId, n: number): number[] {
     for (let i = 0; i + 3 < n; i++) out.push(i, i + 1, i + 2, i + 3);
   }
   if (out.length === 0) return straight; // the run is shorter than the pattern
-  out.push(n - 1); // land on the top note, so the drill ends where the scale does
+  // Land on the top note, so the drill ends where the scale does — unless the pattern
+  // already arrived there. Thirds' last pair and fours' last group both close on it,
+  // so an unconditional push bowed the top note twice, and three times in a row once
+  // sequenceRun mirrored the pattern for the way back down. Turns end a degree short
+  // of the top and still need it.
+  if (out[out.length - 1] !== n - 1) out.push(n - 1);
   return out;
 }
 

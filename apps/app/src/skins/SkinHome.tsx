@@ -25,6 +25,7 @@ import { fetchPracticePlan, type StudentPlanOut } from "../api/student.ts";
 import { canLaunchRef } from "../student/launchRef.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { dayOf, groupByPiece, type PieceGroup, type SheetMap } from "../state/history.ts";
+import { usePieceBests } from "../state/usePieceBests.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { scopedKey } from "../state/accountScope.ts";
 import { useTheme, type Skin } from "../state/useTheme.ts";
@@ -163,6 +164,10 @@ export function SkinHome(props: SkinHomeProps) {
   const tier = heroTier(stats);
   const runs = useHistory((s) => s.runs);
   const sheets = useHistory((s) => s.sheets);
+  // Bests come from the uncapped archive, not the 200-run cache — see
+  // state/usePieceBests. Also what stops the tempo quest re-awarding a
+  // "new fastest" the player already beat before the cache rolled.
+  const bests = usePieceBests();
   const unread = useNotifications((s) => s.unread);
   const signedIn = useCommunityAuth((s) => s.token != null && s.user != null);
   // What practice has earned and not yet spent — shown in the corner, spent in
@@ -196,7 +201,7 @@ export function SkinHome(props: SkinHomeProps) {
     return Date.now() - new Date(last.date).getTime() < 30 * 60_000;
   });
 
-  const recent = groupByPiece(runs).slice(0, 8);
+  const recent = groupByPiece(runs, bests).slice(0, 8);
   const next = nextMilestone(stats);
   const nextFrac = next ? milestoneFrac(next, stats) : 0;
   const Hero = meta.hero;
@@ -331,7 +336,7 @@ export function SkinHome(props: SkinHomeProps) {
 
   // Quests today (same computation as the classic HomeWidgets).
   const now = new Date();
-  const quests = questProgress(dailyQuests(dayOf(now.toISOString())), runs, now);
+  const quests = questProgress(dailyQuests(dayOf(now.toISOString())), runs, now, bests);
   const questsDone = quests.filter((q) => q.done).length;
 
   // Same resume routing as the classic home: library piece → play session,
@@ -849,7 +854,7 @@ function SkinSpotlight({
             <span className="sk-spot-kicker">Continue</span>
             <span className="sk-spot-title">{top.title}</span>
             <span className="sk-spot-meta">
-              {top.runs.length} run{top.runs.length === 1 ? "" : "s"} · best {Math.round(top.best)}
+              {top.totalRuns} run{top.totalRuns === 1 ? "" : "s"} · best {Math.round(top.best)}
             </span>
           </span>
           <span className="sk-spot-play" aria-hidden="true">

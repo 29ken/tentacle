@@ -10,6 +10,7 @@ import {
 import { canLaunchRef } from "../student/launchRef.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { groupByPiece, streakDays, type PieceGroup, type SheetMap } from "../state/history.ts";
+import { usePieceBests } from "../state/usePieceBests.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useStreakOverride } from "../state/useStreakOverride.ts";
@@ -120,7 +121,10 @@ export function HomeView({
   // Inky is the player's, not the device's — signed out he simply isn't here
   // (the same rule The Deep's home follows, where he is the whole stage).
   const signedIn = useCommunityAuth((s) => s.token != null && s.user != null);
-  const recent = groupByPiece(runs).slice(0, 8);
+  // Bests come from the uncapped archive, not the 200-run cache: "best 92" on
+  // a piece has to stay 92 after the take that scored it ages out.
+  const bests = usePieceBests();
+  const recent = groupByPiece(runs, bests).slice(0, 8);
   const frozenDays = useGamification((s) => s.frozenDays);
   const streakOverride = useStreakOverride((s) => s.value);
   const streak = streakOverride != null ? streakOverride : streakDays(runs, new Date(), new Set(frozenDays));
@@ -432,7 +436,7 @@ function HomeSpotlight({
             <span className="hb-spot-kicker">Continue</span>
             <span className="hb-spot-title">{top.title}</span>
             <span className="hb-spot-meta">
-              {top.runs.length} run{top.runs.length === 1 ? "" : "s"} · best {Math.round(top.best)}
+              {top.totalRuns} run{top.totalRuns === 1 ? "" : "s"} · best {Math.round(top.best)}
             </span>
           </span>
           <span className="hb-spot-play" aria-hidden="true">

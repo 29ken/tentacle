@@ -65,7 +65,9 @@ export function sortPieces(groups: PieceGroup[], sort: PieceSort): PieceGroup[] 
     case "recent":
       return byRecent;
     case "most":
-      return byRecent.sort((a, b) => b.runs.length - a.runs.length);
+      // Takes ON RECORD, not takes in the display cache — otherwise every piece
+      // past the cap sorts as if it had been played the same number of times.
+      return byRecent.sort((a, b) => b.totalRuns - a.totalRuns);
     case "best":
       return byRecent.sort((a, b) => b.best - a.best);
     case "improved":

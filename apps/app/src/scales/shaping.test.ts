@@ -64,7 +64,24 @@ describe("sequenceIndices", () => {
   });
 
   it("walks broken thirds and lands on the top", () => {
-    expect(sequenceIndices("thirds", 5)).toEqual([0, 2, 1, 3, 2, 4, 4]);
+    // The last pair IS the landing — repeating it bowed the top note twice.
+    expect(sequenceIndices("thirds", 5)).toEqual([0, 2, 1, 3, 2, 4]);
+  });
+
+  it("walks fours and lands on the top", () => {
+    expect(sequenceIndices("fours", 5)).toEqual([0, 1, 2, 3, 1, 2, 3, 4]);
+  });
+
+  it("never repeats the top note, in either direction", () => {
+    // Up and down, the mirror turns a doubled top into a triple: the ascent ended
+    // on it twice and the descent opened on it again.
+    for (const id of ["thirds", "turns", "fours"] as const) {
+      for (const n of [4, 5, 6, 8]) {
+        const idx = sequenceIndices(id, n);
+        expect(idx[idx.length - 1]).toBe(n - 1);        // still lands on the top
+        expect(idx[idx.length - 2]).not.toBe(n - 1);    // but only once
+      }
+    }
   });
 
   it("turns 1-2-3-1 per degree", () => {

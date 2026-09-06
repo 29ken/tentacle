@@ -18,6 +18,7 @@ import {
   type PracticeRun,
 } from "../state/history.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { usePieceBests } from "../state/usePieceBests.ts";
 import { useStudioSession } from "../state/useStudioSession.ts";
 import { countArchivedRuns, listArchivedRuns } from "../state/runArchive.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
@@ -65,6 +66,9 @@ export function HistoryPanel({ focusPiece }: { focusPiece?: string | null }) {
   const remove = useHistory((s) => s.remove);
   const annotate = useHistory((s) => s.annotate);
   const clear = useHistory((s) => s.clear);
+  // "best 92" and the tempo ladder are lifetime facts, so they come from the
+  // archive's index rather than whatever runs happen to be paged in.
+  const bests = usePieceBests();
   const totals = useStudioSession((s) => s.totals);
 
   const [view, setView] = useState<View>("pieces");
@@ -132,7 +136,18 @@ export function HistoryPanel({ focusPiece }: { focusPiece?: string | null }) {
   };
 
   const shown = useMemo(() => filterRuns(runs, filter, view === "pieces" ? query : ""), [runs, filter, query, view]);
-  const groups = useMemo(() => sortPieces(groupByPiece(shown), sort), [shown, sort]);
+  // The archive's lifetime numbers only apply while a piece is being shown
+  // WHOLE. "Graded"/"Live" keep some of a piece's takes and drop others, so a
+  // best from the whole archive would answer a question the list isn't asking;
+  // "All" and "Scales" select whole pieces, so they keep them.
+  const lifetime = useMemo(
+    () => (filter === "all" || filter === "scales" ? bests : {}),
+    [filter, bests],
+  );
+  const groups = useMemo(
+    () => sortPieces(groupByPiece(shown, lifetime), sort),
+    [shown, lifetime, sort],
+  );
   const days = useMemo(() => journalDays(shown, totals, new Date()), [shown, totals]);
   const streak = streakDays(cached);
   const sortLabel = PIECE_SORTS.find((s) => s.id === sort)?.label ?? "";
@@ -303,7 +318,7 @@ function PieceRow({
         <span className="acct-piece-main">
           <span className="acct-piece-title">{g.title}</span>
           <span className="acct-piece-meta">
-            {g.runs.length} take{g.runs.length === 1 ? "" : "s"} · best {Math.round(g.best)} · {agoLabel(lastAt)}
+            {g.totalRuns} take{g.totalRuns === 1 ? "" : "s"} · best {Math.round(g.best)} · {agoLabel(lastAt)}
           </span>
         </span>
         <Sparkline values={g.trend} />
