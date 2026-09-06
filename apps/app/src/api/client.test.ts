@@ -156,3 +156,27 @@ describe("guardCleartext / authToken — the credential boundary", () => {
     await expect(authToken()).resolves.toBe("secret");
   });
 });
+
+describe("defaultApiBaseUrl", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  // The base is baked in at build time, so each case needs a fresh module.
+  async function freshDefault(base: string): Promise<string> {
+    vi.stubEnv("VITE_API_BASE_URL", base);
+    vi.resetModules();
+    return (await import("./client.ts")).defaultApiBaseUrl();
+  }
+
+  it("falls back to the hosted API when VITE_API_BASE_URL is unset", async () => {
+    await expect(freshDefault("")).resolves.toBe("https://api.jointentacle.com/v1");
+  });
+
+  it("honours a self-hosted VITE_API_BASE_URL, trailing slash trimmed", async () => {
+    await expect(freshDefault("https://server.example.test/v1/")).resolves.toBe(
+      "https://server.example.test/v1",
+    );
+  });
+});
