@@ -4,6 +4,7 @@ import {
   DAILY_AT_MIN,
   DAY_CAP,
   OPEN_REWARD,
+  PULL_COST,
   WELCOME,
   openGlimmers,
   PER_STEP,
@@ -145,7 +146,7 @@ describe("spending glimmers", () => {
     expect(useGlimmers.getState().owns("moustache")).toBe(true);
     expect(balanceOf(t, useGlimmers.getState().unlocked)).toBe(before);
     // draws are what spend
-    expect(balanceOf(t, [], 130)).toBe(Math.max(0, before - 130));
+    expect(balanceOf(t, [], PULL_COST)).toBe(Math.max(0, before - PULL_COST));
     expect(balanceOf(t, [], 100_000)).toBe(0);
   });
 
@@ -275,7 +276,7 @@ describe("the purse, with every earner in it", () => {
 
   it("still comes off for a draw", () => {
     const loop = { questsDone: 30, badges: [], opened: [], potions: 0 };
-    expect(balanceOf(totals(), [], 130, undefined, 0, loop)).toBe(DAILY + 30 * QUEST_GLIMMERS - 130);
+    expect(balanceOf(totals(), [], PULL_COST, undefined, 0, loop)).toBe(DAILY + 30 * QUEST_GLIMMERS - PULL_COST);
   });
 
   it("adds the loop OUTSIDE the floor, so a stale high cannot swallow it", () => {
@@ -286,7 +287,7 @@ describe("the purse, with every earner in it", () => {
   });
 
   it("never goes into debt", () => {
-    expect(balanceOf(emptyTotals(), [], 130, undefined, 0, NO_LOOP)).toBe(0);
+    expect(balanceOf(emptyTotals(), [], PULL_COST, undefined, 0, NO_LOOP)).toBe(0);
   });
 });
 
@@ -297,8 +298,19 @@ describe("the day's ceiling", () => {
     expect(earnedOnDay(60 * MIN)).toBeLessThan(DAY_CAP);
   });
 
-  it("a full day plus the open reward is seventy", () => {
-    expect(DAY_CAP + OPEN_REWARD).toBe(70);
+  it("a full day plus the open reward is seventy-five", () => {
+    expect(DAY_CAP + OPEN_REWARD).toBe(75);
+  });
+
+  it("a perfect ordinary day — open, the cap, three quests — is exactly one draw", () => {
+    // The anchor the whole purse is priced off (Ken, 2026-09-06): reprice the
+    // draw and every earner moves with it, or this stops being true.
+    expect(OPEN_REWARD + DAY_CAP + 3 * QUEST_GLIMMERS).toBe(PULL_COST);
+    expect(PULL_COST).toBe(150);
+  });
+
+  it("fifteen minutes is worth the tap that opened the app, never less", () => {
+    expect(DAILY).toBe(OPEN_REWARD);
   });
 });
 

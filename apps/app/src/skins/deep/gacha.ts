@@ -86,8 +86,8 @@ export const WEIGHTS: Record<Rarity, number> = {
 /**
  * Draws without a 5★ before the next one is guaranteed.
  *
- * THIS NUMBER IS THE ECONOMY. At 130 ✦ a draw and 20–70 ✦ a day, a child draws
- * one to four times a week, so twenty-five draws is six to twenty-five weeks —
+ * THIS NUMBER IS THE ECONOMY. At 150 ✦ a draw and 20–75 ✦ a day, a child draws
+ * one to three times a week, so twenty-five draws is seven to twenty-seven weeks —
  * and the ramp below means the average is nearer twenty draws. Raise it and a
  * 5★ becomes a thing that happens to other people; lower it and 0.5% stops
  * meaning anything at all, because every 5★ comes from the counter instead.
@@ -602,7 +602,7 @@ interface GachaStore extends GachaState {
    * never handed back.
    *
    * It survives sync without any special case. K sorts on `c` as a string, so
-   * "0" precedes "130", and mergeDraws keeps the K-minimum — the cleared
+   * "0" precedes "150", and mergeDraws keeps the K-minimum — the cleared
    * record wins against the copy the server and every other device still hold.
    */
   forgive: () => void;

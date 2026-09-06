@@ -101,29 +101,30 @@ export const BOOSTS: Record<string, Boost> = {
     n: 3,
     blurb: "3 rest days",
   },
-  // The glimmer potions. Each pays less than a draw costs, so no potion can
-  // ever fund the draw that produced it — the rebate is real but bounded, and
-  // every glimmer still traces back to a day the child practised for the draw.
+  // The glimmer potions. Each pays less than a draw costs — less, even, than a
+  // draw at the bundle rate (MULTI_UNIT) — so no potion can ever fund the draw
+  // that produced it: the rebate is real but bounded, and every glimmer still
+  // traces back to a day the child practised for the draw.
   "potion:glimmerVial": {
     name: "Glimmer Vial",
     rarity: "three",
     kind: "glim",
-    n: 20,
-    blurb: "+20 ✦",
+    n: 25,
+    blurb: "+25 ✦",
   },
   "potion:glimmerFlask": {
     name: "Glimmer Flask",
     rarity: "four",
     kind: "glim",
-    n: 50,
-    blurb: "+50 ✦",
+    n: 60,
+    blurb: "+60 ✦",
   },
   "potion:glimmerJar": {
     name: "Glimmer Jar",
     rarity: "four",
     kind: "glim",
-    n: 100,
-    blurb: "+100 ✦",
+    n: 120,
+    blurb: "+120 ✦",
   },
 };
 

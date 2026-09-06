@@ -99,7 +99,7 @@ export function refinePoints(look: SavedLook, draws: DrawRec[], unlocked: string
  * draws' worth of a 5★ dupe); this deliberately pays less than half a draw,
  * so overflow is a consolation and not a reason to draw.
  */
-export const REBATE: Record<Rarity, number> = { three: 13, four: 32, five: 65 };
+export const REBATE: Record<Rarity, number> = { three: 15, four: 35, five: 70 };
 
 /** The last rung: spares past this are overflow. */
 export const SPARE_MAX = SPARE_AT[SPARE_AT.length - 1];
