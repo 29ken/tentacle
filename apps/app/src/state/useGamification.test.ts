@@ -232,8 +232,8 @@ describe("what the loop pays into the purse", () => {
     expect(normalizePersisted(null).questsDone).toBe(0);
   });
 
-  it("holds the rate card: a day of quests is 60, a cabinet is 1/10/20", () => {
-    expect(dailyQuests("2026-06-12").length * QUEST_GLIMMERS).toBe(60);
-    expect(TIER_GLIMMERS).toEqual({ bronze: 1, silver: 10, gold: 20 });
+  it("holds the rate card: a day of quests is 75, a cabinet is 1/10/25", () => {
+    expect(dailyQuests("2026-06-12").length * QUEST_GLIMMERS).toBe(75);
+    expect(TIER_GLIMMERS).toEqual({ bronze: 1, silver: 10, gold: 25 });
   });
 });

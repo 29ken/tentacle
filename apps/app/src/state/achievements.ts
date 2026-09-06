@@ -149,12 +149,12 @@ export const TIER_LABEL: Record<Tier, string> = {
 /**
  * What a badge pays into the purse when it unlocks.
  *
- * The whole cabinet is worth 395 glimmers (15 bronze, 14 silver, 12 gold), so
- * the medals are a ONE-OFF reward for the long haul rather than an income —
- * a bronze is a nod, a gold is most of a draw. Practice and quests are what
- * pay the rent.
+ * The whole cabinet is worth 455 glimmers (15 bronze, 14 silver, 12 gold) —
+ * about three draws at 150 a draw — so the medals are a ONE-OFF reward for the
+ * long haul rather than an income: a bronze is a nod, a gold is a sixth of a
+ * draw. Practice and quests are what pay the rent.
  */
-export const TIER_GLIMMERS: Record<Tier, number> = { bronze: 1, silver: 10, gold: 20 };
+export const TIER_GLIMMERS: Record<Tier, number> = { bronze: 1, silver: 10, gold: 25 };
 
 export interface AchievementDef {
   id: string;

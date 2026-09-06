@@ -38,15 +38,19 @@ export type Glyph =
 /**
  * What finishing one daily quest pays into the purse.
  *
- * Three quests a day (dailyQuests), so a day cleared is 60 glimmers — the
+ * Three quests a day (dailyQuests), so a day cleared is 75 glimmers — the
  * biggest single thing a day can be worth, and deliberately so: quests are the
  * part of the loop that asks for something specific rather than just time at
  * the instrument, which the studio clock already pays for on its own.
  *
+ * Priced off the draw (glimmers.PULL_COST, 150): the day's open reward, the
+ * day cap and these three together are exactly one draw, so this number moves
+ * when that one does (Ken, 2026-09-06).
+ *
  * It lives beside `xp` because it is the same kind of fact — what finishing
  * this is worth. The purse that holds it is skins/deep/glimmers.ts.
  */
-export const QUEST_GLIMMERS = 20;
+export const QUEST_GLIMMERS = 25;
 
 export interface QuestDef {
   id: string;
