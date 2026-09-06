@@ -33,6 +33,7 @@ import {
   troubleSpot,
   withDeepScore,
   type PieceBests,
+  type PieceBestsMap,
   type PracticeRun,
   type SheetMap,
 } from "./history.ts";
@@ -394,6 +395,7 @@ describe("groupByPiece", () => {
   });
 });
 
+
 describe("foldBests", () => {
   const fold = (runs: PracticeRun[]): PieceBests =>
     runs.reduce<PieceBests | undefined>((acc, r) => foldBests(acc, r), undefined)!;
@@ -423,6 +425,47 @@ describe("foldBests", () => {
       expect(b.title).toBe("New name");
       expect(b.lastAt).toBe("2026-06-20T10:00:00.000Z");
     }
+  });
+});
+
+describe("bests survive the display cap", () => {
+  // The bug this exists for: MAX_RUNS trims the run that holds the record, so
+  // groupByPiece over the cache alone silently hands the player a smaller best.
+  const record = run({ overall: 97, bpm: 132, date: "2026-01-01T10:00:00.000Z" });
+  const later = Array.from({ length: MAX_RUNS + 20 }, (_, i) =>
+    run({
+      overall: 70,
+      bpm: 60,
+      date: new Date(Date.UTC(2026, 2, 1) + i * 86_400_000).toISOString(),
+    }),
+  );
+  // Everything is archived; only the newest MAX_RUNS stay in the display cache.
+  const archived = [record, ...later];
+  const cache = later.reduce<PracticeRun[]>((acc, r) => addRun(acc, r), [record]);
+  const bests: PieceBestsMap = {
+    "builtin:minuet_g": archived.reduce<PieceBests | undefined>(
+      (acc, r) => foldBests(acc, r),
+      undefined,
+    )!,
+  };
+
+  it("loses the record without the archive's index", () => {
+    expect(cache).toHaveLength(MAX_RUNS);
+    expect(cache.some((r) => r.id === record.id)).toBe(false); // trimmed
+    expect(groupByPiece(cache)[0].best).toBe(70); // the reset the player sees
+  });
+
+  it("keeps the record, the take count and the tempo when handed the index", () => {
+    const [g] = groupByPiece(cache, bests);
+    expect(g.best).toBe(97);
+    expect(g.totalRuns).toBe(archived.length);
+    expect(g.tempoLadder[g.tempoLadder.length - 1]).toBe(132);
+  });
+
+  it("still prefers the cache when it holds something the index has not seen", () => {
+    // The archive write is fire-and-forget, so the index can be one run behind.
+    const fresh = run({ overall: 99, date: "2026-12-01T10:00:00.000Z" });
+    expect(groupByPiece(addRun(cache, fresh), bests)[0].best).toBe(99);
   });
 });
 

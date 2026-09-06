@@ -15,7 +15,7 @@
  * the same numbers on every device.
  */
 import { dayKey, type StudioTotals } from "../state/studioTime.ts";
-import { dayOf, groupByPiece, type PracticeRun } from "../state/history.ts";
+import { dayOf, groupByPiece, type PieceBestsMap, type PracticeRun } from "../state/history.ts";
 import {
   DAILY,
   DAILY_AT_MIN,
@@ -335,10 +335,12 @@ export interface PieceStat {
 }
 
 /** Every piece on record, most recently played first. Order-independent:
- *  groupByPiece trusts a newest-first list, so it is sorted here. */
-export function pieceStats(runs: PracticeRun[]): PieceStat[] {
+ *  groupByPiece trusts a newest-first list, so it is sorted here. `bests` is the
+ *  archive's index, so "best" and the take count stay lifetime facts rather than
+ *  facts about the last MAX_RUNS runs (state/usePieceBests). */
+export function pieceStats(runs: PracticeRun[], bests: PieceBestsMap = {}): PieceStat[] {
   const newestFirst = [...runs].sort((a, b) => (a.date > b.date ? -1 : a.date < b.date ? 1 : 0));
-  return groupByPiece(newestFirst)
+  return groupByPiece(newestFirst, bests)
     .map((g) => {
       const trend = g.trend;
       const latest = trend[trend.length - 1];
@@ -347,7 +349,7 @@ export function pieceStats(runs: PracticeRun[]): PieceStat[] {
       return {
         key: g.key,
         title: g.title,
-        runs: g.runs.length,
+        runs: g.totalRuns,
         best: g.best,
         latest,
         first,

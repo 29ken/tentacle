@@ -261,6 +261,10 @@ export interface PieceGroup {
   key: string;
   title: string;
   runs: PracticeRun[]; // newest first
+  /** Runs of this piece ON RECORD — the archive's count when it has one, so the
+   *  take count doesn't stop climbing at the display cap like `runs.length`. */
+  totalRuns: number;
+  /** Best score on record: the archive's, which outlives the display cap. */
   best: number;
   /** Chronological score trend, oldest → newest, e.g. [72, 81, 88]. */
   trend: number[];
@@ -432,32 +436,52 @@ export function foldBests(prev: PieceBests | undefined, run: PracticeRun): Piece
 
 /** The piece's tempo ladder: every distinct metronome tempo it was cleared at
  *  (score ≥ TEMPO_CLEAR with a bpm attached), slowest first — the self-selected
- *  difficulty ramp a fixed score can't show. */
-export function tempoLadder(runs: PracticeRun[]): number[] {
+ *  difficulty ramp a fixed score can't show.
+ *
+ *  `archivedTop` is the fastest tempo the ARCHIVE has this piece cleared at (see
+ *  PieceBests). The archive keeps one number, not the whole ladder, so a rung
+ *  that has aged out of the display cache reappears only as the top of the
+ *  ladder — which is the rung the UI reads ("up to 120 bpm"). */
+export function tempoLadder(runs: PracticeRun[], archivedTop: number | null = null): number[] {
   const bpms = new Set<number>();
   for (const r of runs) if (r.bpm != null && r.overall >= TEMPO_CLEAR) bpms.add(r.bpm);
+  if (archivedTop != null) bpms.add(archivedTop);
   return [...bpms].sort((a, b) => a - b);
 }
 
-/** Group runs per piece, most recently practiced piece first. */
-export function groupByPiece(runs: PracticeRun[]): PieceGroup[] {
+/**
+ * Group runs per piece, most recently practiced piece first.
+ *
+ * `bests` is the archive's per-piece index (state/runArchive.listPieceBests).
+ * The counted-over-time figures — best score, take count, the top of the tempo
+ * ladder — are maxed against it, so they keep meaning "on record" rather than
+ * "in the last MAX_RUNS runs". Everything else here is a reading of the recent
+ * takes themselves (trends, trouble spots, measure movement) and stays on the
+ * cache: those need the run bodies, which is precisely what must not be scanned.
+ * Omit `bests` and the result is what it always was.
+ */
+export function groupByPiece(runs: PracticeRun[], bests: PieceBestsMap = {}): PieceGroup[] {
   const map = new Map<string, PracticeRun[]>();
   for (const r of runs) {
     const list = map.get(r.key) ?? [];
     list.push(r);
     map.set(r.key, list);
   }
-  return [...map.entries()].map(([key, list]) => ({
-    key,
-    title: list[0].title, // newest naming wins
-    runs: list,
-    best: Math.max(...list.map((r) => r.overall)),
-    trend: [...list].reverse().map((r) => r.overall),
-    tendencyTrend: [...list].reverse().map(runTendency),
-    trouble: troubleSpot(list),
-    tempoLadder: tempoLadder(list),
-    measureDiff: measureDiff(list),
-  }));
+  return [...map.entries()].map(([key, list]) => {
+    const onRecord = bests[key];
+    return {
+      key,
+      title: list[0].title, // newest naming wins
+      runs: list,
+      totalRuns: Math.max(list.length, onRecord?.runs ?? 0),
+      best: Math.max(...list.map((r) => r.overall), onRecord?.best ?? 0),
+      trend: [...list].reverse().map((r) => r.overall),
+      tendencyTrend: [...list].reverse().map(runTendency),
+      trouble: troubleSpot(list),
+      tempoLadder: tempoLadder(list, onRecord?.bestTempo ?? null),
+      measureDiff: measureDiff(list),
+    };
+  });
 }
 
 /** Local calendar day (YYYY-MM-DD) of an ISO date. */

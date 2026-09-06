@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupByPiece, type PracticeRun } from "../state/history.ts";
+import { groupByPiece, type PieceBestsMap, type PracticeRun } from "../state/history.ts";
 import { dayKey } from "../state/studioTime.ts";
 import { shiftDay } from "./insights.ts";
 import { filterRuns, journalDays, nextSort, sortPieces } from "./log.ts";
@@ -59,6 +59,22 @@ describe("sortPieces", () => {
     const improved = sortPieces(groups, "improved");
     expect(improved[0].key).toBe("own:Bach Minuet"); // 50 → 88
     expect(improved.slice(1).map((g) => g.runs.length)).toEqual([1, 1]);
+  });
+
+  it("ranks 'most played' on the takes ON RECORD, not the ones cached", () => {
+    // Twinkle has one take in the cache and 300 in the archive; ranking on
+    // what happens to be cached would bury the piece the player has lived in.
+    const bests: PieceBestsMap = {
+      "builtin:twinkle": {
+        key: "builtin:twinkle",
+        title: "Twinkle",
+        best: 91,
+        bestTempo: null,
+        runs: 300,
+        lastAt: at(4),
+      },
+    };
+    expect(sortPieces(groupByPiece(RUNS, bests), "most")[0].key).toBe("builtin:twinkle");
   });
 
   it("does not mutate its input", () => {

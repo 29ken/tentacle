@@ -11,6 +11,7 @@
 import { useMemo, useState } from "react";
 import { useStudioSession } from "../state/useStudioSession.ts";
 import { useHistory } from "../state/useHistory.ts";
+import { usePieceBests } from "../state/usePieceBests.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { chainGrid, chainState } from "../studio/studioChain.ts";
 import { dayOf } from "../state/history.ts";
@@ -58,6 +59,8 @@ export function StatsPanel({
 }) {
   const totals = useStudioSession((s) => s.totals);
   const runs = useHistory((s) => s.runs);
+  // Per-piece bests are lifetime facts; the run list is a 200-run display cache.
+  const bests = usePieceBests();
   const lifetime = useGamification((s) => s.totals);
   const bestStreak = useGamification((s) => s.bestStreak);
   const xp = useGamification((s) => s.xp);
@@ -82,7 +85,7 @@ export function StatsPanel({
   const last10 = scores.slice(-10);
   const last10Avg = last10.length ? Math.round(last10.reduce((a, b) => a + b, 0) / last10.length) : null;
 
-  const pieces = useMemo(() => pieceStats(runs), [runs]);
+  const pieces = useMemo(() => pieceStats(runs, bests), [runs, bests]);
   const top = [...pieces].sort((a, b) => b.runs - a.runs || (a.lastAt > b.lastAt ? -1 : 1)).slice(0, TOP_PIECES);
   const improved = mostImproved(pieces);
 
