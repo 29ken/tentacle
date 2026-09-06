@@ -55,13 +55,17 @@ def _hermetic(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _reset_rate_limits():
-    """The community rate limiter is per-process module state; wipe it between
-    tests so one test's login/register attempts don't trip the next test's limit."""
+    """Both rate limiters are per-process module state; wipe them between tests so
+    one test's login/register attempts — or its library/analysis requests, which all
+    key on the same TestClient IP — don't trip the next test's limit."""
+    from app import ratelimit
     from app.community import api
 
     api._reset_rate_limits()
+    ratelimit.reset()
     yield
     api._reset_rate_limits()
+    ratelimit.reset()
 
 
 @pytest.fixture(scope="session")

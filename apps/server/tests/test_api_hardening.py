@@ -8,11 +8,10 @@ come back as 400s with a usable message — never a 500 echoing internals.
 
 import io
 import threading
-import time
 
 from fastapi.testclient import TestClient
 
-from app import main
+from app import main, ratelimit
 
 ENTITY_XML = b"""<?xml version="1.0"?>
 <!DOCTYPE score-partwise [
@@ -77,7 +76,7 @@ def test_analysis_rate_limit_429_after_budget(monkeypatch):
     # Budget of 1: first request is admitted (fails later as a 400 for the missing
     # score — that's fine, it still consumed the slot), second gets a 429.
     monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 1)
-    monkeypatch.setattr(main, "_rate_hits", {})
+    ratelimit.reset()
     with TestClient(main.app) as client:
         files = {"audio": ("a.wav", io.BytesIO(b"junk"))}
         assert client.post("/analyze", files=files).status_code == 400
@@ -88,7 +87,7 @@ def test_analysis_rate_limit_429_after_budget(monkeypatch):
 
 def test_rate_limit_disabled_at_zero(monkeypatch):
     monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 0)
-    monkeypatch.setattr(main, "_rate_hits", {})
+    ratelimit.reset()
     with TestClient(main.app) as client:
         files = {"audio": ("a.wav", io.BytesIO(b"junk"))}
         for _ in range(3):
@@ -119,24 +118,21 @@ def test_interactive_docs_are_off_when_the_deployment_says_so(monkeypatch):
 
 
 def test_rate_limiter_table_stays_bounded(monkeypatch):
-    """The /analyze limiter table must not grow without bound.
+    """The shared limiter table must not grow without bound.
 
     Mirror of test_community.py's test_rate_limiter_table_stays_bounded for the
-    community limiter: /analyze and /score/notes are UNAUTHENTICATED and keyed by
-    client IP, so a spray of distinct sources inside a LONG window (nothing expired,
-    so expiry-based reclaim frees nothing) must still be capped — otherwise the table
-    grows unbounded AND every request pays an O(n) scan under the global lock.
+    community limiter: /analyze, /score/notes and the library reads are
+    UNAUTHENTICATED and keyed by client IP, so a spray of distinct sources inside a
+    LONG window (nothing expired, so expiry-based reclaim frees nothing) must still
+    be capped — otherwise the table grows unbounded AND every request pays an O(n)
+    scan under the global lock.
     """
-    monkeypatch.setattr(main, "_RATE_MAX_KEYS", 50)
-    monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 60)
-    monkeypatch.setattr(main, "_rate_hits", {})
+    monkeypatch.setattr(ratelimit, "MAX_KEYS", 50)
+    ratelimit.reset()
 
-    now = time.monotonic()
     for i in range(500):
-        main._rate_hits[f"ip:{i}"] = [now]
-        with main._rate_lock:
-            main._rate_sweep(now)
-    assert len(main._rate_hits) <= 50, len(main._rate_hits)
+        ratelimit.record(f"ip:{i}", 3600.0)
+    assert len(ratelimit._hits) <= 50, len(ratelimit._hits)
 
 
 # A minimal well-formed single-note score, enough to reach the parse (so the guard,
@@ -156,7 +152,7 @@ def test_score_notes_upload_is_rate_limited(monkeypatch):
     such upload route with neither the per-IP rate limit nor the analysis semaphore;
     it now carries the same guards as /analyze. Budget of 1 -> the 2nd upload 429s."""
     monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 1)
-    monkeypatch.setattr(main, "_rate_hits", {})
+    ratelimit.reset()
     with _client() as client:
         files = {"score": ("s.musicxml", io.BytesIO(_VALID_SCORE))}
         assert client.post("/score/notes", files=files).status_code == 200
@@ -184,7 +180,7 @@ def test_score_notes_reads_the_upload_after_the_limit_and_off_the_loop(monkeypat
 
     monkeypatch.setattr(main, "_read_upload", read_upload)
     monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 1)
-    monkeypatch.setattr(main, "_rate_hits", {})
+    ratelimit.reset()
     def files():
         return {"score": ("s.musicxml", io.BytesIO(_VALID_SCORE))}
 
