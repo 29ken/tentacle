@@ -13,7 +13,7 @@ usable signed-out and makes session ingestion an explicit, consented act.
 from __future__ import annotations
 
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Iterator
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -87,8 +87,10 @@ def bounded_body(request: Request) -> None:
     validator runs the JSON has already been parsed — which is itself the
     expensive part on a 2 GB task. Content-Length is advertised by every client
     we have, so rejecting on it here is what actually keeps a huge body from
-    being read. A chunked request omits it; that case falls through to the
-    model-level cap, which is why both exist.
+    being read. A chunked request omits it, and the model-level cap does NOT
+    cover that case — it runs after the parse — so the route also has its own
+    entry in main._body_limit_for, where BodyLimitMiddleware's streaming counter
+    cuts a chunked body off at the ceiling. All three, in that order.
     """
     raw = request.headers.get("content-length")
     if raw is None:
@@ -109,6 +111,18 @@ class AnalysisIn(BaseModel):
     payload: dict = Field(default_factory=dict)   # e.g. the full /analyze response JSON
     summary: dict = Field(default_factory=dict)   # optional; derived from payload if empty
     engine_version: str = ""
+
+
+# How far ahead of the server a device clock may run and still be believed. Past
+# it the stamp describes the clock, not the practice — and a stored future stamp
+# is durable, silent damage to the child's own record: `last_session_at` pins
+# there, so every later real session reads a negative day gap and resets the
+# streak to 1 for ever, and the trend window (baseline.trend_per_week) sits ahead
+# of every real point. The boundary is the only place to catch it; a 422 naming
+# the clock is a fixable problem, a frozen streak is not.
+MAX_CLOCK_SKEW_HOURS = 24
+# The other end: before Tentacle existed is a device whose clock never got set.
+EARLIEST_TIMESTAMP = datetime(2000, 1, 1, tzinfo=timezone.utc)
 
 
 def _iso_timestamp(value: str | None) -> str | None:
@@ -137,6 +151,13 @@ def _iso_timestamp(value: str | None) -> str | None:
     # format the model itself writes (model.now_iso).
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
+    # ...and RANGE, not just format: a well-formed stamp from a wrong clock reads
+    # back fine for ever and quietly wrecks the streak and the trend instead.
+    now = datetime.now(timezone.utc)
+    if parsed > now + timedelta(hours=MAX_CLOCK_SKEW_HOURS) or parsed < EARLIEST_TIMESTAMP:
+        raise ValueError(
+            "that timestamp is outside the range we can store — check the device's clock"
+        )
     return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
@@ -322,7 +343,7 @@ def get_skill_history(
     conn: db_pg.Conn = Depends(get_db),
 ):
     return {"skill_id": skill_id,
-            "points": store.skill_history(conn, user["id"]).get(skill_id, [])}
+            "points": store.skill_history(conn, user["id"], skill_id=skill_id).get(skill_id, [])}
 
 
 @router.get("/sessions")

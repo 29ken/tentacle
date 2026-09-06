@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Apple Privacy Manifest for the widget extension. Apple wants one per binary in the
+  bundle, not just the app. The widget collects nothing — it reads the skin and the
+  practice snapshot the app already wrote to the shared App Group — so only the
+  required-reason API it calls is declared.
+
+  CONFIRM IN XCODE that this file is a member of the TentacleWidget target: the Xcode
+  project is regenerated per clone (git-ignored, see CLAUDE.md), so membership does not
+  travel with the repo.
+-->
+<plist version="1.0">
+<dict>
+  <key>NSPrivacyTracking</key>
+  <false/>
+  <key>NSPrivacyTrackingDomains</key>
+  <array/>
+  <key>NSPrivacyCollectedDataTypes</key>
+  <array/>
+  <key>NSPrivacyAccessedAPITypes</key>
+  <array>
+    <dict>
+      <!-- UserDefaults(suiteName:) on the App Group this extension shares with the
+           app — the skin and the practice snapshot it draws. -->
+      <key>NSPrivacyAccessedAPIType</key><string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+      <key>NSPrivacyAccessedAPITypeReasons</key>
+      <array><string>CA92.1</string></array>
+    </dict>
+  </array>
+</dict>
+</plist>

@@ -1,46 +1,66 @@
+import { useState } from "react";
 import { levelFromXp } from "../state/quests.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useStudioSession } from "../state/useStudioSession.ts";
 import { formatPractisedTime } from "../state/studioTime.ts";
-import { HistoryView } from "../history/HistoryView.tsx";
-import { QuestsView } from "../quests/QuestsView.tsx";
-import { YourSkillsCard } from "./YourSkillsCard.tsx";
+import { useTheme } from "../state/useTheme.ts";
+import { useDeepState } from "../skins/deep/deepState.ts";
+import { useHeroStats } from "../skins/useHeroStats.ts";
+import { inkyStage } from "../skins/deep/inkyStages.ts";
 import { Avatar } from "../community/CommunityView.tsx";
 import { ChevronRightIcon, PersonIcon } from "../ui/icons.tsx";
+import { INKY_EDITION, OverviewPanel } from "./OverviewPanel.tsx";
+import { StatsPanel } from "./StatsPanel.tsx";
+import { HistoryPanel } from "./HistoryPanel.tsx";
+
+type AccountTab = "overview" | "stats" | "history";
+
+const TABS: { id: AccountTab; label: string }[] = [
+  { id: "overview", label: "Overview" },
+  { id: "stats", label: "Stats" },
+  { id: "history", label: "History" },
+];
 
 /**
- * Account — the player's personal hub: a profile header, the full gamification
- * view (streak, level, today's quests, badge cabinet) and practice history, with
- * a route into the community sign-in. Composes the existing QuestsView +
- * HistoryView so the motivation loop and the trends live in one tab.
+ * Account — the player's own record, in three readings.
  *
- * Tapping the header (when signed in) opens your public profile — the
- * name/username/followers view others see, with your badges and repertoire. It
- * is drawn by Community (a profile is a Community screen) but opens HERE, as a
- * pushed screen over this tab, beside "Your growth" and "Your playing": it is
- * your own profile, so it belongs where you tapped, not a tab away.
+ *   • Overview — the motivation loop as the app runs it today: this week's
+ *     practice time, the streak, what the time earned (✦ glimmers and Inky's
+ *     growth on The Deep; the level on the classic skin), today's quests and
+ *     the medal cabinet's latest.
+ *   • Stats — the record drawn: a practice calendar, the weekly trend, the
+ *     score line, the pieces, the habits, then the server-backed skill radar
+ *     and the lifelong growth timeline.
+ *   • History — every take, organised by piece or by day, with a filter, a
+ *     search and a sort.
  *
- * Level, XP, quests and history belong to the account: they show only while
+ * One scroll used to hold all of it, XP first; the tabs give each reading
+ * room and put the time-based loop (Studio clock, glimmers, Inky) where the
+ * old XP ring was.
+ *
+ * Tapping the header (when signed in) opens your public profile — drawn by
+ * Community (a profile is a Community screen) but pushed HERE, over this tab,
+ * because it is your own profile and belongs where you tapped.
+ *
+ * Everything below the header belongs to the account: it shows only while
  * signed in. Signed out, the tab is a clean sign-in prompt — no stale numbers
  * from a session that's no longer yours.
- *
- * "Your growth over time" opens the lifelong timeline. It is a separate screen
- * rather than another panel here because it reads the SERVER record (uncapped
- * session log + skill trends), while the views below read this device's
- * 200-run cache — different depths, so they shouldn't sit in one scroll.
  */
 export function AccountView({
   onSignIn,
   onOpenProfile,
   onOpenGrowth,
   onOpenSkills,
+  onOpenBadges,
 }: {
   onSignIn: () => void;
   onOpenProfile: () => void;
   onOpenGrowth: () => void;
   /** Opens the full "Your playing" breakdown from the skills card. */
   onOpenSkills?: () => void;
+  /** Opens the full achievement cabinet. */
+  onOpenBadges: () => void;
 }) {
   const xp = useGamification((s) => s.xp);
   const { level } = levelFromXp(xp);
@@ -51,6 +71,19 @@ export function AccountView({
   // to this device's local Studio total until the account has synced.
   const localMinutes = useStudioSession((s) => Math.round(s.totals.lifetimeMs / 60_000));
   const practisedMinutes = user?.total_minutes ?? localMinutes;
+  const skin = useTheme((s) => s.skin);
+  const adopted = useDeepState((s) => s.adopted);
+  const stats = useHeroStats();
+  const hasInky = skin === "deep" && adopted != null;
+
+  const [tab, setTab] = useState<AccountTab>("overview");
+  // A piece tapped on Stats opens expanded on History; cleared on any manual
+  // tab change so it doesn't re-open every time History is revisited.
+  const [historyFocus, setHistoryFocus] = useState<string | null>(null);
+  const selectTab = (id: AccountTab) => {
+    setHistoryFocus(null);
+    setTab(id);
+  };
 
   // Signed out: no personal data — just an invitation to sign in.
   if (!signedIn) {
@@ -62,7 +95,7 @@ export function AccountView({
         <div className="account-id">
           <strong>Your profile</strong>
           <span className="hint" style={{ margin: 0 }}>
-            Sign in to see your level, XP, quests and history.
+            Sign in to see your week, streak, quests and history.
           </span>
         </div>
         <button className="tonal" onClick={onSignIn}>
@@ -86,8 +119,8 @@ export function AccountView({
           <strong>{user.display_name}</strong>
           <span className="post-handle mono">@{user.username}</span>
           <span className="hint" style={{ margin: 0 }}>
-            Level {level} · {xp.toLocaleString()} XP
-            {practisedMinutes > 0 && ` · ${formatPractisedTime(practisedMinutes)} practised`}
+            {practisedMinutes > 0 ? `${formatPractisedTime(practisedMinutes)} practised · ` : ""}
+            {hasInky ? `${INKY_EDITION[inkyStage(stats)]} Inky` : `Level ${level}`}
           </span>
         </div>
         <span className="account-head-go" aria-hidden="true">
@@ -95,34 +128,37 @@ export function AccountView({
         </span>
       </button>
 
-      {/* Motivation loop first (streak, level, today's quests, achievement
-          cabinet), then the "Analytics & History" group — growth, the skills
-          radar and practice history. */}
-      <QuestsView />
-
-      <div className="row" style={{ margin: "18px 4px 4px" }}>
-        <strong style={{ fontSize: "1.05rem" }}>Analytics &amp; History</strong>
+      <div className="segmented acct-tabs" role="tablist" aria-label="Account sections">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            role="tab"
+            id={`acct-tab-${t.id}`}
+            aria-selected={tab === t.id}
+            aria-controls={`acct-panel-${t.id}`}
+            className={["segment", tab === t.id ? "segment-active" : ""].join(" ")}
+            onClick={() => selectTab(t.id)}
+          >
+            {t.label}
+          </button>
+        ))}
       </div>
 
-      <button
-        className="panel account-head account-head-btn"
-        onClick={onOpenGrowth}
-        aria-label="Open your growth over time"
-      >
-        <div className="account-id">
-          <strong>Your growth over time</strong>
-          <span className="hint" style={{ margin: 0 }}>
-            Lifetime hours, repertoire, skills and lessons — kept with your account, not this phone.
-          </span>
-        </div>
-        <span className="account-head-go" aria-hidden="true">
-          <ChevronRightIcon />
-        </span>
-      </button>
-
-      <YourSkillsCard token={token} onOpenSkills={onOpenSkills} />
-
-      <HistoryView />
+      <div id={`acct-panel-${tab}`} role="tabpanel" aria-labelledby={`acct-tab-${tab}`}>
+        {tab === "overview" && <OverviewPanel onOpenBadges={onOpenBadges} />}
+        {tab === "stats" && (
+          <StatsPanel
+            token={token}
+            onOpenGrowth={onOpenGrowth}
+            onOpenSkills={onOpenSkills}
+            onOpenPiece={(key) => {
+              setHistoryFocus(key);
+              setTab("history");
+            }}
+          />
+        )}
+        {tab === "history" && <HistoryPanel focusPiece={historyFocus} />}
+      </div>
     </>
   );
 }

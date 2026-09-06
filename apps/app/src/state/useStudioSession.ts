@@ -27,7 +27,12 @@ import {
   setStudioListenerActiveMs,
   takeStudioObservation,
 } from "./studioListener.ts";
-import { clearStudioMirror, readStudioMirror, writeStudioMirror } from "./studioMirror.ts";
+import {
+  clearStudioMirror,
+  readStudioMirror,
+  renameStudioMirror,
+  writeStudioMirror,
+} from "./studioMirror.ts";
 import {
   addMs,
   BREAK_LIMIT_MS,
@@ -368,6 +373,47 @@ interface StudioState {
   flush: () => void;
 }
 
+/** Every per-session field at rest — what "no session is open" looks like. A
+ *  session begins from here (begin() lays the new session on top), ends here
+ *  (leave()), and is discarded to here when the account it belongs to walks
+ *  away (the scope hook at the foot of this file). */
+function idleSession(): Pick<
+  StudioState,
+  | "session"
+  | "onBreak"
+  | "holding"
+  | "breakManual"
+  | "browsing"
+  | "screenKind"
+  | "absent"
+  | "absentSince"
+  | "breakSince"
+  | "activeTool"
+  | "sessionMs"
+  | "sessionIdleMs"
+  | "sessionTools"
+  | "sessionEvents"
+  | "sessionBreakMs"
+> {
+  return {
+    session: null,
+    onBreak: false,
+    holding: false,
+    breakManual: false,
+    browsing: false,
+    screenKind: "practice",
+    absent: false,
+    absentSince: null,
+    breakSince: null,
+    activeTool: "",
+    sessionMs: 0,
+    sessionIdleMs: 0,
+    sessionTools: [],
+    sessionEvents: [],
+    sessionBreakMs: 0,
+  };
+}
+
 export const useStudioSession = create<StudioState>((set, get) => {
   /** Append a journal event stamped with the current wall/active clocks. */
   const journal = (
@@ -388,10 +434,17 @@ export const useStudioSession = create<StudioState>((set, get) => {
 
   /** Bank the running break's wall time — call whenever a break ends. It lands
    *  in two places: this session's tally (for the summary) and today's bucket
-   *  (which outlives the session). Both are unchanged when no break is running. */
+   *  (which outlives the session). Both are unchanged when no break is running.
+   *
+   *  Capped at BREAK_LIMIT_MS, because that is how long a break IS everywhere the
+   *  studio shows one — the countdown closes the session at five minutes. Anything
+   *  past that is not a break, it is a phone left on a table: uncapped, a pause the
+   *  break screen deliberately never appears for (parked on the picker, or any
+   *  pause in an ambient session) came back the next morning reading "On breaks
+   *  today 9:41:12", stamped on the day it ENDED. */
   const bankBreak = (
     s: Pick<StudioState, "breakSince" | "sessionBreakMs" | "breakTotals">,
-    capMs = Infinity,
+    capMs = BREAK_LIMIT_MS,
   ): Pick<StudioState, "sessionBreakMs" | "breakTotals"> => {
     if (s.breakSince == null) return { sessionBreakMs: s.sessionBreakMs, breakTotals: s.breakTotals };
     const ms = Math.min(Math.max(0, Date.now() - s.breakSince), capMs);
@@ -410,42 +463,15 @@ export const useStudioSession = create<StudioState>((set, get) => {
   const begin = (visibility: StudioVisibility, origin: StudioOrigin) => {
     resetStudioListener(); // passive observation starts with the session
     set({
+      ...idleSession(),
       session: { startedAt: new Date().toISOString(), visibility, origin },
-      onBreak: false,
-      holding: false,
-      breakManual: false,
-      browsing: false,
-      screenKind: "practice",
-      absent: false,
-      absentSince: null,
-      breakSince: null,
-      activeTool: "",
-      sessionMs: 0,
-      sessionIdleMs: 0,
-      sessionTools: [],
-      sessionEvents: [],
-      sessionBreakMs: 0,
       summary: null, // a new session clears the last one's report
     });
   };
 
   return {
-    session: null,
-    onBreak: false,
-    holding: false,
-    breakManual: false,
-    browsing: false,
-    screenKind: "practice",
-    absent: false,
-    absentSince: null,
-    breakSince: null,
+    ...idleSession(),
     ...loadStored(),
-    activeTool: "",
-    sessionMs: 0,
-    sessionIdleMs: 0,
-    sessionTools: [],
-    sessionEvents: [],
-    sessionBreakMs: 0,
     summary: null,
 
     enter: (visibility = "private") => begin(visibility, "studio"),
@@ -485,14 +511,10 @@ export const useStudioSession = create<StudioState>((set, get) => {
       // wired straight to buttons, so treat an unexpected argument as "left".
       const endedBy: StudioLeaveReason = reason === "break-limit" ? "break-limit" : "left";
       // A break still running at the door still happened: bank it before the
-      // reset, so it reaches both the summary and today's break bucket. On the
-      // expiry path it is banked at the limit, never past it — a phone that
-      // slept through the break wakes, expires, and would otherwise book the
-      // whole night as break time, when the break itself ended at five minutes.
-      const { sessionBreakMs, breakTotals } = bankBreak(
-        state,
-        endedBy === "break-limit" ? BREAK_LIMIT_MS : undefined,
-      );
+      // reset, so it reaches both the summary and today's break bucket — at the
+      // limit, never past it (see bankBreak), so a phone that slept through the
+      // break does not book the whole night as break time.
+      const { sessionBreakMs, breakTotals } = bankBreak(state);
       persistTotals({ totals, breakTotals }, true);
       // Always collect (and thereby stop) the passive listener, even for
       // sessions too short to post — it must not keep observing after leave.
@@ -510,21 +532,7 @@ export const useStudioSession = create<StudioState>((set, get) => {
         });
       }
       set({
-        session: null,
-        onBreak: false,
-        holding: false,
-        breakManual: false,
-        browsing: false,
-        screenKind: "practice",
-        absent: false,
-        absentSince: null,
-        breakSince: null,
-        activeTool: "",
-        sessionMs: 0,
-        sessionIdleMs: 0,
-        sessionTools: [],
-        sessionEvents: [],
-        sessionBreakMs: 0,
+        ...idleSession(),
         breakTotals,
         summary: session ? buildSummary(state, session, sessionBreakMs, endedBy) : null,
       });
@@ -714,16 +722,32 @@ function isEmpty(t: StudioTotals): boolean {
 let mirrorOwner: string | null = accountScope.owner();
 
 accountScope.register({
-  // The live session (if any) keeps running — only whose totals we accrue
-  // into changes with the scope.
   reload: () => {
     const prev = mirrorOwner;
     mirrorOwner = accountScope.owner();
-    // Walking away from an account (sign-out) drops its durable copy too —
-    // accountScope.clearAccount purges its localStorage buckets for the same
-    // reason, so that a recycled username on a shared device inherits nothing.
-    // Nothing real is lost: the next sign-in restores from the account mirror.
-    if (prev !== null && prev !== mirrorOwner) clearStudioMirror(prev);
+    // Walking away from an account (sign-out, or straight into another one)
+    // drops its durable copy too — accountScope.clearAccount purges its
+    // localStorage buckets for the same reason, so that a recycled username on a
+    // shared device inherits nothing. Nothing real is lost: the next sign-in
+    // restores from the account mirror.
+    if (prev !== null && prev !== mirrorOwner) {
+      clearStudioMirror(prev);
+      // …and the LIVE session goes with its owner. It used to survive, because
+      // it is runtime state that only reload() touches and nothing auto-closes
+      // an ambient one (BreakScreen excludes those from the countdown), so the
+      // next account's leave() posted THIS account's session, timeline and
+      // passive observation to the student model — recordStudioSession re-reads
+      // the token at post time — and a public/friends session re-opened its
+      // studio room under the new token.
+      //
+      // Discarded rather than leave()d: the outgoing token is already being torn
+      // down by the time this runs, so the post could not land under its owner
+      // anyway, and a summary screen for the account that just left is the last
+      // thing the next one should see. The practice minutes are not lost — they
+      // were accrued into that account's day buckets a second at a time.
+      resetStudioListener();
+      useStudioSession.setState({ ...idleSession(), summary: null });
+    }
     useStudioSession.setState(loadStored());
     void hydrateFromMirror();
   },
@@ -754,6 +778,13 @@ accountScope.register({
   // Disowned: drop the durable copy as well. clearStudioMirror(null) is the anon
   // mirror — without it hydrateFromMirror() would put the minutes straight back.
   discardAnon: () => clearStudioMirror(null),
+  // The mirror file is named after the owner too, so a rename that only moved the
+  // localStorage keys orphaned it under the old name — out of reach of the app, of
+  // the sign-out purge and of account deletion, i.e. unerasable.
+  rename: (from, to) => {
+    renameStudioMirror(from, to);
+    if (mirrorOwner === from) mirrorOwner = to;
+  },
 });
 
 // Boot: paint from localStorage (already done, synchronously, above), then fold

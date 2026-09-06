@@ -17,6 +17,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { recordingUrl, useRecordings, type Recording } from "./recordings.ts";
 import { CloseIcon, PauseIcon, PlayIcon, RecordIcon, StopIcon, TrashIcon } from "../ui/icons.tsx";
 import { usePerformanceRecorder, type RecordedTake } from "./usePerformanceRecorder.ts";
+import { appLocale } from "../i18n.ts";
 
 function fmtClock(t: number): string {
   if (!isFinite(t) || t < 0) t = 0;
@@ -29,8 +30,8 @@ function fmtWhen(ms: number): string {
   if (!ms) return "";
   try {
     const d = new Date(ms);
-    const day = d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-    const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+    const day = d.toLocaleDateString(appLocale(), { month: "short", day: "numeric" });
+    const time = d.toLocaleTimeString(appLocale(), { hour: "numeric", minute: "2-digit" });
     return `${day} · ${time}`;
   } catch {
     return "";

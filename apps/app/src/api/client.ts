@@ -82,6 +82,32 @@ function isLocalHost(host: string): boolean {
   );
 }
 
+/** The app's own domain. `api.` today, but match the apex and every subdomain so
+ *  a staging host stays reachable without another release. */
+const API_DOMAIN = "jointentacle.com";
+
+/** Hosts the Settings override is allowed to point at: our own domain, and the
+ *  local-dev set above.
+ *
+ *  Anything else is refused. The Practice server row is reachable from Home
+ *  WITHOUT signing in, and the override is device-global and outlives sign-out —
+ *  so a host typed here by one person on a shared iPad would collect the NEXT
+ *  person's sign-in (their password, or a Firebase ID token good for an hour
+ *  against the real backend) and everything the resulting session uploads. The
+ *  cleartext guard below only refuses http:// to a remote host; https:// to an
+ *  attacker's host was accepted, which is what this closes. */
+export function isAllowedApiBase(url: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+  const h = u.hostname.toLowerCase();
+  return h === API_DOMAIN || h.endsWith(`.${API_DOMAIN}`) || isLocalHost(h);
+}
+
 /** True iff `url` would send a bearer token in the clear: an http:// base to a
  *  NON-local host. localhost/LAN/Tailscale stay exempt so on-device dev keeps working. */
 export function isCleartextBase(url: string = apiBaseUrl()): boolean {
@@ -251,6 +277,7 @@ export const api = {
     autoTempo = false,
     leadMs?: number,
     gradedNotes?: number,
+    clickBpm?: number,
   ): Promise<PerformanceReport> {
     const form = new FormData();
     form.append("audio", audio);
@@ -270,6 +297,11 @@ export const api = {
     // excluding the unplayed tail (so it isn't scored against the post-stop silence/
     // metronome bleed, nor counted as missing). Omit for full takes / uploads.
     if (gradedNotes && gradedNotes > 0) form.append("graded_notes", String(Math.round(gradedNotes)));
+    // The metronome tempo this take was played to (live runs only). It makes the deep
+    // report grade timing against the same click the on-screen score already used, so
+    // the two numbers stop disagreeing. Omitted for an uploaded recording — nothing
+    // was clicking, and the score's marking is often a default nobody played to.
+    if (clickBpm && clickBpm > 0) form.append("click_bpm", String(clickBpm));
     // The player's chosen detector (Settings → Accuracy). Uploads can afford a
     // heavier engine than the live path; the server falls back if it's unavailable.
     // Intonation strictness (Settings → level / useSkillLevel); omitted when unset,
@@ -356,6 +388,7 @@ export const api = {
     autoTempo = false,
     leadMs?: number,
     gradedNotes?: number,
+    clickBpm?: number,
   ): Promise<PerformanceReport> {
     const form = new FormData();
     form.append("audio", audio);
@@ -370,6 +403,11 @@ export const api = {
     if (leadMs && leadMs > 0) form.append("lead_ms", String(Math.round(leadMs)));
     // Grade only the notes reached on a partial take (see api.analyze). Omit otherwise.
     if (gradedNotes && gradedNotes > 0) form.append("graded_notes", String(Math.round(gradedNotes)));
+    // The metronome tempo this take was played to (live runs only). It makes the deep
+    // report grade timing against the same click the on-screen score already used, so
+    // the two numbers stop disagreeing. Omitted for an uploaded recording — nothing
+    // was clicking, and the score's marking is often a default nobody played to.
+    if (clickBpm && clickBpm > 0) form.append("click_bpm", String(clickBpm));
     const level = loadSkillLevel();
     if (level) form.append("level", level);
     // Instrument-aware pitch detection (see api.analyze). Always a valid id.
@@ -625,6 +663,9 @@ export interface ReportAnalysis {
   pitch_tendency_cents: number | null;
   sharp_note_count: number;
   flat_note_count: number;
+  /** Signed mean ms off the beat (- early/rushing, + late/dragging). Absent on older
+   *  servers; null when too few notes were timed to say. */
+  timing_tendency_ms?: number | null;
   steadiness_cents: number | null;
   vibrato_rate_hz: number | null;
   vibrato_extent_cents: number | null;
@@ -656,6 +697,9 @@ export interface PerformanceReport {
   warnings?: string[];
   /** Tempo (BPM) grading actually used — fitted to the take when auto-tempo is on. */
   tempo_bpm?: number | null;
+  /** The tempo per-note timing was measured against — the metronome on a live take,
+   *  else the fitted tempo. Absent on older servers. */
+  timing_bpm?: number | null;
   /** Leading silence (ms) trimmed from the front of the take — where sound begins
    *  in the original recording. With tempo_bpm, anchors a playback cursor. */
   audio_offset_ms?: number | null;

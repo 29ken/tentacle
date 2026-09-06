@@ -27,11 +27,13 @@ def _class(client, auth, name="Orchestra 6"):
 
 
 def _assignment(client, auth, cid, title="Concert part"):
+    # The route answers with the whole class, so the new assignment's id is the
+    # last of its assignments — NOT the payload's "id", which is the classroom's.
     r = client.post(
         f"/community/classrooms/{cid}/assignments", json={"title": title}, headers=auth
     )
     assert r.status_code == 200, r.text
-    return r.json()["id"]
+    return r.json()["assignments"][-1]["id"]
 
 
 def _upload(client, auth, cid, aid, data=PDF, name="viola-part.pdf"):

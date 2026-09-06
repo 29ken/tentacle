@@ -1,21 +1,35 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { dialDebt, emptyGacha, spentOnDraws, useGacha } from "./gacha.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { dialDebt, emptyGacha, mulberry32, potionGlimmers, spentOnDraws, useGacha } from "./gacha.ts";
 import { MULTI, MULTI_COST, PULL_COST, useGlimmers } from "./glimmers.ts";
 import { currentGlimmers } from "./useGlimmerBalance.ts";
 import { drawRun } from "./useHatchery.ts";
 import { usePreviewStats } from "../../state/usePreviewStats.ts";
+import { useGamification } from "../../state/useGamification.ts";
 import { useStudioSession } from "../../state/useStudioSession.ts";
 import { emptyTotals } from "../../state/studioTime.ts";
-import { isBoost } from "./boosts.ts";
+import { BOOSTS, isBoost } from "./boosts.ts";
 
-/** Dial the purse straight in — it stands in for what practice EARNED. */
-const purse = (n: number) => usePreviewStats.setState({ walletOn: true, glimmers: n });
+/** The testing dial: it stands in for the purse and records nothing. */
+const dial = (n: number) => usePreviewStats.setState({ walletOn: true, glimmers: n });
+/** A REAL purse — the earned floor, which is what the ledger actually bills. */
+const earned = (n: number) => useGacha.setState({ ...useGacha.getState(), earnedHigh: n });
+/** What a run paid back into the purse on its way past. */
+const paidBack = () => potionGlimmers(useGacha.getState().draws);
 
 beforeEach(() => {
+  // The pool is rolled with Math.random and a glimmer potion pays straight back
+  // in, so an unseeded run turns every balance in this file into a coin toss.
+  // Pinned once here, the way gacha.test.ts pins its own rolls.
+  vi.spyOn(Math, "random").mockImplementation(mulberry32(7));
   useGacha.setState(emptyGacha());
   useGlimmers.setState({ unlocked: [] });
   useStudioSession.setState({ totals: emptyTotals() });
+  useGamification.setState({ xp: 0, questsDone: 0, unlocked: {} });
   usePreviewStats.setState({ walletOn: false, glimmers: 120 });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe("the purse the door reads", () => {
@@ -24,9 +38,10 @@ describe("the purse the door reads", () => {
   });
 
   it("comes off by what each record says it was charged", () => {
-    purse(1000);
+    earned(1000);
     drawRun("crest", 2);
-    expect(currentGlimmers()).toBe(1000 - 2 * PULL_COST);
+    expect(spentOnDraws(useGacha.getState().draws)).toBe(2 * PULL_COST);
+    expect(currentGlimmers()).toBe(1000 - 2 * PULL_COST + paidBack());
   });
 
   it("bills a duplicate exactly like any other draw", () => {
@@ -48,7 +63,7 @@ describe("the purse the door reads", () => {
   });
 
   it("the testing dial is the purse, and a draw writes it down", () => {
-    purse(300);
+    dial(300);
     expect(currentGlimmers()).toBe(300);
     drawRun("crest", 1);
     expect(currentGlimmers()).toBe(300 - PULL_COST);
@@ -63,28 +78,28 @@ describe("the purse the door reads", () => {
 
 describe("drawing", () => {
   it("one draw costs exactly the pull price and appends one record", () => {
-    purse(PULL_COST);
+    earned(PULL_COST);
     const got = drawRun("crest", 1);
     expect(got).toHaveLength(1);
     expect(useGacha.getState().draws).toHaveLength(1);
-    expect(currentGlimmers()).toBe(0);
+    expect(spentOnDraws(useGacha.getState().draws)).toBe(PULL_COST);
   });
 
   it("draws nothing when the purse is one short", () => {
-    purse(PULL_COST - 1);
+    dial(PULL_COST - 1);
     expect(drawRun("crest", 1)).toHaveLength(0);
     expect(useGacha.getState().draws).toHaveLength(0);
   });
 
   it("a multi costs its parts, never a discount", () => {
     expect(MULTI_COST).toBe(MULTI * PULL_COST);
-    purse(MULTI_COST);
+    dial(MULTI_COST);
     expect(drawRun("crest", MULTI)).toHaveLength(MULTI);
     expect(currentGlimmers()).toBe(0);
   });
 
   it("stops when the purse runs out mid-run and bills only what it delivered", () => {
-    purse(PULL_COST * 3 + 20);
+    dial(PULL_COST * 3 + 20);
     expect(drawRun("crest", MULTI)).toHaveLength(3);
     expect(currentGlimmers()).toBe(20);
   });
@@ -101,14 +116,14 @@ describe("drawing", () => {
   });
 
   it("mints distinct ids within one run, even sharing a millisecond", () => {
-    purse(10_000);
+    earned(10_000);
     drawRun("crest", MULTI);
     const ids = useGacha.getState().draws.map((d) => d.i);
     expect(new Set(ids).size).toBe(ids.length);
   });
 
   it("reports how many copies were held BEFORE each draw", () => {
-    purse(20_000);
+    earned(20_000);
     for (const d of drawRun("crest", 60)) expect(d.copies).toBeGreaterThanOrEqual(0);
     // once the pool is well drained, some draw must have been a repeat
     const keys = useGacha.getState().draws.filter((d) => !isBoost(d.k)).map((d) => d.k);
@@ -117,20 +132,28 @@ describe("drawing", () => {
 });
 
 describe("what the testing dial leaves behind", () => {
-  it("bills a dialled draw to the dial and to nothing else", () => {
-    purse(1000);
-    drawRun("crest", 5);
-    // every record is a receipt for nothing: the dial paid, not the ledger
-    expect(spentOnDraws(useGacha.getState().draws)).toBe(0);
-    expect(useGacha.getState().draws).toHaveLength(5);
+  it("bills a dialled draw to the dial and writes no record at all", () => {
+    dial(1000);
+    expect(drawRun("crest", 5)).toHaveLength(5);
+    // the cards were dealt, and the ledger never heard about them
+    expect(useGacha.getState().draws).toHaveLength(0);
+    expect(currentGlimmers()).toBe(1000 - 5 * PULL_COST);
+  });
+
+  it("banks no XP, so a dialled potion cannot reach the public level", () => {
+    dial(20_000);
+    const got = drawRun("crest", 100);
+    // the run really did turn up an XP potion — it just paid nobody
+    expect(got.some((d) => BOOSTS[d.key]?.kind === "xp")).toBe(true);
+    expect(useGamification.getState().xp).toBe(0);
   });
 
   it("leaves the real purse whole once the dial is put away", () => {
-    purse(1000);
+    dial(1000);
     drawRun("crest", 5);
     usePreviewStats.setState({ walletOn: false, glimmers: 120 });
     // one real twenty-minute day, and it must be worth exactly its own glimmers
-    useGacha.setState({ ...useGacha.getState(), earnedHigh: 15 });
+    earned(15);
     expect(currentGlimmers()).toBe(15);
   });
 

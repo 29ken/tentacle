@@ -13,6 +13,7 @@ import { api, type LibraryScore } from "../api/client.ts";
 import { exerciseLabel, type ExerciseFamily } from "../scales/exercises.ts";
 import { ROOTS, SCALE_TYPES, type Root, type ScaleType } from "../scales/scales.ts";
 import { SCALE_SOURCE } from "../api/community.ts";
+import { useDismissOnEscape } from "../community/useDismissOnEscape.ts";
 
 /** The scale families a teacher can set. Every one of these is something the
  *  Scales tool already generates and grades, which is the whole reason a scale
@@ -99,11 +100,7 @@ export function PiecePicker({ attached, onToggle, onClose, max }: PiecePickerPro
   }, []);
 
   // Close on Escape, like the app's other dismissible sheets.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useDismissOnEscape(onClose);
 
   const run = async (query: string) => {
     abortRef.current?.abort();

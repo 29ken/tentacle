@@ -237,6 +237,23 @@ def delete_classroom(
     return {"ok": True}
 
 
+def _drop_takes_audio(conn: sqlite3.Connection, class_id: int, user_id: int) -> None:
+    """Erase a departing student's turned-in RECORDINGS for this class.
+
+    Leaving (or being removed) only ever dropped the membership row, so a child's
+    audio stayed in the class they are no longer in — unreachable to them, still
+    playable by the teacher, with no route anywhere to delete a single take. The
+    scores and the feedback thread stay: they are the teacher's record, and this
+    is the same trade the submission cap already makes ("older submissions keep
+    their score in the attempt log but drop their audio")."""
+    conn.execute(
+        "DELETE FROM assignment_recordings WHERE run_id IN ("
+        "  SELECT r.id FROM assignment_runs r JOIN assignments a ON a.id = r.assignment_id"
+        "  WHERE a.classroom_id = ? AND r.user_id = ?)",
+        (class_id, user_id),
+    )
+
+
 @router.post("/classrooms/{class_id}/leave")
 def leave_classroom(
     class_id: int,
@@ -257,6 +274,7 @@ def leave_classroom(
         raise HTTPException(status_code=403, detail="you're not in this class")
     if classroom["owner_id"] == user["id"]:
         raise HTTPException(status_code=400, detail="delete the class instead of leaving it")
+    _drop_takes_audio(conn, class_id, user["id"])
     conn.execute(
         "DELETE FROM classroom_members WHERE classroom_id = ? AND user_id = ?",
         (class_id, user["id"]),
@@ -271,9 +289,22 @@ def approve_member(
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    """Approve a student's pending join request (teacher only) — moves them into the
-    class. Re-approving an already-active member is a harmless no-op."""
+    """Approve a student's pending join request — moves them into the class.
+    Re-approving an already-active member is a harmless no-op.
+
+    Needs a real TEACHER ACCOUNT, not merely the teacher role in this class:
+    approving stamps school consent (below), and a co-teacher is whoever the owner
+    promoted — possibly a 'student' account, possibly a child whose own consent is
+    still pending. Consenting on another parent's behalf is not theirs to do."""
     _require_teacher(conn, class_id, user)
+    keys = user.keys()
+    approver_role = _normalize_role(user["role"] if "role" in keys else None)
+    approver_consent = user["consent_status"] if "consent_status" in keys else "none"
+    if approver_role != "teacher" or approver_consent != "granted":
+        raise HTTPException(
+            status_code=403,
+            detail="only a teacher account can approve a student — ask the class owner",
+        )
     member = _member_for_username(conn, class_id, username)
     if member["role"] == "teacher":
         raise HTTPException(status_code=400, detail="the teacher is already in the class")
@@ -325,6 +356,7 @@ def deny_member(
     member = _member_for_username(conn, class_id, username)
     if member["role"] == "teacher":
         raise HTTPException(status_code=400, detail="you can't remove yourself — delete the class")
+    _drop_takes_audio(conn, class_id, member["user_id"])
     conn.execute(
         "DELETE FROM classroom_members WHERE classroom_id = ? AND user_id = ?",
         (class_id, member["user_id"]),
@@ -936,11 +968,15 @@ def submit_assignment_take(
     assignment_id: int,
     audio: UploadFile = File(...),
     score: float | None = Form(None),
-    notes_hit: int | None = Form(None),
-    notes_total: int | None = Form(None),
-    duration_s: float | None = Form(None),
-    piece_source: str | None = Form(None),
-    piece_ext_id: str | None = Form(None),
+    # Same bounds as AssignmentRunIn — these write the same columns, and a bare
+    # Form took inf/nan happily. One stored inf then made the teacher's progress
+    # roster 500 for ever ("Out of range float values are not JSON compliant"),
+    # with no route to delete the take that did it.
+    notes_hit: int | None = Form(None, ge=0, le=100_000),
+    notes_total: int | None = Form(None, ge=0, le=100_000),
+    duration_s: float | None = Form(None, ge=0, le=36_000),
+    piece_source: str | None = Form(None, max_length=40),
+    piece_ext_id: str | None = Form(None, max_length=200),
     user: sqlite3.Row = Depends(classroom_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
@@ -1171,7 +1207,12 @@ def add_assignment_comment(
     class_id: int,
     assignment_id: int,
     body: AssignmentCommentNew,
-    user: sqlite3.Row = Depends(consented_user),
+    # classroom_user, not consented_user: a student's own feedback thread is
+    # schoolwork, so the school-consent route admits them here exactly as it does
+    # for turning in, ticking done and practising. Under consented_user the loop
+    # was one-way for the whole population that route exists for — a class of
+    # under-13s whose teacher approved them.
+    user: sqlite3.Row = Depends(classroom_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Say something back about a student's work — the teacher's reply, or the

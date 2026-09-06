@@ -28,14 +28,32 @@ def test_search_needs_sign_in_and_never_browses(client):
     assert client.get("/community/users", params={"q": "  @ "}, headers=auth).json()["users"] == []
 
 
+def test_a_wildcard_query_is_not_a_directory(client):
+    """`q=%` reached the LIKE pattern as a wildcard rather than a term, so it
+    matched every age-gated account and handed back exactly the browsable roll of
+    members — teenagers included — the endpoint exists to not be."""
+    auth, _ = register(client, "anna.violin", display_name="Anna K")
+    register(client, "ben")
+    for q in ("%", "_", "%a%", "%_%"):
+        assert client.get("/community/users", params={"q": q}, headers=auth).json()["users"] == []
+    # A handle really containing the character is still findable by it.
+    found = client.get("/community/users", params={"q": "anna."}, headers=auth).json()["users"]
+    assert [u["username"] for u in found] == ["anna.violin"]
+
+
 def test_profiles_and_follow_lists_need_sign_in(client):
     auth, _ = register(client, "anna")
     for path in (
         "/community/users/anna",
+        # The pieces a named player is working on — a child's practice list, and
+        # a username oracle besides (404 for a handle nobody has).
+        "/community/users/anna/repertoire",
         "/community/users/anna/followers",
         "/community/users/anna/following",
         "/community/leaderboard",
         "/community/leaderboard?scope=friends",
+        # Who is at their instrument right now — names and faces, children's too.
+        "/community/studios/live",
     ):
         assert client.get(path).status_code == 401, path
         assert client.get(path, headers=auth).status_code == 200, path

@@ -26,10 +26,17 @@ def _setup(client, student_birth_year=ADULT):
     student, _ = register(client, "amy", birth_year=student_birth_year)
     client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=student)
     client.post(f"/community/classrooms/{cls['id']}/members/amy/approve", headers=teacher)
+    # Two assignments so the one under test can never share the classroom's id —
+    # the payload is the whole class, and reading its "id" used to pass only
+    # because both sequences start at 1 in a freshly wiped schema.
+    client.post(
+        f"/community/classrooms/{cls['id']}/assignments", json={"title": "Warm-ups"},
+        headers=teacher,
+    )
     aid = client.post(
         f"/community/classrooms/{cls['id']}/assignments", json={"title": "Concert part"},
         headers=teacher,
-    ).json()["id"]
+    ).json()["assignments"][-1]["id"]
     return teacher, cls, student, aid
 
 

@@ -151,6 +151,85 @@ these five are what a deploy would actually change.
       /v1/score/notes` with a small MusicXML still returns its note list (200);
       `GET /v1/health` keeps answering in its usual few ms *while* a ~5 MB .mxl is
       being read on `/v1/score/notes` (was: the loop stalled for the whole inflate).
+- [ ] **`/analyze` limiter table is bounded** (branch `infra`, 2026-09-05 audit N095)
+      — API image only, no stack or migration. `main._rate_hits` grew one entry per
+      distinct client IP per hour and only ever reclaimed *expired* keys, so inside a
+      live 1 h window a spray of distinct sources against the unauthenticated
+      `/analyze` + `/score/notes` freed nothing, grew without limit, and made every
+      request past 10,000 keys pay an O(n) scan while holding the global lock that
+      gates admission to both. It now evicts the coldest keys down to a low-water
+      mark, the same two-stage sweep the community limiter already had.
+      *Verify:* `GET /v1/health` sha matches this commit or later, and `POST
+      /v1/analyze` past the 60/h budget from one address still returns **429**
+      (unchanged), while normal `/v1/analyze` latency is unchanged under load.
+- [ ] **Public /docs, /redoc and /openapi.json turned off** (branch `infra`,
+      2026-09-05 audit N061/N134) — **stack update AND image roll**, in either order
+      (each half is inert without the other, so neither can break anything on its own).
+      `infra/aws/ecs.yaml` adds `TENTACLE_DISABLE_DOCS=1` to the api container's
+      `Environment`; the image reads it and passes `docs_url/redoc_url/openapi_url=None`
+      to FastAPI. Today all three answer unauthenticated on the internet with the full
+      route map — every path (including the legacy bare mount), every request-body field
+      and every route docstring — and `/docs` also fetches and runs an unpinned
+      `swagger-ui-dist@5` bundle from jsDelivr on the api.jointentacle.com origin. Local
+      dev is unaffected (unset = on).
+      *Verify:* after `aws cloudformation deploy --template-file infra/aws/ecs.yaml
+      --stack-name <ecs stack>` **and** `./deploy.sh`:
+      `curl -s -o /dev/null -w '%{http_code}' https://api.jointentacle.com/openapi.json`
+      → **404** (today: 200), same for `/docs` and `/redoc`; `/v1/health` still 200.
+- [ ] **`deploy.sh` now checks its own provenance** (branch `infra`, 2026-09-05 audit
+      N131) — nothing to deploy; it changes what happens when you next run it, so read
+      this before you do. The `-dirty` suffix used `git diff`, which only sees *tracked*
+      changes — an untracked file under `apps/server` was baked in by `COPY . .` while
+      `/health` reported an exact, clean sha. It now uses `git status --porcelain` and
+      lists what it found. It also refuses to build when `HEAD` is not an ancestor of
+      `origin/main`, because the queue above is computed as `git log <sha>..origin/main`
+      and an off-main sha makes that list silently wrong. Deliberate off-main build:
+      `TENTACLE_DEPLOY_ANY_COMMIT=1 ./deploy.sh`.
+      *Verify:* `cd apps/server && git status --porcelain -- .` prints nothing before
+      you deploy; the build banner reads `0 ahead / 0 behind origin/main`.
+- [ ] **Verification codes stop going to CloudWatch** (branch `infra`, 2026-09-05 audit
+      N089) — API image only, no stack or migration. `ecs.yaml` injects no SMTP config,
+      so every classic sign-up and every "resend" fell through to
+      `log.info("… verification code for %s: %s", email, code)` — a live code next to a
+      child's email address, at INFO on the `tentacle` logger, shipped to CloudWatch by
+      awslogs. The code is now logged only when `TENTACLE_EMAIL_DEV_ECHO` is on (local
+      dev); otherwise the line says delivery was skipped and omits the code.
+      **Still open, needs a decision:** with no SMTP wired up, `/community/register`
+      still answers 200 `email_verification_required` and no code can ever reach the
+      user — either add `TENTACLE_SMTP_*` to `ecs.yaml` (host/port/user/from as
+      Environment, password as an SSM SecureString + its ARN in `ExecutionRole`, and the
+      parameter has to exist in SSM *before* the stack update or the task won't start),
+      or have those routes fail closed with 503.
+      *Verify:* `/v1/health` sha matches this commit or later, then a sign-up and a grep
+      of the `/ecs/tentacle-api` log group for the returned code → **no match** (today:
+      the code is in the log).
+- [ ] **Analyze: clamp the decoded sample rate + time-bound ffmpeg** (branch
+      `karaoke`, commit "karaoke: clamp ffprobe rate and time-bound decode",
+      2026-09-05 audit) — API image only, no stack or migration. A small AAC/M4A
+      whose container declares a huge sampling frequency (AAC's explicit-rate field
+      is 24 bits, up to ~16 MHz) reached the ffmpeg tier — libsndfile can't open
+      M4A — and `-ar <declared>` asked ffmpeg to resample the whole take to it:
+      16 MHz × 600 s × 4 B ≈ 38 GB of raw PCM buffered in the process → OOM of the
+      whole API from one unauthenticated `POST /analyze`. The probed rate is now
+      pinned to 8 kHz–192 kHz (else 48 k), and the decode carries a 60 s timeout so
+      a wedged input can't hold a heavy-pool worker. No change for real takes.
+      *Verify:* `GET /v1/health` sha matches this commit or later; a normal
+      `POST /v1/analyze` still returns a score, and the task's memory stays flat
+      (no multi-GB spike) under an M4A whose declared rate is absurd.
+- [ ] **Notes: bound ornament realization before the span check** (branch
+      `karaoke`, commit "karaoke: reject oversized ornaments before realizing",
+      2026-09-05 audit) — API image only, no stack or migration. `?ornaments=true`
+      realizes trills/turns via music21, which builds duration/quarterLength Note
+      objects — so a catalog score (PDMX/TheSession) with a trill on a note of huge
+      quarterLength, or a near-zero MetronomeMark, allocated billions of objects
+      before the end-of-parse span check could reject it → OOM. The parse now rejects
+      an out-of-range note timing at the top of the note loop (before realizing),
+      clamps the pacing tempo to 20–400 bpm, and caps one ornament at 512 notes. No
+      change to a real score's note stream; grading is unaffected (it never realizes).
+      *Verify:* `GET /v1/health` sha matches this commit or later; a normal
+      `GET /v1/scores/<piece with a trill>/notes?ornaments=true` still spells the
+      trill out, and a crafted score with a giant-duration trill returns 400
+      ("couldn't read that score") fast instead of spiking memory.
 
 - [ ] **Imported scores get a note timeline** (branch `library`, commit
       "library: serve notes for a score kept off disk", 2026-09-05 audit N079) — API
@@ -179,6 +258,105 @@ these five are what a deploy would actually change.
       answering in its usual few ms *while* a large scan is being PUT to
       `/v1/library/scans/<id>` (was: the loop stalled for the whole upload); a normal
       scan sync from the app still returns `{"scan_id":…,"bytes":…}`.
+
+- [ ] **OAuth links only to a VERIFIED email** (branch `account-security`, commit
+      "account-security: link OAuth only to verified accounts", 2026-09-04 audit
+      N158) — API image only, no stack or migration. `/oauth/google` and
+      `/oauth/firebase` linked a provider identity to any existing row with a
+      matching email. `/register` deliberately does not reserve an email for an
+      unverified account, so anyone could POST a victim's address with a password
+      of their own choosing and wait: the victim's first Google/Firebase sign-in
+      linked their identity to that row, handing over the session, classroom
+      memberships, student model and practice backup. Both link steps now require
+      `email_verified = 1`; an unverified squatter row is left alone and the
+      provider identity gets a fresh account. Latent today (`/oauth/google` is 503
+      without `TENTACLE_GOOGLE_CLIENT_IDS`, and Firebase accounts pre-dating the
+      cut-over are the exposure), but it is a takeover, not a nuisance.
+      *Verify:* `GET /v1/health` sha matches this commit or later; a legitimate
+      pre-Firebase account with a VERIFIED email still links on
+      `POST /v1/community/oauth/firebase` (same username back, not a new one).
+
+- [ ] **Lesson job errors stop echoing raw exception text** (branch `studio`,
+      commit "studio: stop lesson errors echoing raw exceptions", 2026-09-05 audit)
+      — API image only, no stack or migration. `GET /lessons/process/{id}` returns
+      the job's `error` verbatim, and the unclassified branch stored
+      `f"unexpected error: {e}"` — most plausibly a psycopg failure raised from the
+      progress callback while Aurora is paused or scaling, whose message names the
+      database host, its private IP and its port. That text now goes to CloudWatch
+      and the client gets a fixed sentence plus the `error_kind` it already renders;
+      `transcribe()` likewise scrubs the provider's message through
+      `llm.describe_cause` instead of re-raising it untouched (the 503-vs-502 kind
+      is preserved).
+      *Verify:* `GET /v1/health` sha matches this commit or later, and a lesson that
+      fails still polls back `"error_kind":"failed"` with a non-empty `error` — one
+      that names no host, IP or port.
+
+- [ ] **Lesson transcript TTL enforced on reads, not only on new jobs** (branch
+      `studio`, commit "studio: enforce the lesson transcript TTL on reads",
+      2026-09-05 audit) — API image only, no stack or migration. `lesson_jobs.result`
+      is a whole lesson transcript and the 24h TTL was swept only at boot and on job
+      creation — the two rarest events here — so on a quiet week the last transcript
+      simply stayed. `GET /lessons/process/{id}` now refuses to serve a result past
+      its TTL, and sweeps the table at most once every 15 min per process.
+      **Still open, deliberately:** a deployment serving no lesson traffic at all for
+      a day keeps its final transcript. Closing that needs a periodic tick, and a
+      tick dials the DB from an idle process and blocks Aurora's scale-to-zero — the
+      thing `min_size=0` was set for. That is a cost call, not a code one.
+      *Verify:* `GET /v1/health` sha matches this commit or later, and a freshly
+      finished lesson still polls back its full `result` (the TTL only bites past 24h).
+
+- [ ] **Lesson admission cannot be outrun by a burst** (branch `studio`, commit
+      "studio: cap concurrent lesson uploads with a real slot", 2026-09-05 audit) —
+      API image only, no stack or migration. `running_count()` and `_check_quota()`
+      both COUNT rows and none of a burst's rows exists until each request INSERTs
+      its own, so N simultaneous `POST /lessons/process` all passed every check and
+      each then read its whole upload (up to 80 MB) into memory on a worker thread —
+      Starlette runs 40 sync handlers at once by default, on a 2 GB task. A
+      per-process semaphore sized at `TENTACLE_MAX_LESSON_CONCURRENT` is now taken
+      *before* the body is read, so the cap is a real memory ceiling; the row count
+      stays as the cross-process view. **Still open, deliberately:** the daily/monthly
+      spend caps can still be overshot by up to `MAX_CONCURRENT - 1` per process per
+      burst — making them exact needs the whole admission (count, quota, INSERT) in
+      one transaction under `pg_advisory_xact_lock`, which is a bigger change than
+      this. Worth doing before Lessons carries real volume.
+      *Verify:* `GET /v1/health` sha matches this commit or later; a normal lesson
+      submit still returns a `job_id` (200) and polls through to `done`, and a burst
+      of more than three simultaneous submits gets **429** for the extras rather than
+      all being admitted.
+
+- [ ] **Student-model: a future-dated session no longer freezes the record**
+      (branch `student-model`) — API image only, no stack or migration.
+      `started_at` was checked for FORMAT but not RANGE, so one session from a
+      device with a wrong clock pinned `last_session_at` in the future (the
+      practice streak reset to 1 for ever) and pushed the learning-velocity
+      window past every real point (trend read "unknown"). Neither healed. The
+      boundary now refuses a stamp more than 24 h ahead of the server, or older
+      than 2000, with **422**; rows already stored heal on the next session.
+      *Verify:* a signed-in `POST /v1/student/sessions` with `started_at` a year
+      ahead → **422** naming the device clock (today: 201), and the same POST
+      with `started_at` an hour ago → **201** as before.
+
+- [ ] **Student-model: chunked session bodies hit the session cap, not 100 MB**
+      (branch `student-model`) — API image only, no stack or migration.
+      `POST /student/sessions` bounds its body on Content-Length, which a chunked
+      request omits, and its 6 MB model-level cap runs only *after* FastAPI has
+      parsed the JSON — so a signed-in caller sending ~100 MB with
+      `Transfer-Encoding: chunked` had it fully parsed (a 5-10x expansion) on the
+      one 2 GB task first. The route now has its own entry in `_body_limit_for`,
+      so the ingress middleware cuts the stream off at ~7 MB.
+      *Verify:* a signed-in chunked `POST /v1/student/sessions` of ~20 MB → **413**
+      "request body too large" (today: 422 after the whole body is parsed); an
+      ordinary session POST is unchanged (**201**).
+
+- [ ] **Student-model: one skill's history reads one skill's rows**
+      (branch `student-model`) — API image only, no stack or migration.
+      `GET /student/skills/{id}/history` pulled the caller's ENTIRE
+      `student_skill_history` table — every skill, no window — built the full dict
+      and then kept one series of ~15. Now scoped in the WHERE clause, on the
+      index that already exists. Same response shape.
+      *Verify:* a signed-in `GET /v1/student/skills/intonation/history` returns the
+      same `points` array as today, and `.../shifting/history` (a skill with no
+      observations) returns `{"skill_id":"shifting","points":[]}`.
 
 ### Can't tell from git — confirm, don't guess
 
@@ -343,6 +521,124 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       *Verify:* `curl -s https://api.jointentacle.com/v1/health` sha is this commit or
       later; then delete a throwaway Firebase-signed-in test account and confirm it is
       gone from the Firebase console's Authentication → Users list (it used to remain).
+
+- [ ] **A school-consented student can reply in their own feedback thread** (branch
+      `community`, commit "community: let a school-consented student reply",
+      2026-09-04 audit N072) — API image only, no stack or migration. `POST
+      /classrooms/{c}/assignments/{a}/comments` depended on `consented_user` — a
+      PARENT's consent — while turn-in, done, runs and practice on the same
+      assignment all use `classroom_user`. So the one population the school-consent
+      route exists for, a class of under-13s their teacher approved, got 403 with
+      `X-Consent-Required: parental_consent_required` when answering their own
+      teacher: the private feedback loop ran one way only. Now `classroom_user`,
+      which `classroom_user`'s own docstring already listed this route under.
+      *Verify:* as an under-13 approved into a class, POST a comment on your own
+      assignment → **200** (was **403**); a `pending` account in no class still 403.
+
+- [ ] **Only a teacher account can grant school consent** (branch `community`,
+      commit "community: need a teacher account to approve a student", 2026-09-04
+      audit N074) — API image only, no stack or migration. Approving a join request
+      is THE school-consent act: it stamps `users.school_consent_at`, permanently,
+      and that unlocks classwork and the student model for the child in every class.
+      `approve_member` gated on `_require_teacher` alone, i.e. the teacher ROLE in
+      that class — so a co-teacher, who is whoever the owner promoted and may be a
+      'student' account with `consent_status='pending'` (a child), could consent on
+      another parent's behalf. It now also requires the approver's ACCOUNT role to be
+      `teacher` with `consent_status='granted'`. Promotion to co-teacher is unchanged.
+      *Verify:* promote a student-account member to co-teacher, then POST
+      `/classrooms/{c}/members/{u}/approve` as them → **403** "only a teacher account
+      can approve a student — ask the class owner"; the owner's approve still **200**.
+
+- [ ] **The multipart turn-in's numbers are bounded** (branch `community`, commit
+      "community: bound the turn-in's numeric form fields", 2026-09-04 audit N073) —
+      API image only, no stack or migration. `POST
+      /classrooms/{c}/assignments/{a}/submissions` took `duration_s`, `notes_hit` and
+      `notes_total` as bare `Form(None)`, while the JSON twin of the same columns
+      (`AssignmentRunIn`) has always had `ge`/`le`. So any student could turn in
+      `duration_s=inf`, get a 200, and make every teacher's `GET .../progress` 500 for
+      ever — `ValueError: Out of range float values are not JSON compliant` out of
+      JSONResponse — with no route to delete a single take. The form now carries the
+      same bounds (and `max_length` on the two piece strings).
+      **This does not repair a row already stored.** If any live class has a poisoned
+      take, find it with `SELECT id, assignment_id, user_id, duration_s FROM
+      assignment_runs WHERE duration_s <> duration_s OR duration_s > 36000` and null
+      the column.
+      *Verify:* POST a take with `duration_s=inf` → **422** (was **200**), and that
+      assignment's `/progress` still **200**.
+
+- [ ] **Leaving or being removed takes the recordings with it** (branch `community`,
+      commit "community: drop a leaver's recordings from the class", 2026-09-04 audit
+      N144) — API image only, no stack or migration. `POST /classrooms/{c}/leave` and
+      `POST /classrooms/{c}/members/{u}/deny` deleted only the `classroom_members`
+      row. Nothing on the assignment tables keys off membership, so a child's
+      turned-in audio stayed in a class they are no longer in: unreachable to them,
+      still playable by the teacher through
+      `GET .../submissions/{run_id}/audio`, and with no DELETE route for a submission
+      anywhere in the API. Both handlers now drop that student's
+      `assignment_recordings` for the class in the same transaction — the same trade
+      the MAX_SUBMISSIONS_KEPT cap already makes, so scores, comments and practice
+      (the teacher's record) are untouched. **Destructive on the departing student's
+      audio only**, and only from the moment it is live.
+      *Verify:* turn in a take as a student, leave the class, then
+      `GET .../submissions/{run_id}/audio` as the teacher → **404** (was **200**);
+      the same class's `/grades` still shows the score.
+
+- [ ] **The last three open/over-broad community reads are closed** (branch
+      `community`, commit "community: close the last open community reads",
+      2026-09-04 audit N075/N077, N145, N146) — API image only, no stack or
+      migration. Commit 5d6835fd made profiles, search and the boards sign-in-only;
+      three reads it did not reach:
+      (a) `GET /community/users/{u}/repertoire` had **no auth dependency at all** —
+      the pieces a named child is practising, with the client-supplied
+      `musicxml_url`s, served to the open internet, and 404-for-an-unknown-handle
+      made it a username oracle. Now `Depends(current_user)`, like `get_profile`.
+      (b) `GET /community/users?q=` did not escape LIKE wildcards, so `q=%` returned
+      the first 50 age-gated accounts ordered by username — the directory the
+      route's own docstring exists to forbid. `%`/`_`/`\` are now escaped with
+      `ESCAPE '\'`.
+      (c) `GET /community/studios/live` was anonymous and ran 1-2 extra queries per
+      live room on a POOL_MAX=6 pool. Now `Depends(current_user)` (the app only ever
+      calls it with a token, and behind a disabled flag). **The per-row query
+      fan-out is NOT fixed** — batching it is still open.
+      *Verify:* unauthenticated `GET /v1/community/users/anna/repertoire` → **401**
+      (was 200 or 404); signed-in `GET /v1/community/users?q=%25` → `{"users":[]}`;
+      unauthenticated `GET /v1/community/studios/live` → **401**.
+
+- [ ] **The sign-up brake is charged to sign-ups, not sign-ins** (branch `community`,
+      commit "community: charge the sign-up brake to sign-ups", 2026-09-04 audit
+      N078) — API image only, no stack or migration. `/oauth/firebase` and
+      `/oauth/google` both `_rate_record`ed register's 20/hour per-IP budget on
+      **every** call, returning users included. `/oauth/firebase` is the only sign-in
+      path once `TENTACLE_FIREBASE_PROJECT_ID` is set (`/register` is closed), and a
+      school is one egress IP — so on the brief's primary deployment, shared iPads
+      behind a NAT, the 21st student to sign in within the hour got `429 too many
+      attempts — wait a bit and try again` with a Retry-After of up to an hour and
+      nothing to tell the teacher why. The `_rate_check` still runs on every call;
+      the record now happens only on the new-account branch, or when the token fails
+      to verify (so junk still can't be hammered for free).
+      *Verify:* sign the same returning account in 25× from one IP → all **200** (the
+      21st used to be **429**); 25 junk `id_token`s from one IP still ends in **429**.
+      `TENTACLE_REGISTER_MAX` / `TENTACLE_REGISTER_WINDOW_S` still tune the budget.
+- [ ] **Deep report: grade timing against the click, and say which way you leant**
+      (branch `karaoke`, commit "karaoke: grade timing against the click the take was
+      played to", 2026-09-06) — API image only. Ken's ruling on the two-definitions
+      split: the deep report and the on-screen score must answer the same question.
+      New optional form field on `POST /v1/analyze`, **`click_bpm`** — the metronome
+      tempo a live take was clocked at, which the app could not previously tell the
+      server at all (PlayAlong's tempo is a slider that overrides the score's own
+      marking). When present, per-note `timing_ms_off` is measured against that grid
+      instead of the tempo fitted to the take; the fitted tempo still sizes the search
+      windows. Absent — every upload, and any older client — grades exactly as today,
+      so this is self-resolving across the deploy gap. Adds `timing_bpm` to the report
+      (the grid timing was measured against) and `analysis.timing_tendency_ms` (signed
+      mean ms off the beat), which turns the rhythm cue from "practise with the
+      metronome" into "you ran ahead of the beat (~130 ms early) — listen to the
+      metronome rather than leading it".
+      *Verify:* `POST /v1/analyze` with a live take + `click_bpm=<the run's tempo>` →
+      `timing_bpm` equals it, and a take played evenly but faster than the click has
+      NEGATIVE `timing_ms_off` growing through the piece. The SAME take posted without
+      `click_bpm` returns `timing_bpm == tempo_bpm` and today's timings — that pair is
+      the whole check. `analysis.timing_tendency_ms` is present and signed.
 
 ## Keeping this file honest (both Claudes, both humans)
 

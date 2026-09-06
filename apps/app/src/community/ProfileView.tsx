@@ -22,6 +22,7 @@ import { useFeedEnabled } from "../state/useFeedEnabled.ts";
 import { Avatar } from "./Avatar.tsx";
 import { FollowButton } from "./FollowButton.tsx";
 import { PostCard } from "./FeedView.tsx";
+import { appLocale } from "../i18n.ts";
 
 /** Which list a profile has drilled into; null = the profile itself. The shell
  *  remembers it per profile on its drill-in stack. */
@@ -645,7 +646,7 @@ function AvatarPicker({
 function joinedLabel(createdAt: string): string {
   const d = new Date(createdAt);
   if (isNaN(d.getTime())) return createdAt;
-  const month = d.toLocaleDateString(undefined, { month: "long" });
+  const month = d.toLocaleDateString(appLocale(), { month: "long" });
   const day = d.getDate();
   return `${month} ${day}${ordinalSuffix(day)}, ${d.getFullYear()}`;
 }

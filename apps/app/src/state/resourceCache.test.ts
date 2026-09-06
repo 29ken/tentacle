@@ -5,6 +5,7 @@ import {
   DEFAULT_TTL,
   clearCache,
   dropCache,
+  dropCacheDeep,
   isFresh,
   persistKey,
   readCache,
@@ -114,6 +115,31 @@ describe("durable write-through", () => {
     expect(stored?.data).toEqual(["first", "second"]);
     expect(stored?.ts).toBeGreaterThanOrEqual(age);
     dropCache("t:edited");
+  });
+
+  it("purges a whole class from both tiers when it is left or deleted", async () => {
+    accountScope.switchTo("ken");
+    for (const k of ["community:class:1", "community:class:1:grades", "community:class:12"]) {
+      persistKey(k);
+      writeCache(k, ["cached"]);
+    }
+    await settle();
+
+    dropCacheDeep("community:class:1");
+    // The durable half is fire-and-forget behind several reads and writes.
+    for (let i = 0; i < 5; i++) await settle();
+
+    // "Deleted for everyone, this can't be undone" has to be true of the disk too.
+    expect(readCache("community:class:1")).toBeUndefined();
+    expect(readCache("community:class:1:grades")).toBeUndefined();
+    expect(await readPersisted("community:class:1")).toBeNull();
+    expect(await readPersisted("community:class:1:grades")).toBeNull();
+    // The class next to it is untouched.
+    expect(readCache("community:class:12")).toBeDefined();
+    expect(await readPersisted("community:class:12")).not.toBeNull();
+
+    dropCacheDeep("community:class:12");
+    accountScope.switchTo(null);
   });
 
   it("purges the durable copy on sign-out, not just the in-memory one", async () => {

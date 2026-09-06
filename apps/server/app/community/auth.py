@@ -245,31 +245,44 @@ def oauth_google(
     """Sign in (or sign up) with Google. The app sends a Google ID token; we
     verify it, then find-or-create the matching account and issue a session —
     the same ``{token, user}`` shape as register/login."""
-    # A Google sign-in can create an account, so it shares register's per-IP brake.
+    # A Google sign-in can create an account, so it shares register's per-IP brake
+    # — but only creation SPENDS it (see /oauth/firebase).
     ip_key = f"oauth:ip:{_client_ip(request)}"
     _rate_check(ip_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
-    _rate_record(ip_key, _REGISTER_WINDOW_S)
 
-    identity = google_oauth.verify_google_id_token(body.id_token)
+    try:
+        identity = google_oauth.verify_google_id_token(body.id_token)
+    except HTTPException:
+        _rate_record(ip_key, _REGISTER_WINDOW_S)  # a token that doesn't verify still costs
+        raise
     if not identity.email_verified:
         # An unverified Google email could belong to someone else — don't trust it
         # for account linking or creation.
+        _rate_record(ip_key, _REGISTER_WINDOW_S)
         raise HTTPException(status_code=401, detail="Your Google email isn't verified.")
     email = identity.email.lower() if identity.email else None
 
     # 1) Returning Google user — matched by Google's stable account id.
     user = conn.execute("SELECT * FROM users WHERE google_sub = ?", (identity.sub,)).fetchone()
 
-    # 2) Else link to an existing password account with the same (verified) email,
+    # 2) Else link to an existing password account with the same VERIFIED email,
     #    so someone who first joined with a password can continue with Google
     #    instead of spawning a duplicate account.
+    #
+    #    `email_verified = 1` is the whole security of this step. /register does not
+    #    reserve an email for an unverified account (no inbox access is needed to
+    #    claim one), so linking to any row with a matching address handed the
+    #    victim's Google identity — and their session, classrooms and children's
+    #    data — to whoever had typed their address into a sign-up form first. An
+    #    unverified row owns nothing; step 3 provisions a fresh account instead, and
+    #    the pending row is left to expire on its own (the partial unique index on
+    #    email only covers verified rows, so the two can coexist).
     if user is None and email:
         existing = conn.execute(
-            "SELECT * FROM users WHERE email = ? AND google_sub IS NULL", (email,)
+            "SELECT * FROM users WHERE email = ? AND email_verified = 1 AND google_sub IS NULL",
+            (email,),
         ).fetchone()
         if existing is not None:
-            # Google vouches for this (verified) email, so the linked account is
-            # email-verified from here on even if it was a pending password sign-up.
             conn.execute(
                 "UPDATE users SET google_sub = ?, email_verified = 1 WHERE id = ?",
                 (identity.sub, existing["id"]),
@@ -284,6 +297,7 @@ def oauth_google(
         # absent; the client answers with the age screen and retries). New-account
         # branch only — a returning Google user is never re-asked.
         consent_status = _check_age_and_terms(body)
+        _rate_record(ip_key, _REGISTER_WINDOW_S)  # a NEW account is what the brake is for
         username = _unique_username(conn, email, identity.name)
         salt = cdb.new_salt()
         cur = conn.execute(
@@ -324,16 +338,26 @@ def oauth_firebase(
     session — the same ``{token, user}`` shape as register/login. Firebase owns
     the credentials (verification emails, password reset); the Tentacle session
     stays the per-request credential."""
-    # Can create an account, so it shares the oauth/register per-IP brake.
+    # Can create an account, so it shares the oauth/register per-IP brake — but
+    # only account CREATION spends it. Recording every call made a school's shared
+    # egress IP the limit: this is the only sign-in path once Firebase is
+    # configured, so a class rotating one set of iPads hit "too many attempts" on
+    # the 21st student of the hour, with nothing to tell the teacher why. A
+    # returning student's sign-in now costs nothing; a token that fails to verify
+    # still costs, so junk can't be hammered for free.
     ip_key = f"oauth:ip:{_client_ip(request)}"
     _rate_check(ip_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
-    _rate_record(ip_key, _REGISTER_WINDOW_S)
 
-    identity = firebase_oauth.verify_firebase_id_token(body.id_token)
+    try:
+        identity = firebase_oauth.verify_firebase_id_token(body.id_token)
+    except HTTPException:
+        _rate_record(ip_key, _REGISTER_WINDOW_S)
+        raise
     if not identity.email_verified:
         # Firebase sets email_verified once the user clicks the emailed link (or
         # signs in via a provider that vouches for the address). Until then the
         # address could belong to someone else — no account linking or creation.
+        _rate_record(ip_key, _REGISTER_WINDOW_S)
         raise HTTPException(
             status_code=401,
             detail="verify your email first — tap the link we sent, then try again",
@@ -345,15 +369,17 @@ def oauth_firebase(
         "SELECT * FROM users WHERE firebase_uid = ?", (identity.uid,)
     ).fetchone()
 
-    # 2) Else link to an existing account with the same (verified) email — a
+    # 2) Else link to an existing account with the same VERIFIED email — a
     #    pre-Firebase password or Google account continues instead of duplicating.
+    #    Unverified rows are excluded for the reason spelled out in /oauth/google
+    #    above: they reserve nothing and prove nothing, so linking to one is a
+    #    pre-account takeover of whoever really owns the address.
     if user is None and email:
         existing = conn.execute(
-            "SELECT * FROM users WHERE email = ? AND firebase_uid IS NULL", (email,)
+            "SELECT * FROM users WHERE email = ? AND email_verified = 1 AND firebase_uid IS NULL",
+            (email,),
         ).fetchone()
         if existing is not None:
-            # Firebase vouches for this (verified) email, so the linked account is
-            # email-verified from here on even if it was a pending password sign-up.
             conn.execute(
                 "UPDATE users SET firebase_uid = ?, email_verified = 1 WHERE id = ?",
                 (identity.uid, existing["id"]),
@@ -382,6 +408,7 @@ def oauth_firebase(
         # (/register is closed), so this gate is load-bearing. 400s if the fields
         # are absent; the client answers with the age screen and retries.
         consent_status = _check_age_and_terms(body)
+        _rate_record(ip_key, _REGISTER_WINDOW_S)  # a NEW account is what the brake is for
         tos_at, tos_ver = cdb.utcnow_iso(), TOS_VERSION
         # The name the user TYPED is theirs to choose, so it is filtered like any
         # other profile text; the one the identity provider supplies is not, and a

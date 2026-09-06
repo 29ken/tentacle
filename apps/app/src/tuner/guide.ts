@@ -72,6 +72,26 @@ export function nearestString(
   return best !== null && bestGap <= 1.5 ? best : null;
 }
 
+/**
+ * The string the guide is actually tuning: a tap wins, else a note near enough
+ * to an open string to name one (nearestString). Null when there is neither.
+ *
+ * The drawing still needs a string to light up and falls back to the lowest so
+ * it is never empty — but a hum or a stopped note with nothing pinned has no
+ * string behind it, and measuring it against that fallback is what produces a
+ * confident "loosen the G peg" about a string nobody is playing.
+ */
+export function tuningTarget(
+  midiHeard: number | null,
+  pinnedMidi: number | null,
+  instrument: StringInstrument,
+): { name: string; midi: number } | null {
+  return (
+    instrument.strings.find((s) => s.midi === pinnedMidi) ??
+    nearestString(midiHeard, instrument)
+  );
+}
+
 /** Strip the octave: the player thinks "the A string", not "A4". */
 export function stringLabel(name: string): string {
   return name.replace(/\d+$/, "");

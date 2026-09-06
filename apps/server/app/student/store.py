@@ -321,15 +321,22 @@ def append_skill_history(
 
 
 def skill_history(
-    conn: db_pg.Conn, user_id: int, since: str | None = None
+    conn: db_pg.Conn, user_id: int, since: str | None = None, skill_id: str | None = None
 ) -> dict[str, list[dict]]:
-    """skill_id -> [{"at","level","confidence","obs_value","weight","source"}] oldest first."""
+    """skill_id -> [{"at","level","confidence","obs_value","weight","source"}] oldest first.
+
+    ``skill_id`` narrows the read to one skill. One chart wants one series, and
+    this table grows with lifetime practice across ~15 skills — pulling all of it
+    to keep a fifteenth was the cost of a Python-side filter."""
     q = ("SELECT skill_id, observed_at, level, confidence, obs_value, weight, source"
          " FROM student_skill_history WHERE user_id = ?")
     args: list = [user_id]
     if since:
         q += " AND observed_at >= ?"
         args.append(since)
+    if skill_id:
+        q += " AND skill_id = ?"
+        args.append(skill_id)
     q += " ORDER BY observed_at ASC"
     out: dict[str, list[dict]] = {}
     for r in conn.execute(q, args):

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../api/student.ts", () => ({ recordStudioSession: vi.fn().mockResolvedValue(true) }));
 
 import { recordStudioSession } from "../api/student.ts";
+import { accountScope } from "./accountScope.ts";
 import { feedStudioPitch } from "./studioListener.ts";
 import { dayKey, todayMs } from "./studioTime.ts";
 import { useStudioPrefs } from "./useStudioPrefs.ts";
@@ -382,6 +383,16 @@ describe("useStudioSession — the day's break time", () => {
     useStudioSession.getState().setBrowsing(false);
     expect(breakToday()).toBe(30_000);
   });
+
+  it("banks at most one break's worth from a pause nothing counts down", () => {
+    useStudioSession.getState().enter();
+    // Parked on the piece picker: the slim bar, never the countdown, so nothing
+    // closes the session — and the device is then left until morning.
+    useStudioSession.getState().setBrowsing(true);
+    vi.advanceTimersByTime(9 * 3_600_000);
+    useStudioSession.getState().setBrowsing(false);
+    expect(breakToday()).toBe(300_000); // five minutes, not "on breaks today 9:00:00"
+  });
 });
 
 describe("useStudioSession — leave summary", () => {
@@ -590,5 +601,36 @@ describe("useStudioSession — ambient (auto-started) sessions", () => {
   it("adopt() without a session is a no-op", () => {
     useStudioSession.getState().adopt();
     expect(useStudioSession.getState().session).toBeNull();
+  });
+});
+
+describe("useStudioSession — a session belongs to the account that practised it", () => {
+  afterEach(() => accountScope.switchTo(null));
+
+  it("discards the live session when its account walks away", () => {
+    accountScope.switchTo("ada");
+    useStudioSession.getState().enter("public");
+    useStudioSession.getState().accrue(20 * 60_000);
+
+    accountScope.switchTo(null); // sign-out
+    const s = useStudioSession.getState();
+    // Nothing left to post, to broadcast as a studio room, or to show the next
+    // person as a summary.
+    expect(s.session).toBeNull();
+    expect(s.sessionMs).toBe(0);
+    expect(s.sessionTools).toEqual([]);
+    expect(s.sessionEvents).toEqual([]);
+    expect(s.summary).toBeNull();
+  });
+
+  it("never posts one account's session under the next account's token", () => {
+    accountScope.switchTo("ada");
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(20 * 60_000);
+
+    accountScope.switchTo(null);
+    accountScope.switchTo("bob"); // the next student signs in on the same device
+    useStudioSession.getState().leave();
+    expect(mockedRecord).not.toHaveBeenCalled();
   });
 });

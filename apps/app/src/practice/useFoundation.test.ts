@@ -3,8 +3,9 @@
 // outgrown it and leaving them on rung six forever.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { SCOPED_BASES } from "../state/accountScope.ts";
 import { FOUNDATION_LADDER } from "./foundation.ts";
-import { useFoundation } from "./useFoundation.ts";
+import { FOUNDATION_KEY, useFoundation } from "./useFoundation.ts";
 
 const reset = () => useFoundation.setState({ active: false, cleared: [] });
 
@@ -87,5 +88,14 @@ describe("useFoundation", () => {
       s.clearRung("open-d");
     }).not.toThrow();
     expect(useFoundation.getState().current()?.id).toBe("first-finger");
+  });
+});
+
+describe("whose ladder it is", () => {
+  it("is registered as account-personal data", () => {
+    // Device-global, it followed the iPad: a beginner's rung replaced a three-year
+    // player's practice-set row and opened their Tuner in the guided layout. Being
+    // in SCOPED_BASES is also what clears it on sign-out and moves it on a rename.
+    expect(SCOPED_BASES).toContain(FOUNDATION_KEY);
   });
 });

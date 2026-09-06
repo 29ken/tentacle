@@ -13,9 +13,9 @@ import {
   type CommunityUser,
   type PendingRequest,
 } from "../api/community.ts";
-import { useCachedResource } from "../state/resourceCache.ts";
+import { dropCacheDeep, useCachedResource } from "../state/resourceCache.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
-import { ClassAvatar, classStudentsKey } from "./shared.tsx";
+import { ClassAvatar, classKey, classStudentsKey } from "./shared.tsx";
 import { StudentDetail } from "./StudentDetail.tsx";
 import {
   attention,
@@ -389,7 +389,7 @@ function JoinRequests({
         <strong>Join requests</strong>
         <span
           className="chip"
-          style={{ background: "var(--accent-community)", color: "#fff", borderColor: "transparent" }}
+          style={{ background: "var(--accent-community)", color: "var(--on-accent-community)", borderColor: "transparent" }}
         >
           {pending.length}
         </span>
@@ -513,6 +513,11 @@ function LeaveOrDelete({
     try {
       if (isOwner) await community.deleteClassroom(token, classId);
       else await community.leaveClassroom(token, classId);
+      // The class is gone for you — so is everything the device kept of it. The
+      // roster, the join code, the gradebook and the private feedback threads are
+      // all cached durably under the class's key, and "deleted for everyone, this
+      // can't be undone" has to be true of this device too.
+      dropCacheDeep(classKey(classId));
       onDone();
     } catch {
       setBusy(false);

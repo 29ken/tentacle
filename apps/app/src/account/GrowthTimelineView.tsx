@@ -47,6 +47,7 @@ import {
   type TimelineMonth,
   type TimelineYear,
 } from "./growth.ts";
+import { appLocale } from "../i18n.ts";
 
 function skillLabel(id: string): string {
   const words = id.replace(/_/g, " ");
@@ -338,7 +339,7 @@ export function GrowthTimelineView() {
                 <strong style={{ fontSize: "0.9rem" }}>{g.year}</strong>
                 {g.items.map((l) => (
                   <span key={l.id} className="hint" style={{ margin: 0 }}>
-                    {new Date(l.createdAt).toLocaleDateString()} — {l.title}
+                    {new Date(l.createdAt).toLocaleDateString(appLocale())} — {l.title}
                   </span>
                 ))}
               </div>
@@ -368,7 +369,7 @@ export function GrowthTimelineView() {
                 <strong style={{ fontSize: "0.9rem" }}>{g.year}</strong>
                 {g.items.map((b) => (
                   <span key={b.id} className="hint" style={{ margin: 0 }}>
-                    {new Date(b.at).toLocaleDateString()} — {b.title}
+                    {new Date(b.at).toLocaleDateString(appLocale())} — {b.title}
                   </span>
                 ))}
               </div>

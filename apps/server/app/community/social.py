@@ -32,10 +32,14 @@ def search_users(
     term = q.strip().lstrip("@").lower()
     if not term:
         return {"users": []}
-    like = f"%{term}%"
+    # Escape the LIKE wildcards, or `q=%` matches everyone and hands back the
+    # browsable roll of members — children included — that this route exists to
+    # not be. `_` is the same trick one character at a time.
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    like = f"%{escaped}%"
     rows = conn.execute(
         f"SELECT u.*{_USER_STATS_COLS} FROM users u "  # noqa: S608
-        "WHERE (u.username LIKE ? OR lower(u.display_name) LIKE ?) "
+        "WHERE (u.username LIKE ? ESCAPE '\\' OR lower(u.display_name) LIKE ? ESCAPE '\\') "
         "AND u.consent_status = 'granted' "
         "ORDER BY u.username LIMIT ?",
         (like, like, limit),

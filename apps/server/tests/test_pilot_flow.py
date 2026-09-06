@@ -87,7 +87,8 @@ def test_the_whole_pilot_chain(client):
     )
     assert posted.status_code == 200, posted.text
     assignment = posted.json()
-    aid = assignment["id"]
+    # The response is the whole class; its "id" is the CLASSROOM's.
+    aid = assignment["assignments"][-1]["id"]
 
     # 5 ─ The student reads the class back and finds the work waiting.
     #     This is exactly the payload the practice set's homework picker reads,
@@ -191,7 +192,7 @@ def test_a_13_plus_student_walks_the_same_chain(client):
         f"/community/classrooms/{cls['id']}/assignments",
         json={"title": "Excerpt", "pieces": [PIECE]},
         headers=teacher,
-    ).json()["id"]
+    ).json()["assignments"][-1]["id"]
     assert client.post(
         f"/community/classrooms/{cls['id']}/assignments/{aid}/runs",
         json={"score": 91.0, "piece_source": PIECE["source"], "piece_ext_id": PIECE["ext_id"]},

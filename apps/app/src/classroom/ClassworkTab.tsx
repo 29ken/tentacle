@@ -31,7 +31,8 @@ import { useCachedResource } from "../state/resourceCache.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 import { usePendingPassage } from "../state/usePendingPassage.ts";
 import { FeedbackThread } from "./Feedback.tsx";
-import { RecordTurnIn } from "./RecordTurnIn.tsx";
+import { RecordTurnIn, type TurnedIn } from "./RecordTurnIn.tsx";
+import { applyTurnIn } from "./classCardStatus.ts";
 import { PartTurnIn } from "./PartTurnIn.tsx";
 import type { LibraryScore } from "../api/client.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
@@ -139,6 +140,12 @@ export function ClassworkTab({
             assignments: cls.assignments.map((x) =>
               x.id === a.id ? { ...x, done, done_count: x.done_count + (done ? 1 : -1) } : x,
             ),
+          })
+        }
+        onSubmitted={(res) =>
+          onChanged({
+            ...cls,
+            assignments: cls.assignments.map((x) => (x.id === a.id ? applyTurnIn(x, res) : x)),
           })
         }
       />
@@ -694,6 +701,7 @@ function AssignmentCard({
   topics,
   onChanged,
   onDoneToggled,
+  onSubmitted,
   onPlayScore,
   onOpenScales,
 }: {
@@ -705,6 +713,8 @@ function AssignmentCard({
   topics: ClassTopic[];
   onChanged: (updated: ClassroomDetail) => void;
   onDoneToggled: (done: boolean) => void;
+  /** A take reached the teacher — repaint from what the server recorded. */
+  onSubmitted: (result: TurnedIn) => void;
   onPlayScore: (score: LibraryScore, mode: ScoreMode) => void;
   onOpenScales?: () => void;
 }) {
@@ -945,7 +955,7 @@ function AssignmentCard({
               assignmentId={assignment.id}
               filename={assignment.attachment.filename}
               submitted={!!assignment.submitted}
-              onTurnedIn={() => onDoneToggled(true)}
+              onTurnedIn={onSubmitted}
             />
           )}
 
@@ -964,7 +974,7 @@ function AssignmentCard({
                   token={token}
                   classId={classId}
                   assignmentId={assignment.id}
-                  onTurnedIn={() => onDoneToggled(true)}
+                  onTurnedIn={onSubmitted}
                 />
               )}
             </>
@@ -975,6 +985,7 @@ function AssignmentCard({
               token={token}
               classId={classId}
               assignmentId={assignment.id}
+              isTeacher={isTeacher}
               placeholder="Ask about this homework…"
             />
           )}
@@ -1270,7 +1281,7 @@ function ProgressPanel({
                   className="chip"
                   style={{
                     background: "var(--accent-community)",
-                    color: "#fff",
+                    color: "var(--on-accent-community)",
                     borderColor: "transparent",
                   }}
                 >
@@ -1315,6 +1326,7 @@ function ProgressPanel({
                   classId={classId}
                   assignmentId={assignmentId}
                   student={s.user.username}
+                  isTeacher
                   placeholder={`Tell ${s.user.display_name} what to work on…`}
                   onCountChanged={() => void refreshRoster()}
                 />

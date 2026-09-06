@@ -22,9 +22,16 @@ vi.mock("@capacitor/filesystem", () => ({
       files.delete(path);
       return Promise.resolve();
     },
+    rename: ({ from, to }: { from: string; to: string }) => {
+      if (!files.has(from)) return Promise.reject(new Error("ENOENT"));
+      files.set(to, files.get(from)!);
+      files.delete(from);
+      return Promise.resolve();
+    },
   },
 }));
 
+import { accountScope } from "./accountScope.ts";
 import {
   hydrateLessonsFromMirror,
   lessonFromResult,
@@ -57,8 +64,12 @@ const RESULT: LessonResultOut = {
 
 const make = (title: string, when: string): Lesson => lessonFromResult(RESULT, title, when);
 
+/** Let a fire-and-forget filesystem call land. */
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
 beforeEach(() => {
   files.clear();
+  accountScope.switchTo(null);
   useLessons.setState({ lessons: [], pending: null });
 });
 
@@ -120,10 +131,46 @@ describe("lessons durable mirror", () => {
     expect(await readLessonsMirror()).toBeNull();
   });
 
+  it("takes the mirror with it when the account is renamed", async () => {
+    accountScope.switchTo("ken");
+    writeLessonsMirror([make("A", "2026-07-05T10:00:00.000Z")]);
+    expect(files.size).toBe(1);
+
+    accountScope.rename("ken", "kenny");
+    expect(files.size).toBe(1);
+    expect((await readLessonsMirror())?.map((l) => l.title)).toEqual(["A"]);
+
+    // Signing out must leave nothing: without the rename hook the transcript file
+    // stayed under u<hash("ken")>, unreachable by the purge for ever.
+    accountScope.switchTo(null);
+    expect(files.size).toBe(0);
+  });
+
   it("clear drops the account's copy", async () => {
     writeLessonsMirror([make("A", "2026-07-05T10:00:00.000Z")]);
     expect(await readLessonsMirror()).not.toBeNull();
     clearLessonsMirror(null);
     expect(await readLessonsMirror()).toBeNull();
+  });
+
+  it("follows a username change, so the sign-out purge still finds it", async () => {
+    accountScope.switchTo("ada");
+    useLessons.getState().add(make("A", "2026-07-05T10:00:00.000Z"));
+    await settle();
+
+    accountScope.rename("ada", "adele");
+    await settle();
+    useLessons.getState().add(make("B", "2026-07-12T10:00:00.000Z")); // still saving, new name
+    await settle();
+
+    // ONE file, not two: the rename moved it rather than leaving an orphan under
+    // the old name — which is the file the sign-out purge would otherwise delete,
+    // while the live one stayed on the device for the next holder of that username.
+    expect(files.size).toBe(1);
+    expect((await readLessonsMirror())?.map((l) => l.title)).toEqual(["B", "A"]);
+
+    accountScope.switchTo(null); // sign-out
+    await settle();
+    expect(files.size).toBe(0);
   });
 });

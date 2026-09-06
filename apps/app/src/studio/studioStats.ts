@@ -14,6 +14,7 @@
  */
 import type { StudioTimelineEvent } from "../api/student.ts";
 import { dayKey, weekDayKeys, type StudioTotals } from "../state/studioTime.ts";
+import { appLocale } from "../i18n.ts";
 
 /** Below this much played time the session is too young to judge — the ring
  *  shows a dash rather than a confident number built on two data points. */
@@ -207,5 +208,5 @@ export function dayInitial(day: string): string {
   // lands on the previous day for anyone west of Greenwich.
   const date = new Date(y, (m ?? 1) - 1, d ?? 1);
   if (Number.isNaN(date.getTime())) return "?";
-  return date.toLocaleDateString(undefined, { weekday: "narrow" });
+  return date.toLocaleDateString(appLocale(), { weekday: "narrow" });
 }
