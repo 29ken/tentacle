@@ -6,6 +6,7 @@ import {
   CONSISTENCY_DAYS,
   consistency,
   countGrades,
+  foldBests,
   groupByPiece,
   MAX_DETAILED,
   MAX_RUNS,
@@ -31,6 +32,7 @@ import {
   tempoLadder,
   troubleSpot,
   withDeepScore,
+  type PieceBests,
   type PracticeRun,
   type SheetMap,
 } from "./history.ts";
@@ -389,6 +391,38 @@ describe("groupByPiece", () => {
       run({ key: "builtin:minuet_g", overall: 80, date: "2026-06-10T10:00:00Z" }),
     ];
     expect(groupByPiece(runs)[0].key).toBe("scale:A");
+  });
+});
+
+describe("foldBests", () => {
+  const fold = (runs: PracticeRun[]): PieceBests =>
+    runs.reduce<PieceBests | undefined>((acc, r) => foldBests(acc, r), undefined)!;
+
+  it("seeds from the first run", () => {
+    const b = fold([run({ overall: 71, bpm: 60 })]);
+    expect(b).toMatchObject({ key: "builtin:minuet_g", best: 71, runs: 1 });
+    expect(b.bestTempo).toBeNull(); // 71 is below TEMPO_CLEAR — not a cleared tempo
+  });
+
+  it("keeps the best score and the fastest CLEARED tempo, and counts every run", () => {
+    const b = fold([
+      run({ overall: 91, bpm: 60, date: "2026-06-10T10:00:00.000Z" }),
+      run({ overall: 74, bpm: 120, date: "2026-06-11T10:00:00.000Z" }), // fast but not cleared
+      run({ overall: 88, bpm: 88, date: "2026-06-12T10:00:00.000Z" }),
+    ]);
+    expect(b.best).toBe(91);
+    expect(b.bestTempo).toBe(88);
+    expect(b.runs).toBe(3);
+  });
+
+  it("takes the newest run's title and date whatever order they arrive in", () => {
+    const older = run({ date: "2026-06-01T10:00:00.000Z", title: "Old name" });
+    const newer = run({ date: "2026-06-20T10:00:00.000Z", title: "New name" });
+    for (const order of [[older, newer], [newer, older]]) {
+      const b = fold(order);
+      expect(b.title).toBe("New name");
+      expect(b.lastAt).toBe("2026-06-20T10:00:00.000Z");
+    }
   });
 });
 

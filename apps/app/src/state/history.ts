@@ -366,6 +366,70 @@ export function runTendency(run: PracticeRun): number | null {
 /** Score at/above which a tempo counts as "cleared" on the ladder. */
 export const TEMPO_CLEAR = 85;
 
+/**
+ * What the uncapped archive (state/runArchive) knows about one piece, as a
+ * handful of numbers.
+ *
+ * The run list this module's other functions take is the DISPLAY CACHE — capped
+ * at MAX_RUNS — so a personal best silently reset once a player passed 200 runs:
+ * the run that set it had been trimmed out and `Math.max` over what was left
+ * simply produced a smaller number. Rescanning the archive instead is exactly
+ * what the caps exist to avoid (every archived run carries its per-note detail),
+ * so the archive keeps this index alongside the runs and the bests are read from
+ * it. Everything here is a floor the cache is maxed against, never a
+ * replacement — an unavailable archive (private mode, older WebView) leaves an
+ * empty map and the cache answers on its own, exactly as before.
+ */
+export interface PieceBests {
+  key: string;
+  /** Newest naming seen for the piece, same rule groupByPiece follows. */
+  title: string;
+  /** Best `overall` across every archived run of this piece. */
+  best: number;
+  /** Fastest tempo it was CLEARED at (bpm at score ≥ TEMPO_CLEAR); null when
+   *  no archived run of it cleared with a tempo attached. */
+  bestTempo: number | null;
+  /** Archived runs of this piece. */
+  runs: number;
+  /** ISO date of its newest archived run. */
+  lastAt: string;
+}
+
+/** Piece key → its archived bests. */
+export type PieceBestsMap = Record<string, PieceBests>;
+
+/**
+ * Fold one run into a piece's bests row.
+ *
+ * Every field but `runs` is monotone, so replaying a run only ever re-asserts
+ * what is already there. `runs` is not, which is why the archive folds a run
+ * exactly once — when its row is first written — and recomputes the whole row
+ * from scratch whenever a run is deleted or rescored.
+ */
+export function foldBests(prev: PieceBests | undefined, run: PracticeRun): PieceBests {
+  const cleared = run.bpm != null && run.overall >= TEMPO_CLEAR ? run.bpm : null;
+  if (!prev) {
+    return {
+      key: run.key,
+      title: run.title,
+      best: run.overall,
+      bestTempo: cleared,
+      runs: 1,
+      lastAt: run.date,
+    };
+  }
+  const newer = run.date > prev.lastAt;
+  return {
+    key: prev.key,
+    title: newer ? run.title : prev.title, // newest naming wins, as in groupByPiece
+    best: Math.max(prev.best, run.overall),
+    bestTempo:
+      cleared == null ? prev.bestTempo : Math.max(prev.bestTempo ?? cleared, cleared),
+    runs: prev.runs + 1,
+    lastAt: newer ? run.date : prev.lastAt,
+  };
+}
+
 /** The piece's tempo ladder: every distinct metronome tempo it was cleared at
  *  (score ≥ TEMPO_CLEAR with a bpm attached), slowest first — the self-selected
  *  difficulty ramp a fixed score can't show. */
