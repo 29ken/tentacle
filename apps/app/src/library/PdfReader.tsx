@@ -5569,10 +5569,27 @@ export function PdfReader({
           const ctx = canvas.getContext("2d");
           if (ctx) {
             const vp = pg.getViewport({ scale: box.width / base.width });
-            const exportTask = pg.render({ canvas, canvasContext: ctx, viewport: vp });
-            await withDeadline(exportTask.promise, RENDER_DEADLINE_MS, `export render(${n})`, () =>
-              exportTask.cancel(),
-            );
+            /**
+             * IT SAID IT DREW THE PAGE. DID IT? Same question the screen path asks (see
+             * `renderPage`), and the stakes are higher here: a pdf.js render whose images never
+             * became ready resolves exactly like one that drew the page, and what that white
+             * canvas becomes is a blank page in the PDF a student emails their teacher —
+             * discovered by the teacher. The cache paths answer it by refusing to bank the
+             * pixels; an export cannot refuse, so it re-renders instead, bounded the same way
+             * because a genuinely blank leaf looks identical from here.
+             */
+            for (let tries = 0; ; tries++) {
+              const exportTask = pg.render({ canvas, canvasContext: ctx, viewport: vp });
+              await withDeadline(exportTask.promise, RENDER_DEADLINE_MS, `export render(${n})`, () =>
+                exportTask.cancel(),
+              );
+              if (canvasHasInk(canvas) || tries >= MAX_BLANK_RENDER_RETRIES) break;
+              console.warn(`[PdfReader] export page ${n} drew blank — rendering it again`);
+              // The same clean slate the live path re-renders from: pdf.js's decoded image
+              // objects do not survive a previous render, so the retry has to re-fetch them.
+              pg.cleanup();
+              ctx.clearRect(0, 0, canvas.width, canvas.height);
+            }
           }
           resolve(canvas);
         } catch (err) {

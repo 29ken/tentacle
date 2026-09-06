@@ -417,19 +417,20 @@ export function enhancePage(img: RgbaImage, mode: EnhanceMode): RgbaImage {
   const [fieldL, fR, fG, fB] = estimateFields(img, [null, 0, 1, 2]);
   const cast = [medianRatio(fR, fieldL), medianRatio(fG, fieldL), medianRatio(fB, fieldL)];
 
+  // ALL this pass produces is the histogram: the white-point gain below is a property of the
+  // whole page, so nothing can be written out until every pixel has been looked at. The
+  // corrected values are therefore RECOMPUTED in the second pass rather than parked — three
+  // floats a pixel is ~150 MB on a phone-camera page, a transient the save path this runs on
+  // (which is already the memory-anxious one, see `docScan`) can be killed for. A second walk
+  // of the illumination field is the cheaper half of that trade by a wide margin.
   const hist = new Uint32Array(256);
-  const corrected = new Float32Array(n * 3);
   let i4 = 0;
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++, i4 += 4) {
       const lum = fieldAt(fieldL, x, y);
-      const i3 = (y * w + x) * 3;
       const r = (d[i4] * 255) / (lum * cast[0]);
       const g = (d[i4 + 1] * 255) / (lum * cast[1]);
       const b = (d[i4 + 2] * 255) / (lum * cast[2]);
-      corrected[i3] = r;
-      corrected[i3 + 1] = g;
-      corrected[i3 + 2] = b;
       const v = (r * 77 + g * 150 + b * 29) / 256;
       hist[v >= 255 ? 255 : v < 0 ? 0 : v | 0]++;
     }
@@ -443,13 +444,16 @@ export function enhancePage(img: RgbaImage, mode: EnhanceMode): RgbaImage {
 
   const wpGain = 255 / Math.max(1, Math.max(WHITE_MIN, percentile(hist, n, WHITE_PCT)));
   const out = new Uint8ClampedArray(n * 4);
-  for (let i = 0; i < n; i++) {
-    const i3 = i * 3;
-    const o = i * 4;
-    out[o] = corrected[i3] * wpGain;
-    out[o + 1] = corrected[i3 + 1] * wpGain;
-    out[o + 2] = corrected[i3 + 2] * wpGain;
-    out[o + 3] = 255;
+  i4 = 0;
+  let o = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++, i4 += 4, o += 4) {
+      const lum = fieldAt(fieldL, x, y);
+      out[o] = ((d[i4] * 255) / (lum * cast[0])) * wpGain;
+      out[o + 1] = ((d[i4 + 1] * 255) / (lum * cast[1])) * wpGain;
+      out[o + 2] = ((d[i4 + 2] * 255) / (lum * cast[2])) * wpGain;
+      out[o + 3] = 255;
+    }
   }
   return { width: w, height: h, data: out };
 }

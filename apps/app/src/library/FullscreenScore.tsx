@@ -700,7 +700,13 @@ export function FullscreenScore({
       let result: MigrateResult | null = null;
       applyMarks((d) => {
         result = migratePixelMarks(d.marks, ctx.snapshot, ctx.geometry);
-        return replaceMarks(d, result.marks);
+        // A mark the music could not claim is ERASED, not merely absent. Left as a gap, the
+        // union in `markMerge` reads it as "the other device has a mark I lack" and hands it
+        // back — pixel-anchored, on a score that no longer has a pixel layout — so it is
+        // removed through `removeMarks` first, against the document that still holds it, for
+        // the tombstone. Both steps land in the one `apply`, so undo still restores the
+        // pixel originals in a single step.
+        return replaceMarks(removeMarks(d, result.droppedIds), result.marks);
       });
       // A mark no measure could claim (ink drawn out in a margin) has no music-relative home
       // and was removed — say so, the never-silent rule every skip in this feature follows.

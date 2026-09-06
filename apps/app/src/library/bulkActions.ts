@@ -1,7 +1,6 @@
 import { api } from "../api/client.ts";
 import { community } from "../api/community.ts";
 import { deleteImport } from "../api/imports.ts";
-import { bytesFromBase64 } from "../state/base64.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useDocTitles } from "../state/useDocTitles.ts";
 import { useDownloads } from "../state/useDownloads.ts";
@@ -69,9 +68,10 @@ export async function exportSelection(plan: SelectionPlan): Promise<string> {
  *  MusicXML. Null when the bytes can't be produced (not pinned and offline). */
 async function fileForDoc(doc: LibraryDoc): Promise<File | null> {
   if (doc.kind === "pdf" && doc.scan) {
-    const base64 = await useImports.getState().readBase64(doc.scan.id);
-    if (!base64) return null;
-    const bytes = bytesFromBase64(base64);
+    // Raw bytes, never base64: a batch export reads every ticked scan, and the encode/decode
+    // pair is three more full copies of each file on a device that is already carrying one.
+    const bytes = await useImports.getState().readBytes(doc.scan.id);
+    if (!bytes) return null;
     const name = `${fileStem(doc.title, "scan")}.pdf`;
     // A scan the player has re-arranged is shared as they arranged it — otherwise this button
     // and the reader's own "Export PDF" would answer differently about the same sheet, and this
@@ -175,14 +175,14 @@ export async function duplicateSelection(plan: SelectionPlan, allDocs: readonly 
 async function duplicateDoc(doc: LibraryDoc, folderId: string | null): Promise<boolean> {
   if (doc.origin !== "scan" || !doc.scan) return false;
   const imports = useImports.getState();
-  const base64 = await imports.readBase64(doc.scan.id);
-  if (!base64) return false;
 
   const id = copyScanId(doc.scan.id, (candidate) => useImports.getState().has(candidate));
   const title = copyName(doc.title, imports.list.map((d) => d.title));
   // Everything about the original except the three fields a copy owns for itself.
   const { id: _id, title: _title, addedAt: _addedAt, ...rest } = doc.scan;
-  const row = await imports.add({ ...rest, id, title }, base64);
+  // `addCopy`, not `add`: the pages are copied where they lie rather than read back through
+  // base64 and pushed over the bridge again — which on a big scan is what kills the app.
+  const row = await imports.addCopy({ ...rest, id, title }, doc.scan.id);
   if (!row) return false;
 
   await copyMarks(doc.scan.id, id);

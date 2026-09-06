@@ -8,11 +8,11 @@ come back as 400s with a usable message — never a 500 echoing internals.
 
 import io
 import threading
-import time
 
 from fastapi.testclient import TestClient
 
-from app import main
+from app import main, ratelimit
+from app.library import api as lib_api
 
 ENTITY_XML = b"""<?xml version="1.0"?>
 <!DOCTYPE score-partwise [
@@ -77,7 +77,7 @@ def test_analysis_rate_limit_429_after_budget(monkeypatch):
     # Budget of 1: first request is admitted (fails later as a 400 for the missing
     # score — that's fine, it still consumed the slot), second gets a 429.
     monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 1)
-    monkeypatch.setattr(main, "_rate_hits", {})
+    ratelimit.reset()
     with TestClient(main.app) as client:
         files = {"audio": ("a.wav", io.BytesIO(b"junk"))}
         assert client.post("/analyze", files=files).status_code == 400
@@ -88,7 +88,7 @@ def test_analysis_rate_limit_429_after_budget(monkeypatch):
 
 def test_rate_limit_disabled_at_zero(monkeypatch):
     monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 0)
-    monkeypatch.setattr(main, "_rate_hits", {})
+    ratelimit.reset()
     with TestClient(main.app) as client:
         files = {"audio": ("a.wav", io.BytesIO(b"junk"))}
         for _ in range(3):
@@ -119,24 +119,21 @@ def test_interactive_docs_are_off_when_the_deployment_says_so(monkeypatch):
 
 
 def test_rate_limiter_table_stays_bounded(monkeypatch):
-    """The /analyze limiter table must not grow without bound.
+    """The shared limiter table must not grow without bound.
 
     Mirror of test_community.py's test_rate_limiter_table_stays_bounded for the
-    community limiter: /analyze and /score/notes are UNAUTHENTICATED and keyed by
-    client IP, so a spray of distinct sources inside a LONG window (nothing expired,
-    so expiry-based reclaim frees nothing) must still be capped — otherwise the table
-    grows unbounded AND every request pays an O(n) scan under the global lock.
+    community limiter: /analyze, /score/notes and the library reads are
+    UNAUTHENTICATED and keyed by client IP, so a spray of distinct sources inside a
+    LONG window (nothing expired, so expiry-based reclaim frees nothing) must still
+    be capped — otherwise the table grows unbounded AND every request pays an O(n)
+    scan under the global lock.
     """
-    monkeypatch.setattr(main, "_RATE_MAX_KEYS", 50)
-    monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 60)
-    monkeypatch.setattr(main, "_rate_hits", {})
+    monkeypatch.setattr(ratelimit, "MAX_KEYS", 50)
+    ratelimit.reset()
 
-    now = time.monotonic()
     for i in range(500):
-        main._rate_hits[f"ip:{i}"] = [now]
-        with main._rate_lock:
-            main._rate_sweep(now)
-    assert len(main._rate_hits) <= 50, len(main._rate_hits)
+        ratelimit.record(f"ip:{i}", 3600.0)
+    assert len(ratelimit._hits) <= 50, len(ratelimit._hits)
 
 
 # A minimal well-formed single-note score, enough to reach the parse (so the guard,
@@ -156,7 +153,7 @@ def test_score_notes_upload_is_rate_limited(monkeypatch):
     such upload route with neither the per-IP rate limit nor the analysis semaphore;
     it now carries the same guards as /analyze. Budget of 1 -> the 2nd upload 429s."""
     monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 1)
-    monkeypatch.setattr(main, "_rate_hits", {})
+    ratelimit.reset()
     with _client() as client:
         files = {"score": ("s.musicxml", io.BytesIO(_VALID_SCORE))}
         assert client.post("/score/notes", files=files).status_code == 200
@@ -184,7 +181,7 @@ def test_score_notes_reads_the_upload_after_the_limit_and_off_the_loop(monkeypat
 
     monkeypatch.setattr(main, "_read_upload", read_upload)
     monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 1)
-    monkeypatch.setattr(main, "_rate_hits", {})
+    ratelimit.reset()
     def files():
         return {"score": ("s.musicxml", io.BytesIO(_VALID_SCORE))}
 
@@ -193,6 +190,66 @@ def test_score_notes_reads_the_upload_after_the_limit_and_off_the_loop(monkeypat
         assert client.post("/score/notes", files=files()).status_code == 429
     assert len(seen) == 1, "the 429'd upload was read before it was refused"
     assert seen[0].startswith(main._HEAVY_POOL._thread_name_prefix)
+
+
+def test_library_reads_are_rate_limited(monkeypatch):
+    """/library/search, /musicxml and /notes take no auth and do real per-request work
+    (an FTS query, an .mxl inflate, a music21 parse). They had no budget at all — one
+    address could spend the whole task on them. Budget of 1 -> the 2nd read 429s."""
+    monkeypatch.setattr(lib_api, "LIBRARY_BURST_PER_MIN", 1)
+    ratelimit.reset()
+    with _client() as client:
+        assert client.get("/library/search", params={"q": "bach"}).status_code == 200
+        resp = client.get("/library/search", params={"q": "bach"})
+        assert resp.status_code == 429
+        assert "try again" in resp.json()["detail"].lower()
+        assert int(resp.headers["retry-after"]) >= 1
+        # Every unauthenticated CPU-bound route in the router shares the budget.
+        assert client.get("/library/pdmx/x/notes").status_code == 429
+        assert client.get("/library/pdmx/x/musicxml").status_code == 429
+
+
+def test_library_budget_windows_are_independently_disabled(monkeypatch):
+    """0 turns a window off (trusted LAN / load tests) without disabling the other."""
+    monkeypatch.setattr(lib_api, "LIBRARY_BURST_PER_MIN", 0)
+    monkeypatch.setattr(lib_api, "LIBRARY_MAX_PER_HOUR", 2)
+    ratelimit.reset()
+    with _client() as client:
+        for _ in range(2):
+            assert client.get("/library/search", params={"q": "b"}).status_code == 200
+        assert client.get("/library/search", params={"q": "b"}).status_code == 429
+
+
+def test_a_classroom_sized_burst_is_not_throttled():
+    """The budget is keyed on IP, and a whole class sits behind ONE school NAT.
+
+    So the number that matters is not "requests a player makes", it's "requests a
+    classroom makes". 30 pupils each firing 4 library requests inside the same
+    minute — a class told to look up the same piece at once — must all be served.
+    A naive 60/hour/IP would have thrown out 25 of those 30 children.
+    """
+    ratelimit.reset()
+    pupils, each = 30, 4
+    assert lib_api.LIBRARY_BURST_PER_MIN >= pupils * each
+    assert lib_api.LIBRARY_MAX_PER_HOUR >= pupils * each
+    with _client() as client:
+        codes = {
+            client.get("/library/search", params={"q": f"study {n}"}).status_code
+            for _ in range(each)
+            for n in range(pupils)
+        }
+    assert codes == {200}
+
+
+def test_cheap_library_routes_are_not_budgeted():
+    """The budget pays for CPU, so it only covers the routes that spend it. The
+    single-row lookups a score card makes stay free — otherwise browsing costs a
+    classroom twice as much budget as the work it actually causes."""
+    ratelimit.reset()
+    with _client() as client:
+        for _ in range(3):
+            client.get("/library/sources")
+    assert not [k for k in ratelimit._hits if k.startswith("library-")]
 
 
 def test_cors_default_is_a_safe_allowlist_not_wildcard(monkeypatch):

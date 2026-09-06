@@ -34,6 +34,7 @@ from fastapi import (
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .. import db_pg
+from ..ratelimit import client_ip
 # Request-auth dependencies live in app.auth so any router can share them without a
 # cycle (see app/auth/__init__.py). Imported here for this module's own routes and
 # to keep `from ..community.api import current_user/viewer` working for the
@@ -172,25 +173,10 @@ def _reset_rate_limits() -> None:
         _rl_hits.clear()
 
 
-def _client_ip(request: Request | None) -> str:
-    """The real client IP for rate-limit keys.
-
-    ``request.client.host`` is NOT trustworthy here. The task runs uvicorn with
-    ``--forwarded-allow-ips='*'``, so uvicorn takes the LEFTMOST X-Forwarded-For
-    entry — which the caller fully controls. Keying a limiter on it means anyone
-    defeats every per-IP brake (login brute-force, signup spam, analysis, analytics)
-    by rotating one header.
-
-    Cloudflare fronts the deployment (a cloudflared sidecar dials out; the task
-    exposes NO inbound port), and Cloudflare sets ``CF-Connecting-IP`` to the true
-    client at the edge and strips any client-supplied copy. So prefer it — it's the
-    one address in the chain an attacker can't forge. Fall back to the socket peer
-    for local dev, where there's no edge and no header.
-    """
-    cf = request.headers.get("cf-connecting-ip") if request else None
-    if cf:
-        return cf.strip()
-    return request.client.host if request and request.client else "?"
+# The rate-limit IP-keying helper moved to app/ratelimit.py (a leaf module the
+# library/analysis routers can import without a cycle). Re-exported under its old
+# name so `from ..community.api import _client_ip` keeps working.
+_client_ip = client_ip
 
 MAX_CAPTION = 500
 MAX_COMMENT = 300
