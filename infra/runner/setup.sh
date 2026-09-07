@@ -18,7 +18,14 @@ PG_FORMULA="postgresql@16"
 TEST_DB="tentacle_test"
 # The toolchains CI tests against, installed on the host rather than downloaded
 # per run by actions/setup-*. Keep these in step with the versions ci.yml checks.
-NODE_FORMULA="node@20"
+#
+# node@22, not node@20: Node 20 left maintenance on 2026-04-30, and Homebrew deletes
+# formulae once they are dead (node@18 went that way). When the node@20 keg is disabled
+# the next `brew upgrade`/`brew cleanup` on this Mac takes it away, the .path entry
+# written below points at nothing, and every client job on the only runner this repo
+# has starts resolving node to whatever the host uses day to day. ci.yml still accepts
+# a Node 20 runner so this bump can land before anyone re-runs this script.
+NODE_FORMULA="node@22"
 PY_FORMULA="python@3.11"
 
 TOKEN="${1:-}"
@@ -44,9 +51,11 @@ trust_notice() {
   echo
   echo "  ⚠  This runner executes PR-authored code as $(whoami), which can read:"
   echo "    $exposed"
-  echo "  Only same-repo PRs are run (CI refuses forks), so the trust boundary is"
-  echo "  'who has write access to the repo'. To remove these from reach, install the"
-  echo "  runner under a dedicated account and mark it:  touch ~/.tentacle-ci-isolated"
+  echo "  Fork PRs are not run, so the trust boundary is 'who has write access to the"
+  echo "  repo' — but what enforces that is GitHub (Settings > Actions > General >"
+  echo "  'Fork pull request workflows'); CI's own fork check only backs it up."
+  echo "  To take these out of reach, install the runner under a dedicated account"
+  echo "  and mark it:  touch ~/.tentacle-ci-isolated"
   echo "  — CI then FAILS if credentials ever reappear in its HOME."
   echo "  See docs/self-hosted-runner.md § Trust boundary."
 }
@@ -156,7 +165,7 @@ configure_runner_env() {
     # of our own steps run. Keep the system paths in here: everything from
     # checkout onward needs tar and git.
     #
-    # node@20 and python@3.11 are keg-only and MUST precede $(brew --prefix)/bin,
+    # $NODE_FORMULA and python@3.11 are keg-only and MUST precede $(brew --prefix)/bin,
     # which carries whatever Node the host uses day to day (26 at time of
     # writing). CI has to test the version we ship, not that one. This ordering
     # replaces actions/setup-node and setup-python, which can't work here — they
@@ -172,12 +181,14 @@ configure_runner_env() {
         || { echo "error: '$t' is not on the runner's PATH ($newpath)" >&2; return 1; }
     done
 
-    # Ordering is easy to get wrong and silently wrong — assert it.
-    local nv
+    # Ordering is easy to get wrong and silently wrong — assert it. Read the expected
+    # major out of $NODE_FORMULA rather than spelling it out again: a hardcoded version
+    # here is a third place the pin lives, and the one nobody remembers to move.
+    local nv want="${NODE_FORMULA##*@}"
     nv="$(PATH="$newpath" node --version 2>/dev/null)"
     case "$nv" in
-      v20.*) ;;
-      *) echo "error: runner PATH resolves node to $nv, expected v20 (is $(brew --prefix)/bin shadowing node@20?)" >&2
+      v"$want".*) ;;
+      *) echo "error: runner PATH resolves node to $nv, expected v$want (is $(brew --prefix)/bin shadowing $NODE_FORMULA?)" >&2
          return 1 ;;
     esac
 

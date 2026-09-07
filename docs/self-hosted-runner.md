@@ -64,13 +64,18 @@ recreates its `public` schema. Never point that DSN at anything real.
 
 ## What the workflow does
 
-Four jobs (`.github/workflows/ci.yml`):
+Five jobs (`.github/workflows/ci.yml`):
 
-- **`changes`** — diffs the PR against its base and decides which halves are
+- **`changes`** — diffs the PR against its base and decides which parts are
   affected. ~10s.
 - **`client`** / **`server`** — the real work, each skipped when its half is
   untouched. Of 355 recent PRs, 208 were client-only and 48 server-only, so ~72%
   of runs skip a job entirely. (91 genuinely touched both and still run the lot.)
+- **`infra`** — `cfn-lint` over `infra/aws/*.yaml`, only when a template moved.
+  Those stacks are applied by hand from `apps/server/PENDING_DEPLOYS.md`, so
+  without this the first thing to read a template after a merge was
+  `aws cloudformation deploy` days later, on someone else's machine. Offline
+  parse: no credentials, nothing that can see the account.
 - **`ci`** — always runs; fails if anything upstream failed.
 
 Two deliberate choices:
@@ -99,20 +104,44 @@ as `29ken` — and the runner's **own** registration credentials
 itself. (`~/.aws` does not currently exist on this machine; AWS auth happens through
 `aws sso login`, and if you ever run that here, its cached credentials land in reach
 too.) The `_venvs` cache is shared across runs, so a PR that writes into it also affects
-later runs on other branches.
+later runs on other branches: a file dropped into that venv's `site-packages` is
+imported by every later `pytest`, on every branch, and re-running `setup.sh` does not
+clear it. The `server` job now rebuilds any venv older than a week, which **bounds** that
+window — a week rather than "until requirements.txt next changes" — but only option
+(b) below actually closes it.
 
 Every run prints what it can reach — that is the **Report what this job can reach**
-step — so this stays visible rather than becoming folklore.
+step — so this stays visible rather than becoming folklore. It names the credentials in
+reach *and*, separately, the caches this job writes that later runs execute
+(`_venvs`, `_tools`, `~/.npm`, the playwright download cache), so the "nothing sensitive
+in this job's HOME" line on an isolated runner cannot be read as "nothing carries over".
 
 ### What holds the line right now
 
-1. **Only same-repo PRs run.** The first step of the first job refuses a pull request
-   whose head is a fork, before anything is checked out. It *fails* rather than skips:
-   a skipped job reports success, and a green tick on code nobody ran is worse than a
-   red one. So the trust boundary is exactly "who has write access to this repo".
-2. **The repo is private.** Making it public under this topology would hand every
+1. **GitHub does not run fork PRs at all.** Settings → Actions → General → **Fork
+   pull request workflows**. On a private repo the default is that fork PRs do not
+   run, and turning them on is an explicit choice; "Require approval for all outside
+   collaborators" is the same line held one notch looser. This is the control that
+   actually enforces the boundary, and the only one in this list a pull request cannot
+   edit — so check its value in Settings rather than inferring it from this file, and
+   never enable fork runs without doing the isolation below first. Note that *read*
+   access is enough to fork a private repo; write access is not required.
+2. **CI refuses fork PRs itself** — the first step of the first job, before anything is
+   checked out, failing rather than skipping (a skipped job reports success, and a
+   green tick on code nobody ran is worse than a red one). Keep it, but know what it
+   is: `on: pull_request` evaluates the head branch's copy of `ci.yml`, so a fork PR
+   authors that step and could simply delete it. It catches the honest mistake — a
+   contributor who pushed to a fork out of habit — and control 1 is what holds the
+   line. If fork runs ever have to be allowed, this refusal has to move somewhere a PR
+   cannot rewrite: a `pull_request_target` gate job (base-branch workflow) that the
+   self-hosted jobs `needs:`, or the untrusted half onto a GitHub-hosted ephemeral
+   runner.
+3. **The repo is private.** Making it public under this topology would hand every
    stranger's PR the machine. **Don't** — not without doing the isolation below first.
-3. `permissions: contents: read`, so the workflow's own `GITHUB_TOKEN` is not a lever.
+4. `permissions: contents: read`, so the workflow's own `GITHUB_TOKEN` is not a lever.
+
+So the trust boundary is "who has write access to this repo" **only while control 1
+holds**. Nothing in the tree can prove it does.
 
 ### Making it actually isolated
 
@@ -287,7 +316,7 @@ trying to. If a device deploy is slow, `./svc.sh stop` the runner, deploy, then
 
 If the free minutes ever stop mattering (a paid plan, or the repo goes public),
 revert to GitHub's fleet by swapping `runs-on: [self-hosted, macOS]` for
-`runs-on: ubuntu-latest` in all four jobs, and restoring the `services: postgres`
+`runs-on: ubuntu-latest` in all five jobs, and restoring the `services: postgres`
 block on the `server` job — service containers work again on Linux. The
 `changes`/`ci` job structure is worth keeping either way; it isn't specific to
 self-hosting.

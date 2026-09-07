@@ -38,6 +38,7 @@ jobs:
     outputs:
       client: ${{ steps.filter.outputs.client }}
       server: ${{ steps.filter.outputs.server }}
+      infra: ${{ steps.filter.outputs.infra }}
     steps:
       # FIRST, before anything is even checked out. This runner is a Mac in the house
       # running as a real person's account: every later step executes PR-authored code
@@ -46,6 +47,15 @@ jobs:
       # access to this repo. A pull request from a FORK is by definition not that, so it
       # is refused here rather than quietly skipped — a skipped job reports success, and
       # a green tick on code nobody ran is worse than a red one.
+      #
+      # Do not mistake this step for the boundary, though. `on: pull_request` evaluates
+      # the HEAD branch's copy of this file, so a fork PR authors the very step meant to
+      # refuse it and can simply delete it. What actually keeps fork code off this Mac is
+      # a GitHub-side setting no pull request can reach — Settings → Actions → General →
+      # "Fork pull request workflows", which on a private repo does not run fork PRs at
+      # all. This step is the honest-mistake catch for someone who pushed to a fork out of
+      # habit, and it is worth keeping as one. See docs/self-hosted-runner.md § Trust
+      # boundary for which control is which, and for the value that setting must hold.
       - name: Refuse pull requests from forks
         env:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
@@ -87,6 +97,24 @@ jobs:
             real="$(cd "$(dirname "$p")" 2>/dev/null && pwd -P)/$(basename "$p")"
             exposed="$exposed ~${real#$HOME}"
           done
+          # Named separately from the credentials above, and never fatal: these are
+          # caches this job WRITES and later jobs on other branches then execute — the
+          # server venv's interpreter, npm's tarball cache, the browser downloads. They
+          # exist on every runner including an isolated one, so folding them into the
+          # list above would fail every run; but leaving them out let "Nothing sensitive
+          # in this job's HOME" certify a machine that still carries a channel from one
+          # PR's code into the next PR's test run. Say both things.
+          carried=""
+          for p in "$HOME/actions-runner/_venvs" "$HOME/actions-runner/_tools" \
+                   "$HOME/.npm" "$HOME/Library/Caches/ms-playwright"; do
+            [ -e "$p" ] || continue
+            carried="$carried ~${p#$HOME}"
+          done
+          if [ -n "$carried" ]; then
+            echo "::warning::Written by this job and reused by later runs on other branches:$carried"
+            echo "  (bounded, not closed — see docs/self-hosted-runner.md § Trust boundary.)"
+          fi
+
           claims_isolated=no
           [ -e "$HOME/.tentacle-ci-isolated" ] && claims_isolated=yes
           if [ -z "$exposed" ]; then
@@ -105,7 +133,12 @@ jobs:
           # The runner's OWN registration credentials: a PR that reads these can register or
           # impersonate the runner. Named here rather than globbed so the check says what it means.
           RUNNER_DIR_CREDS: ${{ runner.workspace }}/../../.credentials
-      - uses: actions/checkout@v4
+      # Pinned by COMMIT, not by the `v4` tag. A tag is a movable pointer owned by
+      # someone else, and this is the first thing to execute on a Mac that holds an
+      # SSH key which can push to this repo and a logged-in `gh` — so "whatever v4
+      # points at today" is a dependency we cannot review and would never see change.
+      # .github/dependabot.yml is what moves the SHA, in a PR, on purpose.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # Need history back to the merge-base to diff against the PR target.
           fetch-depth: 0
@@ -125,28 +158,40 @@ jobs:
 
           client=false
           server=false
+          infra=false
 
           if [ -n "$relevant" ]; then
             # Anything outside apps/server counts as client-relevant: the root
             # package.json, lockfile and tsconfig all feed the client build, and
             # guessing wrong here means merging untested code. Bias to running.
-            if echo "$relevant" | grep -qvE '^(apps/server/|\.github/)'; then
+            #
+            # infra/aws is the one carve-out, and it is not a cost saving: those
+            # CloudFormation templates are read by no build in this repo, so an
+            # infra-only PR used to spend ~15 minutes running the JavaScript suite
+            # over files it never opens and then report green on a template nothing
+            # had checked. They get their own job below instead.
+            if echo "$relevant" | grep -qvE '^(apps/server/|\.github/|infra/aws/)'; then
               client=true
             fi
             if echo "$relevant" | grep -qE '^apps/server/'; then
               server=true
+            fi
+            if echo "$relevant" | grep -qE '^infra/aws/'; then
+              infra=true
             fi
             # A change to CI itself re-runs everything — the workflow is what's
             # under test.
             if echo "$relevant" | grep -qE '^\.github/workflows/'; then
               client=true
               server=true
+              infra=true
             fi
           fi
 
           echo "client=$client" >> "$GITHUB_OUTPUT"
           echo "server=$server" >> "$GITHUB_OUTPUT"
-          echo "→ client=$client server=$server"
+          echo "infra=$infra" >> "$GITHUB_OUTPUT"
+          echo "→ client=$client server=$server infra=$infra"
 
   client:
     name: Client — typecheck · test
@@ -155,26 +200,37 @@ jobs:
     runs-on: [self-hosted, macOS]
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # No actions/setup-node, for the same reason the server job drops
       # setup-python: it installs into the hosted tool cache at
       # /Users/runner/hostedtoolcache, which only exists on GitHub's own macOS
-      # images. Node 20 is a keg-only brew formula on the host, put on the
-      # runner's PATH by infra/runner/setup.sh — still pinned to the version we
-      # ship, just not downloaded per run.
-      - name: Check Node 20 is present
+      # images. Node is a keg-only brew formula on the host instead, put on the
+      # runner's PATH by infra/runner/setup.sh — still a pinned version, just not
+      # downloaded per run.
+      - name: Check the pinned Node is present
         run: |
           set -euo pipefail
           if ! command -v node >/dev/null 2>&1; then
             echo "::error::node is not on the runner's PATH."
-            echo "Install it on the host: brew install node@20, then re-run infra/runner/setup.sh"
+            echo "Install it on the host: brew install node@22, then re-run infra/runner/setup.sh"
             exit 1
           fi
           ver="$(node --version)"
           echo "node $ver"
+          # node@22 is what infra/runner/setup.sh installs; Node 20 is still accepted
+          # because a runner provisioned before that bump has node@20 first on its
+          # .path, and hard-failing it would wedge every PR on the one machine that
+          # runs them until someone re-ran setup.sh. It is the version on the way out,
+          # not a second supported target: Node 20 left maintenance on 2026-04-30, and
+          # the day brew disables the keg the PATH falls through to whatever Node the
+          # host uses day to day — which is exactly what the wildcard below refuses,
+          # because CI has to build on a version we chose rather than one we inherited.
           case "$ver" in
-            v20.*) ;;
-            *) echo "::error::expected Node 20 (what we ship), got $ver. Check the runner's .path ordering."
+            v22.*) ;;
+            v20.*) echo "::warning::Node 20 has been end-of-life since 2026-04-30. Move this runner on:"
+                   echo "::warning::brew install node@22 && ./infra/runner/setup.sh unused-token" ;;
+            *) echo "::error::expected Node 22 (or the outgoing Node 20), got $ver."
+               echo "::error::Check the runner's .path ordering — see infra/runner/setup.sh."
                exit 1 ;;
           esac
       - name: Install (workspaces)
@@ -208,8 +264,13 @@ jobs:
           fi
       - name: Build
         run: npm run build
+      # Deliberately NOT --omit=dev. The dev tree is vite, vitest, typescript, the
+      # eslint toolchain and playwright — the packages that actually execute during
+      # `npm run build`, so omitting them audited everything except the code that
+      # builds what ships. Still informational: the step reports, .github/dependabot.yml
+      # is what turns an advisory into a pull request somebody sees.
       - name: Dependency audit (informational — does not fail the build)
-        run: npm audit --omit=dev
+        run: npm audit
         continue-on-error: true
 
   server:
@@ -231,7 +292,7 @@ jobs:
     # once by infra/runner/setup.sh. The DSN below is identical to the one the old
     # service container exposed, so nothing else had to change.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # No actions/setup-python. It installs into $AGENT_TOOLSDIRECTORY, falling
       # back to $RUNNER_TOOL_CACHE = /Users/runner/hostedtoolcache — the path on
       # GitHub's macOS images, where the account is literally named "runner".
@@ -305,6 +366,21 @@ jobs:
           set -euo pipefail
           HASH="$(shasum -a 256 requirements.txt | cut -c1-12)"
           VENV="$HOME/actions-runner/_venvs/server-$HASH"
+          # Keyed on the hash alone, a venv lived forever. Two things rot in it. The
+          # pins in requirements.txt are exact but their own dependencies still float
+          # inside their parents' ranges, so a months-old venv can be executing a
+          # transitive set no production image has ever contained — the split those
+          # exact pins exist to prevent, reintroduced by the cache. And every branch's
+          # tests import this one interpreter, so a run that writes into it is running
+          # code in every later run on every other branch. Rebuilding on a clock does
+          # not close either — only an isolated runner does, see
+          # docs/self-hosted-runner.md § Trust boundary — but it bounds both to a week
+          # instead of "until someone edits requirements.txt".
+          STALE_AFTER_DAYS=7
+          if [ -d "$VENV" ] && [ -n "$(find "$VENV" -maxdepth 0 -mtime +$STALE_AFTER_DAYS)" ]; then
+            echo "Venv for requirements $HASH is more than $STALE_AFTER_DAYS days old — rebuilding it."
+            rm -rf "$VENV"
+          fi
           if [ ! -x "$VENV/bin/pytest" ]; then
             echo "Building a fresh venv for requirements $HASH"
             rm -rf "$VENV"
@@ -324,13 +400,63 @@ jobs:
       - name: Run tests
         run: "$VENV/bin/pytest"
 
+  # The CloudFormation templates are applied BY HAND, from a queue that can be days
+  # deep (apps/server/PENDING_DEPLOYS.md), which meant the first thing to read
+  # infra/aws/*.yaml after a merge was `aws cloudformation deploy` on the
+  # collaborator's machine. A `!Ref` to a parameter that was renamed, or an
+  # indentation slip, therefore surfaced as a refused change set in the middle of a
+  # deploy window rather than on the PR that introduced it.
+  infra:
+    name: Infra — CloudFormation templates
+    needs: changes
+    if: needs.changes.outputs.infra == 'true'
+    runs-on: [self-hosted, macOS]
+    # Seconds once the tool is cached. The allowance is for the first run after a
+    # version bump: cfn-lint pulls ~30MB of wheels, and PyPI measures ~40KB/s from
+    # this runner's home broadband — the same reason the server job is given an hour.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Lint the CloudFormation templates
+        run: |
+          set -euo pipefail
+          if ! command -v python3.11 >/dev/null 2>&1; then
+            echo "::error::python3.11 is not on the runner's PATH."
+            echo "Install it on the host: brew install python@3.11, then re-run infra/runner/setup.sh"
+            exit 1
+          fi
+          # cfn-lint reads the templates and resolves their intrinsics entirely offline:
+          # no credentials, no API calls, nothing that can see or touch a live stack. That
+          # matters here — infra changes in this repo go through the templates, never
+          # through the console, and CI is not allowed near the account.
+          #
+          # Same venv arrangement as the server job, for the same reason: checkout wipes
+          # the workspace, this runner is on home broadband, and re-downloading the tool
+          # every run would cost more than the check. Keyed on the pinned version so a
+          # new release of cfn-lint cannot turn an unrelated PR red on its own.
+          CFN_LINT_VERSION=1.56.0
+          VENV="$HOME/actions-runner/_venvs/cfn-lint-$CFN_LINT_VERSION"
+          if [ ! -x "$VENV/bin/cfn-lint" ]; then
+            echo "Building a fresh venv for cfn-lint $CFN_LINT_VERSION"
+            rm -rf "$VENV"
+            python3.11 -m venv "$VENV"
+            "$VENV/bin/python" -m pip install --quiet --upgrade pip
+            "$VENV/bin/pip" install --quiet "cfn-lint==$CFN_LINT_VERSION"
+          fi
+          # Errors only. Errors are the class CloudFormation itself refuses at change-set
+          # creation — an undeclared Ref, a property that does not exist on the resource,
+          # a malformed intrinsic — so failing on them here just moves the refusal onto
+          # the PR. Warnings and informational findings still print, but a rule that can
+          # redden a PR nobody can act on is a rule people learn to ignore.
+          "$VENV/bin/cfn-lint" --non-zero-exit-code error -- infra/aws/*.yaml
+
   # Single stable check for branch protection to require. The jobs above skip
   # themselves when their half of the repo is untouched, and a skipped job never
   # satisfies a required status check — it sits pending forever. This one always
   # runs, and fails only when something genuinely failed.
   ci:
     name: CI
-    needs: [changes, client, server]
+    needs: [changes, client, server, infra]
     if: always()
     runs-on: [self-hosted, macOS]
     timeout-minutes: 5
