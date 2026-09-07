@@ -75,6 +75,12 @@ export function GradesTab({
 
   const cellText = (cell: GradebookCell, requiresRecording: boolean) => {
     if (cell.score != null) return String(Math.round(cell.score));
+    // Turned in, not yet marked. Without this the cell fell through to the
+    // attempts branch and read "1×", which the legend below defines as a practice
+    // run that was NOT handed in — so a student who turned their recital piece in
+    // and was waiting on a grade appeared, to their teacher and in the CSV that
+    // goes to the district gradebook, not to have handed anything in at all.
+    if (cell.submitted) return requiresRecording ? "⤴" : "✓";
     if (!requiresRecording) return cell.done ? "✓" : "—";
     // Practising but nothing turned in: show the tries, not a grade.
     return cell.attempts > 0 ? `${cell.attempts}×` : "—";
@@ -186,9 +192,10 @@ export function GradesTab({
         </table>
       </div>
       <p className="hint" style={{ margin: "8px 0 0" }}>
-        A number is the student's best turned-in take. “n×” counts practice runs
-        that weren't turned in; ✓ is a ticked-off checklist assignment. ✎ marks a
-        grade you set by hand, ! one turned in after the due date.
+        A number is the student's best turned-in take. ⤴ means turned in and
+        waiting on your grade. “n×” counts practice runs that weren't turned in; ✓
+        is a ticked-off checklist assignment. ✎ marks a grade you set by hand, !
+        one turned in after the due date.
       </p>
       <SavedCopyNote updatedAt={grades.updatedAt} stale={savedCopy} />
     </div>

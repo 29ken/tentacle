@@ -123,6 +123,28 @@ def test_content_filter_blocks_objectionable_text(client):
     assert client.post(f"/community/posts/{pid}/comments", json={"text": "nice work"}, headers=auth).status_code == 200
 
 
+def test_a_studio_name_and_status_go_through_the_filter(client):
+    """Both are broadcast to every signed-in viewer of the Studios list, in an app
+    whose users are children in school classes — but only the studio COMMENT was
+    gated. Length was the sole bound on the other two."""
+    auth, _ = register(client, "studioowner")
+
+    assert client.post(
+        "/community/me/studio/open", json={"visibility": "public", "name": "fuck this"}, headers=auth
+    ).status_code == 400
+
+    assert client.post(
+        "/community/me/studio/open", json={"visibility": "public", "name": "Scale Corner"}, headers=auth
+    ).status_code == 200
+
+    assert client.post(
+        "/community/me/studio/heartbeat", json={"current_tool": "you bitch"}, headers=auth
+    ).status_code == 400
+    assert client.post(
+        "/community/me/studio/heartbeat", json={"current_tool": "scales"}, headers=auth
+    ).status_code == 200
+
+
 def test_content_filter_matches_whole_words_only():
     """The Scunthorpe problem: a blocklist matched as a substring bans "classical",
     "bassoon" and half the Latin mass. content_filter tokenizes with [a-z]+ and

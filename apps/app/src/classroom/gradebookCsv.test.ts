@@ -107,4 +107,33 @@ describe("gradebookCsv", () => {
     expect(rows[0]).toBe("﻿Student,Username,Average,'@SUM(A1:A9)");
     expect(rows[2]).toBe("\"'=HYPERLINK(\"\"https://x.example\"\",\"\"grades\"\")\",'-mallory,,");
   });
+
+  it("says a turned-in take is turned in, not practised", () => {
+    // `submitted` is on the wire and populated server-side, and neither renderer
+    // read it: an ungraded turn-in fell through to the attempts branch and read
+    // "1x", which this file's own header comment defines as practice that was
+    // never turned in. A teacher reading the export — or the district gradebook
+    // it is pasted into — saw a student who had handed their recital piece in as
+    // having handed nothing over.
+    const rows = gradebookCsv({
+      assignments: [
+        {
+          id: 1,
+          title: "Recital piece",
+          due_at: null,
+          topic_id: null,
+          requires_recording: true,
+          average: null,
+        },
+      ],
+      students: [
+        {
+          user: user("Ben", "ben"),
+          average: null,
+          cells: [cell({ assignment_id: 1, attempts: 1, submitted: true })],
+        },
+      ],
+    }).split("\r\n");
+    expect(rows[2]).toBe("Ben,ben,,turned in");
+  });
 });
