@@ -101,6 +101,15 @@ it can actually decide:
         **Verify:** after the stack update, `aws ecs describe-services` shows
         `deploymentCircuitBreaker.enable: true`, and the task's api container reports
         `healthStatus: HEALTHY`.
+      - `deploy.sh` now pushes **two** tags — the commit sha as well as `:latest` — so
+        a bad roll has something to go back to. `:latest` was the only tag ever pushed
+        and the task definition pins it too, so each deploy overwrote the previous
+        image at the only name that referred to it. It also polls `/v1/health` until
+        the live sha is this deploy's and **exits 1** if it never becomes so: the old
+        check was one curl joined with `||`, which `set -e` cannot trip, so a deploy
+        that never went live printed a warning and then "done" and exited 0.
+        **Verify:** after a deploy, `aws ecr list-images` shows a sha-tagged image
+        beside `latest`.
       - `deploy.sh` builds with `--pull`, so a rebuild actually re-fetches the base
         image instead of freezing production's ffmpeg/libsndfile at whenever this
         machine first pulled `python:3.11-slim`. **Verify:** the build log shows the

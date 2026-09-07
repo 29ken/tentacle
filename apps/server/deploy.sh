@@ -96,7 +96,15 @@ echo "==> logging in to ECR…"
 aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$REGISTRY"
 
 echo "==> pushing image…"
+# TWO tags, and the sha one is the point. `:latest` was the only tag ever pushed,
+# and the task definition pins `:latest` too — so the task definition body is
+# byte-identical from one deploy to the next and there is nothing to roll BACK to.
+# When a roll goes wrong the previous image has already been overwritten at the only
+# name that ever referred to it. A sha tag costs nothing and makes the way back
+# `aws ecs update-service --task-definition <revision pinned to that sha>`.
+docker tag tentacle-api:latest "${REPO}:${GIT_SHA}"
 docker tag tentacle-api:latest "${REPO}:latest"
+docker push "${REPO}:${GIT_SHA}"
 docker push "${REPO}:latest"
 
 echo "==> rolling the live service to the new image…"
@@ -108,7 +116,33 @@ aws ecs wait services-stable --cluster tentacle --services tentacle-api --region
 
 echo "==> live:"
 curl -s -o /dev/null -w "    https://api.jointentacle.com/health -> HTTP %{http_code}\n" https://api.jointentacle.com/health
-curl -s -m 8 https://api.jointentacle.com/v1/health | grep -o "$GIT_SHA" >/dev/null \
-  && echo "    running sha $GIT_SHA — matches this deploy" \
-  || echo "    WARNING: /v1/health does not report sha $GIT_SHA yet (old task still draining, or an older image)"
+
+# Poll until the live sha is THIS deploy's, and FAIL if it never becomes so.
+#
+# This used to be one curl joined with `||`, which `set -e` cannot trip: a deploy
+# that never went live printed a warning and then "done", and exited 0. That is the
+# worst possible outcome for the one check that tells you whether the roll took —
+# and the failure it is meant to catch is quiet by nature. A task whose DSN is
+# stale starts perfectly happily (the connection string is only used per request),
+# ECS calls the service stable, the old good task is drained, and every request
+# after that 500s while the deploy reports success.
+echo "==> confirming the live sha is this deploy…"
+deadline=$(( $(date +%s) + 120 ))
+while :; do
+  # Capture whatever is between the quotes, not just hex: a build off a dirty tree
+  # stamps "<sha>-dirty", and a hex-only pattern would truncate that and then never
+  # match its own GIT_SHA — a deploy that worked, failing its own check.
+  live_sha="$(curl -s -m 8 https://api.jointentacle.com/v1/health | sed -n 's/.*"sha":"\([^"]*\)".*/\1/p')"
+  if [ "$live_sha" = "$GIT_SHA" ]; then
+    echo "    running sha $GIT_SHA — matches this deploy"
+    break
+  fi
+  if [ "$(date +%s)" -ge "$deadline" ]; then
+    echo "    FAILED: /v1/health reports sha '${live_sha:-unknown}', not $GIT_SHA." >&2
+    echo "    The roll did not take. The previous image is still tagged ${REPO}:<its sha>," >&2
+    echo "    so you can point the service back at it rather than debugging live." >&2
+    exit 1
+  fi
+  sleep 5
+done
 echo "==> done. Now tick off what this shipped in PENDING_DEPLOYS.md (and run any pending migrations listed there)."
