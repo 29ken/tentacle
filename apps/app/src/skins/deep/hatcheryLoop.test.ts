@@ -72,8 +72,8 @@ describe("potions", () => {
   it("a glimmer potion pays into the purse", () => {
     useGacha.getState().markOpened(TODAY);
     useGacha.getState().grant(["potion:glimmerJar"], TODAY, PULL_COST);
-    expect(potionGlimmers(useGacha.getState().draws)).toBe(120);
-    expect(currentGlimmers()).toBe(WELCOME - PULL_COST + 120);
+    expect(potionGlimmers(useGacha.getState().draws)).toBe(135);
+    expect(currentGlimmers()).toBe(WELCOME - PULL_COST + 135);
   });
 
   it("an XP potion pays into the level", () => {

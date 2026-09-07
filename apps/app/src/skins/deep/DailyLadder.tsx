@@ -2,8 +2,9 @@
  * Today's reward, on the home screen — the two things a day is worth and where
  * each stands.
  *
- * Twenty for turning up, paid the moment this screen mounts; up to fifty-five
- * more for the time at the instrument. Seventy-five at most. The strip is a READOUT, not
+ * Fifteen for turning up, paid the moment this screen mounts; then a glimmer a
+ * minute at the instrument, to ninety. A hundred and five at most, before the
+ * day's quests. The strip is a READOUT, not
  * a button: there is nothing to claim, and a player who practises and never
  * looks at this is paid exactly the same.
  *

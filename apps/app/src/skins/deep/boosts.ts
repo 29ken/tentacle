@@ -123,8 +123,8 @@ export const BOOSTS: Record<string, Boost> = {
     name: "Glimmer Jar",
     rarity: "four",
     kind: "glim",
-    n: 120,
-    blurb: "+120 ✦",
+    n: 135,
+    blurb: "+135 ✦",
   },
 };
 
