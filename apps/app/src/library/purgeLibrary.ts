@@ -77,6 +77,27 @@ const PURGE_KEYS = [
 ];
 
 /**
+ * The library's Cache Storage footprint — every bucket a library store opens on the WEB tier.
+ *
+ * On iOS/Android these are never written (each store branches on `Capacitor.isNativePlatform()`
+ * and goes to the Filesystem instead, which the rmdirs below take), so this list only ever
+ * matters in a browser — which is exactly the tier a shared machine is: a school Chromebook,
+ * a lab desktop, a borrowed laptop.
+ *
+ * The page-image bucket has to be here even though its INDEX is a localStorage key that is
+ * already swept: `pageStore.listStored` enumerates the bucket's own keys rather than the index,
+ * so a full-resolution JPEG of every page the last student read stays both readable from
+ * devtools and re-servable to the reader — the sign-out purge is meaningless if the pixels of
+ * the document survive it. Keep this in step with each store's own `CACHE` constant.
+ */
+const PURGE_CACHES = [
+  "tentacle-imports-v1", // useImports CACHE — pinned PDF bytes
+  "tentacle-downloads-v1", // useDownloads CACHE — pinned MusicXML
+  "tentacle-covers-v1", // covers CACHE — board cover thumbnails
+  "tentacle-pages-v1", // pageStore CACHE — rendered page images
+];
+
+/**
  * Which of `allKeys` the purge removes. Pure — testable without a DOM.
  *
  * `keepMark` spares one mark document: the account never took it, so "the server has a
@@ -129,9 +150,7 @@ export async function purgeLocalLibrary(): Promise<void> {
   // person using the device — after that it is a record of what the last student read.
   await rmdir(DIAG_DIR, Directory.Data);
   try {
-    await caches.delete("tentacle-imports-v1"); // web pin bucket (useImports CACHE)
-    await caches.delete("tentacle-downloads-v1"); // web pin bucket (useDownloads CACHE)
-    await caches.delete("tentacle-covers-v1"); // web cover bucket (covers CACHE)
+    for (const bucket of PURGE_CACHES) await caches.delete(bucket);
   } catch {
     /* no Cache Storage here */
   }

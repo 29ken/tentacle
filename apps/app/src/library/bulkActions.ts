@@ -41,26 +41,78 @@ import {
 // --- export -----------------------------------------------------------------
 
 /**
+ * How many bytes of scans one share may carry.
+ *
+ * Nothing reaches the OS until the whole batch has been read, so a share holds every file it
+ * covers alive at once — and unlike the reader, which pages its rasters, this loop has no
+ * ceiling of its own: "Select all → Export" over a library of IMSLP scans is tens of MB times
+ * however many tiles are on the board, and the arranged ones each rasterise a whole document
+ * through `composeArrangedScan` on the way. A WebContent process that is jetsam-killed part-way
+ * through does not report anything; the share sheet simply never appears and the player is
+ * returned to the board as though they had not tapped it.
+ *
+ * The number is the same order as the guards either side of it — `COVER_PDF_MAX_BYTES` (60MB
+ * for ONE document) and `AUTO_UPLOAD_MAX` (25MB per scan before the player is asked) — sized so
+ * an ordinary multi-piece export goes in one sheet and only a genuinely large sweep is split.
+ */
+export const EXPORT_BATCH_MAX_BYTES = 100 * 1024 * 1024;
+
+/**
+ * What one scan costs to hold. A MusicXML piece has no recorded size and is a few tens of KB of
+ * text; it is charged a nominal amount so that a selection of hundreds of them is still bounded
+ * by something, rather than counting as free and reintroducing the unbounded case for scores.
+ */
+const exportWeight = (doc: LibraryDoc): number => doc.scan?.byteSize || 1024 * 1024;
+
+/**
+ * As much of the selection as one share can carry, in tick order, plus what is left over.
+ *
+ * The first document always goes in whatever it weighs: a single 300MB scan is one transient
+ * copy — the same thing exporting it on its own has always done — and refusing it outright
+ * would make a big sheet unexportable rather than merely un-batchable.
+ */
+export function planExportBatch(
+  docs: readonly LibraryDoc[],
+  max: number = EXPORT_BATCH_MAX_BYTES,
+): { batch: LibraryDoc[]; overflow: LibraryDoc[] } {
+  const batch: LibraryDoc[] = [];
+  let bytes = 0;
+  for (const doc of docs) {
+    const weight = exportWeight(doc);
+    if (batch.length && bytes + weight > max) return { batch, overflow: docs.slice(batch.length) };
+    batch.push(doc);
+    bytes += weight;
+  }
+  return { batch, overflow: [] };
+}
+
+/**
  * Hand the selection to the OS share sheet — one sheet with every file where the platform
  * supports multi-file sharing (iOS does), else one delivery per file via the single-file
  * path (which itself falls back to a browser download on desktop).
+ *
+ * Bounded by `EXPORT_BATCH_MAX_BYTES`: what does not fit is reported rather than read, so the
+ * player is told there is more to come instead of watching a silent failure.
  */
 export async function exportSelection(plan: SelectionPlan): Promise<string> {
+  const { batch, overflow } = planExportBatch(plan.exportable);
   const files: File[] = [];
   let unreadable = 0;
-  for (const doc of plan.exportable) {
+  for (const doc of batch) {
     const file = await fileForDoc(doc);
     if (file) files.push(file);
     else unreadable++;
   }
   // Anything with no file behind it was never exportable in the first place; add the ones
-  // whose bytes wouldn't come back (offline catalogue piece, evicted cache).
-  const skipped = plan.docs.length - plan.exportable.length + unreadable;
+  // whose bytes wouldn't come back (offline catalogue piece, evicted cache). The overflow is
+  // NOT counted here — it was not skipped, it is waiting for a second run.
+  const skipped = plan.docs.length - plan.exportable.length - overflow.length + unreadable;
   if (!files.length) return skipped ? "Nothing here could be exported" : "";
   await shareFiles(files);
   return resultLine([
     [files.length, "exported"],
     [skipped, "skipped"],
+    [overflow.length, "too large to send together"],
   ]);
 }
 
@@ -287,7 +339,30 @@ export function renameDoc(doc: LibraryDoc, name: string): void {
 export async function deleteSelection(plan: SelectionPlan, refresh: () => void): Promise<string> {
   let done = 0;
   let failed = 0;
+  const folders = useLibraryFolders.getState().folders;
+  // The ticked folders AND their subfolders: `remove` re-parents a survivor up a level, so
+  // removing only the outer folder would strand its subfolders at the root.
+  const covered = folderSubtree(folders, plan.folderIds);
+  /**
+   * …minus the ones the folder store will refuse. A LOCKED folder is the app's, not the
+   * player's — Fundamentals is re-created on every load — and `useLibraryFolders.remove`
+   * turns straight round on it. The plan knows nothing about that, so "Select all → Delete"
+   * destroyed every generated sheet filed inside Fundamentals, left the folder itself sitting
+   * on the board, and counted it as deleted: three statements that disagreed with each other.
+   * A folder that cannot go keeps what is filed under it, and both halves are reported as
+   * refused. A sheet ticked DIRECTLY is still the player's to delete — only the sweep a
+   * ticked folder performs is held back.
+   */
+  const locked = new Set([...covered].filter((id) => folders.find((f) => f.id === id)?.locked));
+  const direct = new Set(plan.directDocs.map((d) => d.key));
+  const membership = useLibraryFolders.getState().membership;
+  const keep = (doc: LibraryDoc): boolean =>
+    !direct.has(doc.key) && locked.has(membership[doc.key] ?? "");
   for (const doc of plan.docs) {
+    if (keep(doc)) {
+      failed++;
+      continue;
+    }
     // Never prompt per item — the batch asked once, for all of it.
     //
     // One item's failure is ITS failure: without this guard a thrown fetch (offline, the
@@ -301,10 +376,11 @@ export async function deleteSelection(plan: SelectionPlan, refresh: () => void):
       failed++;
     }
   }
-  const store = useLibraryFolders.getState();
-  // The ticked folders AND their subfolders: `remove` re-parents a survivor up a level,
-  // so removing only the outer folder would strand its subfolders at the root.
-  for (const id of folderSubtree(store.folders, plan.folderIds)) {
+  for (const id of covered) {
+    if (locked.has(id)) {
+      failed++;
+      continue;
+    }
     useLibraryFolders.getState().remove(id);
     done++;
   }
