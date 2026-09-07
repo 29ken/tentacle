@@ -142,8 +142,17 @@ export const QUEST_POOL: QuestDef[] = [
     glyph: "medal",
     target: 1,
     xp: 40,
-    progress: (today, all) =>
+    progress: (today, all, bests) =>
       today.filter((r) => {
+        // "Your best" has to mean best EVER, and `all` is a 200-run display cache.
+        // A player past it whose record take has aged out looks, to the cache
+        // alone, like someone setting a record fifteen points below the score the
+        // Account tab is still showing them — and was paid XP and glimmers for it.
+        // Same veto the tempo quest applies, and for the same reason: the archive's
+        // bests row already holds this very run, so it can prove a score is not a
+        // record but can never invent one.
+        const everBetter = bests[r.key]?.best;
+        if (everBetter != null && everBetter > r.overall) return false;
         const prior = all.filter((o) => o.key === r.key && o.date < r.date);
         return prior.length > 0 && r.overall > Math.max(...prior.map((o) => o.overall));
       }).length,

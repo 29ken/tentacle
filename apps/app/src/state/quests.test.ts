@@ -171,6 +171,60 @@ describe("trouble-shooter quest", () => {
   });
 });
 
+describe("personal-best quest", () => {
+  const q = QUEST_POOL.find((x) => x.id === "personal-best")!;
+
+  it("does not pay for a record the archive says was already beaten", () => {
+    // Two to three months of daily takes puts a player past the 200-run display
+    // cache, and the take that set their record is the first thing trimmed. To the
+    // cache alone, today's 80 beats a surviving 78 and looks like a personal best —
+    // worth 40 XP and 20 glimmers — while the Account tab goes on showing the 95
+    // the archive still holds.
+    const prior = run({ overall: 78, date: "2026-06-10T10:00:00.000Z" });
+    const today = run({ overall: 80, date: todayAt(11) });
+    const cache = [prior, today];
+    expect(questProgress([q], cache, NOW)[0].done).toBe(true); // cache alone: a "best"
+
+    const bests: PieceBestsMap = {
+      "builtin:minuet_g": {
+        key: "builtin:minuet_g",
+        title: "Minuet in G",
+        best: 95, // …but the archive remembers the 95
+        bestTempo: null,
+        runs: 250,
+        lastAt: todayAt(11),
+      },
+    };
+    expect(questProgress([q], cache, NOW, bests)[0].done).toBe(false);
+  });
+
+  it("still awards a genuine best, which the index already holds", () => {
+    // The run is archived before the quest is judged, so the index's best IS this
+    // run's — it can veto a record, never invent one.
+    const prior = run({ overall: 78, date: "2026-06-10T10:00:00.000Z" });
+    const today = run({ overall: 88, date: todayAt(11) });
+    const bests: PieceBestsMap = {
+      "builtin:minuet_g": {
+        key: "builtin:minuet_g",
+        title: "Minuet in G",
+        best: 88,
+        bestTempo: null,
+        runs: 250,
+        lastAt: todayAt(11),
+      },
+    };
+    expect(questProgress([q], [prior, today], NOW, bests)[0].done).toBe(true);
+  });
+
+  it("leaves an unindexed piece to the cache, exactly as before", () => {
+    // No archive (private mode, older WebView) means an empty map, and the quest
+    // has to keep working off the run list on its own.
+    const prior = run({ overall: 78, date: "2026-06-10T10:00:00.000Z" });
+    const today = run({ overall: 80, date: todayAt(11) });
+    expect(questProgress([q], [prior, today], NOW, {})[0].done).toBe(true);
+  });
+});
+
 describe("tempo-up quest", () => {
   const q = QUEST_POOL.find((x) => x.id === "tempo-up")!;
 

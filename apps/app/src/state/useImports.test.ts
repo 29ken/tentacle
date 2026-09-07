@@ -1,4 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// The shelf manifest is the account's copy of the piece list; the assertions below
+// are about what this store TELLS it, not about how it stores that.
+vi.mock("../library/shelf/shelfPieces.ts", () => ({ notePiece: vi.fn() }));
+
+import { notePiece } from "../library/shelf/shelfPieces.ts";
 import { base64FromBytes, bytesFromBase64, hashBytes, useImports, type SavedImport } from "./useImports.ts";
 
 const ascii = (s: string) => new Uint8Array([...s].map((c) => c.charCodeAt(0)));
@@ -65,5 +71,53 @@ describe("rename", () => {
     useImports.getState().rename("nope", "Whatever");
     useImports.getState().rename("a", "Same");
     expect(useImports.getState().list).toBe(before);
+  });
+});
+
+/**
+ * Whether an edit to a saved scan ever reaches the ACCOUNT.
+ *
+ * The shelf manifest (library/shelf) is what another device lists a piece from and
+ * names its tile after, and nothing else refreshes it: notePiece fires on add and
+ * on pullScan, and the backfill runs once per account. So an edit that skips it is
+ * permanent — the iPad's tile keeps the imported filename for ever, and tapping it
+ * downloads the pages and files the local row under that name, losing the typed
+ * one on the phone too.
+ */
+describe("edits reaching the account shelf", () => {
+  beforeEach(() => vi.mocked(notePiece).mockClear());
+
+  it("re-notes the piece when a scan is renamed, with a fresh stamp", () => {
+    useImports.setState({ list: [scan("a", "IMSLP123456-PMLP54321-Violin_I")] });
+    const before = Date.now();
+    useImports.getState().rename("a", "Bruch — recital");
+
+    expect(notePiece).toHaveBeenCalledTimes(1);
+    const [piece, at] = vi.mocked(notePiece).mock.calls[0];
+    expect(piece).toMatchObject({ key: "scan:a", kind: "pdf", title: "Bruch — recital" });
+    // Stamped now, not with the import's addedAt (0 here): the manifest merges
+    // last-writer-wins by stamp, so a rename carrying the original stamp would
+    // lose to the very entry it is meant to replace.
+    expect(at ?? Date.now()).toBeGreaterThanOrEqual(before);
+  });
+
+  it("re-notes the piece when a page arrangement changes the count", () => {
+    useImports.setState({ list: [scan("a", "Bruch")] });
+    useImports.getState().setPageCount("a", 10);
+
+    expect(notePiece).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(notePiece).mock.calls[0][0]).toMatchObject({
+      key: "scan:a",
+      scan: { pageCount: 10 },
+    });
+  });
+
+  it("says nothing to the account when nothing changed", () => {
+    useImports.setState({ list: [scan("a", "Same")] });
+    useImports.getState().rename("a", "Same");
+    useImports.getState().rename("a", "   ");
+    useImports.getState().setPageCount("a", 1);
+    useImports.getState().setPageCount("nope", 4);
+    expect(notePiece).not.toHaveBeenCalled();
   });
 });
