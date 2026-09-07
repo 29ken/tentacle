@@ -404,11 +404,25 @@ export function ScalePractice({
    * in the gesture (a React state set does not await) so the AudioContext is still born inside
    * the tap — the recurring iOS rule, without which the count-in plays late or silent.
    */
+  /**
+   * The tempo and notation this run was actually clocked to, frozen at Play.
+   *
+   * The slider and the +/- steppers are only disabled WHILE a take is running, so
+   * between the take finishing and the player tapping "Get full report" they are
+   * free to dial in the next go — and the report was built from whatever the
+   * slider said at the moment of the tap. Nudge 60 to 100 first and the recording
+   * is graded against a 600 ms grid it was never played to: a player dead on the
+   * click is told they dragged badly, and that verdict is what reaches history and
+   * the student model. Both the graded XML and the click tempo are captured here
+   * so the report describes the take that happened.
+   */
+  const runSnapRef = useRef<{ bpm: number; xml: string } | null>(null);
   const startLiveRun = useCallback(() => {
+    runSnapRef.current = { bpm, xml: gradedXml };
     setStageOpen(true);
     void live.start(timeline, { accompaniment: settings.accompaniment, expressive });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timeline, settings.accompaniment, expressive]);
+  }, [timeline, settings.accompaniment, expressive, bpm, gradedXml]);
 
   // A finished take hands the screen back to the score + report on this page.
   useEffect(() => {
@@ -423,6 +437,9 @@ export function ScalePractice({
   // against the PREVIOUS scale run rather than against itself.
   const [loggedRunId, setLoggedRunId] = useState<string | null>(null);
   const saveSheet = useHistory((s) => s.saveSheet);
+  // The deep report supersedes the on-device score for a scale take, exactly as it
+  // does for a piece in PlayAlong — see getFullReport below.
+  const refineRun = useHistory((s) => s.refine);
   const recordedRef = useRef<string | null>(null);
   useEffect(() => {
     if (live.phase !== "done" || live.overall == null) return;
@@ -490,14 +507,35 @@ export function ScalePractice({
       const ext = type.includes("mp4") ? ".m4a" : type.includes("ogg") ? ".ogg" : ".webm";
       const file = new File([blob], `scale-take${ext}`, { type });
       // Grade against the tempo-bearing XML (auto_tempo still refits to the take),
-      // not the tempo-stripped notation copy used for on-screen rendering.
-      const xml = gradedXml;
+      // not the tempo-stripped notation copy used for on-screen rendering — and
+      // against the copy FROZEN AT PLAY, not whatever the slider says now. The
+      // tempo controls are live again the moment a take finishes, so reading them
+      // here graded the recording to a click it was never played to. Falls back to
+      // the current values for a take that predates the snapshot (an upload).
+      const snap = runSnapRef.current;
+      const xml = snap?.xml ?? gradedXml;
+      const runBpm = snap?.bpm ?? bpm;
       const lead = live.recordingLeadMs ?? undefined;
-      // `bpm` is the tempo the metronome clicked this run at, so the deep report
+      // The tempo the metronome actually clicked this run at, so the deep report
       // grades timing against the same click the live score did.
       const rep = await api.analyzeWithScore(file, xml, a4, expressive, true, lead,
-                                             undefined, bpm);
+                                             undefined, runBpm);
       setFullReport(rep);
+      // The deep report graded the SAME take, offline and with the whole take in
+      // hand, so its score supersedes the on-device one everywhere the run is read
+      // back — history, the uncapped archive behind it, the tempo ladder and the
+      // routine-step clearing threshold. PlayAlong has always done this; scales did
+      // not, so the screen showed the server's number while history filed the live
+      // one, and a step could read "cleared" on a take the server scored below the
+      // threshold. `refine` keeps the first number as quickOverall and is
+      // idempotent, so re-fetching a report cannot double-apply it.
+      if (loggedRunId) {
+        refineRun(loggedRunId, {
+          overall: rep.overall_score,
+          pitch: rep.pitch_score,
+          rhythm: rep.rhythm_score,
+        });
+      }
       // Fold the graded take into the server-side student model (best-effort;
       // signed-out / offline are silent no-ops). Under a diagnostic preset the
       // caller owns the timing — see ScalePreset.onGraded.
@@ -508,7 +546,8 @@ export function ScalePractice({
           piece: { key: `scale:${label}`, title: label, kind: "scale" },
           metadata: {
             mode: "live",
-            bpm,
+            // The tempo the take was played at, not the slider's value now.
+            bpm: runBpm,
             a4,
             expressive,
             key_fifths: fifths,
@@ -532,7 +571,8 @@ export function ScalePractice({
     } finally {
       setReportBusy(false);
     }
-  }, [live.recordingUrl, live.recordingLeadMs, gradedXml, bpm, label, fifths, a4, expressive]);
+  }, [live.recordingUrl, live.recordingLeadMs, gradedXml, bpm, label, fifths, a4, expressive,
+      loggedRunId, refineRun]);
 
   // Under a diagnostic probe, run the server report as soon as a live take finishes.
   // The guided check can't ask the player to hunt for "Get full report" — and that
