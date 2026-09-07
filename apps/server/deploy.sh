@@ -84,7 +84,13 @@ if git rev-parse -q --verify origin/main >/dev/null; then
 fi
 
 echo "==> building image (linux/arm64, matches the Fargate task)…"
-docker build --platform linux/arm64 --build-arg GIT_SHA="$GIT_SHA" -t tentacle-api .
+# --pull matters more than it looks. BuildKit resolves `FROM python:3.11-slim`
+# from the LOCAL image store when a copy is already there, so without it the
+# parent image is frozen at whenever this machine first pulled it — and the
+# apt-get layer that installs ffmpeg and libsndfile is cached on top of that.
+# Production's C libraries then stay at the patch level of a months-old base
+# while the tag itself has moved on, and nothing in the build says so.
+docker build --pull --platform linux/arm64 --build-arg GIT_SHA="$GIT_SHA" -t tentacle-api .
 
 echo "==> logging in to ECR…"
 aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$REGISTRY"

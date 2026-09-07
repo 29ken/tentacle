@@ -90,6 +90,21 @@ it can actually decide:
         both logged to CloudWatch and returned to the client by `Job.public()`.
         **Verify:** nothing; it is a log/response hygiene change with no API shape
         change. Rotate `GEMINI_API_KEY` if the old logs are still in retention.
+      - **STACK:** `infra/aws/ecs.yaml` gains a container health check on the api
+        (python hitting `/v1/health`, which is DB-free so it cannot wake Aurora), a
+        deployment circuit breaker with `Rollback: true`, and a `CloudflaredImage`
+        parameter. Together the first two are the only rollback this stack has: the
+        task definition points at `:latest`, so a bad roll had nothing to revert to
+        and nothing watching. The sidecar still defaults to `cloudflare/cloudflared:latest`
+        — pin it when you have a moment to check what Cloudflare publishes; it is
+        Essential, and every FARGATE_SPOT reclaim re-pulls the tag.
+        **Verify:** after the stack update, `aws ecs describe-services` shows
+        `deploymentCircuitBreaker.enable: true`, and the task's api container reports
+        `healthStatus: HEALTHY`.
+      - `deploy.sh` builds with `--pull`, so a rebuild actually re-fetches the base
+        image instead of freezing production's ffmpeg/libsndfile at whenever this
+        machine first pulled `python:3.11-slim`. **Verify:** the build log shows the
+        base image being pulled rather than resolved from cache.
       - **STACK, needs a decision first:** `infra/aws/db.yaml` and `db-analytics.yaml`
         turn `PubliclyAccessible` into a parameter that now defaults to **false**,
         and add `EnableCloudwatchLogsExports: [postgresql]`. The ECS task reaches
