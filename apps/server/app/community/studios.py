@@ -25,6 +25,10 @@ def open_studio(
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Open (or re-open) your studio at the chosen visibility and go live."""
+    # The name is broadcast to every signed-in viewer of the Studios list, in an app
+    # whose users are children in school classes — so it goes through the same gate
+    # a studio COMMENT already does. Length was the only bound on it before.
+    content_filter.assert_clean(body.name, field="studio name")
     now = cdb.utcnow_iso()
     conn.execute(
         "INSERT INTO studios (owner_id, name, visibility, created_at, updated_at) "
@@ -52,6 +56,9 @@ def owner_heartbeat(
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Keep your studio live + report what you're doing; returns the room state."""
+    # Same reasoning as the name above: `current_tool` is free text shown beside the
+    # studio to everyone browsing it.
+    content_filter.assert_clean(body.current_tool, field="status")
     studio = _studio_for_owner(conn, user["id"])
     if studio is None:
         raise HTTPException(status_code=404, detail="open your studio first")

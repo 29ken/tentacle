@@ -1177,7 +1177,7 @@ const DICT: Record<string, string> = {
  "Class average": "Moyenne de la classe",
  "avg": "moy.",
  "Marked by hand": "Noté à la main",
- "A number is the student's best turned-in take. “n×” counts practice runs that weren't turned in; ✓ is a ticked-off checklist assignment. ✎ marks a grade you set by hand, ! one turned in after the due date.": "Un nombre correspond à la meilleure prise rendue par l'élève. « n× » compte les sessions d'entraînement qui n'ont pas été rendues ; ✓ signale un devoir à cocher. ✎ indique une note que vous avez mise à la main, ! une prise rendue après la date d'échéance.",
+ "A number is the student's best turned-in take. ⤴ means turned in and waiting on your grade. “n×” counts practice runs that weren't turned in; ✓ is a ticked-off checklist assignment. ✎ marks a grade you set by hand, ! one turned in after the due date.": "Un nombre correspond à la meilleure prise rendue par l'élève. ⤴ signifie rendu et en attente de votre note. « n× » compte les sessions d'entraînement qui n'ont pas été rendues ; ✓ signale un devoir à cocher. ✎ indique une note que vous avez mise à la main, ! une prise rendue après la date d'échéance.",
  "✓ Turned in — your teacher can hear this take.": "✓ Rendu — ton professeur peut écouter cette prise.",
  "No classwork yet — nothing to show here.": "Aucun travail pour l'instant — rien à afficher ici.",
  "Your work": "Tes travaux",

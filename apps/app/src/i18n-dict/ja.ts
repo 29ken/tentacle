@@ -1177,7 +1177,7 @@ const DICT: Record<string, string> = {
  "Class average": "クラス平均",
  "avg": "平均",
  "Marked by hand": "手動で採点",
- "A number is the student's best turned-in take. “n×” counts practice runs that weren't turned in; ✓ is a ticked-off checklist assignment. ✎ marks a grade you set by hand, ! one turned in after the due date.": "数字はその生徒のいちばん良い提出テイクです。「n×」は提出されなかった練習回数、✓ はチェックだけの課題を完了したしるし。✎ は先生が手で付けた点数、! は期限より後に提出されたものです。",
+ "A number is the student's best turned-in take. ⤴ means turned in and waiting on your grade. “n×” counts practice runs that weren't turned in; ✓ is a ticked-off checklist assignment. ✎ marks a grade you set by hand, ! one turned in after the due date.": "数字はその生徒のいちばん良い提出テイクです。⤴ は提出済みで採点待ちです。「n×」は提出されなかった練習回数、✓ はチェックだけの課題を完了したしるし。✎ は先生が手で付けた点数、! は期限より後に提出されたものです。",
  "✓ Turned in — your teacher can hear this take.": "✓ 提出しました — 先生がこのテイクを聴けます。",
  "No classwork yet — nothing to show here.": "まだ課題がありません — ここに表示するものはありません。",
  "Your work": "あなたの課題",

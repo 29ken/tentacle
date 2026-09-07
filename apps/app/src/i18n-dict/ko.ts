@@ -1177,7 +1177,7 @@ const DICT: Record<string, string> = {
  "Class average": "클래스 평균",
  "avg": "평균",
  "Marked by hand": "직접 매긴 점수",
- "A number is the student's best turned-in take. “n×” counts practice runs that weren't turned in; ✓ is a ticked-off checklist assignment. ✎ marks a grade you set by hand, ! one turned in after the due date.": "숫자는 학생이 제출한 테이크 중 최고 점수입니다. “n×”는 제출하지 않은 연습 횟수이고, ✓는 체크로 끝내는 과제입니다. ✎는 선생님이 직접 매긴 점수, !는 기한이 지난 뒤 제출된 과제를 뜻합니다.",
+ "A number is the student's best turned-in take. ⤴ means turned in and waiting on your grade. “n×” counts practice runs that weren't turned in; ✓ is a ticked-off checklist assignment. ✎ marks a grade you set by hand, ! one turned in after the due date.": "숫자는 학생이 제출한 테이크 중 최고 점수입니다. ⤴ 는 제출했으며 채점을 기다리는 중입니다. “n×”는 제출하지 않은 연습 횟수이고, ✓는 체크로 끝내는 과제입니다. ✎는 선생님이 직접 매긴 점수, !는 기한이 지난 뒤 제출된 과제를 뜻합니다.",
  "✓ Turned in — your teacher can hear this take.": "✓ 제출됨 — 선생님이 이 테이크를 들을 수 있어요.",
  "No classwork yet — nothing to show here.": "아직 과제가 없어요 — 여기에 보여줄 것이 없습니다.",
  "Your work": "내 과제",

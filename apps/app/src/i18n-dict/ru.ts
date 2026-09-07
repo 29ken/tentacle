@@ -1177,7 +1177,7 @@ const DICT: Record<string, string> = {
  "Class average": "Средний балл класса",
  "avg": "средн.",
  "Marked by hand": "Оценено вручную",
- "A number is the student's best turned-in take. “n×” counts practice runs that weren't turned in; ✓ is a ticked-off checklist assignment. ✎ marks a grade you set by hand, ! one turned in after the due date.": "Число — лучший сданный дубль ученика. «n×» — это тренировочные сессии, которые не сдавали; ✓ — отмеченное задание из списка. ✎ означает оценку, поставленную вами вручную, ! — работу, сданную после срока.",
+ "A number is the student's best turned-in take. ⤴ means turned in and waiting on your grade. “n×” counts practice runs that weren't turned in; ✓ is a ticked-off checklist assignment. ✎ marks a grade you set by hand, ! one turned in after the due date.": "Число — лучший сданный дубль ученика. ⤴ означает, что работа сдана и ждёт оценки. «n×» — это тренировочные сессии, которые не сдавали; ✓ — отмеченное задание из списка. ✎ означает оценку, поставленную вами вручную, ! — работу, сданную после срока.",
  "✓ Turned in — your teacher can hear this take.": "✓ Сдано — преподаватель может послушать этот дубль.",
  "No classwork yet — nothing to show here.": "Заданий пока нет — показывать нечего.",
  "Your work": "Ваши работы",

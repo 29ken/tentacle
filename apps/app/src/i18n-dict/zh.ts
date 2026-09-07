@@ -1177,7 +1177,7 @@ const DICT: Record<string, string> = {
  "Class average": "班级平均分",
  "avg": "平均",
  "Marked by hand": "手动评分",
- "A number is the student's best turned-in take. “n×” counts practice runs that weren't turned in; ✓ is a ticked-off checklist assignment. ✎ marks a grade you set by hand, ! one turned in after the due date.": "数字是学生提交的最好一次录音的成绩。“n×”表示没有提交的练习次数；✓ 表示已勾选完成的清单式作业。✎ 表示你手动设定的分数，! 表示在截止日期之后提交。",
+ "A number is the student's best turned-in take. ⤴ means turned in and waiting on your grade. “n×” counts practice runs that weren't turned in; ✓ is a ticked-off checklist assignment. ✎ marks a grade you set by hand, ! one turned in after the due date.": "数字是学生提交的最好一次录音的成绩。⤴ 表示已交，等待你评分。“n×”表示没有提交的练习次数；✓ 表示已勾选完成的清单式作业。✎ 表示你手动设定的分数，! 表示在截止日期之后提交。",
  "✓ Turned in — your teacher can hear this take.": "✓ 已提交——你的老师可以听到这次录音。",
  "No classwork yet — nothing to show here.": "还没有作业——这里暂时没有内容。",
  "Your work": "我的作业",

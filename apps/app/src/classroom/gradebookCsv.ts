@@ -27,6 +27,10 @@ function cellText(cell: GradebookCell, requiresRecording: boolean): string {
     const n = String(Math.round(cell.score));
     return marks.length ? `${n} (${marks.join(", ")})` : n;
   }
+  // Turned in, not yet marked — see GradesTab. Spelled out rather than glyphed:
+  // this column is read in a spreadsheet, and "1x" there said the student had not
+  // handed the work in when they had.
+  if (cell.submitted) return "turned in";
   if (!requiresRecording) return cell.done ? "done" : "";
   // Practising but nothing turned in: the tries, never a grade.
   return cell.attempts > 0 ? `${cell.attempts}x` : "";
