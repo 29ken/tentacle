@@ -5,6 +5,17 @@
  * MPM gives a clarity figure we gate on; its main failure mode on bowed strings
  * is octave errors (especially the violin E string). YIN tends to disagree in a
  * different way, so when the two are ~an octave apart we trust YIN's octave.
+ *
+ * LICENCE, unresolved: `pitchfinder` is GPL-3.0 ("GNU v3" in its package.json) and
+ * it is the ONLY copyleft package among the client's 29 runtime dependencies. This
+ * import is what pulls it into the shipped bundle, so the app as distributed is a
+ * combined work with GPL-3.0 code in it — which is not compatible with shipping a
+ * proprietary binary through the App Store. Nothing here can settle that: the
+ * options are to relicense the app, to replace the YIN cross-check (pitchy is MIT
+ * and already does MPM, but the octave veto is load-bearing for accuracy — see the
+ * pitch eval harness before touching it), or to obtain a different licence. Raised
+ * by the 2026-09-07 audit; flagged here because this line is what creates the
+ * obligation.
  */
 import { PitchDetector } from "pitchy";
 import { YIN } from "pitchfinder";
