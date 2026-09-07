@@ -417,6 +417,7 @@ def import_score(
         )[:MAX_TITLE]
 
         digest = userdb.content_hash(xml)
+        already_had_it = False
         try:
             row = conn.execute(
                 "INSERT INTO user_scores "
@@ -438,6 +439,7 @@ def import_score(
             # Double-submit: this user already has this exact file. Return the existing
             # row so the import is idempotent instead of erroring or duplicating.
             conn.rollback()
+            already_had_it = True
             row = conn.execute(
                 "SELECT * FROM user_scores WHERE user_id = ? AND content_sha256 = ?",
                 (int(user["id"]), digest),
@@ -448,6 +450,14 @@ def import_score(
     # Best-effort: score the import so it shows a difficulty band like every catalog
     # piece. Stored in the sidecar keyed by uid; a scoring failure must never break
     # the import (the score is already saved above).
+    #
+    # Skipped for a duplicate. The row it returns is the one stored the first time,
+    # and it was rated then — but this pass ran anyway, so re-posting the same file
+    # in a loop stored nothing and still bought a full music21 parse each time
+    # (seconds of CPU and ~100 MB apiece on a 0.5 vCPU task). That is the whole
+    # amplification: the dedup made the write free and left the expensive half.
+    if already_had_it:
+        return _to_score(user_provider_row(row))
     try:
         res = None if _too_big_to_score(xml) else difficulty.analyze_musicxml(xml)
         if res:

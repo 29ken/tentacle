@@ -5,6 +5,7 @@ describe("libraryKeysToPurge", () => {
   it("sweeps every library key", () => {
     const swept = libraryKeysToPurge([
       "tentacle.imports",
+      "tentacle.downloads",
       "tentacle.pagecache.index",
       "tentacle.recordings.abc123",
       "tentacle.bookmarks.abc123",
@@ -13,7 +14,15 @@ describe("libraryKeysToPurge", () => {
       "tentacle.library.serverDocs.v1:ken",
       "tentacle.reader.session.v1",
     ]);
-    expect(swept).toHaveLength(8);
+    expect(swept).toHaveLength(9);
+  });
+
+  it("sweeps the offline-downloads list", () => {
+    // It was the one library store nothing swept, and the consequence went past a
+    // stale list: the next student's Library showed the previous one's pinned
+    // pieces as their own, and shelfSync's backfill filed them into the NEW
+    // account's shelf and uploaded them, so they followed the wrong student home.
+    expect(libraryKeysToPurge(["tentacle.downloads"])).toEqual(["tentacle.downloads"]);
   });
 
   it("spares a mark document the account never acknowledged", () => {

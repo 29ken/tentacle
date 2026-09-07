@@ -338,3 +338,31 @@ def test_oversized_imports_skip_the_difficulty_parse():
     assert api._too_big_to_score(dense) is True
     # ...and a sparse but enormous file, which parses just as slowly.
     assert api._too_big_to_score("<!--" + " " * api.MAX_SCORE_XML_BYTES + "-->" + XML) is True
+
+
+def test_a_duplicate_import_does_not_pay_for_a_second_parse(client, monkeypatch):
+    """The dedup made the WRITE free and left the expensive half. Re-posting the same
+    file stored nothing and still ran a full music21 parse — seconds of CPU and about
+    100 MB apiece on a 0.5 vCPU task — so one authenticated account could saturate the
+    shared pool in a loop. The existing row was already rated the first time."""
+    from app.library import difficulty
+
+    parses = {"n": 0}
+    real = difficulty.analyze_musicxml
+
+    def counted(xml):
+        parses["n"] += 1
+        return real(xml)
+
+    monkeypatch.setattr(difficulty, "analyze_musicxml", counted)
+
+    auth = register(client)
+    first = _upload(client, auth)
+    assert first.status_code == 200, first.text
+    assert parses["n"] == 1
+
+    # Same bytes again: idempotent, and must not re-parse.
+    second = _upload(client, auth)
+    assert second.status_code == 200, second.text
+    assert second.json()["ext_id"] == first.json()["ext_id"]
+    assert parses["n"] == 1, "a duplicate import parsed the score again"
