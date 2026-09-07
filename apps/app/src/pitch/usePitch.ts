@@ -396,6 +396,10 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
           } else if (++silenceRef.current >= SILENCE_FRAMES) {
             smootherRef.current.reset();
             euroRef.current.reset();
+            // The note is over. The engine only ever sees loud-enough hops, so
+            // without this its octave veto still measures the NEXT note's first
+            // frames against a pitch from before the pause.
+            engine.reset();
             emit(null, 0);
           }
         };
@@ -415,9 +419,13 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
         setStatus("running");
         return true;
       } catch (err) {
+        // Tear down FIRST: stop() ends on setStatus("idle"), so setting "error"
+        // before it left the status permanently unreachable — and with it the
+        // "allow microphone access" hint and the status-gated watchdog that is
+        // the only thing that ever retries a failed mic.
+        stop();
         setError(err instanceof Error ? err.message : String(err));
         setStatus("error");
-        stop();
         return false;
       } finally {
         // Only the CURRENT generation drops the guard: a stop() already cleared it, and a

@@ -83,6 +83,16 @@ export class PitchEngine {
     this.yinWindow = yinWindowFor(sampleRate, lowHz, windowSize);
   }
 
+  /** Forget the previous note. Silent hops never reach `detect()`, so without this
+   *  `lastHz`/`framesSinceYin` survive an arbitrary pause and the first frame of the
+   *  NEXT note is not treated as a first frame: the octave veto is skipped exactly
+   *  where MPM's bowed-string octave error is most likely. Call it wherever the
+   *  caller decides the note has ended. */
+  reset(): void {
+    this.lastHz = 0;
+    this.framesSinceYin = 0;
+  }
+
   /** Estimate pitch from one window of samples, or null if none is found. */
   detect(samples: Float32Array): PitchEstimate | null {
     const [hz, clarity] = this.mpm.findPitch(samples, this.sampleRate);
