@@ -9,9 +9,12 @@ Around that core: live play-along with a metronome and synth melody guide, deep-
 reports on recorded takes (tendency, weakest bars, practice plan), a tuner with a
 just-intonation drone mode, guided scale routines, practice history/streaks/quests,
 and a lesson recorder that transcribes (multilingual) and summarizes your teacher's
-lesson. (Sheet-photo → MusicXML scanning was removed from `main`; it is parked in
-[`docs/future/OMR.md`](docs/future/OMR.md). Bringing your own music will return as a
-MusicXML/`.mxl` upload.)
+lesson. Bringing your own music is here today: import a MusicXML/`.mxl` file and it becomes a
+gradeable piece, or import a PDF — or photograph the pages with the in-app scanner — and read
+it in the annotating sheet reader. What was removed from `main` is **optical music
+recognition** (turning a sheet *photo* into notation you can be graded against); that is
+parked in [`docs/future/OMR.md`](docs/future/OMR.md). Scanning still produces a readable,
+annotatable PDF — it just doesn't produce notes.
 
 ## Git workflow
 

@@ -72,6 +72,62 @@ It auto-starts Docker and runs `aws sso login` if the session has expired.
 
 Secrets live in **SSM Parameter Store** (SecureString), never in git.
 
+### Everything else the server reads
+
+The table above is what a deployment *must* decide. The server reads 73 environment
+variables in total, and the rest are limits and tuning knobs that ship with working
+defaults — none of them need setting to run. They are listed here because an operator
+tuning a limit, or debugging why a request was refused, otherwise has to grep the source
+to discover the knob exists. Defaults are the values in code today.
+
+| Var | Purpose | Default |
+|-----|---------|---------|
+| `TENTACLE_GIT_SHA` | commit the image was built from; surfaces as `sha` in `GET /health`. Set by `deploy.sh` — an `unknown` here means the running image predates the stamp | `unknown` |
+| `TENTACLE_MAX_BODY_MB` | global request-body ceiling (`BodyLimitMiddleware`) | `100` |
+| `TENTACLE_MAX_AUDIO_MB` | per-recording ceiling for `/analyze` uploads | `30` |
+| `TENTACLE_MAX_SCORE_MB` | ceiling for an uploaded MusicXML/`.mxl` score | `5` |
+| `TENTACLE_ANALYZE_TIMEOUT_S` | wall-clock cap on one `/analyze` run | `90` |
+| `TENTACLE_MAX_DECODE_SECONDS` | longest audio the decoder will accept, in seconds | `600` |
+| `TENTACLE_FFMPEG_DECODE_TIMEOUT_S` | wall-clock cap on one ffmpeg decode | `60` |
+| `TENTACLE_PITCH_ENGINE` | force a pitch detector (`swiftf0`, `crepe`); unset ⇒ pYIN | — |
+| `TENTACLE_ANALYTICS_MAX_PER_HOUR` | per-IP budget for `/analytics/events` | `600` |
+| `TENTACLE_ANALYTICS_BODY_BYTES` | ingress ceiling for the unauthenticated `/analytics/events` body. Its batch cap and per-IP budget both run *after* the body is parsed, so this is what actually bounds the work | 1 MB |
+| `TENTACLE_ANALYTICS_ADMIN_TOKEN` | opens the analytics read endpoints; empty ⇒ they stay shut | — |
+| `TENTACLE_RL_MAX_KEYS` | size at which the in-memory rate-limit table sweeps expired keys | `10000` |
+| `TENTACLE_LOGIN_MAX_FAILS` | failed sign-ins tolerated per account within the window | `10` |
+| `TENTACLE_LOGIN_MAX_FAILS_IP` | failed sign-ins tolerated per source IP within the window | `40` |
+| `TENTACLE_LOGIN_WINDOW_S` | the window those two counts apply over, in seconds | `900` |
+| `TENTACLE_REGISTER_MAX` / `_WINDOW_S` | sign-ups tolerated per IP, and the window | `10` / `3600` |
+| `TENTACLE_EMAIL_CODE_TTL_MIN` | how long a verification code stays valid, in minutes | `15` |
+| `TENTACLE_EMAIL_CODE_MAX_ATTEMPTS` | wrong-code guesses before the code is burned | `5` |
+| `TENTACLE_PASSWORD_MIN_LENGTH` | NIST 800-63B memorized-secret minimum | `10` |
+| `TENTACLE_PASSWORD_BLOCKLIST` | path to an extra breached/common-password list | — |
+| `TENTACLE_SESSION_TTL_DAYS` | bearer-token lifetime; `0` ⇒ never expires | `90` |
+| `TENTACLE_PG_POOL_MAX` | max Postgres connections in the pool | `6` |
+| `TENTACLE_PG_POOL_TIMEOUT` | seconds a caller waits for a pooled connection | `90` |
+| `TENTACLE_MAX_USER_SCORES` | scores one account may store | `200` |
+| `TENTACLE_MAX_USER_SCORE_BYTES` | bytes one account's scores may occupy | 50 MB |
+| `TENTACLE_MAX_SHELF_BYTES` | ceiling on one account's shelf document | 4 MB |
+| `TENTACLE_MAX_MARK_BYTES` | ceiling on one annotation document | 2 MB |
+| `TENTACLE_MAX_MARK_TOTAL_BYTES` | ceiling on one account's annotations in total | 100 MB |
+| `TENTACLE_MAX_SCAN_BYTES` | ceiling on one uploaded scan | 100 MB |
+| `TENTACLE_MAX_SCAN_TOTAL_BYTES` | ceiling on one account's scans in total | 2 GB |
+| `TENTACLE_SCAN_PREFIX` | key prefix for scans in `TENTACLE_SCAN_BUCKET` | `user-scans` |
+| `AWS_REGION` | region for the S3 scan store | `us-east-1` |
+| `TENTACLE_LIBRARY_DB` | path to the local library catalog database | — |
+| `TENTACLE_PDMX_ROOT` / `TENTACLE_THESESSION_ROOT` | local corpus roots for those two providers | — |
+| `TENTACLE_SCORES_CDN` | CDN origin to serve score files from | — |
+| `TENTACLE_LIBRARY_MAX_PER_HOUR` / `_BURST_PER_MIN` | budget for unauthenticated library reads | see `app/ratelimit.py` |
+| `TENTACLE_LIBRARY_MAX_NOTES` | cap on notes returned by a timeline request | see `app/library` |
+| `TENTACLE_LESSON_POLL_TIMEOUT_S` | how long a transcription job is polled before giving up | `600` |
+| `TENTACLE_LESSON_STALE_MIN` | minutes after which an unfinished lesson job is considered dead | `60` |
+| `TENTACLE_MAX_LESSON_MB` / `_CONCURRENT` | per-lesson upload ceiling / concurrent lesson slots | see `app/lessons` |
+| `TENTACLE_LESSON_DAILY_MAX` / `_MONTHLY_MINUTES` | per-account lesson cost gates | see `app/lessons` |
+| `GOOGLE_API_KEY` | accepted as an alias for `GEMINI_API_KEY` by the summarizer | — |
+| `TENTACLE_STUDENT_ENGINES` | which student-model engines to run, comma-separated | `baseline` |
+| `TENTACLE_GOOGLE_CLIENT_IDS` | accepted audiences for Google Sign-In tokens | — |
+| `TENTACLE_EMAIL_DEV_ECHO` | dev only — returns the verification code in the API response. **Never set in production** | off |
+
 ### Erasing the Firebase identity on account deletion
 
 `DELETE /community/me` erases every store the app owns, but the account's **email
