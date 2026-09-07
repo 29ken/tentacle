@@ -60,7 +60,7 @@ describe("earning glimmers", () => {
 
   it("adds up every day the studio remembers", () => {
     const record = { "2026-06-01": 15 * MIN, "2026-06-03": 25 * MIN, "2026-06-05": 2 * MIN };
-    expect(earnedGlimmers(days(record))).toBe(DAILY + (DAILY + PER_STEP));
+    expect(earnedGlimmers(days(record))).toBe(DAILY + (DAILY + 2 * PER_STEP));
     expect(earnedGlimmers(emptyTotals())).toBe(0);
   });
 
@@ -68,7 +68,7 @@ describe("earning glimmers", () => {
     // a record already in the studio's buckets is already worth its glimmers
     const history: Record<string, number> = {};
     for (let i = 0; i < 30; i++) history[`2026-06-${String(i + 1).padStart(2, "0")}`] = 30 * MIN;
-    expect(earnedGlimmers(days(history))).toBe(30 * (DAILY + PER_STEP));
+    expect(earnedGlimmers(days(history))).toBe(30 * (DAILY + 3 * PER_STEP));
   });
 
   it("pays for PRACTICE, never for treasures — the den is prestige", () => {
@@ -293,23 +293,37 @@ describe("the purse, with every earner in it", () => {
 
 describe("the day's ceiling", () => {
   it("caps what a long day at the instrument can pay", () => {
-    expect(earnedOnDay(85 * MIN)).toBe(DAY_CAP);
+    expect(earnedOnDay(90 * MIN)).toBe(DAY_CAP);
     expect(earnedOnDay(300 * MIN)).toBe(DAY_CAP);
     expect(earnedOnDay(60 * MIN)).toBeLessThan(DAY_CAP);
   });
 
-  it("a full day plus the open reward is seventy-five", () => {
-    expect(DAY_CAP + OPEN_REWARD).toBe(75);
+  it("a full day plus the open reward is a hundred and five", () => {
+    expect(DAY_CAP + OPEN_REWARD).toBe(105);
   });
 
-  it("a perfect ordinary day — open, the cap, three quests — is exactly one draw", () => {
-    // The anchor the whole purse is priced off (Ken, 2026-09-06): reprice the
+  it("pays a glimmer a minute, from the fifteenth to the ninetieth", () => {
+    // Ken, 2026-09-07: past the first quarter hour, MINUTES ARE GLIMMERS — the
+    // one rule a child can check against the studio clock without a table.
+    for (let m = DAILY_AT_MIN; m <= 90; m += STEP_MIN) expect(earnedOnDay(m * MIN)).toBe(m);
+    expect(DAY_CAP).toBe(90);
+  });
+
+  it("one draw is: open the app, play an hour, clear the day's quests", () => {
+    // The sentence the whole purse is priced to (Ken, 2026-09-07). Reprice the
     // draw and every earner moves with it, or this stops being true.
-    expect(OPEN_REWARD + DAY_CAP + 3 * QUEST_GLIMMERS).toBe(PULL_COST);
+    expect(OPEN_REWARD + 60 + 3 * QUEST_GLIMMERS).toBe(PULL_COST);
+    expect(earnedOnDay(60 * MIN)).toBe(60);
     expect(PULL_COST).toBe(150);
   });
 
-  it("fifteen minutes is worth the tap that opened the app, never less", () => {
+  it("a truly full day is a draw and a fifth, never less than one", () => {
+    // 15 + 90 + 75 = 180. A day that does everything must always clear a draw,
+    // or the best day in the app cannot buy the one thing glimmers buy.
+    expect(OPEN_REWARD + DAY_CAP + 3 * QUEST_GLIMMERS).toBeGreaterThan(PULL_COST);
+  });
+
+  it("turning up never out-earns playing", () => {
     expect(DAILY).toBe(OPEN_REWARD);
   });
 });

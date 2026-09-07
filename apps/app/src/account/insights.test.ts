@@ -183,13 +183,13 @@ describe("pieces", () => {
 
 describe("nextPayout", () => {
   it("promises exactly what earnedOnDay pays", () => {
-    expect(nextPayout(0)).toEqual({ atMin: 15, pays: 20 });
-    expect(nextPayout(14 * MIN)).toEqual({ atMin: 15, pays: 20 });
-    expect(nextPayout(15 * MIN)).toEqual({ atMin: 25, pays: 5 });
+    expect(nextPayout(0)).toEqual({ atMin: 15, pays: 15 });
+    expect(nextPayout(14 * MIN)).toEqual({ atMin: 15, pays: 15 });
+    expect(nextPayout(15 * MIN)).toEqual({ atMin: 20, pays: 5 });
     expect(nextPayout(31 * MIN)).toEqual({ atMin: 35, pays: 5 });
-    // 20 + 7 × 5 = 55 = the day cap, reached at 85 minutes.
-    expect(nextPayout(84 * MIN)).toEqual({ atMin: 85, pays: 5 });
-    expect(nextPayout(85 * MIN)).toBeNull();
+    // 15 + 15 × 5 = 90 = the day cap, reached at 90 minutes.
+    expect(nextPayout(89 * MIN)).toEqual({ atMin: 90, pays: 5 });
+    expect(nextPayout(90 * MIN)).toBeNull();
   });
 });
 

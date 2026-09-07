@@ -22,8 +22,8 @@ describe("sessionGlimmers", () => {
   });
 
   it("pays nothing for a session that moved the day no further", () => {
-    // Five more minutes on top of fifteen doesn't reach the next step.
-    expect(sessionGlimmers((DAILY_AT_MIN + 5) * MIN, 5 * MIN)).toBe(0);
+    // A part-stretch on top of fifteen doesn't complete the next one.
+    expect(sessionGlimmers((DAILY_AT_MIN + STEP_MIN - 1) * MIN, (STEP_MIN - 1) * MIN)).toBe(0);
   });
 
   it("credits a session that ran through midnight with today's own earnings", () => {

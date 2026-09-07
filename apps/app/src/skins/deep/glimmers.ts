@@ -5,14 +5,21 @@
  * the app. Four things pay, and they are the four things the app already asks
  * for, so the purse is one number that every part of the loop feeds:
  *
- *   • the day        — fifteen minutes at the instrument earns DAILY, and every
- *                      further stretch earns more (earnedOnDay);
+ *   • the day        — fifteen minutes at the instrument earns DAILY, and from
+ *                      there a glimmer a minute to the cap (earnedOnDay);
  *   • turning up — a day the app was opened pays OPEN_REWARD (openGlimmers);
  *   • the day's quests — QUEST_GLIMMERS each, so a day cleared is seventy-five;
  *   • the medal cabinet — TIER_GLIMMERS, once per badge, for the long haul.
  *
- * Time is the floor and quests are the ceiling on purpose: the clock pays for
- * turning up, and the quests pay for doing something specific with the time.
+ * TIME IS THE BIGGEST EARNER AND THAT IS THE POINT (Ken, 2026-09-07). Past the
+ * first quarter hour a minute is worth a glimmer, flat, to DAY_CAP — one rule a
+ * child can check against the studio clock without a table, and the thing we
+ * actually want them doing. Quests come second at seventy-five: they ask for
+ * something specific, which is worth paying for, but never more than playing.
+ *
+ * The two are deliberately interchangeable at the margin: seventy-five minutes
+ * of extra practice and a day's three quests are worth exactly the same, so
+ * neither route is the "right" one.
  *
  * WHAT IS FREE IS EXACTLY THE INKY HE ARRIVES AS (Ken, 2026-08-15): round eyes,
  * the smile he was drawn with, gold cheeks, no hat, no extras, and ink. That is
@@ -51,22 +58,29 @@ const KEY = "tentacle.deep.glimmers.v1";
 export const DAILY_AT_MIN = 15;
 /** What reaching it is worth — the same as turning up (OPEN_REWARD), so the
  *  first quarter-hour at the instrument is never worth less than the tap that
- *  opened the app. */
-export const DAILY = 20;
+ *  opened the app. Fifteen for fifteen minutes also starts the 1:1 run below. */
+export const DAILY = 15;
 /** Past that, every further stretch of this many minutes… */
-export const STEP_MIN = 10;
-/** …pays this. Practice keeps paying: more time at the instrument is the
- *  behaviour we actually want, and idle time was never billed to begin with. */
+export const STEP_MIN = 5;
+/** …pays this. STEP_MIN and PER_STEP are equal on purpose, and with DAILY equal
+ *  to DAILY_AT_MIN that makes the whole ladder 1:1 — from the fifteenth minute
+ *  to the ninetieth, MINUTES ARE GLIMMERS (Ken, 2026-09-07). Practice keeps
+ *  paying: more time at the instrument is the behaviour we actually want, and
+ *  idle time was never billed to begin with (billableMs). */
 export const PER_STEP = 5;
 /**
- * The most a day at the instrument can pay. With OPEN_REWARD that makes a day
- * worth SEVENTY-FIVE at most: twenty for turning up, fifty-five for the time.
- * Reached at DAILY_AT_MIN + 7 * STEP_MIN = 85 minutes; practising past that is
- * its own reward, and an uncapped step would have let a long day outweigh a week.
+ * The most a day at the instrument can pay, and — because the ladder is 1:1 —
+ * also the minute it is reached at: NINETY. With OPEN_REWARD a day of nothing
+ * but playing is worth a hundred and five.
+ *
+ * Practising past ninety minutes is its own reward. The cap is not there to
+ * stop anyone; it is there so one enormous Saturday cannot outweigh a week of
+ * turning up, which is the habit the app is actually trying to build.
  */
-export const DAY_CAP = 55;
-/** What opening the app pays, once a day, whether or not you practise. */
-export const OPEN_REWARD = 20;
+export const DAY_CAP = 90;
+/** What opening the app pays, once a day, whether or not you practise. Equal to
+ *  DAILY so that turning up never out-earns playing (Ken, 2026-09-07). */
+export const OPEN_REWARD = 15;
 /** The first open ever pays a full draw (PULL_COST — hatcheryLoop.test pins the
  *  two together), so a new player can pull on day one rather than discovering
  *  the Hatchery and then waiting a week for it. */
@@ -272,9 +286,9 @@ export interface EarnCtx {
 
 export const NO_EARN_CTX: EarnCtx = { short: new Set(), worn: {} };
 
-/** What one day at the instrument is worth: the day's reward once you reach
- *  fifteen minutes, then more for every further stretch you play — plus one
- *  glimmer per refine point worn that day.
+/** What one day at the instrument is worth: fifteen for the first fifteen
+ *  minutes, then a glimmer a minute to DAY_CAP — plus one glimmer per refine
+ *  point worn that day.
  *
  *  A short-charge day pays the flat DAILY and NOTHING else: no step bonus and
  *  no refine bonus. That is what stops the charge being farmable — twelve
@@ -390,11 +404,15 @@ export function loopGlimmers(loop: LoopEarnings = NO_LOOP): number {
  * 90-glimmer crown is Legendary because it was always the dearest thing on the
  * shelf).
  *
- * THE DAY IS PRICED OFF THIS NUMBER, not the other way round (Ken, 2026-09-06):
- * a perfect ordinary day — OPEN_REWARD + DAY_CAP + the day's three quests — is
- * exactly one draw (glimmers.test pins it). Every other earner is a fraction of
- * it: WELCOME is one draw, the dearest potion four-fifths, the overflow rebate
- * under a half, the whole cabinet about three. Move the price and they all move.
+ * THE DAY IS PRICED OFF THIS NUMBER, not the other way round (Ken, 2026-09-06).
+ * The sentence it is priced to is: OPEN THE APP, PLAY AN HOUR, CLEAR THE DAY'S
+ * QUESTS — that is one draw, exactly (glimmers.test pins it). A player who does
+ * more than that gets there sooner; the day's ceiling is 180, so a truly full
+ * day is a draw and a fifth.
+ *
+ * Every other earner is a fraction of the same number: WELCOME is one draw, the
+ * dearest potion nine tenths, the overflow rebate under a half, the whole medal
+ * cabinet about eleven. Move the price and they all move.
  *
  * The pool holds potions as well as parts: at a measured 19.35% potion share, a
  * draw that yields a COSMETIC effectively costs about 186.
