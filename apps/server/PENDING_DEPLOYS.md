@@ -129,7 +129,10 @@ it can actually decide:
 `git log --oneline 000fa470..origin/main -- apps/server infra/aws` is the source
 of truth. Discount the commits that ship nothing which *runs* — `37579e8d` (rhythm
 matrix: scripts and tests) and every edit to this file (`4ae13e65` onward) — and
-these five are what a deploy would actually change.
+**everything still unticked below is what a deploy would change.** Deliberately no
+count: this list is appended to at PR time, between re-derivations, so any number
+written here is stale the next time someone merges — and a reader who trusts it
+ships the top of the list and leaves the rest dark. The checkboxes are the count.
 
 - [ ] **Community: class practice board + social reads locked down** (`f7ea6ab3` +
       `5d6835fd`) — **do this one first: it is a live privacy hole, not a feature.**
@@ -981,7 +984,9 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
   delete one because its commit looks live.
 - **Merging a PR that touches `apps/server/` or `infra/aws/`?** Add one line under
   "Dark": what it is, its commit/PR, and a one-line *Verify* probe. (Ken's side
-  does this at PR time — it's part of shipping the change.)
+  does this at PR time — it's part of shipping the change.) Append the entry; do
+  **not** add a sentence summarising how many items are pending. Prose counts go
+  stale on the very next merge, and the deployer who believes one stops early.
 - **Just deployed?** Move what went live to "Shipped" with its sha, run its
   *Verify* line, and update the Queue heading with the `sha` from `/v1/health`. If
   you deployed only part of an item (e.g. image but not a stack), say so on the

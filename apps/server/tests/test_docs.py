@@ -1,0 +1,295 @@
+"""The runbooks, checked against the code they describe.
+
+A document that is confidently wrong costs more than a missing one. Each assertion here
+stands for a way a reader was sent somewhere the tree could not take them: at a local
+server the client never talked to, past a feature gate no page mentioned, through half a
+deploy queue because a sentence counted it, or into a build pointed at a deprecated mount.
+None of that shows up in a build, a typecheck or any other test — prose is the one part of
+this repo nothing else reads — so these tests derive the fact from the source and then
+require the document to agree with it.
+
+Deliberately stdlib-only and free of any app import: they must keep working even when the
+thing they describe cannot be started.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def read(rel: str) -> str:
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+def _is_ignored(rel: str) -> bool:
+    """Whether .gitignore refuses this path. check-ignore evaluates patterns, not the
+    index, so it answers for a file that does not exist yet — which is the case we care
+    about: the key someone is about to drop into the tree."""
+    return subprocess.run(
+        ["git", "check-ignore", "-q", rel], cwd=ROOT, capture_output=True
+    ).returncode == 0
+
+
+def _tracked() -> list[str]:
+    out = subprocess.run(
+        ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
+    return [line for line in out.splitlines() if line]
+
+
+# ── The client's default server ───────────────────────────────────────────────
+
+
+def test_readme_does_not_promise_a_local_server_by_default():
+    """README used to say the client talks to localhost:8000 unless told otherwise. It
+    does not, and there is no dev proxy either, so a contributor running ./run.sh beside
+    npm run dev sent their sign-ups, recordings and analytics to production while their
+    own uvicorn logged nothing, then debugged the wrong process."""
+    client = read("apps/app/src/api/client.ts")
+    m = re.search(r"const DEFAULT_BASE_URL\b.*?\"(https://[^\"]+)\"", client, re.S)
+    assert m, "client.ts no longer declares a literal default base URL — update this test"
+    default = m.group(1)
+
+    readme = read("README.md")
+    assert default in readme, f"README never names the real default, {default}"
+    stale = re.search(r"localhost:8000[^.]{0,80}by default", readme)
+    assert stale is None, f"README still calls the local server the default: {stale.group(0)!r}"
+
+
+def test_every_documented_api_base_url_carries_the_version_prefix():
+    """The client appends only the route to VITE_API_BASE_URL, so a value without /v1
+    points a whole build at the un-versioned mount the server keeps for one deprecation
+    cycle. A shipped binary cannot be re-pointed without a store update."""
+    offenders = []
+    for rel in _tracked():
+        if not (rel.endswith(".md") or Path(rel).name.startswith(".env")):
+            continue
+        for m in re.finditer(r"VITE_API_BASE_URL=(\S+)", read(rel)):
+            value = m.group(1).strip("`\"'")
+            if value and not value.endswith("/v1"):
+                offenders.append(f"{rel}: {value}")
+    assert not offenders, "API base URLs documented without the /v1 suffix: " + "; ".join(offenders)
+
+
+# ── Lessons: the gate that keeps the paid feature off ─────────────────────────
+
+
+def test_lessons_setup_names_the_gate_that_keeps_the_feature_off():
+    """Following LESSONS_SETUP end to end used to leave Lessons off: the keys are not the
+    cost gate, TENTACLE_LESSONS_ENABLED is, and the document never mentioned it — nor did
+    its troubleshooting list, which only covered missing keys and SDKs."""
+    api_src = read("apps/server/app/lessons/api.py")
+    gate_vars = sorted(set(re.findall(r"TENTACLE_LESSONS_[A-Z_]+", api_src)))
+    assert gate_vars, "app/lessons/api.py no longer gates on a TENTACLE_LESSONS_* var"
+
+    doc = read("apps/server/LESSONS_SETUP.md")
+    missing = [v for v in gate_vars if v not in doc]
+    assert not missing, f"LESSONS_SETUP.md never mentions {missing}"
+
+
+def test_lessons_setup_verifies_against_the_endpoint_that_answers_the_gate():
+    """A 401 from POST /lessons/process is returned whether Lessons is on or off, so it
+    was never a success signal. GET /lessons/enabled is the one that answers."""
+    api_src = read("apps/server/app/lessons/api.py")
+    assert '@router.get("/enabled")' in api_src, "the honest probe moved — update this test"
+    assert "/lessons/enabled" in read("apps/server/LESSONS_SETUP.md")
+
+
+def test_lessons_setup_does_not_still_call_the_job_store_in_memory():
+    """The store moved to Postgres; the single-worker advice survived with its retired
+    reason attached, which makes the real reason (per-process throttles) invisible."""
+    assert "The store is Postgres" in read("apps/server/app/lessons/jobs.py")
+    doc = read("apps/server/LESSONS_SETUP.md")
+    assert re.search(r"jobs are tracked in memory", doc, re.I) is None
+
+
+# ── The deploy queue ──────────────────────────────────────────────────────────
+
+_NUMBER_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+}
+
+
+def test_pending_deploys_never_states_a_count_the_checkboxes_contradict():
+    """The Dark section is appended to at PR time, between re-derivations, so a sentence
+    counting it goes stale on the next merge — and a deployer who believes it ships the
+    top of the list and leaves the rest dark, security fixes included."""
+    doc = read("apps/server/PENDING_DEPLOYS.md")
+    start = doc.index("### Dark")
+    end = doc.index("\n### ", start + 1)
+    dark = doc[start:end]
+
+    open_items = len(re.findall(r"^- \[ \]", dark, re.M))
+    assert open_items, "no unchecked items in the Dark section — has its shape changed?"
+
+    for m in re.finditer(r"\bthese\s+([a-z]+|\d+)\s+are\b", dark):
+        token = m.group(1)
+        claimed = int(token) if token.isdigit() else _NUMBER_WORDS.get(token)
+        if claimed is None:
+            continue
+        assert claimed == open_items, (
+            f"the Dark section claims {claimed} items but holds {open_items} unchecked "
+            "boxes — drop the count rather than re-deriving it"
+        )
+
+
+# ── Native state a fresh clone has to rebuild ─────────────────────────────────
+
+SPM_LOCKFILE = (
+    "apps/app/ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+)
+
+
+def test_claude_md_accounts_for_the_spm_lockfile_a_sync_rewrites():
+    """CLAUDE.md's list of regenerated native paths reads as complete, and every path on
+    it is ignored — but cap sync also rewrites Package.resolved, which is tracked. It
+    therefore DOES show up to commit, and a routine `git add -A` sweeps one machine's
+    resolved pins into a feature commit."""
+    if SPM_LOCKFILE not in _tracked() or _is_ignored(SPM_LOCKFILE):
+        pytest.skip("Package.resolved is no longer both tracked and un-ignored")
+    assert "Package.resolved" in read("CLAUDE.md"), (
+        "CLAUDE.md's native-churn section does not mention Package.resolved, which cap "
+        "sync rewrites and which is tracked"
+    )
+
+
+def test_the_paths_claude_md_calls_git_ignored_really_are():
+    text = read("CLAUDE.md")
+    start = text.index("regenerated paths are\n**git-ignored**")
+    para = text[start : text.index("\n\n", start)]
+    listed = [p for p in re.findall(r"`([^`]+)`", para) if p.startswith(("ios/", "android/"))]
+    assert len(listed) >= 5, "the git-ignored-paths paragraph changed shape — update this test"
+    for rel in listed:
+        assert _is_ignored(f"apps/app/{rel}"), f"CLAUDE.md calls {rel} git-ignored; it is not"
+
+
+def test_every_documented_cap_sync_reapplies_the_alternate_icon_settings():
+    """cap sync regenerates project.pbxproj and drops the two build settings that compile
+    the Deep skin's alternate icon in. Missing the re-apply fails silently — the build
+    succeeds and setAlternateIconName just never moves the home-screen icon — so a recipe
+    that omits it is indistinguishable from one that works."""
+    fences = re.compile(r"```(?:bash|sh)?\n(.*?)```", re.S)
+    for rel in ("README.md", "CLAUDE.md", "apps/app/ios/App/ShareExtension/SETUP.md"):
+        for block in fences.findall(read(rel)):
+            if "cap sync ios" not in block:
+                continue
+            assert any(
+                token in block
+                for token in ("ios-alternate-icons", "npm run ios", "npm run sync")
+            ), f"{rel} has a cap-sync recipe that never re-applies the alternate icons:\n{block}"
+
+
+def test_the_fresh_clone_docs_point_at_the_per_clone_xcode_targets():
+    """The Share Extension and TentacleWidget targets live only in the git-ignored Xcode
+    project, and cap sync does not recreate targets. A clone that skips them builds and
+    runs — the two features are simply absent, with nothing to lead from the symptom to
+    the procedure."""
+    for rel in ("README.md", "CLAUDE.md"):
+        assert "ShareExtension/SETUP.md" in read(rel), f"{rel} never names the setup procedure"
+    setup = read("apps/app/ios/App/ShareExtension/SETUP.md")
+    assert "Widget Extension" in setup, "SETUP.md still covers only the share target"
+
+
+def test_readme_names_the_server_prerequisites_that_are_not_optional():
+    """Neither prerequisite was written down anywhere. Without ffmpeg every take recorded
+    on iOS comes back from /analyze as "couldn't read that recording"; on the wrong
+    interpreter the cp311 pins fall back to a source build and fail as a compiler error
+    deep inside a native package."""
+    m = re.search(r"^FROM python:(\d+\.\d+)", read("apps/server/Dockerfile"), re.M)
+    assert m, "the image no longer pins a python version — update this test"
+    readme = read("README.md")
+    assert f"Python {m.group(1)}" in readme, f"README never asks for Python {m.group(1)}"
+
+    assert 'shutil.which("ffmpeg")' in read("apps/server/app/scoring/audio_pipeline.py")
+    assert "ffmpeg" in readme, "README never names ffmpeg, which the decode path requires"
+
+
+# ── Credential material ───────────────────────────────────────────────────────
+
+# One representative name per shape a runbook can put on disk. Both DEPLOY.md steps hand
+# you a file that the provider issues exactly once, and both are read by an env var that
+# takes a PATH, so the tempting place to park one while testing is the working tree.
+CREDENTIAL_SHAPES = (
+    "AuthKey_ABC1234567.p8",
+    "apps/server/AuthKey_ABC1234567.p8",
+    "apps/server/tentacle-fb1c4-firebase-adminsdk-x1y2z.json",
+    "apps/server/my-service-account.json",
+    "apps/server/apns.pem",
+    "apps/server/apns.key",
+    "apps/server/.env.prod",
+    "apps/app/dev.mobileprovision",
+    "release.keystore",
+    "release.jks",
+    "cert.p12",
+    "cert.pfx",
+)
+
+# The three that are tracked on purpose and must survive the block above.
+DELIBERATELY_TRACKED_ENV = (
+    "apps/app/.env.example",
+    "apps/app/.env.production",
+    "apps/server/.env.example",
+)
+
+
+def test_credential_shaped_files_cannot_be_committed():
+    missed = [name for name in CREDENTIAL_SHAPES if not _is_ignored(name)]
+    assert not missed, f".gitignore would let these be committed: {missed}"
+
+
+def test_the_env_files_that_are_tracked_on_purpose_still_are():
+    swallowed = [name for name in DELIBERATELY_TRACKED_ENV if _is_ignored(name)]
+    assert not swallowed, f"the credential block swallowed tracked files: {swallowed}"
+
+
+def test_the_image_build_context_refuses_the_same_shapes():
+    """apps/server is COPY . . into the image that is pushed to ECR, so a key left here
+    rides into production even if git never sees it."""
+    patterns = {line.strip() for line in read("apps/server/.dockerignore").splitlines()}
+    for pattern in ("*.pem", "*.p8", "*.key", "AuthKey_*", "*-adminsdk-*.json", ".env.*"):
+        assert pattern in patterns, f".dockerignore does not exclude {pattern}"
+
+
+# ── Endpoints that no longer exist ────────────────────────────────────────────
+
+# What a reader would size work, budget a rate limit or pick a branch from. Plain words
+# like "compare the sha" are not the problem; these five shapes are.
+COMPARE_CLAIM = re.compile(
+    r"(?i)(/compare\b|\bcompare/|audio[- ]to[- ]audio compar|audio comparison"
+    r"|pro-recording\s+\*{0,2}compare)"
+)
+REMOVAL_MARKER = re.compile(r"(?i)\b(parked|removed|gone)\b")
+
+
+def test_no_document_presents_compare_as_something_that_ships():
+    """There is no /compare route and no compare/ code area on either side. ARCHITECTURE
+    calls itself the source of truth for cross-cutting design, so its version of this was
+    the authoritative wrong answer; the branch maps routed a section at a directory that
+    does not exist."""
+    if (ROOT / "apps/server/app/compare").exists() or (ROOT / "apps/app/src/compare").exists():
+        pytest.skip("compare ships again — the docs are allowed to describe it")
+
+    for rel in ("README.md", "CLAUDE.md", "docs/ARCHITECTURE.md", "apps/server/DEPLOY.md"):
+        lines = read(rel).splitlines()
+        heading = ""
+        for i, line in enumerate(lines):
+            if line.startswith("## "):
+                heading = line
+            if not COMPARE_CLAIM.search(line):
+                continue
+            # Allowed only where the surrounding prose says it is gone: inside a section
+            # whose heading marks it parked, or with the marker within two lines.
+            if REMOVAL_MARKER.search(heading):
+                continue
+            window = " ".join(lines[max(0, i - 2) : i + 3])
+            assert REMOVAL_MARKER.search(window), (
+                f"{rel}:{i + 1} describes compare as live: {line.strip()!r} — it was "
+                "removed from main (see docs/future/COMPARE.md)"
+            )

@@ -5,10 +5,9 @@
 > migrations, image rolls), with a verify probe per item. Tick off what you ship.
 
 The tuner / live pitch / practice run **on-device**; this server handles the
-post-take report (`/analyze`), the pro-recording **compare**, the **library**
-(search + note timelines), and **community / classroom / lessons**. All durable
-state lives in **Postgres (Aurora)** — the container is stateless, so it can be
-rolled or replaced freely.
+post-take report (`/analyze`), the **library** (search + note timelines), and
+**community / classroom / lessons**. All durable state lives in **Postgres
+(Aurora)** — the container is stateless, so it can be rolled or replaced freely.
 
 ## What actually runs
 
@@ -63,7 +62,7 @@ It auto-starts Docker and runs `aws sso login` if the session has expired.
 | `TENTACLE_COMMUNITY_DB` / `_ANALYTICS_DB` / `_STUDENT_DB` | optional per-store overrides | — |
 | `TENTACLE_CORS_ORIGINS` | allowed app origins (`capacitor://localhost`, `https://localhost`) | ecs.yaml param |
 | `TENTACLE_FIREBASE_PROJECT_ID` | Firebase token audience (empty ⇒ classic auth) | ecs.yaml param |
-| `TENTACLE_ANALYZE_MAX_PER_HOUR` | per-IP budget for CPU-heavy `/analyze` + `/compare` (default 60) | ecs.yaml |
+| `TENTACLE_ANALYZE_MAX_PER_HOUR` | per-IP budget for the CPU-heavy `/analyze` (default 60) | ecs.yaml |
 | `TENTACLE_MODERATION_TOKEN` | opens the abuse-report queue (`GET/PATCH /community/reports`); empty ⇒ 404 | SSM `/tentacle/moderation-token` |
 | `TENTACLE_FIREBASE_SERVICE_ACCOUNT` | service-account key JSON; lets account deletion erase the Firebase identity | SSM `/tentacle/firebase-service-account` |
 | `TENTACLE_FIREBASE_SERVICE_ACCOUNT_FILE` | …or a path to read that JSON from | — |
@@ -142,7 +141,12 @@ makes the call, and both are already in `requirements.txt`.
 Firebase console → Project settings → **Service accounts** → Generate new private
 key, then give that service account the **Firebase Authentication Admin** role in
 the Google Cloud IAM console (`firebaseauth.users.delete` is the permission that
-matters). Put the JSON in SSM as a SecureString.
+matters). Put the JSON in SSM as a SecureString — and nowhere else. That role can
+list and delete **every** user of the Firebase project, so the downloaded
+`*-adminsdk-*.json` is the single most dangerous file in this system; the same
+"keep it outside the checkout" rule as the APNs key applies, and for the same
+reason (`TENTACLE_FIREBASE_SERVICE_ACCOUNT_FILE` exists, but a path is an invitation
+to park it in the tree).
 
 ## Push notifications (APNs)
 
@@ -161,7 +165,17 @@ screen. With any of them missing, `app/community/push.py` reports
 | `TENTACLE_APNS_TOPIC` | the app's bundle id (APNs calls this the "topic") |
 | `TENTACLE_APNS_ENV` | `production` (default) or `sandbox` |
 
-The key is a secret → SSM SecureString, like the others.
+The key is a secret → SSM SecureString, like the others. Prefer `TENTACLE_APNS_KEY`
+(the PEM text) over `TENTACLE_APNS_KEY_FILE`: a path means the `.p8` is sitting in a
+filesystem somewhere, and the tempting place to put it while testing is the working
+tree. **Never leave a credential inside the repo**, even briefly. The root
+`.gitignore` and `apps/server/.dockerignore` both refuse the obvious shapes
+(`*.p8`, `*.pem`, `*.key`, `AuthKey_*`, `*-adminsdk-*.json`, `.env.<anything>`) so a
+routine `git add -A` cannot sweep one in and `COPY . .` cannot bake one into the
+image — but those are a net, not a guarantee, and this key in particular cannot be
+un-leaked: it can push to **every** install of `com.tentacle.app`, and revoking it
+means registering a new one at Apple. Keep it outside the checkout (`~/…`) and put
+the real copy in SSM.
 
 **Getting the key** (once, in the Apple Developer portal — a *paid* membership;
 free provisioning can't do push):
@@ -195,8 +209,15 @@ The library FTS5 catalog stays **SQLite** (a derived, read-only index).
 
 `apps/app/.env`:
 ```
-VITE_API_BASE_URL=https://api.jointentacle.com
+VITE_API_BASE_URL=https://api.jointentacle.com/v1
 ```
+**The `/v1` is mandatory** — the client uses this value verbatim and appends only the
+route, so a value without it points the whole app at the un-versioned mount that
+`app/main.py` keeps for one deprecation cycle. That build would answer today with a
+`Deprecation` header on every call and stop working entirely — every screen that
+touches the server — the day the bare mount is removed, and a shipped binary cannot be
+re-pointed without a store update.
+
 Then rebuild + sync: `npm run build && (cd apps/app && npx cap sync ios)`. A
 production build refuses to send the auth token over cleartext (localhost / LAN
 stay exempt so local dev keeps working).

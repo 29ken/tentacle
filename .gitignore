@@ -20,6 +20,33 @@ build/
 .env
 .env.local
 .env.*.local
+# `.env` and `*.env` do NOT cover `.env.prod` / `.env.staging`, which is exactly the
+# name someone reaches for when they want a second environment's real values on disk.
+.env.*
+!.env.example
+!.env.production
+
+# Credential material — never in git, at any path, under any of these names.
+#
+# Two runbooks (DEPLOY.md § Push notifications, § Erasing the Firebase identity) hand you
+# a file that Apple/Google let you download exactly once, and both are read by an env var
+# that takes a PATH — so the tempting place to put one while testing is right here. There
+# was no rule that would have stopped it: this repo has already lost credential material
+# to a routine `git add -A`, and neither of these two can be quietly rotated. The APNs .p8
+# can push to every install of com.tentacle.app and revoking it means registering a new key
+# at Apple; the Firebase admin JSON carries a role that lists and deletes every user of the
+# project. A key belongs in SSM SecureString and, on disk, outside the checkout entirely.
+*.pem
+*.p8
+*.key
+*.p12
+*.pfx
+*.keystore
+*.jks
+*.mobileprovision
+AuthKey_*
+*-adminsdk-*.json
+*service-account*.json
 
 # Claude Code — share team config (skills/hooks/settings.json); keep worktrees + local job state local
 .claude/*

@@ -22,8 +22,26 @@ samples
 !seed_catalog.db
 .env
 *.env
+# `*.env` only matches names ENDING in .env, so .env.prod / .env.staging would ride in.
+.env.*
 !.env.example
 .git
+
+# Credential material. The build is `COPY . .` from this directory, so an APNs .p8 or a
+# Firebase admin JSON left here while testing (both runbook steps take a PATH — see
+# DEPLOY.md) would be baked into an image that is pushed to ECR and runs in production.
+# The same block is in the root .gitignore for the same reason; a key must live in SSM.
+*.pem
+*.p8
+*.key
+*.p12
+*.pfx
+*.keystore
+*.jks
+*.mobileprovision
+AuthKey_*
+*-adminsdk-*.json
+*service-account*.json
 
 # Dev-only trees. `COPY . .` takes the whole context, so without these the runtime
 # image carries the test suite, its fixtures, the recording-protocol corpus (12 MB)

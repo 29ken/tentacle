@@ -29,7 +29,6 @@ Runs **on the server** (`apps/server`, reached only through `apps/app/src/api/cl
 
 - **`/analyze`** — the deep, post-take performance report (librosa pitch/onset
   analysis, vibrato/tone metrics, coaching),
-- **audio-to-audio comparison** (`/compare`),
 - the searchable **library**, and
 - the **note-timeline** for a piece (`/scores/{id}/notes`, `/library/.../notes`),
   which is parsed from MusicXML by music21 server-side.
@@ -41,8 +40,12 @@ the Cache Storage API), so a piece practised once replays and grades **offline**
 thereafter. The live grading math itself is always on-device — only the *first*
 timeline fetch and the *optional* deep report are server round-trips.
 
-Implication (own it, don't hide it): because the timeline, library, `/analyze` and
-`/compare` are server-served, a hosted deployment is running a real service for the
+(Audio-to-audio comparison against a professional recording used to be a fourth
+server-side item, `/compare`. It is gone — see *Compare — parked* below — so no
+sizing, rate-limit budget or branch map should account for it.)
+
+Implication (own it, don't hide it): because the timeline, library and `/analyze`
+are server-served, a hosted deployment is running a real service for the
 **core loop**, not just for optional heavy features — with the attendant
 uptime/latency/cost commitment. Pre-parsing bundled starter pieces to timeline JSON
 at build time (so they are offline from first launch) is the way to shrink that
@@ -69,9 +72,9 @@ readable and markable, not playable.
 
 The backend is intentionally a thin, stateless-per-request FastAPI app in front of
 CPU-bound analysis (librosa). Concurrency for the blocking analyses is bounded by a
-semaphore sized to `cpu_count//2` to avoid BLAS oversubscription; `/analyze` and
-`/compare` are defined as sync endpoints so FastAPI runs them in its threadpool
-rather than blocking the event loop. (That semaphore is per-process — see *Async work
+semaphore sized to `cpu_count//2` to avoid BLAS oversubscription; `/analyze` is
+defined as a sync endpoint so FastAPI runs it in its threadpool rather than
+blocking the event loop. (That semaphore is per-process — see *Async work
 & job records* for the multi-instance caveat.)
 
 Uploads are guarded before they reach any parser: size caps (env-tunable), XXE /
@@ -109,3 +112,15 @@ What the client still has is **not** that pipeline: `apps/app/src/library/scan/`
 recogniser — it produces an image of the music, never notation. The replacement for
 "bring your own music" that is actually gradeable is MusicXML/`.mxl` import, which has
 shipped (see *Music supply* above).
+
+## Compare — parked (removed from `main`)
+
+"Play against a pro" — upload a take plus a reference recording, align them with
+chroma + DTW, report where you diverged — was a working `POST /compare` with no
+client UI and no call site anywhere in `apps/app/src`. The `app/compare/` module and
+its tests were **removed from `main`**; the design and the feasibility analysis are
+kept in [`docs/future/COMPARE.md`](future/COMPARE.md).
+
+Nothing serves that route today, and there is no `apps/app/src/compare/` either, so
+`TENTACLE_ANALYZE_MAX_PER_HOUR` budgets exactly one CPU-heavy endpoint (`/analyze`)
+and the Karaoke section owns no `compare/` code area.
