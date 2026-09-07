@@ -1,6 +1,15 @@
-import { describe, expect, it } from "vitest";
-import { AWAY_AFTER_MS, studioTick, type StudioTickInput } from "./useStudioTicker.ts";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../api/student.ts", () => ({ recordStudioSession: vi.fn().mockResolvedValue(true) }));
+
+import {
+  applyStudioTick,
+  AWAY_AFTER_MS,
+  studioTick,
+  type StudioTickInput,
+} from "./useStudioTicker.ts";
 import { BILL_GRACE_MS } from "./studioTime.ts";
+import { useStudioSession } from "./useStudioSession.ts";
 
 /** A second of a session on the screen you practise on, with something heard. */
 const tick = (extra: Partial<StudioTickInput> = {}) =>
@@ -96,5 +105,79 @@ describe("studioTick — getting out of a break", () => {
 
   it("caps what one tick can bank, so a throttled timer can't bank a jump", () => {
     expect(tick({ dtMs: 30_000 })).toMatchObject({ kind: "count", billedMs: 2000 });
+  });
+});
+
+/**
+ * What the ticker DOES with a verdict, driven against the real session store —
+ * the half that used to live inside the interval closure of a hook and so was
+ * never covered by anything.
+ */
+describe("applyStudioTick — what the store is told", () => {
+  const store = () => useStudioSession.getState();
+
+  beforeEach(() => {
+    useStudioSession.setState({
+      session: null,
+      onBreak: false,
+      breakManual: false,
+      browsing: false,
+      screenKind: "practice",
+      absent: false,
+      absentSince: null,
+      breakSince: null,
+      holding: false,
+      sessionMs: 0,
+      sessionIdleMs: 0,
+      sessionEvents: [],
+      sessionBreakMs: 0,
+      breakTotals: { daily: {}, lifetimeMs: 0 },
+      summary: null,
+    });
+  });
+
+  it("stops the clock VISIBLY when a browse screen goes quiet after playing", () => {
+    // The reported sequence, step for step: walk into the Library from the studio,
+    // play a few bars so the monitor hears you (which ends the browse break and
+    // starts the clock), then stop playing and spend four minutes finding a piece.
+    store().enter();
+    store().setScreen("browse");
+    expect(store().onBreak).toBe(true); // the pause the browse bar reports
+
+    applyStudioTick(store(), { kind: "count", billedMs: 1000, idleMs: 0, endBreak: true });
+    expect(store().onBreak).toBe(false); // playing resumed the clock
+    expect(store().holding).toBe(false);
+
+    // …and now the bow goes down while the scrolling carries on. `paused` used to
+    // return here having told the store nothing, so the browse bar kept its live
+    // dot and "Counting — we can hear you playing" for the whole search.
+    applyStudioTick(store(), { kind: "paused" });
+    expect(store().holding).toBe(true);
+    // The quiet is break time again, so it lands in a total instead of vanishing
+    // from breakTotals AND sessionIdleMs at once — which flattered the focus score.
+    expect(store().onBreak).toBe(true);
+    expect(store().breakSince).not.toBeNull();
+    // Still nobody's claim that the player has LEFT: no takeover, no countdown.
+    expect(store().absent).toBe(false);
+    expect(store().breakManual).toBe(false);
+  });
+
+  it("leaves a break that is already running on its own clock", () => {
+    // The takeover is up on a practice screen: the break began when the detector
+    // tripped, and a second tick must not restart its countdown.
+    store().enter();
+    store().setAbsent(true);
+    const since = store().breakSince;
+    applyStudioTick(store(), { kind: "paused" });
+    expect(store().breakSince).toBe(since);
+    expect(store().absent).toBe(true);
+  });
+
+  it("never touches a break the player chose", () => {
+    store().enter();
+    store().startBreak();
+    applyStudioTick(store(), { kind: "manual" });
+    expect(store().breakManual).toBe(true);
+    expect(store().holding).toBe(false); // the break screen is the explanation
   });
 });

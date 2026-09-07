@@ -180,14 +180,58 @@ export async function authToken(): Promise<string | null> {
 // OfflineBar. Any success resets it.
 let consecutiveFailures = 0;
 
+/**
+ * How long a request may hang before the app gives up on it.
+ *
+ * The app is offline-tolerant only because fetch REJECTS when the server can't be
+ * reached: that rejection is what increments consecutiveFailures, raises the
+ * OfflineBar and lets a caller show an error. A captive portal (school, hotel) does
+ * not reject — it accepts the connection and never answers — so without a deadline
+ * of our own nothing settles until the platform's network timeout does, and the app
+ * spends that time claiming to be online with a spinner up. useConnectivityWatchdog
+ * cannot rescue it either: it only probes WHILE already offline, which a hung
+ * request never makes us. Its own /health probe has carried a deadline for exactly
+ * this reason ("a probe that never settles must not pin a socket open"); the API
+ * clients simply never got one.
+ */
+export const REQUEST_TIMEOUT_MS = 20_000;
+/** Uploads get their own ceiling: an /analyze POST carries a whole take over school
+ *  Wi-Fi and then waits on the server's DSP, which is minutes of honest work rather
+ *  than a stall. Still bounded — the point is that nothing waits FOREVER. */
+export const UPLOAD_TIMEOUT_MS = 180_000;
+
+/** A signal that aborts after `ms`, plus the cancel that stops its timer.
+ *  Written on an AbortController rather than AbortSignal.timeout so the deadline
+ *  runs on a timer a test can drive, and so older WebViews are not a question. */
+export function requestDeadline(ms: number): { signal: AbortSignal; cancel: () => void } {
+  const ctrl = new AbortController();
+  const id = setTimeout(
+    () => ctrl.abort(new DOMException("The practice server did not answer in time.", "TimeoutError")),
+    ms,
+  );
+  return { signal: ctrl.signal, cancel: () => clearTimeout(id) };
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  // A caller that brought its own signal is already in charge of when this stops
+  // (the stale-search cancellations); everything else gets the default deadline.
+  // A multipart body is an upload, so it gets the long one — no per-call plumbing.
+  const deadline = init?.signal
+    ? null
+    : requestDeadline(init?.body instanceof FormData ? UPLOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
   let res: Response;
   try {
-    res = await fetch(`${apiBaseUrl()}${path}`, init);
+    res = await fetch(
+      `${apiBaseUrl()}${path}`,
+      deadline ? { ...init, signal: deadline.signal } : init,
+    );
     consecutiveFailures = 0;
     useConnectivity.getState().setOnline(true); // the server answered — we're online
   } catch (e) {
-    // Deliberate aborts (stale searches) must pass through untranslated.
+    // Deliberate aborts (stale searches) must pass through untranslated. A deadline
+    // aborts with a TimeoutError instead, so it falls through to the branch below
+    // on purpose: a server that never answered is a server we can't reach, and it
+    // has to count towards the offline debounce like any other failure to reach it.
     if (e instanceof DOMException && e.name === "AbortError") throw e;
     // fetch rejects with an opaque TypeError when the server is unreachable — flag
     // offline (the OfflineBar shows) so every section can degrade gracefully, but
@@ -196,6 +240,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error(
       "Can't reach the practice server. Check that it's running, and the server address in Settings.",
     );
+  } finally {
+    // The deadline covers reaching the server, not reading its answer: once the
+    // headers are here the server is demonstrably answering, and a body still
+    // arriving is not the stall this guards against.
+    deadline?.cancel();
   }
   if (!res.ok) {
     // Prefer the server's structured detail; never show a multi-KB traceback.
