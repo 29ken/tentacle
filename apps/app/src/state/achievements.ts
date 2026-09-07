@@ -149,12 +149,18 @@ export const TIER_LABEL: Record<Tier, string> = {
 /**
  * What a badge pays into the purse when it unlocks.
  *
- * The whole cabinet is worth 455 glimmers (15 bronze, 14 silver, 12 gold) —
- * about three draws at 150 a draw — so the medals are a ONE-OFF reward for the
- * long haul rather than an income: a bronze is a nod, a gold is a sixth of a
- * draw. Practice and quests are what pay the rent.
+ * The whole cabinet is worth 1,625 glimmers (15 bronze, 14 silver, 12 gold) —
+ * about eleven draws at 150 a draw, spread over a whole playing career. It is a
+ * ONE-OFF windfall for the long haul, never an income: practice and quests pay
+ * the rent, and a badge cannot be earned twice however many devices merge.
+ *
+ * A GOLD IS WORTH TWO THIRDS OF A DRAW, and it should be (Ken, 2026-09-07). The
+ * golds are a hundred hours at the instrument, a hundred-day streak, every key
+ * played — a year of work each. They used to pay 25, a third of one day's
+ * quests, which read as an insult next to what they ask for. A bronze stays a
+ * nod on the way past.
  */
-export const TIER_GLIMMERS: Record<Tier, number> = { bronze: 1, silver: 10, gold: 25 };
+export const TIER_GLIMMERS: Record<Tier, number> = { bronze: 5, silver: 25, gold: 100 };
 
 export interface AchievementDef {
   id: string;

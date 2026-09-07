@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { restoreOffer, runId, type PracticeRun } from "./history.ts";
 import { emptyTotals } from "./achievements.ts";
 import { QUEST_GLIMMERS, QUEST_POOL, dailyQuests } from "./quests.ts";
-import { TIER_GLIMMERS } from "./achievements.ts";
+import { ACHIEVEMENTS, TIER_GLIMMERS } from "./achievements.ts";
 import { mergePersisted, normalizePersisted, useGamification } from "./useGamification.ts";
 
 function run(over: Partial<PracticeRun> = {}): PracticeRun {
@@ -232,8 +232,10 @@ describe("what the loop pays into the purse", () => {
     expect(normalizePersisted(null).questsDone).toBe(0);
   });
 
-  it("holds the rate card: a day of quests is 75, a cabinet is 1/10/25", () => {
+  it("holds the rate card: a day of quests is 75, a cabinet is 5/25/100", () => {
     expect(dailyQuests("2026-06-12").length * QUEST_GLIMMERS).toBe(75);
-    expect(TIER_GLIMMERS).toEqual({ bronze: 1, silver: 10, gold: 25 });
+    expect(TIER_GLIMMERS).toEqual({ bronze: 5, silver: 25, gold: 100 });
+    // the whole cabinet, once, over a career: about eleven draws at 150 each
+    expect(ACHIEVEMENTS.reduce((n, a) => n + TIER_GLIMMERS[a.tier], 0)).toBe(1625);
   });
 });
