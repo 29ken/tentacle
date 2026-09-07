@@ -34,19 +34,32 @@ const BASE_URL_KEY = "tentacle.apiBase";
 export function apiBaseUrl(): string {
   try {
     const v = localStorage.getItem(BASE_URL_KEY)?.trim();
-    if (v) return v.replace(/\/$/, "");
+    // Check the allowlist HERE, not only where Settings writes it. The write-path
+    // check arrived later than the setting did, so a base URL someone was talked
+    // into pasting into an older build is still sitting in storage, and every
+    // request — bearer token, password, lesson audio, scanned parts — would keep
+    // going to it after the app updated. Validating on read is what actually
+    // retires those, and it costs one URL parse per call.
+    if (v && isAllowedApiBase(v)) return v.replace(/\/$/, "");
+    // Drop it rather than leaving a value that is read and ignored on every call,
+    // which would also make Settings show a server the app is not talking to.
+    if (v) localStorage.removeItem(BASE_URL_KEY);
   } catch {
     /* storage unavailable (Node/private mode) — use the default */
   }
   return DEFAULT_BASE_URL;
 }
 
-/** Persist a server override (null/empty = back to the build default). */
+/** Persist a server override (null/empty = back to the build default).
+ *
+ *  Refuses anything off the allowlist: this is exported, so the Settings screen is
+ *  not the only caller that could ever reach it, and the guard belongs with the
+ *  store rather than with one of its users. */
 export function setApiBaseUrl(url: string | null): void {
   try {
     const v = url?.trim();
-    if (v) localStorage.setItem(BASE_URL_KEY, v.replace(/\/$/, ""));
-    else localStorage.removeItem(BASE_URL_KEY);
+    if (v && isAllowedApiBase(v)) localStorage.setItem(BASE_URL_KEY, v.replace(/\/$/, ""));
+    else if (!v) localStorage.removeItem(BASE_URL_KEY);
   } catch {
     /* ignore */
   }
