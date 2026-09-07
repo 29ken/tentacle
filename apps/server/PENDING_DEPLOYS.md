@@ -166,6 +166,17 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
       *Verify:* as A, block B; as B, `POST /v1/community/posts/<A's post>/comments`
       -> **404** (today: 201). And `GET /v1/community/posts/<id>/comments?page=99999999`
       -> **422** (today: 500).
+- [ ] **Image hygiene: .dockerignore stops shipping credentials and nested trees**
+      (branch `infra`, audit 2026-09-07) — **no stack update and no migration; this
+      rides whatever the next API image roll happens to be**, so there is nothing to
+      do for it on its own. The ignore patterns were root-anchored, so nested matches
+      were copied in by `COPY . .`, and `*.env` never matched `.env.prod`. Credential
+      shapes an operator might leave in the directory while following DEPLOY.md — an
+      APNs `.p8`, a Firebase admin JSON — are now excluded explicitly, since a key
+      baked into an image is a key pushed to ECR.
+      *Verify:* after any later roll, `docker run --rm --entrypoint sh <image> -c 'ls
+      -a /app'` shows no `.p8`, `.pem` or `*-adminsdk-*.json`. Everything else in this
+      PR is CI, docs and client-side native config, none of which the server runs.
 - [ ] **Profile-edit column allowlist** (`e56d8509`, branch `community`, 2026-08-28
       audit pass 2 rank 31) — API image only; defence-in-depth, no behaviour change.
       The UPDATE's SET list is now intersected with an explicit set of four columns
