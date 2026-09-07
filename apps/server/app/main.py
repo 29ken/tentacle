@@ -27,7 +27,8 @@ from pathlib import Path
 from fastapi import APIRouter, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
+from starlette.middleware.base import BaseHTTPMiddleware
 from pydantic import BaseModel
 
 from . import __version__, ratelimit, scorefile
@@ -321,12 +322,50 @@ _DEFAULT_CORS = "capacitor://localhost,https://localhost,http://localhost:5173"
 _cors_origins = [
     o.strip() for o in os.environ.get("TENTACLE_CORS_ORIGINS", _DEFAULT_CORS).split(",") if o.strip()
 ]
+class _ErrorsAsJson(BaseHTTPMiddleware):
+    """Turn an unhandled exception into a 500 the APP CAN READ.
+
+    Starlette builds its own 500 in ServerErrorMiddleware, which sits ABOVE every
+    middleware added here — CORS included — so that response carries no
+    Access-Control-Allow-Origin. The WebView's fetch then rejects with an opaque
+    TypeError instead of a status, and the client reads that as "the server is
+    unreachable": the whole app goes offline over what may be one slow request
+    while Aurora wakes from zero.
+
+    Registering an `@app.exception_handler(Exception)` does NOT fix it, which is
+    the trap — Starlette pulls the handler for `Exception`/500 out of the handler
+    map and hands it to ServerErrorMiddleware, i.e. back above CORS. It has to be
+    a middleware, added BEFORE CORS so it sits inside it.
+
+    The body is deliberately generic. The real exception goes to CloudWatch: the
+    likeliest thing to land here is a psycopg pool timeout, whose message names
+    the database host, its private address and its port.
+    """
+
+    async def dispatch(self, request: Request, call_next):
+        try:
+            return await call_next(request)
+        except HTTPException:
+            raise  # a deliberate status, handled below us — never ours to rewrite
+        except Exception:  # noqa: BLE001 - the point is that nothing gets past
+            logging.getLogger("tentacle").exception(
+                "unhandled error on %s %s", request.method, request.url.path
+            )
+            return JSONResponse(
+                status_code=500, content={"detail": "something went wrong on our end"}
+            )
+
+
+app.add_middleware(_ErrorsAsJson)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
 
 # Legacy bare paths (everything not under /v1) are kept for one deprecation cycle;
 # flag them with RFC 8594 `Deprecation: true` so clients see they should move to
