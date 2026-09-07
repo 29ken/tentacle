@@ -269,6 +269,19 @@ class StudentModelService:
         # is not.
         self.conn.commit()
         try:
+            # Serialize the fold PER USER. Everything below is read-modify-write in
+            # Python — get_model, compute the EWMA, then an unconditional
+            # `ON CONFLICT DO UPDATE SET payload = excluded.payload` with no version
+            # column — so two ingests that overlap both read the same estimates and
+            # the second silently overwrites the first. That is not hypothetical
+            # traffic: finishing a graded take and leaving Studio fire two posts
+            # within the same second, and the account permanently loses one take's
+            # minutes and one take's worth of evidence.
+            #
+            # An xact lock rather than a version column: it needs no schema change
+            # and is released by the commit (or the rollback) below either way. The
+            # key is namespaced so it cannot collide with another subsystem's lock.
+            self.conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", (f"student:{user_id}",))
             result = self._apply(session, snapshot=True)
             self._refresh_hypotheses(user_id)
         except Exception:  # noqa: BLE001 - the session is already safely stored
