@@ -458,7 +458,11 @@ export function MarkOverlay({
         const next: Mark[] = [];
         let changed = false;
         for (const m of current) {
-          const pieces = precisionErase(m, local, here.radius, here.aspect, newId);
+          // The last argument is the width's own axis scale: this surface stores an ink or
+          // tape width as a fraction of the page WIDTH (see the `pixel` anchor writers below,
+          // and `markRender.drawMarks`, which multiplies it back by `scaleX`), while the cut
+          // is measured against the page height. On a note/region anchor it is 1 anyway.
+          const pieces = precisionErase(m, local, here.radius, here.aspect, newId, here.aspect);
           if (!pieces) {
             next.push(m);
             continue;

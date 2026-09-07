@@ -44,7 +44,13 @@ export async function docScanAvailable(): Promise<boolean> {
 }
 
 export type DocScanResult =
-  | { status: "done"; pages: Uint8Array<ArrayBuffer>[] }
+  /**
+   * `captured` is how many pages the native side handed over, which is NOT always
+   * `pages.length`: a page whose bytes cannot be read back is dropped here. The caller has
+   * to be told, because nothing else can tell — the scan is not persisted until Save and
+   * the user has usually put the book away by then. See the read loop below.
+   */
+  | { status: "done"; pages: Uint8Array<ArrayBuffer>[]; captured: number }
   | { status: "cancelled" }
   | { status: "error"; message?: string };
 
@@ -68,10 +74,16 @@ export async function presentDocScan(): Promise<DocScanResult> {
   const pages: Uint8Array<ArrayBuffer>[] = [];
   for (const path of res.pages) {
     const bytes = await readFileBytes(path);
-    if (bytes && bytes.length > 0) pages.push(bytes);
-    // The tmp file's job is done either way. Best-effort: a leftover in the OS
-    // temp dir is reclaimed by the system eventually; a failed scan is not.
-    void Filesystem.deleteFile({ path }).catch(() => {});
+    if (bytes && bytes.length > 0) {
+      pages.push(bytes);
+      // Deleted only once the bytes are safely in hand. The tmp copy is the ONLY copy —
+      // nothing is persisted until Save — so removing it after a failed read threw away
+      // the page for good; a leftover in the OS temp dir is reclaimed by the system
+      // anyway, which makes keeping it the cheaper of the two mistakes.
+      void Filesystem.deleteFile({ path }).catch(() => {});
+    }
   }
-  return pages.length > 0 ? { status: "done", pages } : { status: "error" };
+  return pages.length > 0
+    ? { status: "done", pages, captured: res.pages.length }
+    : { status: "error" };
 }

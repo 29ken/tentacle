@@ -115,7 +115,16 @@ export function SkillRadar({ skills }: { skills: RadarSkill[] }) {
               aria-label={`${s.label}: ${Math.round(s.level)} out of 100, ${s.observations} observation${
                 s.observations === 1 ? "" : "s"
               }, ${Math.round(s.confidence * 100)} percent confident`}
+              // A `role="button"` has to be reachable and pressable without a pointer: an SVG
+              // group takes no focus of its own, so Tab skipped every spoke and the per-skill
+              // detail was pointer-only. Enter and Space press it, exactly as on a real button.
+              tabIndex={0}
               onClick={() => setSel((cur) => (cur === s.id ? null : s.id))}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter" && e.key !== " ") return;
+                e.preventDefault(); // Space would scroll the account page under it
+                setSel((cur) => (cur === s.id ? null : s.id));
+              }}
               style={{ cursor: "pointer" }}
             >
               {/* Roomy invisible hit target for a fingertip (~30px). */}

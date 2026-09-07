@@ -23,7 +23,8 @@
  * is right for a local-first feature — but sign-out then erases the device's copy on the
  * grounds that the account has a backup, and for a document the account never took that was
  * simply untrue. So a queued document is listed as unsynced until the server acknowledges it,
- * and the purges skip whatever is still listed.
+ * and the purges skip whatever is still listed. The acknowledgement is read against the
+ * REVISION that was queued, not merely against the score id — see `queuedRev`.
  *
  * PULLING IS MERGED INTO THE LIVE DOCUMENT, never assigned over it. The fetch resolves
  * some hundreds of ms after the score opens, by which time the player may already be
@@ -98,6 +99,34 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
   const owner = deps.owner ?? ((): string | null => null);
 
   /**
+   * The NEWEST revision queued for upload, per account and score.
+   *
+   * The unsynced marker (markPending.ts) is a per-score boolean, so on its own it cannot tell
+   * "the account has this document" from "the account has A document for this score" — and the
+   * difference is a lesson's markings. An edit drawn while an earlier push is in flight queues a
+   * strictly newer document, but `notePending` early-returns because the score is already listed;
+   * when the in-flight push then succeeds it cleared the marker for the whole score, and the
+   * NEWER document — everything drawn since — was left unprotected. If its own push then failed
+   * (offline, a 413, a 503 from an unconfigured marks db) the sign-out purge deleted the only
+   * copy of it, silently: an upload failure deliberately raises no `saveFailed`.
+   *
+   * So an acknowledgement clears the marker only when it names a revision at least as new as
+   * the newest one queued. A stale entry can only ever keep a document listed as unsynced, which
+   * costs a purge that leaves a file behind — the safe direction of this trade.
+   */
+  const queuedRev = new Map<string, number>();
+  const revKey = (mine: string | null, scoreId: string): string => `${mine ?? ""}\u0000${scoreId}`;
+
+  /** The account took `doc`. Anything newer still waiting to go up keeps the score listed. */
+  const acknowledged = (mine: string | null, doc: MarkDoc): void => {
+    const key = revKey(mine, doc.scoreId);
+    const newest = queuedRev.get(key);
+    if (newest !== undefined && newest > doc.rev) return;
+    queuedRev.delete(key);
+    clearPending(mine, doc.scoreId);
+  };
+
+  /**
    * Upload one document, resolving a conflict by merging rather than by choosing.
    *
    * A 409 means another device wrote since we last read. Its document comes back in the
@@ -113,7 +142,7 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
       // Only a `true` here means the account HAS it. Offline, signed out, a 413 over the
       // server's size cap and a 503 from an unconfigured marks db all come back false, and
       // the document stays listed as unsynced so the sign-out purge leaves it alone.
-      if (await pushMarks(doc.scoreId, serializeDoc(doc), doc.rev)) clearPending(mine, doc.scoreId);
+      if (await pushMarks(doc.scoreId, serializeDoc(doc), doc.rev)) acknowledged(mine, doc);
     } catch (e) {
       if (!(e instanceof MarksConflict)) return; // soft failure — the next push retries
       if (e.doc === null) return;
@@ -127,7 +156,7 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
       if (merged.scoreId !== doc.scoreId) return;
       try {
         if (await pushMarks(merged.scoreId, serializeDoc(merged), merged.rev))
-          clearPending(mine, merged.scoreId);
+          acknowledged(mine, merged);
       } catch {
         /* still contended — the document is on disk; the next open reconciles it */
       }
@@ -140,6 +169,9 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
    *  debounce (or a push that never lands) can't take the only copy with it. */
   const pushQueue = (item: Queued): void => {
     notePending(item.owner, item.doc.scoreId);
+    const key = revKey(item.owner, item.doc.scoreId);
+    const newest = queuedRev.get(key);
+    if (newest === undefined || item.doc.rev > newest) queuedRev.set(key, item.doc.rev);
     pusher.queue(item);
   };
 

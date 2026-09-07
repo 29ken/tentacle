@@ -927,6 +927,17 @@ interface AnnotState {
    */
   rescope: () => void;
   /**
+   * The signed-in account changed NAME (a school pilot re-keys accounts to real names).
+   *
+   * The same person and the same document, so nothing is re-read — but `openOwner` is captured
+   * at `open` and is what every debounced write is filed under, so without this the store keeps
+   * writing to the key `adoptMarks` has just emptied. Every stroke of that session then lands
+   * somewhere no read ever looks again (`open` resolves the owner freshly), and the next launch
+   * shows the pre-rename document with no sign that anything was lost. Driven by the ScopedStore
+   * hook below, which runs BEFORE accountScope switches the owner — hence the explicit names.
+   */
+  renameOwner: (from: string, to: string) => void;
+  /**
    * True once a save has failed outright — no storage tier accepted the document.
    *
    * Sticky for the session on purpose: the condition that caused it (a full disk, a full
@@ -1046,6 +1057,17 @@ export const useAnnot = create<AnnotState>((set, get) => {
       await sync.pull(scoreId);
     },
 
+    renameOwner: (from, to) => {
+      if (openOwner !== from) return;
+      openOwner = to;
+      // A write queued (or in flight) from before the rename carries the OLD owner with it and
+      // lands on the key adoption has just emptied. Re-filing what is in memory under the new
+      // name means the version that matters is written where the next open looks; a stale write
+      // that beats us there can only leave an older copy behind, never take one away.
+      const { scoreId, history } = get();
+      if (scoreId) saver.queue({ doc: history.present, owner: to });
+    },
+
     rescope: () => {
       const { scoreId } = get();
       // The leaving owner's write lands in THEIR scope — the owner rode along with the
@@ -1110,7 +1132,14 @@ accountScope.register({
     purgeMarks(null);
   },
   clearAccount: (username) => purgeMarks(username),
-  rename: (from, to) => adoptMarks(from, to),
+  /**
+   * Move the documents, then tell the OPEN one where it now lives. Moving the storage alone
+   * left the live store filing every later save under the old name — see `renameOwner`.
+   */
+  rename: (from, to) => {
+    adoptMarks(from, to);
+    useAnnot.getState().renameOwner(from, to);
+  },
 });
 
 /**

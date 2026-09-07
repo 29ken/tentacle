@@ -557,6 +557,16 @@ export function ScanCapture({
             return;
           }
           if (replaceDraft) setSession((s) => discardDraft(s));
+          // A page whose bytes could not be read back is dropped by the bridge, and dropping
+          // it silently is the worst version of that: nothing is written until Save, so a
+          // 20-page method book quietly becomes 17 and the user finds out on a stand, with
+          // the book back on the shelf. Say it here, while re-scanning is still cheap.
+          if (res.pages.length < res.captured) {
+            const lost = res.captured - res.pages.length;
+            setNotice(
+              `${lost} of ${res.captured} scanned page${res.captured === 1 ? "" : "s"} couldn't be read — scan ${lost === 1 ? "it" : "them"} again before saving.`,
+            );
+          }
           for (const bytes of res.pages) {
             const dataUrl = await bytesToDataUrl(bytes);
             const im = await decodeImage(dataUrl);

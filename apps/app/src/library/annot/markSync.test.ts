@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../api/marks.ts", () => ({
   MarksConflict: class MarksConflict extends Error {
@@ -16,6 +16,7 @@ vi.mock("../../api/marks.ts", () => ({
 
 import { fetchMarks, pushMarks } from "../../api/marks.ts";
 import { serializeDoc } from "./markDoc.ts";
+import { isPending } from "./markPending.ts";
 import { createMarkSync } from "./markSync.ts";
 import type { Mark, MarkDoc, StampMark } from "./types.ts";
 
@@ -218,5 +219,73 @@ describe("a score the account has never seen", () => {
     await done;
     await h.sync.flush();
     expect(pushed).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * The unsynced marker is the only thing standing between a document the account never took
+ * and the sign-out purge, and a push that succeeds proves the account holds THAT revision —
+ * not the one the player drew while it was in the air. The reader is annotated continuously,
+ * so an edit landing inside an upload's flight is the normal case, not a corner: its
+ * `notePending` early-returns (the score is already listed), and clearing the marker for the
+ * whole score on the older push's success left everything drawn since with no protection at
+ * all. The next push failing — out of wifi, a 503 from an unconfigured marks db — is exactly
+ * when that matters, and an upload failure deliberately raises no `saveFailed`.
+ */
+describe("the unsynced marker across an in-flight push", () => {
+  /** markPending writes through the global `localStorage`; there is none in a node run. */
+  const memoryLocalStorage = () => {
+    const data = new Map<string, string>();
+    return {
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+    };
+  };
+
+  beforeEach(() => {
+    vi.stubGlobal("localStorage", memoryLocalStorage());
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    pushed.mockReset();
+    pushed.mockImplementation(async () => true);
+  });
+
+  it("keeps the score listed when a newer edit was queued mid-flight", async () => {
+    let release!: (ok: boolean) => void;
+    pushed.mockImplementation(() => new Promise<boolean>((res) => (release = res)));
+    const h = harness(doc("s1", [stamp("a", 100)], 4), "anna");
+
+    h.sync.queue(doc("s1", [stamp("a", 100)], 4)); // the debounce fires: rev 4 goes up
+    const inFlight = h.sync.flush();
+    // The saver chains the write behind a microtask, so wait until the request is genuinely
+    // in the air before drawing the next stroke — the whole point is that it lands mid-flight.
+    await vi.waitFor(() => expect(pushed).toHaveBeenCalledTimes(1));
+    h.sync.queue(doc("s1", [stamp("a", 100), stamp("b", 200)], 5)); // a stroke, mid-flight
+
+    release(true);
+    await inFlight;
+
+    expect(isPending("anna", "s1")).toBe(true);
+  });
+
+  it("clears it once the newest queued revision is acknowledged", async () => {
+    pushed.mockImplementation(async () => true);
+    const h = harness(doc("s1", [stamp("a", 100)], 4), "anna");
+    h.sync.queue(doc("s1", [stamp("a", 100)], 4));
+    await h.sync.flush();
+    h.sync.queue(doc("s1", [stamp("a", 100), stamp("b", 200)], 5));
+    await h.sync.flush();
+
+    expect(isPending("anna", "s1")).toBe(false);
+  });
+
+  it("keeps it when the push itself fails", async () => {
+    pushed.mockImplementation(async () => false); // offline / 413 / 503
+    const h = harness(doc("s1", [stamp("a", 100)], 4), "anna");
+    h.sync.queue(doc("s1", [stamp("a", 100)], 4));
+    await h.sync.flush();
+
+    expect(isPending("anna", "s1")).toBe(true);
   });
 });
