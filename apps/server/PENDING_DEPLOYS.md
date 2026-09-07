@@ -149,6 +149,20 @@ these five are what a deploy would actually change.
       reads "not available yet" and everything else keeps working.
       *Verify:* `curl -s -o /dev/null -w '%{http_code}' https://api.jointentacle.com/v1/community/leaderboard`
       → **401** (today: 200, anonymous), and `migrate status` lists `0009` as applied.
+- [ ] **Community: a block now holds on the write path** (`e1aa0e48`, branch
+      `community`, audit 2026-09-07) — API image only; no migration, no stack.
+      Blocking was enforced on reads alone, so the person you blocked could still
+      comment on and like your posts and you were the only one who could neither
+      see nor delete them. The comment list is also keyset-paged (it was the one
+      unbounded collection read in the module), `page` gains a ceiling so a huge
+      value answers 422 instead of 500, `unmark_assignment_done` checks the
+      assignment belongs to the class in the path, filing a report charges the
+      rate budget *before* the lookup (a 404 for a missing id was a free unlimited
+      existence oracle), a refused follow no longer announces a block to the person
+      it was placed against, and verification-email logs mask the address.
+      *Verify:* as A, block B; as B, `POST /v1/community/posts/<A's post>/comments`
+      -> **404** (today: 201). And `GET /v1/community/posts/<id>/comments?page=99999999`
+      -> **422** (today: 500).
 - [ ] **Profile-edit column allowlist** (`e56d8509`, branch `community`, 2026-08-28
       audit pass 2 rank 31) — API image only; defence-in-depth, no behaviour change.
       The UPDATE's SET list is now intersected with an explicit set of four columns
