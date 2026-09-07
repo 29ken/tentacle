@@ -11,12 +11,14 @@ re-open the hole:
 
 import io
 import logging
+import zipfile
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app import main
+from app import scorefile
 # Rate-limit thresholds are read by the login/register handlers, which now live in
 # app.community.auth (post router-split); patch them there, not on the aggregator.
 from app.community import auth as capi
@@ -135,6 +137,63 @@ def test_legit_doctype_without_entity_is_allowed():
         b"<score-partwise/>"
     )
     main._check_score_payload(legit)  # must not raise
+
+
+# --- MusicXML note bomb -------------------------------------------------------
+#
+# The byte guards above bound the PAYLOAD; these bound the PARSER'S WORK, which is
+# a different quantity. music21 builds an object graph per note (~7.6 KB each), so
+# a tiny upload of nothing but <note> elements buys an enormous allocation: 410,000
+# notes compress to ~139 KB and ask for roughly 3 GB on a 2 GB task. Before these
+# guards that payload was accepted and handed straight to converter.parse.
+
+
+def _note_mxl(count: int) -> bytes:
+    """A minimal .mxl carrying ``count`` <note> elements."""
+    note = (
+        b"<note><pitch><step>C</step><octave>4</octave></pitch>"
+        b"<duration>1</duration><type>quarter</type></note>"
+    )
+    xml = (
+        b'<?xml version="1.0"?><score-partwise><part id="P1"><measure number="1">'
+        + note * count
+        + b"</measure></part></score-partwise>"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("s.xml", xml)
+    return buf.getvalue()
+
+
+def test_note_bomb_mxl_is_refused_before_parsing():
+    payload = _note_mxl(410_000)
+    assert len(payload) < 200 * 1024, "the point is that it is a SMALL upload"
+    with pytest.raises(HTTPException) as exc:
+        scorefile.check_score_payload(payload)
+    assert exc.value.status_code == 413
+
+
+def test_note_bomb_plain_xml_is_refused():
+    # The uncompressed path needs the same ceiling — .mxl is not the only way in.
+    note = b"<note><pitch><step>C</step><octave>4</octave></pitch></note>"
+    payload = b'<?xml version="1.0"?><score-partwise>' + note * 100_000 + b"</score-partwise>"
+    with pytest.raises(HTTPException) as exc:
+        scorefile.check_score_payload(payload)
+    assert exc.value.status_code == 413
+    assert "notes" in exc.value.detail
+
+
+def test_real_sized_score_still_accepted():
+    # Whatever the ceiling is, it must sit far above anything this app would grade
+    # (library/api.py calls ~10,000 notes "too big to score" already).
+    scorefile.check_score_payload(_note_mxl(5_000))  # must not raise
+
+
+def test_notations_are_not_counted_as_notes():
+    # <notations> is a prefix of <note; counting it would reject engraved scores
+    # that carry slurs and articulations on every note.
+    payload = b"<score-partwise>" + b"<notations><slur/></notations>" * 100_000 + b"</score-partwise>"
+    scorefile.check_score_payload(payload)  # must not raise
 
 
 # --- Auth rate limiting -------------------------------------------------------
