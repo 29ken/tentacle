@@ -41,6 +41,13 @@ const DICTS: Record<string, Record<string, string>> = { de, es, fr, it: it_, ja,
  * reads the same in every language — not a way to skip translating it.
  */
 const KEEP_ENGLISH = new Set([
+  // NOTE: the account-deletion confirmation token ("DELETE") is NOT listed here.
+  // It is typed by the user and compared literally, so translating it made account
+  // deletion impossible in all eight non-English locales — the prompt asked for 削除
+  // and the gate still wanted DELETE. It is now marked `translate="no"` at the call
+  // site in settings/SettingsView.tsx, which takes it out of this scan entirely.
+  // If those markers are ever removed, this test will demand a dictionary entry for
+  // it again — and that is the moment to remember why it must not have one.
   "A4",
   "A=",
   "(m",

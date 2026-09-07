@@ -19,6 +19,17 @@ Parameters:
     Description: >
       Dev IP allowed to reach Postgres (to create/inspect the DB). ECS task access is
       added by ecs.yaml via the exported SG, exactly like the main DB (DbIngressFromTask).
+      Only has any effect while PubliclyAccessible is true.
+  PubliclyAccessible:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: >
+      Whether the DB instance gets a public IP. Defaults to FALSE — see the same
+      parameter in db.yaml for why. The ECS task reaches this cluster through the
+      exported security group, so a public endpoint only ever served psql from the
+      developer's desk, at the price of exposing the analytics store to whoever the
+      ISP hands the allowed residential address to next.
   EngineVersion:
     Type: String
     Default: '16.6'
@@ -68,6 +79,10 @@ Resources:
       DBSubnetGroupName: !Ref DbSubnetGroup
       BackupRetentionPeriod: 7
       DeletionProtection: true
+      # See db.yaml: without this there is no record of a connection attempt, so a
+      # password-guessing run against the master user leaves nothing to notice.
+      EnableCloudwatchLogsExports:
+        - postgresql
 
   DbInstance:
     Type: AWS::RDS::DBInstance
@@ -75,7 +90,7 @@ Resources:
       Engine: aurora-postgresql
       DBClusterIdentifier: !Ref DbCluster
       DBInstanceClass: db.serverless
-      PubliclyAccessible: true          # dev phase: reachable only from AllowedCidr
+      PubliclyAccessible: !Ref PubliclyAccessible   # defaults to false — see the parameter
 
 Outputs:
   Endpoint:

@@ -1173,7 +1173,11 @@ export function FullscreenScore({
   }, [onClose]);
 
   return createPortal(
-    <div style={overlayStyle}>
+    // Announced as a modal dialog. Without this the overlay is a bare <div> in
+    // document.body, so the Library grid, the folder tiles and the five bottom-nav
+    // tabs underneath stay in the accessibility tree: VoiceOver swipes straight off
+    // the last reader control into controls that are covered and invisible.
+    <div style={overlayStyle} role="dialog" aria-modal="true" aria-label="Sheet music reader">
       {/* The frozen engraving, pinch-zoom, cursor, page-frame ink and page-break lock are all
           ScoreView's. A tap here toggles the chrome (seekOnTap is off; ScoreView stops the
           propagation of a line-drag's trailing click, and the marks layer swallows everything
@@ -1524,8 +1528,11 @@ export function FullscreenScore({
             value={direction}
             options={
               [
-                ["vertical", <ArrowsVerticalIcon key="v" size={18} />],
-                ["horizontal", <ArrowsHorizontalIcon key="h" size={18} />],
+                // The names match the PDF reader's wording for the same choice —
+                // these two are icon-only, so without them they announce as bare
+                // "button" and nothing says which axis is which.
+                ["vertical", <ArrowsVerticalIcon key="v" size={18} />, "Turn pages up and down"],
+                ["horizontal", <ArrowsHorizontalIcon key="h" size={18} />, "Turn pages left and right"],
               ] as const
             }
             onChange={setDirection}

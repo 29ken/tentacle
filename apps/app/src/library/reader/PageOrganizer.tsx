@@ -552,7 +552,9 @@ export function PageOrganizer({
   const barContent = selecting ? "select" : changed ? "reset" : arranged ? "restore" : null;
 
   return createPortal(
-    <div style={sheetStyle}>
+    // A modal sheet, and announced as one: it is portalled into document.body over
+    // the reader, so without this everything it covers stays swipeable underneath.
+    <div style={sheetStyle} role="dialog" aria-modal="true" aria-label="Organize pages">
       <div style={headerStyle}>
         {selecting ? (
           <>

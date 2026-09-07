@@ -1073,7 +1073,25 @@ export const useAnnot = create<AnnotState>((set, get) => {
  */
 accountScope.register({
   reload: () => useAnnot.getState().rescope(),
-  absorbAnon: () => adoptMarks(null, accountScope.owner()),
+  /**
+   * Adopt, then RE-OPEN. `reload` has already run by now (accountScope switches the
+   * owner, reloads every store, and only then asks the claim question), so the store
+   * is holding an EMPTY document for the open score: it looked under the account's key
+   * before the anonymous marks were moved there. `adoptMarks` moves the localStorage
+   * keys and the files, but nothing tells the live store to look again — so the reader
+   * still shows a blank page, and the first stroke drawn on it writes that blank
+   * document straight over the marks the user just said were theirs. (A pull that
+   * merges server marks does the same with no stroke at all.)
+   *
+   * Re-scoping is the whole fix: it re-reads the document that adoption just put in
+   * place. It is safe to run twice — `rescope` flushes the saver first, and the saver
+   * only writes when an edit is actually queued, so this cannot push the empty
+   * document it is here to replace.
+   */
+  absorbAnon: () => {
+    adoptMarks(null, accountScope.owner());
+    useAnnot.getState().rescope();
+  },
   /**
    * Marks are part of the anonymous pile too, and they used to ride the claim UNNAMED.
    * A bucket holding nothing but annotations counted as "nothing worth asking about", so

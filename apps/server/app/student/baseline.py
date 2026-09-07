@@ -653,7 +653,20 @@ class BaselineUpdater(StudentModelUpdater):
         # and the next good session overwrites last_session_at, so the account heals.
         if today and today != last:
             gap = (date.fromisoformat(today) - date.fromisoformat(last)).days if last else None
-            stats.current_streak_days = stats.current_streak_days + 1 if gap == 1 else 1
+            if gap == 1:
+                stats.current_streak_days += 1
+            elif gap is None or gap > 1:
+                # No previous session, or a real day missed. Start again at 1.
+                stats.current_streak_days = 1
+            # gap < 0 falls through deliberately: this session PREDATES the
+            # watermark, and something that already happened cannot end a streak.
+            # The client really does deliver stamps out of order — a studio session
+            # is posted when it ENDS, carrying the time it STARTED, so practising
+            # across midnight posts Tuesday's take first and Monday's studio session
+            # after it. Resetting on a negative gap wiped the streak of anyone who
+            # practises late, on the one night they practised hardest. The
+            # last_session_at line below already refuses to move backwards; this is
+            # the same guard for the count beside it.
         if today and (not last or today >= last):
             stats.last_session_at = session.started_at
 

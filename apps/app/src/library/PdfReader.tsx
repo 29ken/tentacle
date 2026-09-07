@@ -6100,7 +6100,14 @@ export function PdfReader({
   }, [showStrip, loading, error, page, pageGeom, bookmarks, thumbTick, chrome]);
 
   return createPortal(
+    // Announced as a modal dialog — see FullscreenScore for the same note. The
+    // overlay is portalled into document.body, so without this the Library grid and
+    // the bottom nav underneath stay in the accessibility tree and a VoiceOver swipe
+    // walks off the reader into controls the reader is covering.
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Sheet music reader"
       style={overlayStyle}
       onClick={() => {
         // A pan/pinch/double-tap may end in a synthetic click; swallow one that lands inside the

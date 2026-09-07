@@ -35,6 +35,7 @@ import { planKey } from "./reader/pagePlan.ts";
 import { clearAllRecordingAudio } from "./recordingAudio.ts";
 import { DIAG_DIR, READER_SESSION_KEY } from "./readerForensics.ts";
 import { recordingsKey, useRecordings } from "./recordings.ts";
+import { useDownloads } from "../state/useDownloads.ts";
 import { useImports } from "../state/useImports.ts";
 import { purgeSharedInbox } from "../state/useSharedImport.ts";
 
@@ -62,6 +63,13 @@ const PURGE_PREFIXES = [
 ];
 const PURGE_KEYS = [
   "tentacle.imports", // useImports LIST_KEY
+  // The offline-downloads list (useDownloads LIST_KEY). Device-global like the
+  // imports beside it, and it was the one library store nothing swept: the next
+  // student's Library listed the previous one's pinned pieces as their own
+  // repertoire, and shelfSync's one-time backfill then filed those pieces into
+  // the new account's shelf and uploaded them — so they followed the wrong
+  // student to their own devices.
+  "tentacle.downloads",
   "tentacle.pagecache.index", // pageStore INDEX_KEY
   // The reader's live crash marker. Left behind, the next student's first open reads it
   // and is shown a banner naming the previous student's document (readerForensics.ts).
@@ -109,6 +117,7 @@ export async function purgeLocalLibrary(): Promise<void> {
   // the next launch drains them, which would have been into the next person's library.
   await purgeSharedInbox();
   await rmdir("tentacle-imports", Directory.Data); // pinned PDFs (useImports FS_FOLDER)
+  await rmdir("tentacle-downloads", Directory.Data); // pinned MusicXML (useDownloads FS_FOLDER)
   // Annotation FS tier (markDoc FS_FOLDER). Not an rmdir of the tree: a document the
   // account never acknowledged has no backup to come back from, so it is swept per owner
   // and the unsynced ones are left where they are.
@@ -121,6 +130,7 @@ export async function purgeLocalLibrary(): Promise<void> {
   await rmdir(DIAG_DIR, Directory.Data);
   try {
     await caches.delete("tentacle-imports-v1"); // web pin bucket (useImports CACHE)
+    await caches.delete("tentacle-downloads-v1"); // web pin bucket (useDownloads CACHE)
     await caches.delete("tentacle-covers-v1"); // web cover bucket (covers CACHE)
   } catch {
     /* no Cache Storage here */
@@ -140,6 +150,7 @@ export async function purgeLocalLibrary(): Promise<void> {
   // so the next open() reloads from (now empty) storage instead of trusting a
   // stale "already open" id.
   useImports.setState({ list: [] });
+  useDownloads.setState({ list: [] });
   useRecordings.setState({ scoreId: null, list: [] });
   useBookmarks.setState({ scoreId: null, pages: [] });
   useAnnot.setState({ scoreId: null });

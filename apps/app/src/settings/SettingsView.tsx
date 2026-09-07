@@ -11,7 +11,7 @@ import { STUDIO_LAYOUT_META, useStudioLayout } from "../state/useStudioLayout.ts
 import { LayoutThumb } from "../studio/LayoutThumb.tsx";
 import { usePreviewStats } from "../state/usePreviewStats.ts";
 import { useGacha } from "../skins/deep/gacha.ts";
-import { MULTI_COST, PULL_COST, useGlimmers } from "../skins/deep/glimmers.ts";
+import { useGlimmers } from "../skins/deep/glimmers.ts";
 import { useInkyLook } from "../skins/deep/useInkyLook.ts";
 import { useStreakOverride } from "../state/useStreakOverride.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
@@ -640,12 +640,23 @@ function DeleteAccount({ token, onDeleted }: { token: string; onDeleted: () => v
     <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}>
       <span className="settings-row-sub">
         This permanently deletes your account, posts, comments, follows and practice history. It
-        can&apos;t be undone. Type <strong>DELETE</strong> to confirm.
+        can&apos;t be undone. Type{" "}
+        {/* The token is compared literally below, so it must NOT be translated — a
+            translated prompt asked for 削除 while the gate still wanted DELETE, and
+            account deletion was impossible in all eight non-English locales. The
+            dictionary no longer carries the key (it is in KEEP_ENGLISH); these
+            markers make sure re-adding it cannot break the gate again. */}
+        <strong translate="no" className="notranslate">
+          DELETE
+        </strong>{" "}
+        to confirm.
       </span>
       <input
         type="text"
         value={text}
         onChange={(e) => setText(e.target.value)}
+        translate="no"
+        className="notranslate"
         placeholder="DELETE"
         autoCapitalize="characters"
         autoCorrect="off"
@@ -956,9 +967,8 @@ function TestingSection() {
               />
             </div>
             <div className="row" style={{ gap: 8 }}>
-              {/* nothing, one draw, the bundle of five, forty draws — read from
-                  the purse's own prices, so a repricing never strands the dial */}
-              {[0, PULL_COST, MULTI_COST, 40 * PULL_COST].map((n) => (
+              {/* nothing, one draw, a ten, the whole collection */}
+              {[0, 130, 650, 5070].map((n) => (
                 <button key={n} className="tonal" onClick={() => setPreview({ glimmers: n })} style={{ flex: 1 }}>
                   {n}
                 </button>

@@ -220,7 +220,17 @@ export function MenuSegmented<T extends string>({
   label: string;
   hint?: ReactNode;
   value: T;
-  options: readonly (readonly [T, ReactNode])[];
+  /**
+   * `[value, contents]`, plus an optional accessible NAME as a third element.
+   *
+   * Most rows here are word buttons ("Single"/"Double"), where the visible text is
+   * the name and nothing more is needed. An ICON-ONLY row has no name at all: the
+   * icons route through ui/icons.tsx, whose frame sets aria-hidden, and the row's
+   * `label` is an unassociated sibling <span>. Those options announced as bare
+   * "button, selected" — which, on the page-turn row, is a control that flips the
+   * reader's whole paging axis with nothing to say which one is which.
+   */
+  options: readonly (readonly [T, ReactNode, (string | undefined)?])[];
   onChange: (v: T) => void;
   stacked?: boolean;
   disabled?: boolean;
@@ -234,12 +244,16 @@ export function MenuSegmented<T extends string>({
         <span style={menuLabelStyle}>{label}</span>
         {hint && <span style={menuHintStyle}>{hint}</span>}
       </span>
-      <div style={segGroupStyle}>
-        {options.map(([key, text]) => (
+      {/* Named as a group, so the row's own label is announced with the choice —
+          the visible <span> above is a sibling, not an accessible name. */}
+      <div style={segGroupStyle} role="group" aria-label={label}>
+        {options.map(([key, text, name]) => (
           <button
             key={key}
             style={segBtnStyle(value === key)}
             aria-pressed={value === key}
+            aria-label={name}
+            title={name}
             disabled={disabled}
             onClick={() => onChange(key)}
           >

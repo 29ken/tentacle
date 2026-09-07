@@ -25,6 +25,32 @@ from fastapi import HTTPException, UploadFile
 # never be handed an unbounded body, a zip bomb, or XML entity tricks.
 MAX_SCORE_MB = int(os.environ.get("TENTACLE_MAX_SCORE_MB", "5"))
 
+# How far a .mxl may decompress, as a multiple of the body ceiling. MusicXML is
+# verbose text and compresses ~10:1, so a real score needs several times its
+# upload size — but only several. This used to be 8x (40 MB), which was enough
+# headroom to hide the note bomb below.
+MAX_SCORE_UNZIP_RATIO = int(os.environ.get("TENTACLE_MAX_SCORE_UNZIP_RATIO", "4"))
+
+# The real ceiling on parser work. Bytes are the wrong unit for what music21
+# costs: `converter.parse` builds an object graph per note, measured at ~7.6 KB
+# and ~0.04 ms each, so cost tracks the NOTE COUNT, not the file size. A 143 KB
+# .mxl of nothing but minimal <note> elements decompresses to ~40 MB, passes
+# every byte check, and asks music21 for ~410,000 objects — about 3 GB, on a task
+# limited to 2. The container is OOM-killed mid-parse, and because the API
+# container is Essential with DesiredCount 1, the whole service restarts: a full
+# outage from one unauthenticated request, repeatable.
+#
+# Counting `<note` before parsing is O(bytes) and costs nothing next to the parse
+# it guards. The bound is deliberately generous — six times the ~10,000 notes
+# that library/api.py already calls "too big to grade" — so it can only ever
+# refuse a score this app was never going to handle, while keeping the worst case
+# at roughly 380 MB rather than several GB.
+MAX_SCORE_NOTES = int(os.environ.get("TENTACLE_MAX_SCORE_NOTES", "60000"))
+
+# `<note ` / `<note>` / `<note/>` but NOT `<notations>`, which is far more common
+# than notes in some engravers' output and would make the count meaningless.
+_NOTE_TAG = re.compile(rb"<note[\s/>]")
+
 
 def read_upload(up: UploadFile, max_mb: int, what: str) -> bytes:
     """Read an upload into memory, refusing anything over ``max_mb``."""
@@ -40,8 +66,14 @@ def check_score_payload(data: bytes, what: str = "score") -> None:
     Entity definitions enable billion-laughs / XXE; no real-world MusicXML
     defines entities, so their presence is grounds for rejection. For .mxl
     (zip) containers, also bound the decompressed size (zip bombs).
+
+    Bytes are not the only budget: bound the NOTE COUNT too, because that is what
+    the parser's memory actually tracks (see MAX_SCORE_NOTES).
     """
     entity_msg = f"{what} contains XML entity definitions, which aren't accepted"
+    too_many = (
+        f"{what} has too many notes to process (limit {MAX_SCORE_NOTES:,})"
+    )
     # Scan the WHOLE payload, not a prefix: a leading comment can push the
     # <!ENTITY past any bounded scan and still expand (billion-laughs). A bare
     # <!DOCTYPE (which legitimate MusicXML carries, pointing at partwise.dtd) is
@@ -50,21 +82,32 @@ def check_score_payload(data: bytes, what: str = "score") -> None:
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
                 infos = zf.infolist()
-                if sum(i.file_size for i in infos) > MAX_SCORE_MB * 1024 * 1024 * 8:
+                if sum(i.file_size for i in infos) > MAX_SCORE_MB * 1024 * 1024 * MAX_SCORE_UNZIP_RATIO:
                     raise HTTPException(status_code=413, detail=f"{what} decompresses too large")
                 # Scan EVERY member, not just .xml-named ones. read_mxl extracts
                 # whatever META-INF/container.xml points its `full-path` at — which
                 # can be a member with any name (e.g. score.dat) — so filtering by
                 # extension here let a payload smuggle <!ENTITY past the guard in a
                 # member that the parser would then read.
+                #
+                # Count notes across the members for the same reason: the one that
+                # gets parsed is whichever container.xml names, so bounding only a
+                # member we guessed at would bound the wrong one.
+                notes = 0
                 for info in infos:
-                    if b"<!ENTITY" in zf.read(info.filename):
+                    member = zf.read(info.filename)
+                    if b"<!ENTITY" in member:
                         raise HTTPException(status_code=400, detail=entity_msg)
+                    notes += len(_NOTE_TAG.findall(member))
+                if notes > MAX_SCORE_NOTES:
+                    raise HTTPException(status_code=413, detail=too_many)
         except zipfile.BadZipFile:
             raise HTTPException(status_code=400, detail=f"couldn't read {what} — corrupt .mxl?")
         return
     if b"<!ENTITY" in data:
         raise HTTPException(status_code=400, detail=entity_msg)
+    if len(_NOTE_TAG.findall(data)) > MAX_SCORE_NOTES:
+        raise HTTPException(status_code=413, detail=too_many)
 
 
 def to_musicxml_text(data: bytes, what: str = "score") -> str:

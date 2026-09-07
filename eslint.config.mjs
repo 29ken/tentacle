@@ -25,7 +25,20 @@ import tseslint from "typescript-eslint";
 
 export default [
   {
-    ignores: ["**/dist/**", "**/node_modules/**", "**/ios/**", "**/android/**", "**/*.d.ts"],
+    // `.venv/**` is not decoration: a Python virtualenv lives inside apps/server,
+    // and site-packages ships JavaScript (matplotlib's web backend, for one).
+    // Without this, `npm run lint` walks into it and reports on third-party files
+    // nobody here can edit — today a harmless unused-directive warning, but a
+    // future package shipping JS that trips an enabled rule would fail the lint
+    // step over a file that is not even part of this repo.
+    ignores: [
+      "**/dist/**",
+      "**/node_modules/**",
+      "**/.venv/**",
+      "**/ios/**",
+      "**/android/**",
+      "**/*.d.ts",
+    ],
   },
   {
     files: ["apps/app/src/**/*.{ts,tsx}"],

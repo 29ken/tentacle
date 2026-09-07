@@ -87,6 +87,12 @@ def init_db(conn: db_pg.Conn) -> None:
             content_sha256 TEXT,
             created_at  TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
         );
+        -- Hand-migration for a `user_scores` table created before content_sha256,
+        -- matching the ALTERs in app/community/db.py. Without it, CREATE TABLE IF
+        -- NOT EXISTS quietly does nothing on such a database, the column stays
+        -- absent, and the unique index below fails the whole script — which runs on
+        -- connect, so every request 500s rather than just the score endpoints.
+        ALTER TABLE user_scores ADD COLUMN IF NOT EXISTS content_sha256 TEXT;
         CREATE INDEX IF NOT EXISTS idx_user_scores_owner ON user_scores(user_id, created_at);
         CREATE UNIQUE INDEX IF NOT EXISTS idx_user_scores_dedup
             ON user_scores(user_id, content_sha256) WHERE content_sha256 IS NOT NULL;
