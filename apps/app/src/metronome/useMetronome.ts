@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { App as CapApp } from "@capacitor/app";
+import { Capacitor } from "@capacitor/core";
 import { gatedDestination } from "../audio/silentGate.ts";
 import { useA4 } from "../state/useA4.ts";
 
@@ -301,6 +303,71 @@ export function catchUp(
   };
 }
 
+/** Where the tick clock and the pendulum are anchored — see {@link leadIn}. */
+export interface TickAnchor {
+  /** Audio-clock time of the first tick after the (re)start. */
+  nextTick: number;
+  /** Seconds of wind-up before it, so the first beat is already a full swing. */
+  windup: number;
+}
+
+/**
+ * The transport's lead-in from `now`: when the first tick sounds, and how long the
+ * pendulum has to wind up to its start side before it.
+ *
+ * The count voice needs a wider lead than the arm does — its first word begins up to
+ * ~150ms before the beat (COUNT_LEAD_MS), so at a fast tempo a half-beat wind-up
+ * would clamp the opening "one" and land it late.
+ */
+export function leadIn(now: number, bpm: number, sound: SoundId): TickAnchor {
+  const windup = Math.min(60 / bpm / 2, MAX_WINDUP);
+  const lead = sound === "count" ? Math.max(windup, 0.2) : windup;
+  return { nextTick: now + lead, windup };
+}
+
+/** The little of an AudioContext the recovery below needs, so it can be exercised
+ *  without one (there is no AudioContext in a unit-test environment). */
+export interface ParkableClock {
+  readonly state: AudioContextState;
+  readonly currentTime: number;
+  resume: () => Promise<void>;
+}
+
+/**
+ * Bring a transport that is still "running" back onto the clock after the app was away.
+ *
+ * iOS parks a WKWebView's AudioContext whenever the app leaves the screen — a call, a
+ * Control Centre pull, ten seconds in another app — and hands it back "suspended" (or
+ * WebKit's own "interrupted", which isn't in the spec's state union) with `currentTime`
+ * frozen where it stopped. Nothing resumes it on the way back. A frozen clock is
+ * invisible to every loop in here: the scheduler's horizon never moves past the ticks
+ * queued before the freeze, catchUp() sees the next tick still ahead of `now`, and the
+ * draw loop never reaches its queued beat's time — so the clicks stop, the arm sticks
+ * mid-swing, and the button still reads "Stop" because `running` is true. The player has
+ * to stop and start it by hand.
+ *
+ * Returns the anchor to re-arm from, or null when there is nothing to recover: a context
+ * still running (the ordinary desktop tab switch, where re-anchoring would stutter a beat
+ * for no reason), one that has been closed, or a resume the OS refused — the next return
+ * to the foreground tries again.
+ */
+export async function rearmAfterInterruption(
+  ctx: ParkableClock,
+  bpm: number,
+  sound: SoundId,
+): Promise<TickAnchor | null> {
+  if (ctx.state === "running" || ctx.state === "closed") return null;
+  try {
+    await ctx.resume();
+  } catch {
+    return null;
+  }
+  // Read the clock AFTER the resume: while it was parked `currentTime` was frozen, and
+  // anchoring on a frozen reading would put the first tick back in the past — the whole
+  // failure this recovery exists to undo.
+  return leadIn(ctx.currentTime, bpm, sound);
+}
+
 export function useMetronome(settings: MetronomeSettings): Metronome {
   const [running, setRunning] = useState(false);
   const [beat, setBeat] = useState(-1);
@@ -489,6 +556,30 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
     }
   };
 
+  /**
+   * Arm the tick clock and both loops from `anchor`, counting the bar from beat 1.
+   *
+   * Shared by start() and the return-to-foreground recovery, so a transport that was
+   * parked in the background comes back the way it starts — wind-up, then a downbeat —
+   * instead of half a bar landing mid-swing. Both loops are cancelled first: after an
+   * interruption the previous timer/rAF chain is usually still pending, and a second
+   * one would double every click.
+   */
+  const armFrom = (anchor: TickAnchor) => {
+    beatRef.current = 0;
+    subRef.current = 0;
+    queueRef.current = [];
+    pendBeatRef.current = 0;
+    pendSideRef.current = -1;
+    nextTickRef.current = anchor.nextTick;
+    pendFirstBeatRef.current = anchor.nextTick;
+    pendWindupRef.current = anchor.windup;
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    cancelAnimationFrame(rafRef.current);
+    scheduler();
+    rafRef.current = requestAnimationFrame(drawLoop);
+  };
+
   const start = async () => {
     if (runningRef.current) return; // already running (or mid-start) — ignore re-taps
     runningRef.current = true;
@@ -524,20 +615,51 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
     if (settingsRef.current.sound === "count") await ensureCountSamples(ctx);
     if (startGenRef.current !== gen) return;
 
-    beatRef.current = 0;
-    subRef.current = 0;
-    queueRef.current = [];
     // Lead-in before the first beat. The pendulum winds up to its start side over a
     // half-beat (so the first move matches the swing speed); count voice needs at
     // least ~0.2s so its first word (which begins up to ~150ms early) stays ahead.
-    const windup = Math.min(60 / settingsRef.current.bpm / 2, MAX_WINDUP);
-    const lead = settingsRef.current.sound === "count" ? Math.max(windup, 0.2) : windup;
-    nextTickRef.current = ctx.currentTime + lead;
-    pendFirstBeatRef.current = nextTickRef.current;
-    pendWindupRef.current = windup;
-    scheduler();
-    rafRef.current = requestAnimationFrame(drawLoop);
+    armFrom(leadIn(ctx.currentTime, settingsRef.current.bpm, settingsRef.current.sound));
   };
+
+  // Coming back from the background is this engine's one silent killer: iOS hands the
+  // AudioContext back parked, and every loop in here then runs against a frozen clock
+  // while the UI still says the metronome is playing (see rearmAfterInterruption). The
+  // listeners are registered for the whole mount rather than only while running — a
+  // stopped transport falls out on `arrived`'s first line.
+  useEffect(() => {
+    const arrived = () => {
+      const ctx = ctxRef.current;
+      if (!runningRef.current || !ctx) return;
+      // A stop or restart while the resume is in flight owns the transport now — the
+      // same generation guard start() uses across its own async warm-up.
+      const gen = startGenRef.current;
+      void rearmAfterInterruption(
+        ctx,
+        settingsRef.current.bpm,
+        settingsRef.current.sound,
+      ).then((anchor) => {
+        if (!anchor || !runningRef.current || startGenRef.current !== gen) return;
+        armFrom(anchor);
+      });
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") arrived();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    // On device the webview turns "visible" before iOS hands the audio session back, so
+    // a resume there can still be refused; Capacitor's appStateChange IS didBecomeActive,
+    // by which point there is a session to resume into.
+    const handle = Capacitor.isNativePlatform()
+      ? CapApp.addListener("appStateChange", ({ isActive }) => {
+          if (isActive) arrived();
+        })
+      : null;
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      void handle?.then((l) => l.remove()).catch(() => {});
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(
     () => () => {
