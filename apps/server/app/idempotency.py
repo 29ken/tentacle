@@ -23,6 +23,7 @@ scaling past one instance.
 from __future__ import annotations
 
 import hashlib
+import os
 import threading
 import time
 from collections import OrderedDict
@@ -40,10 +41,36 @@ _TRANSIENT = frozenset({408, 425, 429})
 # re-runs, and the DB constraint still guards the row). Write responses here are small JSON.
 _MAX_BODY = 1 << 20  # 1 MiB
 _MAX_KEYS = 10_000  # hard bound on the map (oldest claim evicted past it)
+# ...and a bound on the BYTES, which the entry count alone is not. _MAX_BODY x
+# _MAX_KEYS is a 10 GiB ceiling against a 2 GB task, and reaching it needs nothing
+# exotic: a legitimate-looking POST whose response is a few hundred KB, repeated
+# with a fresh random key, is cached and pinned for the full 24 h TTL. The count cap
+# never fires because the map is nowhere near 10,000 entries when the memory is
+# already gone. Sized well under the task's memory; the responses this exists for
+# are small JSON, so a real workload never approaches it.
+_MAX_TOTAL_BODY = int(os.environ.get("TENTACLE_IDEMPOTENCY_MAX_BYTES", str(64 << 20)))
 
 # (caller, key) -> {"fp", "ts", "done", and once done: "status", "headers", "body"}
 _store: "OrderedDict[str, dict]" = OrderedDict()
 _lock = threading.Lock()
+# Sum of len(body) over the entries in _store. Maintained by _forget/_remember so it
+# cannot drift from the map — every removal path goes through _forget.
+_body_bytes = 0
+
+
+def _forget(key: str) -> None:
+    """Drop one entry and un-count its body. Caller must hold _lock."""
+    global _body_bytes
+    entry = _store.pop(key, None)
+    if entry is not None:
+        _body_bytes -= len(entry.get("body") or b"")
+
+
+def _remember_body(entry: dict, body: bytes) -> None:
+    """Attach a body to a claim and count it. Caller must hold _lock."""
+    global _body_bytes
+    _body_bytes += len(body) - len(entry.get("body") or b"")
+    entry["body"] = body
 
 
 def _caller(request) -> str:
@@ -67,13 +94,15 @@ def _caller(request) -> str:
 
 def _reset() -> None:
     """Wipe the store — for tests (the suite reuses one process)."""
+    global _body_bytes
     with _lock:
         _store.clear()
+        _body_bytes = 0
 
 
 def _prune_expired(now: float) -> None:
     for k in [k for k, r in _store.items() if now - r["ts"] >= _TTL_S]:
-        del _store[k]
+        _forget(k)
 
 
 def _make_room(now: float) -> None:
@@ -97,7 +126,23 @@ def _make_room(now: float) -> None:
         # Fall back to the oldest entry outright if the map somehow holds nothing but
         # claims, so this always terminates.
         victim = next((k for k, r in _store.items() if r["done"]), next(iter(_store)))
-        del _store[victim]
+        _forget(victim)
+
+
+def _make_room_bytes() -> None:
+    """Hold the cached bodies to _MAX_TOTAL_BODY. Caller must hold _lock.
+
+    Evicts oldest-done first, exactly as _make_room does and for the same reason: a
+    dropped finished entry only means a retry re-runs the handler, which the DB
+    constraints already cover, while a dropped CLAIM would let a concurrent retry run
+    the handler twice. Stops if only claims are left rather than evicting one — the
+    claims carry no body, so they cannot be what pushed this over.
+    """
+    while _body_bytes > _MAX_TOTAL_BODY:
+        victim = next((k for k, r in _store.items() if r["done"]), None)
+        if victim is None:
+            return
+        _forget(victim)
 
 
 def _replay(rec: dict) -> Response:
@@ -164,13 +209,14 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
         with _lock:
             entry = _store.get(key)
             if not cacheable:
-                _store.pop(key, None)
+                _forget(key)
             elif entry is not None:
                 entry.update(
                     done=True,
                     ts=time.monotonic(),
                     status=response.status_code,
                     headers=list(response.raw_headers),
-                    body=body,
                 )
+                _remember_body(entry, body)
+                _make_room_bytes()
         return _rebuild(response, body)

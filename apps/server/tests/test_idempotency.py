@@ -143,3 +143,37 @@ def test_a_flood_cannot_evict_an_in_flight_claim():
         c.post("/write", headers={"Idempotency-Key": f"k{i}"})
     assert len(_store) <= _MAX_KEYS
     assert claim in _store                             # the oldest, but still running
+
+
+def test_the_cache_is_bounded_by_bytes_not_only_by_entry_count(monkeypatch):
+    """The entry cap is not a memory bound. _MAX_BODY x _MAX_KEYS is a 10 GiB ceiling
+    against a 2 GB task, and reaching it needs nothing exotic — a legitimate-looking
+    POST whose response is a few hundred KB, repeated with a fresh key, is pinned for
+    the full 24h TTL. The count cap never fires, because the memory is gone long
+    before the map holds 10,000 entries."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app import idempotency
+    from app.idempotency import IdempotencyMiddleware, _reset
+
+    # A small budget so the test is quick; the mechanism is the same at 64 MB.
+    monkeypatch.setattr(idempotency, "_MAX_TOTAL_BODY", 200_000)
+    _reset()
+
+    app = FastAPI()
+    app.add_middleware(IdempotencyMiddleware)
+
+    @app.post("/big")
+    def big():
+        return {"pad": "x" * 50_000}
+
+    client = TestClient(app)
+    for i in range(40):  # ~2 MB of bodies against a 200 KB budget
+        assert client.post("/big", headers={"Idempotency-Key": f"b{i}"}).status_code == 200
+
+    assert idempotency._body_bytes <= idempotency._MAX_TOTAL_BODY, "the cache is not byte-bounded"
+    # The counter must agree with the map — a drift would make the bound meaningless.
+    actual = sum(len(r.get("body") or b"") for r in idempotency._store.values())
+    assert idempotency._body_bytes == actual
+    _reset()
