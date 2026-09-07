@@ -1,5 +1,5 @@
 import { useAnalyticsPrefs } from "../state/useAnalyticsPrefs.ts";
-import { track } from "../analytics/track.ts";
+import { trackSignOut } from "../analytics/track.ts";
 import { useEffect, useState } from "react";
 import { apiBaseUrl, defaultApiBaseUrl, isAllowedApiBase, setApiBaseUrl } from "../api/client.ts";
 import { ApiError, community } from "../api/community.ts";
@@ -813,6 +813,12 @@ function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
 
   const handleSignOut = async () => {
     setBusy(true);
+    // First, while there is still a session to attribute it to: the sign-out event
+    // has to be on the wire before either of the next two lines runs. logout()
+    // revokes the token the batch needs, and signOut() empties the analytics queue
+    // on the spot, so an event queued here and sent later is an event nobody ever
+    // receives. trackSignOut() does both halves and is awaited for that reason.
+    await trackSignOut();
     try {
       // The device's push registration goes WITH the session, in the same call.
       // Un-registering afterwards could never work: that request authenticates with
@@ -824,7 +830,6 @@ function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
     } catch {
       /* the local session goes regardless */
     }
-    track("signout");
     signOut();
     onSignedOut?.();
   };
