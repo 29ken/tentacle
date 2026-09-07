@@ -17,10 +17,11 @@
  */
 import { useEffect, useState } from "react";
 import { community, type ClassroomDetail } from "../api/community.ts";
-import { markClassSeen } from "./classSeen.ts";
+import { markClassSeen, seenThrough } from "./classSeen.ts";
 import type { LibraryScore } from "../api/client.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
-import { useCachedResource } from "../state/resourceCache.ts";
+import { isNoLongerYours } from "../community/apiFailure.ts";
+import { dropCacheDeep, useCachedResource } from "../state/resourceCache.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 import { StreamTab } from "./StreamTab.tsx";
 import { ClassworkTab } from "./ClassworkTab.tsx";
@@ -55,28 +56,69 @@ export function ClassroomScreen({
   /** Open the Scales tool — where an assigned scale is played and graded. */
   onOpenScales?: () => void;
 }) {
+  // Which class the server has told us is no longer ours. Held by id rather than
+  // as a bare flag so it cannot outlive the class it was said about.
+  const [goneId, setGoneId] = useState<number | null>(null);
   const detail = useCachedResource<ClassroomDetail>(
     classKey(classId),
-    () => community.getClassroom(token, classId),
+    async () => {
+      try {
+        return await community.getClassroom(token, classId);
+      } catch (e) {
+        // Removed from the class, denied, or the class deleted. The saved copy
+        // carries the whole roster of children and the teacher's private
+        // remarks, and painting it from disk while the server says we're out is
+        // how a class "you were removed from on Friday" stayed readable for
+        // ever — reachable from any stale notification about it.
+        if (isNoLongerYours(e)) {
+          dropCacheDeep(classKey(classId));
+          setGoneId(classId);
+        }
+        throw e;
+      }
+    },
     { persist: true },
   );
   const cls = detail.data;
   const setCls = detail.setData;
+  const gone = goneId === classId;
   const savedCopy = useSavedCopy(detail.error, cls !== undefined);
 
   // Opening the class is what "seen" means — the card's "new" count measures
   // from here. Stamped once the detail is in hand, so a load that never landed
-  // doesn't count as having read anything.
-  const loaded = cls !== undefined;
+  // doesn't count as having read anything, and stamped with the AGE OF THE COPY
+  // shown: an offline open paints Sunday's class from disk, and claiming to have
+  // read up to now hid every assignment posted since behind a badge that would
+  // never count them again.
+  const loaded = cls !== undefined && !gone;
+  const readThrough = detail.updatedAt;
   useEffect(() => {
-    if (loaded) markClassSeen(classId);
-  }, [classId, loaded]);
+    if (loaded) markClassSeen(classId, seenThrough(readThrough));
+  }, [classId, loaded, readThrough]);
 
   const [tab, setTab] = useState<ClassTab>("stream");
   const [renaming, setRenaming] = useState(false);
   // Set when the Stream's "New assignment" sent us to Classwork: the composer
   // opens itself there, then clears the flag so a later visit starts closed.
   const [composeWork, setComposeWork] = useState(false);
+
+  // The server has answered that this class isn't ours: say so and offer the way
+  // back, rather than the saved copy this screen would otherwise paint.
+  if (gone) {
+    return (
+      <div className="panel">
+        <div className="row studio-room-bar">
+          <button className="text-btn" onClick={onBack}>
+            ‹ Back
+          </button>
+          <strong>Class</strong>
+        </div>
+        <p className="hint" style={{ margin: 0 }}>
+          You&apos;re not in this class any more.
+        </p>
+      </div>
+    );
+  }
 
   // Only when there is genuinely nothing to show — a class opened before comes
   // back from disk, so a lost connection no longer empties the screen.
@@ -139,7 +181,11 @@ export function ClassroomScreen({
                 }}
               />
             ) : (
-              <span className="class-hero-name">{cls.name}</span>
+              // translate="no": the teacher's own words for it, not app copy —
+              // see community/UserText for what the translator does to them.
+              <span className="class-hero-name" translate="no">
+                {cls.name}
+              </span>
             )}
             <span className="class-hero-sub">
               {isTeacher ? "You teach this class" : `Taught by ${cls.owner.display_name}`} ·{" "}

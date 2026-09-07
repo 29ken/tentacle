@@ -34,6 +34,7 @@ import { FeedbackThread } from "./Feedback.tsx";
 import { RecordTurnIn, type TurnedIn } from "./RecordTurnIn.tsx";
 import { applyTurnIn } from "./classCardStatus.ts";
 import { PartTurnIn } from "./PartTurnIn.tsx";
+import { partProblem, postAssignment } from "./postAssignment.ts";
 import type { LibraryScore } from "../api/client.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { timeAgo } from "../community/timeago.ts";
@@ -263,7 +264,10 @@ function TopicHeader({
   };
   return (
     <div className="row topic-head">
-      <strong className="topic-name">{topic.name}</strong>
+      {/* The teacher's own words: kept out of the DOM translator (community/UserText). */}
+      <strong className="topic-name" translate="no">
+        {topic.name}
+      </strong>
       {isTeacher &&
         (confirming ? (
           <span className="row" style={{ gap: 8 }}>
@@ -410,6 +414,13 @@ function AssignmentComposer({
   const [part, setPart] = useState<File | null>(null);
   const [dropPart, setDropPart] = useState(false);
   const attached = editing?.attachment ?? null;
+  // The assignment THIS composer has already created, when a first Post got as
+  // far as the row but no further (the part upload is the half that fails). The
+  // form is still on screen and full, so a second tap would otherwise post the
+  // week's homework twice — a second card with no sheet music, a second push to
+  // every student, and two sets of takes to mark.
+  const [postedId, setPostedId] = useState<number | null>(null);
+  const target = editing?.id ?? postedId;
 
   /** Tapping a search result adds it, or takes it back off if it's already on. */
   const togglePiece = (score: LibraryScore) =>
@@ -436,45 +447,43 @@ function AssignmentComposer({
       }
       withPassages.push({ ...scoreToPiece(score), ...parsed });
     }
+    // A row this composer created on an earlier attempt is EDITED rather than
+    // posted again — see `postedId`. Tracked here as well as in state because a
+    // failure has to know whether the row exists, and state hasn't settled yet.
+    let created: number | null = postedId;
     try {
       // The teacher is looking at the whole form, so an edit sends the whole
       // form — the server's "only write what's sent" rule is what protects a
       // caller that deliberately sends a subset, not this one.
-      // `assignment_id` rides along only on the add response (and only on a server
-      // new enough to send it), so the variable carries it as optional.
-      const updated: ClassroomDetail & { assignment_id?: number } = editing
-        ? await community.editAssignment(token, classId, editing.id, {
+      const after = await postAssignment(
+        {
+          add: (fields) => community.addAssignment(token, classId, fields),
+          edit: (assignmentId, fields) =>
+            community.editAssignment(token, classId, assignmentId, fields),
+          uploadPart: (assignmentId, file) =>
+            community.uploadAssignmentPart(token, classId, assignmentId, file, file.name),
+          removePart: (assignmentId) =>
+            community.removeAssignmentPart(token, classId, assignmentId),
+          reread: () => community.getClassroom(token, classId),
+        },
+        {
+          assignmentId: target,
+          fields: {
             title: title.trim(),
             body: body.trim(),
             pieces: withPassages,
             due_at: due || null,
             topic_id: topicId,
             needs_recording: pieces.length === 0 && wantRecording,
-          })
-        : await community.addAssignment(token, classId, {
-            title: title.trim(),
-            body: body.trim(),
-            pieces: withPassages,
-            due_at: due || null,
-            topic_id: topicId,
-            needs_recording: pieces.length === 0 && wantRecording,
-          });
-      // The part hangs off the assignment's id, so it can only go up once the
-      // assignment exists. On a new one the server echoes the row it just wrote;
-      // "the newest in the class" is the fallback for an older server, and is the
-      // wrong row as soon as a co-teacher posts at the same moment.
-      const targetId = editing?.id ?? updated.assignment_id ?? updated.assignments[0]?.id;
-      let after = updated;
-      if (targetId != null && (part || dropPart)) {
-        if (part) {
-          await community.uploadAssignmentPart(token, classId, targetId, part, part.name);
-        } else {
-          await community.removeAssignmentPart(token, classId, targetId);
-        }
-        // Re-read so the card shows the part (and its recording-only state)
-        // without waiting for the next visit.
-        after = await community.getClassroom(token, classId);
-      }
+          },
+          part,
+          dropPart,
+          onPosted: (id) => {
+            created = id;
+            setPostedId(id);
+          },
+        },
+      );
       if (!editing) {
         setTitle("");
         setBody("");
@@ -485,10 +494,18 @@ function AssignmentComposer({
         setWantRecording(false);
         setPart(null);
         setDropPart(false);
+        setPostedId(null);
       }
       onDone(after);
     } catch (e) {
-      setError((e as Error).message);
+      const message = (e as Error).message;
+      // Say which half failed. The assignment IS posted, and the next tap saves
+      // the part onto it rather than posting a second one.
+      setError(
+        !editing && created != null
+          ? `The assignment is posted, but its sheet music didn't go up: ${message}`
+          : message,
+      );
     } finally {
       setBusy(false);
     }
@@ -531,7 +548,9 @@ function AssignmentComposer({
               <NoteIcon />
             </span>
             <span className="composer-attachment-text">
-              <span className="composer-attachment-title">{piece.title}</span>
+              <span className="composer-attachment-title" translate="no">
+                {piece.title}
+              </span>
               <span className="composer-attachment-sub">
                 {[piece.composer, piece.instrument].filter(Boolean).join(" · ") || "From the Library"}
               </span>
@@ -609,7 +628,7 @@ function AssignmentComposer({
           >
             <option value="">No topic</option>
             {topics.map((t) => (
-              <option key={t.id} value={t.id}>
+              <option key={t.id} value={t.id} translate="no">
                 {t.name}
               </option>
             ))}
@@ -625,7 +644,9 @@ function AssignmentComposer({
           <span className="composer-label">Sheet music (optional PDF)</span>
           {attached && !dropPart && !part ? (
             <span className="row" style={{ gap: 8, alignItems: "center" }}>
-              <span style={{ flex: 1, minWidth: 0 }}>{attached.filename}</span>
+              <span style={{ flex: 1, minWidth: 0 }} translate="no">
+                {attached.filename}
+              </span>
               <button type="button" className="text-btn" onClick={() => setDropPart(true)}>
                 Remove
               </button>
@@ -635,7 +656,19 @@ function AssignmentComposer({
               type="file"
               accept="application/pdf,.pdf"
               onChange={(e) => {
-                setPart(e.target.files?.[0] ?? null);
+                const picked = e.target.files?.[0] ?? null;
+                // Refuse a file the server would refuse, here and now. A 14 MB
+                // orchestra scan against its 8 MB ceiling is the everyday case,
+                // and finding out only after the assignment had been posted (and
+                // pushed to the class) is what made retrying so expensive.
+                const problem = partProblem(picked);
+                setError(problem);
+                if (problem) {
+                  e.target.value = ""; // let them pick a smaller one straight away
+                  setPart(null);
+                  return;
+                }
+                setPart(picked);
                 setDropPart(false);
               }}
             />
@@ -680,7 +713,9 @@ function AssignmentComposer({
           </button>
         )}
         <button className="primary" disabled={busy || !title.trim()} onClick={post}>
-          {busy ? "Saving…" : editing ? "Save changes" : "Post assignment"}
+          {/* Once the row exists — posted here, or opened for editing — the
+              button saves onto it. It must never offer to post it a second time. */}
+          {busy ? "Saving…" : target != null ? "Save changes" : "Post assignment"}
         </button>
       </div>
 
@@ -795,7 +830,9 @@ function AssignmentCard({
           />
         )}
         <div className="assignment-main">
-          <span className="assignment-title">{assignment.title}</span>
+          <span className="assignment-title" translate="no">
+            {assignment.title}
+          </span>
           {assignment.body && <p className="assignment-body">{assignment.body}</p>}
 
           {pieces.length > 0 ? (
@@ -833,7 +870,9 @@ function AssignmentCard({
                     <NoteIcon />
                   </span>
                   <span className="assignment-piece-text">
-                    <span className="assignment-piece-title">{piece.title}</span>
+                    <span className="assignment-piece-title" translate="no">
+                      {piece.title}
+                    </span>
                     <span className="assignment-piece-sub">
                       {/* The assigned passage outranks composer/instrument on
                           this line — it's the actual homework. */}
@@ -863,7 +902,9 @@ function AssignmentCard({
                   <NoteIcon />
                 </span>
                 <span className="assignment-piece-text">
-                  <span className="assignment-piece-title">{assignment.piece_title}</span>
+                  <span className="assignment-piece-title" translate="no">
+                    {assignment.piece_title}
+                  </span>
                 </span>
               </span>
             )
@@ -956,7 +997,7 @@ function AssignmentCard({
               token={token}
               classId={classId}
               assignmentId={assignment.id}
-              filename={assignment.attachment.filename}
+              attachment={assignment.attachment}
               submitted={!!assignment.submitted}
               onTurnedIn={onSubmitted}
             />
@@ -1260,7 +1301,9 @@ function ProgressPanel({
             <div className="row" style={{ gap: 8, alignItems: "center", padding: "4px 0" }}>
               <ClassAvatar name={s.user.display_name} size={28} url={s.user.avatar} />
               <span className="post-names" style={{ flex: 1, minWidth: 0 }}>
-                <span className="post-display">{s.user.display_name}</span>
+                <span className="post-display" translate="no">
+                  {s.user.display_name}
+                </span>
                 <span className="post-handle mono">
                   {takes.length > 0
                     ? `Turned in ${takes.length} take${takes.length > 1 ? "s" : ""} · best ${Math.round(

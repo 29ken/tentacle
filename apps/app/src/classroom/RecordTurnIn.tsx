@@ -14,10 +14,11 @@
  * speech and wreck a performance (AGC pumps the dynamics, noise-suppression eats
  * sustained tones and the quiet tail of a bow stroke).
  */
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { community } from "../api/community.ts";
 import { usePerformanceRecorder } from "../library/usePerformanceRecorder.ts";
 import { useMetronome } from "../metronome/useMetronome.ts";
+import { dropStashedTake, stashTake, stashedTake } from "./pendingTakes.ts";
 
 type Stage = "idle" | "recording" | "review" | "sending" | "sent";
 
@@ -40,7 +41,6 @@ export function RecordTurnIn({
    *  from what the server recorded rather than from a guess. */
   onTurnedIn: (result: TurnedIn) => void;
 }) {
-  const recorder = usePerformanceRecorder();
   // An optional click to play against. It sounds through the speakers and so
   // lands IN the take — deliberately: for a recording a teacher listens to,
   // hearing whether the student was actually with the beat is the useful part,
@@ -62,6 +62,43 @@ export function RecordTurnIn({
   // to five attempts doesn't leak five blobs.
   const urlRef = useRef<string | null>(null);
 
+  const swapPreview = useCallback((blob: Blob | null) => {
+    if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+    urlRef.current = blob ? URL.createObjectURL(blob) : null;
+    setPreviewUrl(urlRef.current);
+  }, []);
+
+  /** Put a captured take up for review — the student listens, then turns it in. */
+  const showTake = useCallback(
+    (blob: Blob, durationS: number) => {
+      setTake({ blob, durationS });
+      swapPreview(blob);
+      setStage("review");
+    },
+    [swapPreview],
+  );
+
+  // A take can end without anybody asking: an interrupted audio session (a call
+  // arrives, Siri takes the mic), or this panel being unmounted mid-record by a
+  // swipe back out of the class. The recorder hands the bytes over on both paths
+  // — and with nothing to hand them TO they were dropped on the floor, while the
+  // recorder told the student "the take up to that point was saved" and a second
+  // tap of Stop then said nothing had been recorded at all. A performance cannot
+  // be re-played, so it is held (pendingTakes) and offered straight back here.
+  const recorder = usePerformanceRecorder({
+    onCaptured: (t) => {
+      stashTake(assignmentId, { blob: t.blob, durationS: t.durationS });
+      showTake(t.blob, t.durationS);
+    },
+  });
+
+  // …and on the unmount path that hand-over lands after this panel is gone, so
+  // coming back to the assignment is where the student meets it again.
+  useEffect(() => {
+    const held = stashedTake(assignmentId);
+    if (held) showTake(held.blob, held.durationS);
+  }, [assignmentId, showTake]);
+
   useEffect(
     () => () => {
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
@@ -75,16 +112,13 @@ export function RecordTurnIn({
   const stopClick = metronome.stop;
   useEffect(() => () => stopClick(), [stopClick]);
 
-  const swapPreview = (blob: Blob | null) => {
-    if (urlRef.current) URL.revokeObjectURL(urlRef.current);
-    urlRef.current = blob ? URL.createObjectURL(blob) : null;
-    setPreviewUrl(urlRef.current);
-  };
-
   const begin = async () => {
     setError(null);
     swapPreview(null);
     setTake(null);
+    // Recording over it is the student's answer to a salvaged take: let it go,
+    // or it would be offered back again the next time they open the assignment.
+    dropStashedTake(assignmentId);
     await recorder.start();
     if (clickOn) await metronome.start();
     setStage("recording");
@@ -98,9 +132,7 @@ export function RecordTurnIn({
       setStage("idle");
       return;
     }
-    setTake({ blob: recorded.blob, durationS: recorded.durationS });
-    swapPreview(recorded.blob);
-    setStage("review");
+    showTake(recorded.blob, recorded.durationS);
   };
 
   const send = async () => {
@@ -115,6 +147,7 @@ export function RecordTurnIn({
       });
       setStage("sent");
       swapPreview(null);
+      dropStashedTake(assignmentId); // it's with the teacher; stop offering it back
       onTurnedIn(result);
     } catch (e) {
       setError((e as Error).message);
