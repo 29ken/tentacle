@@ -9,7 +9,7 @@
  * (ClassScreen.tsx), which is organised like a Google Classroom class:
  * Stream / Classwork / People / Grades tabs.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { community, type ClassroomDetail, type ClassroomSummary } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
@@ -26,8 +26,10 @@ import {
   useSavedCopy,
 } from "./shared.tsx";
 import { useDismissOnEscape } from "../community/useDismissOnEscape.ts";
+import { UserText } from "../community/UserText.tsx";
 import { classCardLabel, classCardStatus } from "./classCardStatus.ts";
 import { classSeenAt } from "./classSeen.ts";
+import { reconcileClasses } from "./knownClasses.ts";
 
 export { ClassroomScreen } from "./ClassScreen.tsx";
 
@@ -56,14 +58,17 @@ export function ClassroomsTab({
   // class screen is simply unreachable, while its roster, join code, gradebook
   // and feedback threads sit on in the durable cache. Reconciling here is the one
   // place that sees a class disappear, whichever way it went.
-  const known = useRef<number[]>([]);
+  //
+  // The comparison is against what was on this device LAST TIME (knownClasses),
+  // not against what this mount happened to see first. A removal almost always
+  // happens with the app closed, and then the first list the tab is handed is
+  // already the one without the class — nothing to notice, and the class's whole
+  // cached copy stayed on disk for good.
   useEffect(() => {
     if (!classes.data) return;
-    const ids = classes.data.map((c) => c.id);
-    for (const id of known.current) {
-      if (!ids.includes(id)) dropCacheDeep(classKey(id));
+    for (const id of reconcileClasses(classes.data.map((c) => c.id))) {
+      dropCacheDeep(classKey(id));
     }
-    known.current = ids;
   }, [classes.data]);
 
   // A student account can't create classes — only teachers. (An account cached by
@@ -179,9 +184,19 @@ function ClassCard({
   return (
     <button className="class-card" onClick={() => onOpen(cls.id)}>
       <span className="class-card-banner">
-        <span className="class-card-name">{cls.name}</span>
+        {/* The name the teacher typed and the name they chose to be called by:
+            stored text, kept out of the DOM translator (see community/UserText).
+            "You teach this class" beside it is the app's own copy and must still
+            translate, so only the name is opted out. */}
+        <span className="class-card-name" translate="no">
+          {cls.name}
+        </span>
         <span className="class-card-owner">
-          {cls.role === "teacher" ? "You teach this class" : cls.owner.display_name}
+          {cls.role === "teacher" ? (
+            "You teach this class"
+          ) : (
+            <UserText>{cls.owner.display_name}</UserText>
+          )}
         </span>
       </span>
       <span className="class-card-avatar" aria-hidden="true">
@@ -238,15 +253,19 @@ function PendingClassCard({
   return (
     <div className="class-card class-card-pending">
       <span className="class-card-banner">
-        <span className="class-card-name">{cls.name}</span>
-        <span className="class-card-owner">{cls.owner.display_name}</span>
+        <span className="class-card-name" translate="no">
+          {cls.name}
+        </span>
+        <span className="class-card-owner" translate="no">
+          {cls.owner.display_name}
+        </span>
       </span>
       <span className="class-card-avatar" aria-hidden="true">
         <ClassAvatar name={cls.name} size={64} />
       </span>
       <span className="class-card-body">
         <span className="hint" style={{ margin: 0 }}>
-          Waiting for {cls.owner.display_name} to approve you
+          Waiting for <UserText>{cls.owner.display_name}</UserText> to approve you
         </span>
       </span>
       <span className="class-card-footer">
@@ -384,7 +403,7 @@ function JoinOrCreate({
             />
             {requested ? (
               <p className="hint" style={{ marginTop: 6 }}>
-                ✓ Request sent — you'll join once {requested} approves you.
+                ✓ Request sent — you'll join once <UserText>{requested}</UserText> approves you.
               </p>
             ) : (
               <p className="hint" style={{ marginTop: 6 }}>

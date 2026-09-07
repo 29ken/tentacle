@@ -87,12 +87,16 @@ export const SCOPED_BASES = [
   // homework and announcements silently stopped arriving.
   "tentacle.notifications",
   // assignment id → the local library import of the teacher's PDF part (see
-  // classroom/PartTurnIn). Assignment ids are global, so unscoped this handed the
+  // classroom/classParts). Assignment ids are global, so unscoped this handed the
   // next student on a shared device the previous one's copy, annotations included.
   "tentacle.classparts.v1",
   // class id → when this account last opened it (classroom/classSeen), which is
   // what the class card's "new" count measures from. Per-student by definition.
   "tentacle.classseen.v1",
+  // The class ids this account's list last held (classroom/knownClasses), which is
+  // how a class you were removed from between sessions is noticed and its cached
+  // roster and feedback dropped. Class ids are global — same reasoning as above.
+  "tentacle.classknown.v1",
   // Which class board the Friends tab shows (one class, or all) — a preference of
   // the student, not the device.
   "tentacle.friendsclass.v1",
