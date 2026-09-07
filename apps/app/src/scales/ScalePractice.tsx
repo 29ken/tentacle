@@ -423,6 +423,9 @@ export function ScalePractice({
   // against the PREVIOUS scale run rather than against itself.
   const [loggedRunId, setLoggedRunId] = useState<string | null>(null);
   const saveSheet = useHistory((s) => s.saveSheet);
+  // The deep report supersedes the on-device score for a scale take, exactly as it
+  // does for a piece in PlayAlong — see getFullReport below.
+  const refineRun = useHistory((s) => s.refine);
   const recordedRef = useRef<string | null>(null);
   useEffect(() => {
     if (live.phase !== "done" || live.overall == null) return;
@@ -498,6 +501,21 @@ export function ScalePractice({
       const rep = await api.analyzeWithScore(file, xml, a4, expressive, true, lead,
                                              undefined, bpm);
       setFullReport(rep);
+      // The deep report graded the SAME take, offline and with the whole take in
+      // hand, so its score supersedes the on-device one everywhere the run is read
+      // back — history, the uncapped archive behind it, the tempo ladder and the
+      // routine-step clearing threshold. PlayAlong has always done this; scales did
+      // not, so the screen showed the server's number while history filed the live
+      // one, and a step could read "cleared" on a take the server scored below the
+      // threshold. `refine` keeps the first number as quickOverall and is
+      // idempotent, so re-fetching a report cannot double-apply it.
+      if (loggedRunId) {
+        refineRun(loggedRunId, {
+          overall: rep.overall_score,
+          pitch: rep.pitch_score,
+          rhythm: rep.rhythm_score,
+        });
+      }
       // Fold the graded take into the server-side student model (best-effort;
       // signed-out / offline are silent no-ops). Under a diagnostic preset the
       // caller owns the timing — see ScalePreset.onGraded.
@@ -532,7 +550,8 @@ export function ScalePractice({
     } finally {
       setReportBusy(false);
     }
-  }, [live.recordingUrl, live.recordingLeadMs, gradedXml, bpm, label, fifths, a4, expressive]);
+  }, [live.recordingUrl, live.recordingLeadMs, gradedXml, bpm, label, fifths, a4, expressive,
+      loggedRunId, refineRun]);
 
   // Under a diagnostic probe, run the server report as soon as a live take finishes.
   // The guided check can't ask the player to hunt for "Get full report" — and that
