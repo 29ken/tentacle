@@ -83,3 +83,45 @@ describe("low-register instruments (viola/cello/double bass)", () => {
     }
   });
 });
+
+describe("the octave veto after a pause", () => {
+  // The engine only ever sees hops loud enough to be a note; silent hops are gated
+  // out upstream and never reach detect(). So without an explicit reset, `lastHz`
+  // and the every-16-frames counter survive an arbitrary pause, and the first frame
+  // of the NEXT note is judged against the pitch of the note before it — skipping
+  // the veto exactly where MPM's bowed-string octave error is most likely.
+  //
+  // Whether the veto RAN is what matters here, and no synthetic tone makes MPM
+  // mis-octave, so YIN is replaced by a counter that agrees with MPM (returns
+  // nothing to correct) and simply records each time it is consulted.
+  function countingEngine(): { engine: PitchEngine; calls: () => number } {
+    const engine = new PitchEngine(WINDOW, SAMPLE_RATE);
+    let calls = 0;
+    (engine as unknown as Record<string, unknown>).yin = () => {
+      calls++;
+      return null;
+    };
+    return { engine, calls: () => calls };
+  }
+
+  it("is skipped on the frame after a pause, and reset() re-arms it", () => {
+    const { engine, calls } = countingEngine();
+
+    // First frame of the first note: nothing to compare against, so the veto runs.
+    engine.detect(sine(220));
+    expect(calls()).toBe(1);
+
+    // Second frame of the same note: close to the stored pitch and the 16-frame
+    // counter has not come round, so the veto is skipped — correct, that is the
+    // whole point of only consulting YIN occasionally.
+    engine.detect(sine(220));
+    expect(calls()).toBe(1);
+
+    // A pause changes nothing on its own: the silent hops in between never reached
+    // the engine, so the next note's opening frame would still be treated as a
+    // continuation. Only an explicit reset makes it a first frame again.
+    engine.reset();
+    engine.detect(sine(220));
+    expect(calls()).toBe(2);
+  });
+});
