@@ -57,6 +57,21 @@ def _from_address() -> str:
     )
 
 
+def _masked(address: str) -> str:
+    """An address a log line can carry: enough to correlate, not enough to reach.
+
+    The three log lines below name a live account's email — a child's, in the school
+    pilot — and awslogs ships them to CloudWatch, whose read access is far broader
+    than anything else that sees this address. Masking keeps the lines useful for
+    "did the mail go out" without turning the log into a mailing list.
+    """
+    local, _, domain = address.partition("@")
+    if not domain:
+        return "<address>"
+    head = local[:1] or "?"
+    return f"{head}{'*' * max(1, len(local) - 1)}@{domain}"
+
+
 def send_verification_email(to_email: str, code: str) -> bool:
     """Email a sign-up verification code. Returns True if actually dispatched over
     SMTP, False if SMTP isn't configured (the code is logged instead, so local dev
@@ -81,9 +96,9 @@ def send_verification_email(to_email: str, code: str) -> bool:
         # belongs to. TENTACLE_EMAIL_DEV_ECHO is the same switch that returns `dev_code`
         # in the API response, so local development is unaffected.
         if _bool_env("TENTACLE_EMAIL_DEV_ECHO", False):
-            log.info("[email] (SMTP not configured) verification code for %s: %s", to_email, code)
+            log.info("[email] (SMTP not configured) verification code for %s: %s", _masked(to_email), code)
         else:
-            log.warning("[email] SMTP is not configured — verification code for %s NOT sent", to_email)
+            log.warning("[email] SMTP is not configured — verification code for %s NOT sent", _masked(to_email))
         return False
 
     msg = EmailMessage()
@@ -120,5 +135,5 @@ def send_verification_email(to_email: str, code: str) -> bool:
             smtp.quit()
         except Exception:  # pragma: no cover - best-effort close
             pass
-    log.info("[email] sent verification code to %s", to_email)
+    log.info("[email] sent verification code to %s", _masked(to_email))
     return True

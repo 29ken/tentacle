@@ -80,7 +80,15 @@ def follow(
     if target["id"] == user["id"]:
         raise HTTPException(status_code=400, detail="you can't follow yourself")
     if _is_blocked(conn, user["id"], target["id"]):
-        raise HTTPException(status_code=403, detail="you can't follow someone you've blocked")
+        # Which direction the block runs decides what the caller may be told. To the
+        # BLOCKER it is their own action, so name it. To the BLOCKED it must read as
+        # an ordinary absence: telling them "you can't follow someone you've blocked"
+        # announced that this person had blocked them, which is precisely what a
+        # block is supposed not to broadcast — and it turned the route into a way to
+        # ask "has anyone blocked me?" one handle at a time.
+        if _blocked_by_me(conn, user["id"], target["id"]):
+            raise HTTPException(status_code=403, detail="you can't follow someone you've blocked")
+        raise HTTPException(status_code=404, detail=f"no user '{username}'")
     _require_verified_email(user)
     cur = conn.execute(
         "INSERT INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?) "
@@ -206,10 +214,14 @@ def create_report(
     table = _REPORT_TARGETS.get(body.target_type)
     if table is None:
         raise HTTPException(status_code=400, detail="unknown report target")
+    # Charge the budget BEFORE the lookup. Reserved after it, the 404 for a missing
+    # target was free and unlimited, which made this an existence oracle for post,
+    # comment and user ids — walk the id space at no cost and learn exactly which
+    # rows exist. A probe now costs a slot, the same as a real report.
+    _rate_reserve(f"report:{user['id']}", 30, 3600.0)
     target = conn.execute(f"SELECT * FROM {table} WHERE id = ?", (body.target_id,)).fetchone()
     if target is None:
         raise HTTPException(status_code=404, detail="that content no longer exists")
-    _rate_reserve(f"report:{user['id']}", 30, 3600.0)
     conn.execute(
         "INSERT INTO reports (reporter_id, target_type, target_id, reason, note, "
         "created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
@@ -318,7 +330,7 @@ def review_report(
 @router.get("/users/{username}/followers")
 def followers(
     username: str,
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=MAX_PAGE),
     per_page: int = Query(FOLLOW_LIST_PER_PAGE, ge=1, le=FOLLOW_LIST_MAX_PER_PAGE),
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
@@ -343,7 +355,7 @@ def followers(
 @router.get("/users/{username}/following")
 def following(
     username: str,
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=MAX_PAGE),
     per_page: int = Query(FOLLOW_LIST_PER_PAGE, ge=1, le=FOLLOW_LIST_MAX_PER_PAGE),
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),

@@ -804,6 +804,12 @@ def unmark_assignment_done(
 ) -> dict:
     """Un-tick an assignment (any member)."""
     _require_member(conn, class_id, user)
+    # Check the assignment actually belongs to the class in the path. This was the
+    # one assignment route that did not: membership of ANY class was enough to
+    # un-tick an assignment id belonging to a different one. Harmless-looking on its
+    # own, and exactly the shape that becomes a real hole when the next route is
+    # written by copying this one.
+    _assignment_in_class_or_404(conn, class_id, assignment_id)
     conn.execute(
         "DELETE FROM assignment_done WHERE assignment_id = ? AND user_id = ?",
         (assignment_id, user["id"]),
