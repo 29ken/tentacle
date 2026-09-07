@@ -148,3 +148,25 @@ def test_an_adult_is_ranked_as_before(client):
     )
     entries = client.get("/community/leaderboard", headers=auth).json()["entries"]
     assert [(e["username"], e["is_me"]) for e in entries] == [("anna", True)]
+
+
+def test_a_pending_child_cannot_register_a_push_token(client):
+    """A device token is a persistent identifier, which COPPA treats as personal
+    information in its own right — and the client registers one on launch whenever
+    a session token exists, so it took no deliberate act by the child. The route
+    used `current_user`, which only authenticates, while the module's own contract
+    says to use the consent gate on *every* endpoint that persists data
+    attributable to the user."""
+    kid_auth, kid = register(client, "kid_push", birth_year=CHILD)
+    assert kid["consent_status"] == "pending"
+
+    token = "a" * 64
+    r = client.post("/community/push/register", json={"token": token}, headers=kid_auth)
+    assert r.status_code == 403
+    assert r.headers.get("X-Consent-Required") == "parental_consent_required"
+
+    # An adult on the same device registers exactly as before.
+    adult_auth, _ = register(client, "grown_push", birth_year=ADULT)
+    assert client.post(
+        "/community/push/register", json={"token": token}, headers=adult_auth
+    ).status_code == 200

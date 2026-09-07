@@ -308,7 +308,7 @@ def _unread_count(conn: sqlite3.Connection, user_id: int) -> int:
 @router.post("/push/register")
 def register_device(
     body: DeviceRegistration,
-    user: sqlite3.Row = Depends(current_user),
+    user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Claim an APNs device token for the signed-in account.
@@ -317,6 +317,14 @@ def register_device(
     signs in next on that device, so a second account registering it must MOVE the
     row, not add one — otherwise the previous owner's notifications would keep
     landing on a phone that is no longer theirs.
+
+    ``consented_user``, not ``current_user``: a device token is a persistent
+    identifier, which COPPA treats as personal information in its own right, and
+    this route stored one for an under-13 whose parent had never been asked —
+    the client registers on launch whenever a session token exists, so it needed
+    no deliberate act by the child at all. The STRICT gate rather than
+    ``classroom_user`` because a push token is not schoolwork: a school's consent
+    covers the work a teacher set, not sending notifications to a child's phone.
     """
     token = body.token.strip()
     if not token:
