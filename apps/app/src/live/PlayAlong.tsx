@@ -24,6 +24,7 @@ import {
 import { tempoAdvice } from "./tempoCoach.ts";
 import { LivePlayView } from "./LivePlayView.tsx";
 import { PerformStage } from "./PerformStage.tsx";
+import { stagePresence } from "./stagePresence.ts";
 import { TuneCheckOverlay } from "./TuneCheckOverlay.tsx";
 import { useTuneGate } from "./useTuneGate.ts";
 import { markScoreId } from "../library/layout/readerGeometry.ts";
@@ -146,6 +147,14 @@ export function PlayAlong({
   const [fullReport, setFullReport] = useState<PerformanceReport | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
+  /** Which take is on screen. Bumped by every count-in, so a deep report that comes
+   *  back from the server after the player has started another go can tell that the
+   *  take it describes is gone (analysing a whole take takes many seconds). */
+  const takeSeqRef = useRef(0);
+  /** The tempo the current take was played to. The slider can move the moment a take
+   *  ends — the next go is usually why — and the click the server grades against, like
+   *  the cursor on the annotated sheet, has to be the metronome the player HEARD. */
+  const runBpmRef = useRef<number | null>(null);
   // Where the recording playback currently is, in full-score beats — drives the
   // cursor on the annotated sheet while you "hear your take". null = not playing.
   const [playbackBeat, setPlaybackBeat] = useState<number | null>(null);
@@ -289,7 +298,9 @@ export function PlayAlong({
   const playbackBeatFromTime = useCallback(
     (t: number): number | null => {
       if (!play) return null;
-      const playBpm = bpm ?? play.tl.bpm; // the metronome tempo the take was played to
+      // The metronome tempo the take was played to — pinned at its start, so moving
+      // the slider afterwards can't slide the cursor off the take being heard.
+      const playBpm = runBpmRef.current ?? bpm ?? play.tl.bpm;
       if (!playBpm) return null;
       const offsetSec = (fullReport?.audio_offset_ms ?? 0) / 1000;
       const countInSec = (countInBeatsFor(play.tl) * 60) / playBpm;
@@ -380,11 +391,15 @@ export function PlayAlong({
   }, [live.phase, live.overall]);
 
   // A fresh run invalidates the previous take's deep report — and its claim on
-  // the history row that report would have refined.
+  // the history row that report would have refined. A request still in flight for
+  // that take is disowned here too: it is no longer this screen's business whether
+  // it lands, so the button must not go on saying "Analyzing…" over the new take.
   useEffect(() => {
     if (live.phase === "countin") {
+      takeSeqRef.current += 1;
       setFullReport(null);
       setReportError(null);
+      setReportBusy(false);
       refineTargetRef.current = null;
     }
   }, [live.phase]);
@@ -418,6 +433,10 @@ export function PlayAlong({
   // it stays lined up with the (rebased) graded slice.
   const startRun = useCallback(
     (tl: PlayTimeline) => {
+      // Pin the tempo this take is being played at, before anything can move the
+      // slider under it (see `runBpmRef`). `tl.bpm` is already the run tempo —
+      // every caller resolves the slider against the score's marking first.
+      runBpmRef.current = tl.bpm;
       let accompanimentParts: PlayTimeline | null = null;
       if (settings.accompaniment.accompaniment && accompanimentFull && play) {
         accompanimentParts = play.sliceTag
@@ -503,6 +522,8 @@ export function PlayAlong({
   // (tendency, vibrato, weakest bars, annotated sheet) — one take, two engines.
   const getFullReport = useCallback(async () => {
     if (!live.recordingUrl || (!target && !analyzeScoreFile)) return;
+    // Which take this report is about (see the guard after the await).
+    const take = takeSeqRef.current;
     setReportBusy(true);
     setReportError(null);
     try {
@@ -526,8 +547,10 @@ export function PlayAlong({
           : undefined;
       // The tempo this run was clocked at — the metronome the player heard, and the
       // grid the on-screen score already graded every onset against. The uploaded
-      // score can't supply it: the tempo slider overrides the file's own marking.
-      const click = bpm ?? play?.tl.bpm ?? undefined;
+      // score can't supply it: the tempo slider overrides the file's own marking. Read
+      // from the run's own pin, not the slider, which has usually already been dragged
+      // to whatever the player means to try next.
+      const click = runBpmRef.current ?? bpm ?? play?.tl.bpm ?? undefined;
       const r = target
         ? await api.analyze(file, target, live.a4, expressive, true, lead, gradedNotes, click)
         : await api.analyzeWithScore(
@@ -540,23 +563,33 @@ export function PlayAlong({
             gradedNotes,
             click,
           );
-      setFullReport(r);
-      // The deep report graded the SAME take — offline, from the recording, with
-      // the whole take in hand — so its score supersedes the on-device one
-      // everywhere the take is read back: practice history, the uncapped run
-      // archive behind it, and the class homework take on offer (which follows
-      // the history store — see classroom/homeworkReporter). Showing the refined
-      // number while filing the quick one would be worse than showing both.
-      if (refineTargetRef.current) {
-        refineRun(refineTargetRef.current, {
-          overall: r.overall_score,
-          pitch: r.pitch_score,
-          rhythm: r.rhythm_score,
-        });
+      // Has the player started another go while the server was working? Then this
+      // report is about a take that is no longer on screen, and every use of it below
+      // would be a lie: it would print take 1's score as take 2's "refined" number,
+      // hang take 1's annotated sheet under it, and — once take 2 had been logged —
+      // rewrite TAKE 2's history row with take 1's grades. It belongs to a take that
+      // is gone, so let it go.
+      if (takeSeqRef.current === take) {
+        setFullReport(r);
+        // The deep report graded the SAME take — offline, from the recording, with
+        // the whole take in hand — so its score supersedes the on-device one
+        // everywhere the take is read back: practice history, the uncapped run
+        // archive behind it, and the class homework take on offer (which follows
+        // the history store — see classroom/homeworkReporter). Showing the refined
+        // number while filing the quick one would be worse than showing both.
+        if (refineTargetRef.current) {
+          refineRun(refineTargetRef.current, {
+            overall: r.overall_score,
+            pitch: r.pitch_score,
+            rhythm: r.rhythm_score,
+          });
+        }
       }
       // Fold the graded take into the server-side student model. Best-effort —
       // signed-out / offline are silent no-ops. Capture cheap context with the
-      // take now; it cannot be reconstructed later.
+      // take now; it cannot be reconstructed later. This one goes even for a take
+      // the screen has moved on from: the student really did play it, and nothing
+      // here depends on which take is in front of them now.
       void recordAnalyzedTake({
         report: r,
         source: "karaoke",
@@ -581,9 +614,12 @@ export function PlayAlong({
         },
       });
     } catch (e) {
-      setReportError(e instanceof Error ? e.message : String(e));
+      // Same rule for the failure: an error from the previous take's request has no
+      // business appearing under the take now on screen.
+      if (takeSeqRef.current === take) setReportError(e instanceof Error ? e.message : String(e));
     } finally {
-      setReportBusy(false);
+      // …and it must not clear a "Analyzing…" that belongs to the newer take's request.
+      if (takeSeqRef.current === take) setReportBusy(false);
     }
   }, [
     live.recordingUrl,
@@ -674,6 +710,16 @@ export function PlayAlong({
   // so the reset button can snap back to it.
   const scoreBpm = timeline ? Math.round(timeline.bpm) : null;
 
+  // Where the full-screen sheet stands: mounted early so it is ready on the beat, kept
+  // for the whole of a run whatever else has arrived, out of the way once the report has
+  // the screen. See `stagePresence`.
+  const stage = stagePresence({
+    hasSheet: Boolean(musicXmlUrl || musicXml),
+    running: active,
+    stageOpen,
+    hasReport: Boolean(fullReport),
+  });
+
   // Tempo trainer: after a finished (non-partial) take, advise the next rung of
   // the slow-down-and-climb loop — cleared climbs, rough drops, close holds.
   const advice =
@@ -742,8 +788,9 @@ export function PlayAlong({
 
           {/* The screen a take is actually played on: the library reader, with the count-in and
               metronome over the page. Mounted as soon as there is a sheet (not on Play) so the
-              engraving is ready on the beat — see `PerformStage`. */}
-          {(musicXmlUrl || musicXml) && !fullReport && (
+              engraving is ready on the beat, and never taken away mid-run — see `stagePresence`
+              for both rules. */}
+          {stage.mounted && (
             <PerformStage
               live={live}
               musicXmlUrl={musicXmlUrl}
@@ -751,7 +798,7 @@ export function PlayAlong({
               title={title}
               subtitle={play?.sliceTag ?? subtitle}
               scoreId={target ? markScoreId(target) : undefined}
-              open={stageOpen || active}
+              open={stage.open}
               onClose={closeStage}
               onPlay={pressPlay}
               canPlay={Boolean(timeline)}
