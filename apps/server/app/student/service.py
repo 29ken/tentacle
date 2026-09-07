@@ -21,6 +21,7 @@ needs.
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, field, replace
 from typing import Callable
@@ -255,8 +256,29 @@ class StudentModelService:
             analyses=[self._analysis_record(a) for a in (analyses or [])],
         )
         store.insert_session(self.conn, session)
-        result = self._apply(session, snapshot=True)
-        self._refresh_hypotheses(user_id)
+        # Commit the RAW SESSION on its own, before any engine runs on it.
+        #
+        # The session log is the append-only source of truth; the skill estimates
+        # are a projection that `rebuild` can re-derive from it at any time. Folding
+        # them in the same transaction inverted that: one engine exception — a
+        # non-numeric field from an older client, a bug in a new extractor — took
+        # the practice record down with the projection, because the request
+        # dependency rolls back on the way out. The student's take was gone, and a
+        # rebuild could not bring it back, since the row it would rebuild from was
+        # never committed. Losing the derived half is recoverable; losing the log
+        # is not.
+        self.conn.commit()
+        try:
+            result = self._apply(session, snapshot=True)
+            self._refresh_hypotheses(user_id)
+        except Exception:  # noqa: BLE001 - the session is already safely stored
+            self.conn.rollback()
+            logging.getLogger("tentacle").exception(
+                "student engines failed on session %s for user %s — the session is "
+                "stored; its projections will be re-derived on the next rebuild",
+                session.id, user_id,
+            )
+            return IngestResult(session=session)
         self.conn.commit()
         return result
 
