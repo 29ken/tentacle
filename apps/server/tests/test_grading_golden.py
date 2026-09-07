@@ -19,6 +19,7 @@ a small tolerance so decode/FP jitter across macOS versions can't flake the lock
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -41,7 +42,36 @@ pytestmark = pytest.mark.skipif(
     reason="needs afconvert (macOS) to decode the .m4a takes",
 )
 
-TAKES = sorted(p.stem for p in _REAL.glob("*.m4a"))
+def _vendored_takes() -> list[str]:
+    """The COMMITTED takes — not every .m4a sitting in the directory.
+
+    The eval set is vendored on purpose (see the module docstring) and the
+    goldens are committed beside it, so the lock is over a fixed set. Globbing
+    the working tree instead made it depend on the machine it ran on: a scratch
+    recording dropped into recording_protocol/real — exactly what that directory
+    is for while tuning the grader — gets parametrized in, finds no golden, and
+    fails the suite with "regenerate the goldens" while nothing about the grader
+    has changed. Ask git which takes are actually part of the eval set, and fall
+    back to the glob only when git cannot answer (a source export with no .git).
+    """
+    try:
+        listed = subprocess.run(
+            ["git", "ls-files", "-z", "--", "*.m4a"],
+            cwd=_REAL,
+            capture_output=True,
+            check=True,
+            text=True,
+            timeout=30,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return sorted(p.stem for p in _REAL.glob("*.m4a"))
+    tracked = sorted(Path(name).stem for name in listed.split("\0") if name)
+    # An empty answer means "not a git checkout", not "the eval set is empty".
+    # Letting it through would quietly reduce the lock to zero cases and pass.
+    return tracked or sorted(p.stem for p in _REAL.glob("*.m4a"))
+
+
+TAKES = _vendored_takes()
 
 EXACT = {"notes", "wrong", "missing", "octave"}
 TOLERANCE = {"max_hz": 10.0, "vib_rate": 0.25}

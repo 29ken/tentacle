@@ -175,6 +175,48 @@ def test_an_imported_score_has_a_note_timeline(client):
     assert client.get("/library/user/nope/notes").status_code == 404
 
 
+def test_an_imported_score_can_be_graded(client):
+    """POST /analyze is the deep report behind "Get full report" and "Score a
+    recording". It resolved a library reference only through `musicxml_path`, which
+    the `user` provider returns None for — so every imported piece 404'd there while
+    play-along and the note timeline worked fine. An import you cannot be graded on
+    is not much of an import, so grading materialises the XML like /notes does."""
+    import io as _io
+    import wave as _wave
+
+    import numpy as np
+
+    auth = register(client)
+    ext = _upload(client, auth).json()["ext_id"]
+
+    # One second of A4 — the fixture score is a single A4, so this is a real take.
+    sr = 22050
+    tone = np.sin(2 * np.pi * 440.0 * np.arange(sr) / sr) * 0.5
+    buf = _io.BytesIO()
+    with _wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes((tone * 32767).astype("<i2").tobytes())
+
+    r = client.post(
+        "/analyze",
+        files={"audio": ("take.wav", _io.BytesIO(buf.getvalue()), "audio/wav")},
+        data={"library_source": "user", "library_id": ext},
+    )
+    assert r.status_code == 200, r.text
+    assert "overall_score" in r.json()
+
+    # A reference that really is missing must still 404 — the fallback must not
+    # turn "no such score" into a 500 or an empty grade.
+    r = client.post(
+        "/analyze",
+        files={"audio": ("take.wav", _io.BytesIO(buf.getvalue()), "audio/wav")},
+        data={"library_source": "user", "library_id": "nope"},
+    )
+    assert r.status_code == 404
+
+
 def test_import_requires_sign_in(client):
     assert _upload(client, {}).status_code == 401
 

@@ -130,6 +130,8 @@ _check_score_payload = scorefile.check_score_payload
 # 80 MB lesson recording).
 MAX_BODY_MB = int(os.environ.get("TENTACLE_MAX_BODY_MB", "100"))
 _BODY_SLACK_MB = 1  # multipart boundaries + form fields
+# Ceiling for the unauthenticated analytics ingest — see _body_limit_for.
+ANALYTICS_BODY_BYTES = int(os.environ.get("TENTACLE_ANALYTICS_BODY_BYTES", str(1024 * 1024)))
 
 
 def _body_limit_for(path: str) -> int:
@@ -145,6 +147,23 @@ def _body_limit_for(path: str) -> int:
         # the expensive part — so a chunked session body rode the 100 MB global
         # ceiling and was parsed in full first. This cuts it off as it streams.
         return MAX_SESSION_BYTES + _BODY_SLACK_MB * 1024 * 1024
+    elif route == "/community/notifications/read":
+        # The inbox holds at most NOTIFICATIONS_MAX_PER_PAGE rows a client can mark,
+        # so the body is a short list of integers. The model caps its length, but
+        # only after FastAPI has parsed the JSON — which is the expensive half, and
+        # rode the 100 MB global ceiling. 256 KB is thousands of ids.
+        return 256 * 1024
+    elif route == "/analytics/events":
+        # Same shape as /student/sessions, and worse placed: this route is
+        # UNAUTHENTICATED. Its own guards — MAX_BATCH (100 events) and the per-IP
+        # budget — both live inside the handler, so FastAPI has already parsed the
+        # whole body into Python objects before either can refuse it, and the
+        # global ceiling let that body be 100 MB. A real batch is kilobytes: 100
+        # events whose every scalar field is length-capped (name 64, session 64,
+        # platform 32, version 32, timestamp 40) plus props that _safe_props
+        # flattens and truncates anyway. 1 MB is ~10 KB per event — far more than
+        # the client can legitimately send, and a hundredth of what it could before.
+        return ANALYTICS_BODY_BYTES
     else:
         mb = MAX_BODY_MB
     return mb * 1024 * 1024
@@ -630,10 +649,31 @@ def _analyze_impl(
             provider = get_provider(library_source)
             if provider is None:
                 raise HTTPException(404, f"unknown library source '{library_source}'")
-            lib_path = provider.musicxml_path(f"{library_source}:{library_id}")
-            if lib_path is None:
-                raise HTTPException(404, "library score not found")
-            score_path = str(lib_path)
+            uid = f"{library_source}:{library_id}"
+            lib_path = provider.musicxml_path(uid)
+            if lib_path is not None:
+                score_path = str(lib_path)
+            else:
+                # A provider whose scores are not files. User imports live in
+                # Postgres (providers/user.py returns None here), so every one of
+                # them 404'd — meaning no imported piece could ever be given a deep
+                # report, which is the whole point of importing one. GET
+                # /library/{source}/{ext_id}/notes hit this exact wall and fixed it
+                # the same way; grading has to match, or play-along works on an
+                # import while "Get full report" on the same take does not.
+                #
+                # Materialise into temp_score_path rather than a local temp: the
+                # finally below already owns that name for cleanup AND drops the
+                # parse memo for it, which matters because the path is unique per
+                # request and would otherwise pin a whole Score for the process's life.
+                try:
+                    xml = provider.musicxml(uid)
+                except FileNotFoundError:
+                    raise HTTPException(404, "library score not found")
+                fd, temp_score_path = tempfile.mkstemp(suffix=".musicxml")
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(xml)
+                score_path = temp_score_path
         elif score is not None:
             score_data = _read_upload(score, MAX_SCORE_MB, "score")
             _check_score_payload(score_data)

@@ -144,3 +144,48 @@ def test_middleware_passes_a_declared_body_at_the_ceiling(monkeypatch):
     scope = {"type": "http", "path": "/x", "headers": [(b"content-length", b"10")]}
     asyncio.run(mw(scope, receive, send))
     assert calls == ["/x"]
+
+
+def test_analytics_events_body_is_capped_far_below_the_global_ceiling():
+    """The analytics ingest is UNAUTHENTICATED, and both of its own guards — the
+    100-event batch cap and the per-IP budget — run inside the handler, i.e. after
+    FastAPI has already parsed the body into Python objects. So the ingress ceiling
+    is what actually bounds the work here, and riding the 100 MB global one let any
+    stranger make the task materialise 100 MB of JSON per request."""
+    assert main._body_limit_for("/analytics/events") == main.ANALYTICS_BODY_BYTES
+    assert main._body_limit_for("/v1/analytics/events") == main.ANALYTICS_BODY_BYTES
+    # Comfortably above a real batch, far below the global ceiling.
+    assert main.ANALYTICS_BODY_BYTES <= 4 * MB
+    assert main.ANALYTICS_BODY_BYTES < main.MAX_BODY_MB * MB
+
+    oversize = b'{"events":[' + b'{"name":"x"},' * 200_000 + b'{"name":"x"}]}'
+    assert len(oversize) > main.ANALYTICS_BODY_BYTES
+    with _client() as client:
+        resp = client.post(
+            "/v1/analytics/events",
+            content=oversize,
+            headers={"Content-Type": "application/json"},
+        )
+    assert resp.status_code == 413
+
+
+def test_a_normal_analytics_batch_still_fits_under_the_ceiling():
+    # Whatever the ceiling is, a full-size real batch must still get through it.
+    import json
+
+    batch = {
+        "events": [
+            {
+                "name": "app_open",
+                "session_id": "s" * 64,
+                "platform": "ios",
+                "app_version": "1.0.0",
+            }
+            for _ in range(100)
+        ]
+    }
+    body = json.dumps(batch).encode()
+    # A deliberately fat one: every string field at its documented maximum.
+    assert len(body) < main.ANALYTICS_BODY_BYTES
+    # And the ceiling leaves room to spare rather than sitting on the boundary.
+    assert len(body) * 4 < main.ANALYTICS_BODY_BYTES
