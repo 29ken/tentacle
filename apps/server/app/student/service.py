@@ -186,6 +186,10 @@ class StudentModelService:
     def sessions(self, user_id: int, limit: int = 20, before: str | None = None) -> list[PracticeSession]:
         return store.list_sessions(self.conn, user_id, limit=limit, before=before)
 
+    def probe_sessions(self, user_id: int) -> list[PracticeSession]:
+        """The diagnostic-probe sessions, from the whole log — see store."""
+        return store.probe_tagged_sessions(self.conn, user_id)
+
     def diagnose(self, user_id: int) -> Diagnosis:
         model = self.get_model(user_id)
         recent = store.list_sessions(self.conn, user_id, limit=10)

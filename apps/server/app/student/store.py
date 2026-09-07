@@ -241,6 +241,33 @@ def list_sessions(
     return [PracticeSession.from_dict(json.loads(r["payload"])) for r in rows]
 
 
+def probe_tagged_sessions(
+    conn: db_pg.Conn, user_id: int, limit: int = 500
+) -> list[PracticeSession]:
+    """Every session carrying a ``metadata.diagnostic_probe`` tag, from the WHOLE log.
+
+    Diagnostic completion cannot be read off a page of recent sessions. It used to be:
+    ``/student/diagnostic`` asked for the newest 50 and scanned those for probe tags.
+    A student who finishes the placement probes and then simply keeps practising posts
+    a session per graded take, per studio session and per bow warm-up, so after a
+    couple of weeks the three probe sessions fall out of that window — completion
+    reverts to zero and onboarding starts asking them to sit the placement test again,
+    for ever, with their answers still in the database the whole time.
+
+    Matched with LIKE on the serialized payload rather than a JSON operator so the
+    query is the same on sqlite and Postgres; the tag is then re-checked properly
+    after parsing, so a payload that merely contains the word cannot fake a probe.
+    Ordered oldest-first because the probes are an onboarding act, and bounded so a
+    user who posts many sessions mentioning the tag can't turn this into a full scan.
+    """
+    rows = conn.execute(
+        "SELECT payload FROM student_sessions WHERE user_id = ? "
+        "AND payload LIKE '%\"diagnostic_probe\"%' ORDER BY started_at ASC LIMIT ?",
+        (user_id, max(1, min(int(limit), 1000))),
+    ).fetchall()
+    return [PracticeSession.from_dict(json.loads(r["payload"])) for r in rows]
+
+
 def session_count(conn: db_pg.Conn, user_id: int) -> int:
     """How many sessions this account has logged (the per-user cap's input)."""
     return conn.execute(

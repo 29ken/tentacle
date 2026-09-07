@@ -1196,3 +1196,46 @@ def test_the_session_log_is_capped_per_account(client, monkeypatch):
     assert client.delete("/student/data", headers=auth).status_code == 200
     assert client.post("/student/sessions", headers=auth,
                        json=session_body()).status_code == 201
+
+
+def test_diagnostic_completion_survives_ordinary_practice(client):
+    """Completion is a fact about the whole log, not about recent sessions.
+
+    It used to be read off the newest 50 sessions. A student who sits the placement
+    probes and then just practises posts a session per graded take, per studio
+    session and per bow warm-up — so within a couple of weeks the probe sessions fall
+    out of that window, completion reverts to zero, and onboarding asks them to sit
+    the placement test again while their answers are still in the database.
+    """
+    auth = register(client, "placed")
+    core = client.get("/student/diagnostic", headers=auth).json()["core_probe_ids"]
+    assert core, "the core sequence should not be empty"
+
+    for i, probe in enumerate(core):
+        assert client.post(
+            "/student/sessions",
+            headers=auth,
+            json=session_body(
+                started_at=f"2026-06-01T{i:02d}:00:00.000Z",
+                metadata={"diagnostic_probe": probe},
+            ),
+        ).status_code == 201
+
+    done = client.get("/student/diagnostic", headers=auth).json()
+    assert sorted(done["completed_probe_ids"]) == sorted(core)
+    assert done["is_complete"] is True
+
+    # Now practise. Sixty ordinary sessions, none of them probes — comfortably more
+    # than the 50-row page completion used to be derived from.
+    for day in range(60):
+        assert client.post(
+            "/student/sessions",
+            headers=auth,
+            json=session_body(started_at=f"2026-07-{day % 28 + 1:02d}T12:{day:02d}:00.000Z"),
+        ).status_code == 201
+
+    still = client.get("/student/diagnostic", headers=auth).json()
+    assert sorted(still["completed_probe_ids"]) == sorted(core), (
+        "practising must not un-complete the placement probes"
+    )
+    assert still["is_complete"] is True
