@@ -127,7 +127,14 @@ def call_llm(label: str, attempts: list[Attempt], *, logger: logging.Logger = lo
             logger.warning(
                 "llm error label=%s provider=%s model=%s attempt=%d/%d latency_ms=%.0f "
                 "fallback=%s err=%s",
-                label, a.provider, a.model, i + 1, len(attempts), dt_ms, has_next, e,
+                # describe_cause, not the raw exception: the log is an egress too.
+                # _redact exists because a provider error echoes the failing request
+                # and Google puts the API key in the query string — and the key that
+                # would land here comes from SSM, while CloudWatch is readable by far
+                # more principals than that parameter is. Same call also bounds the
+                # line, since a provider error body can run to kilobytes.
+                label, a.provider, a.model, i + 1, len(attempts), dt_ms, has_next,
+                describe_cause(e),
             )
             last = e
     cause = describe_cause(last)

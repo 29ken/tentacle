@@ -123,6 +123,65 @@ def test_a_block_silences_the_notification(client):
     assert inbox(client, b_auth)["notifications"] == []
 
 
+def test_a_failing_notification_does_not_undo_the_act_that_caused_it(client, monkeypatch):
+    """notify() runs on the CALLER's connection, inside the caller's transaction.
+
+    On Postgres a failed statement aborts that whole transaction — every later
+    statement errors and the request dependency's commit() is executed as a
+    ROLLBACK, without raising. So swallowing the exception here did not protect the
+    user's work; it hid the fact that the comment they actually wrote was thrown
+    away along with the notification. The writes are in a SAVEPOINT now, which is
+    what makes the "best effort" claim true.
+    """
+    a_auth, _ = register(client, "anna")
+    b_auth, _ = register(client, "bruno")
+    post_id = make_post(client, a_auth)
+
+    # The failure has to be a DATABASE error, not a Python one: only a failed
+    # statement puts Postgres into the aborted-transaction state that turns the
+    # caller's commit into a rollback. (A plain RuntimeError here passes with or
+    # without the savepoint — it proves nothing.)
+    import app.community.notifications as notif
+
+    def boom(conn, _user_id):
+        conn.execute("SELECT 1 FROM a_table_that_does_not_exist")
+
+    monkeypatch.setattr(notif, "_trim", boom)
+
+    r = client.post(
+        f"/community/posts/{post_id}/comments", json={"text": "lovely tone"}, headers=b_auth
+    )
+    assert r.status_code == 200, r.text
+
+    # The comment — the thing the user actually did — is still there.
+    comments = client.get(f"/community/posts/{post_id}/comments", headers=a_auth).json()
+    texts = [c["text"] for c in comments.get("comments", comments)]
+    assert "lovely tone" in texts
+
+
+def test_blocking_also_hides_what_is_already_in_the_inbox(client):
+    """The write-time block does nothing about rows that arrived BEFORE the block,
+    and a notification carries the actor's name, avatar and up to 140 characters of
+    what they wrote — with no endpoint to delete one. So blocking somebody has to
+    take their existing rows out of the bell too, badge included: filtering only the
+    list would leave an unread count that nothing on screen can clear."""
+    a_auth, _ = register(client, "anna")
+    b_auth, _ = register(client, "bruno")
+
+    # Anna follows Bruno first — the notification lands while they are on good terms.
+    client.put("/community/users/bruno/follow", headers=a_auth)
+    before = inbox(client, b_auth)
+    assert [n["kind"] for n in before["notifications"]] == ["follow"]
+    assert before["unread"] == 1
+
+    # Bruno blocks Anna. Her row must go, and the badge with it.
+    assert client.put("/community/users/anna/block", headers=b_auth).status_code in (200, 204)
+    after = inbox(client, b_auth)
+    assert after["notifications"] == []
+    assert after["unread"] == 0
+    assert client.get("/community/notifications/unread", headers=b_auth).json()["unread"] == 0
+
+
 # --- Feed events ---------------------------------------------------------------
 
 def test_like_and_comment_notify_the_poster(client):

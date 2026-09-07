@@ -52,6 +52,18 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
+    <!-- Camera: the sheet-music scanner's viewfinder. It opens the camera with
+         getUserMedia inside the WebView rather than through a native plugin (see
+         library/scan/CameraStage.tsx, which explains that choice) — and Android
+         gates WebView video capture on the APP holding CAMERA. @capacitor/camera
+         contributes only <queries> to the merged manifest, no permission, so
+         nothing else supplies this: without it getUserMedia({video}) is refused
+         and the scanner can never open on Android.
+         required="false" for the same reason as the microphone above — a device
+         without a camera should still be able to install and use everything else. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+
     <!-- Local practice reminders (daily + streak-rescue). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />

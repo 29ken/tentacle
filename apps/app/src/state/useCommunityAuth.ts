@@ -229,8 +229,29 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     void import("./firebaseAuth.ts").then((m) => m.firebaseSignOut());
     // Back to the anonymous scope, then erase this account's on-device copy so a
     // signed-out account leaves nothing a recycled username could inherit on a
-    // shared device. The server backup restores it on the next sign-in (see
-    // usePracticeSync), so no real data is lost.
+    // shared device.
+    //
+    // This USED to say "the server backup restores it on the next sign-in, so no
+    // real data is lost". That is not true, and the three places it is untrue are
+    // the ones worth knowing about before changing anything here:
+    //
+    //   - LESSONS have no server copy at all. /lessons/process is a transcription
+    //     job, not storage; there is no list or restore endpoint. Signing out
+    //     destroys every transcript, summary and recording outright.
+    //   - The PRACTICE ARCHIVE is uncapped on device but the backup is capped at
+    //     200 runs / 50 details (see state/runArchive.ts, which says so itself).
+    //     Everything past the cap is gone with nothing to recover from.
+    //   - An UNSYNCED session is cancelled, not flushed: the push is debounced
+    //     2500 ms from an effect keyed on the token, so setting token: null tears
+    //     the effect down and its cleanup clears the timer. A session practised
+    //     offline is purged before it was ever uploaded.
+    //
+    // Whether the purge should be narrowed, or gated on an unsynced check the way
+    // library/annot/markPending.ts gates the annotation purge, is a product call
+    // about shared devices — not something to change quietly here. Note also that
+    // a flush on this path cannot simply call pushSnapshot: its 409 branch calls
+    // applySnapshot, which would write this account's data back into the stores
+    // the next person is about to use.
     accountScope.switchTo(null);
     accountScope.clearAccount(username);
     // The in-memory resource cache is NOT account-scoped ("community:classrooms",

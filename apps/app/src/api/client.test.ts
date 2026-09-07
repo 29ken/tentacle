@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import {
+  apiBaseUrl,
   authToken,
+  defaultApiBaseUrl,
   guardCleartext,
   isAllowedApiBase,
   isCleartextBase,
@@ -113,6 +115,36 @@ function memStorage(): Storage {
   };
 }
 
+describe("apiBaseUrl — the allowlist is enforced on READ, not just on save", () => {
+  beforeEach(() => {
+    vi.stubGlobal("localStorage", memStorage());
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("ignores and clears a base URL an older build persisted", () => {
+    // The Settings save path started checking the allowlist long after the setting
+    // shipped, so a hostile base someone was talked into pasting into an older build
+    // is still in storage after the app updates — and every request, bearer token
+    // included, would keep going to it. Written straight to storage here because
+    // that is exactly how it got there: not through today's setter.
+    localStorage.setItem("tentacle.apiBase", "https://api.jointentacle.attacker.example/v1");
+    expect(apiBaseUrl()).toBe(defaultApiBaseUrl());
+    expect(localStorage.getItem("tentacle.apiBase")).toBeNull();
+  });
+
+  it("still honours an allowlisted override", () => {
+    setApiBaseUrl("https://staging.jointentacle.com/v1");
+    expect(apiBaseUrl()).toBe("https://staging.jointentacle.com/v1");
+  });
+
+  it("refuses to store one off the allowlist in the first place", () => {
+    setApiBaseUrl("https://evil.example/v1");
+    expect(apiBaseUrl()).toBe(defaultApiBaseUrl());
+  });
+});
+
 describe("guardCleartext / authToken — the credential boundary", () => {
   beforeEach(() => {
     vi.stubGlobal("localStorage", memStorage());
@@ -132,13 +164,13 @@ describe("guardCleartext / authToken — the credential boundary", () => {
   });
 
   it("refuses a remote http base in a production build", () => {
-    setApiBaseUrl("http://203.0.113.7:8000");
+    setApiBaseUrl("http://api.jointentacle.com");
     vi.stubEnv("PROD", true);
     expect(() => guardCleartext()).toThrow(/unencrypted/);
   });
 
   it("only warns in dev (the local-dev escape hatch), and only once", () => {
-    setApiBaseUrl("http://203.0.113.7:8000");
+    setApiBaseUrl("http://api.jointentacle.com");
     vi.stubEnv("PROD", false);
     expect(() => guardCleartext()).not.toThrow();
     guardCleartext();
@@ -147,12 +179,12 @@ describe("guardCleartext / authToken — the credential boundary", () => {
 
   it("authToken hands back the stored token, and runs the guard only when there is one", async () => {
     vi.stubEnv("PROD", true);
-    setApiBaseUrl("http://203.0.113.7:8000");
+    setApiBaseUrl("http://api.jointentacle.com");
     // Signed out: nothing to leak, nothing to refuse — a public read must still work.
     await expect(authToken()).resolves.toBeNull();
     localStorage.setItem("tentacle.token", "secret");
     await expect(authToken()).rejects.toThrow(/unencrypted/);
-    setApiBaseUrl("https://api.example.test/v1");
+    setApiBaseUrl("https://api.jointentacle.com/v1");
     await expect(authToken()).resolves.toBe("secret");
   });
 });

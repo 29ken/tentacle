@@ -2502,6 +2502,38 @@ def _take(client, cid, aid, auth, score=82.0, audio=b"fake-take-bytes", mime="au
     )
 
 
+def test_two_ungraded_takes_do_not_break_the_teachers_roster(client):
+    """`score` is nullable on purpose — NULL means "turned in, not yet marked" — so
+    the roster's best-of aggregate must skip the Nones. It used to be
+    `max(scores, default=None)`, which raises TypeError on two Nones; because that
+    happens while building one student's row it aborted the whole handler, so a
+    single student with two unmarked takes 500'd the entire roster for the teacher
+    and kept 500ing it until somebody graded them."""
+    auth_t, _ = register(client, "teacher_nn", role="teacher")
+    auth_s, _ = register(client, "student_nn", role="student")
+    auth_s2, _ = register(client, "student_nn2", role="student")
+    cls = _make_class(client, auth_t)
+    cid = cls["id"]
+    for auth, name in ((auth_s, "student_nn"), (auth_s2, "student_nn2")):
+        _join(client, auth, cls["code"])
+        _approve(client, auth_t, cid, name)
+    aid = _recording_assignment(client, auth_t, cid)
+
+    # Two takes with no grade at all — the recital-piece shape.
+    assert _take(client, cid, aid, auth_s, score=None).status_code == 200
+    assert _take(client, cid, aid, auth_s, score=None).status_code == 200
+    # …and a classmate who did get a grade, to prove the whole roster survives.
+    assert _take(client, cid, aid, auth_s2, score=91.0).status_code == 200
+
+    r = client.get(f"/community/classrooms/{cid}/assignments/{aid}/progress", headers=auth_t)
+    assert r.status_code == 200, r.text
+    rows = {row["user"]["username"]: row for row in r.json()["students"]}
+    assert rows["student_nn"]["submitted"] is True
+    assert rows["student_nn"]["submitted_best"] is None      # nothing marked yet
+    assert len(rows["student_nn"]["submissions"]) == 2
+    assert rows["student_nn2"]["submitted_best"] == 91.0     # the graded one is unaffected
+
+
 def test_turning_in_a_take_stores_recording_with_its_grade(client):
     """The turn-in: one request carries the recording AND the score it earned, so
     the teacher's roster names who got what and can play back the take itself."""

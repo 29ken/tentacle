@@ -320,7 +320,11 @@ def get_diagnostic(user=Depends(current_user), svc: StudentModelService = Depend
     The client renders each probe with its scale/double-stop generators, grades it, and
     POSTs it as a session tagged metadata.diagnostic_probe; skills seed via the normal
     ingest. See student/diagnostic.py. A precise LEVEL comes later from an adaptive pass."""
-    sessions = svc.sessions(user["id"], limit=50)
+    # Completion is answered from the probe-tagged sessions in the WHOLE log, not a
+    # page of recent ones: a student who finishes the probes and then keeps practising
+    # pushes them out of any recency window within a couple of weeks, and the banner
+    # would ask them to sit the placement test again with their answers still on file.
+    sessions = svc.probe_sessions(user["id"])
     return {
         "probes": diagnostic.probes(),
         "core_probe_ids": diagnostic.core_probe_ids(),

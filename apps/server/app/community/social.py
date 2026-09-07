@@ -65,6 +65,18 @@ def follow(
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     target = _user_or_404(conn, username)
+    # The age gate has to hold at the TARGET too, not just the actor. Search and the
+    # boards already filter to consent_status = 'granted' precisely so an under-13
+    # awaiting parental consent is not a discoverable, followable public profile —
+    # but following one was never refused, and a follow is louder than a listing: it
+    # creates an edge, writes a notification, sends the child a push from a stranger,
+    # and republishes them in the follower's public /following list. Same 404 as an
+    # unknown handle, so this does not become an oracle for which children exist.
+    if target["consent_status"] != "granted":
+        # Byte-identical to _user_or_404's message, deliberately: a distinguishable
+        # refusal would answer "does a child with this handle exist?" for anyone
+        # willing to guess handles, which is the question this is here to refuse.
+        raise HTTPException(status_code=404, detail=f"no user '{username}'")
     if target["id"] == user["id"]:
         raise HTTPException(status_code=400, detail="you can't follow yourself")
     if _is_blocked(conn, user["id"], target["id"]):
@@ -312,10 +324,18 @@ def followers(
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     target = _user_or_404(conn, username)
+    # Same two filters search_users and the boards apply, for the same reason: these
+    # lists are walkable (seed a handle from the leaderboard, then follow the graph
+    # breadth-first), so without them they are a directory of every account —
+    # including the 'pending' under-13s that search deliberately leaves out — and of
+    # people the viewer has blocked.
+    blocked, blocked_args = _block_exclude("u.id", user["id"] if user is not None else None)
     rows = conn.execute(
         f"SELECT u.*{_USER_STATS_COLS} FROM follows f JOIN users u ON u.id = f.follower_id "  # noqa: S608
-        "WHERE f.followee_id = ? ORDER BY f.created_at DESC LIMIT ? OFFSET ?",
-        (target["id"], per_page, (page - 1) * per_page),
+        "WHERE f.followee_id = ? AND u.consent_status = 'granted'"
+        + blocked
+        + " ORDER BY f.created_at DESC LIMIT ? OFFSET ?",
+        (target["id"], *blocked_args, per_page, (page - 1) * per_page),
     ).fetchall()
     return {"users": _profiles_payload(conn, rows, user), "page": page}
 
@@ -329,9 +349,13 @@ def following(
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     target = _user_or_404(conn, username)
+    # See followers() above — the same two filters, for the same reason.
+    blocked, blocked_args = _block_exclude("u.id", user["id"] if user is not None else None)
     rows = conn.execute(
         f"SELECT u.*{_USER_STATS_COLS} FROM follows f JOIN users u ON u.id = f.followee_id "  # noqa: S608
-        "WHERE f.follower_id = ? ORDER BY f.created_at DESC LIMIT ? OFFSET ?",
-        (target["id"], per_page, (page - 1) * per_page),
+        "WHERE f.follower_id = ? AND u.consent_status = 'granted'"
+        + blocked
+        + " ORDER BY f.created_at DESC LIMIT ? OFFSET ?",
+        (target["id"], *blocked_args, per_page, (page - 1) * per_page),
     ).fetchall()
     return {"users": _profiles_payload(conn, rows, user), "page": page}

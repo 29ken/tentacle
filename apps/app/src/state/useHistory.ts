@@ -231,9 +231,16 @@ accountScope.register({
   // already switched to the signing-in account by the time this runs.
   discardAnon: () => void clearArchive(ANON_OWNER),
   // Sign-out. Same reasoning, the other way round: the scope is anonymous again by
-  // now, so the account whose archive must go is passed by name. The server backup
-  // restores it on the next sign-in, so nothing is lost — while a shared device is
-  // left with none of it.
+  // now, so the account whose archive must go is passed by name — and a shared
+  // device is left with none of it.
+  //
+  // What this used to claim, and must not: that "the server backup restores it on
+  // the next sign-in, so nothing is lost". The backup is capped at 200 runs and 50
+  // details, and runArchive.ts exists precisely BECAUSE the archive is uncapped and
+  // the backup is not. Everything past the cap — older takes, their per-note detail
+  // and the piece bests computed from them — is destroyed here with nothing to
+  // recover it from. The rows are already addressed by [_owner, id], so the next
+  // signer-in cannot read them either way; the purge buys deletion, not isolation.
   clearAccount: (username) => void clearArchive(username),
   // A username change. The rows are keyed by owner NAME, so without this they are
   // orphaned under the old one: unreadable, and unerasable by both the sign-out

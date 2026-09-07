@@ -650,6 +650,49 @@ def test_a_future_watermark_does_not_freeze_the_streak_for_ever():
     assert upd.update(model, day2).stats.current_streak_days == 2
 
 
+def test_a_back_dated_session_does_not_reset_the_streak():
+    """The client posts stamps out of order, and it is not a bug on its side: a
+    studio session is posted when it ENDS, carrying the time it STARTED. Practise
+    across midnight and Tuesday's take arrives first, Monday's studio session after
+    it — a negative gap. Something that already happened cannot end a streak, but
+    `gap == 1 else 1` reset it to 1 on exactly the night someone practised hardest."""
+    upd = BaselineUpdater()
+    model = StudentModel(user_id=1)
+
+    # Two consecutive days, in order: streak 2.
+    for day, sid in (("2026-07-01", "s1"), ("2026-07-02", "s2")):
+        ses = PracticeSession(id=sid, user_id=1, duration_minutes=20.0, source="karaoke",
+                              started_at=f"{day}T23:40:00.000Z")
+        model.stats = upd.update(model, ses).stats
+    assert model.stats.current_streak_days == 2
+    watermark = model.stats.last_session_at
+
+    # Now the studio session that STARTED on the 1st arrives late.
+    late = PracticeSession(id="s3", user_id=1, duration_minutes=30.0, source="studio",
+                           started_at="2026-07-01T22:00:00.000Z")
+    stats = upd.update(model, late).stats
+    assert stats.current_streak_days == 2, "a session that predates the watermark ended the streak"
+    assert stats.last_session_at == watermark, "the watermark moved backwards"
+    # It still counts as practice.
+    assert stats.sessions_count == 3
+    assert stats.total_minutes == 70.0
+
+
+def test_a_real_missed_day_still_breaks_the_streak():
+    """The guard above must not swallow the genuine case."""
+    upd = BaselineUpdater()
+    model = StudentModel(user_id=1)
+    for day, sid in (("2026-07-01", "s1"), ("2026-07-02", "s2")):
+        ses = PracticeSession(id=sid, user_id=1, duration_minutes=20.0, source="karaoke",
+                              started_at=f"{day}T10:00:00.000Z")
+        model.stats = upd.update(model, ses).stats
+    assert model.stats.current_streak_days == 2
+
+    gap = PracticeSession(id="s3", user_id=1, duration_minutes=20.0, source="karaoke",
+                          started_at="2026-07-05T10:00:00.000Z")
+    assert upd.update(model, gap).stats.current_streak_days == 1
+
+
 def test_a_future_started_at_is_refused_at_the_door():
     """Format was checked, range was not — and a future stamp is stored verbatim
     and then read for ever, freezing the streak and the trend with no way back
@@ -1196,3 +1239,70 @@ def test_the_session_log_is_capped_per_account(client, monkeypatch):
     assert client.delete("/student/data", headers=auth).status_code == 200
     assert client.post("/student/sessions", headers=auth,
                        json=session_body()).status_code == 201
+
+
+def test_diagnostic_completion_survives_ordinary_practice(client):
+    """Completion is a fact about the whole log, not about recent sessions.
+
+    It used to be read off the newest 50 sessions. A student who sits the placement
+    probes and then just practises posts a session per graded take, per studio
+    session and per bow warm-up — so within a couple of weeks the probe sessions fall
+    out of that window, completion reverts to zero, and onboarding asks them to sit
+    the placement test again while their answers are still in the database.
+    """
+    auth = register(client, "placed")
+    core = client.get("/student/diagnostic", headers=auth).json()["core_probe_ids"]
+    assert core, "the core sequence should not be empty"
+
+    for i, probe in enumerate(core):
+        assert client.post(
+            "/student/sessions",
+            headers=auth,
+            json=session_body(
+                started_at=f"2026-06-01T{i:02d}:00:00.000Z",
+                metadata={"diagnostic_probe": probe},
+            ),
+        ).status_code == 201
+
+    done = client.get("/student/diagnostic", headers=auth).json()
+    assert sorted(done["completed_probe_ids"]) == sorted(core)
+    assert done["is_complete"] is True
+
+    # Now practise. Sixty ordinary sessions, none of them probes — comfortably more
+    # than the 50-row page completion used to be derived from.
+    for day in range(60):
+        assert client.post(
+            "/student/sessions",
+            headers=auth,
+            json=session_body(started_at=f"2026-07-{day % 28 + 1:02d}T12:{day:02d}:00.000Z"),
+        ).status_code == 201
+
+    still = client.get("/student/diagnostic", headers=auth).json()
+    assert sorted(still["completed_probe_ids"]) == sorted(core), (
+        "practising must not un-complete the placement probes"
+    )
+    assert still["is_complete"] is True
+
+
+def test_an_engine_failure_does_not_destroy_the_practice_record(client, monkeypatch):
+    """The session log is the append-only source of truth; the skill estimates are a
+    projection `rebuild` can re-derive from it. Folding both in one transaction
+    inverted that — one engine exception took the student's take down with the
+    projection, because the request dependency rolls back on the way out, and a
+    rebuild could not recover it because the row was never committed."""
+    from app.student import service as svc_mod
+
+    auth = register(client, "enginefail")
+
+    def boom(self, *a, **k):
+        raise RuntimeError("a new extractor blew up on this take")
+
+    monkeypatch.setattr(svc_mod.StudentModelService, "_apply", boom)
+
+    r = client.post("/student/sessions", headers=auth, json=session_body(minutes=25.0))
+    assert r.status_code == 201, r.text
+
+    # The take survived, even though nothing was derived from it.
+    sessions = client.get("/student/sessions", headers=auth).json()["sessions"]
+    assert len(sessions) == 1
+    assert sessions[0]["duration_minutes"] == 25.0

@@ -21,6 +21,7 @@ needs.
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, field, replace
 from typing import Callable
@@ -186,6 +187,10 @@ class StudentModelService:
     def sessions(self, user_id: int, limit: int = 20, before: str | None = None) -> list[PracticeSession]:
         return store.list_sessions(self.conn, user_id, limit=limit, before=before)
 
+    def probe_sessions(self, user_id: int) -> list[PracticeSession]:
+        """The diagnostic-probe sessions, from the whole log — see store."""
+        return store.probe_tagged_sessions(self.conn, user_id)
+
     def diagnose(self, user_id: int) -> Diagnosis:
         model = self.get_model(user_id)
         recent = store.list_sessions(self.conn, user_id, limit=10)
@@ -251,8 +256,42 @@ class StudentModelService:
             analyses=[self._analysis_record(a) for a in (analyses or [])],
         )
         store.insert_session(self.conn, session)
-        result = self._apply(session, snapshot=True)
-        self._refresh_hypotheses(user_id)
+        # Commit the RAW SESSION on its own, before any engine runs on it.
+        #
+        # The session log is the append-only source of truth; the skill estimates
+        # are a projection that `rebuild` can re-derive from it at any time. Folding
+        # them in the same transaction inverted that: one engine exception — a
+        # non-numeric field from an older client, a bug in a new extractor — took
+        # the practice record down with the projection, because the request
+        # dependency rolls back on the way out. The student's take was gone, and a
+        # rebuild could not bring it back, since the row it would rebuild from was
+        # never committed. Losing the derived half is recoverable; losing the log
+        # is not.
+        self.conn.commit()
+        try:
+            # Serialize the fold PER USER. Everything below is read-modify-write in
+            # Python — get_model, compute the EWMA, then an unconditional
+            # `ON CONFLICT DO UPDATE SET payload = excluded.payload` with no version
+            # column — so two ingests that overlap both read the same estimates and
+            # the second silently overwrites the first. That is not hypothetical
+            # traffic: finishing a graded take and leaving Studio fire two posts
+            # within the same second, and the account permanently loses one take's
+            # minutes and one take's worth of evidence.
+            #
+            # An xact lock rather than a version column: it needs no schema change
+            # and is released by the commit (or the rollback) below either way. The
+            # key is namespaced so it cannot collide with another subsystem's lock.
+            self.conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", (f"student:{user_id}",))
+            result = self._apply(session, snapshot=True)
+            self._refresh_hypotheses(user_id)
+        except Exception:  # noqa: BLE001 - the session is already safely stored
+            self.conn.rollback()
+            logging.getLogger("tentacle").exception(
+                "student engines failed on session %s for user %s — the session is "
+                "stored; its projections will be re-derived on the next rebuild",
+                session.id, user_id,
+            )
+            return IngestResult(session=session)
         self.conn.commit()
         return result
 

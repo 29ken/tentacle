@@ -92,6 +92,53 @@ def test_a_school_consented_child_is_neither_findable_nor_ranked(client):
         assert client.get("/community/users", params={"q": q}, headers=teacher).json()["users"] == []
 
 
+def test_a_pending_child_cannot_be_followed(client):
+    """Following is louder than being listed: it writes a notification, pushes a
+    stranger's name to the child's phone, and republishes them in the follower's
+    public /following list. Search and the boards already exclude a 'pending'
+    under-13, so the follow edge must be refused too — and with the same 404 as an
+    unknown handle, so this does not become an oracle for which children exist."""
+    teacher = register(client, "director2", birth_year=ADULT, role="teacher")[0]
+    cls = _class(client, teacher)
+    kid_auth, kid = register(client, "kid2", display_name="Kid Two", birth_year=CHILD)
+    assert kid["consent_status"] == "pending"
+    _join_and_approve(client, teacher, cls, kid_auth, "kid2")
+
+    stranger = register(client, "stranger", birth_year=ADULT)[0]
+    r = client.put("/community/users/kid2/follow", headers=stranger)
+    assert r.status_code == 404, r.text
+    # Indistinguishable from a handle that does not exist: the body is exactly what
+    # an unknown handle of the SAME name returns, so nothing in the response reveals
+    # that a child called kid2 is there at all. (The messages each echo the handle
+    # asked for, which is why this compares against that shape rather than against
+    # another handle's reply.)
+    missing = client.put("/community/users/nobody-here/follow", headers=stranger)
+    assert missing.status_code == 404
+    assert r.json() == {"detail": "no user 'kid2'"}
+    assert missing.json() == {"detail": "no user 'nobody-here'"}
+
+    # And nothing was created: the child has no followers, the stranger follows nobody.
+    assert client.get("/community/users/kid2/followers", headers=teacher).json()["users"] == []
+    assert client.get("/community/users/stranger/following", headers=teacher).json()["users"] == []
+
+
+def test_follow_lists_do_not_publish_a_pending_child(client):
+    """Even where an edge already exists — created before this rule, or by a route
+    that predates it — the lists must not hand the child's profile back. They are
+    walkable breadth-first from any handle, which makes them a directory otherwise."""
+    teacher = register(client, "director3", birth_year=ADULT, role="teacher")[0]
+    cls = _class(client, teacher)
+    kid_auth, _ = register(client, "kid3", display_name="Kid Three", birth_year=CHILD)
+    _join_and_approve(client, teacher, cls, kid_auth, "kid3")
+    adult = register(client, "grownup", birth_year=ADULT)[0]
+
+    # The child follows an adult — that direction is not gated, so the edge exists.
+    assert client.put("/community/users/grownup/follow", headers=kid_auth).status_code in (200, 403)
+
+    listed = client.get("/community/users/grownup/followers", headers=teacher).json()["users"]
+    assert "kid3" not in [u["username"] for u in listed]
+
+
 def test_an_adult_is_ranked_as_before(client):
     auth, _ = register(client, "anna", birth_year=ADULT)
     client.put(
@@ -101,3 +148,25 @@ def test_an_adult_is_ranked_as_before(client):
     )
     entries = client.get("/community/leaderboard", headers=auth).json()["entries"]
     assert [(e["username"], e["is_me"]) for e in entries] == [("anna", True)]
+
+
+def test_a_pending_child_cannot_register_a_push_token(client):
+    """A device token is a persistent identifier, which COPPA treats as personal
+    information in its own right — and the client registers one on launch whenever
+    a session token exists, so it took no deliberate act by the child. The route
+    used `current_user`, which only authenticates, while the module's own contract
+    says to use the consent gate on *every* endpoint that persists data
+    attributable to the user."""
+    kid_auth, kid = register(client, "kid_push", birth_year=CHILD)
+    assert kid["consent_status"] == "pending"
+
+    token = "a" * 64
+    r = client.post("/community/push/register", json={"token": token}, headers=kid_auth)
+    assert r.status_code == 403
+    assert r.headers.get("X-Consent-Required") == "parental_consent_required"
+
+    # An adult on the same device registers exactly as before.
+    adult_auth, _ = register(client, "grown_push", birth_year=ADULT)
+    assert client.post(
+        "/community/push/register", json={"token": token}, headers=adult_auth
+    ).status_code == 200

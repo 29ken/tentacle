@@ -7,6 +7,14 @@ Description: >
   by adding this task's security group to the Aurora security group.
 
 Parameters:
+  CloudflaredImage:
+    Type: String
+    Default: cloudflare/cloudflared:latest
+    Description: >
+      The tunnel sidecar image. Pin it to a version tag or a digest when you next
+      have a moment to check what Cloudflare publishes — the API image gets its
+      version discipline from GIT_SHA and this one currently gets none, while
+      being just as Essential to serving traffic.
   VpcId:
     Type: AWS::EC2::VPC::Id
   SubnetIds:
@@ -175,6 +183,20 @@ Resources:
         - Name: api
           Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/tentacle-api:latest'
           Essential: true
+          # Without this, ECS calls a task healthy as long as the process is
+          # running — a wedged uvicorn serves nothing and is never replaced, and
+          # the circuit breaker below has no signal to act on either. Uses python
+          # rather than curl because the slim base image ships neither curl nor
+          # wget. /v1/health is deliberately DB-free (see db.yaml's auto-pause
+          # note), so polling it cannot keep Aurora awake.
+          HealthCheck:
+            Command:
+              - CMD-SHELL
+              - python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/v1/health', timeout=4).status == 200 else 1)"
+            Interval: 30
+            Timeout: 5
+            Retries: 3
+            StartPeriod: 30
           Environment:
             - { Name: PORT, Value: '8000' }
             - { Name: TENTACLE_CORS_ORIGINS, Value: !Ref CorsOrigins }
@@ -212,7 +234,14 @@ Resources:
               awslogs-region: !Ref AWS::Region
               awslogs-stream-prefix: api
         - Name: cloudflared
-          Image: cloudflare/cloudflared:latest
+          # Pinnable without editing this template. The default is still the
+          # floating tag, because choosing a version is a decision that needs a
+          # look at what Cloudflare currently publishes — but the tag matters more
+          # here than it looks: this container is Essential and the service runs
+          # DesiredCount 1 on FARGATE_SPOT, so every reclaim pulls the tag afresh.
+          # An unrelated upstream release therefore reaches production at a moment
+          # AWS picks, not one you do, and if it fails the whole task fails with it.
+          Image: !Ref CloudflaredImage
           Essential: true
           Command: [tunnel, '--no-autoupdate', run]
           Secrets:
@@ -232,6 +261,15 @@ Resources:
       Cluster: !Ref Cluster
       TaskDefinition: !Ref TaskDefinition
       DesiredCount: 1
+      # A bad roll currently stays up: the task definition points at :latest, so
+      # there is nothing to roll back TO by hand, and nothing watching. The circuit
+      # breaker makes ECS itself notice a deployment whose tasks never reach a
+      # steady state and put the previous one back, which is the only rollback this
+      # stack has.
+      DeploymentConfiguration:
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
       CapacityProviderStrategy:
         - CapacityProvider: FARGATE_SPOT   # ~70% off; auto-replaced if reclaimed
           Weight: 1
