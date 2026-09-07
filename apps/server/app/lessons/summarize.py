@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import os
 
-from ..llm import AllProvidersFailed, Attempt, Result, call_llm
+from ..llm import AllProvidersFailed, Attempt, Result, call_llm, describe_cause
 from .glossary import GLOSSARY_HINT
 from .model import LessonSummary, Transcript
 
@@ -263,7 +263,7 @@ def _gemini_summarize(user: str, model: str, max_tokens: int) -> Result:
     except SummaryUnavailable:
         raise                                  # "not configured", not "call failed"
     except Exception as e:  # noqa: BLE001 - SDK/network/timeout → call_llm falls through
-        raise SummaryError(f"summarization failed: {e}") from e
+        raise SummaryError(f"summarization failed: {describe_cause(e)}") from e
     if _gemini_hit_cap(resp):
         raise _truncated(max_tokens)
     um = getattr(resp, "usage_metadata", None)
@@ -298,7 +298,7 @@ def _claude_summarize(user: str, model: str, max_tokens: int) -> Result:
             messages=[{"role": "user", "content": user}],
         )
     except Exception as e:  # noqa: BLE001 - SDK/network/timeout → call_llm falls through
-        raise SummaryError(f"summarization failed: {e}") from e
+        raise SummaryError(f"summarization failed: {describe_cause(e)}") from e
     if getattr(msg, "stop_reason", None) == "max_tokens":
         raise _truncated(max_tokens)
     usage = getattr(msg, "usage", None)

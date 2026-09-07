@@ -145,7 +145,7 @@ def _gladia_transcribe(audio: bytes, filename: str, on_progress=None, languages=
                     on_progress(min(0.95, 1.0 - math.exp(-(time.monotonic() - started) / 45.0)))
                 time.sleep(_POLL_INTERVAL_S)
     except httpx.HTTPError as e:  # network / non-2xx
-        raise TranscriptionError(f"transcription provider error: {e}") from e
+        raise TranscriptionError(f"transcription provider error: {describe_cause(e)}") from e
 
 
 def _speaker_id(raw) -> str:
