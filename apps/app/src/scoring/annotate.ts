@@ -93,6 +93,11 @@ function noteBeat(srcNote: any): number | null {
   }
 }
 
+/** How far a printed pitch may sit from a graded one and still be the same note:
+ *  a quarter tone, wide enough for enharmonic spelling and a tuning reference a few
+ *  cents off concert, narrow enough that a different note never passes. */
+const SAME_PITCH_CENTS = 50;
+
 /**
  * The per-pitch verdict a specific notehead of a double stop / chord wears. The
  * server grades each chord pitch on its own (`chord_notes`) — the lower string can
@@ -109,7 +114,7 @@ export function chordPitchAt(
   const chord = res.chord_notes;
   if (!chord?.length || noteHz == null || !(noteHz > 0)) return null;
   let best: PitchResult | null = null;
-  let bestCents = 50; // must sit within a quarter tone of the printed pitch
+  let bestCents = SAME_PITCH_CENTS; // must sit within a quarter tone of the printed pitch
   for (const p of chord) {
     if (!(p.target_hz > 0)) continue;
     const d = Math.abs(1200 * Math.log2(p.target_hz / noteHz));
@@ -131,6 +136,75 @@ function noteHz(srcNote: any): number | null {
   }
 }
 
+/** Cents between a printed pitch and a graded one, or null when either is unusable. */
+function centsApart(printedHz: number | null, targetHz: number | null | undefined): number | null {
+  if (printedHz == null || !(printedHz > 0) || targetHz == null || !(targetHz > 0)) return null;
+  return Math.abs(1200 * Math.log2(targetHz / printedHz));
+}
+
+/** Is the pitch PRINTED on this notehead one this result actually graded? A chord
+ *  result is checked against every pitch inside it, so both heads of a double stop pass. */
+function gradesThisPitch(res: NoteResult, printedHz: number | null): boolean {
+  const own = centsApart(printedHz, res.target_hz);
+  if (own != null && own <= SAME_PITCH_CENTS) return true;
+  for (const p of res.chord_notes ?? []) {
+    const d = centsApart(printedHz, p.target_hz);
+    if (d != null && d <= SAME_PITCH_CENTS) return true;
+  }
+  return false;
+}
+
+/** May this result be painted onto this notehead? See `makePitchGate`. */
+export type PitchGate = (res: NoteResult, printedHz: number | null) => boolean;
+
+/** Every beat match stands — how the annotator painted before it could tell parts apart. */
+const OPEN_GATE: PitchGate = () => true;
+
+/**
+ * Whether the printed pitch can be used to tell WHOSE notes these are.
+ *
+ * A report grades one part; the sheet it is painted onto is the whole score. On a
+ * violin+piano sonata every beat the violinist played carries piano notes as well, and
+ * matching by beat alone hands those the violinist's verdicts — a pianist's chord painted
+ * red and arrowed "+38¢ sharp" for a note nobody played, on the page the student and their
+ * teacher read the report from. Comparing what is PRINTED against what was GRADED tells the
+ * two apart: the piano is not sounding the pitches the server graded at that beat, so its
+ * heads fall through uncoloured.
+ *
+ * Pitch can only do that while both sides spell it the same way. They normally do — equal
+ * temperament off the same A — but a part written for a transposing instrument, or a take
+ * graded against a tuning reference far from the sheet's, would put every head outside the
+ * window and strip the whole report off the page. So the gate closes only once most of the
+ * graded notes have actually been FOUND on the sheet by pitch; short of that every beat
+ * match stands, exactly as before.
+ */
+export function makePitchGate(osmd: OpenSheetMusicDisplay, notes: NoteResult[]): PitchGate {
+  const sheet: any = (osmd as any).Sheet;
+  if (!sheet?.Instruments) return OPEN_GATE;
+  const lookup = makeBeatLookup(notes);
+  const matched = new Set<NoteResult>(); // results some printed head sits on…
+  const found = new Set<NoteResult>(); //   …and whose own pitch is printed there
+  for (const instrument of sheet.Instruments) {
+    for (const voice of instrument.Voices ?? []) {
+      for (const ve of voice.VoiceEntries ?? []) {
+        for (const note of ve.Notes ?? []) {
+          if (note.isRest?.()) continue;
+          const beat = noteBeat(note);
+          if (beat == null) continue;
+          const res = lookup(beat);
+          if (!res) continue;
+          matched.add(res);
+          if (gradesThisPitch(res, noteHz(note))) found.add(res);
+        }
+      }
+    }
+  }
+  // Half is a wide margin in both directions: the graded part answers for very nearly
+  // every one of its own notes, and a sheet that spells pitch differently for none.
+  if (matched.size === 0 || found.size * 2 < matched.size) return OPEN_GATE;
+  return (res, printedHz) => printedHz == null || gradesThisPitch(res, printedHz);
+}
+
 // --- Painting ----------------------------------------------------------------
 
 /**
@@ -140,6 +214,7 @@ function noteHz(srcNote: any): number | null {
  */
 export function colorNotes(osmd: OpenSheetMusicDisplay, notes: NoteResult[]): void {
   const lookup = makeBeatLookup(notes);
+  const gate = makePitchGate(osmd, notes);
   const colors = pitchColors();
   const sheet: any = (osmd as any).Sheet;
   if (!sheet?.Instruments) return;
@@ -153,10 +228,14 @@ export function colorNotes(osmd: OpenSheetMusicDisplay, notes: NoteResult[]): vo
           if (beat == null) continue;
           const res = lookup(beat);
           if (!res) continue;
+          // Another part's notehead can share this beat without being this result's
+          // note — leave it alone, colour and stem alike (see `makePitchGate`).
+          const hz = noteHz(note);
+          if (!gate(res, hz)) continue;
           entryRes = entryRes ?? res;
           // A double stop is graded per pitch — paint THIS head's own verdict,
           // not the chord roll-up (fall back to it when the head can't be matched).
-          const grade = chordPitchAt(res, noteHz(note))?.grade ?? res.grade;
+          const grade = chordPitchAt(res, hz)?.grade ?? res.grade;
           note.NoteheadColor = colors[grade] ?? colors.missing;
         }
         // Stem colour = timing, only when measured and actually off the beat, so
@@ -236,6 +315,7 @@ export function computeArrows(
   host: HTMLElement,
 ): Arrow[] {
   const lookup = makeBeatLookup(notes);
+  const gate = makePitchGate(osmd, notes);
   const colors = pitchColors();
   // The arrows are absolutely positioned inside the scroll wrap (the host's
   // offset parent), so convert client rects into its content space.
@@ -260,9 +340,13 @@ export function computeArrows(
             if (beat == null) continue;
             const res = lookup(beat);
             if (!res) continue;
+            const hz = noteHz(src);
+            // Not this result's note, just another part's on the same beat — an arrow
+            // here would advise the pianist about the violinist (see `makePitchGate`).
+            if (!gate(res, hz)) continue;
             // Per-pitch verdict for double stops: each head gets its own arrow
             // direction & severity (the chord-level cents describe only one pitch).
-            const pitchRes = chordPitchAt(res, noteHz(src));
+            const pitchRes = chordPitchAt(res, hz);
             const grade = pitchRes ? pitchRes.grade : res.grade;
             const centsOff = pitchRes ? pitchRes.cents_off : res.cents_off;
             if (centsOff == null || (grade !== "yellow" && grade !== "red")) {
