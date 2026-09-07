@@ -4004,3 +4004,103 @@ def test_is_adult_is_private_and_fails_closed(client):
     # Never leaks off your own profile — nobody else's age is anyone's business.
     seen_by_someone_else = client.get("/community/users/teen", headers=grown).json()
     assert "is_adult" not in seen_by_someone_else
+
+
+def test_a_block_is_symmetric_on_the_write_path(client, monkeypatch):
+    """The block was applied to READS only — post lists filtered the blocked author
+    out and the comment list hid their rows — so a blocked user could still comment
+    on and like the blocker's post, and the blocker was the one person who could
+    neither see it nor delete it while everyone else could."""
+    monkeypatch.setattr(posts_api, "FEED_ENABLED", True)
+    a_auth, _ = register(client, "anna")
+    b_auth, _ = register(client, "bruno")
+    pid = client.post("/community/posts", json={"caption": "my take"}, headers=a_auth).json()["id"]
+
+    assert client.put("/community/users/bruno/block", headers=a_auth).status_code in (200, 204)
+
+    assert client.post(
+        f"/community/posts/{pid}/comments", json={"text": "hello"}, headers=b_auth
+    ).status_code == 404
+    assert client.put(f"/community/posts/{pid}/like", headers=b_auth).status_code == 404
+
+    # Nothing landed.
+    seen = client.get(f"/community/posts/{pid}/comments", headers=a_auth).json()["comments"]
+    assert seen == []
+
+
+def test_the_comment_list_is_bounded_and_reads_oldest_first(client, monkeypatch):
+    """It was the one collection read in the module with no bound at all: every
+    sibling pages, and this selected every row a post had ever collected."""
+    monkeypatch.setattr(posts_api, "FEED_ENABLED", True)
+    auth, _ = register(client, "anna")
+    pid = client.post("/community/posts", json={"caption": "a take"}, headers=auth).json()["id"]
+    for i in range(8):
+        assert client.post(
+            f"/community/posts/{pid}/comments", json={"text": f"c{i}"}, headers=auth
+        ).status_code == 200
+
+    page = client.get(
+        f"/community/posts/{pid}/comments", params={"limit": 3}, headers=auth
+    ).json()["comments"]
+    assert len(page) == 3
+    # Truncates to the most RECENT, but still reads oldest-to-newest as a thread.
+    assert [c["text"] for c in page] == ["c5", "c6", "c7"]
+
+    older = client.get(
+        f"/community/posts/{pid}/comments",
+        params={"limit": 3, "before_id": page[0]["id"]},
+        headers=auth,
+    ).json()["comments"]
+    assert [c["text"] for c in older] == ["c2", "c3", "c4"]
+
+
+def test_an_unbounded_page_is_refused_not_a_500(client, monkeypatch):
+    """Every per_page was bounded and `page` was not, so a large enough page reached
+    OFFSET and the query 500'd instead of the API answering 422."""
+    monkeypatch.setattr(posts_api, "FEED_ENABLED", True)
+    auth, _ = register(client, "anna")
+    r = client.get("/community/feed", params={"page": 10**12}, headers=auth)
+    assert r.status_code == 422
+
+
+def test_a_block_is_not_announced_to_the_person_blocked(client):
+    """`_is_blocked` is symmetric, which is right for hiding content and wrong for
+    what a refusal may SAY. Telling the blocked party "you can't follow someone
+    you've blocked" announced the block to exactly the person it was placed against,
+    and made the route a way to ask "has anyone blocked me?" one handle at a time."""
+    a_auth, _ = register(client, "anna")
+    b_auth, _ = register(client, "bruno")
+    assert client.put("/community/users/bruno/block", headers=a_auth).status_code in (200, 204)
+
+    # Bruno (the blocked) learns nothing: same shape as an unknown handle.
+    r = client.put("/community/users/anna/follow", headers=b_auth)
+    assert r.status_code == 404
+    assert r.json() == {"detail": "no user 'anna'"}
+
+    # Anna (the blocker) is told about her own action.
+    r = client.put("/community/users/bruno/follow", headers=a_auth)
+    assert r.status_code == 403
+    assert "blocked" in r.json()["detail"]
+
+
+def test_reporting_a_missing_target_costs_a_slot(client, monkeypatch):
+    """The budget was reserved AFTER the target lookup, so the 404 for a missing id
+    was free and unlimited — an existence oracle for post, comment and user ids."""
+    import app.community.social as social
+
+    auth, _ = register(client, "anna")
+    charged = []
+    real = social._rate_reserve
+
+    def counting(key, *a, **k):
+        charged.append(key)
+        return real(key, *a, **k)
+
+    monkeypatch.setattr(social, "_rate_reserve", counting)
+    r = client.post(
+        "/community/reports",
+        json={"target_type": "post", "target_id": 999999, "reason": "spam"},
+        headers=auth,
+    )
+    assert r.status_code == 404
+    assert any(k.startswith("report:") for k in charged), "the probe was free"

@@ -114,7 +114,7 @@ def create_post(
 
 @router.get("/feed")
 def feed(
-    page: int = Query(default=1, ge=1),
+    page: int = Query(default=1, ge=1, le=MAX_PAGE),
     per_page: int = Query(default=20, ge=1, le=MAX_PER_PAGE),
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
@@ -138,7 +138,16 @@ def recent_posts(
     viewer_row: sqlite3.Row | None = Depends(viewer),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    """Everyone's newest posts — the signed-out / discover view."""
+    """Everyone's newest posts — the signed-out / discover view.
+
+    NOTE (2026-09-07 audit): this, /users/{u}/posts and the comment list are the
+    three social reads still open to anonymous callers, while profiles, search, the
+    boards, live studios and repertoire were all deliberately closed in 5d6835fd
+    ("a browsable roll of strangers in an app used by children"). Turning the feed
+    on therefore republishes children's posts, handles and avatars to the open web.
+    That is currently INTENTIONAL — test_enabled_globally_includes_anonymous pins
+    it — so whether the feed flag means "the open web" or "signed-in only" is an
+    owner decision, not a bug to fix here."""
     viewer_id = viewer_row["id"] if viewer_row is not None else None
     _require_feed(viewer_id)
     frag, fp = _block_exclude("p.user_id", viewer_id)
@@ -152,11 +161,12 @@ def recent_posts(
 @router.get("/users/{username}/posts")
 def user_posts(
     username: str,
-    page: int = Query(default=1, ge=1),
+    page: int = Query(default=1, ge=1, le=MAX_PAGE),
     per_page: int = Query(default=20, ge=1, le=MAX_PER_PAGE),
     viewer_row: sqlite3.Row | None = Depends(viewer),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
+    # Anonymous-readable while the feed is on — see recent_posts above.
     viewer_id = viewer_row["id"] if viewer_row is not None else None
     _require_feed(viewer_id)
     target = _user_or_404(conn, username)
@@ -190,6 +200,11 @@ def like_post(
 ) -> dict:
     _require_feed(user["id"])
     post = _post_or_404(conn, post_id)  # 404 before we touch anything
+    # Same as add_comment: a block is symmetric, so a blocked user cannot reach the
+    # blocker's post to like it either (notify() would drop the notification, but
+    # the row would still be there and counted).
+    if _is_blocked(conn, user["id"], post["user_id"]):
+        raise HTTPException(status_code=404, detail="no such post")
     cur = conn.execute(
         "INSERT INTO likes (post_id, user_id, created_at) VALUES (?, ?, ?) "
         "ON CONFLICT DO NOTHING RETURNING post_id",
@@ -227,16 +242,34 @@ def unlike_post(
 @router.get("/posts/{post_id}/comments")
 def list_comments(
     post_id: int,
+    limit: int = Query(default=MAX_PER_PAGE, ge=1, le=MAX_PER_PAGE),
+    before_id: int | None = Query(default=None, ge=1),
     viewer_row: sqlite3.Row | None = Depends(viewer),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
+    """One page of a post's comments, in reading order, keyset-paged.
+
+    This was the one collection read in this module with NO bound at all — every sibling (the feed, a user's posts, the
+    follow lists, the notification inbox) pages, and this one selected every row a
+    post had ever collected and built a payload from all of them.
+
+    Selected newest-first so a long thread truncates to its most RECENT comments,
+    then reversed so the page still reads oldest-to-newest as a thread should.
+    `before_id` (the smallest id on the page you have) walks further back.
+    """
     _require_feed(viewer_row["id"] if viewer_row is not None else None)
     _post_or_404(conn, post_id)
-    rows = conn.execute(
+    sql = (
         "SELECT c.*, u.username, u.display_name, u.instrument, u.avatar FROM comments c "
-        "JOIN users u ON u.id = c.user_id WHERE c.post_id = ? ORDER BY c.id",
-        (post_id,),
-    ).fetchall()
+        "JOIN users u ON u.id = c.user_id WHERE c.post_id = ?"
+    )
+    params: list = [post_id]
+    if before_id is not None:
+        sql += " AND c.id < ?"
+        params.append(before_id)
+    sql += " ORDER BY c.id DESC LIMIT ?"
+    params.append(limit)
+    rows = list(reversed(conn.execute(sql, tuple(params)).fetchall()))
     blocked = _blocked_ids(conn, viewer_row["id"]) if viewer_row is not None else set()
     return {
         "comments": [
@@ -261,6 +294,13 @@ def add_comment(
 ) -> dict:
     _require_feed(user["id"])
     post = _post_or_404(conn, post_id)
+    # A block has to hold on the WRITE path too. It was applied only to reads: the
+    # post lists filter a blocked author out and the comment list hides their rows,
+    # so a blocked user could still comment on the blocker's post and the blocker
+    # was the one person who could not see it — or delete it — while everyone else
+    # could. 404, not 403: the blocker's post is not theirs to know about.
+    if _is_blocked(conn, user["id"], post["user_id"]):
+        raise HTTPException(status_code=404, detail="no such post")
     content_filter.assert_clean(comment.text, field="comment")
     _require_verified_email(user)
     comment_id = conn.execute(

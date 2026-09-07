@@ -222,6 +222,10 @@ MAX_COMMENT = 300
 MAX_BIO = 240
 MAX_NAME = 40
 MAX_PER_PAGE = 50
+# Every `per_page` in the app is bounded and `page` was not, so a large enough page
+# reached OFFSET and the query 500'd instead of the API answering 422. Nothing real
+# pages this far: at MAX_PER_PAGE that is half a million rows deep.
+MAX_PAGE = 10_000
 MAX_REPERTOIRE = 200  # a generous ceiling so the list (and profile read) stays bounded
 # Avatars are stored inline as a small (256px) JPEG data URL; the client resizes
 # before upload, so this cap mostly guards against a hand-rolled oversized request.
@@ -1872,6 +1876,20 @@ def _is_blocked(conn: sqlite3.Connection, a: int, b: int) -> bool:
         "SELECT 1 FROM user_blocks WHERE (blocker_id=? AND blocked_id=?) "
         "OR (blocker_id=? AND blocked_id=?) LIMIT 1",
         (a, b, b, a),
+    ).fetchone() is not None
+
+
+def _blocked_by_me(conn: sqlite3.Connection, me: int, other: int) -> bool:
+    """Did *I* block them (as opposed to them blocking me)?
+
+    `_is_blocked` is deliberately symmetric — for hiding content, direction does not
+    matter. It matters for what a refusal may SAY: my own block is mine to be told
+    about, while theirs must read as an ordinary absence, or the message announces
+    the block to the person it was placed against.
+    """
+    return conn.execute(
+        "SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ? LIMIT 1",
+        (me, other),
     ).fetchone() is not None
 
 
