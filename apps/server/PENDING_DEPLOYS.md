@@ -55,6 +55,53 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Audit 2026-09-07: four server fixes + one stack change.** All ride one API
+      image roll except the last, which is a stack update and changes who can reach
+      the database — read that one before running it.
+      - `scorefile.check_score_payload` now bounds the NOTE COUNT (60,000, env
+        `TENTACLE_MAX_SCORE_NOTES`) and tightens the .mxl decompression ratio to 4x.
+        Closes an unauthenticated OOM: a 139 KB upload of 410,000 `<note>` elements
+        passed every byte guard and asked music21 for ~3 GB on a 2 GB task, killing
+        the only API container. **Verify:** POST a .mxl of >60k notes to
+        `/v1/score/notes` → `413 … too many notes`; a real score still parses.
+      - `/analyze` materialises a provider whose scores are not files, so user
+        imports can be graded at all (they 404'd "library score not found").
+        **Verify:** import a MusicXML, then "Get full report" on a take of it → 200.
+      - `/analytics/events` gets its own 1 MB ingress ceiling (env
+        `TENTACLE_ANALYTICS_BODY_BYTES`). It is unauthenticated and both its own
+        guards run after the body is parsed, so it rode the 100 MB global ceiling.
+        **Verify:** POST >1 MB of JSON to `/v1/analytics/events` → 413; a normal
+        batch still succeeds.
+      - `community/db.py` + `library/userdb.py` gain the missing
+        `ADD COLUMN IF NOT EXISTS` companions for `posts.bpm`, `posts.progress`,
+        `posts.idempotency_key` and `user_scores.content_sha256`. On a database
+        restored from before migrations 0002/0004/0008, `init_db`'s unique index
+        referenced a column that was never added, and because init_db runs from
+        `db_pg.connect()` that is a 500 on EVERY request. **Verify:** `migrate
+        status` clean, and `GET /v1/health` 200 after the roll.
+      - `GET /student/diagnostic` answers completion from the probe-tagged sessions
+        in the whole log instead of the newest 50, so ordinary practice stops
+        un-completing the placement probes and re-raising the onboarding banner.
+        **Verify:** for an account with >50 sessions since its probes,
+        `GET /v1/student/diagnostic` still reports `is_complete: true`.
+      - `llm.call_llm` logs `describe_cause(e)` rather than the raw provider error,
+        and the lesson error strings are redacted at the raise site — a failing
+        Gemini call echoes the request URL with the key in it, and that string is
+        both logged to CloudWatch and returned to the client by `Job.public()`.
+        **Verify:** nothing; it is a log/response hygiene change with no API shape
+        change. Rotate `GEMINI_API_KEY` if the old logs are still in retention.
+      - **STACK, needs a decision first:** `infra/aws/db.yaml` and `db-analytics.yaml`
+        turn `PubliclyAccessible` into a parameter that now defaults to **false**,
+        and add `EnableCloudwatchLogsExports: [postgresql]`. The ECS task reaches
+        both clusters through its security group, so the API is unaffected — but
+        deploying this **removes direct `psql` from Ken's laptop**, which is what the
+        public endpoint was for. Today the only ingress is a single residential /32
+        committed in the repo, so an ISP lease renewal hands a stranger a path to the
+        production database. Deploy with `PubliclyAccessible=true` if desk access
+        must continue for now; otherwise reach it via a bastion or SSM port-forward.
+        **Verify:** `aws rds describe-db-instances` shows `PubliclyAccessible: false`,
+        and the API still answers `/v1/health`.
+
 `git log --oneline 000fa470..origin/main -- apps/server infra/aws` is the source
 of truth. Discount the commits that ship nothing which *runs* — `37579e8d` (rhythm
 matrix: scripts and tests) and every edit to this file (`4ae13e65` onward) — and

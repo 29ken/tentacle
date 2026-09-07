@@ -164,6 +164,33 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // Called when the application is about to terminate. Save data if appropriate.
     }
 
+    // MARK: Remote notifications
+    //
+    // APNs hands the device token to the APP DELEGATE, and Capacitor's
+    // PushNotifications plugin picks it up by observing these two notifications
+    // (see PushNotificationsPlugin.swift, which subscribes to
+    // `.capacitorDidRegisterForRemoteNotifications`). Nothing posts them for us:
+    // this file was written by hand for the audio-session work and never carried
+    // the push half of the Capacitor template. Without it `register()` never
+    // resolves — the plugin rejects with "event
+    // capacitorDidRegisterForRemoteNotifications not called" — so the app never
+    // learns its token, never sends it to /community/push/register, and no push
+    // notification can ever be delivered to iOS.
+
+    func application(_ application: UIApplication,
+                     didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        NotificationCenter.default.post(
+            name: .capacitorDidRegisterForRemoteNotifications, object: deviceToken)
+    }
+
+    func application(_ application: UIApplication,
+                     didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        // Forwarded too, so the JS side gets a `registrationError` it can act on
+        // rather than a promise that hangs for ever.
+        NotificationCenter.default.post(
+            name: .capacitorDidFailToRegisterForRemoteNotifications, object: error)
+    }
+
     // MARK: UIScene lifecycle
     // Adopt the UIScene lifecycle (modern iOS requires it — the legacy app-based
     // window lifecycle now asserts). The window + URL/activity handling move to

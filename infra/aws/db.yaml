@@ -21,7 +21,25 @@ Parameters:
     Description: >
       The ONLY address allowed to reach Postgres (the developer's current IP).
       Update when your IP changes; later, replace with the ECS service's
-      security group instead of an IP.
+      security group instead of an IP. Only has any effect while
+      PubliclyAccessible is true — with a private instance there is no route to
+      this address in the first place.
+  PubliclyAccessible:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: >
+      Whether the DB instance gets a public IP. Defaults to FALSE, which is the
+      posture this stack should sit in: the server does not need it (ecs.yaml
+      grants the task its own security-group path to 5432), so a public endpoint
+      only ever served psql-from-the-developer's-desk.
+      The risk it carried is not theoretical — the sole ingress rule is a single
+      residential /32, and a residential address is reassigned on a lease renewal.
+      Whoever the ISP hands it to next inherits a TCP path to the writer endpoint
+      of the database holding accounts, emails, classroom rosters and under-13
+      records, and can guess at the fixed master user offline-speed.
+      Set to 'true' deliberately (and temporarily) if you need direct psql without
+      a bastion or an SSM port-forward.
   EngineVersion:
     Type: String
     Default: '16.6'
@@ -78,6 +96,12 @@ Resources:
       DBSubnetGroupName: !Ref DbSubnetGroup
       BackupRetentionPeriod: 7          # nightly backups kept a week (free up to DB size)
       DeletionProtection: true          # refuse deletes until this flag is flipped off first
+      # Ship the Postgres log to CloudWatch. Without it there is no record that a
+      # connection was ever attempted, let alone refused — so a password-guessing
+      # run against the master user leaves nothing behind to notice or to answer
+      # with afterwards. Costs effectively nothing on a cluster that pauses to zero.
+      EnableCloudwatchLogsExports:
+        - postgresql
 
   # The (single) serverless instance attached to the cluster.
   DbInstance:
@@ -86,7 +110,7 @@ Resources:
       Engine: aurora-postgresql
       DBClusterIdentifier: !Ref DbCluster
       DBInstanceClass: db.serverless
-      PubliclyAccessible: true          # dev phase: reachable (only) from AllowedCidr; flip false once the server runs in-VPC
+      PubliclyAccessible: !Ref PubliclyAccessible   # defaults to false — see the parameter
 
 Outputs:
   Endpoint:
