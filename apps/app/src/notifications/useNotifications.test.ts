@@ -140,6 +140,63 @@ describe("loadMore", () => {
     expect(notifications).toHaveBeenLastCalledWith(TOKEN, { limit: 50, beforeId: 4 });
     expect(useNotifications.getState().items.map((n) => n.id)).toEqual([9, 4, 2]);
   });
+
+  it("pages past rows this build cannot render instead of asking for them again", async () => {
+    // A newer server's kind, fifty of them, sitting on top of the notifications the
+    // student actually needs. Paging off the last RENDERABLE row left the cursor
+    // parked and "Show older" refetched the identical page for ever.
+    const unknown = Array.from({ length: 50 }, (_, i) =>
+      row({ id: 500 - i, kind: "who_knows" as never }),
+    );
+    notifications.mockResolvedValueOnce({ notifications: unknown, unread: 50 });
+    notifications.mockResolvedValueOnce({ notifications: [row({ id: 300 })], unread: 50 });
+    await useNotifications.getState().refresh(TOKEN);
+
+    // The second page was read through automatically, so the inbox is not empty.
+    expect(useNotifications.getState().items.map((n) => n.id)).toEqual([300]);
+    expect(notifications).toHaveBeenNthCalledWith(2, TOKEN, { limit: 50, beforeId: 451 });
+  });
+
+  it("carries on from the server's oldest row when nothing on a later page renders", async () => {
+    notifications.mockResolvedValueOnce({ notifications: [row({ id: 9 })], unread: 1 });
+    await useNotifications.getState().refresh(TOKEN);
+    useNotifications.setState({ hasMore: true });
+
+    // A page that filters to nothing must still move the cursor on, or the next tap
+    // asks for the same rows.
+    notifications.mockResolvedValueOnce({
+      notifications: [row({ id: 8, kind: "who_knows" as never })],
+      unread: 1,
+    });
+    await useNotifications.getState().loadMore(TOKEN);
+    expect(useNotifications.getState().cursor).toBe(8);
+
+    useNotifications.setState({ hasMore: true });
+    notifications.mockResolvedValueOnce({ notifications: [row({ id: 7 })], unread: 1 });
+    await useNotifications.getState().loadMore(TOKEN);
+    expect(notifications).toHaveBeenLastCalledWith(TOKEN, { limit: 50, beforeId: 8 });
+    expect(useNotifications.getState().items.map((n) => n.id)).toEqual([9, 7]);
+  });
+
+  it("still has somewhere to page from when the first page renders nothing at all", async () => {
+    // The bound stops the skip-ahead; what must NOT happen is the inbox forgetting
+    // where it got to, which is what left the older rows permanently unreachable.
+    const unknown = (from: number) =>
+      Array.from({ length: 50 }, (_, i) => row({ id: from - i, kind: "who_knows" as never }));
+    notifications.mockImplementation(async (_t: unknown, opts: unknown) => {
+      const before = (opts as { beforeId?: number }).beforeId ?? 1000;
+      return { notifications: unknown(before - 1), unread: 250 };
+    });
+    await useNotifications.getState().refresh(TOKEN);
+
+    const s = useNotifications.getState();
+    expect(s.items).toEqual([]);
+    expect(s.hasMore).toBe(true); // so the view still offers "Show older"
+    expect(s.cursor).not.toBeNull();
+    const calls = notifications.mock.calls.length;
+    await useNotifications.getState().loadMore(TOKEN);
+    expect(notifications.mock.calls.length).toBeGreaterThan(calls);
+  });
 });
 
 describe("signedOut", () => {

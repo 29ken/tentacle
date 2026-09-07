@@ -8,6 +8,7 @@ import {
   buildPulse,
   buildShiftReturn,
   exerciseLabel,
+  exerciseSpecKey,
   isPolyphonic,
   slotNotes,
   type ExerciseParams,
@@ -260,5 +261,53 @@ describe("exerciseToTimeline (chords)", () => {
       root: C, type: MAJOR, startOctave: 4, octaves: 1, direction: "up",
     }));
     expect(tl.notes.every((n) => n.chordHzs440 === undefined)).toBe(true);
+  });
+});
+
+describe("exerciseSpecKey", () => {
+  const A = rootByName("A");
+  const spec = (over: Partial<ExerciseParams> = {}): ExerciseParams => ({
+    root: A, type: MAJOR, startOctave: 4, octaves: 1, direction: "up", ...over,
+  });
+
+  it("separates drills the display label cannot tell apart", () => {
+    // The one that cost a sheet: A major one octave from A4 and A major three octaves
+    // from A3 read identically on screen, so anything keyed on the label filed the
+    // second take's notation over the first's, and history then annotated an eight-note
+    // run onto a twenty-two-note page an octave below what was actually played.
+    const oneOctave = spec();
+    const threeOctaves = spec({ octaves: 3, startOctave: 3 });
+    expect(exerciseLabel("scales", oneOctave)).toBe(exerciseLabel("scales", threeOctaves));
+    expect(exerciseSpecKey("scales", oneOctave)).not.toBe(exerciseSpecKey("scales", threeOctaves));
+  });
+
+  it("changes with every field that changes the notes", () => {
+    const base = exerciseSpecKey("scales", spec());
+    const differs = [
+      exerciseSpecKey("arpeggios", spec()),
+      exerciseSpecKey("scales", spec({ root: D })),
+      exerciseSpecKey("scales", spec({ type: scaleTypeById("melodic-minor") })),
+      exerciseSpecKey("scales", spec({ octaves: 2 })),
+      exerciseSpecKey("scales", spec({ startOctave: 5 })),
+      exerciseSpecKey("scales", spec({ direction: "updown" })),
+      exerciseSpecKey("scales", spec({ sequence: "pairs" })),
+      // The instrument's ceiling: the same double-stop spec truncates at a different
+      // note on a viola than on a violin, so the music really is different.
+      exerciseSpecKey("doubleStops", spec({ maxMidi: 88 })),
+      exerciseSpecKey("doubleStops", spec({ maxMidi: 76 })),
+      exerciseSpecKey("doubleStops", spec({ interval: "sixths" })),
+      exerciseSpecKey("shifting", spec({ shiftPattern: "oneFinger" })),
+      exerciseSpecKey("stringCrossing", spec({ pedalMidi: 55 })),
+      exerciseSpecKey("pulse", spec({ beats: 16 })),
+      exerciseSpecKey("foundation", spec({ span: 4 })),
+      exerciseSpecKey("foundation", spec({ span: 4, pattern: [0, 2, 1] })),
+    ];
+    expect(new Set([base, ...differs]).size).toBe(differs.length + 1);
+  });
+
+  it("is stable for the same spec, so a re-run files under its own sheet", () => {
+    expect(exerciseSpecKey("scales", spec({ octaves: 2 }))).toBe(
+      exerciseSpecKey("scales", spec({ octaves: 2 })),
+    );
   });
 });
