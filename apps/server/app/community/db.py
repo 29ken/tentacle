@@ -156,6 +156,16 @@ def init_db(conn: db_pg.Conn) -> None:
             -- Nullable: keyless posts are unconstrained (grandfathered / older clients).
             idempotency_key TEXT
         );
+        -- Hand-migrations for a `posts` table created before these three columns,
+        -- in the same spirit as the other ALTERs in this file. They are not
+        -- decoration: CREATE TABLE IF NOT EXISTS is a no-op on an existing table,
+        -- so on such a database the columns never appear — and the unique index
+        -- below names one of them. The whole executescript then raises "column
+        -- idempotency_key does not exist", and because init_db runs from
+        -- db_pg.connect(), EVERY request fails, not just the ones touching posts.
+        ALTER TABLE posts ADD COLUMN IF NOT EXISTS bpm INTEGER;
+        ALTER TABLE posts ADD COLUMN IF NOT EXISTS progress TEXT;
+        ALTER TABLE posts ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
         CREATE INDEX IF NOT EXISTS idx_posts_user ON posts(user_id, id DESC);
         CREATE UNIQUE INDEX IF NOT EXISTS idx_posts_idempotency
             ON posts(user_id, idempotency_key) WHERE idempotency_key IS NOT NULL;

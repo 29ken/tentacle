@@ -1448,7 +1448,15 @@ def assignment_progress(
                 # earned. Empty means they haven't submitted anything.
                 "submitted": bool(mine),
                 "submissions": mine,
-                "submitted_best": max((x["score"] for x in mine), default=None),
+                # Skip the ungraded ones. `score` is nullable on purpose — NULL means
+                # "turned in, not yet marked" (see the ALTER in db.py) — and max()
+                # over two Nones raises TypeError, which aborts the whole handler.
+                # One student with two unmarked takes therefore 500'd the entire
+                # roster for the teacher, including every other student's row, and it
+                # stayed broken until somebody graded that student.
+                "submitted_best": max(
+                    (x["score"] for x in mine if x["score"] is not None), default=None
+                ),
                 "submitted_at": mine[0]["submitted_at"] if mine else None,
                 # Late is judged on the FIRST turn-in: re-recording to improve a
                 # mark shouldn't make work that arrived on time count as late.
