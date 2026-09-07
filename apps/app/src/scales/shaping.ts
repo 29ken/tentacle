@@ -179,8 +179,16 @@ export function sequenceRun(up: ScaleNote[], updown: ScaleNote[], id: SequenceId
   // reads back at n + (n - 2 - i). The top degree keeps its ascending spelling.
   const descendingSpelling = (i: number): ScaleNote =>
     i === n - 1 ? up[n - 1] : (updown[n + (n - 2 - i)] ?? up[i]);
-  // Mirror the pattern, dropping the repeat of the note we are already sitting on.
-  const back = [...idx].reverse().slice(1).map(descendingSpelling);
+  // Mirror the pattern, dropping the repeat of the note we are already sitting on —
+  // which is the whole trailing RUN on the top note, not one index of it. "Each note
+  // twice" ends on the top note twice, so slicing a single index left it sounding three
+  // times in a row at the turn; with a slur group on, every group on the way down was
+  // then a note out of step with the way up, and the extra note went to the server as
+  // part of what the take is graded against.
+  const mirrored = [...idx].reverse();
+  let sitting = 0;
+  while (sitting < mirrored.length && mirrored[sitting] === n - 1) sitting++;
+  const back = mirrored.slice(sitting).map(descendingSpelling);
   return [...ascending, ...back];
 }
 

@@ -124,7 +124,30 @@ describe("sequenceRun", () => {
     const run = sequenceRun(up, updown, "pairs");
     expect(run[0].display).toBe(up[0].display);
     expect(run[run.length - 1].display).toBe(up[0].display); // ends back on the tonic
-    expect(run.length).toBe(sequenceIndices("pairs", up.length).length * 2 - 1);
+    // The turn is played once, not twice: the ascent's whole trailing group on the
+    // top note is what the descent picks up from.
+    expect(run.length).toBe(sequenceIndices("pairs", up.length).length * 2 - 2);
+  });
+
+  it("turns on the top note without repeating the whole group there", () => {
+    // "Each note twice" bows every degree twice, so the ascent ENDS on the top note
+    // twice. Dropping a single index at the turn left it sounding three times running
+    // — an extra note on the page, in the timeline, and in the XML the server grades.
+    const up = buildScale(C, MAJOR, 4, 2, "up");
+    const updown = buildScale(C, MAJOR, 4, 2, "updown");
+    const top = up[up.length - 1].midi;
+    for (const id of ["straight", "pairs", "thirds", "turns", "fours"] as const) {
+      const run = sequenceRun(up, updown, id);
+      let longest = 0;
+      let streak = 0;
+      for (const note of run) {
+        streak = note.midi === top ? streak + 1 : 0;
+        longest = Math.max(longest, streak);
+      }
+      // Every other pattern bows the top note once at the turn; "in pairs" bows it
+      // twice, because bowing each note twice is the whole drill.
+      expect({ id, longest }).toEqual({ id, longest: id === "pairs" ? 2 : 1 });
+    }
   });
 });
 

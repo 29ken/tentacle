@@ -20,6 +20,8 @@
  * one-shot `at` a future time; the mount hook re-plans on resume, so "you've
  * practiced — see you tomorrow" simply re-arms the next slot.
  */
+import { reminderCopy } from "./copy.ts";
+import type { Locale } from "../i18n.ts";
 import { dayOf, streakDays, type PracticeRun } from "../state/history.ts";
 import type { NotificationPrefs } from "../state/useNotificationPrefs.ts";
 import {
@@ -171,6 +173,11 @@ function stringReminderAt(
  * `prefs.stringReminders`. Every switch off must yield an EMPTY plan: that is
  * what keeps localNotifications.applyPlan from ever asking the OS for
  * notification permission on behalf of someone who wants nothing.
+ *
+ * `locale` comes in as an argument rather than out of the locale store, so this stays
+ * a pure function — but nothing here is English by default in spirit. What these say is
+ * handed to the OS and drawn on a lock screen, which is the one surface the app's live
+ * DOM translator can never reach; see `copy.ts`.
  */
 export function planNotifications(
   prefs: NotificationPrefs,
@@ -180,7 +187,9 @@ export function planNotifications(
   frozen: ReadonlySet<string> = new Set(),
   calendar: CalendarQuiet = NO_QUIET,
   strings: StringAge | null = null,
+  locale: Locale = "en",
 ): PlannedNotification[] {
+  const say = reminderCopy(locale);
   const out: PlannedNotification[] = [];
   const today = dayOf(now.toISOString());
   const playedToday = practicedOn(runs, today);
@@ -196,8 +205,8 @@ export function planNotifications(
       out.push({
         id: STREAK_REMINDER_ID,
         kind: "streak",
-        title: `Keep your ${streak}-day streak alive`,
-        body: `You haven't practiced yet today — a few minutes keeps your ${streak}-day streak going. 🔥`,
+        title: say.streakTitle(streak),
+        body: say.streakBody(streak),
         at: warnAt,
       });
       streakWarnsToday = true;
@@ -217,8 +226,8 @@ export function planNotifications(
       out.push({
         id: PRACTICE_REMINDER_ID,
         kind: "practice",
-        title: "Time to practice 🎻",
-        body: "A few minutes on your instrument keeps you sharp — tap to pick a piece.",
+        title: say.practiceTitle,
+        body: say.practiceBody,
         at,
       });
     }
@@ -234,8 +243,8 @@ export function planNotifications(
       out.push({
         id: STRING_REMINDER_ID,
         kind: "strings",
-        title: "Time for fresh strings 🎻",
-        body: `Your strings will be about ${months} months old — worn strings go dull and drift out of tune. Changed them already? Update the date in Settings.`,
+        title: say.stringsTitle,
+        body: say.stringsBody(months),
         at,
       });
     }
