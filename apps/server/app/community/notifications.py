@@ -62,7 +62,13 @@ class ReadRequest(BaseModel):
     """Which rows to mark read. Omitted / null ids = the whole inbox, which is what
     opening the inbox sends."""
 
-    ids: list[int] | None = None
+    # Bounded because the inbox itself is: a client can only ever have
+    # NOTIFICATIONS_MAX_PER_PAGE rows on screen to mark. mark_read already sliced to
+    # this, but only after the whole list had been parsed and built — so a caller
+    # could hand over ten million ids and have them materialised first. The ingress
+    # ceiling in main._body_limit_for is the other half of this; the two together
+    # mean neither the JSON nor the Python list can get large.
+    ids: list[int] | None = Field(default=None, max_length=NOTIFICATIONS_MAX_PER_PAGE)
 
 
 class DeviceRegistration(BaseModel):
@@ -105,16 +111,32 @@ def notify(
         if actor_id is not None and _blocked(conn, user_id, actor_id):
             return
         now = cdb.utcnow_iso()
-        conn.execute(
-            "INSERT INTO notifications (user_id, kind, actor_id, ref, meta, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?) "
-            # The dedup index turns a repeat into a bump: newest timestamp, unread
-            # again, refreshed meta (a re-post may carry a new class name/title).
-            "ON CONFLICT (user_id, kind, actor_id, ref) DO UPDATE SET "
-            "created_at = EXCLUDED.created_at, meta = EXCLUDED.meta, read_at = NULL",
-            (user_id, kind, actor_id, ref, json.dumps(meta or {}), now),
-        )
-        _trim(conn, user_id)
+        # The writes go in a SAVEPOINT, and that is what makes "the act itself must
+        # survive" true rather than merely intended. These run on the CALLER'S
+        # connection, inside the caller's open transaction. On Postgres a failed
+        # statement aborts the whole transaction: every later statement errors, and
+        # the request dependency's commit() is executed as a ROLLBACK without
+        # raising. So catching the exception here did not protect the caller's work
+        # — it hid the fact that the comment (or follow, or turn-in) the user
+        # actually performed was thrown away with it. A savepoint scopes the damage
+        # to the notification, which is the only part we are willing to lose.
+        conn.execute("SAVEPOINT tentacle_notify")
+        try:
+            conn.execute(
+                "INSERT INTO notifications (user_id, kind, actor_id, ref, meta, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
+                # The dedup index turns a repeat into a bump: newest timestamp, unread
+                # again, refreshed meta (a re-post may carry a new class name/title).
+                "ON CONFLICT (user_id, kind, actor_id, ref) DO UPDATE SET "
+                "created_at = EXCLUDED.created_at, meta = EXCLUDED.meta, read_at = NULL",
+                (user_id, kind, actor_id, ref, json.dumps(meta or {}), now),
+            )
+            _trim(conn, user_id)
+        except Exception:
+            conn.execute("ROLLBACK TO SAVEPOINT tentacle_notify")
+            raise
+        finally:
+            conn.execute("RELEASE SAVEPOINT tentacle_notify")
     except Exception:  # pragma: no cover - defensive; the act itself must survive
         log.exception("failed to record a %s notification for user %s", kind, user_id)
         return
@@ -189,6 +211,22 @@ _NOTIFICATION_SELECT = (
     "FROM notifications n LEFT JOIN users u ON u.id = n.actor_id "
 )
 
+# Hide rows written by someone in a block relationship with the reader, in either
+# direction. `notify` refuses to WRITE one, which does nothing about the ones
+# already there — and a notification carries the actor's name, avatar and up to 140
+# characters of what they wrote, with no way to delete it. Without this, blocking
+# someone leaves their words sitting in the bell of the person who blocked them.
+#
+# `actor_id` is nullable (a system notification has no actor) and `NOT IN` is never
+# true for NULL, so those are let through explicitly. Takes the reader's id twice.
+# Applied to the badge count as well as the list: filtering only the list would
+# leave an unread number that nothing on screen can ever clear.
+_BLOCKED_ACTOR_SQL = (
+    " AND (n.actor_id IS NULL OR n.actor_id NOT IN ("
+    "SELECT blocked_id FROM user_blocks WHERE blocker_id = ? "
+    "UNION SELECT blocker_id FROM user_blocks WHERE blocked_id = ?))"
+)
+
 
 @router.get("/notifications")
 def list_notifications(
@@ -201,6 +239,13 @@ def list_notifications(
     a row arriving mid-scroll can't shift the page under you)."""
     sql = _NOTIFICATION_SELECT + "WHERE n.user_id = ?"
     params: list = [user["id"]]
+    # Blocking is enforced when a notification is WRITTEN, which does nothing about
+    # the ones already in the inbox. The rows carry the actor's name, avatar and up
+    # to 140 characters of what they wrote, and there is no way to delete one — so
+    # without this the whole point of blocking someone fails at the bell: their words
+    # stay in front of the person who blocked them, for good.
+    sql += _BLOCKED_ACTOR_SQL
+    params.extend([user["id"], user["id"]])
     if before_id is not None:
         sql += " AND n.id < ?"
         params.append(before_id)
@@ -250,8 +295,9 @@ def mark_read(
 
 def _unread_count(conn: sqlite3.Connection, user_id: int) -> int:
     row = conn.execute(
-        "SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND read_at IS NULL",
-        (user_id,),
+        "SELECT COUNT(*) AS c FROM notifications n "
+        "WHERE n.user_id = ? AND n.read_at IS NULL" + _BLOCKED_ACTOR_SQL,
+        (user_id, user_id, user_id),
     ).fetchone()
     return int(row["c"]) if row is not None else 0
 
