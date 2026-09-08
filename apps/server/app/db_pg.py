@@ -136,6 +136,25 @@ class Conn:
             for stmt in _split(script):
                 cur.execute(stmt)
 
+    def execute_outside_transaction(self, sql: str, params: Sequence = ()) -> None:
+        """Run one statement with no transaction wrapped around it.
+
+        Postgres refuses a handful of statements inside a transaction block --
+        REFRESH MATERIALIZED VIEW CONCURRENTLY among them -- and psycopg opens a
+        transaction implicitly on the first execute, so a handler that has already
+        touched the connection cannot issue one. Commit whatever the caller has done
+        so far, flip to autocommit for the single statement, then put the connection
+        back the way it was found: a pooled connection handed on with autocommit
+        still set would silently stop honouring commit()/rollback() for whoever
+        borrows it next.
+        """
+        self._pg.commit()  # psycopg refuses to change autocommit mid-transaction
+        self._pg.autocommit = True
+        try:
+            self._pg.execute(_translate(sql), tuple(params))
+        finally:
+            self._pg.autocommit = False
+
     def commit(self) -> None:
         self._pg.commit()
 

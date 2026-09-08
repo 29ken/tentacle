@@ -247,15 +247,18 @@ def funnel(
 ) -> dict:
     """Stage counts for a named funnel, owner-only (same gate as /summary).
 
-    Refreshes the read-model first: REFRESH MATERIALIZED VIEW is a full
-    recompute, so repeated calls are idempotent and there's no scheduler to feed.
+    Refreshes the read-model first: the refresh is a full recompute, so repeated
+    calls are idempotent and there's no scheduler to feed. It runs CONCURRENTLY
+    (see db.refresh_event_firsts) so the recompute never locks another reader of
+    the view out — a dashboard polling several funnels would otherwise queue each
+    one behind the last.
     """
     _require_admin(x_analytics_admin)
     stages = FUNNELS.get(name)
     if stages is None:
         raise HTTPException(status_code=404, detail="unknown funnel")
 
-    conn.execute("REFRESH MATERIALIZED VIEW event_firsts")
+    adb.refresh_event_firsts(conn)
     marks = ",".join("?" * len(stages))
     rows = conn.execute(
         f"SELECT actor, name, first_ts FROM event_firsts WHERE name IN ({marks})",

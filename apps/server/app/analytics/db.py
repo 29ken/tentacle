@@ -41,7 +41,7 @@ def init_db(conn: db_pg.Conn) -> None:
         -- An actor is a signed-in user, with anonymous pre-signup events stitched
         -- in via the session that later signed in; a session that never signs in
         -- is its own actor. Funnels (api.FUNNELS) are computed over this.
-        -- REFRESH MATERIALIZED VIEW event_firsts is a full recompute — idempotent.
+        -- refresh_event_firsts() is a full recompute — idempotent.
         CREATE MATERIALIZED VIEW IF NOT EXISTS event_firsts AS
             WITH session_owner AS (
                 SELECT session_id, MIN(user_id) AS user_id
@@ -57,6 +57,29 @@ def init_db(conn: db_pg.Conn) -> None:
             FROM events e
             LEFT JOIN session_owner su ON su.session_id = e.session_id
             WHERE e.user_id IS NOT NULL OR e.session_id IS NOT NULL
-            GROUP BY 1, 2
+            GROUP BY 1, 2;
+
+        -- Postgres will only REFRESH ... CONCURRENTLY a materialized view that has a
+        -- unique index over plain columns covering every row, so this index is what
+        -- makes the non-blocking refresh legal at all. The GROUP BY above already
+        -- guarantees (actor, name) is unique, so it can never fail to build.
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_event_firsts_actor_name
+            ON event_firsts (actor, name)
         """
     )
+
+
+def refresh_event_firsts(conn: db_pg.Conn) -> None:
+    """Recompute the funnel read-model without shutting readers out.
+
+    A plain REFRESH MATERIALIZED VIEW takes ACCESS EXCLUSIVE on the view and holds it
+    for the whole recompute — a full GROUP BY over every event ever ingested — so a
+    dashboard polling two funnels blocks its own second read behind the first, and any
+    other reader of the view waits out the scan. CONCURRENTLY takes EXCLUSIVE instead,
+    which a plain SELECT does not conflict with, so the stale rows stay readable while
+    the new ones are built.
+
+    The price is that CONCURRENTLY cannot run inside a transaction block, hence the
+    autocommit hop; and it needs the unique index init_db creates above.
+    """
+    conn.execute_outside_transaction("REFRESH MATERIALIZED VIEW CONCURRENTLY event_firsts")

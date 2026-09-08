@@ -198,6 +198,24 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
       *Verify:* after any later roll, `docker run --rm --entrypoint sh <image> -c 'ls
       -a /app'` shows no `.p8`, `.pem` or `*-adminsdk-*.json`. Everything else in this
       PR is CI, docs and client-side native config, none of which the server runs.
+- [ ] **Migration 0012 + API image: the analytics funnel refresh stops locking the
+      view** (branch `analytics`, audit 2026-09-07) — **run the migration before or with
+      the image**; no stack change. `GET /analytics/funnels/{name}` (owner-only) ran a
+      plain `REFRESH MATERIALIZED VIEW event_firsts` inside the request transaction,
+      which takes ACCESS EXCLUSIVE on the view and holds it until the handler returns —
+      a full GROUP BY over every event ever ingested, during which no one else can read
+      the view, so polling two funnels queues the second behind the first.
+      `0012_event_firsts_unique_index.sql` adds the unique `(actor, name)` index that
+      Postgres requires before it will accept `REFRESH ... CONCURRENTLY` (the view's own
+      GROUP BY already guarantees uniqueness, so the index cannot fail to build), and the
+      image switches to that form on an autocommit hop, since CONCURRENTLY is illegal
+      inside a transaction block. The auto-init creates the index too, so a rolled image
+      installs it on boot even if the migration is skipped — but run it, so a database
+      built from migrations alone matches.
+      *Verify:* `migrate status` lists `0012` as applied, and
+      `SELECT indexdef FROM pg_indexes WHERE tablename = 'event_firsts'` returns the
+      unique `(actor, name)` index. Then `GET /v1/analytics/funnels/onboarding` with
+      `X-Analytics-Admin` still answers 200 with the same stage counts.
 - [ ] **Profile-edit column allowlist** (`e56d8509`, branch `community`, 2026-08-28
       audit pass 2 rank 31) — API image only; defence-in-depth, no behaviour change.
       The UPDATE's SET list is now intersected with an explicit set of four columns

@@ -219,3 +219,60 @@ def test_funnel_gate_and_unknown_name(client, monkeypatch):
     bad = {"X-Analytics-Admin": "wrong"}
     assert client.get("/analytics/funnels/onboarding", headers=bad).status_code == 401
     assert client.get("/analytics/funnels/nope", headers=hdr).status_code == 404
+
+
+def test_event_firsts_carries_the_unique_index_the_refresh_needs(pg_db):
+    """Postgres only allows REFRESH ... CONCURRENTLY on a materialized view that has a
+    unique index over plain columns covering every row. Without one the funnel read is
+    stuck with the blocking refresh, so the index is part of the contract, not a
+    tuning detail — and the view's own GROUP BY is what makes (actor, name) unique."""
+    from app.analytics import db as adb
+
+    conn = adb.connect()
+    try:
+        defs = [
+            r["indexdef"]
+            for r in conn.execute(
+                "SELECT indexdef FROM pg_indexes "
+                "WHERE schemaname = 'public' AND tablename = 'event_firsts'"
+            )
+        ]
+    finally:
+        conn.close()
+    assert any(
+        d.startswith("CREATE UNIQUE INDEX")
+        and d.endswith("(actor, name)")  # plain columns, and no partial WHERE clause
+        for d in defs
+    ), f"event_firsts needs a unique (actor, name) index; has {defs}"
+
+
+def test_funnel_refresh_does_not_lock_out_a_reader(pg_db):
+    """The refresh must not take the lock an ordinary reader waits on.
+
+    A plain REFRESH MATERIALIZED VIEW holds ACCESS EXCLUSIVE on event_firsts for the
+    whole recompute — a GROUP BY over every event ever ingested — so a dashboard
+    polling two funnels queues its second read behind the first, and anything else
+    reading the view waits out the scan. CONCURRENTLY takes EXCLUSIVE instead, which
+    ACCESS SHARE (a plain SELECT in an open transaction, which is what `reader` holds
+    below) does not conflict with. lock_timeout is what keeps the blocking form a fast
+    failure here rather than a hang that would wedge the suite.
+    """
+    from app.analytics import db as adb
+
+    reader = adb.connect()
+    worker = adb.connect()
+    try:
+        reader.execute("SELECT COUNT(*) FROM event_firsts").fetchone()  # holds ACCESS SHARE
+        worker.execute("SET lock_timeout = '3s'")
+        worker.commit()
+        adb.refresh_event_firsts(worker)  # must not wait on the reader
+    finally:
+        # These connections go back to the pool, so undo the session setting rather
+        # than handing the next borrower a three-second lock timeout. Roll back first:
+        # if the refresh above blocked and was cancelled, its transaction is aborted
+        # and a RESET on it would raise over the failure we actually want reported.
+        worker.rollback()
+        worker.execute("RESET lock_timeout")
+        worker.commit()
+        worker.close()
+        reader.close()
