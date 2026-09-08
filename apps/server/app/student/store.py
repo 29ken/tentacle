@@ -347,14 +347,27 @@ def append_skill_history(
     )
 
 
+# Server-side ceiling on a requested history page, so a hand-rolled query string
+# cannot ask for the whole table (mirrors the clamps on list_sessions and
+# recent_skill_points).
+_MAX_HISTORY_POINTS = 2000
+
+
 def skill_history(
-    conn: db_pg.Conn, user_id: int, since: str | None = None, skill_id: str | None = None
+    conn: db_pg.Conn, user_id: int, since: str | None = None, skill_id: str | None = None,
+    limit: int | None = None,
 ) -> dict[str, list[dict]]:
     """skill_id -> [{"at","level","confidence","obs_value","weight","source"}] oldest first.
 
     ``skill_id`` narrows the read to one skill. One chart wants one series, and
     this table grows with lifetime practice across ~15 skills — pulling all of it
-    to keep a fifteenth was the cost of a Python-side filter."""
+    to keep a fifteenth was the cost of a Python-side filter.
+
+    ``limit`` keeps the NEWEST rows and still returns them oldest-first, so a
+    caller that asks for a series gets a bounded one instead of every observation
+    an account has ever produced. Left None for the engine callers, which are
+    reading the whole record to judge it and are bounded by the analysis they
+    feed rather than by a page size."""
     q = ("SELECT skill_id, observed_at, level, confidence, obs_value, weight, source"
          " FROM student_skill_history WHERE user_id = ?")
     args: list = [user_id]
@@ -364,9 +377,17 @@ def skill_history(
     if skill_id:
         q += " AND skill_id = ?"
         args.append(skill_id)
-    q += " ORDER BY observed_at ASC"
+    if limit is None:
+        rows = conn.execute(q + " ORDER BY observed_at ASC", args)
+    else:
+        # Newest first so the cap drops the OLDEST points, then flipped back — a
+        # trend is read off the recent end, and "the first 500 observations of my
+        # life" is not a series anyone wants.
+        q += " ORDER BY observed_at DESC LIMIT ?"
+        args.append(max(1, min(int(limit), _MAX_HISTORY_POINTS)))
+        rows = reversed(conn.execute(q, args).fetchall())
     out: dict[str, list[dict]] = {}
-    for r in conn.execute(q, args):
+    for r in rows:
         out.setdefault(r["skill_id"], []).append(
             {"at": r["observed_at"], "level": r["level"], "confidence": r["confidence"],
              "obs_value": r["obs_value"], "weight": r["weight"], "source": r["source"]}

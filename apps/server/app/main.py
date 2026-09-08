@@ -36,7 +36,7 @@ from .bodylimit import BodyLimitMiddleware
 from .idempotency import IdempotencyMiddleware
 from .community.api import router as community_router
 from .analytics.api import router as analytics_router
-from .student.api import MAX_SESSION_BYTES, router as student_router
+from .student.api import MAX_PROFILE_BYTES, MAX_SESSION_BYTES, router as student_router
 from .audio.api import router as audio_router
 from .lessons import jobs as lesson_jobs
 from .lessons.api import router as lessons_router
@@ -148,6 +148,12 @@ def _body_limit_for(path: str) -> int:
         # the expensive part — so a chunked session body rode the 100 MB global
         # ceiling and was parsed in full first. This cuts it off as it streams.
         return MAX_SESSION_BYTES + _BODY_SLACK_MB * 1024 * 1024
+    elif route == "/student/learning-profile":
+        # Same shape as /student/sessions: the model-level cap runs only after the body
+        # has been parsed, and this row is then re-read and re-parsed on every later
+        # /student/* request — so the ingress ceiling is what stops an oversized profile
+        # being materialised at all.
+        return MAX_PROFILE_BYTES + _BODY_SLACK_MB * 1024 * 1024
     elif route == "/community/notifications/read":
         # The inbox holds at most NOTIFICATIONS_MAX_PER_PAGE rows a client can mark,
         # so the body is a short list of integers. The model caps its length, but

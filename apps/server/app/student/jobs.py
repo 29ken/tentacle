@@ -22,11 +22,22 @@ import json
 import threading
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from . import store
 
 QUEUED, RUNNING, DONE, ERROR = "queued", "running", "done", "error"
+
+# How long a job may sit at the same status before ``active_for`` stops believing
+# in it. A rebuild writes its status twice — once when the thread picks it up and
+# once when it finishes — so nothing heartbeats in between and this has to clear
+# the longest honest replay, which is why it is half an hour rather than minutes.
+# The point is the failure that reclaim_orphans cannot see: if the DB write that
+# was supposed to record the outcome is itself what failed, the row stays queued
+# or running, and without a staleness window active_for hands that dead job back
+# to the user on every later POST — a rebuild they can never start again until
+# the container restarts.
+STALE_AFTER_MINUTES = 30
 
 # Only these are writable through update(); anything else is a typo (mirrors the
 # lesson-jobs guard, which caught silent setattr-and-vanish bugs).
@@ -84,13 +95,22 @@ def active_for(user_id: int) -> Job | None:
     second concurrent replay that would clear-and-replay the same rows out from
     under the first. (Orphaned jobs are cleared to 'error' on boot, so this never
     wedges permanently on a job whose worker is gone.)
+
+    A row that has not moved in STALE_AFTER_MINUTES is not in flight — its worker
+    died in a way that could not be written down — so it is ignored rather than
+    handed back. Without that, a single failed status write blocked that account's
+    rebuilds until the next deploy.
     """
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=STALE_AFTER_MINUTES))
     conn = store.connect()
     try:
         r = conn.execute(
             "SELECT * FROM student_rebuild_jobs WHERE user_id = ? AND status IN (?, ?) "
-            "ORDER BY created_at DESC LIMIT 1",
-            (user_id, QUEUED, RUNNING),
+            "AND updated_at >= ? ORDER BY created_at DESC LIMIT 1",
+            # updated_at is stored as the fixed-width UTC string _utcnow_iso writes,
+            # so a string comparison is a chronological one.
+            (user_id, QUEUED, RUNNING,
+             cutoff.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"),
         ).fetchone()
         return _row_to_job(r) if r is not None else None
     finally:

@@ -187,6 +187,35 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
       *Verify:* as A, block B; as B, `POST /v1/community/posts/<A's post>/comments`
       -> **404** (today: 201). And `GET /v1/community/posts/<id>/comments?page=99999999`
       -> **422** (today: 500).
+- [ ] **Student model: bound the profile, the history read and the ingest rate**
+      (branch `student-model`, audit 2026-09-07) — API image only; no migration, no
+      stack. PUT `/student/learning-profile` had no cap of any kind, and the row it
+      writes is re-read and re-parsed by `store.get_meta` on the model-load path —
+      so `/student/model`, `/skills`, `/diagnosis`, `/plan` and `/progress` all
+      re-pay an oversized one, for ever, and the only way back under it is
+      `DELETE /student/data`, which erases the practice log with it. It now has
+      per-field limits, a 64 KB whole-body cap and its own ingress ceiling.
+      `GET /student/skills/{id}/history` was the one unbounded read on the router;
+      it takes `limit` (default 500, max 2000) and `since` now and returns the
+      newest points. POST `/student/sessions` gets a per-ACCOUNT budget — 120/min
+      and 600/hour, env `TENTACLE_STUDENT_BURST_PER_MIN` and
+      `TENTACLE_STUDENT_SESSIONS_PER_HOUR`, either set to 0 to disable — because
+      every ingest re-derives the behavioral hypotheses from the account's whole
+      log, so the cost of one POST grows with the log behind it and six such loops
+      hold all six pooled student connections. A rebuild job can no longer strand
+      itself: the first status write is inside the try, the replay's connection is
+      released before the terminal write so no thread wants two, and
+      `jobs.active_for` ignores a row that has not moved in 30 minutes instead of
+      blocking that account's rebuilds until a restart. Two robustness fixes with no
+      API shape change: a non-string `metadata.diagnostic_probe` no longer discards
+      the session's whole engine fold, and a stored timestamp with no UTC offset is
+      read as UTC rather than raising a TypeError past a ValueError guard.
+      *Verify:* `curl -s -o /dev/null -w '%{http_code}' -X PUT
+      https://api.jointentacle.com/v1/student/learning-profile
+      -H 'Content-Type: application/json' --data-binary @<a 4 MB file>` -> **413**
+      (today: 401, after the whole body was read). And, signed in,
+      `GET /v1/student/skills/intonation/history?limit=1` returns one point (today:
+      the whole series) while `?limit=99999` -> **422**.
 - [ ] **Image hygiene: .dockerignore stops shipping credentials and nested trees**
       (branch `infra`, audit 2026-09-07) — **no stack update and no migration; this
       rides whatever the next API image roll happens to be**, so there is nothing to

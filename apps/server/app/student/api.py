@@ -12,6 +12,8 @@ usable signed-out and makes session ingestion an explicit, consented act.
 
 from __future__ import annotations
 
+import logging
+import os
 import threading
 from datetime import datetime, timedelta, timezone
 from typing import Iterator
@@ -25,7 +27,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 # in a class gets their playing graded and tracked. Nothing here is published —
 # the social surfaces keep the stricter `consented_user`.
 from ..community.api import classroom_user, consented_user, current_user  # noqa: F401
-from .. import db_pg
+from .. import db_pg, ratelimit
 from . import diagnostic, jobs, store
 from .behavior import (
     EXPERIMENTS,
@@ -78,6 +80,48 @@ MAX_SESSION_BYTES = 6_000_000
 # not a product limit: at a dozen recorded takes a day this is years of daily
 # practice, and DELETE /student/data is the way back under it.
 MAX_SESSIONS_PER_USER = 20_000
+
+
+# Per-ACCOUNT brake on the ingest. Every POST re-derives the behavioral
+# hypotheses from the account's whole log (service._refresh_hypotheses), so the
+# cost of one ingest grows with the log behind it and filling a log is quadratic;
+# MAX_SESSIONS_PER_USER only stops that at 20,000, thousands of requests after
+# each one became expensive. Six such loops in flight hold all six pooled student
+# connections and every other user's read waits out db_pg.POOL_TIMEOUT.
+#
+# Keyed on the account rather than the address, because a classroom shares one
+# address and it is one account's log the cost is proportional to.
+#   * burst — 120/min: finishing a graded take and leaving Studio post together,
+#     and a phone that practised offline flushes a whole backlog the moment it
+#     reconnects, so the burst window has to clear a catch-up, not a take.
+#   * hourly — 600/h: a dozen recorded takes an hour is already hard practice, so
+#     this is the window that actually bounds a sustained loop.
+# 0 disables either window (load tests).
+SESSION_BURST_PER_MIN = int(os.environ.get("TENTACLE_STUDENT_BURST_PER_MIN", "120"))
+SESSION_MAX_PER_HOUR = int(os.environ.get("TENTACLE_STUDENT_SESSIONS_PER_HOUR", "600"))
+_BURST_WINDOW_S = 60.0
+_HOUR_WINDOW_S = 3600.0
+_INGEST_BUSY = "You're logging practice sessions faster than we can take them — try again shortly."
+
+
+def session_budget(user=Depends(classroom_user)) -> None:
+    """429 when one account outruns the session-ingest budget (both windows).
+
+    Declared in the route's ``dependencies`` so it is solved before ``get_service``
+    and therefore refuses a caller BEFORE the request takes one of the six pooled
+    student connections — which is the resource the flood actually exhausts.
+    """
+    windows = (
+        (f"student-sessions-burst:{user['id']}", SESSION_BURST_PER_MIN, _BURST_WINDOW_S),
+        (f"student-sessions-hour:{user['id']}", SESSION_MAX_PER_HOUR, _HOUR_WINDOW_S),
+    )
+    live = [w for w in windows if w[1] > 0]
+    # Check every window BEFORE recording in any, so a request the hourly ceiling
+    # refuses doesn't also burn a burst slot (mirrors library._check_library_budget).
+    for key, max_hits, window_s in live:
+        ratelimit.check(key, max_hits, window_s, _INGEST_BUSY)
+    for key, _max_hits, window_s in live:
+        ratelimit.record(key, window_s)
 
 
 def bounded_body(request: Request) -> None:
@@ -191,14 +235,38 @@ class SessionIn(BaseModel):
         return _iso_timestamp(value)
 
 
+# The learning profile is a short questionnaire — an instrument, a level, a few
+# weekdays, a free-text note — but `extras` is an open extension point for future
+# engines, which is how this ended up the one write on the router with no ceiling
+# at all. It is not one oversized request: the whole thing is json.dumps'd into a
+# single `learning_profile` column and read back and parsed by store.get_meta on
+# the model-load path, so /student/model, /skills, /diagnosis, /plan and /progress
+# ALL re-pay it, for ever, on a 2 GB task — and the only way back under it is
+# DELETE /student/data, which erases the practice log with it. 64 KB is far more
+# than the form can produce and still nothing next to a request budget.
+MAX_PROFILE_BYTES = 64_000
+
+
 class LearningProfileIn(BaseModel):
-    instrument: str = "violin"
-    level: str = ""
+    instrument: str = Field(default="violin", max_length=80)
+    level: str = Field(default="", max_length=40)
     daily_minutes_target: int | None = Field(default=None, ge=1, le=24 * 60)
-    practice_days: list[str] = Field(default_factory=list)
-    interests: list[str] = Field(default_factory=list)
-    notes: str = ""
+    # A week has seven days; interests is a short list of genres and composers.
+    practice_days: list[str] = Field(default_factory=list, max_length=7)
+    interests: list[str] = Field(default_factory=list, max_length=50)
+    notes: str = Field(default="", max_length=4000)
     extras: dict = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _cap_total_size(self) -> "LearningProfileIn":
+        # The WHOLE body, like SessionIn: per-field limits leave `extras` (and the
+        # items inside the two lists) unbounded, which is the entire exposure.
+        size = len(self.model_dump_json().encode("utf-8"))
+        if size > MAX_PROFILE_BYTES:
+            raise ValueError(
+                f"that learning profile is too large ({size} bytes; max {MAX_PROFILE_BYTES})"
+            )
+        return self
 
 
 class GoalIn(BaseModel):
@@ -343,11 +411,26 @@ def get_diagnostic(user=Depends(current_user), svc: StudentModelService = Depend
 @router.get("/skills/{skill_id}/history")
 def get_skill_history(
     skill_id: str,
+    limit: int = Query(default=500, ge=1, le=2000),
+    since: str | None = Query(default=None),
     user=Depends(current_user),
     conn: db_pg.Conn = Depends(get_db),
 ):
-    return {"skill_id": skill_id,
-            "points": store.skill_history(conn, user["id"], skill_id=skill_id).get(skill_id, [])}
+    """One skill's observation series: the newest ``limit`` points, oldest first.
+
+    Bounded like every sibling read (list_sessions 200, list_snapshots 366,
+    recent_skill_points 500). student_skill_history gets a row per skill per
+    observation and is never pruned, so the only ceiling on the series is a
+    lifetime of practice under MAX_SESSIONS_PER_USER — unbounded, one request
+    built all of it in memory on a 2 GB task, and held one of the six pooled
+    student connections while it did, to draw a sparkline a couple of hundred
+    pixels wide. The window keeps the most RECENT points because that is what a
+    trend is read from; ``since`` is there for a caller that wants a given span.
+    """
+    points = store.skill_history(
+        conn, user["id"], since=since, skill_id=skill_id, limit=limit
+    ).get(skill_id, [])
+    return {"skill_id": skill_id, "points": points}
 
 
 @router.get("/sessions")
@@ -389,7 +472,8 @@ def get_progress(
 # ---------------------------------------------------------------------------
 
 
-@router.post("/sessions", status_code=201, dependencies=[Depends(bounded_body)])
+@router.post("/sessions", status_code=201,
+             dependencies=[Depends(bounded_body), Depends(session_budget)])
 def post_session(
     body: SessionIn,
     user=Depends(classroom_user),
@@ -559,15 +643,36 @@ def post_exercise(
 def _run_rebuild(job_id: str, user_id: int) -> None:
     """Replay in the background on its own connection — the request's is long
     closed by the time this runs. Never leave a job stuck 'running'."""
-    jobs.update(job_id, status=jobs.RUNNING)
-    conn = store.connect()
     try:
-        count = StudentModelService(conn).rebuild(user_id)
+        # Inside the try, not before it: jobs.update takes a pooled connection of
+        # its own, so a pool timeout or a transient database error on this first
+        # write used to escape the thread with the row still 'queued' — and
+        # jobs.active_for hands a queued row back to the caller instead of
+        # starting a fresh replay, so that account could never rebuild again.
+        jobs.update(job_id, status=jobs.RUNNING)
+        conn = store.connect()
+        try:
+            count = StudentModelService(conn).rebuild(user_id)
+        finally:
+            # Give the replay's connection back BEFORE the terminal status is
+            # written. Writing it first meant every rebuild thread wanted two of
+            # the six student connections at once, so a few concurrent rebuilds
+            # waited each other out on a pool that cannot grow — and a failure in
+            # that second write left the row 'running' for good.
+            conn.close()
         jobs.update(job_id, status=jobs.DONE, result={"replayed_sessions": count})
     except Exception as e:  # noqa: BLE001 - report failure to the poller, don't hang it
-        jobs.update(job_id, status=jobs.ERROR, error=str(e), error_kind="failed")
-    finally:
-        conn.close()
+        try:
+            jobs.update(job_id, status=jobs.ERROR, error=str(e), error_kind="failed")
+        except Exception:  # noqa: BLE001 - the database is what failed
+            # Nowhere to record the failure, so the row stays queued or running. It
+            # ages out of jobs.active_for on its own (jobs.STALE_AFTER_MINUTES)
+            # rather than blocking this user's rebuilds until a restart's
+            # reclaim_orphans clears it.
+            logging.getLogger("tentacle").exception(
+                "student rebuild %s for user %s could not record its failure",
+                job_id, user_id,
+            )
 
 
 @router.post("/rebuild", status_code=202)
