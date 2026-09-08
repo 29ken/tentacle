@@ -286,9 +286,15 @@ def _cross_checks(measured: dict) -> list[tuple[str, str, str]]:
         cross.append(("vibrato extent: fast_wide > slow_narrow",
                       "PASS" if ve["val_vib_fast_wide"] > ve["val_vib_slow_narrow2"] else "FAIL",
                       f"{ve['val_vib_fast_wide']} vs {ve['val_vib_slow_narrow2']}"))
-    if (ve["val_vib_none"] or 0) < (ve["val_vib_fast_wide"] or 0):
-        cross.append(("vibrato extent: none < fast_wide", "PASS",
-                      f"{ve['val_vib_none']} vs {ve['val_vib_fast_wide']}"))
+    # Appended whichever way it goes. Emitting the row only when it held made it the
+    # one check that could never read FAIL: a broken ordering deleted the row instead,
+    # which reads as "not measured" in the report and, to anything counting the rows,
+    # as one fewer check rather than a regression. None means no vibrato detected on
+    # the no-vibrato take, which is the good outcome, so it floors at 0.
+    none_ext, wide_ext = ve["val_vib_none"] or 0, ve["val_vib_fast_wide"] or 0
+    cross.append(("vibrato extent: none < fast_wide",
+                  "PASS" if none_ext < wide_ext else "FAIL",
+                  f"{ve['val_vib_none']} vs {ve['val_vib_fast_wide']}"))
     return cross
 
 

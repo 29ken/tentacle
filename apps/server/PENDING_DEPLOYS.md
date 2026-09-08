@@ -96,15 +96,20 @@ it can actually decide:
       `is_configured()` staying True would hide it.
 
 - [ ] **Consent, ffmpeg and grading floors: CI coverage only** (branch `infra`,
-      2026-09-07 audit) — **nothing to deploy.** No stack, no migration, no image:
-      the change is three test files plus `.github/workflows/ci.yml` and
-      `infra/runner/setup.sh`, and no code under `apps/server/app/` moved. The one
-      action it does create is on the CI runner Mac, not in AWS — the server job now
-      fails if `ffmpeg`/`ffprobe` are missing (the decoder-guard tests used to skip
-      themselves silently without them), and `infra/runner/setup.sh` installs the
-      formula, so a runner provisioned before this needs `brew install ffmpeg` or a
-      re-run of that script. *Verify:* nothing on the live API changes; `GET
-      /v1/health` sha may stay where it is.
+      2026-09-07) — **nothing to deploy.** No stack, no migration, no image: the
+      change is four test files, `.github/workflows/ci.yml`, `infra/runner/setup.sh`
+      and the eval harness `apps/server/scripts/eval_real_takes.py` (`scripts/` is in
+      `.dockerignore`, so it is not in the image at all). Nothing under
+      `apps/server/app/` moved, so no request the API serves behaves differently.
+      **One action, and it is on the CI runner Mac, not in AWS:** the server job now
+      *fails* when `ffmpeg`/`ffprobe` are missing (the decoder-guard tests used to skip
+      themselves silently without them). `infra/runner/setup.sh` installs the formula,
+      so **a runner provisioned before this needs `brew install ffmpeg`, or a re-run of
+      that script, or every server PR is red** — and the fix is a person at that host,
+      since CLAUDE.md rules out `--admin` merges. That Mac has ffmpeg 8.0 today; this
+      bites at the next rebuild or the move to a dedicated account.
+      *Verify:* nothing on the live API changes; `GET /v1/health` sha may stay where it
+      is. On the runner: `ffmpeg -version | head -1` prints a version.
 - [ ] **Audit 2026-09-07: the deploy path itself (branch `infra`).** One migration,
       one image roll, three stack updates. The stack updates are independent of the
       image and none of them changes what the running task does today.

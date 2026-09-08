@@ -6,9 +6,11 @@ over the VENDORED eval set (recording_protocol/real — ground truth by construc
 see VALIDATION.md) and does both halves itself: it locks the EXACT per-take numbers
 the grader currently produces, so any change to the scoring pipeline shows up as a
 reviewable golden diff instead of silent drift, and at the bottom it asserts the
-ABSOLUTE floors, so a change that degrades the grade cannot be re-blessed through the
-goldens. It reuses the harness in scripts/eval_real_takes.py — the same analysis path
-as /analyze.
+ABSOLUTE ground truth each take was played to demonstrate, so a change that degrades
+the grade cannot be re-blessed through the goldens. Eleven of those fifteen checks are
+quality floors; four only say the engine still measures something (see _PRESENCE_ONLY).
+It reuses the harness in scripts/eval_real_takes.py — the same analysis path as
+/analyze.
 
 After an INTENTIONAL grading change, regenerate and commit the goldens:
 
@@ -19,8 +21,10 @@ Counts (notes / wrong / missing / octave) must match exactly; measured floats ge
 a small tolerance so decode/FP jitter across macOS versions can't flake the lock.
 """
 
+import inspect
 import json
 import os
+import re
 import shutil
 import subprocess
 from functools import lru_cache
@@ -89,6 +93,12 @@ def _metrics(name: str) -> dict:
     # Cached because one call is an afconvert decode plus a full analysis pass, and
     # two tests now want the same numbers: the golden lock below and the ground-truth
     # floors under it. Nobody mutates the returned dict.
+    #
+    # The `golden` fixture drops the cache after a regeneration run, so the comparison
+    # below stays two independent analysis passes over the same take rather than the
+    # same object compared with itself — decode plus librosa is exactly the kind of
+    # path that is not always deterministic, and a regeneration is where that would
+    # otherwise get written into the goldens unnoticed.
     wav = _to_wav(_REAL / f"{name}.m4a")
     try:
         if _is_lab(name):
@@ -106,6 +116,11 @@ def golden() -> dict:
         fresh = {name: _metrics(name) for name in TAKES}
         GOLDEN.parent.mkdir(exist_ok=True)
         GOLDEN.write_text(json.dumps(fresh, indent=1, sort_keys=True) + "\n")
+        # Costs a second analysis pass on the one path where that buys something: the
+        # comparison below is then a fresh run against what was just written, so a
+        # non-deterministic engine fails the regeneration instead of being blessed by
+        # it. Normal runs never take this branch and pay nothing.
+        _metrics.cache_clear()
     if not GOLDEN.exists():
         pytest.fail(f"{GOLDEN} missing — regenerate: TENTACLE_UPDATE_GOLDEN=1 pytest {__file__}")
     return json.loads(GOLDEN.read_text())
@@ -130,7 +145,7 @@ def test_take_matches_golden(name, golden):
             assert g == pytest.approx(w, abs=tol), f"{name}.{key}: got {g}, golden {w} (±{tol})"
 
 
-# --- Absolute floors: the grade is still GOOD, not merely unchanged ------------
+# --- Absolute floors: the grade is still right, not merely unchanged -----------
 #
 # Everything above is drift detection, and drift detection alone cannot fail a change
 # that makes the grader worse: `TENTACLE_UPDATE_GOLDEN=1` re-blesses whatever the
@@ -145,8 +160,17 @@ def test_take_matches_golden(name, golden):
 # and scripts/eval_real_takes.py already encodes what the engine has to read off each
 # one. Those checks only ever ran when a person ran the script and read the markdown.
 # Run them here, so a change that degrades real-world accuracy fails instead.
+#
+# How much they prove varies, and it is worth being exact: 11 of the 15 are quality
+# floors — "< 20 cents", "exactly 1 wrong note", "> 1200 Hz" — and would catch a grade
+# that got worse. The four in _PRESENCE_ONLY below only assert that the engine still
+# measures anything at all on that take, so a change that keeps the number and makes
+# it wrong passes them. They are pinned by name so that number cannot quietly grow.
 
 _GROUND_TRUTH = sorted(set(SINGLE) & set(TAKES))
+
+# Checks whose whole body is `m[key] is not None`: abstention guards, not floors.
+_PRESENCE_ONLY = {"val_ds_octave", "val_steady_wobble", "val_vib_normal", "val_vib_slow_narrow2"}
 
 
 def test_the_ground_truth_table_covers_the_vendored_takes():
@@ -155,6 +179,28 @@ def test_the_ground_truth_table_covers_the_vendored_takes():
     orphans = sorted(set(SINGLE) - set(TAKES))
     assert not orphans, f"ground-truth checks for takes that are not vendored: {orphans}"
     assert len(_GROUND_TRUTH) >= 15, f"only {len(_GROUND_TRUTH)} takes carry a floor"
+
+
+def test_the_floors_are_still_mostly_floors():
+    """The section above is 11 real floors and 4 presence checks, and the difference
+    matters: a floor softened into `is not None` still passes its own case and still
+    passes the golden lock, so nothing else in the suite would notice the coverage
+    getting thinner."""
+    weak = set()
+    for name, (_strand, check, _expected) in SINGLE.items():
+        src = " ".join(inspect.getsource(check).split())
+        if re.search(r"lambda m: m\[[^]]+\] is not None\s*[,)]", src):
+            weak.add(name)
+    assert weak == _PRESENCE_ONLY, (
+        f"presence-only ground-truth checks changed: {sorted(weak)}\n"
+        f"expected exactly {sorted(_PRESENCE_ONLY)}. A new one means a floor was"
+        " softened to 'the engine still returns a number' — give it a threshold, or"
+        " move the name into _PRESENCE_ONLY and correct the count in the comment above."
+    )
+    assert len(_GROUND_TRUTH) - len(_PRESENCE_ONLY) == 11, (
+        f"{len(_GROUND_TRUTH) - len(_PRESENCE_ONLY)} quality floors now, not 11 —"
+        " update the comment above so it still says what is true."
+    )
 
 
 @pytest.mark.parametrize("name", _GROUND_TRUTH)
@@ -175,6 +221,21 @@ def test_cross_take_ordering_still_holds():
     names = [n for n in TAKES if n.startswith(("val_steady_", "val_vib_"))]
     checks = [c for c in _cross_checks({n: _metrics(n) for n in names})
               if not c[0].startswith("rhythm")]
-    assert len(checks) >= 2, f"cross-take ordering stopped being measurable: {checks}"
+
+    # By name, not by count. Two of these three rows are emitted only when both takes
+    # measured, so a take that stops measuring deletes its check instead of failing it
+    # — and a count that tolerates the deletion is not a liveness guard, it is the
+    # thing being guarded against. Say which orderings have to be there.
+    expected = {
+        "steadiness: clean < wobble",
+        "vibrato extent: fast_wide > slow_narrow",
+        "vibrato extent: none < fast_wide",
+    }
+    missing = sorted(expected - {desc for desc, _v, _vals in checks})
+    assert not missing, (
+        "cross-take ordering stopped being measurable — these checks were not even"
+        f" emitted: {missing}\n(one of the takes now abstains, so the comparison could"
+        f" not be made at all)\nemitted: {checks}"
+    )
     failed = [f"{desc}: {values}" for desc, verdict, values in checks if verdict != "PASS"]
     assert not failed, "cross-take ordering broke:\n  " + "\n  ".join(failed)

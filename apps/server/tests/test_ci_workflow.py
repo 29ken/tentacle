@@ -107,6 +107,19 @@ def test_the_change_filter_still_routes_everything_else(tmp_path):
     }
 
 
+def test_a_runner_provisioning_pr_runs_the_job_that_checks_the_provisioner(tmp_path):
+    """The two-file drift guards below (Node's pin, ffmpeg's formula) are pytest cases,
+    so they only run when the server job runs. A PR whose only change is dropping a
+    formula back out of infra/runner/setup.sh is exactly the change they exist to catch
+    — and while setup.sh counted as client-relevant and nothing else, it ran the
+    JavaScript suite over files it never opens and merged green."""
+    assert _classify(["infra/runner/setup.sh"], tmp_path) == {
+        "client": "false",
+        "server": "true",
+        "infra": "false",
+    }
+
+
 def test_the_infra_job_lints_every_template_and_gates_the_merge():
     job = JOBS["infra"]
     assert job["if"] == "needs.changes.outputs.infra == 'true'"

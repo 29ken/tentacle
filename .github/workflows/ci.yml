@@ -170,10 +170,15 @@ jobs:
             # infra-only PR used to spend ~15 minutes running the JavaScript suite
             # over files it never opens and then report green on a template nothing
             # had checked. They get their own job below instead.
-            if echo "$relevant" | grep -qvE '^(apps/server/|\.github/|infra/aws/)'; then
+            if echo "$relevant" | grep -qvE '^(apps/server/|\.github/|infra/aws/|infra/runner/)'; then
               client=true
             fi
-            if echo "$relevant" | grep -qE '^apps/server/'; then
+            # infra/runner/ provisions the machine the server job runs on, and the
+            # server suite is where that is checked: tests/test_ci_workflow.py reads
+            # setup.sh and fails when it stops installing something a job demands.
+            # Leaving it out meant the one PR shape those tests exist for — a change
+            # to setup.sh alone — ran neither job and merged green.
+            if echo "$relevant" | grep -qE '^(apps/server/|infra/runner/)'; then
               server=true
             fi
             if echo "$relevant" | grep -qE '^infra/aws/'; then
@@ -319,6 +324,15 @@ jobs:
       # crafted container asking ffmpeg for a multi-megahertz resample (~38 GB) on a
       # 2 GB task. Assert the tools rather than letting that coverage opt out quietly
       # the next time the runner is rebuilt or moved to a dedicated account.
+      #
+      # Know the blast radius before that rebuild: this is a hard failure on the ONE
+      # machine that runs server PRs, so if it comes back without ffmpeg every server
+      # PR is red until somebody with access to that Mac runs `brew install ffmpeg`
+      # (infra/runner/setup.sh does it, and a server PR now runs when setup.sh
+      # changes). It is not a wedge — `on: pull_request` reads the head branch's copy
+      # of this file, so a PR that removes this step runs without it — but the normal
+      # recovery is a person at the host, not a merge, and CLAUDE.md rules out
+      # `--admin`.
       - name: Check ffmpeg and ffprobe are present
         run: |
           set -euo pipefail
