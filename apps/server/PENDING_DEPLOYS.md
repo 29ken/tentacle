@@ -76,6 +76,16 @@ it can actually decide:
       confirm the token still signs — a broken signer fails closed, and
       `is_configured()` staying True would hide it.
 
+- [ ] **Consent, ffmpeg and grading floors: CI coverage only** (branch `infra`,
+      2026-09-07 audit) — **nothing to deploy.** No stack, no migration, no image:
+      the change is three test files plus `.github/workflows/ci.yml` and
+      `infra/runner/setup.sh`, and no code under `apps/server/app/` moved. The one
+      action it does create is on the CI runner Mac, not in AWS — the server job now
+      fails if `ffmpeg`/`ffprobe` are missing (the decoder-guard tests used to skip
+      themselves silently without them), and `infra/runner/setup.sh` installs the
+      formula, so a runner provisioned before this needs `brew install ffmpeg` or a
+      re-run of that script. *Verify:* nothing on the live API changes; `GET
+      /v1/health` sha may stay where it is.
 - [ ] **Audit 2026-09-07: four server fixes + one stack change.** All ride one API
       image roll except the last, which is a stack update and changes who can reach
       the database — read that one before running it.

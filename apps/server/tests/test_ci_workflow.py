@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -175,6 +176,59 @@ def test_the_runner_installs_a_node_that_ci_accepts(tmp_path):
     formula = re.search(r'^NODE_FORMULA="node@(\d+)"', setup, re.M)
     assert formula, "infra/runner/setup.sh no longer pins a node@ formula"
     assert _run_node_check(f"v{formula.group(1)}.0.0", tmp_path).returncode == 0
+
+
+def _run_ffmpeg_check(tmp_path: Path, *, present: bool) -> subprocess.CompletedProcess:
+    """Run the server job's ffmpeg check against a PATH that does or doesn't have it."""
+    bindir = tmp_path / ("with" if present else "without")
+    bindir.mkdir(parents=True, exist_ok=True)
+    if present:
+        for name in ("ffmpeg", "ffprobe"):
+            stub = bindir / name
+            stub.write_text("#!/bin/sh\necho 'ffmpeg version 0.0-stub'\n")
+            stub.chmod(0o755)
+    # Only the system directories when absent — enough for bash and head, but not
+    # for the host's own ffmpeg (brew's, under /opt or /usr/local), which would
+    # otherwise answer for the runner this check is meant to inspect.
+    path = f"{bindir}:{os.environ['PATH']}" if present else f"{bindir}:/usr/bin:/bin"
+    if not present:
+        assert shutil.which("ffmpeg", path=path) is None, "the harness failed to hide ffmpeg"
+    return subprocess.run(
+        ["bash", "-c", _step_running("server", "ffprobe")["run"]],
+        capture_output=True,
+        text=True,
+        env={"PATH": path, "HOME": str(tmp_path)},
+    )
+
+
+def test_a_runner_without_ffmpeg_fails_the_job_instead_of_skipping_its_tests(tmp_path):
+    """The decoder-guard tests gate themselves on `shutil.which("ffmpeg")`, so on a
+    runner that lacks it they report as skipped — indistinguishable, among the several
+    hundred skips this suite prints, from having run. The guard they cover is the
+    sample-rate clamp that keeps a crafted container from asking ffmpeg to resample a
+    take at megahertz rates, so the coverage must not be allowed to opt out silently
+    the next time this Mac is rebuilt or the runner moves to a dedicated account."""
+    missing = _run_ffmpeg_check(tmp_path, present=False)
+    assert missing.returncode == 1, missing.stdout + missing.stderr
+    assert "brew install ffmpeg" in missing.stdout, missing.stdout
+
+    assert _run_ffmpeg_check(tmp_path, present=True).returncode == 0
+
+
+def test_the_runner_installs_the_media_tools_the_server_job_demands():
+    """Same two-file drift as the Node pin: the job now refuses a runner without
+    ffmpeg, so the provisioner has to be the thing that puts it there — otherwise the
+    assertion above wedges every server PR on the one machine that runs them."""
+    setup = (REPO / "infra" / "runner" / "setup.sh").read_text()
+    loop = re.search(r"^for f in ([^\n]*); do\n\s*brew list", setup, re.M)
+    assert loop, "infra/runner/setup.sh no longer has a brew formula loop"
+
+    installed = set()
+    for var in re.findall(r'"\$(\w+)"', loop.group(1)):
+        value = re.search(rf'^{var}="([^"]+)"', setup, re.M)
+        assert value, f"{var} is installed by the loop but never assigned"
+        installed.add(value.group(1).split("@")[0])  # postgresql@16 → postgresql
+    assert "ffmpeg" in installed, installed
 
 
 def test_the_dependency_audit_covers_the_tree_that_builds_the_bundle():

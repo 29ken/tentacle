@@ -1,7 +1,10 @@
 """Community API: accounts, profiles, follows, posts, feed, likes, comments."""
 
+import re
+
 import pytest
 from fastapi import HTTPException
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from app import main
@@ -917,6 +920,134 @@ def test_removal_and_safety_actions_stay_open_to_a_blocked_account(client):
     assert client.put("/community/users/grown/block", headers=auth).status_code in (200, 204)
     # Deleting your own account must always work.
     assert client.delete("/community/me", headers=auth).status_code in (200, 204)
+
+
+# Every mutating /community and /student route a 'pending' account is allowed to
+# reach, and why. Anything NOT listed here has to answer 403 + X-Consent-Required to
+# an under-13 account awaiting a parent — see the walk below, which reads the live
+# route table so that a new write cannot merge without being classified either way.
+#
+# Adding a route here is a COPPA decision, not a formality: 'pending' means we may not
+# collect this child's data yet, and the school pilot makes it a common state rather
+# than a corner case. The bar is that the route collects nothing new about the account.
+_MAY_WRITE_WITHOUT_CONSENT = {
+    # No session at all, so there is no account whose consent could be checked.
+    ("POST", "/community/register"): "sign-up itself (the age gate lives here)",
+    ("POST", "/community/verify-email"): "finishes sign-up",
+    ("POST", "/community/resend-verification"): "finishes sign-up",
+    ("POST", "/community/login"): "sign-in",
+    ("POST", "/community/logout"): "sign-out",
+    ("POST", "/community/oauth/google"): "provider sign-up/sign-in (age-gated inside)",
+    ("POST", "/community/oauth/firebase"): "provider sign-up/sign-in (age-gated inside)",
+    ("PATCH", "/community/reports/{report_id}"): "moderator token, not a user session",
+    # The way OUT of the gate. Blocking this is a permanent lockout, not a protection.
+    ("POST", "/community/me/age-gate"): "answering the gate is how a child stops being blocked",
+    # Removal and safety. Fail closed on collection, never on leaving, deleting or
+    # blocking a harasser — a child awaiting consent needs these MORE, not less.
+    ("DELETE", "/community/me"): "erase the account",
+    ("POST", "/community/logout-all"): "drop every session",
+    ("POST", "/community/reports"): "report abuse",
+    ("PUT", "/community/users/{username}/block"): "block someone",
+    ("DELETE", "/community/users/{username}/block"): "unblock",
+    ("DELETE", "/community/users/{username}/follow"): "unfollow",
+    ("DELETE", "/community/posts/{post_id}"): "delete your own post",
+    ("DELETE", "/community/posts/{post_id}/like"): "un-like",
+    ("DELETE", "/community/comments/{comment_id}"): "delete your own comment",
+    ("DELETE", "/community/me/repertoire/{item_id}"): "remove a piece",
+    ("DELETE", "/community/push/register"): "stop push notifications",
+    ("POST", "/community/studios/{username}/leave"): "leave a studio",
+    ("POST", "/community/classrooms/{class_id}/leave"): "leave a class",
+    ("DELETE", "/student/data"): "erase the practice log",
+    # Changes to what the account already holds; nothing new is collected.
+    ("POST", "/community/password"): "change your own password",
+    ("POST", "/community/username"): "change your own handle",
+    ("POST", "/community/notifications/read"): "mark your own notifications read",
+    ("PATCH", "/student/events/{event_id}"): "status on a row you already own",
+    ("PATCH", "/student/goals/{goal_id}"): "status on a row you already own",
+    ("PATCH", "/student/recommendations/{rec_id}"): "status on a row you already own",
+    ("POST", "/student/rebuild"): "replay of the log you already have",
+    ("POST", "/student/exercise"): "generates an exercise, persists nothing",
+    # The school-consent door. Deliberate: a teacher's approval is the act that grants
+    # school consent, and a child who cannot ask to be admitted can never be approved
+    # (see join_classroom's docstring).
+    ("POST", "/community/classrooms/join"): "the request a teacher then approves",
+    # Teacher-side classwork. The class can only exist because a consented account
+    # created it (POST /community/classrooms is consent-gated), and each of these is
+    # checked against that teacher's ownership inside the handler.
+    ("PATCH", "/community/classrooms/{class_id}"): "teacher edits the class",
+    ("DELETE", "/community/classrooms/{class_id}"): "teacher deletes the class",
+    ("POST", "/community/classrooms/{class_id}/code"): "teacher rerolls the join code",
+    ("POST", "/community/classrooms/{class_id}/members/{username}/approve"): "teacher admits",
+    ("POST", "/community/classrooms/{class_id}/members/{username}/deny"): "teacher declines",
+    ("POST", "/community/classrooms/{class_id}/members/{username}/role"): "teacher sets a role",
+    ("DELETE", "/community/classrooms/{class_id}/posts/{post_id}"): "teacher removes a post",
+    ("DELETE", "/community/classrooms/{class_id}/topics/{topic_id}"): "teacher removes a topic",
+    ("POST", "/community/classrooms/{class_id}/assignments/{assignment_id}/attachment"):
+        "teacher attaches the sheet",
+    ("DELETE", "/community/classrooms/{class_id}/assignments/{assignment_id}/attachment"):
+        "teacher removes the sheet",
+    ("DELETE", "/community/classrooms/{class_id}/assignments/{assignment_id}"):
+        "teacher deletes the assignment",
+    ("POST", "/community/classrooms/{class_id}/assignments/{assignment_id}/submissions/{run_id}/grade"):
+        "teacher grades a turn-in",
+    ("DELETE", "/community/classrooms/{class_id}/assignments/{assignment_id}/comments/{comment_id}"):
+        "delete a feedback comment",
+    ("DELETE", "/community/classrooms/{class_id}/assignments/{assignment_id}/done"):
+        "un-mark done",
+}
+
+
+def _mutating_routes() -> set[tuple[str, str]]:
+    """(method, path) for every write the app exposes under /community and /student."""
+    found = set()
+    for route in main.app.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        if not (route.path.startswith("/community/") or route.path.startswith("/student/")):
+            continue
+        for method in route.methods & {"POST", "PUT", "PATCH", "DELETE"}:
+            found.add((method, route.path))
+    return found
+
+
+def test_every_mutating_route_is_classified_for_consent(client):
+    """Walk the route table, not a list somebody has to remember to extend.
+
+    The consent gate is one dependency, so a new collecting write picks it up only if
+    whoever wrote it typed `consented_user` rather than copying `current_user` from
+    the route above — and nothing about a wrong copy looks wrong. Enumerating five
+    known paths could never catch that. This asks the app itself what it exposes, so
+    the new route either answers 403 to a child awaiting a parent, or it fails here
+    until someone puts it in the exemption table above with a reason.
+    """
+    auth, _ = register(client, "gated", birth_year=2019)  # under-13 → 'pending'
+
+    ungated = []
+    for method, path in sorted(_mutating_routes()):
+        if (method, path) in _MAY_WRITE_WITHOUT_CONSENT:
+            continue
+        # Placeholder ids: the gate is a dependency, so it raises before the path
+        # params are validated and long before the handler could 404.
+        url = re.sub(r"\{[^}]+\}", "1", path)
+        r = client.request(method, url, json={}, headers=auth)
+        if r.status_code != 403 or r.headers.get("X-Consent-Required") != "parental_consent_required":
+            ungated.append(f"{method} {path} → {r.status_code} {r.headers.get('X-Consent-Required')}")
+
+    assert not ungated, (
+        "these writes are open to an account awaiting parental consent:\n  "
+        + "\n  ".join(ungated)
+        + "\n\nPut each behind Depends(consented_user) — or Depends(classroom_user) if it is"
+        " schoolwork — or, if it genuinely collects nothing, add it to"
+        " _MAY_WRITE_WITHOUT_CONSENT with the reason."
+    )
+
+
+def test_the_consent_exemptions_are_all_still_routes():
+    """A stale exemption is a hole waiting for a path to be reused under a new
+    handler, and it hides the rename that should have prompted a fresh decision."""
+    live = _mutating_routes()
+    stale = sorted(f"{m} {p}" for m, p in _MAY_WRITE_WITHOUT_CONSENT if (m, p) not in live)
+    assert not stale, "exempted routes that no longer exist:\n  " + "\n  ".join(stale)
 
 
 def test_firebase_links_existing_email_account(client, firebase):

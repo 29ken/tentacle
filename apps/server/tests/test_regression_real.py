@@ -8,6 +8,12 @@ twinkle 90.6 · scale 94.4 · minuet 78.4 (onset-fit tempo).
 The corpus is the friend's-repo clone (not vendored — multi-MB binaries):
 set TENTACLE_CORPUS_DIR or keep the default repo-relative clone path. The whole
 module SKIPS cleanly when the corpus is absent, so CI without the clone stays green.
+
+Which means, in practice, that these floors run nowhere automated — a CI checkout has
+no sibling clone and neither does a fresh machine. Do not read this file as the safety
+net for real-world accuracy: the floors that actually run are in test_grading_golden.py,
+over the takes vendored under recording_protocol/. These add long real-world takes on
+top of that, for whoever has the clone.
 """
 
 import os

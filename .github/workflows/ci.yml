@@ -311,6 +311,25 @@ jobs:
             exit 1
           fi
           python3.11 --version
+      # ffmpeg is a production dependency — the Dockerfile installs it, and it is how
+      # a phone .m4a reaches the grader — but on this runner it is only a host tool,
+      # so the tests that pin the decoder's guards gate themselves on it and skip when
+      # it is absent. A skip among the several hundred this suite already prints is the
+      # same colour as a pass, and the guards it covers are the ones that stop a
+      # crafted container asking ffmpeg for a multi-megahertz resample (~38 GB) on a
+      # 2 GB task. Assert the tools rather than letting that coverage opt out quietly
+      # the next time the runner is rebuilt or moved to a dedicated account.
+      - name: Check ffmpeg and ffprobe are present
+        run: |
+          set -euo pipefail
+          for t in ffmpeg ffprobe; do
+            if ! command -v "$t" >/dev/null 2>&1; then
+              echo "::error::$t is not on the runner's PATH — the decoder guard tests would skip silently."
+              echo "::error::Install it on the host: brew install ffmpeg, then re-run infra/runner/setup.sh"
+              exit 1
+            fi
+          done
+          ffmpeg -version | head -1
       # Self-healing rather than just asserting: macOS launchd sometimes accepts
       # the brew service but pends its RunAtLoad spawn forever (runs=0, no log,
       # `brew services start` still reports success). A reboot can leave Postgres
