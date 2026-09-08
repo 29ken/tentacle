@@ -992,7 +992,7 @@ html[data-skin="deep"] .cer-prompt {
   right: 0;
   bottom: 22%;
   font-family: var(--font-body);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   letter-spacing: 0.18em;
   text-transform: uppercase;
@@ -1024,17 +1024,17 @@ html[data-skin="deep"] .cer-card {
 }
 html[data-skin="deep"] .cer-card-name {
   font-family: var(--font-display);
-  font-size: 30px;
+  font-size: 1.875rem;
   color: #f2ead8;
 }
 html[data-skin="deep"] .cer-card-sub {
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: rgba(223, 233, 242, 0.6);
   font-variant-numeric: tabular-nums;
 }
 html[data-skin="deep"] .cer-card-hint {
   margin-top: 8px;
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 600;
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -1135,7 +1135,7 @@ html[data-skin="deep"] .den-chip {
   background: var(--sk-peek-bg);
   color: var(--md-on-surface);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   white-space: nowrap;
 }
 
@@ -1220,13 +1220,13 @@ html[data-skin="deep"] .den-pending-shell svg {
   filter: drop-shadow(0 0 10px var(--sk-hero-glow));
 }
 html[data-skin="deep"] .den-pending-label {
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 600;
 }
 html[data-skin="deep"] .den-hint {
   margin: 6px 18px 14px;
   text-align: center;
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   font-weight: 600;
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -1248,7 +1248,7 @@ html[data-skin="deep"] .den-pending-glow {
 html[data-skin="deep"] .den-peek-text {
   fill: var(--md-on-surface);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
 }
 html[data-skin="deep"] .den-inky {
   animation: inky-bob 7s ease-in-out infinite alternate;
@@ -1644,7 +1644,7 @@ html[data-skin="deep"] .inky-cue::before {
 /* `translate` rather than a transform, so the bob's transform cannot silently
    drop the centring (the animation would replace it outright) */
 html[data-skin="deep"] .inky-cue > i {
-  font-size: 26px;
+  font-size: 1.625rem;
   font-style: normal;
   font-weight: 800;
   line-height: 1;
@@ -1857,7 +1857,7 @@ html[data-skin="deep"] .sk-customize {
   border-radius: var(--shape-full);
   background: color-mix(in srgb, #04101c 55%, transparent);
   color: var(--md-on-surface);
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -1881,7 +1881,7 @@ html[data-skin="deep"] .ink-size {
   gap: 10px;
   padding: 2px 2px 0;
   color: var(--md-on-surface-variant);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 html[data-skin="deep"] .ink-size-label {
   flex: none;
@@ -2118,7 +2118,7 @@ html[data-skin="deep"] .ink-purse {
   border-radius: var(--shape-full);
   background: color-mix(in srgb, #04101c 60%, transparent);
   font-variant-numeric: tabular-nums;
-  font-size: 13px;
+  font-size: 0.8125rem;
   white-space: nowrap;
 }
 html[data-skin="deep"] .ink-purse i {
@@ -2138,7 +2138,7 @@ html[data-skin="deep"] .sk-purse {
   border-radius: var(--shape-full);
   background: color-mix(in srgb, var(--md-surface-container-high) 70%, transparent);
   color: var(--md-on-surface);
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -2152,7 +2152,7 @@ html[data-skin="deep"] .sk-purse i {
   html[data-skin="deep"] .sk-purse {
     height: 36px;
     padding: 0 9px;
-    font-size: 12px;
+    font-size: 0.75rem;
   }
 }
 /* A 320px phone cannot seat five items in that row AND both identity lines:
@@ -2237,7 +2237,7 @@ html[data-skin="deep"] .ink-tryon {
   border: 1px dashed color-mix(in srgb, var(--sk-hero-glow) 45%, transparent);
   border-radius: var(--shape-l);
   background: color-mix(in srgb, #04101c 60%, transparent);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 html[data-skin="deep"] .ink-tryon-what {
   margin-right: auto;
@@ -2250,7 +2250,7 @@ html[data-skin="deep"] .ink-tryon-back {
   display: block;
   margin-top: 2px;
   color: var(--md-on-surface-variant);
-  font-size: 11px;
+  font-size: 0.6875rem;
 }
 html[data-skin="deep"] .ink-tryon-acts {
   display: flex;
@@ -2266,7 +2266,7 @@ html[data-skin="deep"] .ink-tryon-buy {
   border-radius: var(--shape-full);
   background: var(--sk-hero-glow);
   color: #04101c;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
@@ -2293,7 +2293,7 @@ html[data-skin="deep"] .ink-cust-reset {
   border-radius: var(--shape-full);
   background: color-mix(in srgb, #04101c 55%, transparent);
   color: inherit;
-  font-size: 12px;
+  font-size: 0.75rem;
   cursor: pointer;
 }
 /* Nothing to reset (or a try-on is on show): the button goes invisible rather
@@ -2418,7 +2418,7 @@ html[data-skin="deep"] .ink-face-opt {
   border-radius: var(--shape-l);
   background: color-mix(in srgb, #04101c 45%, transparent);
   color: var(--md-on-surface-variant);
-  font-size: 11px;
+  font-size: 0.6875rem;
   cursor: pointer;
 }
 html[data-skin="deep"] .ink-face-opt.is-on {
@@ -2884,6 +2884,13 @@ html[data-skin="deep"] .hx {
      every daytime player. The surface is unconditional, so the ink is too. */
   color: #dcebf2;
   overflow-y: auto;
+  /* The den behind is a page-flow screen, still scrolled and still scrollable,
+     and iOS carries `position: fixed` layers along when the document
+     rubber-bands — so a drag that runs out of Hatchery and reaches the page
+     under it slides the whole reveal off its own edges with the den showing
+     through. Same pair as .ink-cust: the travel stops dead here, and
+     Hatchery.tsx takes the document's scroll away for as long as it is up. */
+  overscroll-behavior: contain;
 }
 html[data-skin="deep"] .hx-head {
   text-align: center;
@@ -4279,7 +4286,7 @@ html[data-skin="deep"] .hxb-plate-icon {
 }
 html[data-skin="deep"] .hxb-plate-icon img,
 html[data-skin="deep"] .hxb-plate-icon .hx-swatch { width: 30px; height: 30px; object-fit: contain; border-radius: 50%; }
-html[data-skin="deep"] .hxb-plate-icon .hx-flask { font-size: 22px; }
+html[data-skin="deep"] .hxb-plate-icon .hx-flask { font-size: 1.375rem; }
 html[data-skin="deep"] .hxb-plate-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.15; }
 html[data-skin="deep"] .hxb-plate-name {
   font-family: var(--font-display, Georgia, serif);
@@ -4449,7 +4456,7 @@ html[data-skin="deep"] .hx-flask {
   display: inline-block;
   width: 1em;
   height: 1.3em;
-  font-size: 28px;
+  font-size: 1.75rem;
   flex-shrink: 0;
 }
 html[data-skin="deep"] .hx-flask::before {
@@ -4559,7 +4566,7 @@ html[data-skin="deep"] .hxs-items li { display: flex; align-items: center; gap: 
 html[data-skin="deep"] .hxs-items li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 html[data-skin="deep"] .hxs-items img,
 html[data-skin="deep"] .hxs-items .hx-swatch { width: 26px; height: 26px; flex-shrink: 0; object-fit: contain; border-radius: 50%; }
-html[data-skin="deep"] .hxs-items .hx-flask { font-size: 18px; }
+html[data-skin="deep"] .hxs-items .hx-flask { font-size: 1.125rem; }
 html[data-skin="deep"] .hxs-items li.is-potion { grid-column: 1 / -1; }
 html[data-skin="deep"] .hxs-items li.is-owned { opacity: 0.6; }
 html[data-skin="deep"] .hxs-items li i { margin-left: auto; font-style: normal; color: #2f7f5a; }
@@ -4623,7 +4630,7 @@ html[data-skin="deep"] .hxs-run {
 }
 html[data-skin="deep"] .hxs-row img,
 html[data-skin="deep"] .hxs-row .hx-swatch { width: 26px; height: 26px; object-fit: contain; border-radius: 50%; }
-html[data-skin="deep"] .hxs-row .hx-flask { font-size: 18px; }
+html[data-skin="deep"] .hxs-row .hx-flask { font-size: 1.125rem; }
 html[data-skin="deep"] .hxs-row-name { color: color-mix(in srgb, var(--hx-color) 70%, #2a2620); font-weight: 600; }
 html[data-skin="deep"] .hxs-row.is-three .hxs-row-name { color: inherit; font-weight: 400; }
 html[data-skin="deep"] .hxs-row .hx-stars { font-size: 0.68rem; }

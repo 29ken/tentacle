@@ -15,6 +15,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const CSS = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
+const SKINS = readFileSync(new URL("./skins/skins.css", import.meta.url), "utf8");
+const DEEP = readFileSync(new URL("./skins/deep.css", import.meta.url), "utf8");
 
 /** What a token resolves to for one selector. The palette is split over several
  *  blocks per theme, and the last declaration wins, so take the last. */
@@ -29,6 +31,17 @@ function tokenIn(selector: string, name: string): string {
   }
   if (found == null) throw new Error(`${name} not found in ${selector}`);
   return found;
+}
+
+/** …and the colour that token ends up painting: both dark palettes declare the
+ *  grade INK as the grade hue (`--grade-green-on: var(--grade-green)`), so a
+ *  pair can only be measured once that indirection has been followed. */
+function colorIn(selector: string, name: string): string {
+  let v = tokenIn(selector, name);
+  for (let hops = 0; v.startsWith("var(") && hops < 4; hops++) {
+    v = tokenIn(selector, v.slice(4, v.indexOf(")")).trim());
+  }
+  return v;
 }
 
 function channel(c: number): number {
@@ -63,10 +76,49 @@ const PAIRS: [string, string, string, number][] = [
   ["--grade-green", "--on-grade-green", "html[data-cb].dark", 3],
 ];
 
+/**
+ * The other grade pair — the one that carries the words.
+ *
+ * `--grade-*-on` is ink for the PALE container and `--on-grade-*` is ink for the
+ * filled swatch; one letter apart, and mixing them up is invisible until someone
+ * turns the palette on. Every .chip.grade-*, .grade-tag.grade-*,
+ * .chord-pitch.grade-* and .sk-grade-* is this pair — the feed's score, the
+ * report's grade word, the live strip's note chips — and the ::before shape glyph
+ * inherits the same colour, so when it fails there is nothing left to read the
+ * grade from at all. Checked in both themes and in both palettes: the colourblind
+ * one is built for the players least able to fall back on hue.
+ */
+for (const sel of [":root", "html.dark", "html[data-cb]", "html[data-cb].dark"]) {
+  for (const hue of ["green", "yellow", "red"]) {
+    PAIRS.push([`--grade-${hue}-container`, `--grade-${hue}-on`, sel, 4.5]);
+  }
+}
+
 describe("on-colours clear WCAG in both themes", () => {
   for (const [bg, fg, sel, floor] of PAIRS) {
     it(`${fg} on ${bg} in ${sel}`, () => {
-      expect(contrast(tokenIn(sel, bg), tokenIn(sel, fg))).toBeGreaterThanOrEqual(floor);
+      expect(contrast(colorIn(sel, bg), colorIn(sel, fg))).toBeGreaterThanOrEqual(floor);
+    });
+  }
+});
+
+/**
+ * Settings → Text size only reaches text sized in rem: it is one
+ * `html { font-size: calc(100% * …) }` rule and nothing else. A px font-size is
+ * therefore a piece of the app the setting cannot touch — which is how the whole
+ * Deep skin, hero home and all, came to ignore it while the classic screens grew.
+ *
+ * clamp()s with px bounds are deliberately not counted here: those are sized
+ * against the VIEWPORT (fit-the-screen headlines), not against the reader.
+ */
+describe("the text-size setting", () => {
+  for (const [name, css] of [
+    ["styles.css", CSS],
+    ["skins/skins.css", SKINS],
+    ["skins/deep.css", DEEP],
+  ] as const) {
+    it(`reaches every plain font-size in ${name}`, () => {
+      expect([...css.matchAll(/font-size:\s*[\d.]+px/g)].map((m) => m[0])).toEqual([]);
     });
   }
 });

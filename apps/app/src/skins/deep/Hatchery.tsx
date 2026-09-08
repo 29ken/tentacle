@@ -12,7 +12,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { tapLight } from "../../ui/haptics.ts";
-import { useFocusTrap } from "../../ui/useFocusTrap.ts";
+import { useModalDialog } from "../../ui/useFocusTrap.ts";
 import type { BannerId } from "./banners.ts";
 import { useInkyScaleVar } from "./deepState.ts";
 import type { Draw } from "./gacha.ts";
@@ -60,12 +60,23 @@ export function Hatchery({ onClose }: { onClose: () => void }) {
     return () => document.removeEventListener("keydown", onKey, true);
   }, [run, onClose]);
 
+  // The den behind is a page-flow screen, still scrolled and still scrollable, and
+  // iOS carries `position: fixed` layers along when the document rubber-bands — so
+  // a drag anywhere on the reveal slid this sheet off its own edges and showed the
+  // den through, during the one moment the app most wants to be looked at. The CSS
+  // contains the overscroll; taking the document's scroll away for as long as the
+  // door is open is the half that cannot be flicked past.
   useEffect(() => {
-    closeRef.current?.focus();
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
   }, []);
-  // ...and Tab keeps it here: the den behind is still tabbable otherwise, and
-  // its focus ring is invisible under a full-screen sheet.
-  useFocusTrap(rootRef);
+  // Focus opens on the way out (never on a pull button), Tab keeps it here — the
+  // den behind is still tabbable otherwise, and its focus ring is invisible under
+  // a full-screen sheet — and the control that opened the door gets it back.
+  useModalDialog(rootRef, closeRef);
 
   return createPortal(
     <div className="hx" role="dialog" aria-modal="true" aria-label="The Hatchery" ref={rootRef} style={scaleVar}>

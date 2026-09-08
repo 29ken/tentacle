@@ -48,3 +48,33 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>): void {
     return () => document.removeEventListener("keydown", onKey);
   }, [ref]);
 }
+
+/**
+ * The whole of what a modal dialog owes the keyboard, in one call.
+ *
+ * A trap on its own is only the middle third. Focus has to move IN when the
+ * dialog opens — otherwise the ring is still on the control that opened it,
+ * behind an opaque scrim, and the first Tab walks the screen underneath — and it
+ * has to go BACK to that control on close, or the next Tab starts from the top
+ * of the document instead of where the person was. Both halves were written out
+ * by hand in the two dialogs that had them and missing from every other one, so
+ * they live here now.
+ *
+ * `first` is the control to open on (the ✕ / Back button, usually — never a
+ * destructive one). Without it focus lands on whatever the browser would tab to
+ * first inside the dialog.
+ */
+export function useModalDialog(
+  root: RefObject<HTMLElement | null>,
+  first?: RefObject<HTMLElement | null>,
+): void {
+  useEffect(() => {
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const target = first?.current ?? (root.current ? stops(root.current)[0] : null);
+    target?.focus();
+    // The opener may itself be gone by the time this unmounts (a dialog that
+    // replaces the screen behind it); focus() on a detached node is a no-op.
+    return () => prev?.focus();
+  }, [root, first]);
+  useFocusTrap(root);
+}

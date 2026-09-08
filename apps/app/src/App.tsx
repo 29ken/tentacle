@@ -78,6 +78,7 @@ import { useConnectivityWatchdog } from "./state/useConnectivityWatchdog.ts";
 import { Logo } from "./ui/Logo.tsx";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { useSwipeBack } from "./ui/useSwipeBack.ts";
+import { useBackButton } from "./ui/hardwareBack.ts";
 import { prefetchScoreViewers } from "./ui/osmdView.ts";
 import { playStartupSound, cancelStartupSound } from "./boot/startupSound.ts";
 import { SettingsView } from "./settings/SettingsView.tsx";
@@ -827,6 +828,31 @@ export function App() {
   // Phone back gesture: a left-edge swipe right pops the current pushed view.
   // No-op on a bare root tab. pop() ignores calls mid-transition.
   useSwipeBack(pushed === null ? null : () => pop());
+
+  // …and Android's hardware/gesture Back, which until now was swallowed by the
+  // WebView on every screen in the app. It closes things in the order they are
+  // stacked — the first-run overlays, then the pushed screen, then the tab you
+  // switched away from — and `null` at the tab root hands the press on, which
+  // leaves the app rather than doing nothing at all. A dialog deeper in the tree
+  // can take the press for itself with the same hook (see ui/hardwareBack).
+  // Each condition mirrors the one the overlay is RENDERED under, or Back would
+  // settle a first-run prompt that is still queued behind another one.
+  useBackButton(
+    tourOpen && tab === "home"
+      ? () => {
+          setTourOpen(false);
+          setTourPending(false);
+        }
+      : welcomeOpen
+        ? () => closeWelcome()
+        : showSheetPrompt && !tourPending
+          ? dismissSheetPrompt
+          : pushed !== null
+            ? () => pop()
+            : tab !== "home"
+              ? () => selectTab("home")
+              : null,
+  );
 
   // The boot veil sits above everything. It opens blank (no mark, no sound) for
   // a beat, then the mark/wordmark mount and ink in; rendering them only from

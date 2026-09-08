@@ -480,12 +480,33 @@ export function useT(): (key: MsgKey) => string {
 // through to English; the fetch's .then repaints once it arrives.
 const dicts: Partial<Record<Locale, Record<string, string>>> = {};
 
+/**
+ * Locales whose chunk could not be fetched, so it is not asked for again.
+ *
+ * The fetch fails for ordinary reasons — a deploy has rotated the chunk hashes
+ * under a still-cached bundle, or the device is simply offline the first time
+ * that language is used — and staying English is the right answer to that.
+ * Retrying is not: ensureDict runs from every locale change, from startI18n, and
+ * from the end of every graded run, so an unlatched failure re-fetches the same
+ * missing chunk once per run for the life of the session. Unhandled, each one is
+ * also an unhandled rejection, which a configured crash reporter files as a
+ * fresh crash report.
+ */
+const failed = new Set<Locale>();
+
+/** Whether a locale's dictionary has been given up on (exported for the test). */
+export function dictFailed(locale: Locale): boolean {
+  return failed.has(locale);
+}
+
 function ensureDict(locale: Locale): void {
-  if (locale === "en" || dicts[locale]) return;
-  void import(`./i18n-dict/${locale}.ts`).then((m) => {
-    dicts[locale] = m.default;
-    if (useLocale.getState().locale === locale) translateNow(locale);
-  });
+  if (locale === "en" || dicts[locale] || failed.has(locale)) return;
+  void import(`./i18n-dict/${locale}.ts`)
+    .then((m) => {
+      dicts[locale] = m.default;
+      if (useLocale.getState().locale === locale) translateNow(locale);
+    })
+    .catch(() => failed.add(locale));
 }
 
 // ─── Live DOM translator (everything outside the keyed Settings screen) ──────
@@ -621,6 +642,44 @@ function walk(root: Node, locale: Locale): void {
 }
 
 let observer: MutationObserver | null = null;
+/** Held down for the length of a live grading run — see the listener in startI18n. */
+let paused = false;
+let started = false;
+
+const WATCH: MutationObserverInit = {
+  subtree: true,
+  childList: true,
+  characterData: true,
+  attributes: true,
+  attributeFilter: ATTRS,
+};
+
+function onMutations(muts: MutationRecord[]): void {
+  const l = useLocale.getState().locale;
+  for (const m of muts) {
+    if (m.type === "characterData" && m.target.nodeType === Node.TEXT_NODE) {
+      if (!skip((m.target as Text).parentElement)) doText(m.target as Text, l);
+    } else if (m.type === "attributes" && m.target instanceof Element) {
+      if (!skip(m.target)) doAttrs(m.target, l);
+    } else {
+      m.addedNodes.forEach((n) => walk(n, l));
+    }
+  }
+}
+
+/** Start watching for whatever React renders next. Idempotent. */
+function watch(): void {
+  if (paused || typeof document === "undefined" || !document.body) return;
+  observer ??= new MutationObserver(onMutations);
+  observer.observe(document.body, WATCH);
+}
+
+/** …and stop. The observer is dropped rather than kept disconnected, so nothing
+ *  can put a stale one back to work behind the locale's back. */
+function unwatch(): void {
+  observer?.disconnect();
+  observer = null;
+}
 
 /** Re-translate the whole document into `locale` (idempotent; safe to call often). */
 function translateNow(locale: Locale): void {
@@ -632,40 +691,42 @@ function translateNow(locale: Locale): void {
 /**
  * Start the live translator: an initial pass plus a MutationObserver that catches
  * whatever React renders later. Call once, after first render.
+ *
+ * The observer is installed only while a translated language is active. English
+ * is the source language, so every mutation it delivers ends in translateText
+ * handing the string straight back — but the walk to get there is real work, and
+ * it is done for the default configuration of every user: one TreeWalker over
+ * each added subtree plus a querySelectorAll, per mutation record, for the life
+ * of the app. Scrolling a board or a class stream is a burst of those. The same
+ * cost is what the karaoke pause below exists to avoid.
  */
 export function startI18n(): void {
-  if (typeof document === "undefined" || observer) return;
+  if (typeof document === "undefined" || started) return;
+  started = true;
   const now = () => useLocale.getState().locale;
-  const opts: MutationObserverInit = {
-    subtree: true,
-    childList: true,
-    characterData: true,
-    attributes: true,
-    attributeFilter: ATTRS,
-  };
   translateNow(now());
-  observer = new MutationObserver((muts) => {
-    const l = now();
-    for (const m of muts) {
-      if (m.type === "characterData" && m.target.nodeType === Node.TEXT_NODE) {
-        if (!skip((m.target as Text).parentElement)) doText(m.target as Text, l);
-      } else if (m.type === "attributes" && m.target instanceof Element) {
-        if (!skip(m.target)) doAttrs(m.target, l);
-      } else {
-        m.addedNodes.forEach((n) => walk(n, l));
-      }
-    }
+  if (now() !== "en") watch();
+  // …and it is installed the moment a language is chosen. setLocale runs its own
+  // translateNow AFTER this fires, so switching TO English still gets the one
+  // restoring pass (origText/wroteText put the source strings back) — with the
+  // observer already gone, so there is nothing left running afterwards.
+  useLocale.subscribe((s, prev) => {
+    if (s.locale === prev.locale) return;
+    if (s.locale === "en") unwatch();
+    else watch();
   });
-  observer.observe(document.body, opts);
   // Live grading re-renders the score every frame, and every render is a burst of
   // mutations this observer would re-walk — so pause it for the run and do one
   // catch-up pass when it ends. Karaoke signals start/end over a window event
   // rather than an import, so the two sections' PRs stay independently mergeable.
   window.addEventListener("tentacle:live-grading", (e) => {
-    if (!observer) return;
-    if ((e as CustomEvent).detail) observer.disconnect();
-    else {
-      observer.observe(document.body, opts); // re-observe while observing is a no-op
+    if ((e as CustomEvent).detail) {
+      paused = true;
+      observer?.disconnect();
+    } else {
+      paused = false;
+      if (now() === "en") return;
+      watch();
       translateNow(now());
     }
   });

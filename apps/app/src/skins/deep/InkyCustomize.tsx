@@ -43,7 +43,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeftIcon } from "../../ui/icons.tsx";
 import { selectionChanged, tapLight } from "../../ui/haptics.ts";
-import { useFocusTrap } from "../../ui/useFocusTrap.ts";
+import { useModalDialog } from "../../ui/useFocusTrap.ts";
 import { InkyImage, looksFor } from "./InkyHero.tsx";
 import { partKey, pickerOrder, priceOf, useGlimmers } from "./glimmers.ts";
 import { ownedSet, useGacha } from "./gacha.ts";
@@ -368,15 +368,10 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
       document.body.style.overflow = prevOverflow;
     };
   }, []);
-  useEffect(() => {
-    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    backRef.current?.focus();
-    return () => prev?.focus();
-  }, []);
   // Moving focus in and putting it back is only two thirds of it: the den behind
   // is still in the tab order, so Tab walked out of the sheet onto controls no
-  // one can see under it. This keeps the ring inside for as long as it is up.
-  useFocusTrap(rootRef);
+  // one can see under it. All three together, for every dialog that asks.
+  useModalDialog(rootRef, backRef);
 
   return createPortal(
     <div className="sk-collection ink-cust" role="dialog" aria-modal="true" aria-label="Your Inky" ref={rootRef}>

@@ -118,6 +118,13 @@ export function BottomNav({
     };
 
     const start = (e: TouchEvent) => {
+      // A new touch means the click this flag was armed for is never coming. It
+      // is armed on every scrub release, including the touchcancel one — a scrub
+      // interrupted by a system gesture, a call banner or a scroll takeover — and
+      // that path produces no click at all, so without this the flag outlives its
+      // own gesture and swallows the user's next genuine tab tap. One dead tap,
+      // and it reads as a dropped touch rather than as anything explicable.
+      suppressNextClick = false;
       if (e.touches.length !== 1) return;
       const t = e.touches[0];
       startX = t.clientX;
