@@ -180,6 +180,20 @@ def get(job_id: str) -> Job | None:
         # the table happened to be swept.
         if job.result is not None and job.updated_at < iso_days_ago(_RESULT_TTL_H / 24.0):
             job.result = None
+        # A queued/running row nothing has touched in _STALE_RUNNING_MIN is a ghost —
+        # a worker that died in a way it could not write down, the likeliest being
+        # that the database is what failed, so the error stamp failed too. Every live
+        # job bumps updated_at on its progress ticks, and none can outlast the poll
+        # timeout by anywhere near this long. running_count already refuses to believe
+        # such a row; the poller was the last reader still being told "queued", for
+        # ever, until a restart's reclaim_orphans got round to it — which on a process
+        # that runs for weeks is not an answer. Say the same thing that sweep would.
+        # In memory only: this is a read path, and boot's reclaim is what makes it
+        # durable (the row stays as the cost record either way).
+        if job.status in (QUEUED, RUNNING) and job.updated_at < iso_min_ago(_STALE_RUNNING_MIN):
+            job.status = ERROR
+            job.error = "this lesson stopped processing unexpectedly — please try again"
+            job.error_kind = "interrupted"
         return job
     finally:
         conn.close()

@@ -187,6 +187,42 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
       *Verify:* as A, block B; as B, `POST /v1/community/posts/<A's post>/comments`
       -> **404** (today: 201). And `GET /v1/community/posts/<id>/comments?page=99999999`
       -> **422** (today: 500).
+- [ ] **Lessons: nothing left at the provider, and no job that never ends**
+      (branch `studio`, audit 2026-09-07) — API image only; no migration, no stack,
+      no env change. Four things, all inside `apps/server/app/lessons/`.
+      The transcriber now DELETEs the uploaded audio and the transcription result
+      from Gladia in a `finally`, whichever way the lesson ends. That copy was the
+      one no erasure path here could reach: `DELETE /me` clears five databases and
+      S3 and answers `{"deleted": true}` while both sat in the Gladia project for
+      ever, and a lesson is two people talking with one of them usually a child.
+      **This changes what the collaborator will see in the Gladia dashboard** —
+      finished jobs stop accumulating there, which is the point. It does not reach
+      what is already in the account from before the roll: that has to be cleared in
+      Gladia's own console, and it is worth doing.
+      A lesson can no longer strand at "queued". The pipeline's first status write
+      sat outside its try, so a database blip there — Aurora scaling up from zero —
+      killed the worker with nothing stamped, and only the next process restart's
+      `reclaim_orphans` reconciled the row, which on a container that runs for weeks
+      is not an answer. That write is inside the try now, the terminal stamp is
+      best-effort, and `jobs.get` reads a row that has not moved in
+      `_STALE_RUNNING_MIN` as "interrupted" rather than repeating "queued".
+      A summarizer that returns no text is a failure, not a success: Gemini blocking
+      a candidate (finish_reason SAFETY/RECITATION) or Claude refusing with no text
+      block used to reach `call_llm` as an empty-string SUCCESS, so the lesson died
+      with "summarizer returned no parseable JSON" — the parser blamed for a filter,
+      after Gladia had billed and the minutes were charged. `_extract_json` moved
+      inside the attempt too, so unreadable output falls through as well.
+      And `TENTACLE_LESSON_MODEL` now applies only to the provider whose id it
+      names, with `TENTACLE_LESSON_MODEL_GEMINI` / `_CLAUDE` for one outright. The
+      flat override went to every attempt, so a deployment following
+      `LESSONS_SETUP.md` with both keys and a pinned Gemini model sent that id to
+      Anthropic the moment Gemini 429'd — both providers "failed", in exactly the
+      situation the fallback exists for. Nothing to change here: neither var is set.
+      **Verify:** process one short lesson end to end while watching the Gladia
+      dashboard — it completes as before, and neither the file nor the transcription
+      is left in the project afterwards. The last two are invisible on this
+      deployment (only `GEMINI_API_KEY` is injected, so the provider list has one
+      entry); the only visible change is a blocked lesson's `error` text.
 - [ ] **Image hygiene: .dockerignore stops shipping credentials and nested trees**
       (branch `infra`, audit 2026-09-07) — **no stack update and no migration; this
       rides whatever the next API image roll happens to be**, so there is nothing to

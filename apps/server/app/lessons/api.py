@@ -238,13 +238,34 @@ def _run_pipeline(
         _slots.release()
 
 
+def _fail(job_id: str, error: str, kind: str) -> None:
+    """Stamp a job's terminal failure. Best effort, because the thing that failed may
+    BE the database: a raise from here escapes the worker thread and leaves the row
+    exactly as it was, which for a job that never reached 'running' means polling
+    'queued' for ever. jobs.get ages a row that stopped moving into an honest
+    'interrupted' rather than waiting for the next restart's reclaim, so this logs
+    and gives up instead of taking the thread down with it."""
+    try:
+        jobs.update(job_id, status=jobs.ERROR, error=error, error_kind=kind)
+    except Exception:  # noqa: BLE001 - the database is the likeliest thing that broke
+        logging.getLogger("tentacle").exception(
+            "lesson job could not record its failure job_id=%s", job_id)
+
+
 def _pipeline(
     job_id: str, data: bytes, filename: str, languages: list[str], summary_lang: str | None
 ) -> None:
     """Transcribe -> summarize in the background, updating the job's progress.
     Stage bands: uploading 5 → transcribing 15–75 → summarizing 80–95 → done 100."""
-    jobs.update(job_id, status=jobs.RUNNING, stage="uploading", progress=5)
     try:
+        # Inside the try, not before it. jobs.update is a real connect/UPDATE/commit
+        # round-trip on a connection of its own, so a database blip on this first
+        # write — Aurora scaling back up from zero, a pool timeout — used to kill the
+        # worker thread before any status had been stamped. The row then sat at
+        # 'queued', still counted against the account's daily and monthly quota, and
+        # was only reconciled by the next process restart, which on this deployment
+        # can be weeks away. A failure here is a failure of the lesson like any other.
+        jobs.update(job_id, status=jobs.RUNNING, stage="uploading", progress=5)
         data, filename = _extract_audio(data, filename)  # video import → audio-only
 
         def on_tr(frac: float) -> None:
@@ -267,10 +288,10 @@ def _pipeline(
             transcript, output_languages=languages or None, summary_lang=summary_lang
         )
     except (TranscriptionUnavailable, SummaryUnavailable) as e:
-        jobs.update(job_id, status=jobs.ERROR, error=str(e), error_kind="unconfigured")
+        _fail(job_id, str(e), "unconfigured")
         return
     except (TranscriptionError, SummaryError) as e:
-        jobs.update(job_id, status=jobs.ERROR, error=str(e), error_kind="failed")
+        _fail(job_id, str(e), "failed")
         return
     except Exception:  # noqa: BLE001 - never leave a job stuck "running"
         # The text of an unclassified exception is NOT safe to hand back: Job.public()
@@ -280,11 +301,10 @@ def _pipeline(
         # and its port. The real exception goes to CloudWatch; the client gets the
         # kind, which is all it renders anyway.
         logging.getLogger("tentacle").exception("lesson job failed job_id=%s", job_id)
-        jobs.update(
+        _fail(
             job_id,
-            status=jobs.ERROR,
-            error="something went wrong processing this lesson — please try again",
-            error_kind="failed",
+            "something went wrong processing this lesson — please try again",
+            "failed",
         )
         return
 

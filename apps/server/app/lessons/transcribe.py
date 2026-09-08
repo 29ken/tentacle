@@ -4,6 +4,13 @@ code-switching, custom vocabulary). Swappable by ``TENTACLE_LESSON_TRANSCRIBER``
 The provider is a thin function ``transcribe(audio, filename) -> Transcript``.
 Missing key raises ``TranscriptionUnavailable`` (a clean 503 upstream), never a
 crash. Network/format problems raise ``TranscriptionError`` (a 400/502 upstream).
+
+Nothing is left behind at the provider. A lesson is two people talking, one of
+them usually a child, so the audio and the transcript are deleted from Gladia the
+moment this function has what it needs — see ``_forget``. Anything held there is
+outside every erasure path this server has: ``DELETE /me`` clears five databases
+and S3 and answers ``{"deleted": true}``, and it cannot reach a third party's
+copy. Not keeping one is the only version of that promise we can keep.
 """
 
 from __future__ import annotations
@@ -19,6 +26,10 @@ from .glossary import STRING_TERMS
 from .model import Transcript, TranscriptSegment
 
 GLADIA_BASE = "https://api.gladia.io/v2"
+# The one host the API key may be sent to. Both URLs we DELETE below come out of a
+# provider response body, and the delete carries the key in a header, so the host is
+# checked rather than trusted.
+GLADIA_ORIGIN = "https://api.gladia.io/"
 # A lesson is long; give the async job real time but bound it.
 _POLL_TIMEOUT_S = float(os.environ.get("TENTACLE_LESSON_POLL_TIMEOUT_S", "600"))
 _POLL_INTERVAL_S = 3.0
@@ -78,6 +89,28 @@ def _language_config(languages) -> dict:
     return {"languages": langs, "code_switching": len(langs) != 1}
 
 
+def _forget(client: httpx.Client, headers: dict, url: str) -> None:
+    """Best-effort DELETE of something we put in the Gladia account.
+
+    Erasure is the reason this exists. A lesson recording and its transcript are
+    the most sensitive things this pipeline handles and they are the one copy no
+    local delete can reach — ``DELETE /me`` clears our databases and S3 and then
+    answers "deleted" while the provider still holds the audio. Deleting as we go
+    means a retraction request has nothing left to chase.
+
+    Never raises: the lesson has already succeeded (or already failed) by the time
+    this runs, and a failed cleanup must not become the user's error. A DELETE the
+    provider refuses is logged nowhere on purpose — the caller has no recourse and
+    the next line of defence is Gladia's own retention window.
+    """
+    if not url.startswith(GLADIA_ORIGIN):
+        return
+    try:
+        client.delete(url, headers=headers)
+    except Exception:  # noqa: BLE001 - cleanup must never fail the transcription
+        pass
+
+
 def _gladia_transcribe(audio: bytes, filename: str, on_progress=None, languages=None) -> Transcript:
     key = os.environ.get("GLADIA_API_KEY", "").strip()
     if not key:
@@ -112,38 +145,52 @@ def _gladia_transcribe(audio: bytes, filename: str, on_progress=None, languages=
                     },
                 )
 
-            req = init(languages)
-            if languages and req.is_client_error:
-                # A declared language Gladia doesn't support (e.g. a well-formed
-                # ISO-639-2 code) must not fail the lesson after the audio is
-                # already uploaded — degrade to unconstrained auto-detect.
-                req = init(None)
-            req.raise_for_status()
-            result_url = req.json().get("result_url") or (
-                f"{GLADIA_BASE}/pre-recorded/{req.json().get('id')}")
+            # Everything from here is wrapped so the audio and the transcript are
+            # retracted from the provider whichever way this ends — a good lesson, a
+            # rejected language, a timeout, a dropped connection. The finally is the
+            # whole retention story: nothing else in this system can delete them.
+            result_url = ""
+            try:
+                req = init(languages)
+                if languages and req.is_client_error:
+                    # A declared language Gladia doesn't support (e.g. a well-formed
+                    # ISO-639-2 code) must not fail the lesson after the audio is
+                    # already uploaded — degrade to unconstrained auto-detect.
+                    req = init(None)
+                req.raise_for_status()
+                started_body = req.json()
+                result_url = started_body.get("result_url") or (
+                    f"{GLADIA_BASE}/pre-recorded/{started_body.get('id')}")
 
-            # 3) poll until done (Gladia processes asynchronously). Report an
-            #    eased fraction as we wait — Gladia gives no true percentage, so
-            #    this asymptotes toward ~0.95 with elapsed time (never 1.0 until
-            #    the result actually lands).
-            started = time.monotonic()
-            deadline = started + _POLL_TIMEOUT_S
-            while True:
-                r = client.get(result_url, headers=headers)
-                r.raise_for_status()
-                body = r.json()
-                status = body.get("status")
-                if status == "done":
+                # 3) poll until done (Gladia processes asynchronously). Report an
+                #    eased fraction as we wait — Gladia gives no true percentage, so
+                #    this asymptotes toward ~0.95 with elapsed time (never 1.0 until
+                #    the result actually lands).
+                started = time.monotonic()
+                deadline = started + _POLL_TIMEOUT_S
+                while True:
+                    r = client.get(result_url, headers=headers)
+                    r.raise_for_status()
+                    body = r.json()
+                    status = body.get("status")
+                    if status == "done":
+                        if on_progress:
+                            on_progress(1.0)
+                        return _parse_gladia(body.get("result") or {})
+                    if status == "error":
+                        raise TranscriptionError(f"transcription failed: {body.get('error')}")
+                    if time.monotonic() > deadline:
+                        raise TranscriptionError("transcription timed out")
                     if on_progress:
-                        on_progress(1.0)
-                    return _parse_gladia(body.get("result") or {})
-                if status == "error":
-                    raise TranscriptionError(f"transcription failed: {body.get('error')}")
-                if time.monotonic() > deadline:
-                    raise TranscriptionError("transcription timed out")
-                if on_progress:
-                    on_progress(min(0.95, 1.0 - math.exp(-(time.monotonic() - started) / 45.0)))
-                time.sleep(_POLL_INTERVAL_S)
+                        on_progress(min(0.95, 1.0 - math.exp(-(time.monotonic() - started) / 45.0)))
+                    time.sleep(_POLL_INTERVAL_S)
+            finally:
+                # The transcription first — it is what holds the words — then the
+                # uploaded media. Both, because the upload survives the job that
+                # consumed it and a transcription id we no longer hold cannot be
+                # asked for later: this call is the only chance either gets.
+                _forget(client, headers, result_url)
+                _forget(client, headers, audio_url)
     except httpx.HTTPError as e:  # network / non-2xx
         raise TranscriptionError(f"transcription provider error: {describe_cause(e)}") from e
 

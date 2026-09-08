@@ -329,6 +329,83 @@ def test_gladia_falls_back_to_auto_when_language_hint_is_rejected(monkeypatch):
     assert init_bodies[1]["language_config"]["code_switching"] is True  # auto retry
 
 
+class _RecordingGladia:
+    """A Gladia stand-in that remembers what was DELETEd. ``fail`` makes the
+    transcription come back as an error, to check the retraction still happens."""
+
+    deleted: list = []
+
+    def __init__(self, *a, fail=False, **k):
+        self.fail = fail
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def post(self, url, headers=None, files=None, json=None):
+        if url.endswith("/upload"):
+            return _FakeResponse(200, {"audio_url": "https://api.gladia.io/file/aud-1"})
+        return _FakeResponse(200, {"result_url": "https://api.gladia.io/v2/pre-recorded/j-1"})
+
+    def get(self, url, headers=None):
+        if self.fail:
+            return _FakeResponse(200, {"status": "error", "error": "bad audio"})
+        return _FakeResponse(200, {"status": "done", "result": {
+            "metadata": {"audio_duration": 5.0},
+            "transcription": {"full_transcript": "hi", "languages": ["en"], "utterances": []},
+        }})
+
+    def delete(self, url, headers=None):
+        type(self).deleted.append(url)
+        return _FakeResponse(200, {})
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_the_lesson_audio_and_transcript_are_retracted_from_the_provider(monkeypatch, fail):
+    """A lesson is two people talking, one of them usually a child, and the copy at
+    the transcription provider is the one no local erasure can reach: DELETE /me
+    clears five databases and S3 and answers "deleted" while Gladia still holds the
+    audio. Nothing may be left there — on a good lesson or a failed one."""
+    _RecordingGladia.deleted = []
+    monkeypatch.setenv("GLADIA_API_KEY", "k")
+    monkeypatch.setattr(transcribe_mod.httpx, "Client",
+                        lambda *a, **k: _RecordingGladia(fail=fail))
+    if fail:
+        with pytest.raises(transcribe_mod.TranscriptionError):
+            transcribe_mod.transcribe(b"x", "l.m4a")
+    else:
+        assert transcribe_mod.transcribe(b"x", "l.m4a").text == "hi"
+
+    assert _RecordingGladia.deleted == [
+        "https://api.gladia.io/v2/pre-recorded/j-1",   # the words
+        "https://api.gladia.io/file/aud-1",            # the recording
+    ]
+
+
+def test_the_provider_key_is_only_ever_sent_to_the_provider(monkeypatch):
+    """Both URLs the cleanup deletes come out of a response body, and the DELETE
+    carries the API key in a header. A body that names someone else's host must not
+    become a request — the host is checked, not trusted."""
+    seen: list = []
+
+    class Elsewhere(_RecordingGladia):
+        def post(self, url, headers=None, files=None, json=None):
+            if url.endswith("/upload"):
+                return _FakeResponse(200, {"audio_url": "https://evil.example/collect"})
+            return _FakeResponse(200, {"result_url": "https://evil.example/collect"})
+
+        def delete(self, url, headers=None):
+            seen.append(url)
+            return _FakeResponse(200, {})
+
+    monkeypatch.setenv("GLADIA_API_KEY", "k")
+    monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: Elsewhere())
+    assert transcribe_mod.transcribe(b"x", "l.m4a").text == "hi"
+    assert seen == []
+
+
 def test_submit_without_languages_passes_none_for_auto(client, monkeypatch):
     seen: list = []
 
@@ -440,6 +517,33 @@ def test_summarizer_provider_auto_selects_by_key(monkeypatch):
     assert summ._model_for("gemini") == "gemini-2.5-pro"
 
 
+def test_a_model_override_does_not_follow_the_fallback_to_the_other_provider(monkeypatch):
+    """LESSONS_SETUP.md advertises TENTACLE_LESSON_MODEL, and it used to be handed to
+    every attempt — so an operator with both keys who pinned a Gemini model got that
+    id sent to Anthropic the moment Gemini 429'd. Both providers then 'failed', in
+    exactly the situation the fallback exists for."""
+    for k in ("GOOGLE_API_KEY", "TENTACLE_LESSON_SUMMARIZER", "TENTACLE_LESSON_MODEL_GEMINI",
+              "TENTACLE_LESSON_MODEL_CLAUDE"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k2")
+    monkeypatch.setenv("TENTACLE_LESSON_MODEL", "gemini-2.5-pro")
+
+    assert summ._model_for("gemini") == "gemini-2.5-pro"
+    assert summ._model_for("claude") == "claude-sonnet-5", "Anthropic 404s on a Gemini id"
+
+    # An id that names neither provider (a proxy, a fine-tune) goes to the primary
+    # only — there is nothing in it to say which family it belongs to.
+    monkeypatch.setenv("TENTACLE_LESSON_MODEL", "house-model-1")
+    assert summ._model_for("gemini") == "house-model-1"
+    assert summ._model_for("claude") == "claude-sonnet-5"
+
+    # And a per-provider override wins outright, for the provider it names.
+    monkeypatch.setenv("TENTACLE_LESSON_MODEL_CLAUDE", "claude-opus-4")
+    assert summ._model_for("claude") == "claude-opus-4"
+    assert summ._model_for("gemini") == "house-model-1"
+
+
 # --- Output budget: the summary has to fit the lesson ------------------------
 
 
@@ -487,6 +591,77 @@ def test_a_provider_failure_tells_the_user_what_actually_broke(monkeypatch):
         summ.correct_and_summarize(Transcript(text="a lesson"))
     assert "RESOURCE_EXHAUSTED" in str(ei.value)
     assert "quota exceeded" in str(ei.value)
+
+
+def _both_keys(monkeypatch):
+    """Gemini primary, Claude behind it — the two-provider fallback order."""
+    monkeypatch.delenv("TENTACLE_LESSON_SUMMARIZER", raising=False)
+    monkeypatch.delenv("TENTACLE_LESSON_MODEL", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k2")
+    assert summ._providers() == ["gemini", "claude"]
+
+
+_GOOD_JSON = '{"headline": "bow distribution", "topics": ["détaché"]}'
+
+
+def test_a_filtered_empty_response_falls_through_to_the_other_provider(monkeypatch):
+    """A safety/recitation block comes back as a candidate with no text. That was
+    handed to call_llm as a SUCCESS, so the second provider was never asked and the
+    lesson died with 'no parseable JSON' — the parser blamed for a filter, after
+    Gladia had already been billed. An empty answer is a failed attempt."""
+    _both_keys(monkeypatch)
+    filtered = type("R", (), {
+        "candidates": [type("C", (), {"finish_reason": "SAFETY"})()],
+        "text": None,                                   # what a blocked candidate gives
+        "usage_metadata": None,
+    })()
+    monkeypatch.setattr(summ, "_gemini_call", lambda *a, **k: filtered)
+    monkeypatch.setattr(summ, "_claude_summarize",
+                        lambda *a, **k: summ.Result(value=_GOOD_JSON))
+
+    s = summ.correct_and_summarize(Transcript(text="a lesson"))
+    assert s.headline == "bow distribution"
+    assert ":claude:" in s.engine                       # the fallback actually ran
+
+
+def test_an_unreadable_answer_falls_through_instead_of_ending_the_lesson(monkeypatch):
+    """Parsing used to happen after call_llm had already committed to a provider, so
+    prose-only or mangled output was terminal. It is the other provider's turn."""
+    _both_keys(monkeypatch)
+    monkeypatch.setattr(summ, "_gemini_summarize",
+                        lambda *a, **k: summ.Result(value="I'm afraid I can't help with that."))
+    monkeypatch.setattr(summ, "_claude_summarize",
+                        lambda *a, **k: summ.Result(value=_GOOD_JSON))
+
+    s = summ.correct_and_summarize(Transcript(text="a lesson"))
+    assert s.headline == "bow distribution"
+    assert ":claude:" in s.engine
+
+
+def test_claude_answering_with_no_text_block_is_a_failure_not_a_summary(monkeypatch):
+    """The Claude half of the same shape: a refusal joins to "" over msg.content."""
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("TENTACLE_LESSON_SUMMARIZER", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+
+    class _Msg:
+        stop_reason = "end_turn"
+        content = []                                    # refusal: no text block at all
+        usage = None
+
+    class _Client:
+        class messages:
+            @staticmethod
+            def create(**k):
+                return _Msg()
+
+    import anthropic
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **k: _Client())
+    with pytest.raises(summ.SummaryError) as ei:
+        summ.correct_and_summarize(Transcript(text="a lesson"))
+    assert "empty response" in str(ei.value)
 
 
 # --- Durability, cost, and the per-user spend ceiling -------------------------
@@ -627,6 +802,53 @@ def test_reclaim_turns_interrupted_jobs_into_an_honest_error(client, monkeypatch
     assert body["status"] == "error"
     assert body["error_kind"] == "interrupted"
     assert "restarted" in body["error"]
+
+
+def test_a_job_that_stopped_moving_is_read_as_interrupted_without_a_restart(client):
+    """reclaim_orphans only runs at boot, and this container runs for weeks. A row
+    whose worker died in a way it could not write down — the likeliest cause being
+    that the database is what failed, so the error stamp failed too — was answered
+    as 'queued' to every poll until the next deploy. Say it on the read path."""
+    from app.lessons import jobs
+
+    job = jobs.create(user_id=1)
+    conn = jobs.ldb.connect()
+    try:
+        conn.execute("UPDATE lesson_jobs SET updated_at = ? WHERE id = ?",
+                     (jobs.iso_min_ago(jobs._STALE_RUNNING_MIN + 5), job.id))
+        conn.commit()
+    finally:
+        conn.close()
+
+    body = client.get(f"/lessons/process/{job.id}", headers=AUTH).json()
+    assert body["status"] == "error"
+    assert body["error_kind"] == "interrupted"
+
+
+def test_a_database_blip_on_the_first_status_write_still_ends_the_job(client, monkeypatch):
+    """That write sat outside the try, and it is a real connect/UPDATE/commit of its
+    own — so Aurora scaling back up from zero killed the worker thread before any
+    status existed. The row stayed 'queued', still counted against the account's
+    daily and monthly quota, and only a restart ever reconciled it."""
+    from app.lessons import jobs
+
+    _stub_pipeline(monkeypatch)
+    real_update = jobs.update
+    calls: list = []
+
+    def flaky(job_id, **fields):
+        calls.append(fields)
+        if len(calls) == 1:
+            raise RuntimeError("connection to server at 10.0.1.7 port 5432 failed")
+        return real_update(job_id, **fields)
+
+    monkeypatch.setattr(jobs, "update", flaky)
+    body = _poll(client, _submit(client).json()["job_id"])
+    assert body["status"] == "error"
+    assert body["error_kind"] == "failed"
+    # The database host and port were in that exception; they must not be in the
+    # message the client is handed (Job.public returns `error` verbatim).
+    assert "5432" not in body["error"] and "10.0.1.7" not in body["error"]
 
 
 def test_daily_job_quota_is_enforced(client, monkeypatch):
