@@ -613,6 +613,58 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
       response to the 241st request in one minute from one address is **429** with a
       `Retry-After` header. `POST /v1/analyze` past 60/h from one address is still
       **429** (unchanged).
+- [ ] **Library sync: the marks guard, the scan upload's ceilings, and two quota
+      races** (branch `library`, audit 2026-09-07) — **API image only; no stack, no
+      migration.**
+      - `PUT /library/marks/doc` now guards on `base_rev` — the revision the writing
+        device last received from the server — instead of on the device's own `rev`.
+        `rev` counts a device's own mutations (the eraser commits one per pointermove),
+        so the device with the most unmerged work always held the biggest number: a
+        phone that pulled at rev 100 and then erased a passage offline overwrote, with a
+        200 and no conflict, the three marks a shared iPad had pushed in between. A
+        client that sends no `base_rev` keeps the old looser guard, so the app already
+        on a phone goes on syncing across this roll.
+        **Verify:** `PUT /v1/library/marks/doc` twice as one account —
+        `{"score_id":"t","doc":"{}","rev":1,"base_rev":null}` → **200**, then
+        `{"score_id":"t","doc":"{}","rev":99,"base_rev":null}` → **409** carrying the
+        stored document. The same pair without `base_rev` is still 200/200.
+      - `PUT /library/scans/{id}` reads its body into one buffer instead of a chunk
+        list it then joins (the join made an at-cap body cost twice the 100 MB limit),
+        and takes one of `TENTACLE_MAX_SCAN_CONCURRENT` slots (default **3**) before
+        reading a byte, waiting up to `TENTACLE_SCAN_QUEUE_WAIT_S` (default **20 s**)
+        and answering **429** past that. Nothing bounded concurrent uploads before, so
+        a handful of parallel 100 MB PUTs from one signed-in account could take the
+        whole 2 GB task — and with `DesiredCount: 1` the whole API — down with an OOM.
+        **Verify:** a normal scan upload still returns 200 with its byte count; four
+        simultaneous large uploads answer 200/200/200 and 429 rather than killing the
+        task (`aws ecs describe-tasks` shows no restart).
+      - The two per-account storage quotas (2 GB of scans, 100 MB of marks) are now
+        ordered by a per-user `pg_advisory_xact_lock`. Both were a SUM read before a
+        row was written elsewhere, and a concurrent writer's row is invisible under
+        READ COMMITTED, so N simultaneous uploads of different ids all read the same
+        pre-write total and all passed — the ceilings were advisory.
+        **Verify:** `GET /v1/library/scans` `used_bytes` for a heavy account stays at
+        or below `quota_bytes`.
+      - A scan's index row is now written inside the transaction the S3 upload has to
+        survive, so a storage failure rolls the row back and a failed commit deletes
+        the object again. The old order wrote the object first, so a row that failed to
+        land left a file nothing could find: account erasure drives deletion off those
+        rows and the task role has no `s3:ListBucket`.
+        **Verify:** nothing to probe directly — it is a failure-path ordering change.
+        After the roll, upload and delete one scan and confirm `GET /v1/library/scans`
+        no longer lists it.
+      - `rev` on `PUT /library/shelf` and `PUT /library/marks/doc` is bounded
+        (0 … 2,000,000,000), so a value past the int4 column is a **422** instead of an
+        unhandled 500. A stored `2147483647` would have wedged that account's shelf sync
+        for good — the guard is strictly `<` and there is no DELETE route for a shelf.
+        **Verify:** `PUT /v1/library/shelf` with `{"doc":"{}","rev":2147483648}` →
+        **422** (today: 500).
+      - `GET /library/{source}/{id}/musicxml` converts a source file that is not
+        MusicXML instead of serving it verbatim under the MusicXML content type. Dormant
+        on today's catalog (only PDMX is ingested), and live the moment The Session,
+        KernScores or the music21 corpus is.
+        **Verify:** nothing on the current catalog; if a folk/Humdrum source is ever
+        ingested, its `/musicxml` body starts `<?xml` and contains `score-partwise`.
 
 ### Can't tell from git — confirm, don't guess
 

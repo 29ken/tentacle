@@ -49,10 +49,14 @@ def register(client, username="anna"):
     return {"Authorization": f"Bearer {v.json()['token']}"}
 
 
-def _put(client, auth, doc=DOC_V1, rev=1, score_id=SCORE):
-    return client.put(
-        "/library/marks/doc", headers=auth, json={"score_id": score_id, "doc": doc, "rev": rev}
-    )
+_ABSENT = object()  # a client that predates base_rev omits the field entirely
+
+
+def _put(client, auth, doc=DOC_V1, rev=1, score_id=SCORE, base_rev=_ABSENT):
+    body = {"score_id": score_id, "doc": doc, "rev": rev}
+    if base_rev is not _ABSENT:
+        body["base_rev"] = base_rev
+    return client.put("/library/marks/doc", headers=auth, json=body)
 
 
 def _get(client, auth, score_id=SCORE):
@@ -186,3 +190,122 @@ def test_the_marks_routes_are_not_shadowed_by_the_source_catch_all(client):
     _put(client, auth)
     # A 200 with our document proves the marks route won, not the provider lookup.
     assert _get(client, auth).json()["doc"] == DOC_V1
+
+
+def test_a_rev_beyond_the_column_is_refused_not_500(client):
+    """Same int4 ceiling as the shelf: a rev past the column's range is a bad request,
+    not a database error the client can only read as "the network is down"."""
+    auth = register(client)
+    assert _put(client, auth, DOC_V1, rev=2**31).status_code == 422
+    assert _put(client, auth, DOC_V1, rev=2**63).status_code == 422
+    assert _put(client, auth, DOC_V1, rev=-1).status_code == 422
+    assert _put(client, auth, DOC_V1, rev=1).status_code == 200
+
+
+def test_two_saves_at_once_cannot_both_pass_the_same_quota_check(client, monkeypatch):
+    """The per-account ceiling is a SUM read before the row is written, and a concurrent
+    writer's row is invisible until it commits — so without ordering them, two documents
+    saved at the same moment both read the same pre-write total, both pass, and the cap
+    is advisory rather than enforced."""
+    import threading
+    import time
+
+    from app.library import marksdb
+
+    auth = register(client)
+    # Two documents of the SAME size, and room for exactly one — so which of the pair is
+    # refused is up to the ordering, not to which is bigger.
+    one = '{"scoreId":"pdmx:one","marks":[{"id":"' + "1" * 100 + '"}]}'
+    two = '{"scoreId":"pdmx:two","marks":[{"id":"' + "2" * 100 + '"}]}'
+    monkeypatch.setattr(marksdb, "MAX_MARK_TOTAL_BYTES", len(one) + 1)
+    real_usage = marksdb.usage
+
+    def lingering_usage(conn, user_id, exclude_score_id=None):
+        total = real_usage(conn, user_id, exclude_score_id)
+        time.sleep(0.4)  # widen the window between reading the total and writing the row
+        return total
+
+    monkeypatch.setattr(marksdb, "usage", lingering_usage)
+
+    codes: list[int] = []
+    lock = threading.Lock()
+
+    def save(score_id: str, doc: str) -> None:
+        r = _put(client, auth, doc, rev=1, score_id=score_id)
+        with lock:
+            codes.append(r.status_code)
+
+    threads = [
+        threading.Thread(target=save, args=("pdmx:one", one)),
+        threading.Thread(target=save, args=("pdmx:two", two)),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+    assert sorted(codes) == [200, 413], codes
+
+
+# --- the write is guarded on what the device SAW, not on how much it has drawn ---
+#
+# `rev` counts a device's own mutations and nothing else — the eraser commits one per
+# pointermove — so the device that has drawn MORE since its last merge always holds the
+# bigger number, whether or not it has ever seen the other's work. Ordering writes by it
+# is what let a phone that pulled at rev 100 and then erased a passage offline (local rev
+# 140) overwrite the three marks a shared iPad had pushed in the meantime, with a 200 and
+# no merge. `base_rev` is the fix: the revision the caller last received from here.
+
+
+def test_a_bigger_counter_cannot_overwrite_a_document_it_never_merged(client):
+    """The scenario in full: both devices read rev 100. The iPad pushes three marks; the
+    phone, which drew forty strokes offline and never saw them, must be refused and handed
+    the iPad's document to merge — not waved through because 140 > 103."""
+    auth = register(client)
+    # Both devices last saw the account at rev 100.
+    assert _put(client, auth, DOC_V1, rev=100, base_rev=None).status_code == 200
+    ipad = '{"scoreId":"pdmx:abc123","marks":[{"id":"lesson-1"},{"id":"lesson-2"}]}'
+    assert _put(client, auth, ipad, rev=103, base_rev=100).status_code == 200
+
+    phone = '{"scoreId":"pdmx:abc123","marks":[{"id":"erased"}]}'
+    clash = _put(client, auth, phone, rev=140, base_rev=100)
+    assert clash.status_code == 409, clash.text
+    detail = clash.json()["detail"]
+    assert detail["doc"] == ipad  # …and the iPad's marks come back to be merged in
+    assert detail["rev"] == 103
+    # Nothing was overwritten while the phone worked out what to do with it.
+    assert _get(client, auth).json()["doc"] == ipad
+
+
+def test_the_merged_retry_lands(client):
+    """The other half of the loop: having merged the document the 409 handed back, the
+    phone pushes the union against the revision it now knows about, and it applies."""
+    auth = register(client)
+    assert _put(client, auth, DOC_V1, rev=1, base_rev=None).status_code == 200
+    merged = '{"scoreId":"pdmx:abc123","marks":[{"id":"m1"},{"id":"erased"}]}'
+    assert _put(client, auth, merged, rev=141, base_rev=1).status_code == 200
+    assert _get(client, auth).json()["doc"] == merged
+
+
+def test_a_caller_that_saw_nothing_may_only_insert(client):
+    """`base_rev: null` is "the account held nothing for this score". If a row is there
+    anyway it appeared after the caller looked, so the write has to become a merge."""
+    auth = register(client)
+    assert _put(client, auth, DOC_V1, rev=1, base_rev=None).status_code == 200
+    second = _put(client, auth, DOC_V2, rev=99, base_rev=None)
+    assert second.status_code == 409
+    assert second.json()["detail"]["rev"] == 1
+
+
+def test_a_client_without_base_rev_still_syncs(client):
+    """An app already on a phone omits the field, and has to go on working across the
+    server roll: it keeps the older guard rather than being locked out."""
+    auth = register(client)
+    assert _put(client, auth, DOC_V1, rev=1).status_code == 200
+    assert _put(client, auth, DOC_V2, rev=2).status_code == 200
+    assert _get(client, auth).json()["doc"] == DOC_V2
+
+
+def test_a_base_rev_beyond_the_column_is_refused(client):
+    auth = register(client)
+    assert _put(client, auth, DOC_V1, rev=1, base_rev=2**31).status_code == 422

@@ -14,7 +14,7 @@ vi.mock("../../api/marks.ts", () => ({
   pushMarks: vi.fn(async () => true),
 }));
 
-import { fetchMarks, pushMarks } from "../../api/marks.ts";
+import { MarksConflict, fetchMarks, pushMarks } from "../../api/marks.ts";
 import { serializeDoc } from "./markDoc.ts";
 import { isPending } from "./markPending.ts";
 import { createMarkSync } from "./markSync.ts";
@@ -287,5 +287,84 @@ describe("the unsynced marker across an in-flight push", () => {
     await h.sync.flush();
 
     expect(isPending("anna", "s1")).toBe(true);
+  });
+});
+
+/**
+ * A push is guarded on what the ACCOUNT last showed this device, never on how much this
+ * device has drawn. `doc.rev` counts local mutations — one sweep of the eraser is dozens
+ * of them — so the device with the most unmerged work always holds the biggest number,
+ * and a server ordering writes by it accepted an offline phone's document over the three
+ * marks a shared iPad had pushed, with a 200 and nothing to merge. The revision the pull
+ * returned is what has to travel with the write.
+ */
+describe("the revision a push is guarded on", () => {
+  beforeEach(() => {
+    pushed.mockReset();
+    pushed.mockImplementation(async () => true);
+  });
+
+  it("sends the revision the account showed us, not the local counter", async () => {
+    mocked.mockResolvedValue(remoteBody(doc("s1", [stamp("remote", 200)], 100)));
+    const h = harness(doc("s1", [stamp("local", 100)], 140), "anna");
+    await h.sync.pull("s1");
+    await h.sync.flush();
+
+    expect(pushed).toHaveBeenCalledTimes(1);
+    expect(pushed.mock.calls[0][3]).toBe(100);
+  });
+
+  it("sends null when the account holds nothing, which is not the same as no guard", async () => {
+    mocked.mockResolvedValue(null);
+    const h = harness(doc("s1", [stamp("a", 100)], 7), "anna");
+    await h.sync.pull("s1");
+    await h.sync.flush();
+
+    expect(pushed).toHaveBeenCalledTimes(1);
+    expect(pushed.mock.calls[0][3]).toBeNull();
+  });
+
+  it("sends no guard at all for a score it has never heard back about", async () => {
+    const h = harness(doc("s1", [stamp("a", 100)], 3), "anna");
+    h.sync.queue(h.current()); // an edit before any pull ever resolved
+    await h.sync.flush();
+
+    expect(pushed).toHaveBeenCalledTimes(1);
+    expect(pushed.mock.calls[0][3]).toBeUndefined();
+  });
+
+  it("moves the guard forward as the account takes each revision", async () => {
+    mocked.mockResolvedValue(remoteBody(doc("s1", [stamp("remote", 200)], 4)));
+    const h = harness(doc("s1", [stamp("local", 100)], 9), "anna");
+    await h.sync.pull("s1");
+    await h.sync.flush();
+    const firstBase = pushed.mock.calls[0][3];
+    const firstRev = pushed.mock.calls[0][2];
+
+    h.sync.queue(doc("s1", [stamp("local", 100), stamp("later", 300)], 12));
+    await h.sync.flush();
+
+    expect(firstBase).toBe(4);
+    // The second push is guarded on what the first one put there, not on rev 4 again.
+    expect(pushed.mock.calls[1][3]).toBe(firstRev);
+  });
+
+  it("retries a conflict against the revision that beat it", async () => {
+    mocked.mockResolvedValue(remoteBody(doc("s1", [], 2)));
+    const h = harness(doc("s1", [stamp("mine", 100)], 40), "anna");
+    await h.sync.pull("s1");
+
+    pushed.mockReset();
+    pushed.mockImplementationOnce(async () => {
+      throw new MarksConflict(serializeDoc(doc("s1", [stamp("theirs", 200)], 5)), 5);
+    });
+    pushed.mockImplementation(async () => true);
+    h.sync.queue(h.current());
+    await h.sync.flush();
+
+    expect(pushed).toHaveBeenCalledTimes(2);
+    expect(pushed.mock.calls[1][3]).toBe(5);
+    // …and the retry carries BOTH devices' marks, which is the whole point of the 409.
+    expect(ids(h.current())).toEqual(["mine", "theirs"]);
   });
 });
