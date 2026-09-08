@@ -48,7 +48,18 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Microphone: tuner, practice drills, and live scoring (analyzed on-device). -->
+    <!-- Microphone: tuner, practice drills, and live scoring (analyzed on-device).
+         MODIFY_AUDIO_SETTINGS is not optional here even though nothing in the app asks
+         for it by name. The mic is opened with getUserMedia inside the WebView, and
+         Capacitor's BridgeWebChromeClient answers an AUDIO_CAPTURE request by launching
+         [MODIFY_AUDIO_SETTINGS, RECORD_AUDIO] as ONE multi-permission request whose
+         callback ANDs every result together. A permission the package never declared can
+         never come back granted, so the pair always resolves false, the client calls
+         request.deny(), and getUserMedia rejects with NotAllowedError — with no OS prompt
+         shown at all, which also leaves the user nothing to fix in Settings. Dropping this
+         line takes the tuner, every practice take, live scoring, Bowcheck and the Studio
+         presence monitor off Android entirely, silently. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
@@ -66,5 +77,20 @@
 
     <!-- Local practice reminders (daily + streak-rescue). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+
+    <!-- NO SCHEDULE_EXACT_ALARM, deliberately. It looks like the permission a reminder
+         wants, and it is dead weight in both directions. We target SDK 36, and from
+         Android 14 the system auto-denies it to anything outside the alarm-clock /
+         calendar categories; notifications/localNotifications.ts never calls
+         changeExactNotificationSetting, so nothing ever asks the user for the special
+         access either, and AlarmManager.canScheduleExactAlarms() is false forever. The
+         plugin already handles that: every reminder is scheduled with
+         `allowWhileIdle: true`, and LocalNotificationManager downgrades to
+         setAndAllowWhileIdle — which still fires in Doze — so declaring it buys no
+         accuracy on any device we can ship to. What it does buy is a permanent,
+         permanently-useless "Alarms & reminders" entry in the app's system settings and
+         a restricted-permission declaration to justify in the Play Console for a use
+         case Play's policy does not cover. If minute-exact delivery is ever actually
+         wanted, this line has to come back TOGETHER with the in-app prompt that lets a
+         user grant it — on its own it does nothing. -->
 </manifest>

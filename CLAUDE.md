@@ -73,7 +73,7 @@ redeployed by Ken's collaborator, on their machine. The handoff is
 | Library    | `library`   | `library/`, `omr/`                                               |
 | Profile    | `account-security` | `account/` (profile picture, account/data sync)          |
 | Community  | `community` | `community/`, `classroom/`, `apps/server/app/community/`          |
-| Karaoke    | `karaoke`   | `karaoke/`, `live/`, `compare/`, `scoring/`, `audio/`           |
+| Karaoke    | `karaoke`   | `karaoke/`, `live/`, `scoring/`, `audio/`                       |
 | UI / theme | `ui-theme`  | `ui/`, `styles.css`, `state/useTheme.ts`, `onboarding/`, skins/appearance |
 | Tuner      | `tuner`     | `tuner/`, `pitch/`                                               |
 | Metronome  | `metronome` | `metronome/`                                                     |
@@ -184,15 +184,42 @@ set your own signing team in Xcode:
 ```bash
 npm install
 npm run build && npx cap sync ios        # and: npx cap sync android
+node apps/app/scripts/ios-alternate-icons.mjs   # every sync drops these settings; see below
+# wire the two per-clone Xcode targets: apps/app/ios/App/ShareExtension/SETUP.md
 # open apps/app/ios/App/App.xcodeproj → set YOUR signing team → Run
 ```
 
-Leave the resulting file changes **uncommitted** — they're yours. These regenerated paths are
+Two things the sync will not do for you, both of which fail *silently* — a clean build, no
+error, just a feature that isn't there:
+
+- **The alternate app icon.** The Deep skin's icon has to be compiled into the binary, and the
+  two build settings that do it live in the regenerated `project.pbxproj`, so every sync drops
+  them. `scripts/ios-alternate-icons.mjs` re-applies them; `npm run ios` and `npm run sync`
+  already run it, a hand-rolled `cap sync` does not. Miss it and `setAlternateIconName` fails,
+  which `src/skins/appIcon.ts` swallows on purpose so the skin still changes — leaving the
+  default icon on the home screen with nothing to connect it to the missed step.
+- **The Share Extension and TentacleWidget targets.** Their sources are tracked, but `cap sync`
+  regenerates the project's *targets* from the plugin list and knows nothing about either, so a
+  fresh clone builds an app that is absent from the share sheet and has no widget.
+  `apps/app/ios/App/ShareExtension/SETUP.md` wires both in, once per clone.
+
+Leave the resulting file changes **uncommitted** — they're yours. Most of the regenerated paths are
 **git-ignored** (in `.gitignore`), so they never show up to commit:
 `ios/App/App.xcodeproj/project.pbxproj`, `ios/App/CapApp-SPM/Package.swift`,
 `android/app/capacitor.build.gradle`,
 `android/capacitor.settings.gradle`, `android/app/src/main/assets/capacitor.plugins.json`,
 `android/app/src/main/res/xml/config.xml`, and `android/capacitor-cordova-android-plugins/`.
+
+**One exception, and it does show up to commit:**
+`ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`. It is
+**tracked on purpose** — it is the lockfile for the two *remote* Swift packages Capacitor pulls
+(`capacitor-swift-pm`, `ion-ios-camera`), pinned to exact revisions, and it is the only record of
+which ones a build used. `cap sync` re-resolves and rewrites it, so after a routine sync it will
+sit in `git status` carrying nothing but your machine's re-resolution: **revert it**
+(`git checkout -- <that path>`) rather than letting `git add -A` sweep it into a feature commit.
+`scripts/deploy-device.sh` already snapshots and restores it around its own sync for this reason.
+Commit a change to it only when the plugin set genuinely moved and you mean to move the pins —
+and then on `infra`, like any other intentional native source.
 
 What **stays tracked** (intentional, shared native source) is `App/Info.plist`,
 `AndroidManifest.xml`, app icons, and `capacitor.config.ts` — which is also the **single source of

@@ -28,7 +28,7 @@ branch checks, commit style, end-of-day push) in [`CLAUDE.md`](./CLAUDE.md).
 | Library | `library` | `library/`, `omr/` |
 | Profile | `account-security` | `account/` |
 | Community | `community` | `community/`, `classroom/`, `apps/server/app/community/` |
-| Karaoke | `karaoke` | `karaoke/`, `live/`, `compare/`, `scoring/`, `audio/` |
+| Karaoke | `karaoke` | `karaoke/`, `live/`, `scoring/`, `audio/` |
 | UI / theme | `ui-theme` | `ui/`, `styles.css`, `state/useTheme.ts`, `onboarding/`, skins |
 | Tuner | `tuner` | `tuner/`, `pitch/` |
 | Metronome | `metronome` | `metronome/` |
@@ -46,7 +46,7 @@ Section branches are long-lived; topic/feature/`worktree-*` branches are deleted
 
 ```
 apps/app       React + TypeScript + Vite — shared client (web → Capacitor iOS/Android)
-apps/server    FastAPI backend — deep analysis + audio comparison + note timelines (heavy/off-device work only)
+apps/server    FastAPI backend — deep analysis + library search + note timelines (heavy/off-device work only)
 packages/content  Built-in starter library (MusicXML + backing tracks + manifest)
 ```
 
@@ -55,6 +55,18 @@ Tooling note: the plan specifies pnpm workspaces; this scaffold uses **npm works
 a drop-in change.
 
 ## Develop
+
+You need **Node 20**, **Python 3.11** and **ffmpeg** before any of this works.
+
+- **Python 3.11**, not just "a python3". `requirements.txt` holds exact pins that were
+  resolved as a wheels-only install for cp311 — the interpreter both the Docker image and
+  CI run. On a newer interpreter a pin with no matching wheel falls back to a source build,
+  and that surfaces as a compiler error deep inside a native package with nothing to say
+  the version was the problem. `run.sh` builds its venv from `$PYTHON`, so
+  `PYTHON=python3.11 ./run.sh` when 3.11 isn't your default `python3`.
+- **ffmpeg** on `PATH`. It is what decodes the AAC/M4A the app records on iOS; without it
+  every take from a phone comes back from `/analyze` as "couldn't read that recording",
+  which is why the Dockerfile installs it into the image. `brew install ffmpeg`.
 
 ```bash
 # Frontend (web)
@@ -68,8 +80,19 @@ cd apps/server
 ./run.sh             # creates .venv, installs deps, runs uvicorn on :8000
 ```
 
-The client talks to the server at `http://localhost:8000` by default
-(override via `VITE_API_BASE_URL`).
+**A dev build does not talk to your local server.** With `VITE_API_BASE_URL` unset the
+client goes to the hosted API at `https://api.jointentacle.com/v1` — there is no localhost
+fallback and no dev proxy — so `npm run dev` beside a running `./run.sh` sends sign-ups,
+recordings and analytics events to **production** while your uvicorn logs nothing, and the
+server change you are testing looks like it did nothing. To work against your own server,
+copy `apps/app/.env.example` to `apps/app/.env` and set
+
+```
+VITE_API_BASE_URL=http://localhost:8000/v1
+```
+
+The `/v1` suffix is mandatory: the client appends only the route to this value. In-app
+Settings ▸ server override does the same thing at runtime, without a rebuild.
 
 ## Mobile (iOS + Android via Capacitor)
 
@@ -95,20 +118,31 @@ Android Studio + SDK installed; `npm run android` opens `apps/app/android/`.
   the server once, then caches it (`state/scoreCache.ts`) so the piece replays and grades **offline**
   on every subsequent visit. The initial timeline fetch (and the optional deep post-take report) are
   the only server round-trips in the play loop.
-- **Backend features** (Score / deep analysis / library) call `http://localhost:8000`. That works in the iOS simulator
-  (shares the host network); on a real device set `VITE_API_BASE_URL` to your machine's LAN IP and
-  rebuild, or use Capacitor live-reload by setting `server.url` in `capacitor.config.ts`.
+- **Backend features** (Score / deep analysis / library) go to the hosted API,
+  `https://api.jointentacle.com/v1`, unless the build says otherwise. To reach a server you are
+  running, set `VITE_API_BASE_URL` (with its `/v1`) and rebuild: `http://localhost:8000/v1`
+  works from the iOS simulator, which shares the host network, while a real device needs your
+  machine's LAN IP. Capacitor live-reload (`server.url` in `capacitor.config.ts`) is the other
+  way in.
 - The native **source** is tracked — `Info.plist`, `AndroidManifest.xml`, app icons, and
   `capacitor.config.ts` (the source of truth for the bundle id, `com.tentacle.app`). The Xcode
   project (`project.pbxproj`) and generated Capacitor config are **git-ignored / per-clone** —
   regenerate them locally with `npx cap sync ios` after cloning. Build outputs are git-ignored too.
+- **Two Xcode targets do not come back with the project**: the **Share Extension** (what puts
+  Tentacle in the iOS share sheet) and **TentacleWidget** (the home-screen widgets). Their
+  sources are tracked, but the targets that reference them live in the git-ignored
+  `project.pbxproj`, and `cap sync` does not recreate targets. Nothing fails — the app builds
+  and runs — the two features are simply absent, which is why the symptom (no Tentacle in the
+  share sheet, no widget in the gallery) never points at its cause. Wire both in once per
+  clone: [`apps/app/ios/App/ShareExtension/SETUP.md`](apps/app/ios/App/ShareExtension/SETUP.md).
 
 ## Deploy to a physical iPhone (from the command line)
 
 Reproducible device install without the Xcode UI. Bundle id is `com.tentacle.app` (from
 `capacitor.config.ts`). Signing is **per-clone** — open the project in Xcode and set your own
 development team (automatic signing). If the Xcode project is absent on a fresh clone, regenerate
-it first: `npm run build && npx cap sync ios` (or `npx cap add ios`).
+it first: `npm run build && npx cap sync ios` from `apps/app` (or `npx cap add ios` when the
+platform folder itself is missing) — then step 2's icon patch below.
 
 ```bash
 cd apps/app
@@ -120,6 +154,7 @@ xcrun devicectl list devices   # the coredevice "Identifier" used for install/la
 # 2. Build the web app and sync it into the native iOS project
 npm run build
 npx cap sync ios               # copies dist/ AND wires up native plugins (camera/haptics/…)
+node scripts/ios-alternate-icons.mjs   # put back what the sync just dropped (see notes)
 
 # 3. Build + sign for the device (Debug)
 xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
@@ -135,6 +170,12 @@ xcrun devicectl device process launch --device <coredevice-id> com.tentacle.app
 Notes:
 - Phone must be unlocked, paired ("trust this computer"), with Developer Mode on.
 - Always `npm run build` **then** `npx cap sync ios` — skipping sync ships a stale UI.
+- `npx cap sync` regenerates `project.pbxproj`, which drops the two build settings that compile
+  the Deep skin's alternate app icon into the binary. `scripts/ios-alternate-icons.mjs` puts them
+  back, and skipping it fails **silently**: the build succeeds, and `setAlternateIconName` just
+  never moves the home-screen icon (`src/skins/appIcon.ts` swallows that so the skin still
+  changes). `npm run ios` / `npm run sync` / `scripts/deploy-device.sh` all run it for you — only
+  a hand-rolled sequence like this one has to.
 - A Debug build runs standalone once installed; re-sign/reinstall when the dev profile expires.
 - After adding a Capacitor plugin (e.g. `@capacitor/camera`), `cap sync` registers it and you
   must add the matching `NS…UsageDescription` keys to `ios/App/App/Info.plist`.

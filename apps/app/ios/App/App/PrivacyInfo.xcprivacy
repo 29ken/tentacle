@@ -89,6 +89,20 @@
       <key>NSPrivacyAccessedAPITypeReasons</key>
       <array><string>CA92.1</string></array>
     </dict>
+    <dict>
+      <!-- FileManager.attributesOfItem, to size a file the app just wrote inside its own
+           container (TentacleViewController's import hand-off). The ShareExtension declares
+           the same category for the same call on ITS side, under 3B52.1 because the file
+           there is one the user handed us; C617.1 is the container-owned equivalent. The two
+           manifests disagreeing about one API is what a submission scan reads as a missing
+           declaration, so they are kept in step deliberately. Statically linked plugin code
+           counts as the app's own binary too — @capacitor/filesystem's IONFilesystemLib
+           reads ctime/mtime — so the declaration has to exist whether or not our own call
+           site is the one Apple's scanner matches. -->
+      <key>NSPrivacyAccessedAPIType</key><string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+      <key>NSPrivacyAccessedAPITypeReasons</key>
+      <array><string>C617.1</string></array>
+    </dict>
   </array>
 </dict>
 </plist>

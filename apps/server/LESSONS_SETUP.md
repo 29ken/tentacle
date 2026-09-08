@@ -33,7 +33,7 @@ source .venv/bin/activate            # your existing venv
 pip install -r requirements.txt      # pulls in google-genai + anthropic
 ```
 
-## 3. Set the two API keys
+## 3. Set the two API keys — and open the feature gate
 
 Add these to `apps/server/.env` (git-ignored; `run.sh` loads it). Ken supplies the
 key values:
@@ -42,6 +42,23 @@ key values:
 GLADIA_API_KEY=<gladia key>          # speech-to-text (multilingual, code-switching)
 GEMINI_API_KEY=<gemini key>          # summary + musical-term correction
 ```
+
+**Keys alone are not enough.** Lessons is deferred pre-revenue and ships **off**:
+`TENTACLE_LESSONS_ENABLED` is unset by default, and with it unset every account is
+turned away *before* any paid work runs — `POST /lessons/process` answers 503 and
+`GET /lessons/enabled` answers `false`, so the client hides the Studio entry point
+entirely. This is the real cost gate; it is not affected by the keys above. Choose
+one:
+
+```bash
+TENTACLE_LESSONS_ENABLED=1           # on for everyone (only with a budget behind it)
+# …or, the usual choice while it is deferred:
+TENTACLE_LESSONS_ALLOWLIST=12,34     # comma/space-separated ACCOUNT IDS (Ken's, demo)
+```
+
+In production these are ECS task env vars set in `infra/aws/ecs.yaml`, not `.env` —
+and they inject at task **start**, so changing the parameter does nothing until the
+service is rolled (see `PENDING_DEPLOYS.md`).
 
 Optional overrides (defaults are fine):
 
@@ -56,19 +73,36 @@ Optional overrides (defaults are fine):
 Restart however you run it (`./run.sh`, systemd, Docker, your process manager) so
 it reloads the new code + `.env`.
 
-> **Run it as a single worker** (or move the job store to Redis/Postgres later).
-> Lesson jobs are tracked in memory per process, so with multiple workers a poll
-> can land on a worker that doesn't know the job. One `uvicorn` worker is fine.
+> **Run it as a single worker.** Job *records* are durable — they live in a
+> Postgres table (`app/lessons/db.py`), so a restart no longer vaporises a lesson
+> Gladia and Gemini have already been paid for, and any worker can answer a poll.
+> What is still per-process is the **throttling**: the concurrency semaphore
+> (`TENTACLE_MAX_LESSON_CONCURRENT`, default 3) and the analyze/library rate
+> limiters are in-memory, so N workers multiply every ceiling by N. One `uvicorn`
+> worker keeps the cost gates meaning what they say.
 
 ## 5. Verify it's live
 
+Ask the endpoint that answers the gate, not one that only proves a router exists.
+A 401 from `POST /lessons/process` is returned whether Lessons is on or off, so it
+is not a success signal: it would have fired at every point during the setup above.
+
 ```bash
-# Endpoint exists? Expect 401 (auth required), NOT 404 (feature missing / old code).
-curl -s -o /dev/null -w "%{http_code}\n" -X POST https://<server>/lessons/process
+# Is the router deployed at all? 200 (with "enabled": false for an anonymous caller)
+# means yes; 404 means the server is running old code — repeat step 1.
+curl -s https://<server>/v1/lessons/enabled
+
+# Is the gate open for the account that will use it? Needs that account's token.
+curl -s -H "Authorization: Bearer <token>" https://<server>/v1/lessons/enabled
 ```
 
-- **401** → the Lessons router is deployed. Good.
-- **404** → the server is running old code without the feature — repeat step 1.
+- `{"enabled": true}` for Ken's account → keys set, gate open, client will show the
+  Studio tile. Good.
+- `{"enabled": false}` with a valid token → the router is live but step 3's gate is
+  not open for that account: `TENTACLE_LESSONS_ENABLED` is unset and the account id
+  is not in `TENTACLE_LESSONS_ALLOWLIST` (in production, check the task actually
+  restarted — env injects at task start).
+- **404** → old code without the feature. Repeat step 1.
 
 Then have Ken record a **short 1–2 minute clip** in the app. It should show a live
 percentage (Uploading → Transcribing → Writing the summary → Done) and finish in
@@ -83,3 +117,6 @@ The server prints the real reason — **check the logs** when a lesson is submit
 - a Gladia/Gemini HTTP error → the key is invalid, out of quota, or the server
   can't reach the provider (network/egress).
 - `google-genai SDK not installed` → step 2 didn't run in the active venv.
+- **503 "lesson processing is currently unavailable", or no Lessons tile in Studio at
+  all** → not an error in the pipeline: the feature gate from step 3 is shut for that
+  account. The logs will say nothing, because nothing ran.

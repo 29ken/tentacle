@@ -1,0 +1,252 @@
+"""Guards on the CI workflow itself (`.github/workflows/ci.yml`).
+
+CI is the only thing standing between a change and `main`, and its own mistakes are
+the ones nothing catches: a change filter that routes a CloudFormation edit to the
+JavaScript suite still reports green, and an action pinned to a movable tag looks
+exactly like one pinned to a commit. So these tests read the shipped workflow and,
+where the logic is shell, *execute the shell it ships* against made-up inputs —
+stubbing `git` and `node` rather than paraphrasing what the step is supposed to do,
+because a copy of the logic would go on passing after the real one regressed.
+
+They live here because pytest is the only test harness in the repo that runs on a
+change to `.github/`: the filter below sends any workflow edit to the server job.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+
+import yaml
+
+REPO = Path(__file__).resolve().parents[3]
+WORKFLOW_PATH = REPO / ".github" / "workflows" / "ci.yml"
+WORKFLOW_TEXT = WORKFLOW_PATH.read_text()
+JOBS = yaml.safe_load(WORKFLOW_TEXT)["jobs"]
+
+
+def _step_running(job: str, needle: str) -> dict:
+    """The one step of `job` whose shell mentions `needle`."""
+    matches = [s for s in JOBS[job]["steps"] if needle in s.get("run", "")]
+    assert len(matches) == 1, f"{needle!r} matches {len(matches)} steps of the {job} job"
+    return matches[0]
+
+
+def _classify(changed: list[str], tmp_path: Path) -> dict[str, str]:
+    """Run the workflow's own change filter over a made-up list of changed files.
+
+    The step gets its list from `git diff`, so a shell function shadows the binary —
+    everything after that is the real script, deciding which jobs a PR touching those
+    files would run.
+    """
+    step = next(s for s in JOBS["changes"]["steps"] if s.get("id") == "filter")
+    out = tmp_path / "github_output"
+    out.write_text("")
+    script = 'git() { printf "%s\\n" "$FAKE_CHANGED"; }\n' + step["run"]
+    subprocess.run(
+        ["bash", "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(tmp_path),
+            "GITHUB_OUTPUT": str(out),
+            "BASE_SHA": "base",
+            "HEAD_SHA": "head",
+            "FAKE_CHANGED": "\n".join(changed),
+        },
+    )
+    return dict(line.split("=", 1) for line in out.read_text().splitlines() if line)
+
+
+def test_a_cloudformation_only_pr_is_linted_instead_of_vitested(tmp_path):
+    """The templates are applied by hand, days after the merge, so nothing in the repo
+    read them before the deploy did — while the PR that changed one spent fifteen
+    minutes running the client suite over files it never opens."""
+    assert _classify(["infra/aws/ecs.yaml"], tmp_path) == {
+        "client": "false",
+        "server": "false",
+        "infra": "true",
+    }
+
+
+def test_the_change_filter_still_routes_everything_else(tmp_path):
+    assert _classify(["apps/app/src/main.tsx"], tmp_path) == {
+        "client": "true",
+        "server": "false",
+        "infra": "false",
+    }
+    assert _classify(["apps/server/app/main.py"], tmp_path) == {
+        "client": "false",
+        "server": "true",
+        "infra": "false",
+    }
+    # Prose can't break a build; the workflow is what's under test when it changes.
+    assert _classify(["docs/self-hosted-runner.md", "README.md"], tmp_path) == {
+        "client": "false",
+        "server": "false",
+        "infra": "false",
+    }
+    assert _classify([".github/workflows/ci.yml"], tmp_path) == {
+        "client": "true",
+        "server": "true",
+        "infra": "true",
+    }
+    # The carve-out is for templates, not for PRs that happen to include one.
+    assert _classify(["infra/aws/ecs.yaml", "apps/app/src/main.tsx"], tmp_path) == {
+        "client": "true",
+        "server": "false",
+        "infra": "true",
+    }
+
+
+def test_the_infra_job_lints_every_template_and_gates_the_merge():
+    job = JOBS["infra"]
+    assert job["if"] == "needs.changes.outputs.infra == 'true'"
+    # `ci` is the one required check; a lint the aggregate ignores gates nothing.
+    assert "infra" in JOBS["ci"]["needs"]
+
+    run = _step_running("infra", "cfn-lint")["run"]
+    assert "infra/aws/*.yaml" in run
+    # That glob is only as good as the naming convention it assumes.
+    templates = sorted(p.name for p in (REPO / "infra" / "aws").iterdir() if p.is_file())
+    assert templates, "no CloudFormation templates found to lint"
+    assert all(t.endswith(".yaml") for t in templates), templates
+
+
+def test_every_action_is_pinned_to_a_commit_and_something_moves_the_pin():
+    """A tag is a pointer owned by someone else, and `uses:` is the first thing to run
+    on a Mac holding a key that can push to this repo — before any step we wrote."""
+    uses = [line.strip() for line in WORKFLOW_TEXT.splitlines() if line.strip().startswith("- uses:")]
+    assert uses, "no actions in the workflow — did the syntax change?"
+    for line in uses:
+        ref = line.split("uses:", 1)[1].split("#", 1)[0].strip()
+        _, _, version = ref.partition("@")
+        assert len(version) == 40 and all(c in "0123456789abcdef" for c in version), (
+            f"{ref} is pinned to a movable tag, not a commit"
+        )
+        assert "#" in line, f"{ref} has no trailing version comment, so nobody can read what it is"
+
+    # A SHA nobody ever bumps is a dependency frozen at the day it was written.
+    dependabot = yaml.safe_load((REPO / ".github" / "dependabot.yml").read_text())
+    assert "github-actions" in {u["package-ecosystem"] for u in dependabot["updates"]}
+
+
+def _run_node_check(version: str, tmp_path: Path) -> subprocess.CompletedProcess:
+    bindir = tmp_path / version
+    bindir.mkdir(parents=True, exist_ok=True)
+    fake = bindir / "node"
+    fake.write_text(f"#!/bin/sh\necho {version}\n")
+    fake.chmod(0o755)
+    return subprocess.run(
+        ["bash", "-c", _step_running("client", "node --version")["run"]],
+        capture_output=True,
+        text=True,
+        env={"PATH": f"{bindir}:{os.environ['PATH']}", "HOME": str(tmp_path)},
+    )
+
+
+def test_the_node_check_accepts_the_version_the_runner_is_told_to_install(tmp_path):
+    """infra/runner/setup.sh installs node@22. A check that only accepts the Node it
+    was written against fails every PR the day that version's keg goes away — and on
+    one self-hosted runner, that is every PR."""
+    assert _run_node_check("v22.14.0", tmp_path).returncode == 0
+
+    # The outgoing one still passes, loudly, so this can land before the runner moves.
+    outgoing = _run_node_check("v20.19.0", tmp_path)
+    assert outgoing.returncode == 0
+    assert "end-of-life" in outgoing.stdout
+
+    # ...but the host's own Node is still refused: CI builds on a version we chose.
+    assert _run_node_check("v26.3.0", tmp_path).returncode == 1
+
+
+def test_the_runner_installs_a_node_that_ci_accepts(tmp_path):
+    """The pin lives in two files that no one edits together — the brew formula the
+    runner installs and the version check here. Drift between them is a green tick on
+    a machine CI would refuse, or a refusal of the machine we provisioned."""
+    setup = (REPO / "infra" / "runner" / "setup.sh").read_text()
+    formula = re.search(r'^NODE_FORMULA="node@(\d+)"', setup, re.M)
+    assert formula, "infra/runner/setup.sh no longer pins a node@ formula"
+    assert _run_node_check(f"v{formula.group(1)}.0.0", tmp_path).returncode == 0
+
+
+def test_the_dependency_audit_covers_the_tree_that_builds_the_bundle():
+    """`--omit=dev` skipped vite, vitest, typescript and the eslint toolchain — the
+    packages that execute during `npm run build` and can reach what ships."""
+    assert "--omit=dev" not in _step_running("client", "npm audit")["run"]
+
+
+def _run_install_deps(tmp_path: Path, venv_age_days: float) -> subprocess.CompletedProcess:
+    """Run the server job's `Install deps` step against a cached venv of that age.
+
+    The stub stands in for `python3.11 -m venv`, so this exercises the reuse decision
+    itself rather than downloading 35 packages to observe it.
+    """
+    home = tmp_path / "home"
+    bindir = tmp_path / "bin"
+    for d in (home, bindir):
+        d.mkdir(parents=True, exist_ok=True)
+
+    stub = bindir / "python3.11"
+    stub.write_text(
+        "#!/bin/sh\n"
+        'venv="$3"\n'
+        'mkdir -p "$venv/bin"\n'
+        'for f in python pip pytest; do\n'
+        '  printf "#!/bin/sh\\nexit 0\\n" > "$venv/bin/$f"\n'
+        '  chmod +x "$venv/bin/$f"\n'
+        "done\n"
+    )
+    stub.chmod(0o755)
+
+    requirements = REPO / "apps" / "server" / "requirements.txt"
+    digest = hashlib.sha256(requirements.read_bytes()).hexdigest()[:12]
+    venv = home / "actions-runner" / "_venvs" / f"server-{digest}"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "pytest").write_text("#!/bin/sh\nexit 0\n")
+    (venv / "bin" / "pytest").chmod(0o755)
+    # What a PR can leave behind: `site` imports whatever is in there at every later
+    # interpreter start, on every branch.
+    (venv / "planted.py").write_text("# left by an earlier run\n")
+    built = time.time() - venv_age_days * 86400
+    os.utime(venv, (built, built))
+
+    return subprocess.run(
+        ["bash", "-c", _step_running("server", "requirements.txt | cut")["run"]],
+        cwd=REPO / "apps" / "server",
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": f"{bindir}:{os.environ['PATH']}",
+            "HOME": str(home),
+            "GITHUB_ENV": str(tmp_path / "github_env"),
+        },
+    )
+
+
+def test_a_stale_venv_is_rebuilt_rather_than_reused_forever(tmp_path):
+    """Keyed on the requirements hash alone, the cached venv was immortal: every
+    branch's pytest imports that one interpreter, and its transitive versions drift
+    away from anything a production image has installed. Rebuilding on a clock bounds
+    both — it does not close either, see docs/self-hosted-runner.md."""
+    result = _run_install_deps(tmp_path, venv_age_days=30)
+    assert result.returncode == 0, result.stderr
+    assert "rebuilding" in result.stdout, result.stdout
+
+    home = tmp_path / "home"
+    planted = next(home.glob("actions-runner/_venvs/server-*/planted.py"), None)
+    assert planted is None, "a month-old venv was reused with a PR's file still in it"
+
+
+def test_a_fresh_venv_is_reused(tmp_path):
+    """The other half of the trade: this runner is on home broadband, where a rebuild
+    is ~15 minutes, so it must not happen every run."""
+    result = _run_install_deps(tmp_path, venv_age_days=1)
+    assert result.returncode == 0, result.stderr
+    assert "Reusing venv" in result.stdout, result.stdout

@@ -1,0 +1,55 @@
+# Dependabot version updates.
+#
+# This file exists because ci.yml now pins actions/checkout by commit SHA rather than
+# by the movable `v4` tag, and a pinned SHA nobody ever moves is just a dependency
+# frozen at the day it was written. Dependabot moves it, in a pull request, with the
+# release notes attached — which is also the shape we want for npm and pip: an
+# advisory that only ever appears in the log of a job nobody opens is not a warning,
+# it is a record that we could have known.
+#
+# Everything is weekly and grouped ON PURPOSE. CI runs on a single self-hosted Mac
+# that executes one job at a time (docs/self-hosted-runner.md), so every pull request
+# opened here costs the queue a run. One grouped PR per ecosystem per week is a cost
+# worth paying; a PR per package is not. Major bumps still arrive on their own, because
+# those are the ones that need a person to read them.
+#
+# NOTE: this file drives version updates only. Dependabot *security* updates and the
+# vulnerability alerts behind them are a repository setting (Settings → Code security),
+# invisible from the tree — confirm they are on rather than assuming this file covers
+# them.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    groups:
+      actions:
+        update-types: [minor, patch]
+        patterns: ["*"]
+
+  # The npm workspace root: apps/app and packages/* all resolve through the one
+  # lockfile, so this covers the shipped client and the build toolchain together.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      npm:
+        update-types: [minor, patch]
+        patterns: ["*"]
+
+  # apps/server/requirements.txt is exact pins by policy (see its header): a bump is
+  # meant to be one package at a time with the suite run against it. A grouped weekly
+  # PR fits that — CI runs pytest on it, and the PR says what moved.
+  - package-ecosystem: pip
+    directory: /apps/server
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      python:
+        update-types: [minor, patch]
+        patterns: ["*"]
