@@ -24,22 +24,26 @@ if [ -f .env ]; then
   set +a
 fi
 
-# Loopback by default. This is a RELOADING dev server with /docs enabled and the classic
-# register/login paths open — both are closed only by env vars set on the ECS task, so
-# locally they are always on — serving whatever database the .env above named. Bound to
-# 0.0.0.0 on a café or school network, every device on that Wi-Fi gets the full route
-# map and an open sign-up, and no CORS or Cloudflare check is in the path for a
-# non-browser client. Device testing genuinely needs the LAN address, so ask for it:
-#     HOST=0.0.0.0 ./run.sh
-HOST="${HOST:-127.0.0.1}"
+# Reachable from the LAN by default, because that is what the product asks for. The app's
+# own Settings ▸ server-override help says "On a phone, use your computer's address (e.g.
+# http://192.168.1.20:8000)", and this script is the server it means — bound to loopback
+# it answers the Mac and nothing else, and a phone gets connection-refused with nothing on
+# screen here to connect it to. Keep it local when you are not testing on a device:
+#     HOST=127.0.0.1 ./run.sh
+#
+# What binding the network exposes is said out loud on every start instead, because it is
+# real: this is a RELOADING dev server with /docs enabled and the classic register/login
+# paths open — both are closed only by env vars set on the ECS task, so locally they are
+# always on — serving whatever database the .env above named.
+HOST="${HOST:-0.0.0.0}"
 
-# …but never network-reachable AND pointed at production. The runbooks hand out the
-# production DSN for one-off migrations, and .env is sourced above without comment, so
-# the two can drift together silently; Aurora's own firewall is a single residential
-# /32 — this machine — so it would not stop it either.
 case "$HOST" in
   127.0.0.1 | localhost | ::1 | "") ;;
   *)
+    # Never network-reachable AND pointed at production. The runbooks hand out the
+    # production DSN for one-off migrations and .env is sourced above without comment, so
+    # the two drift together silently; Aurora's own firewall is a single residential /32 —
+    # this machine — so it would not stop it either.
     if [ "${TENTACLE_ALLOW_REMOTE_DB_BIND:-0}" != "1" ]; then
       for dsn in "${DATABASE_URL:-}" "${TENTACLE_COMMUNITY_DB:-}" \
                  "${TENTACLE_ANALYTICS_DB:-}" "${TENTACLE_STUDENT_DB:-}"; do
@@ -49,13 +53,16 @@ case "$HOST" in
             echo "  That serves the production database — accounts, classroom rosters," >&2
             echo "  under-13 records — to everyone on this network, through a dev server" >&2
             echo "  with /docs and open registration." >&2
-            echo "  Point .env at a local database, or bind loopback (drop HOST=)." >&2
+            echo "  Point .env at a local database, or keep it off the network with" >&2
+            echo "  HOST=127.0.0.1 ./run.sh" >&2
             echo "  Deliberate, on a network you trust: TENTACLE_ALLOW_REMOTE_DB_BIND=1" >&2
             exit 1
             ;;
         esac
       done
     fi
+    echo "==> listening on $HOST:${PORT:-8000} — reachable from every device on this"
+    echo "    network, including /docs and open sign-up. Local only: HOST=127.0.0.1 ./run.sh"
     ;;
 esac
 

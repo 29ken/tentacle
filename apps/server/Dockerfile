@@ -54,10 +54,14 @@ COPY . .
 # to create its -wal/-shm sidecars beside it, and the First Songs seed materialises its
 # MusicXML into the source root on boot (app/library/first_songs.py). Both honour these
 # env vars, so /app itself stays read-only to the process serving requests.
-COPY seed_catalog.db /srv/tentacle/seed_catalog.db
+#
+# Ownership is set by the COPY, not by a `chown -R` after it: a chown rewrites every file
+# it touches into a new layer, so the 66 MB catalog would be stored TWICE in an image the
+# registry now keeps five copies of.
+RUN install -d -o app -g app /srv/tentacle /srv/tentacle/firstsongs
+COPY --chown=app:app seed_catalog.db /srv/tentacle/seed_catalog.db
 ENV TENTACLE_LIBRARY_DB=/srv/tentacle/seed_catalog.db \
     TENTACLE_LIB_FIRSTSONGS_ROOT=/srv/tentacle/firstsongs
-RUN chown -R app:app /srv/tentacle
 
 # Pin the math libraries to ONE thread each. The task has 0.5 vCPU, but numpy/librosa's
 # BLAS/OpenMP backends size their pools from the HOST's core count — so a single /analyze

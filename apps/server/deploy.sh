@@ -5,10 +5,12 @@
 # It builds the image on this Mac, pushes it to ECR, and rolls the running
 # Fargate service to it (zero-downtime rolling update, ~2-3 min).
 #
-# ponytail: uses the ':latest' tag + force-new-deployment — simplest thing that
-# works for one environment. If you ever want instant rollback or a real
-# staging/prod split, tag images per-commit (git SHA) instead and point the
-# task at that tag.
+# The task definition pins ':latest' and the roll is a force-new-deployment —
+# the simplest thing that works for one environment. Every build is ALSO pushed
+# under its commit sha (see the push step) and infra/aws/ecr.yaml keeps the last
+# few, so rolling back is pointing the service at the task definition for that
+# sha rather than rebuilding. A real staging/prod split would still be a second
+# stack.
 set -euo pipefail
 cd "$(dirname "$0")"                       # -> apps/server
 
@@ -39,20 +41,36 @@ fi
 # so the image can COPY it. It powers /library search on the server — without it, empty.
 #
 # This file is the one deploy input that is not in git: it is derived from the local PDMX
-# corpus (gigabytes of scores plus a 200 MB metadata CSV), so only a machine that has the corpus can build it, and the person who
-# deploys is not necessarily that machine. Hence three ways in, in order: an explicit
-# path, the local build, and — because a library catalog must never be what stands
-# between a security fix and production — a deliberate, loud, empty one.
+# corpus (gigabytes of scores plus a 200 MB metadata CSV), so only a machine that has the
+# corpus can build it, and the person who deploys is not necessarily that machine. Hence
+# three ways in, in order: an explicit path, the local build, and — because a library
+# catalog must never be what stands between a security fix and production — a deliberate,
+# loud, empty one.
+
+# The interpreter for the checks below. Everything else Python in these runbooks is
+# spelled ./.venv/bin/python for a reason: a bare `python3` on a deployer's PATH may be an
+# sqlite3 built without the FTS5 module, and the catalog's only table is an fts5 virtual
+# table — so reading it with the wrong interpreter fails a perfectly good file and blames
+# the file. Fall back to python3 only when there is no venv yet.
+PY="./.venv/bin/python"
+[ -x "$PY" ] || PY="python3"
+
+WITHOUT_LIBRARY="${TENTACLE_DEPLOY_WITHOUT_LIBRARY:-0}"
 CATALOG="${TENTACLE_SEED_CATALOG:-_library/library_curated.db}"
+
+empty_catalog() {   # a real but empty catalog, so the Dockerfile's COPY has a file to take
+  rm -f seed_catalog.db seed_catalog.db-wal seed_catalog.db-shm
+  "$PY" -c "import sys; sys.path.insert(0, '.'); from app.library import catalog; catalog.connect('seed_catalog.db').close()"
+  rm -f seed_catalog.db-wal seed_catalog.db-shm
+}
+
 if [ -f "$CATALOG" ]; then
   cp -f "$CATALOG" seed_catalog.db
-elif [ "${TENTACLE_DEPLOY_WITHOUT_LIBRARY:-0}" = "1" ]; then
+elif [ "$WITHOUT_LIBRARY" = "1" ]; then
   echo "==> WARNING: no curated catalog at $CATALOG — building with an EMPTY one."
   echo "    /library search will return nothing on the deployed server until a build"
   echo "    carries a real catalog. Everything else is unaffected."
-  rm -f seed_catalog.db seed_catalog.db-wal seed_catalog.db-shm
-  python3 -c "import sys; sys.path.insert(0, '.'); from app.library import catalog; catalog.connect('seed_catalog.db').close()"
-  rm -f seed_catalog.db-wal seed_catalog.db-shm
+  empty_catalog
 else
   echo "FATAL: no library catalog at $CATALOG."
   echo "       It is built from the local PDMX corpus and is not in git, so a clone"
@@ -67,7 +85,7 @@ fi
 # And it has to be a catalog, not just a file at that path. The check used to be
 # existence only, so an empty or truncated file passed and produced an image whose
 # /library search silently returns nothing — a failure with no error anywhere.
-ROWS="$(python3 -c "
+ROWS="$("$PY" -c "
 import sqlite3, sys
 try:
     print(sqlite3.connect('seed_catalog.db').execute('select count(*) from scores').fetchone()[0])
@@ -75,10 +93,28 @@ except Exception as e:
     print('unreadable:', e, file=sys.stderr); print(-1)
 ")"
 if [ "$ROWS" -lt 0 ]; then
-  echo "FATAL: seed_catalog.db is not a readable library catalog."
-  exit 1
+  # A file that exists and cannot be read is the likeliest way to be holding a bad
+  # catalog — it is passed hand to hand between machines now — so the way out has to
+  # cover this too, not only the missing file. Same rule as above: a dataset never
+  # blocks a security deploy, but only ever because someone said so.
+  if [ "$WITHOUT_LIBRARY" = "1" ]; then
+    echo "==> WARNING: $CATALOG is not readable (error above) — building with an EMPTY one."
+    echo "    /library search will return nothing on the deployed server until a build"
+    echo "    carries a real catalog. Everything else is unaffected."
+    empty_catalog
+    ROWS=0
+  else
+    echo "FATAL: $CATALOG is not a readable library catalog (the error is just above)."
+    echo "       Usually that is a truncated or half-copied file: ask for another copy and"
+    echo "       point at it with TENTACLE_SEED_CATALOG=/path/to/it, or rebuild it with"
+    echo "       ./.venv/bin/python -m app.library.curate if you have the corpus."
+    echo "       If the error reads 'no such module: fts5' the file is fine and $PY is"
+    echo "       not — run deploy.sh from a checkout that has ./.venv (./run.sh makes one)."
+    echo "       Ship now without library search: TENTACLE_DEPLOY_WITHOUT_LIBRARY=1 ./deploy.sh"
+    exit 1
+  fi
 fi
-if [ "$ROWS" -eq 0 ] && [ "${TENTACLE_DEPLOY_WITHOUT_LIBRARY:-0}" != "1" ]; then
+if [ "$ROWS" -eq 0 ] && [ "$WITHOUT_LIBRARY" != "1" ]; then
   echo "FATAL: $CATALOG holds 0 scores — /library search would be empty on the server."
   echo "       Rebuild it (./.venv/bin/python -m app.library.curate), or deploy without"
   echo "       a library deliberately: TENTACLE_DEPLOY_WITHOUT_LIBRARY=1 ./deploy.sh"

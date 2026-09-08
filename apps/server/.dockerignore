@@ -12,9 +12,11 @@ venv
 **/.ruff_cache
 **/.mypy_cache
 **/.DS_Store
-# Local/runtime data — never bake into the image. Each is a store the app writes on a
-# developer's machine; _analytics and _student were missing outright, so a local
-# analytics or student-model store would have shipped whole.
+# Local/runtime data — never bake into the image. _library and _community are the ones a
+# developer's machine actually accumulates; _uploads and _results are older names nothing
+# writes any more. _analytics and _student are listed AHEAD of existing: both of those
+# stores are Postgres-only today and no code writes either path, so this is cover for the
+# day one of them gets a local twin, not a leak that was open.
 _uploads
 _results
 _library

@@ -530,7 +530,14 @@ def init_db(conn: db_pg.Conn) -> None:
         -- is also what Postgres uses to enforce the user_id foreign key when an
         -- account is deleted, and a partial one leaves the disabled rows to a
         -- sequential scan. The enabled filter is cheap once the user's rows are found.
-        CREATE INDEX IF NOT EXISTS idx_device_tokens_user
+        --
+        -- A NEW NAME, and the old one is dropped, because `CREATE INDEX IF NOT EXISTS`
+        -- matches on name alone: keeping the name would make this a no-op on exactly
+        -- the databases that have the partial index — the live ones — and leave them
+        -- with the defect while a fresh database got the fix. Both statements are
+        -- idempotent, so a boot after the first is two catalogue lookups.
+        DROP INDEX IF EXISTS idx_device_tokens_user;
+        CREATE INDEX IF NOT EXISTS idx_device_tokens_user_id
             ON device_tokens(user_id);
         -- The teacher's reply to one student's work: a private thread per
         -- (assignment, student), like Google Classroom's private comments. NOT the

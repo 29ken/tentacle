@@ -112,11 +112,19 @@ it can actually decide:
         keys that point at `users(id)`. `DELETE /me` ends in one `DELETE FROM users`
         and Postgres then enforces every referencing constraint; with no index leading
         with the referencing column that is a sequential scan per table, while the
-        request holds one of six pooled connections. Also replaces the partial
-        `idx_device_tokens_user` (`WHERE enabled = 1`) with a plain one, because a
-        partial index cannot serve a constraint check. Index builds only — no table
-        rewrite, no lock worth planning around at present sizes. The auto-init creates
-        the same indexes, so the image roll would do it too; running the migration is
+        request holds one of six pooled connections. It also drops the partial
+        `idx_device_tokens_user` (`WHERE enabled = 1`), which a constraint check cannot
+        use at all, and builds a plain `idx_device_tokens_user_id` in its place — a new
+        NAME on purpose, because `CREATE INDEX IF NOT EXISTS` matches on the name and
+        reusing it would leave this database, the one that HAS the partial index, with
+        the defect. No table rewrite, but not a metadata-only change either: each
+        `CREATE INDEX` holds a SHARE lock — readers fine, **writes to that table blocked**
+        — and `app/migrate.py` runs the whole file in one transaction, so all fourteen
+        locks are held together until it commits. Seconds at pilot row counts; the day
+        one of these tables is large, split it out and build that one `CONCURRENTLY`
+        (which cannot run inside a transaction, so it cannot live in a migration file).
+        The auto-init builds the same indexes and drops the same old one, so the image
+        roll alone would leave the schema in the same place — running the migration is
         how `migrate status` stays truthful. **Verify:** `migrate status` lists `0013`
         as applied, and `\d+ likes` shows `idx_likes_user`.
       - **IMAGE:** the api container now runs as a non-root uid (10001) and the library
@@ -134,8 +142,8 @@ it can actually decide:
         only matters above 10,000 concurrent limiter keys.
       - The migration runner's `stamp` subcommand now REQUIRES the files to stamp and
         refuses a bare invocation, and `migrations/README.md` + the note near the top of
-        this file give the baseline-by-name recipe. Bare, it recorded all twelve pending
-        files as applied without running them, and `status` — which several *Confirm*
+        this file give the baseline-by-name recipe. Bare, it recorded every pending file
+        as applied without running it, and `status` — which several *Confirm*
         lines here rely on — then read green for DDL that never ran. **Verify:** nothing
         on the server; the runner exits with usage when given no files to stamp.
       - `deploy.sh` no longer hard-fails when `_library/library_curated.db` is absent.
@@ -146,28 +154,54 @@ it can actually decide:
         empty catalog (`/library` search returns nothing until the next build carries a
         real one — nothing else is affected). It also checks the catalog holds scores;
         the old check was existence only, so an empty file produced a server whose
-        library search silently returned nothing. DEPLOY.md has the table.
-      - **STACK `tentacle-ecs`:** gains `AnalyticsDbSecurityGroupId` and, when it is set,
-        a second ingress rule opening the analytics Aurora to this task. Nothing to pass
-        today (analytics still rides the shared DSN) — this is the step the repoint
-        checklist was missing, and doing that repoint without it would have pointed a
-        SYNC dependency at an unreachable host, parking a thread of the shared pool per
-        request until the 90 s pool timeout. `DbSecurityGroupId` also gains an
-        `AllowedPattern` and may now be left EMPTY to import the id from the database
-        stack instead (see below); passing it as you do today keeps working unchanged.
-        The analytics DSN's ARN is pre-listed in the execution role so the repoint is one
-        template edit. **Verify:** `aws cloudformation describe-stacks` shows the new
-        parameters, and `GET /v1/health` still 200.
+        library search silently returned nothing — and if the file it finds is truncated
+        or otherwise unreadable, `TENTACLE_DEPLOY_WITHOUT_LIBRARY=1` gets you past that
+        too, not only past a missing one. Both checks run on `./.venv/bin/python` when
+        there is one: the catalog's only table is an fts5 virtual table, so a `python3`
+        whose sqlite3 lacks FTS5 would fail a perfectly good file. DEPLOY.md has the
+        table.
+      - **STACK `tentacle-ecs`:** gains `DbStackName` and `AnalyticsDbSecurityGroupId`,
+        and, when the second is set, an ingress rule opening the analytics Aurora to this
+        task. **Name both new parameters on this first update even though both have
+        defaults** — `aws cloudformation deploy` sends `UsePreviousValue` for every
+        parameter it is not given, and a parameter the stack has never had has no
+        previous value, so the change set is rejected outright:
+
+        ```bash
+        aws cloudformation deploy --template-file infra/aws/ecs.yaml \
+          --stack-name tentacle-ecs --capabilities CAPABILITY_IAM \
+          --parameter-overrides DbStackName=tentacle-db AnalyticsDbSecurityGroupId=''
+        ```
+
+        Analytics still rides the shared DSN, so the empty value is the right one today —
+        the ingress rule is the step the repoint checklist was missing, and doing that
+        repoint without it would point a SYNC dependency at an unreachable host, parking
+        a thread of the shared pool per request until the 90 s pool timeout.
+        `DbSecurityGroupId` also gains an `AllowedPattern` and may now be left EMPTY to
+        import the id from the database stack instead (see below); passing it as you do
+        today keeps working unchanged. The analytics DSN's ARN is pre-listed in the
+        execution role so the repoint is one template edit. The cloudflared sidecar is
+        also pinned (`cloudflare/cloudflared:2026.8.3`) instead of tracking `:latest`;
+        that is the image `:latest` resolved to on 2026-08-31, so this is a new task
+        definition carrying the two images the running task already has. **Verify:** `aws
+        cloudformation describe-stacks --stack-name tentacle-ecs` shows both new
+        parameters, and `GET /v1/health` still 200 once the service takes the revision.
       - **STACK `tentacle-db`:** exports its security-group id as
         `tentacle-db-DbSecurityGroupId`. Deploy this BEFORE any ecs deploy that leaves
         `DbSecurityGroupId` empty. Output-only; nothing about the database changes.
         **Verify:** `aws cloudformation list-exports` includes that name.
-      - **STACK `tentacle-ecr`:** the lifecycle rule was "keep the last 2 images,
-        tagStatus any", which expired the commit-sha tag `deploy.sh` pushes after two
-        further deploys — leaving the rollback it exists for good for about a day. Now:
-        untagged layers expire after a day, and the last five tagged builds are kept
-        (~14¢/month each). **Verify:** `aws ecr describe-images --repository-name
-        tentacle-api` still lists the current image after the next two deploys.
+      - **STACK `tentacle-ecr`:** the lifecycle rule kept the last 2 images, which
+        expired the commit-sha tag `deploy.sh` pushes after two further deploys —
+        leaving the rollback it exists for good for about a day. Two rules now: untagged
+        layers expire after a day, then `tagStatus: any` keeps the last five images
+        (~14¢/month each), i.e. five deploys of rollback window. CloudFormation passes
+        the policy through as an opaque string and cfn-lint does not parse it, so ECR's
+        own `PutLifecyclePolicy` during this update is the first thing that validates it
+        — it fails loudly and rolls back if it objects, which is why this one is worth
+        watching rather than firing and forgetting. **Verify:** `aws ecr
+        get-lifecycle-policy --repository-name tentacle-api` returns the two rules right
+        after the update, and `describe-images` still lists the current image after the
+        next two deploys.
       - **NOT deployable yet — `infra/aws/db-analytics.yaml`** (still staged, see its
         entry below) now resolves its master password from
         `/tentacle/analytics-db-password` rather than sharing `/tentacle/db-password`

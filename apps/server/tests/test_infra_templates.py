@@ -142,17 +142,59 @@ def test_the_registry_keeps_a_build_to_roll_back_to():
     """deploy.sh pushes a sha tag so a bad roll has somewhere to go; keep those alive.
 
     The task definition pins :latest, which after a bad deploy means the bad build — the
-    sha tag is the only name a rollback can use. "Keep the last 2, tagStatus any" expired
-    it after two further deploys, so the way back lasted about a day.
+    sha tag is the only name a rollback can use. Keeping the last 2 images expired it
+    after two further deploys, so the way back lasted about a day.
     """
     deploy = (Path(__file__).resolve().parents[1] / "deploy.sh").read_text()
     assert 'docker push "${REPO}:${GIT_SHA}"' in deploy, "no immutable tag is pushed"
 
+    rules = _lifecycle_rules()
+    keeps = [r for r in rules if r["selection"]["countType"] == "imageCountMoreThan"]
+    assert keeps, "nothing keeps a fixed number of builds"
+    assert min(r["selection"]["countNumber"] for r in keeps) >= 5, keeps
+
+
+def _lifecycle_rules() -> list[dict]:
     text = (INFRA / "ecr.yaml").read_text()
-    policy = json.loads(text[text.index("{") : text.rindex("}") + 1])
-    tagged = [r for r in policy["rules"] if r["selection"]["tagStatus"] == "tagged"]
-    assert tagged, "no rule scoped to tagged images"
-    assert all(r["selection"]["tagStatus"] != "any" for r in policy["rules"]), (
-        "a tagStatus:any rule expires tagged releases along with untagged layers"
-    )
-    assert tagged[0]["selection"]["countNumber"] >= 5, tagged[0]
+    return json.loads(text[text.index("{") : text.rindex("}") + 1])["rules"]
+
+
+def test_the_lifecycle_policy_matches_what_ecr_documents():
+    """The one change here that nothing in the repo or CI can check for real.
+
+    CloudFormation carries LifecyclePolicyText through as an opaque string and cfn-lint
+    does not parse it, so the first thing that validates it is ECR's PutLifecyclePolicy —
+    in the account, during the stack update, where a rejection means a failed deploy and
+    a rollback. This is the documented schema (ECR "Lifecycle policy properties"),
+    including the rule most easily missed: a `tagStatus: any` rule must have the highest
+    rulePriority and be evaluated last.
+    """
+    rules = _lifecycle_rules()
+    assert rules, "no rules at all"
+
+    priorities = [r["rulePriority"] for r in rules]
+    assert len(set(priorities)) == len(priorities), f"rulePriority must be unique: {priorities}"
+
+    for rule in rules:
+        sel, action = rule["selection"], rule["action"]
+        assert action["type"] in ("expire", "transition"), action
+        assert sel["tagStatus"] in ("any", "tagged", "untagged"), sel
+        assert sel["countType"] in (
+            "imageCountMoreThan", "sinceImagePushed", "sinceImagePulled", "sinceImageTransitioned",
+        ), sel
+        assert isinstance(sel["countNumber"], int) and sel["countNumber"] > 0, sel
+        has_unit = "countUnit" in sel
+        assert has_unit == sel["countType"].startswith("sinceImage"), sel
+        assert not has_unit or sel["countUnit"] == "days", sel
+        lists = [k for k in ("tagPrefixList", "tagPatternList") if k in sel]
+        if sel["tagStatus"] == "tagged":
+            assert lists, "a tagged rule must name a tagPrefixList or a tagPatternList"
+        else:
+            assert not lists, f"{sel['tagStatus']} rules must omit both tag lists"
+        for pattern in sel.get("tagPatternList", []):
+            assert pattern.count("*") <= 4, f"at most four wildcards per pattern: {pattern}"
+
+    anys = [r for r in rules if r["selection"]["tagStatus"] == "any"]
+    assert len(anys) <= 1, "more than one tagStatus:any rule"
+    for rule in anys:
+        assert rule["rulePriority"] == max(priorities), "a tagStatus:any rule must be last"

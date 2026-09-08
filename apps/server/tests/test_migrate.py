@@ -249,3 +249,33 @@ def test_deleting_a_user_never_sequential_scans(pg_db, monkeypatch):
     _wipe(pg_db)
     _build_schema_like_boot()
     assert _unindexed_user_fks(pg_db) == []
+
+
+def test_the_partial_device_token_index_is_replaced_on_a_database_that_has_one(pg_db, monkeypatch):
+    """Both builders have to REPLACE the old partial index, not skip past it.
+
+    `CREATE INDEX IF NOT EXISTS` matches on the NAME, so building a plain index under the
+    name the partial one already holds is a no-op on exactly the databases that have the
+    problem — the live ones. A test that only builds from empty cannot see that: there,
+    the old index never existed. So start from the shape production is in, with
+    `idx_device_tokens_user ... WHERE enabled = 1`, and let the boot auto-init run over
+    it (the migration's arm is the `up` in the test above: 0010 creates the partial index
+    and 0013 has to undo it).
+    """
+    from app import db_pg
+
+    monkeypatch.setenv("DATABASE_URL", pg_db)
+    _build_schema_like_boot()
+    with psycopg.connect(pg_db, autocommit=True) as c:
+        c.execute("DROP INDEX IF EXISTS idx_device_tokens_user_id")
+        c.execute("DROP INDEX IF EXISTS idx_device_tokens_user")
+        c.execute(
+            "CREATE INDEX idx_device_tokens_user ON device_tokens(user_id) WHERE enabled = 1"
+        )
+    assert "device_tokens(user_id)" in _unindexed_user_fks(pg_db), (
+        "the state this test exists for was not set up"
+    )
+
+    db_pg.reset_init_cache()  # forget "already initialised" so connect() runs init_db again
+    _build_schema_like_boot()
+    assert _unindexed_user_fks(pg_db) == []

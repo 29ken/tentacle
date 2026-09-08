@@ -9,12 +9,15 @@ Description: >
 Parameters:
   CloudflaredImage:
     Type: String
-    Default: cloudflare/cloudflared:latest
+    Default: cloudflare/cloudflared:2026.8.3
     Description: >
-      The tunnel sidecar image. Pin it to a version tag or a digest when you next
-      have a moment to check what Cloudflare publishes — the API image gets its
-      version discipline from GIT_SHA and this one currently gets none, while
-      being just as Essential to serving traffic.
+      The tunnel sidecar image, pinned. It is as Essential as the API container — if it
+      does not start, nothing reaches the service — and on ':latest' every task restart
+      was a silent upgrade to whatever Cloudflare had published that morning, with no
+      record of which version the last good deploy ran. 2026.8.3 (2026-08-31) is what
+      ':latest' resolved to when this was pinned, so it changes nothing today; moving it
+      is a one-line edit here plus a stack update, and the version to move to is the
+      newest tag on hub.docker.com/r/cloudflare/cloudflared.
   VpcId:
     Type: AWS::EC2::VPC::Id
   SubnetIds:

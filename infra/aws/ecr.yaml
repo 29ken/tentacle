@@ -15,10 +15,19 @@ Resources:
       ImageTagMutability: MUTABLE   # allows reusing the ':latest' tag across pushes
       # deploy.sh pushes each build under its commit sha as well as :latest, and the
       # sha tag is the only thing a rollback can name — the task definition pins
-      # :latest, which by then means the bad build. "Keep the last 2, tagStatus any"
-      # threw that away after two more deploys, so the way back existed for about a
-      # day. Five keeps a real rollback window; raise the number if a bad build ever
-      # needs to be found further back than that (about 14 cents a month per build).
+      # :latest, which by then means the bad build. Keeping only the last 2 threw that
+      # away after two more deploys, so the way back existed for about a day. Five keeps
+      # a real rollback window; raise the number if a bad build ever needs to be found
+      # further back than that (about 14 cents a month per build).
+      #
+      # The retention rule stays `tagStatus: any` — the shape this account has already
+      # accepted — rather than `tagged` + `tagPatternList: ["*"]`, which reads better and
+      # is validated by nothing here: CloudFormation passes this text through as an opaque
+      # string, cfn-lint does not parse it, and ECR's PutLifecyclePolicy is the first
+      # thing that would see it, during the stack update. AWS requires an `any` rule to
+      # have the highest rulePriority and be evaluated last, which is why untagged comes
+      # first: an untagged layer is expired by age within a day, and what the count then
+      # keeps is five real builds.
       LifecyclePolicy:
         LifecyclePolicyText: |
           {
@@ -36,10 +45,9 @@ Resources:
               },
               {
                 "rulePriority": 2,
-                "description": "keep the last 5 tagged builds (rollback window)",
+                "description": "keep the last 5 builds (the rollback window)",
                 "selection": {
-                  "tagStatus": "tagged",
-                  "tagPatternList": ["*"],
+                  "tagStatus": "any",
                   "countType": "imageCountMoreThan",
                   "countNumber": 5
                 },

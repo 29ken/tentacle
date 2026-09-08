@@ -68,10 +68,16 @@ where it has to be rebuilt after each corpus refresh. `deploy.sh` takes it three
 | neither, and something has to ship now | `TENTACLE_DEPLOY_WITHOUT_LIBRARY=1 ./deploy.sh` — builds with an EMPTY catalog: `/library` search returns nothing until the next build carries a real one, and nothing else is affected |
 
 The third row exists because the queue in `PENDING_DEPLOYS.md` regularly holds security
-and privacy fixes, and a missing dataset must never be the reason one of those waits.
-`deploy.sh` also checks the catalog it found actually holds scores — an empty or
-truncated file used to pass and produce a server whose library search silently
-returned nothing.
+and privacy fixes, and a missing dataset must never be the reason one of those waits. It
+covers a **broken** file as well as a missing one: `deploy.sh` checks that the catalog it
+found actually holds scores — an empty or truncated file used to pass and produce a server
+whose library search silently returned nothing — and if the file it was given cannot be
+read at all, `TENTACLE_DEPLOY_WITHOUT_LIBRARY=1` still gets the deploy out.
+
+Both checks run on `./.venv/bin/python` when the checkout has one. The catalog's only
+table is an fts5 virtual table, so reading it needs an sqlite3 built with FTS5; if a
+system `python3` without it did the reading, a perfectly good catalog would be reported as
+corrupt. `no such module: fts5` in that error means the interpreter, not the file.
 
 ## Environment (set on the ECS task in `infra/aws/ecs.yaml`)
 

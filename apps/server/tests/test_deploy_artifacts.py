@@ -218,19 +218,23 @@ AURORA_DSN = (
 )
 
 
-def test_run_sh_binds_loopback_by_default(tmp_path):
-    """The dev server must not be on the network unless somebody asked for it.
+def test_run_sh_is_reachable_from_the_phone_the_app_tells_you_to_use(tmp_path):
+    """Device testing is a first-class workflow, and this script is the server it uses.
 
-    It reloads, serves /docs, and leaves the classic register/login paths open — all
-    three are only closed by env vars set on the ECS task — against whatever database
-    .env named. On school or café Wi-Fi, 0.0.0.0 hands all of that to every device there.
+    The app's own Settings ▸ server-override help reads "On a phone, use your computer's
+    address (e.g. http://192.168.1.20:8000)" — translated into de and fr — and README.md
+    documents ./run.sh as what to start. Bound to loopback that phone gets
+    connection-refused with nothing on screen anywhere to explain it, so the default has
+    to stay on the network. What it says while doing it is the part that has to be there:
+    a reloading server with /docs and open registration is not obvious from a prompt.
     """
     box = _run_sandbox(tmp_path)
     out = _run(box, "run.sh", {})
-    assert "--host 127.0.0.1" in out.stdout, out
-
-    out = _run(box, "run.sh", {"HOST": "0.0.0.0"})
     assert "--host 0.0.0.0" in out.stdout, out
+    assert "HOST=127.0.0.1" in out.stdout, "binds the network and does not say so"
+
+    out = _run(box, "run.sh", {"HOST": "127.0.0.1"})
+    assert "--host 127.0.0.1" in out.stdout, out
 
 
 def test_run_sh_refuses_to_serve_production_to_the_network(tmp_path):
@@ -249,7 +253,7 @@ def test_run_sh_refuses_to_serve_production_to_the_network(tmp_path):
     assert "uvicorn" not in refused.stdout
 
     # Loopback with the same .env is fine — that is ordinary migration/inspection work.
-    assert "--host 127.0.0.1" in _run(box, "run.sh", {}).stdout
+    assert "--host 127.0.0.1" in _run(box, "run.sh", {"HOST": "127.0.0.1"}).stdout
 
     # And it can be overridden deliberately, for a network you trust.
     allowed = _run(box, "run.sh", {"HOST": "0.0.0.0", "TENTACLE_ALLOW_REMOTE_DB_BIND": "1"})
@@ -325,15 +329,79 @@ def test_deploy_refuses_a_catalog_that_is_not_one(tmp_path):
     assert "0 scores" in out.stdout, out
 
     truncated = box / "truncated.db"
-    truncated.write_bytes(b"")
+    truncated.write_bytes(b"not a database, 40 random bytes would do")
     out = _run(box, "deploy.sh", {"TENTACLE_SEED_CATALOG": str(truncated)})
     assert out.returncode != 0
     assert "not a readable library catalog" in out.stdout, out
+    # …and, like every other refusal here, it has to name a way forward.
+    assert "TENTACLE_SEED_CATALOG" in out.stdout, "no way in for someone sent another copy"
+    assert "TENTACLE_DEPLOY_WITHOUT_LIBRARY=1" in out.stdout, "no way to ship without it"
 
     real = box / "curated.db"
     _catalog(real, rows=3)
     out = _run(box, "deploy.sh", {"TENTACLE_SEED_CATALOG": str(real)})
     assert "library catalog: 3 scores" in out.stdout, out
+
+
+def test_a_broken_catalog_is_not_a_dead_end_either(tmp_path):
+    """The escape hatch has to cover a file that IS there and cannot be read.
+
+    A truncated or half-copied catalog is the likeliest way to be holding a bad one now
+    that the file is passed hand to hand between machines, and this is exactly the dead
+    end the deliberate-empty path exists to remove: a private dataset standing between a
+    merged privacy fix and production, with nothing but an exit 1 to show for it.
+    """
+    box = _deploy_sandbox(tmp_path)
+    truncated = box / "truncated.db"
+    truncated.write_bytes(b"not a database, 40 random bytes would do")
+
+    out = _run(
+        box,
+        "deploy.sh",
+        {"TENTACLE_SEED_CATALOG": str(truncated), "TENTACLE_DEPLOY_WITHOUT_LIBRARY": "1"},
+    )
+    assert "library catalog: 0 scores" in out.stdout, out
+    assert (box / "seed_catalog.db").exists(), "the build would fail on the missing COPY"
+    # And what it built is a real catalog, not the unreadable file copied through.
+    assert sqlite3.connect(box / "seed_catalog.db").execute(
+        "select count(*) from scores"
+    ).fetchone()[0] == 0
+
+
+def test_the_catalog_checks_run_on_this_repo_s_interpreter(tmp_path):
+    """Both probes must use ./.venv/bin/python, not whatever python3 is on PATH.
+
+    The catalog's one table is an fts5 virtual table, so `select count(*) from scores`
+    needs an sqlite3 built with FTS5. A deployer's system python3 need not have one, and
+    the failure would read as a corrupt catalog — the gate written to unblock them
+    blocking them instead, pointing at the wrong thing.
+    """
+    box = _deploy_sandbox(tmp_path)
+    venv = box / ".venv" / "bin"
+    venv.mkdir(parents=True)
+    _stub(venv / "python", 'echo used >> "$PWD/venv-python.log"\nexec /usr/bin/python3 "$@"\n')
+
+    real = box / "curated.db"
+    _catalog(real, rows=2)
+    out = _run(box, "deploy.sh", {"TENTACLE_SEED_CATALOG": str(real)})
+    assert "library catalog: 2 scores" in out.stdout, out
+    assert (box / "venv-python.log").exists(), "a bare python3 from PATH read the catalog"
+
+
+def test_the_baked_catalog_is_stored_once(tmp_path):
+    """Ownership comes from the COPY, because a chown afterwards re-stores the file.
+
+    Every layer is content, and `chown -R` rewrites what it touches: a chown after the
+    catalog COPY puts a second copy of a 66 MB file in every image — in a registry this
+    commit just told to keep five of them.
+    """
+    lines = [ln.strip() for ln in DOCKERFILE.splitlines()]
+    copy = next(ln for ln in lines if ln.upper().startswith("COPY") and "seed_catalog.db" in ln)
+    assert "--chown" in copy, copy
+    after = lines[lines.index(copy):]
+    assert not [ln for ln in after if ln.upper().startswith("RUN") and "chown -R" in ln], (
+        "a recursive chown after the catalog COPY stores the catalog twice"
+    )
 
 
 def test_the_dirty_stamp_deploy_can_emit_is_documented(tmp_path):
