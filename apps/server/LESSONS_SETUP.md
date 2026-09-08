@@ -64,9 +64,27 @@ Optional overrides (defaults are fine):
 
 ```bash
 # TENTACLE_LESSON_MODEL=gemini-2.5-pro   # higher-quality summaries
+# TENTACLE_LESSON_MODEL_GEMINI=gemini-2.5-pro   # per-provider, wins over the above
+# TENTACLE_LESSON_MODEL_CLAUDE=claude-opus-4
 # TENTACLE_LESSON_SUMMARIZER=gemini      # or "claude" if using ANTHROPIC_API_KEY instead
 # TENTACLE_MAX_LESSON_MB=80              # max upload size
 ```
+
+**`TENTACLE_LESSON_MODEL` applies only to the provider whose family its id names**
+(`gemini-…` → Gemini, `claude-…` → Claude); an id naming neither goes to the
+primary provider alone. It used to go to every attempt, which quietly disabled the
+fallback it was set alongside: with both keys configured, a pinned Gemini id was
+sent to Anthropic the moment Gemini rate-limited, so the second provider 404'd on a
+model it has never heard of and the lesson was reported as "all providers failed".
+
+The consequence to know about: **a flat override whose id names the provider you
+are NOT running is ignored, not sent** — set `GEMINI_API_KEY` and
+`TENTACLE_LESSON_MODEL=claude-opus-4` and every lesson uses the Gemini default
+instead. It is not silent: the server logs `TENTACLE_LESSON_MODEL=… names a
+different provider than …` on each attempt it is dropped for, so grep the API log
+if a pin looks like it did nothing. Use `TENTACLE_LESSON_MODEL_GEMINI` / `_CLAUDE`
+to pin one provider outright; those win over the flat form and are never
+reinterpreted.
 
 ## 4. Restart the server
 

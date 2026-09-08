@@ -16,6 +16,7 @@ for this text task. Missing every key raises ``SummaryUnavailable`` (clean 503).
 from __future__ import annotations
 
 import json
+import logging
 import os
 
 from ..llm import AllProvidersFailed, Attempt, Result, call_llm, describe_cause
@@ -180,13 +181,25 @@ def _model_for(provider: str) -> str:
     So the flat override now applies only to the provider it actually names, and an
     id that names neither goes to the primary alone. TENTACLE_LESSON_MODEL_GEMINI /
     _CLAUDE set one provider's model outright and win over both.
+
+    Dropping it is LOUD. The old behaviour failed obviously (a 404 from the provider
+    that got the wrong id); ignoring the value silently would turn an operator's
+    explicit pin — set in the ECS task def, invisible until someone reads the
+    summaries — into a no-op nobody could find. So the discarded case logs, naming
+    the id, the provider it was meant for, and what is being sent instead.
     """
     per = os.environ.get(f"TENTACLE_LESSON_MODEL_{provider.upper()}", "").strip()
     if per:
         return per
     flat = os.environ.get("TENTACLE_LESSON_MODEL", "").strip()
-    if flat and (_family_of(flat) or _resolve_provider()) == provider:
+    if not flat:
+        return _DEFAULT_MODEL[provider]
+    if (_family_of(flat) or _resolve_provider()) == provider:
         return flat
+    logging.getLogger("tentacle").warning(
+        "TENTACLE_LESSON_MODEL=%s names a different provider than %s — using %s for "
+        "this attempt (set TENTACLE_LESSON_MODEL_%s to pin it)",
+        flat, provider, _DEFAULT_MODEL[provider], provider.upper())
     return _DEFAULT_MODEL[provider]
 
 

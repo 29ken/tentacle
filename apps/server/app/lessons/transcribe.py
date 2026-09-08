@@ -5,19 +5,31 @@ The provider is a thin function ``transcribe(audio, filename) -> Transcript``.
 Missing key raises ``TranscriptionUnavailable`` (a clean 503 upstream), never a
 crash. Network/format problems raise ``TranscriptionError`` (a 400/502 upstream).
 
-Nothing is left behind at the provider. A lesson is two people talking, one of
-them usually a child, so the audio and the transcript are deleted from Gladia the
+The provider's copy is retracted as we go. A lesson is two people talking, one of
+them usually a child, so the audio and the transcript are DELETEd from Gladia the
 moment this function has what it needs — see ``_forget``. Anything held there is
 outside every erasure path this server has: ``DELETE /me`` clears five databases
 and S3 and answers ``{"deleted": true}``, and it cannot reach a third party's
 copy. Not keeping one is the only version of that promise we can keep.
+
+One gap, stated rather than papered over: a transcription this PROCESS does not
+live to finish is never retracted. The worker is a daemon thread and ``main.py``'s
+lifespan has no drain, so an ECS task replacement kills it mid-poll, the finally
+below never runs, and nothing here persists Gladia's id — no later sweep can even
+name what was left. ``jobs.reclaim_orphans`` counts those at the next boot ("paid
+provider work that a restart threw away"); they age out on Gladia's own retention
+window. Closing it means storing the transcription id on the job row (a column, a
+migration) and sweeping it, which is the upgrade if it stops being rare. Anything
+this product says publicly about deletion has to be true of that case too.
 """
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import time
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -34,6 +46,11 @@ GLADIA_ORIGIN = "https://api.gladia.io/"
 _POLL_TIMEOUT_S = float(os.environ.get("TENTACLE_LESSON_POLL_TIMEOUT_S", "600"))
 _POLL_INTERVAL_S = 3.0
 _HTTP_TIMEOUT_S = 60.0
+# Cleanup runs on the user's clock — inside the finally below, before this function
+# returns, while the app counts down its own 8 minutes (apps/app/src/api/lessons.ts,
+# LESSON_TIMEOUT_MS). Two hung DELETEs at the client's 60s budget would be 120s of
+# it, enough to report a finished, paid lesson as "timed-out". Give them their own.
+_CLEANUP_TIMEOUT_S = 10.0
 
 
 class TranscriptionUnavailable(RuntimeError):
@@ -89,7 +106,27 @@ def _language_config(languages) -> dict:
     return {"languages": langs, "code_switching": len(langs) != 1}
 
 
-def _forget(client: httpx.Client, headers: dict, url: str) -> None:
+def _is_provider_url(url) -> bool:
+    """Whether the API key may be sent to ``url``.
+
+    Every URL this module uses after the upload comes out of a provider response
+    body, so neither the host NOR the type is ours to assume: a body carrying
+    ``{"audio_url": 12345}`` must not become an ``AttributeError`` thrown from
+    inside a finally, replacing the real error and losing a paid transcript.
+    """
+    return isinstance(url, str) and url.startswith(GLADIA_ORIGIN)
+
+
+def _host_of(url) -> str:
+    """A URL's host, for a log line. Never the whole URL — these carry signed
+    tokens, and a log is not the place to put one."""
+    try:
+        return urlsplit(str(url)).netloc or "?"
+    except Exception:  # noqa: BLE001 - a log line must not raise either
+        return "?"
+
+
+def _forget(client: httpx.Client, headers: dict, url) -> None:
     """Best-effort DELETE of something we put in the Gladia account.
 
     Erasure is the reason this exists. A lesson recording and its transcript are
@@ -98,17 +135,33 @@ def _forget(client: httpx.Client, headers: dict, url: str) -> None:
     answers "deleted" while the provider still holds the audio. Deleting as we go
     means a retraction request has nothing left to chase.
 
-    Never raises: the lesson has already succeeded (or already failed) by the time
-    this runs, and a failed cleanup must not become the user's error. A DELETE the
-    provider refuses is logged nowhere on purpose — the caller has no recourse and
-    the next line of defence is Gladia's own retention window.
+    Never raises, and means it — not on the URL's host, not on its type. The lesson
+    has already succeeded (or already failed) by the time this runs and a failed
+    cleanup must not become the user's error. It must not become the user's TIMEOUT
+    either, hence its own short budget rather than the client's 60 seconds.
+
+    It does say when it fails, though. A refused DELETE, a body naming a host we
+    won't send the key to, a 404 because the endpoint moved — each leaves a
+    recording at the provider, and a promise nobody can check is not one. One
+    warning line is the difference between an unverifiable claim and an observable
+    one; it is the only signal there will ever be.
     """
-    if not url.startswith(GLADIA_ORIGIN):
+    if not url:
         return
+    log = logging.getLogger("tentacle")
     try:
-        client.delete(url, headers=headers)
-    except Exception:  # noqa: BLE001 - cleanup must never fail the transcription
-        pass
+        if not _is_provider_url(url):
+            log.warning(
+                "lesson cleanup refused a url that is not the provider's (host=%s) — "
+                "the recording is still there", _host_of(url))
+            return
+        r = client.delete(url, headers=headers, timeout=_CLEANUP_TIMEOUT_S)
+        if r.status_code >= 400:
+            log.warning(
+                "lesson cleanup was refused by the provider (HTTP %s) — the recording "
+                "is still there", r.status_code)
+    except Exception as e:  # noqa: BLE001 - cleanup must never fail the transcription
+        log.warning("lesson cleanup did not reach the provider: %s", describe_cause(e))
 
 
 def _gladia_transcribe(audio: bytes, filename: str, on_progress=None, languages=None) -> Transcript:
@@ -159,8 +212,20 @@ def _gladia_transcribe(audio: bytes, filename: str, on_progress=None, languages=
                     req = init(None)
                 req.raise_for_status()
                 started_body = req.json()
-                result_url = started_body.get("result_url") or (
-                    f"{GLADIA_BASE}/pre-recorded/{started_body.get('id')}")
+                result_url = started_body.get("result_url") or ""
+                if not _is_provider_url(result_url):
+                    # The poll GET below carries the API key in the same header the
+                    # DELETE does, and this URL came out of a response body — so it
+                    # gets the same check, at the point it is chosen rather than at
+                    # the point it is used. A body naming somebody else's host does
+                    # not become a request: poll the id we were given, at the origin
+                    # we asked, which is where the result is anyway.
+                    if result_url:
+                        logging.getLogger("tentacle").warning(
+                            "transcription result_url is not at the provider "
+                            "(host=%s) — polling by id instead", _host_of(result_url))
+                    result_url = (f"{GLADIA_BASE}/pre-recorded/"
+                                  f"{quote(str(started_body.get('id') or ''), safe='')}")
 
                 # 3) poll until done (Gladia processes asynchronously). Report an
                 #    eased fraction as we wait — Gladia gives no true percentage, so

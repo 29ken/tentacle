@@ -20,6 +20,7 @@ becomes a real cost rather than a rare one. "Interrupted" is the honest floor.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import time
@@ -43,6 +44,7 @@ _RESULT_TTL_H = 24
 # ghosts fill MAX_CONCURRENT and /lessons/process 429s for EVERYONE until a restart.
 # The in-memory store this replaced pruned on a 1h TTL and self-healed; keep that.
 _STALE_RUNNING_MIN = int(os.environ.get("TENTACLE_LESSON_STALE_MIN", "60"))
+_STALE_ERROR = "this lesson stopped processing unexpectedly — please try again"
 
 # Only these are writable through update(); anything else is a typo, and a typo
 # used to silently setattr onto the dataclass and vanish.
@@ -183,20 +185,44 @@ def get(job_id: str) -> Job | None:
         # A queued/running row nothing has touched in _STALE_RUNNING_MIN is a ghost —
         # a worker that died in a way it could not write down, the likeliest being
         # that the database is what failed, so the error stamp failed too. Every live
-        # job bumps updated_at on its progress ticks, and none can outlast the poll
-        # timeout by anywhere near this long. running_count already refuses to believe
-        # such a row; the poller was the last reader still being told "queued", for
-        # ever, until a restart's reclaim_orphans got round to it — which on a process
-        # that runs for weeks is not an answer. Say the same thing that sweep would.
-        # In memory only: this is a read path, and boot's reclaim is what makes it
-        # durable (the row stays as the cost record either way).
+        # job bumps updated_at on its progress ticks (the transcription poll fires
+        # one every ~3s), so no working job can go quiet this long. running_count
+        # already refuses to believe such a row; until now the table went on saying
+        # "queued" until a restart's reclaim_orphans got round to it, which on a
+        # process that runs for weeks is not an answer.
         if job.status in (QUEUED, RUNNING) and job.updated_at < iso_min_ago(_STALE_RUNNING_MIN):
             job.status = ERROR
-            job.error = "this lesson stopped processing unexpectedly — please try again"
+            job.error = _STALE_ERROR
             job.error_kind = "interrupted"
+            _stamp_interrupted(conn, job.id)
         return job
     finally:
         conn.close()
+
+
+def _stamp_interrupted(conn, job_id: str) -> None:
+    """Write the aged status down rather than only telling this one reader.
+
+    In memory it would be close to invisible. The app polls for 8 minutes and never
+    persists the job id (apps/app/src/api/lessons.ts), so by the stale window there
+    is no poller left; the readers that remain are the table and whoever looks at
+    it — a support question six weeks later, a count of what a bad hour cost. A row
+    that says "queued" for ever is simply wrong, and reclaim_orphans is the same
+    sentence written at boot. Guarded on the status so a worker that is in fact
+    alive and stamping its own result wins, and swallowed on failure because this is
+    a read path: being unable to write the correction must not fail the read that
+    already knows the answer.
+    """
+    try:
+        conn.execute(
+            "UPDATE lesson_jobs SET status = ?, error = ?, error_kind = ?, updated_at = ? "
+            "WHERE id = ? AND status IN (?, ?)",
+            (ERROR, _STALE_ERROR, "interrupted", _utcnow_iso(), job_id, QUEUED, RUNNING),
+        )
+        conn.commit()
+    except Exception:  # noqa: BLE001 - the read still answers correctly without it
+        logging.getLogger("tentacle").warning(
+            "could not stamp a stalled lesson job job_id=%s", job_id, exc_info=True)
 
 
 def running_count() -> int:

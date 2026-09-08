@@ -187,25 +187,37 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
       *Verify:* as A, block B; as B, `POST /v1/community/posts/<A's post>/comments`
       -> **404** (today: 201). And `GET /v1/community/posts/<id>/comments?page=99999999`
       -> **422** (today: 500).
-- [ ] **Lessons: nothing left at the provider, and no job that never ends**
+- [ ] **Lessons: retract the provider copy, and no job that never ends**
       (branch `studio`, audit 2026-09-07) — API image only; no migration, no stack,
       no env change. Four things, all inside `apps/server/app/lessons/`.
       The transcriber now DELETEs the uploaded audio and the transcription result
-      from Gladia in a `finally`, whichever way the lesson ends. That copy was the
-      one no erasure path here could reach: `DELETE /me` clears five databases and
-      S3 and answers `{"deleted": true}` while both sat in the Gladia project for
-      ever, and a lesson is two people talking with one of them usually a child.
-      **This changes what the collaborator will see in the Gladia dashboard** —
-      finished jobs stop accumulating there, which is the point. It does not reach
-      what is already in the account from before the roll: that has to be cleared in
-      Gladia's own console, and it is worth doing.
+      from Gladia in a `finally`, whichever way the transcription **returns** — a
+      good lesson, a rejected language, a provider error, a timeout. That copy was
+      the one no erasure path here could reach: `DELETE /me` clears five databases
+      and S3 and answers `{"deleted": true}` while both sat in the Gladia project
+      for ever, and a lesson is two people talking with one of them usually a child.
+      **Scope it honestly, because the privacy copy will be written from this:** it
+      does *not* cover a lesson this task does not live to finish. The worker is a
+      daemon thread and there is no shutdown drain, so a **task replacement mid-
+      lesson leaves that one at Gladia**, and no Gladia id is persisted anywhere, so
+      nothing here can name it later either — those age out on Gladia's own
+      retention window (`reclaim_orphans` counts them at the next boot). Closing
+      that needs a column + a sweep, and is not in this roll. It also does not reach
+      what is **already** in the account from before the roll: clear that in
+      Gladia's console, and it is worth doing.
       A lesson can no longer strand at "queued". The pipeline's first status write
       sat outside its try, so a database blip there — Aurora scaling up from zero —
       killed the worker with nothing stamped, and only the next process restart's
       `reclaim_orphans` reconciled the row, which on a container that runs for weeks
-      is not an answer. That write is inside the try now, the terminal stamp is
-      best-effort, and `jobs.get` reads a row that has not moved in
-      `_STALE_RUNNING_MIN` as "interrupted" rather than repeating "queued".
+      is not an answer. That write is inside the try now, so is the terminal `done`
+      write (the one that lands after both providers have been paid), the failure
+      stamp is best-effort, and a row that has not moved in `_STALE_RUNNING_MIN`
+      (60m) is stamped `interrupted` when it is next read instead of answering
+      "queued" for ever. **That last one makes `GET /lessons/process/{id}` write**
+      — one guarded UPDATE, only for an already-dead row. Note the app gives up at 8
+      minutes, so this heals the table, not the user's wait; the quota is unchanged
+      either way (`usage_since` counts rows by `created_at` whatever their status,
+      deliberately — the provider bills for work that failed halfway).
       A summarizer that returns no text is a failure, not a success: Gemini blocking
       a candidate (finish_reason SAFETY/RECITATION) or Claude refusing with no text
       block used to reach `call_llm` as an empty-string SUCCESS, so the lesson died
@@ -217,12 +229,19 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
       flat override went to every attempt, so a deployment following
       `LESSONS_SETUP.md` with both keys and a pinned Gemini model sent that id to
       Anthropic the moment Gemini 429'd — both providers "failed", in exactly the
-      situation the fallback exists for. Nothing to change here: neither var is set.
+      situation the fallback exists for. Nothing to change here: neither var is set,
+      and a dropped override now logs rather than vanishing.
       **Verify:** process one short lesson end to end while watching the Gladia
       dashboard — it completes as before, and neither the file nor the transcription
-      is left in the project afterwards. The last two are invisible on this
-      deployment (only `GEMINI_API_KEY` is injected, so the provider list has one
-      entry); the only visible change is a blocked lesson's `error` text.
+      is left in the project afterwards. Then check the API log for
+      `lesson cleanup` — **no line means both DELETEs were accepted**; a line names
+      what is still sitting there (a refused host, or the HTTP status Gladia gave),
+      which is the only signal this ever produces. Worth one look, because Gladia's
+      `/upload` may hand back a signed CDN url rather than an `api.gladia.io` one,
+      and the audio half would then be skipped and logged rather than deleted. The
+      last two changes are invisible on this deployment (only `GEMINI_API_KEY` is
+      injected, so the provider list has one entry); the only visible change is a
+      blocked lesson's `error` text.
 - [ ] **Image hygiene: .dockerignore stops shipping credentials and nested trees**
       (branch `infra`, audit 2026-09-07) — **no stack update and no migration; this
       rides whatever the next API image roll happens to be**, so there is nothing to

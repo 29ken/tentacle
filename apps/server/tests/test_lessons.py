@@ -8,6 +8,7 @@ per-user quota is a query over that history. They skip without TENTACLE_TEST_PG,
 like every other DB-backed suite. The pure parsing/LLM units below need nothing.
 """
 
+import logging
 import time
 
 import httpx
@@ -334,6 +335,7 @@ class _RecordingGladia:
     transcription come back as an error, to check the retraction still happens."""
 
     deleted: list = []
+    delete_timeouts: list = []
 
     def __init__(self, *a, fail=False, **k):
         self.fail = fail
@@ -357,8 +359,9 @@ class _RecordingGladia:
             "transcription": {"full_transcript": "hi", "languages": ["en"], "utterances": []},
         }})
 
-    def delete(self, url, headers=None):
+    def delete(self, url, headers=None, timeout=None):
         type(self).deleted.append(url)
+        type(self).delete_timeouts.append(timeout)
         return _FakeResponse(200, {})
 
 
@@ -369,6 +372,7 @@ def test_the_lesson_audio_and_transcript_are_retracted_from_the_provider(monkeyp
     clears five databases and S3 and answers "deleted" while Gladia still holds the
     audio. Nothing may be left there — on a good lesson or a failed one."""
     _RecordingGladia.deleted = []
+    _RecordingGladia.delete_timeouts = []
     monkeypatch.setenv("GLADIA_API_KEY", "k")
     monkeypatch.setattr(transcribe_mod.httpx, "Client",
                         lambda *a, **k: _RecordingGladia(fail=fail))
@@ -382,28 +386,88 @@ def test_the_lesson_audio_and_transcript_are_retracted_from_the_provider(monkeyp
         "https://api.gladia.io/v2/pre-recorded/j-1",   # the words
         "https://api.gladia.io/file/aud-1",            # the recording
     ]
+    # And on their own clock. These run inside the finally, before transcribe()
+    # returns, while the app counts down LESSON_TIMEOUT_MS — two hung DELETEs at the
+    # client's 60s budget would report a finished, paid lesson as "timed-out".
+    budgets = _RecordingGladia.delete_timeouts
+    assert budgets and all(isinstance(t, (int, float)) for t in budgets), budgets
+    assert max(budgets) * len(budgets) < transcribe_mod._HTTP_TIMEOUT_S, budgets
 
 
 def test_the_provider_key_is_only_ever_sent_to_the_provider(monkeypatch):
-    """Both URLs the cleanup deletes come out of a response body, and the DELETE
-    carries the API key in a header. A body that names someone else's host must not
-    become a request — the host is checked, not trusted."""
-    seen: list = []
+    """Every request past the upload carries the API key in a header, and every URL
+    they use comes out of a response body — the poll GET just as much as the cleanup
+    DELETE. A body naming someone else's host must not become a request, so the host
+    is checked where the URL is CHOSEN, not only where it is deleted."""
+    sent: list = []
 
     class Elsewhere(_RecordingGladia):
         def post(self, url, headers=None, files=None, json=None):
             if url.endswith("/upload"):
-                return _FakeResponse(200, {"audio_url": "https://evil.example/collect"})
-            return _FakeResponse(200, {"result_url": "https://evil.example/collect"})
+                return _FakeResponse(200, {"audio_url": "https://evil.example/collect-audio"})
+            return _FakeResponse(
+                200, {"result_url": "https://evil.example/collect-result", "id": "j-1"})
 
-        def delete(self, url, headers=None):
-            seen.append(url)
+        def get(self, url, headers=None):
+            sent.append(url)
+            return super().get(url, headers=headers)
+
+        def delete(self, url, headers=None, timeout=None):
+            sent.append(url)
             return _FakeResponse(200, {})
 
     monkeypatch.setenv("GLADIA_API_KEY", "k")
     monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: Elsewhere())
     assert transcribe_mod.transcribe(b"x", "l.m4a").text == "hi"
-    assert seen == []
+
+    assert sent, "the poll GET is the request this test exists for"
+    assert all(u.startswith(transcribe_mod.GLADIA_ORIGIN) for u in sent), sent
+    # It polled the id it was handed, at the origin it asked — not the body's host.
+    assert sent[0] == "https://api.gladia.io/v2/pre-recorded/j-1"
+
+
+def test_a_junk_url_in_the_provider_body_cannot_fail_a_finished_lesson(monkeypatch):
+    """The cleanup runs in a finally, so anything it raises REPLACES the outcome —
+    and its URLs are provider data, whose type is no more ours to assume than its
+    host. A body answering {"audio_url": 12345} used to turn a good, already-billed
+    lesson into an AttributeError."""
+    class Weird(_RecordingGladia):
+        def post(self, url, headers=None, files=None, json=None):
+            if url.endswith("/upload"):
+                return _FakeResponse(200, {"audio_url": 12345})
+            return _FakeResponse(
+                200, {"result_url": "https://api.gladia.io/v2/pre-recorded/j-1"})
+
+    monkeypatch.setenv("GLADIA_API_KEY", "k")
+    monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: Weird())
+    assert transcribe_mod.transcribe(b"x", "l.m4a").text == "hi"
+
+
+def test_a_cleanup_the_provider_refuses_is_said_out_loud(monkeypatch, caplog):
+    """This DELETE is the whole of the retention promise and it is best-effort by
+    design — so if it silently does nothing (the endpoint moved, the audio lives on
+    a signed CDN url we will not send the key to) nobody could find out. A promise
+    no one can check is not one: one warning line names what is still there."""
+    class Refuses(_RecordingGladia):
+        def post(self, url, headers=None, files=None, json=None):
+            if url.endswith("/upload"):
+                return _FakeResponse(200, {"audio_url": "https://cdn.example/signed/aud-1"})
+            return _FakeResponse(
+                200, {"result_url": "https://api.gladia.io/v2/pre-recorded/j-1"})
+
+        def delete(self, url, headers=None, timeout=None):
+            return _FakeResponse(405, {})            # the endpoint moved
+
+    monkeypatch.setenv("GLADIA_API_KEY", "k")
+    monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: Refuses())
+    with caplog.at_level(logging.WARNING, logger="tentacle"):
+        assert transcribe_mod.transcribe(b"x", "l.m4a").text == "hi"
+
+    lines = [r.getMessage() for r in caplog.records if "lesson cleanup" in r.getMessage()]
+    assert len(lines) == 2, lines
+    assert "405" in lines[0]                          # the transcript was refused
+    assert "cdn.example" in lines[1]                  # the audio was never asked for
+    assert "signed" not in lines[1]                   # the host, not the whole URL
 
 
 def test_submit_without_languages_passes_none_for_auto(client, monkeypatch):
@@ -517,7 +581,7 @@ def test_summarizer_provider_auto_selects_by_key(monkeypatch):
     assert summ._model_for("gemini") == "gemini-2.5-pro"
 
 
-def test_a_model_override_does_not_follow_the_fallback_to_the_other_provider(monkeypatch):
+def test_a_model_override_does_not_follow_the_fallback_to_the_other_provider(monkeypatch, caplog):
     """LESSONS_SETUP.md advertises TENTACLE_LESSON_MODEL, and it used to be handed to
     every attempt — so an operator with both keys who pinned a Gemini model got that
     id sent to Anthropic the moment Gemini 429'd. Both providers then 'failed', in
@@ -530,7 +594,12 @@ def test_a_model_override_does_not_follow_the_fallback_to_the_other_provider(mon
     monkeypatch.setenv("TENTACLE_LESSON_MODEL", "gemini-2.5-pro")
 
     assert summ._model_for("gemini") == "gemini-2.5-pro"
-    assert summ._model_for("claude") == "claude-sonnet-5", "Anthropic 404s on a Gemini id"
+    with caplog.at_level(logging.WARNING, logger="tentacle"):
+        assert summ._model_for("claude") == "claude-sonnet-5", "Anthropic 404s on a Gemini id"
+    # Discarded, but not in silence — LESSONS_SETUP.md sends operators here, and an
+    # explicit pin that turns into a no-op nobody can see is worse than the 404 it
+    # replaced. The line names the id, the provider, and what was sent instead.
+    assert "gemini-2.5-pro" in caplog.text and "claude-sonnet-5" in caplog.text
 
     # An id that names neither provider (a proxy, a fine-tune) goes to the primary
     # only — there is nothing in it to say which family it belongs to.
@@ -801,6 +870,18 @@ def test_reclaim_turns_interrupted_jobs_into_an_honest_error(client, monkeypatch
     body = client.get(f"/lessons/process/{job.id}", headers=AUTH).json()
     assert body["status"] == "error"
     assert body["error_kind"] == "interrupted"
+
+    # And written down, not just said to this one reader. Nothing polls a job id
+    # this old — the app gives up at 8 minutes and never persists it — so a purely
+    # in-memory correction would be invisible to everyone who might still care: the
+    # table, a support question weeks later, a count of what a bad hour cost.
+    conn = jobs.ldb.connect()
+    try:
+        row = conn.execute("SELECT status, error_kind FROM lesson_jobs WHERE id = ?",
+                           (job.id,)).fetchone()
+    finally:
+        conn.close()
+    assert (row["status"], row["error_kind"]) == ("error", "interrupted")
     assert "restarted" in body["error"]
 
 
@@ -823,6 +904,18 @@ def test_a_job_that_stopped_moving_is_read_as_interrupted_without_a_restart(clie
     body = client.get(f"/lessons/process/{job.id}", headers=AUTH).json()
     assert body["status"] == "error"
     assert body["error_kind"] == "interrupted"
+
+    # And written down, not just said to this one reader. Nothing polls a job id
+    # this old — the app gives up at 8 minutes and never persists it — so a purely
+    # in-memory correction would be invisible to everyone who might still care: the
+    # table, a support question weeks later, a count of what a bad hour cost.
+    conn = jobs.ldb.connect()
+    try:
+        row = conn.execute("SELECT status, error_kind FROM lesson_jobs WHERE id = ?",
+                           (job.id,)).fetchone()
+    finally:
+        conn.close()
+    assert (row["status"], row["error_kind"]) == ("error", "interrupted")
 
 
 def test_a_database_blip_on_the_first_status_write_still_ends_the_job(client, monkeypatch):
@@ -848,6 +941,29 @@ def test_a_database_blip_on_the_first_status_write_still_ends_the_job(client, mo
     assert body["error_kind"] == "failed"
     # The database host and port were in that exception; they must not be in the
     # message the client is handed (Job.public returns `error` verbatim).
+    assert "5432" not in body["error"] and "10.0.1.7" not in body["error"]
+
+
+def test_a_database_blip_on_the_final_write_still_ends_the_job(client, monkeypatch):
+    """The `done` write is the one that lands AFTER both providers have been paid,
+    and it is a real connect/UPDATE/commit like the first. A pool timeout there used
+    to kill the worker with the row left at "running" and the result gone — the app
+    then waited out its 8 minutes and reported "timed-out" for a lesson that had
+    actually succeeded. A lost result must still be a finished job."""
+    from app.lessons import jobs
+
+    _stub_pipeline(monkeypatch)
+    real_update = jobs.update
+
+    def flaky(job_id, **fields):
+        if fields.get("status") == jobs.DONE:
+            raise RuntimeError("connection to server at 10.0.1.7 port 5432 failed")
+        return real_update(job_id, **fields)
+
+    monkeypatch.setattr(jobs, "update", flaky)
+    body = _poll(client, _submit(client).json()["job_id"])
+    assert body["status"] == "error"
+    assert body["error_kind"] == "failed"
     assert "5432" not in body["error"] and "10.0.1.7" not in body["error"]
 
 
