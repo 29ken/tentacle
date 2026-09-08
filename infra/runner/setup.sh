@@ -27,6 +27,14 @@ TEST_DB="tentacle_test"
 # a Node 20 runner so this bump can land before anyone re-runs this script.
 NODE_FORMULA="node@22"
 PY_FORMULA="python@3.11"
+# ffmpeg is not a toolchain, it is a production dependency the server shells out to:
+# apps/server/Dockerfile installs it, and every phone .m4a is decoded through it. The
+# pytest cases that pin its guards — the sample-rate clamp that stops a crafted
+# container asking for a multi-megahertz resample, and the media-guard probes — skip
+# themselves when the binary is missing, so a runner without it reports those tests as
+# skipped rather than failing, which nobody reads as a loss of coverage. ci.yml's
+# server job now refuses to run without it, so this must install it.
+MEDIA_FORMULA="ffmpeg"
 
 TOKEN="${1:-}"
 RUNNER_NAME="${2:-tentacle-mac}"
@@ -73,8 +81,8 @@ command -v brew >/dev/null 2>&1 || die "Homebrew not found. Install it from http
 #   postgresql://postgres:postgres@localhost:5432/tentacle_test
 # ---------------------------------------------------------------------------
 
-info "Installing $PG_FORMULA, $NODE_FORMULA, $PY_FORMULA (skipping any already present)"
-for f in "$PG_FORMULA" "$NODE_FORMULA" "$PY_FORMULA"; do
+info "Installing $PG_FORMULA, $NODE_FORMULA, $PY_FORMULA, $MEDIA_FORMULA (skipping any already present)"
+for f in "$PG_FORMULA" "$NODE_FORMULA" "$PY_FORMULA" "$MEDIA_FORMULA"; do
   brew list "$f" >/dev/null 2>&1 || brew install "$f"
 done
 
@@ -176,7 +184,7 @@ configure_runner_env() {
 
     # Fail loudly here rather than 20 minutes into a job.
     local t
-    for t in tar git psql pg_isready python3.11 node npm; do
+    for t in tar git psql pg_isready python3.11 node npm ffmpeg ffprobe; do
       PATH="$newpath" command -v "$t" >/dev/null 2>&1 \
         || { echo "error: '$t' is not on the runner's PATH ($newpath)" >&2; return 1; }
     done

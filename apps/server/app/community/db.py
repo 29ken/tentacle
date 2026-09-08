@@ -533,8 +533,19 @@ def init_db(conn: db_pg.Conn) -> None:
             created_at TEXT NOT NULL,
             seen_at    TEXT NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS idx_device_tokens_user
-            ON device_tokens(user_id) WHERE enabled = 1;
+        -- Not partial, though the send path only ever wants enabled rows: this index
+        -- is also what Postgres uses to enforce the user_id foreign key when an
+        -- account is deleted, and a partial one leaves the disabled rows to a
+        -- sequential scan. The enabled filter is cheap once the user's rows are found.
+        --
+        -- A NEW NAME, and the old one is dropped, because `CREATE INDEX IF NOT EXISTS`
+        -- matches on name alone: keeping the name would make this a no-op on exactly
+        -- the databases that have the partial index — the live ones — and leave them
+        -- with the defect while a fresh database got the fix. Both statements are
+        -- idempotent, so a boot after the first is two catalogue lookups.
+        DROP INDEX IF EXISTS idx_device_tokens_user;
+        CREATE INDEX IF NOT EXISTS idx_device_tokens_user_id
+            ON device_tokens(user_id);
         -- The teacher's reply to one student's work: a private thread per
         -- (assignment, student), like Google Classroom's private comments. NOT the
         -- Stream — nobody else in the class can read it. `student_id` is whose
@@ -570,6 +581,30 @@ def init_db(conn: db_pg.Conn) -> None:
         -- NULL now means "turned in, not yet marked". Idempotent: dropping a NOT NULL
         -- that is already dropped is a no-op.
         ALTER TABLE assignment_runs ALTER COLUMN score DROP NOT NULL;
+        -- Indexes for the foreign keys that DELETE /me has to walk. Deleting a user row
+        -- makes Postgres enforce every FK that references it, and without an index
+        -- leading with the referencing column that enforcement is a sequential scan per
+        -- table. Each of these columns is either not indexed at all or sits second in a
+        -- composite (likes' primary key is (post_id, user_id), the assignment tables'
+        -- are (assignment_id, user_id)), which does not help. The erasure request holds
+        -- one of six pooled connections while it runs, so at real table sizes a couple
+        -- of concurrent deletions would starve everything else.
+        CREATE INDEX IF NOT EXISTS idx_likes_user ON likes(user_id);
+        CREATE INDEX IF NOT EXISTS idx_comments_user ON comments(user_id);
+        CREATE INDEX IF NOT EXISTS idx_notifications_actor ON notifications(actor_id);
+        CREATE INDEX IF NOT EXISTS idx_studio_comments_user ON studio_comments(user_id);
+        CREATE INDEX IF NOT EXISTS idx_studio_presence_user ON studio_presence(user_id);
+        CREATE INDEX IF NOT EXISTS idx_classroom_posts_author ON classroom_posts(author_id);
+        CREATE INDEX IF NOT EXISTS idx_assignments_author ON assignments(author_id);
+        CREATE INDEX IF NOT EXISTS idx_assignment_runs_user ON assignment_runs(user_id);
+        CREATE INDEX IF NOT EXISTS idx_assignment_done_user ON assignment_done(user_id);
+        CREATE INDEX IF NOT EXISTS idx_assignment_practice_user ON assignment_practice(user_id);
+        CREATE INDEX IF NOT EXISTS idx_assignment_comments_author
+            ON assignment_comments(author_id);
+        CREATE INDEX IF NOT EXISTS idx_assignment_comments_student
+            ON assignment_comments(student_id);
+        CREATE INDEX IF NOT EXISTS idx_assignment_attachments_uploader
+            ON assignment_attachments(uploaded_by);
         -- Backfill: anyone who already owns a class predates the account role, so
         -- promote them to 'teacher' — otherwise the create-class gate would lock an
         -- existing teacher out of making another class. Idempotent (the guard makes

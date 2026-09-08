@@ -1,29 +1,43 @@
+# Patterns here are matched against the whole context-relative path with Go's
+# filepath.Match, NOT with .gitignore's rules — `**` is the only construct that crosses
+# a `/`. So a bare `__pycache__` matches ONLY at the context root and every nested one
+# ships: bloat for a cache, a leak for a key. Anything meant to match at depth is
+# written `**/…`; the root-anchored entries below are the ones that genuinely mean
+# "the directory at the top of this context".
 .venv
 venv
-__pycache__
-*.py[cod]
-.pytest_cache
-.ruff_cache
-.mypy_cache
-# Local/runtime data — never bake into the image
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.ruff_cache
+**/.mypy_cache
+**/.DS_Store
+# Local/runtime data — never bake into the image. _library and _community are the ones a
+# developer's machine actually accumulates; _uploads and _results are older names nothing
+# writes any more. _analytics and _student are listed AHEAD of existing: both of those
+# stores are Postgres-only today and no code writes either path, so this is cover for the
+# day one of them gets a local twin, not a leak that was open.
 _uploads
 _results
 _library
 _community
+_analytics
+_student
 # The eval-recordings folder at the context root — NOT app/audio/samples, which holds the
-# instrument samples the Listen preview is served from and must ship in the image.
+# instrument samples the Listen preview is served from and must ship in the image. Root
+# only, deliberately: `**/samples` would match app/audio/samples too.
 samples
 !app/audio/samples
-*.db
-*.db-shm
-*.db-wal
+**/*.db
+**/*.db-shm
+**/*.db-wal
 # ...but DO bake the curated library catalog: deploy.sh copies it here from the local
 # corpus before the build; it powers /library search on the server.
 !seed_catalog.db
-.env
-*.env
+**/.env
 # `*.env` only matches names ENDING in .env, so .env.prod / .env.staging would ride in.
-.env.*
+**/*.env
+**/.env.*
 !.env.example
 .git
 
@@ -31,17 +45,20 @@ samples
 # Firebase admin JSON left here while testing (both runbook steps take a PATH — see
 # DEPLOY.md) would be baked into an image that is pushed to ECR and runs in production.
 # The same block is in the root .gitignore for the same reason; a key must live in SSM.
-*.pem
-*.p8
-*.key
-*.p12
-*.pfx
-*.keystore
-*.jks
-*.mobileprovision
-AuthKey_*
-*-adminsdk-*.json
-*service-account*.json
+# `**/` on every one: a key dropped in a SUBDIRECTORY is the likelier accident, and it
+# leaves no other trace either — deploy.sh's dirty check reads `git status`, which by
+# design never reports a git-ignored path.
+**/*.pem
+**/*.p8
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.keystore
+**/*.jks
+**/*.mobileprovision
+**/AuthKey_*
+**/*-adminsdk-*.json
+**/*service-account*.json
 
 # Dev-only trees. `COPY . .` takes the whole context, so without these the runtime
 # image carries the test suite, its fixtures, the recording-protocol corpus (12 MB)
@@ -52,4 +69,4 @@ testdata
 samples_synthetic
 recording_protocol
 scripts
-*.md
+**/*.md

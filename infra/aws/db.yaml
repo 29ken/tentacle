@@ -113,6 +113,15 @@ Resources:
       PubliclyAccessible: !Ref PubliclyAccessible   # defaults to false — see the parameter
 
 Outputs:
+  DbSecurityGroupId:
+    Description: >
+      The security group in front of Postgres. ecs.yaml imports this to give the API
+      task its only route to the database — exported rather than pasted in as a
+      parameter, so the id can never be stale and CloudFormation refuses to replace or
+      delete this group while the API stack depends on it.
+    Value: !GetAtt DbSecurityGroup.GroupId
+    Export:
+      Name: !Sub '${AWS::StackName}-DbSecurityGroupId'
   Endpoint:
     Description: Host to connect to (goes in DATABASE_URL).
     Value: !GetAtt DbCluster.Endpoint.Address

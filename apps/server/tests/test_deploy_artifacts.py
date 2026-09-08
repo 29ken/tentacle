@@ -1,0 +1,418 @@
+"""Guards on the three files that decide what production actually runs: the Dockerfile,
+the build-context filter beside it, and the two scripts that build and start the server.
+
+None of these is exercised by any other test — the image is built on one Mac, by hand,
+and a mistake in it surfaces as a running server that is subtly wrong (a key baked into
+a layer, a library catalog that is silently empty, a dev server answering the whole
+café). So, like `test_ci_workflow.py`, these read the shipped file and, where the logic
+is shell, *execute the shell that ships* against stub binaries — a paraphrase of the
+logic would keep passing after the real one regressed.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import shutil
+import sqlite3
+import subprocess
+from pathlib import Path
+
+SERVER = Path(__file__).resolve().parents[1]
+DOCKERFILE = (SERVER / "Dockerfile").read_text()
+
+
+# --- the build context -------------------------------------------------------------
+# .dockerignore does NOT use .gitignore's rules. Docker matches each pattern against the
+# whole context-relative path with Go's filepath.Match, where `*` never crosses a `/` and
+# `**` is the only construct that does — so a bare `__pycache__` matches at the context
+# ROOT only. That difference is the whole point of these tests, so the matcher below
+# implements Docker's rules rather than reusing Python's pathspec-ish helpers.
+
+
+def _patterns() -> list[str]:
+    lines = (SERVER / ".dockerignore").read_text().splitlines()
+    return [ln.strip() for ln in lines if ln.strip() and not ln.strip().startswith("#")]
+
+
+def _match(pattern: str, path: str) -> bool:
+    pats = pattern.strip("/").split("/")
+    parts = path.split("/")
+
+    def walk(i: int, j: int) -> bool:
+        if i == len(pats):
+            return j == len(parts)
+        if pats[i] == "**":  # any number of path components, including none
+            return any(walk(i + 1, k) for k in range(j, len(parts) + 1))
+        if j < len(parts) and fnmatch.fnmatchcase(parts[j], pats[i]):
+            return walk(i + 1, j + 1)
+        return False
+
+    return walk(0, 0)
+
+
+def _excluded(path: str) -> bool:
+    """Whether `COPY . .` would leave this path out. Last matching pattern wins, and a
+    file inside an excluded directory is excluded with it."""
+    pats = _patterns()
+    parts = path.split("/")
+    for i in range(len(parts)):
+        prefix = "/".join(parts[: i + 1])
+        verdict = False
+        for pat in pats:
+            negated = pat.startswith("!")
+            if _match(pat[1:] if negated else pat, prefix):
+                verdict = not negated
+        if verdict:
+            return True
+    return False
+
+
+def test_nested_credentials_and_local_stores_never_reach_the_image():
+    """A key or a local database in a SUBDIRECTORY must be excluded, not just at the root.
+
+    The image is built with `COPY . .` and pushed to ECR, and a git-ignored file leaves no
+    trace anywhere else either — deploy.sh's dirty check reads `git status`, which by
+    design never lists an ignored path. So the depth-crossing form is what actually
+    protects an APNs .p8 or a Firebase admin JSON dropped somewhere while testing.
+    """
+    for path in [
+        "app/community/__pycache__/db.cpython-311.pyc",
+        "app/library/providers/pdmx.pyc",
+        "app/community/tentacle-firebase-adminsdk-9f2.json",
+        "app/community/my-service-account.json",
+        "keys/AuthKey_ABC123.p8",
+        "app/community/apns.pem",
+        "app/library/local.env",
+        "app/library/.env",
+        "app/library/scratch.db",
+        "_analytics/events.db",
+        "_student/store.db",
+        "app/.DS_Store",
+    ]:
+        assert _excluded(path), f"{path} would be baked into the image"
+
+
+def test_what_the_server_reads_at_runtime_still_ships():
+    """The other half: the exclusions must not take anything the running app needs."""
+    for path in [
+        "app/main.py",
+        "requirements.txt",
+        "migrations/0001_initial.sql",
+        "scores/twinkle.musicxml",
+        "seed_catalog.db",  # re-included after **/*.db — the whole library catalog
+        "app/audio/samples/violin_A4.wav",  # the Listen preview's instrument samples
+    ]:
+        assert not _excluded(path), f"{path} is needed at runtime but would be excluded"
+
+
+# --- the image ---------------------------------------------------------------------
+
+
+def _instructions(name: str) -> list[str]:
+    out = []
+    for line in DOCKERFILE.splitlines():
+        stripped = line.strip()
+        if stripped.upper().startswith(name + " "):
+            out.append(stripped)
+    return out
+
+
+def test_the_api_does_not_serve_as_root():
+    """ffmpeg decodes anonymous uploads in this container; it must not do so as uid 0.
+
+    /analyze is unauthenticated (only per-IP budgeted) and hands every uploaded byte to
+    ffmpeg, whose demuxers are a recurring source of memory-corruption bugs. As root on a
+    writable image, code that got out of the decoder could rewrite /app's own source and
+    outlive the request. The USER has to come after the COPYs, or the build's own file
+    operations run unprivileged and fail.
+    """
+    users = _instructions("USER")
+    assert users, "the image runs as root — no USER instruction"
+    assert users[-1].split()[1] not in ("root", "0"), users[-1]
+
+    lines = [ln.strip() for ln in DOCKERFILE.splitlines()]
+    assert lines.index(users[-1]) > max(
+        i for i, ln in enumerate(lines) if ln.upper().startswith("COPY ")
+    ), "USER comes before a COPY, so the build would copy as an unprivileged user"
+
+
+def test_the_paths_written_at_runtime_are_outside_the_source_tree():
+    """Nothing the process writes may live in /app, or /app has to be writable by it.
+
+    Two things write while serving: SQLite opens the library catalog in WAL mode and
+    creates its sidecars beside the file, and the First Songs seed materialises MusicXML
+    into the source root on boot. Both are pointed out of /app here — that is what lets
+    the app user own no part of its own code.
+    """
+    env = dict(
+        pair.split("=", 1)
+        for line in DOCKERFILE.replace("\\\n", " ").splitlines()
+        if line.strip().startswith("ENV ")
+        for pair in line.strip()[4:].split()
+        if "=" in pair
+    )
+    for var in ("TENTACLE_LIBRARY_DB", "TENTACLE_LIB_FIRSTSONGS_ROOT"):
+        assert var in env, f"{var} is unset, so it defaults to a path under /app"
+        assert not env[var].startswith("/app/"), f"{var}={env[var]} is inside the source tree"
+
+
+def test_the_dependency_install_cannot_fall_back_to_a_source_build():
+    """requirements.txt's header promises a wheels-only install; the build must enforce it.
+
+    Transitive versions float inside their parents' ranges, so a release that publishes
+    an sdist hours before its wheel gets compiled instead — in an image with no compiler
+    (python:3.11-slim plus three runtime libs). Without the flag that is a failed deploy
+    with a confusing message; with it, pip names the package that has no wheel.
+    """
+    installs = [ln for ln in DOCKERFILE.splitlines() if "pip install" in ln]
+    reqs = [ln for ln in installs if "requirements.txt" in ln]
+    assert reqs, "no pip install of requirements.txt"
+    for line in reqs:
+        assert "--only-binary=:all:" in line, line
+
+
+# --- the scripts -------------------------------------------------------------------
+
+
+def _stub(path: Path, body: str) -> None:
+    path.write_text("#!/bin/sh\n" + body)
+    path.chmod(0o755)
+
+
+def _sandbox(tmp_path: Path, script: str) -> Path:
+    """A copy of one of the scripts, with a stub bin/ ahead of it on PATH.
+
+    Both scripts `cd "$(dirname "$0")"`, so a copy runs entirely inside tmp_path.
+    """
+    shutil.copy(SERVER / script, tmp_path / script)
+    (tmp_path / "bin").mkdir(exist_ok=True)
+    return tmp_path
+
+
+def _run(tmp_path: Path, script: str, env: dict[str, str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["bash", str(tmp_path / script)],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env={
+            "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin:/usr/sbin:/sbin",
+            "HOME": str(tmp_path),
+            **env,
+        },
+    )
+
+
+def _run_sandbox(tmp_path: Path) -> Path:
+    box = _sandbox(tmp_path, "run.sh")
+    (box / ".venv" / "bin").mkdir(parents=True, exist_ok=True)
+    (box / ".venv" / "bin" / "activate").write_text("")
+    (box / "requirements.txt").write_text("")
+    _stub(box / "bin" / "pip", "exit 0\n")
+    _stub(box / "bin" / "uvicorn", 'echo "uvicorn $*"\n')
+    return box
+
+
+AURORA_DSN = (
+    "postgresql://tentacle:pw@tentacle-db.cluster-c9x.us-east-1.rds.amazonaws.com:5432/tentacle"
+)
+
+
+def test_run_sh_is_reachable_from_the_phone_the_app_tells_you_to_use(tmp_path):
+    """Device testing is a first-class workflow, and this script is the server it uses.
+
+    The app's own Settings ▸ server-override help reads "On a phone, use your computer's
+    address (e.g. http://192.168.1.20:8000)" — translated into de and fr — and README.md
+    documents ./run.sh as what to start. Bound to loopback that phone gets
+    connection-refused with nothing on screen anywhere to explain it, so the default has
+    to stay on the network. What it says while doing it is the part that has to be there:
+    a reloading server with /docs and open registration is not obvious from a prompt.
+    """
+    box = _run_sandbox(tmp_path)
+    out = _run(box, "run.sh", {})
+    assert "--host 0.0.0.0" in out.stdout, out
+    assert "HOST=127.0.0.1" in out.stdout, "binds the network and does not say so"
+
+    out = _run(box, "run.sh", {"HOST": "127.0.0.1"})
+    assert "--host 127.0.0.1" in out.stdout, out
+
+
+def test_run_sh_refuses_to_serve_production_to_the_network(tmp_path):
+    """…and never network-reachable AND pointed at Aurora at the same time.
+
+    The DSN reaches the process through the .env this script sources, so the two settings
+    drift together silently; Aurora's own firewall is a single residential /32, i.e. this
+    very machine, so nothing downstream would catch it either.
+    """
+    box = _run_sandbox(tmp_path)
+    (box / ".env").write_text(f"DATABASE_URL={AURORA_DSN}\n")
+
+    refused = _run(box, "run.sh", {"HOST": "0.0.0.0"})
+    assert refused.returncode != 0
+    assert "REFUSING" in refused.stderr, refused
+    assert "uvicorn" not in refused.stdout
+
+    # Loopback with the same .env is fine — that is ordinary migration/inspection work.
+    assert "--host 127.0.0.1" in _run(box, "run.sh", {"HOST": "127.0.0.1"}).stdout
+
+    # And it can be overridden deliberately, for a network you trust.
+    allowed = _run(box, "run.sh", {"HOST": "0.0.0.0", "TENTACLE_ALLOW_REMOTE_DB_BIND": "1"})
+    assert "--host 0.0.0.0" in allowed.stdout, allowed
+
+
+def _deploy_sandbox(tmp_path: Path) -> Path:
+    box = _sandbox(tmp_path, "deploy.sh")
+    (box / "app").symlink_to(SERVER / "app")
+    _stub(box / "bin" / "aws", "exit 0\n")
+    _stub(
+        box / "bin" / "docker",
+        'if [ "$1" = "info" ]; then exit 0; fi\n'
+        'echo "docker $*" >> "$PWD/docker.log"\n'
+        "exit 0\n",
+    )
+    # git is left OUT of the stub bin on purpose: the provenance block runs after the
+    # catalog gate, so the real git failing in a non-repo stops the script there — well
+    # past everything under test, and without touching ECR or the live service.
+    return box
+
+
+def _catalog(path: Path, rows: int) -> None:
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS scores USING fts5("
+        "title, composer, genre, instrument, uid UNINDEXED, source UNINDEXED);"
+    )
+    for i in range(rows):
+        conn.execute(
+            "INSERT INTO scores (title, composer, genre, instrument, uid, source)"
+            " VALUES (?, '', '', 'violin', ?, 'pdmx')",
+            (f"score {i}", f"pdmx:{i}"),
+        )
+    conn.commit()
+    conn.close()
+
+
+def test_deploy_refuses_a_missing_catalog_but_offers_a_way_through(tmp_path):
+    """The curated library catalog is the one build input that is not in git.
+
+    It is derived from a multi-gigabyte corpus, so only a machine that has it can build
+    one — and the person who deploys is not necessarily that machine. The old check
+    exited 1 naming a command that needs the corpus, which is not a way forward for
+    anyone who lacks it; a queue that regularly holds privacy fixes must not be stopped
+    by a missing dataset.
+    """
+    box = _deploy_sandbox(tmp_path)
+    out = _run(box, "deploy.sh", {})
+    assert out.returncode != 0
+    assert "no library catalog" in out.stdout
+    assert "TENTACLE_SEED_CATALOG" in out.stdout, "no way in for someone sent the file"
+    assert "TENTACLE_DEPLOY_WITHOUT_LIBRARY=1" in out.stdout, "no way to ship without it"
+    assert not (box / "seed_catalog.db").exists()
+
+    out = _run(box, "deploy.sh", {"TENTACLE_DEPLOY_WITHOUT_LIBRARY": "1"})
+    assert "library catalog: 0 scores" in out.stdout, out
+    assert (box / "seed_catalog.db").exists(), "the build would fail on the missing COPY"
+
+
+def test_deploy_refuses_a_catalog_that_is_not_one(tmp_path):
+    """Existence is not the test — an empty file used to pass it.
+
+    The check was `[ ! -f ... ]`, so any file at that path produced an image whose
+    /library search silently returns nothing: no error in the build, none at boot, and
+    none at request time either.
+    """
+    box = _deploy_sandbox(tmp_path)
+    empty = box / "empty_catalog.db"
+    _catalog(empty, rows=0)
+    out = _run(box, "deploy.sh", {"TENTACLE_SEED_CATALOG": str(empty)})
+    assert out.returncode != 0
+    assert "0 scores" in out.stdout, out
+
+    truncated = box / "truncated.db"
+    truncated.write_bytes(b"not a database, 40 random bytes would do")
+    out = _run(box, "deploy.sh", {"TENTACLE_SEED_CATALOG": str(truncated)})
+    assert out.returncode != 0
+    assert "not a readable library catalog" in out.stdout, out
+    # …and, like every other refusal here, it has to name a way forward.
+    assert "TENTACLE_SEED_CATALOG" in out.stdout, "no way in for someone sent another copy"
+    assert "TENTACLE_DEPLOY_WITHOUT_LIBRARY=1" in out.stdout, "no way to ship without it"
+
+    real = box / "curated.db"
+    _catalog(real, rows=3)
+    out = _run(box, "deploy.sh", {"TENTACLE_SEED_CATALOG": str(real)})
+    assert "library catalog: 3 scores" in out.stdout, out
+
+
+def test_a_broken_catalog_is_not_a_dead_end_either(tmp_path):
+    """The escape hatch has to cover a file that IS there and cannot be read.
+
+    A truncated or half-copied catalog is the likeliest way to be holding a bad one now
+    that the file is passed hand to hand between machines, and this is exactly the dead
+    end the deliberate-empty path exists to remove: a private dataset standing between a
+    merged privacy fix and production, with nothing but an exit 1 to show for it.
+    """
+    box = _deploy_sandbox(tmp_path)
+    truncated = box / "truncated.db"
+    truncated.write_bytes(b"not a database, 40 random bytes would do")
+
+    out = _run(
+        box,
+        "deploy.sh",
+        {"TENTACLE_SEED_CATALOG": str(truncated), "TENTACLE_DEPLOY_WITHOUT_LIBRARY": "1"},
+    )
+    assert "library catalog: 0 scores" in out.stdout, out
+    assert (box / "seed_catalog.db").exists(), "the build would fail on the missing COPY"
+    # And what it built is a real catalog, not the unreadable file copied through.
+    assert sqlite3.connect(box / "seed_catalog.db").execute(
+        "select count(*) from scores"
+    ).fetchone()[0] == 0
+
+
+def test_the_catalog_checks_run_on_this_repo_s_interpreter(tmp_path):
+    """Both probes must use ./.venv/bin/python, not whatever python3 is on PATH.
+
+    The catalog's one table is an fts5 virtual table, so `select count(*) from scores`
+    needs an sqlite3 built with FTS5. A deployer's system python3 need not have one, and
+    the failure would read as a corrupt catalog — the gate written to unblock them
+    blocking them instead, pointing at the wrong thing.
+    """
+    box = _deploy_sandbox(tmp_path)
+    venv = box / ".venv" / "bin"
+    venv.mkdir(parents=True)
+    _stub(venv / "python", 'echo used >> "$PWD/venv-python.log"\nexec /usr/bin/python3 "$@"\n')
+
+    real = box / "curated.db"
+    _catalog(real, rows=2)
+    out = _run(box, "deploy.sh", {"TENTACLE_SEED_CATALOG": str(real)})
+    assert "library catalog: 2 scores" in out.stdout, out
+    assert (box / "venv-python.log").exists(), "a bare python3 from PATH read the catalog"
+
+
+def test_the_baked_catalog_is_stored_once(tmp_path):
+    """Ownership comes from the COPY, because a chown afterwards re-stores the file.
+
+    Every layer is content, and `chown -R` rewrites what it touches: a chown after the
+    catalog COPY puts a second copy of a 66 MB file in every image — in a registry this
+    commit just told to keep five of them.
+    """
+    lines = [ln.strip() for ln in DOCKERFILE.splitlines()]
+    copy = next(ln for ln in lines if ln.upper().startswith("COPY") and "seed_catalog.db" in ln)
+    assert "--chown" in copy, copy
+    after = lines[lines.index(copy):]
+    assert not [ln for ln in after if ln.upper().startswith("RUN") and "chown -R" in ln], (
+        "a recursive chown after the catalog COPY stores the catalog twice"
+    )
+
+
+def test_the_dirty_stamp_deploy_can_emit_is_documented(tmp_path):
+    """deploy.sh can stamp a sha the pending-list command cannot parse; say how to read it.
+
+    /v1/health reports the stamp verbatim and PENDING_DEPLOYS.md tells the next deployer
+    to paste it into `git log <sha>..origin/main`. `<sha>-dirty` is not a valid rev, so
+    that command errors out instead of listing anything — at the one moment (a build with
+    uncommitted work in it) when knowing what is live matters most.
+    """
+    deploy = (SERVER / "deploy.sh").read_text()
+    assert 'DIRTY="-dirty"' in deploy, "the producer no longer emits a suffix"
+    queue = (SERVER / "PENDING_DEPLOYS.md").read_text()
+    assert "-dirty" in queue and "%-dirty" in queue, "the consumer document does not handle it"

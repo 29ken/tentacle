@@ -78,6 +78,10 @@ npm run typecheck
 # Backend
 cd apps/server
 ./run.sh             # creates .venv, installs deps, runs uvicorn on :8000
+                     # listens on 0.0.0.0 so a phone on the same Wi-Fi can reach it
+                     # (Settings ▸ server override); HOST=127.0.0.1 ./run.sh to keep
+                     # it on this machine. It refuses to bind the network at all while
+                     # .env points at the production database.
 ```
 
 **A dev build does not talk to your local server.** With `VITE_API_BASE_URL` unset the

@@ -3,8 +3,9 @@ Description: >
   Tentacle analytics database: a SECOND Aurora Serverless v2 (PostgreSQL) cluster,
   separate from the main tentacle DB, so write-heavy append-only event ingest can't
   contend for the user-facing cluster's compute. Same auto-pause-to-zero discipline
-  as db.yaml (pauses after 5 idle min; nothing may poll it while idle). Reuses the
-  master password in SSM (/tentacle/db-password). Expected ~$0-a-few/mo (mostly idle).
+  as db.yaml (pauses after 5 idle min; nothing may poll it while idle). Its master
+  password is its OWN SSM SecureString — create /tentacle/analytics-db-password before
+  deploying this. Expected ~$0-a-few/mo (mostly idle).
 
 Parameters:
   VpcId:
@@ -17,8 +18,10 @@ Parameters:
     Type: String
     Default: 116.67.189.108/32
     Description: >
-      Dev IP allowed to reach Postgres (to create/inspect the DB). ECS task access is
-      added by ecs.yaml via the exported SG, exactly like the main DB (DbIngressFromTask).
+      Dev IP allowed to reach Postgres (to create/inspect the DB). The ECS task's own
+      path is NOT automatic: it is added by ecs.yaml only when this stack's
+      DbSecurityGroupId output is passed to its AnalyticsDbSecurityGroupId parameter,
+      which is one of the three steps in ecs.yaml's TENTACLE_ANALYTICS_DB comment.
       Only has any effect while PubliclyAccessible is true.
   PubliclyAccessible:
     Type: String
@@ -67,8 +70,16 @@ Resources:
       EngineVersion: !Ref EngineVersion
       DatabaseName: analytics
       MasterUsername: tentacle
-      # Same static SSM password as the main cluster (not RDS-managed rotation - see db.yaml).
-      MasterUserPassword: '{{resolve:ssm-secure:/tentacle/db-password}}'
+      # Its OWN password, not the main cluster's. Static SSM SecureString rather than
+      # RDS-managed rotation for the reason db.yaml gives — but a SEPARATE one, because
+      # /v1/analytics/events is the app's only unauthenticated write endpoint and the DSN
+      # it uses is therefore the likelier of the two to end up somewhere it should not be.
+      # Sharing one credential would make any such leak a master credential on the
+      # database of accounts, emails, rosters and consent records as well.
+      # Create it before deploying:
+      #   aws ssm put-parameter --name /tentacle/analytics-db-password --type SecureString \
+      #     --value "$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')"
+      MasterUserPassword: '{{resolve:ssm-secure:/tentacle/analytics-db-password}}'
       StorageEncrypted: true
       ServerlessV2ScalingConfiguration:
         MinCapacity: 0                  # pause completely when idle
@@ -99,7 +110,9 @@ Outputs:
   Port:
     Value: !GetAtt DbCluster.Endpoint.Port
   DbSecurityGroupId:
-    Description: Pass to ecs.yaml (new AnalyticsDbSecurityGroupId param) so the task can reach it.
+    Description: Pass to ecs.yaml's AnalyticsDbSecurityGroupId param so the task can reach it.
     Value: !GetAtt DbSecurityGroup.GroupId
+    Export:
+      Name: !Sub '${AWS::StackName}-DbSecurityGroupId'
   AnalyticsDatabaseUrlShape:
     Value: !Sub 'postgresql://tentacle:<password-from-ssm>@${DbCluster.Endpoint.Address}:5432/analytics'
