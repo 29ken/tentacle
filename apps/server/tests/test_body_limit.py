@@ -189,3 +189,60 @@ def test_a_normal_analytics_batch_still_fits_under_the_ceiling():
     assert len(body) < main.ANALYTICS_BODY_BYTES
     # And the ceiling leaves room to spare rather than sitting on the boundary.
     assert len(body) * 4 < main.ANALYTICS_BODY_BYTES
+
+
+def test_the_json_write_routes_get_their_own_ceilings_not_the_global_one():
+    """Three signed-in JSON routes measured the body only AFTER FastAPI had parsed it.
+
+    A handler-level cap is not an ingress cap: FastAPI reads and json-parses the whole
+    body before it even solves the auth dependency, so a 100 MB body on any of these
+    was buffered and turned into Python objects in full before anything could refuse it
+    — and PUT /community/me/state then json.dumps'd the result back out, doubling the
+    peak, before its own 6 MB check. On a single 2 GB task a few of those in parallel
+    is the whole API.
+    """
+    from app.community import _shared
+    from app.library import marksdb, shelfdb
+
+    for route, cap in (
+        ("/community/me/state", _shared.MAX_STATE_BYTES),
+        ("/library/marks/doc", marksdb.MAX_MARK_BYTES),
+        ("/library/shelf", shelfdb.MAX_SHELF_BYTES),
+    ):
+        limit = main._body_limit_for("/v1" + route)
+        assert cap < limit < main.MAX_BODY_MB * MB, route
+        assert main._body_limit_for(route) == limit, route  # the bare mount too
+
+
+def test_an_oversize_state_body_is_refused_at_the_ingress():
+    """...and end to end: over the ceiling nothing downstream ever runs — not the JSON
+    parser, not even the auth dependency, so the 413 arrives unauthenticated."""
+    from app.community import _shared
+
+    # Over what put_state will store, and nowhere near the global ceiling — so a 413
+    # here can only have come from a ceiling this route was given of its own.
+    body = b"x" * (_shared.MAX_STATE_BYTES + 2 * MB)
+    assert len(body) < main.MAX_BODY_MB * MB
+    with _client() as client:
+        resp = client.put(
+            "/v1/community/me/state",
+            content=body,
+            headers={"Content-Type": "application/json"},
+        )
+    assert resp.status_code == 413
+    assert "too large" in resp.json()["detail"]
+
+
+def test_the_scan_upload_has_headroom_over_its_own_quota():
+    """The scan PUT is the largest body any route accepts, and it fell through to the
+    global ceiling — which is the SAME number, so a scan at exactly the quota had zero
+    headroom and the ingress 413 pre-empted the route\'s own message (and its careful
+    503-vs-413 story) the moment either constant moved."""
+    from app.library import scanstore
+
+    limit = main._body_limit_for("/v1/library/scans/abc123")
+    assert limit > scanstore.MAX_SCAN_BYTES
+    assert main._body_limit_for("/library/scans/abc123") == limit  # the bare mount too
+    # And the global ceiling must clear the largest upload any route reads, which is
+    # this one — the invariant the comment on MAX_BODY_MB states.
+    assert main.MAX_BODY_MB * MB >= scanstore.MAX_SCAN_BYTES

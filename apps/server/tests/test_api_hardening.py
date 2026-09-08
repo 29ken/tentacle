@@ -6,12 +6,15 @@ out-of-range parameters are rejected by validation, and user-input failures
 come back as 400s with a usable message — never a 500 echoing internals.
 """
 
+import asyncio
 import io
 import threading
 
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.testclient import TestClient
 
 from app import main, ratelimit
+from app.bodylimit import BodyLimitMiddleware
 from app.library import api as lib_api
 
 ENTITY_XML = b"""<?xml version="1.0"?>
@@ -263,3 +266,96 @@ def test_cors_default_is_a_safe_allowlist_not_wildcard(monkeypatch):
         assert "capacitor://localhost" in reloaded._cors_origins
     finally:
         importlib.reload(main)  # restore module state for other tests
+
+
+def test_the_analysis_budget_is_spent_before_the_body_is_parsed(monkeypatch):
+    """The budget check used to be the first statement of the handler, which reads as
+    "first" but is not: FastAPI awaits request.form() — parsing the whole multipart,
+    spooling each file part to /tmp past 1 MiB — before it validates anything or calls
+    the endpoint. So an over-budget caller still made the task read and write 30 MB per
+    request just to be told no.
+
+    A body FastAPI would reject as invalid (no audio part) is the tell: it can only
+    answer 422 once it has parsed the form, so a 429 here means nothing downstream ran.
+    """
+    monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 1)
+    ratelimit.reset()
+    with _client() as client:
+        assert client.post(
+            "/analyze", files={"audio": ("a.wav", io.BytesIO(b"junk"))}
+        ).status_code == 400
+        resp = client.post("/analyze", data={"score_id": "twinkle"})
+    assert resp.status_code == 429, resp.status_code
+    assert "try again" in resp.json()["detail"].lower()
+
+
+def test_the_budget_middleware_never_calls_the_app_once_the_budget_is_gone(monkeypatch):
+    """The ASGI half of the same contract, without a router in the way: past the budget
+    the middleware answers itself and the downstream app is never entered, so no body is
+    read at all."""
+    monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 1)
+    ratelimit.reset()
+    entered: list[str] = []
+
+    async def app(scope, receive, send):
+        entered.append(scope["path"])
+
+    sent: list[dict] = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        return {"type": "http.request", "body": b""}
+
+    # ...and it has to be wired in, immediately outside the body ceiling, or none of
+    # this runs before the router reads the body.
+    installed = [m.cls for m in main.app.user_middleware]
+    assert main.AnalysisBudgetMiddleware in installed
+    assert installed.index(main.AnalysisBudgetMiddleware) == installed.index(BodyLimitMiddleware) - 1
+
+    mw = main.AnalysisBudgetMiddleware(app)
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/analyze",
+        "headers": [(b"cf-connecting-ip", b"203.0.113.9")],
+        "client": ("127.0.0.1", 1234),
+    }
+    asyncio.run(mw(scope, receive, send))   # spends the one slot
+    asyncio.run(mw(scope, receive, send))   # over budget
+    assert entered == ["/v1/analyze"]
+    assert sent[0]["status"] == 429
+
+
+def test_responses_are_compressed_at_a_level_the_task_can_afford():
+    """Starlette defaults GZipMiddleware to level 9. On the repetitive JSON this
+    compresses (a piece\'s /notes timeline) 9 buys a couple of percent of size over 6
+    for several times the CPU — and the CPU is half a vCPU shared with the analyses,
+    during a burst of thirty pupils opening the same piece at once."""
+    gzip_mw = [mw for mw in main.app.user_middleware if mw.cls is GZipMiddleware]
+    assert len(gzip_mw) == 1
+    assert gzip_mw[0].kwargs["compresslevel"] == main.GZIP_LEVEL
+    assert 1 <= main.GZIP_LEVEL <= 6
+
+
+def test_the_analysis_pool_is_sized_from_the_container_quota_not_the_host(monkeypatch, tmp_path):
+    """os.cpu_count() inside a container reports the HOST\'s cores, which is the trap
+    the Dockerfile already works around by pinning the BLAS pools by hand. Sized from it
+    on a 0.5 vCPU task, the pool admits four analyses onto half a core; each then takes
+    long enough to blow ANALYZE_TIMEOUT_S, and a timed-out worker holds its slot until
+    it returns, so the queue behind it waits on work nobody wants any more."""
+    (tmp_path / "cpu.max").write_text("51200 100000\n")     # cgroup v2: 0.512 cores
+    assert main._cgroup_cpus(tmp_path) == 0.512
+    (tmp_path / "cpu.max").write_text("max 100000\n")        # no quota -> no answer
+    assert main._cgroup_cpus(tmp_path) is None
+    assert main._cgroup_cpus(tmp_path / "nothing-here") is None
+
+    monkeypatch.setattr(main, "ANALYZE_WORKERS", 0)
+    monkeypatch.setattr(main.os, "cpu_count", lambda: 16)
+    monkeypatch.setattr(main, "_cgroup_cpus", lambda *a: 0.5)
+    assert main._analysis_workers() == 2
+    monkeypatch.setattr(main, "_cgroup_cpus", lambda *a: None)
+    assert main._analysis_workers() == 8      # bare metal: fall back to the core count
+    monkeypatch.setattr(main, "ANALYZE_WORKERS", 3)
+    assert main._analysis_workers() == 3      # ...and the deployment can say outright

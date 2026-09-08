@@ -99,6 +99,15 @@ IDENTIFY_GUARD_CENTS = 60.0  # stay this far from another stop / its harmonics
 # measure its pitch precisely over just that span. Simultaneous double stops still
 # work — every note is active the whole window, so the span is the whole window.
 ACT_NFFT = 4096            # spectrogram window (samples) for locating notes in time
+ACT_MAX_SECONDS = 12.0     # ...over at most this much of the chord window. Unlike the
+                           # precise measurement below, which slices a CHORD_MAX_SECONDS
+                           # middle, this one ran over the window whole — and a window is
+                           # sized by the score, so a crafted (or merely absurd) note
+                           # duration stretched it to the entire decoded take and asked
+                           # librosa for a ~1 GB STFT on a 2 GB task. Locating a note in
+                           # time never needs more than a few seconds of context: a rolled
+                           # chord staggers its strings by a fraction of a second, and a
+                           # voice that has not spoken 12 s in is not going to.
 ACT_HARMONICS = 4          # harmonics summed to gauge a note's presence over time
 ACT_BAND_CENTS = 50        # half-width of the band summed around each harmonic
 ACT_ON_FRAC = 0.35         # a note is "sounding" in frames above this x its own peak
@@ -718,7 +727,9 @@ class ChordAnalyzer:
         if bounds is None:
             return [None] * len(target_hzs)
         a, b = bounds
-        seg = self._y[a:b]
+        # From the START of the window, not its middle: every voice of a chord speaks at
+        # its onset, so that is where the activation pass has anything to find.
+        seg = self._y[a:min(b, a + int(self._sr * ACT_MAX_SECONDS))]
         S, sfreqs, hop = self._spectrogram(seg)
         sg_noise = float(np.median(S)) + 1e-12
         nf = min(ACT_NFFT, len(seg))

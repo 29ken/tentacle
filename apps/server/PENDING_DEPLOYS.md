@@ -187,6 +187,28 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
       *Verify:* as A, block B; as B, `POST /v1/community/posts/<A's post>/comments`
       -> **404** (today: 201). And `GET /v1/community/posts/<id>/comments?page=99999999`
       -> **422** (today: 500).
+- [ ] **Analysis + ingress: the guards run before the work does** (branch `karaoke`,
+      audit 2026-09-07) — API image only; no migration, no stack.
+      PUT `/community/me/state`, `/library/marks/doc` and `/library/shelf` measured
+      the body only after FastAPI had parsed it, so all three rode the 100 MB global
+      ceiling and one request could materialise 100 MB of Python objects (the state
+      route twice over — it re-serialises the parsed dict before its 6 MB check) on a
+      2 GB task. They now get ingress ceilings derived from their own caps, and the
+      scan PUT gets one too rather than sitting exactly on the global number. The
+      per-IP `/analyze` + `/score/notes` budget moved into a pure-ASGI middleware, so
+      an over-budget upload is refused before the multipart is read and spooled
+      instead of after. Responses compress at gzip level 6, not Starlette's default 9.
+      The analysis pool sizes itself from the container's cgroup CPU quota (env
+      `TENTACLE_ANALYZE_WORKERS` overrides) instead of the host's core count, which is
+      what `os.cpu_count()` reports inside a task. Three allocation ceilings in the
+      grader: the chord activation STFT, the pitch-warp DTW (which is also computed
+      once per take now, not three times), and the tempo search's onset list — each
+      was sized by the uploaded score and each could ask for ~1 GB on its own.
+      *Verify:* `curl -s -o /dev/null -w '%{http_code}' -X PUT
+      https://api.jointentacle.com/v1/community/me/state -H 'Content-Type: application/json'
+      --data-binary @<an 8 MB file>` -> **413** (today: 401/422, after the whole body
+      was read). And `curl -sI https://api.jointentacle.com/v1/scores -H 'Accept-Encoding: gzip'`
+      still reports `content-encoding: gzip`.
 - [ ] **Image hygiene: .dockerignore stops shipping credentials and nested trees**
       (branch `infra`, audit 2026-09-07) — **no stack update and no migration; this
       rides whatever the next API image roll happens to be**, so there is nothing to

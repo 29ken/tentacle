@@ -1394,4 +1394,174 @@ def test_pitch_warp_refuses_absurd_beat_span():
                           beat_start=0.0, duration_beats=1e8)]
     points = [PitchPoint(timestamp_ms=i * 50, detected_hz=440.0, confidence=1.0)
               for i in range(50)]
-    assert _pitch_warp(notes, 120.0, points) is None
+    assert _pitch_warp(notes, points) is None
+
+
+def test_the_pitch_warp_dtw_stays_under_its_cell_budget(monkeypatch):
+    """Capping the two sides of the DTW separately never bounded what allocates.
+
+    librosa\'s dtw builds three matrices the size of ref x perf (cost, accumulated
+    cost, and the int32 step table) — ~26 bytes a cell — so WARP_MAX_BEATS=4096 at a
+    0.25-beat hop against 1500 performed frames was a 640 MB allocation in one call, on
+    a 2 GB task that runs two analyses at once. A ~1 KB MusicXML whose second note sits
+    at beat 4000 reaches it, and so does any genuinely long score.
+    """
+    import librosa
+
+    from app.scoring import scoring as sc
+
+    shapes: list[tuple[int, int]] = []
+
+    def spy_dtw(X, Y, **kwargs):
+        shapes.append((X.shape[1], Y.shape[1]))
+        n = min(X.shape[1], Y.shape[1])
+        return None, np.array([[i, i] for i in range(n)][::-1])
+
+    monkeypatch.setattr(librosa.sequence, "dtw", spy_dtw)
+
+    notes = [
+        ExpectedNote(index=0, pitch_name="A4", target_hz=440.0,
+                     beat_start=0.0, duration_beats=1.0),
+        ExpectedNote(index=1, pitch_name="E5", target_hz=659.26,
+                     beat_start=4000.0, duration_beats=1.0),
+    ]
+    points = [PitchPoint(timestamp_ms=i * 10, detected_hz=440.0, confidence=1.0)
+              for i in range(3000)]
+    sc._pitch_warp(notes, points)
+
+    assert shapes, "the DTW was never reached"
+    ref_frames, perf_frames = shapes[0]
+    assert perf_frames <= sc.WARP_MAX_FRAMES
+    # One reference frame of slack: the grid includes both endpoints.
+    assert ref_frames * perf_frames <= sc.WARP_MAX_CELLS + perf_frames
+
+
+def test_a_normal_length_score_keeps_its_full_warp_resolution(monkeypatch):
+    """...and the cell budget must not pay for that by coarsening real pieces: at the
+    hop the warp is tuned for, it only starts binding past ~1000 beats, which is longer
+    than the 600 s of audio a take can even hold."""
+    import librosa
+
+    from app.scoring import scoring as sc
+
+    hops: list[float] = []
+
+    def spy_dtw(X, Y, **kwargs):
+        hops.append(X.shape[1])
+        n = min(X.shape[1], Y.shape[1])
+        return None, np.array([[i, i] for i in range(n)][::-1])
+
+    monkeypatch.setattr(librosa.sequence, "dtw", spy_dtw)
+
+    notes = [ExpectedNote(index=i, pitch_name="A4", target_hz=440.0,
+                          beat_start=float(i), duration_beats=1.0) for i in range(400)]
+    points = [PitchPoint(timestamp_ms=i * 10, detected_hz=440.0, confidence=1.0)
+              for i in range(3000)]
+    sc._pitch_warp(notes, points)
+    # 400 beats at WARP_HOP_BEATS = one frame per 0.25 beat, endpoints included.
+    assert hops == [int(400 / sc.WARP_HOP_BEATS) + 1]
+
+
+def test_the_pitch_warp_is_computed_once_per_take(monkeypatch):
+    """One request asks for the same warp three times — the tempo fit, then align_notes
+    from build_report, then align_notes again from attach_note_metrics — over the same
+    notes and the same contour. Recomputing it paid the DTW\'s CPU and its peak
+    allocation three times over."""
+    from app.scoring import scoring as sc
+
+    calls = {"n": 0}
+    real = sc._compute_pitch_warp
+
+    def counted(expected, points):
+        calls["n"] += 1
+        return real(expected, points)
+
+    monkeypatch.setattr(sc, "_compute_pitch_warp", counted)
+    notes = [ExpectedNote(index=i, pitch_name="A4", target_hz=440.0,
+                          beat_start=float(i), duration_beats=1.0) for i in range(8)]
+    points = [PitchPoint(timestamp_ms=i * 10, detected_hz=440.0, confidence=1.0)
+              for i in range(400)]
+    first = sc._pitch_warp(notes, points)
+    again = sc._pitch_warp(notes, points)
+    assert calls["n"] == 1
+    assert (first is None and again is None) or np.array_equal(first, again)
+    # A different take must never be handed the cached answer.
+    other = [PitchPoint(timestamp_ms=i * 10, detected_hz=659.26, confidence=1.0)
+             for i in range(400)]
+    sc._pitch_warp(notes, other)
+    assert calls["n"] == 2
+
+
+def test_the_tempo_search_bounds_the_onsets_it_considers(monkeypatch):
+    """The note grid was capped at 600 and the onset list was not, but the search is
+    240 tempos x 6 offsets, each building a 600 x len(onsets) distance matrix twice.
+    Nothing caps what the detector emits, and a dense ten-minute take runs to ~16,000
+    onsets — minutes of CPU on half a vCPU, spent holding a slot in the bounded analysis
+    pool long after the caller\'s own 503 gave up on it."""
+    from app.scoring import scoring as sc
+
+    widths: list[int] = []
+
+    class _SpyNumpy:
+        def __getattr__(self, name):
+            return getattr(np, name)
+
+        def abs(self, x):
+            widths.append(x.shape[-1])
+            return np.abs(x)
+
+    monkeypatch.setattr(sc, "TEMPO_FIT_MAX_ONSETS", 50)
+    monkeypatch.setattr(sc, "np", _SpyNumpy())
+    notes = [ExpectedNote(index=i, pitch_name="A4", target_hz=440.0,
+                          beat_start=float(i), duration_beats=1.0) for i in range(40)]
+    onsets = [i * 3.0 for i in range(5000)]
+    sc._fit_tempo_to_onsets(notes, onsets, 120.0, 0.5, 2.0)
+    assert widths, "the search never ran"
+    # The six earliest are kept whole on top of the sample — they are the offsets tried.
+    assert max(widths) <= 56, max(widths)
+
+
+def test_the_tempo_search_still_finds_a_dense_takes_tempo():
+    """...and the sampling must not cost the answer: a take with far more onsets than
+    the cap still fits the tempo it was played at."""
+    from app.scoring.scoring import _fit_tempo_to_onsets
+
+    bpm = 96.0
+    spb_ms = 60000.0 / bpm
+    notes = [ExpectedNote(index=i, pitch_name="A4", target_hz=440.0,
+                          beat_start=float(i), duration_beats=1.0) for i in range(120)]
+    onsets = [i * spb_ms for i in range(120)]
+    dense = sorted(onsets + [i * 3.0 for i in range(4000)])
+    assert _fit_tempo_to_onsets(notes, onsets, 120.0, 0.5, 2.0) == pytest.approx(bpm, abs=1.5)
+    assert _fit_tempo_to_onsets(notes, dense, 120.0, 0.5, 2.0) > 0
+
+
+def test_the_chord_activation_pass_bounds_the_audio_it_transforms(tmp_path, monkeypatch):
+    """_spectrum_of caps its window at CHORD_MAX_SECONDS; the spectrogram that locates
+    the notes in time did not, and its window is sized by the SCORE. A double stop
+    notated with an absurd duration stretched it over the whole decoded take, asking
+    librosa for a ~1 GB STFT on a 2 GB task — from a tiny MusicXML and one ordinary
+    recording."""
+    import librosa
+
+    from app.scoring import audio_pipeline as ap
+
+    sr = 22050
+    t = np.arange(int(30 * sr)) / sr
+    y = (0.4 * np.sin(2 * np.pi * 440.0 * t) + 0.3 * np.sin(2 * np.pi * 880.0 * t))
+    wav = tmp_path / "long.wav"
+    sf.write(str(wav), y.astype(np.float32), sr)
+
+    lengths: list[int] = []
+    real_stft = librosa.stft
+
+    def spy_stft(y, **kwargs):
+        lengths.append(len(y))
+        return real_stft(y, **kwargs)
+
+    monkeypatch.setattr(librosa, "stft", spy_stft)
+    analyzer = ap.ChordAnalyzer(str(wav))
+    # A window the score could ask for and the audio cannot fill: ten minutes.
+    analyzer.measure(0.0, 600_000.0, [440.0, 880.0])
+    assert lengths, "the activation pass never ran"
+    assert max(lengths) <= int(sr * ap.ACT_MAX_SECONDS)
