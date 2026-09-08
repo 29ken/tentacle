@@ -76,6 +76,16 @@ it can actually decide:
       confirm the token still signs — a broken signer fails closed, and
       `is_configured()` staying True would hide it.
 
+- [ ] **anthropic 0.109.2 → 1.4.0 (Dependabot #990).** Another pinned bump in
+      `apps/server/requirements.txt`, so it too only reaches production on the next
+      `./deploy.sh` — no stack or migration work. It is a **major** (0.x → 1.x), but CI
+      ran the full server suite against it green, and the only consumer is
+      `app/lessons/summarize.py`, which is the optional Claude path for lesson
+      summaries and self-disables without `ANTHROPIC_API_KEY`. So the blast radius is
+      lesson summarisation, not the API. **Verify:** after the roll, run one lesson
+      through transcribe → summarize and confirm a summary comes back; if the key is
+      unset in this environment there is nothing to check, because the path is off.
+
 - [ ] **Audit 2026-09-07: four server fixes + one stack change.** All ride one API
       image roll except the last, which is a stack update and changes who can reach
       the database — read that one before running it.
