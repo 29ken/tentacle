@@ -62,7 +62,7 @@ anthropic==0.109.2        # …or via Claude (when ANTHROPIC_API_KEY set); self-
 # has neither. `cryptography` signs the ES256 provider token from the .p8 key;
 # `h2` is what lets httpx speak the HTTP/2 that APNs requires. See DEPLOY.md →
 # "Push notifications" for the credentials that switch delivery on.
-cryptography==49.0.0
+cryptography==50.0.1
 h2==4.4.1                 # httpx HTTP/2 transport (APNs speaks HTTP/2 only)
 
 # Dev/test
