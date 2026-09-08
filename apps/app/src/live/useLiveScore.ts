@@ -40,6 +40,7 @@ import {
 } from "./liveMetrics.ts";
 import { countInBeatsFor, soundingHzsFor, targetHzFor, type PlayTimeline } from "./timeline.ts";
 import { clickIndex } from "./metronome.ts";
+import { stallVerdict } from "./runStall.ts";
 import { useSkillLevel } from "../state/useSkillLevel.ts";
 import { useStudioSession } from "../state/useStudioSession.ts";
 
@@ -326,6 +327,9 @@ export function useLiveScore(): UseLiveScore {
   const steadyRef = useRef<number[]>([]); // per-note within-note steadiness (cents)
   const expressiveRef = useRef(false); // forgive sharp leading/high notes when set
   const rafRef = useRef<number | null>(null);
+  // performance.now() of the last animation frame — the only way to tell a run that is
+  // being played from one whose page was frozen mid-take (see runStall.ts).
+  const lastFrameRef = useRef(0);
   const accRef = useRef<AccompanimentHandle | null>(null);
   const a4Ref = useRef(442);
   // Lead-in (ms) the recording captured before beat 0 — beatZeroPerf minus when
@@ -608,6 +612,23 @@ export function useLiveScore(): UseLiveScore {
     applyChordGrade(i); // overlay the double-stop grade (no-op for single notes)
   }, []);
 
+  // Drop the run: no score, no "done" screen, back to where Play was pressed.
+  // Declared here rather than beside the rest of the transport because `tick` calls
+  // it too — a run whose page was frozen before a note was graded has nothing to show.
+  const stop = useCallback(() => {
+    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    rafRef.current = null;
+    timelineRef.current = null;
+    targetHzRef.current = 0;
+    seedRef.current = null;
+    frameLogRef.current = [];
+    doneTimelineRef.current = null;
+    stopPitch();
+    accRef.current?.dispose();
+    accRef.current = null;
+    sync({ phase: "idle", index: -1, countdown: 0, beat: -1, partial: false, rhythm: null });
+  }, [stopPitch, sync]);
+
   // End the run and land on the "done" phase. `partial` is set by "Stop &
   // analyze": grade only the notes reached and leave the rest of the piece out
   // of the score (they stay ungraded rather than being marked missed).
@@ -693,6 +714,19 @@ export function useLiveScore(): UseLiveScore {
   const tick = useCallback(() => {
     const tl = timelineRef.current;
     if (!tl) return;
+    // How long since the last frame? Frames stop while the app is backgrounded but the
+    // clock below does not, so a gap here is time this run never saw — and grading it
+    // as if the player had played through it is what turned an interrupted take into a
+    // finished one, missing notes and all (see runStall.ts).
+    const framePerf = performance.now();
+    const gapMs = framePerf - lastFrameRef.current;
+    lastFrameRef.current = framePerf;
+    const stall = stallVerdict(gapMs, indexRef.current);
+    if (stall !== "run") {
+      if (stall === "abandon") stop();
+      else finish(true); // keep what was actually played, exactly as "Stop & analyze" does
+      return;
+    }
     const beatMs = beatMsRef.current;
     // Two clocks off one anchor. HEARD: the accompaniment reaches the ear an
     // output-latency after it's scheduled (150-250 ms on Bluetooth) — this one
@@ -787,7 +821,7 @@ export function useLiveScore(): UseLiveScore {
         : [];
 
     rafRef.current = requestAnimationFrame(tick);
-  }, [finalizeNote, finish, sync]);
+  }, [finalizeNote, finish, stop, sync]);
 
   const start = useCallback(
     async (
@@ -923,6 +957,9 @@ export function useLiveScore(): UseLiveScore {
         recordingLeadMsRef.current =
           recStart != null ? Math.max(0, Math.round(acc.beatZeroPerf - recStart)) : null;
 
+        // The frame-gap watch starts counting from here, not from zero — otherwise the
+        // run's very first frame would read as an hours-long stall and drop the take.
+        lastFrameRef.current = performance.now();
         rafRef.current = requestAnimationFrame(tick);
       } catch {
         // Any of the awaits above can reject (mic denied, route probe, context resume).
@@ -939,20 +976,6 @@ export function useLiveScore(): UseLiveScore {
     },
     [pitch, tick, stopPitch, sync],
   );
-
-  const stop = useCallback(() => {
-    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-    rafRef.current = null;
-    timelineRef.current = null;
-    targetHzRef.current = 0;
-    seedRef.current = null;
-    frameLogRef.current = [];
-    doneTimelineRef.current = null;
-    pitch.stop();
-    accRef.current?.dispose();
-    accRef.current = null;
-    sync({ phase: "idle", index: -1, countdown: 0, beat: -1, partial: false, rhythm: null });
-  }, [pitch, sync]);
 
   // Stop here and score what was played so far. Only meaningful once the piece
   // is under way (something has been graded); a no-op during the count-in.

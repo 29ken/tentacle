@@ -355,3 +355,41 @@ export function exerciseLabel(family: ExerciseFamily, p: ExerciseParams): string
     }
   }
 }
+
+/**
+ * Everything about an exercise that changes the NOTES, as one canonical string.
+ *
+ * `exerciseLabel` above is a display line and nothing more: "A Major" is what a player
+ * wants to read on a chip, so it carries no octave count, no start octave, no direction
+ * and no instrument. Several genuinely different drills therefore share a label, and
+ * anything that has to tell two drills APART has to key on this instead. Keying stored
+ * notation on the label meant a later three-octave take overwrote the sheet an earlier
+ * one-octave take was recorded against, and history then painted that run's beat-by-beat
+ * results onto a scale it had never played — a botched fragment of somebody else's take.
+ *
+ * `maxMidi` is in the list because it is the instrument's ceiling: the same double-stop
+ * spec truncates at a different note on a viola than on a violin, so two takes that
+ * differ only by instrument really are different music.
+ *
+ * Field ORDER and the empty-string placeholders are fixed. This is a map key, not a
+ * hash, so an existing key only has to keep meaning the same thing; append new fields
+ * at the end rather than inserting, and a sheet stored under the old key still resolves.
+ */
+export function exerciseSpecKey(family: ExerciseFamily, p: ExerciseParams): string {
+  return [
+    family,
+    p.root.name,
+    p.type.id,
+    p.octaves,
+    p.startOctave,
+    p.direction,
+    p.interval ?? "",
+    p.shiftPattern ?? "",
+    p.pedalMidi ?? "",
+    p.beats ?? "",
+    p.span ?? "",
+    (p.pattern ?? []).join("-"),
+    p.maxMidi ?? "",
+    p.sequence ?? "",
+  ].join("|");
+}

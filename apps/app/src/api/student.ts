@@ -15,6 +15,7 @@
 
 import { apiBaseUrl, authToken, guardCleartext } from "./client.ts";
 import type { PerformanceReport } from "./client.ts";
+import { askAgeGate, isAgeGateResponse } from "./community.ts";
 import { cacheStudentEvents } from "../state/useStudentEvents.ts";
 
 export interface StudentAnalysisIn {
@@ -571,20 +572,33 @@ export async function fetchPracticePlan(minutes = 20): Promise<StudentPlanOut | 
   }
 }
 
+const SESSIONS_PATH = "/student/sessions";
+
 /** Low-level POST /student/sessions. Throws on any non-2xx. */
 export async function postStudentSession(
   token: string,
   body: StudentSessionIn,
 ): Promise<StudentSessionOut> {
   // The token was handed in (already guarded by authToken); nothing more to check here.
-  const res = await fetch(`${apiBaseUrl()}/student/sessions`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(body),
-  });
+  const send = () =>
+    fetch(`${apiBaseUrl()}${SESSIONS_PATH}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(body),
+    });
+  let res = await send();
+  // An account created before the age gate was mandatory sits on consent_status
+  // 'none', and this endpoint is behind the same `_require_consent` dependency as
+  // the community writes: it 403s with X-Consent-Required. The community client
+  // asks for a birth year in place and replays; a raw fetch could not, so every
+  // graded take of such an account was dropped into `catch { return false }` with
+  // no prompt, no retry queue and nothing on screen to explain why the skills card
+  // stayed empty. Once, like the community client: only a `granted` answer is worth
+  // resending on, and a dismissal falls through to the throw exactly as before.
+  if (isAgeGateResponse(res, token, SESSIONS_PATH) && (await askAgeGate())) res = await send();
   if (!res.ok) throw new Error(`student session ingest failed (${res.status})`);
   return (await res.json()) as StudentSessionOut;
 }

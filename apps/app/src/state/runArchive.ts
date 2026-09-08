@@ -70,7 +70,20 @@ const BACKFILL_MAX_RUNS = 2000;
  *  never by "whatever scope is active", which by then is the account. */
 export const ANON_OWNER = "";
 
-/** Rows are keyed by [owner, id] so two accounts can hold the same run id. */
+/**
+ * Rows are keyed by [owner, id] so two accounts can hold the same run id.
+ *
+ * Every entry point below asks this BEFORE it awaits `openDb()`, and that ordering
+ * is load-bearing rather than tidy. openDb is not memoised — each call opens the
+ * database again — so every read and write has a real async gap in front of it, and
+ * the scope can move across that gap: useHistory.record fires `void archiveRuns([run])`
+ * and sign-out switches the scope synchronously. Resolved after the await, a run
+ * graded seconds before sign-out is filed as ANONYMOUS, which the sign-out purge
+ * (addressed to the account by name) then cannot reach — so it is left in the pile
+ * the next signed-out person on a shared iPad pages into their own history. The row
+ * belongs to whoever was signed in when the caller asked, not to whoever is signed
+ * in when IndexedDB gets round to answering.
+ */
 function ownerKey(): string {
   try {
     return accountScope.owner() ?? ANON_OWNER;
@@ -183,9 +196,9 @@ function recomputePiece(tx: IDBTransaction, owner: string, key: string): void {
  */
 export async function archiveRuns(runs: PracticeRun[]): Promise<void> {
   if (runs.length === 0) return;
+  const owner = ownerKey();
   const db = await openDb();
   if (!db) return;
-  const owner = ownerKey();
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction([STORE, BESTS], "readwrite");
@@ -240,9 +253,9 @@ export async function archiveRuns(runs: PracticeRun[]): Promise<void> {
  * BACKFILL_MAX_RUNS for what that scan is bounded to.
  */
 export async function listPieceBests(): Promise<PieceBestsMap> {
+  const owner = ownerKey();
   const db = await openDb();
   if (!db) return {};
-  const owner = ownerKey();
   const out = await new Promise<PieceBestsMap>((resolve) => {
     try {
       const tx = db.transaction(BESTS, "readonly");
@@ -331,9 +344,9 @@ export async function listArchivedRuns(
   opts: { before?: string; limit?: number } = {},
 ): Promise<PracticeRun[]> {
   const { before, limit = 50 } = opts;
+  const owner = ownerKey();
   const db = await openDb();
   if (!db) return [];
-  const owner = ownerKey();
   const out = await new Promise<PracticeRun[]>((resolve) => {
     const rows: PracticeRun[] = [];
     try {
@@ -369,9 +382,9 @@ export async function listArchivedRuns(
 
 /** How many runs the archive holds for the active account. */
 export async function countArchivedRuns(): Promise<number> {
+  const owner = ownerKey();
   const db = await openDb();
   if (!db) return 0;
-  const owner = ownerKey();
   const n = await new Promise<number>((resolve) => {
     try {
       const tx = db.transaction(STORE, "readonly");
@@ -401,9 +414,9 @@ export async function countArchivedRuns(): Promise<number> {
  * skipped the normal recording path.
  */
 export async function annotateArchivedRun(id: string, note: string | undefined): Promise<void> {
+  const owner = ownerKey();
   const db = await openDb();
   if (!db) return;
-  const owner = ownerKey();
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(STORE, "readwrite");
@@ -442,9 +455,9 @@ export async function annotateArchivedRun(id: string, note: string | undefined):
  * annotateArchivedRun leaves it.
  */
 export async function refineArchivedRun(id: string, deep: DeepScore): Promise<void> {
+  const owner = ownerKey();
   const db = await openDb();
   if (!db) return;
-  const owner = ownerKey();
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction([STORE, BESTS], "readwrite");
@@ -479,9 +492,9 @@ export async function refineArchivedRun(id: string, deep: DeepScore): Promise<vo
  * be a privacy bug, not a feature.
  */
 export async function deleteArchivedRun(id: string): Promise<void> {
+  const owner = ownerKey();
   const db = await openDb();
   if (!db) return;
-  const owner = ownerKey();
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction([STORE, BESTS], "readwrite");

@@ -6,7 +6,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useAnalyticsPrefs } from "../state/useAnalyticsPrefs.ts";
-import { __resetAnalyticsForTest, clearAnalyticsQueue, flushAnalytics, track } from "./track.ts";
+import {
+  __resetAnalyticsForTest,
+  clearAnalyticsQueue,
+  flushAnalytics,
+  track,
+  trackSignOut,
+} from "./track.ts";
 import { accountScope } from "../state/accountScope.ts";
 
 interface FetchCall {
@@ -141,6 +147,83 @@ describe("track + flushAnalytics", () => {
     track("app_open");
     await flushAnalytics();
     expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("suppresses tracking for an account the age gate never asked", async () => {
+    const fetchFn = mockFetch();
+    // "none" is every account made before the age gate became mandatory — every
+    // pre-gate Google or Apple sign-in. Queued while anonymous, then one of those
+    // signs in on this device: the flush-time gate has to hold it exactly as it
+    // holds "pending", because the server will not attribute it either.
+    track("app_open");
+    useCommunityAuth.setState({
+      token: "tok",
+      user: { consent_status: "none" } as never,
+    });
+    await flushAnalytics();
+    expect(fetchFn).not.toHaveBeenCalled();
+
+    // And nothing new is queued to disk while that account is signed in — only the
+    // anonymous event survives to be sent once a granted account takes over.
+    track("practice_completed");
+    useCommunityAuth.setState({ user: { consent_status: "granted" } as never });
+    await flushAnalytics();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(lastCall(fetchFn).body.events.map((e) => e.name)).toEqual(["app_open"]);
+  });
+
+  it("puts the sign-out event on the wire before the session is torn down", async () => {
+    accountScope.switchTo("carol");
+    useCommunityAuth.setState({
+      token: "tok",
+      user: { consent_status: "granted" } as never,
+    });
+    const fetchFn = mockFetch();
+
+    // What the Settings sign-out button does, in order. Everything after this
+    // point is destructive: signOut() empties the queue synchronously, and the
+    // logout call revokes the very token the batch is authenticated with.
+    await trackSignOut();
+    accountScope.switchTo(null);
+
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    const call = lastCall(fetchFn);
+    expect(call.body.events[0].name).toBe("signout");
+    expect(call.headers.Authorization).toBe("Bearer tok");
+  });
+
+  it("a flush waits for the drain in progress instead of returning early", async () => {
+    let release = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetchFn = vi.fn(async () => {
+      await gate;
+      return { ok: true, json: async () => ({ accepted: 1, skipped: 0 }) } as unknown as Response;
+    });
+    globalThis.fetch = fetchFn as unknown as typeof fetch;
+
+    track("app_open");
+    const first = flushAnalytics();
+    await Promise.resolve(); // let the first drain get as far as the request
+
+    // A caller that AWAITS a flush is asking for a drained queue — the sign-out
+    // path sends its event and then destroys the queue. Told "someone else is
+    // already flushing" and handed a promise that resolves at once, that await
+    // means nothing and the event it was made for dies in the clear.
+    track("signout");
+    const second = flushAnalytics();
+    let secondSettled = false;
+    void second.then(() => {
+      secondSettled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(secondSettled).toBe(false);
+
+    release();
+    await Promise.all([first, second]);
+    expect(secondSettled).toBe(true);
+    expect(lastCall(fetchFn).body.events[0].name).toBe("signout");
   });
 
   it("keeps events queued when the server errors, and resends next flush", async () => {

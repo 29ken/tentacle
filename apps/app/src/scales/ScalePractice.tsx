@@ -34,6 +34,7 @@ import {
 import {
   buildExercise,
   exerciseLabel,
+  exerciseSpecKey,
   isPolyphonic,
   type DoubleStopInterval,
   type ExerciseFamily,
@@ -41,7 +42,13 @@ import {
   type ShiftPattern,
 } from "./exercises.ts";
 import { exerciseToMusicXml } from "./scaleMusicXml.ts";
-import { sheetSummary, sheetToTimeline, sheetXml, type FundamentalsSheet } from "./sheet.ts";
+import {
+  sheetId,
+  sheetSummary,
+  sheetToTimeline,
+  sheetXml,
+  type FundamentalsSheet,
+} from "./sheet.ts";
 import { exerciseMeasures, scaleEngravingUnits } from "./scaleEngraving.ts";
 import { PracticePlan } from "../scoring/PracticePlan.tsx";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
@@ -398,6 +405,23 @@ export function ScalePractice({
     () => (atTempo ? sheetToTimeline(atTempo) : exerciseToTimeline(label, bpm, slots)),
     [atTempo, label, bpm, slots],
   );
+  /**
+   * Where this run's notation is filed in the sheet store — the CONTENT, not the title.
+   *
+   * The run's own `key` stays the display label, because that is what groups a piece in
+   * history and what "your last go at this" compares against. The sheet store cannot
+   * share it: the label says "A Major" for one octave from A4 on a violin and for three
+   * from A3 on a cello alike, and putSheet overwrites, so a later take of one silently
+   * replaced the notation an earlier take of the other was recorded against. History
+   * pairs a run's results to noteheads by BEAT, so the old run then came back painted
+   * onto the wrong register with the rest of the page left uncoloured. Both branches are
+   * content-addressed: a saved sheet by its own id (tempo included — it prints its
+   * metronome mark), a generated one by the full exercise spec.
+   */
+  const sheetKey = useMemo(
+    () => (atTempo ? `sheet:${sheetId(atTempo)}` : `scale:${exerciseSpecKey(family, params)}`),
+    [atTempo, family, params],
+  );
 
   /**
    * Press Play: put the sheet on screen and start the count-in. `live.start` stays SYNCHRONOUS
@@ -448,7 +472,7 @@ export function ScalePractice({
     if (recordedRef.current === id) return;
     recordedRef.current = id;
     setLoggedRunId(id);
-    saveSheet(`scale:${label}`, displayXml);
+    saveSheet(sheetKey, displayXml);
     recordRun({
       id,
       key: `scale:${label}`,
@@ -462,7 +486,7 @@ export function ScalePractice({
       grades: countGrades(live.notes.map((n) => n.grade)),
       detail: {
         notes: liveNoteResults(live.notes, timeline.notes, a4),
-        sheetKey: `scale:${label}`,
+        sheetKey,
       },
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -628,7 +652,7 @@ export function ScalePractice({
           preset?.onGraded?.();
         }
         const date = new Date().toISOString();
-        saveSheet(`scale:${label}`, displayXml);
+        saveSheet(sheetKey, displayXml);
         recordRun({
           id: runId(date, `scale:${label}`, rep.overall_score),
           key: `scale:${label}`,
@@ -646,7 +670,7 @@ export function ScalePractice({
             notes: slimNotes(rep.notes),
             analysis: rep.analysis ?? null,
             warnings: rep.warnings,
-            sheetKey: `scale:${label}`,
+            sheetKey,
           },
         });
       } catch (e) {
@@ -655,7 +679,8 @@ export function ScalePractice({
         setBusy(false);
       }
     },
-    [gradedXml, bpm, label, fifths, a4, expressive, recordRun, saveSheet, displayXml, setUploadRecording],
+    [gradedXml, bpm, label, fifths, a4, expressive, recordRun, saveSheet, sheetKey, displayXml,
+     setUploadRecording],
   );
 
   return (

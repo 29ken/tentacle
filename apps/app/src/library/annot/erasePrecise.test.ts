@@ -123,6 +123,38 @@ describe("precisionErase", () => {
   });
 
   /**
+   * …AND THE HALF-WIDTH MUST BE READ IN THE MARK'S OWN AXIS. The two surfaces disagree about
+   * which axis a `pixel`-anchored width is a fraction of: the raster reader stores every scalar
+   * against the page HEIGHT, the frozen engraving stores an ink/tape width against the page
+   * WIDTH (`MarkOverlay`, `markRender.drawMarks`). The reach is measured against the height on
+   * both, so on the engraving the half-width has to be converted — otherwise the cut overshoots
+   * by 1/aspect (~1.41× on portrait A4) and the hole comes out wider than the hover ring drew.
+   */
+  it("reads the half-width in the axis the surface stores it against", () => {
+    const aspect = 210 / 297; // portrait A4: x is a fraction of the page's WIDTH
+    const radius = 0.05;
+    for (const width of [0.0025, 0.028, 0.12]) {
+      const m = ink(straightRun(21, 0.1), { width });
+      // The last argument is the engraving's convention: a width is `aspect` of the isotropic
+      // (page-height) unit the radius is in.
+      const pieces = precisionErase(m, [{ x: 1, y: 0 }], radius, aspect, mintId, aspect) as Mark[];
+      expect(pieces).toHaveLength(2);
+      // Both terms in the mark's own drawn units: the gap between the centrelines, less the
+      // round caps that carry a half-width each back into it.
+      const gapIso = (span(pieces[1])[0] - span(pieces[0])[1]) * aspect;
+      expect(gapIso - width * aspect).toBeCloseTo(2 * radius, 10);
+    }
+  });
+
+  it("leaves the page-height convention alone when no width scale is given", () => {
+    const aspect = 210 / 297;
+    const radius = 0.05;
+    const m = ink(straightRun(21, 0.1), { width: 0.028 });
+    const pieces = precisionErase(m, [{ x: 1, y: 0 }], radius, aspect, mintId) as Mark[];
+    expect(hole(pieces, aspect)).toBeCloseTo(2 * radius, 10);
+  });
+
+  /**
    * The same defect from the other side: the old reach demanded the disc touch the SPINE, so
    * the outer third of a highlighter and the outer half of a tape could be rubbed over with
    * nothing happening — an eraser that reads as dead over ink the user can plainly see. This

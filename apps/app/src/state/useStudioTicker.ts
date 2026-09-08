@@ -129,6 +129,65 @@ export function studioTick({
   return { kind: "count", billedMs, idleMs: elapsed - billedMs, endBreak: onBreak && billedMs > 0 };
 }
 
+/**
+ * What one tick needs of the session store.
+ *
+ * Narrow on purpose: the dispatch below is the half of the clock that used to be
+ * unreachable from a test, because it lived inside the interval closure of a hook
+ * with no React tree to mount it in. Reduced to these five calls it can be driven
+ * straight from a test against the real store.
+ */
+export interface StudioTickStore {
+  setAbsent: (absent: boolean) => void;
+  beginAutoBreak: () => void;
+  endAutoBreak: () => void;
+  accrue: (ms: number, idleMs?: number) => void;
+  setHolding: (holding: boolean) => void;
+}
+
+/** Apply one second's verdict to the session store. */
+export function applyStudioTick(store: StudioTickStore, verdict: StudioTick): void {
+  // A break the player chose holds until they tap Resume — no accrual, and
+  // playing again does not end it behind the break screen.
+  if (verdict.kind === "manual") return;
+  if (verdict.kind === "away") {
+    store.setAbsent(true);
+    return;
+  }
+  if (verdict.kind === "paused") {
+    // The clock is stopped and nothing has been heard since. This used to return
+    // here having done nothing at all, which broke the two things that follow.
+    //
+    // The bar has to SAY so. `holding` kept whatever the last counting tick wrote,
+    // so the one sequence where the clock stops without a break — play a few bars
+    // on a browse screen, which ends the automatic break, then go quiet and carry
+    // on scrolling — left the browse bar showing a live dot and "Counting — we can
+    // hear you playing" for as long as the search took. That is precisely the
+    // regression `holding` was added to prevent.
+    //
+    // And the quiet has to be banked. With no break clock open those minutes were
+    // in no total at all: "On breaks today" undercounted them, and they fell out
+    // of the focus score's denominator (active + break + idle), so the score went
+    // UP for time spent not practising. Re-opening the automatic break that the
+    // last note ended puts them back where walking onto the screen had put them.
+    store.setHolding(true);
+    store.beginAutoBreak();
+    return;
+  }
+  // Working again ends an automatic break: the promise the studio pill makes
+  // under a reader, and how a browse pause ends when you start playing.
+  if (verdict.endBreak) store.endAutoBreak();
+  // Quiet the grace window doesn't reach is still session time — it just
+  // isn't practice. Book it as idle so the focus score can tell "played for
+  // an hour" from "stood in the studio for an hour", which it could not do
+  // if the minutes simply vanished from every total.
+  store.accrue(verdict.billedMs, verdict.idleMs);
+  // Say so where the player can see it. Nothing takes the screen over — this
+  // is a page turn, not a walk-away, and one note ends it — but a clock that
+  // has quietly stopped must not look like a clock that is running.
+  store.setHolding(verdict.billedMs <= 0);
+}
+
 export function useStudioTicker(): void {
   // Only re-subscribe when the session opens or closes, not on every field change.
   const active = useStudioSession((s) => s.session !== null);
@@ -162,25 +221,7 @@ export function useStudioTicker(): void {
         soundMs: msSincePlaying(now),
         dtMs: dt,
       });
-      // A break the player chose holds until they tap Resume — no accrual, and
-      // playing again does not end it behind the break screen.
-      if (verdict.kind === "manual" || verdict.kind === "paused") return;
-      if (verdict.kind === "away") {
-        store.setAbsent(true);
-        return;
-      }
-      // Working again ends an automatic break: the promise the studio pill makes
-      // under a reader, and how a browse pause ends when you start playing.
-      if (verdict.endBreak) store.endAutoBreak();
-      // Quiet the grace window doesn't reach is still session time — it just
-      // isn't practice. Book it as idle so the focus score can tell "played for
-      // an hour" from "stood in the studio for an hour", which it could not do
-      // if the minutes simply vanished from every total.
-      store.accrue(verdict.billedMs, verdict.idleMs);
-      // Say so where the player can see it. Nothing takes the screen over — this
-      // is a page turn, not a walk-away, and one note ends it — but a clock that
-      // has quietly stopped must not look like a clock that is running.
-      store.setHolding(verdict.billedMs <= 0);
+      applyStudioTick(store, verdict);
     };
 
     const id = window.setInterval(tick, TICK_MS);

@@ -286,6 +286,26 @@ interface ImportsState {
 }
 
 export const useImports = create<ImportsState>((set, get) => {
+  /**
+   * The row as the account's shelf manifest holds it — the piece another device
+   * lists, files in a folder and names its tile from (library/shelf/).
+   *
+   * Shared by every path that changes something the manifest carries, because the
+   * manifest is not refreshed anywhere else: `notePiece` fires on add and on
+   * pullScan, and the backfill is once per account. A change that skips this is
+   * therefore permanent — the other device's tile keeps the old title for ever,
+   * and tapping it downloads the pages and saves the local row under that title,
+   * so the edit is lost on the renaming device too.
+   */
+  const shelfPiece = (row: SavedImport) => ({
+    key: `scan:${row.id}`,
+    kind: "pdf" as const,
+    title: row.title,
+    composer: row.composer,
+    addedAt: row.addedAt,
+    scan: row,
+  });
+
   /** File the row once its bytes are pinned. Shared by both pin routes so an import records
    *  itself identically whether it arrived as bytes or as a file. */
   const record = (meta: Omit<SavedImport, "addedAt">): SavedImport => {
@@ -298,10 +318,7 @@ export const useImports = create<ImportsState>((set, get) => {
     // device's, and far too big to ship — but the other device can now list the piece,
     // keep it in the folder it was filed in, and recognise it instantly if the same PDF
     // is ever imported there (the id is a hash of the file). See library/shelf/.
-    notePiece(
-      { key: `scan:${row.id}`, kind: "pdf", title: row.title, composer: row.composer, addedAt: row.addedAt, scan: row },
-      row.addedAt,
-    );
+    notePiece(shelfPiece(row), row.addedAt);
     return row;
   };
 
@@ -334,6 +351,11 @@ export const useImports = create<ImportsState>((set, get) => {
       const list = cur.map((d, i) => (i === idx ? { ...d, title: next } : d));
       saveList(list);
       set({ list });
+      // Re-note the piece so the typed name reaches the account. Stamped NOW, not
+      // with the row's addedAt: the manifest merges last-writer-wins by stamp, and
+      // a rename carrying the import's original stamp would lose to the entry it
+      // is meant to replace.
+      notePiece(shelfPiece(list[idx]));
     },
 
     setPageCount: (id, pageCount) => {
@@ -344,6 +366,10 @@ export const useImports = create<ImportsState>((set, get) => {
       const list = cur.map((d, i) => (i === idx ? { ...d, pageCount } : d));
       saveList(list);
       set({ list });
+      // The count rides in the manifest's copy of the row, so a re-arranged scan
+      // that skipped this went on advertising pages nobody can turn to on every
+      // other device — same gap as rename above.
+      notePiece(shelfPiece(list[idx]));
     },
 
     remove: async (id) => {

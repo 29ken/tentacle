@@ -4,6 +4,7 @@ import {
   clientPointToWrapSpace,
   colorNotes,
   computeArrows,
+  DRAGGING_COLOR,
   makeBeatLookup,
   PITCH_COLOR,
   PITCH_COLOR_CB,
@@ -218,6 +219,112 @@ describe("computeArrows (per-pitch double-stop arrows)", () => {
     expect(arrows).toHaveLength(1);
     expect(arrows[0].dir).toBe("up");
     expect(arrows[0].label).toBe("A4 +18¢ sharp");
+  });
+});
+
+// --- Multi-part scores: the report describes ONE part ------------------------
+
+/** A graded result whose target really is the printed pitch (as the server sends it). */
+function pitchedRes(
+  beat: number,
+  name: string,
+  hz: number,
+  grade = "green",
+  cents: number | null = 4,
+): NoteResult {
+  return { ...res(beat, name, grade), target_hz: hz, detected_hz: hz, cents_off: cents };
+}
+
+/** One instrument's staff, plus its voice entries so their stems can be inspected. */
+function part(notes: any[]) {
+  const entries = notes.map((n) => ({ Notes: [n], StemColor: undefined as string | undefined }));
+  return { instrument: { Voices: [{ VoiceEntries: entries }] }, entries };
+}
+
+const A4_HZ = 440;
+const B4_HZ_ = 493.88;
+
+describe("colorNotes / computeArrows (a report grades one part of the score)", () => {
+  const host: any = {
+    offsetParent: null,
+    parentElement: null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    offsetLeft: 0,
+    offsetTop: 0,
+    offsetWidth: 800,
+    offsetHeight: 600,
+    scrollLeft: 0,
+    scrollTop: 0,
+  };
+  const gnote = (src: any) => ({
+    sourceNote: src,
+    PositionAndShape: { AbsolutePosition: { x: 1, y: 2 } },
+  });
+
+  /** A violin+piano sonata: the graded violin line, and the piano's own notes on the
+   *  very same beats (an octave below — a pitch the report never graded). */
+  function sonata() {
+    const violin = [fakeSrcNote(0, A4_HZ), fakeSrcNote(1, B4_HZ_)];
+    const piano = [fakeSrcNote(0, A4_HZ / 2), fakeSrcNote(1, B4_HZ_ / 2)];
+    const v = part(violin);
+    const p = part(piano);
+    const osmd: any = {
+      Sheet: { Instruments: [v.instrument, p.instrument] },
+      GraphicSheet: {
+        MeasureList: [
+          [{ staffEntries: [{ graphicalVoiceEntries: [{ notes: [...violin, ...piano].map(gnote) }] }] }],
+        ],
+      },
+      EngravingRules: { UnitInPixels: 10 },
+      zoom: 1,
+    };
+    return { osmd, violin, piano, v, p };
+  }
+
+  // The violin's own grades, the second note badly flat and dragging.
+  const report = [
+    pitchedRes(0, "A4", A4_HZ),
+    { ...pitchedRes(1, "B4", B4_HZ_, "red", -38), timing_ms_off: 180 },
+  ];
+
+  it("colours the graded part's noteheads and leaves the other instrument's alone", () => {
+    const { osmd, violin, piano } = sonata();
+    colorNotes(osmd, report);
+    expect(violin.map((n) => n.NoteheadColor)).toEqual([PITCH_COLOR.green, PITCH_COLOR.red]);
+    expect(piano.map((n) => n.NoteheadColor)).toEqual([undefined, undefined]);
+  });
+
+  it("does not put the soloist's timing on the other instrument's stems", () => {
+    const { osmd, v, p } = sonata();
+    colorNotes(osmd, report);
+    expect(v.entries[1].StemColor).toBe(DRAGGING_COLOR); // the violinist did drag
+    expect(p.entries[1].StemColor).toBeUndefined();
+  });
+
+  it("arrows only the graded part — no advice on notes nobody played", () => {
+    const { osmd } = sonata();
+    const arrows = computeArrows(osmd, report, host);
+    expect(arrows).toHaveLength(1);
+    expect(arrows[0].label).toBe("B4 -38¢ flat");
+  });
+
+  it("still paints when the take was graded at a different A (a few cents off)", () => {
+    // A=442: every target sits ~8 cents above what OSMD prints, which is the same
+    // note, not a different one.
+    const { osmd, violin } = sonata();
+    const sharpA = report.map((r) => ({ ...r, target_hz: r.target_hz * Math.pow(2, 8 / 1200) }));
+    colorNotes(osmd, sharpA);
+    expect(violin[0].NoteheadColor).toBe(PITCH_COLOR.green);
+  });
+
+  it("falls back to beat matching when the sheet spells pitch differently", () => {
+    // A transposing part (or a sheet whose pitches the server never resolves): nothing
+    // agrees, so withholding every colour would strip the whole report off the page.
+    const written = [fakeSrcNote(0, A4_HZ * Math.pow(2, 2 / 12)), fakeSrcNote(1, B4_HZ_ * Math.pow(2, 2 / 12))];
+    const w = part(written);
+    const osmd: any = { Sheet: { Instruments: [w.instrument] } };
+    colorNotes(osmd, report);
+    expect(written.map((n) => n.NoteheadColor)).toEqual([PITCH_COLOR.green, PITCH_COLOR.red]);
   });
 });
 

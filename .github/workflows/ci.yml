@@ -138,7 +138,7 @@ jobs:
       # SSH key which can push to this repo and a logged-in `gh` — so "whatever v4
       # points at today" is a dependency we cannot review and would never see change.
       # .github/dependabot.yml is what moves the SHA, in a PR, on purpose.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Need history back to the merge-base to diff against the PR target.
           fetch-depth: 0
@@ -200,7 +200,7 @@ jobs:
     runs-on: [self-hosted, macOS]
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # No actions/setup-node, for the same reason the server job drops
       # setup-python: it installs into the hosted tool cache at
       # /Users/runner/hostedtoolcache, which only exists on GitHub's own macOS
@@ -292,7 +292,7 @@ jobs:
     # once by infra/runner/setup.sh. The DSN below is identical to the one the old
     # service container exposed, so nothing else had to change.
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # No actions/setup-python. It installs into $AGENT_TOOLSDIRECTORY, falling
       # back to $RUNNER_TOOL_CACHE = /Users/runner/hostedtoolcache — the path on
       # GitHub's macOS images, where the account is literally named "runner".
@@ -476,7 +476,7 @@ jobs:
     # this runner's home broadband — the same reason the server job is given an hour.
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Lint the CloudFormation templates
         run: |
           set -euo pipefail

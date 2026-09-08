@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { libraryKeysToPurge } from "./purgeLibrary.ts";
+import { afterEach, describe, expect, it } from "vitest";
+import { libraryKeysToPurge, purgeLocalLibrary } from "./purgeLibrary.ts";
 
 describe("libraryKeysToPurge", () => {
   it("sweeps every library key", () => {
@@ -56,5 +56,39 @@ describe("libraryKeysToPurge", () => {
         "tentacle.community.v1",
       ]),
     ).toEqual([]);
+  });
+});
+
+describe("purgeLocalLibrary", () => {
+  const had = Object.prototype.hasOwnProperty.call(globalThis, "caches");
+  const before = (globalThis as { caches?: unknown }).caches;
+  afterEach(() => {
+    if (had) (globalThis as { caches?: unknown }).caches = before;
+    else delete (globalThis as { caches?: unknown }).caches;
+  });
+
+  it("empties every Cache Storage bucket the library writes on the web tier", async () => {
+    // The browser tier is the shared-device tier — a school Chromebook, a lab desktop — and it
+    // is the only one that writes these at all (on iOS/Android the same stores go to the
+    // Filesystem, which the rmdirs take). The page-image bucket was the one nothing swept:
+    // pageStore banks a full-resolution JPEG of every page the reader walks, and its listing
+    // enumerates the bucket rather than the purged index, so the previous student's music
+    // stayed both readable from devtools and re-servable to the next student's reader.
+    const deleted: string[] = [];
+    (globalThis as { caches?: unknown }).caches = {
+      delete: async (name: string) => {
+        deleted.push(name);
+        return true;
+      },
+    };
+    await purgeLocalLibrary();
+    expect(deleted).toEqual(
+      expect.arrayContaining([
+        "tentacle-imports-v1",
+        "tentacle-downloads-v1",
+        "tentacle-covers-v1",
+        "tentacle-pages-v1",
+      ]),
+    );
   });
 });

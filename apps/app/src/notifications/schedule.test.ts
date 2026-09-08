@@ -7,6 +7,7 @@ import {
   MANAGED_IDS,
   DEFAULT_SCHEDULE,
 } from "./schedule.ts";
+import { LOCALES, type Locale } from "../i18n.ts";
 import { STRING_OVERDUE_STOP_DAYS, type StringAge } from "../settings/stringAge.ts";
 import { dayOf, type PracticeRun } from "../state/history.ts";
 import type { NotificationPrefs } from "../state/useNotificationPrefs.ts";
@@ -294,5 +295,58 @@ describe("planNotifications — string change", () => {
     expect(a.map((n) => [n.id, n.at.getTime(), n.body])).toEqual(
       b.map((n) => [n.id, n.at.getTime(), n.body]),
     );
+  });
+});
+
+describe("planNotifications — language", () => {
+  const NO_QUIET = { skipNudge: new Set<string>(), skipAll: new Set<string>() };
+  const strings: StringAge = {
+    changedOn: dayString(new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() - 120)),
+    intervalDays: 120,
+  };
+  const plan = (locale: Locale) =>
+    planNotifications(
+      ALL_ON,
+      [dayBack(1)], // practiced yesterday, not today: every one of the three fires
+      NOW,
+      DEFAULT_SCHEDULE,
+      new Set(),
+      NO_QUIET,
+      strings,
+      locale,
+    );
+
+  it("writes every reminder in the app's language", () => {
+    // The failure this exists for: a notification never enters the document, so the
+    // live DOM translator cannot reach it. A student whose whole app is Russian was
+    // getting an English lock screen every evening.
+    const ru = plan("ru");
+    expect(ru).toHaveLength(3);
+    for (const n of ru) {
+      expect(n.title).toMatch(/[Ѐ-ӿ]/);
+      expect(n.body).toMatch(/[Ѐ-ӿ]/);
+    }
+  });
+
+  it("says something different in each language it ships", () => {
+    const titles = LOCALES.map((l) => plan(l.code).map((n) => `${n.title}|${n.body}`).join("¶"));
+    expect(new Set(titles).size).toBe(LOCALES.length);
+  });
+
+  it("carries the counts into the translated sentences", () => {
+    // Interpolated text is exactly what an exact-match dictionary cannot translate,
+    // which is why the counted lines are functions and not strings with a hole in them.
+    for (const l of LOCALES) {
+      const p = plan(l.code);
+      const streak = p.find((n) => n.id === STREAK_REMINDER_ID)!;
+      expect(streak.title + streak.body).toContain("1");
+      const fresh = p.find((n) => n.id === STRING_REMINDER_ID)!;
+      expect(fresh.body).toContain("4"); // ~4 months of wear
+    }
+  });
+
+  it("falls back to English rather than scheduling nothing", () => {
+    const odd = plan("kl" as Locale);
+    expect(odd.map((n) => n.title)).toEqual(plan("en").map((n) => n.title));
   });
 });

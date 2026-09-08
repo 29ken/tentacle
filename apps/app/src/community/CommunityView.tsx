@@ -12,6 +12,7 @@ import type { LibraryScore } from "../api/client.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { useFeedEnabled } from "../state/useFeedEnabled.ts";
 import type { NotificationTarget } from "../notifications/render.ts";
+import { isSessionRejected } from "./apiFailure.ts";
 import { FeedView, PostCard } from "./FeedView.tsx";
 import { FriendsTab } from "./FriendsTab.tsx";
 import { type FollowList, ProfileView } from "./ProfileView.tsx";
@@ -125,13 +126,14 @@ export function CommunityView({
         clearAuthStrikes(); // a good response clears any prior strike
         setUser(p);
       })
-      .catch((e: Error) => {
-        // A network/unreachable error is inconclusive — never sign out on it. And
-        // a single auth rejection is no longer enough: a lone 401 from a server
+      .catch((e: unknown) => {
+        // A network/unreachable error is inconclusive — never sign out on it, and
+        // it carries no status, so isSessionRejected leaves it alone. A single
+        // auth rejection is no longer enough either: a lone 401 from a server
         // cold-start (or a momentarily-wrong replica on a scaled backend) must not
         // discard a still-valid login. Sign out only once the server has rejected
         // the token on several consecutive re-validations (see noteAuthStrike).
-        if (/sign in/i.test(e.message) && noteAuthStrike() >= MAX_AUTH_STRIKES) signOut();
+        if (isSessionRejected(e) && noteAuthStrike() >= MAX_AUTH_STRIKES) signOut();
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);

@@ -56,7 +56,10 @@ export function NotificationsView({ onOpen }: { onOpen?: (target: NotificationTa
 
       {error && items.length === 0 && <p className="hint">{error}</p>}
 
-      {loaded && items.length === 0 && !error && (
+      {/* "All caught up" only when the server really has nothing older. With rows
+          still to come it would be a lie — an inbox of kinds this build can't render
+          filters to nothing while the badge above it counts them. */}
+      {loaded && items.length === 0 && !error && !hasMore && (
         <EmptyState icon={<BellIcon />}>
           You're all caught up. Likes, comments and follows from the community — plus
           anything your classes post — will show up here.
@@ -71,7 +74,9 @@ export function NotificationsView({ onOpen }: { onOpen?: (target: NotificationTa
         </ul>
       )}
 
-      {hasMore && items.length > 0 && (
+      {/* Offered on `hasMore` alone. Requiring a visible row meant a first page this
+          build could not render left no way back to the notifications underneath it. */}
+      {hasMore && loaded && (
         <button className="text-btn" disabled={loading} onClick={() => void loadMore(token)}>
           {loading ? "Loading…" : "Show older"}
         </button>

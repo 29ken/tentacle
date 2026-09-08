@@ -6,7 +6,7 @@
  * session (kept by state/useCommunityAuth).
  */
 
-import { apiBaseUrl, guardCleartext } from "./client.ts";
+import { apiBaseUrl, guardCleartext, requestDeadline, REQUEST_TIMEOUT_MS } from "./client.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 
 /** Consecutive fetch rejections — see the two-strike debounce in requestOnce. */
@@ -789,6 +789,34 @@ function runAgeGate(): Promise<boolean> {
 }
 
 /**
+ * The same gate, for the API modules that do not go through `request` above.
+ *
+ * The interceptor was written into this module's own request helper, so it covers
+ * exactly the paths that use it — and the server gates more than that. Anything
+ * routed through the student model or the lesson uploader talks to the same
+ * `_require_consent` dependency and gets the same 403, but reaches it on a raw
+ * fetch: no prompt, no replay, and (for ingest) a `catch { return false }` that
+ * drops the take without a word. So the two halves of the gate are exported here
+ * — "is this that 403?" and "ask, once, shared with every other waiter" — rather
+ * than copied, because a second copy of the prompt would stack two modals on the
+ * concurrent 403s the pollers and syncs produce.
+ */
+export function isAgeGateResponse(res: Response, token: string | null, path: string): boolean {
+  return (
+    token != null && // a 403 with no session isn't an account we can gate
+    path !== AGE_GATE_PATH &&
+    res.status === 403 &&
+    res.headers.get("X-Consent-Required") === "age_unknown"
+  );
+}
+
+/** Show the birth-year prompt (or join the one already up); true when the answer
+ *  was `granted`, i.e. the blocked request is worth sending again. */
+export function askAgeGate(): Promise<boolean> {
+  return runAgeGate();
+}
+
+/**
  * Whether this failure is the *legacy-account* age gate — the one case the app
  * can fix in place by asking.
  *
@@ -844,6 +872,12 @@ async function requestOnce<T>(
   // OAuth exchange, verification codes) — a password in the clear is worse than a
   // bearer token in the clear. Tokenless GETs are public reads and stay unguarded.
   if (token != null || init?.body !== undefined) guardCleartext();
+  // Same deadline as api/client's request, and for the same reason: a captive
+  // portal accepts the connection and never answers, so with nothing to abort it
+  // the request would not reject, the OfflineBar would stay down, and the studio
+  // heartbeat's bare 12s interval would stack one dead socket on another. Every
+  // body here is JSON, so there is no upload ceiling to pick between.
+  const deadline = requestDeadline(REQUEST_TIMEOUT_MS);
   let res: Response;
   try {
     res = await fetch(`${apiBaseUrl()}${path}`, {
@@ -853,6 +887,7 @@ async function requestOnce<T>(
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
+      signal: deadline.signal,
     });
     consecutiveFailures = 0;
     useConnectivity.getState().setOnline(true); // the server answered — we're online
@@ -865,6 +900,8 @@ async function requestOnce<T>(
     throw new Error(
       "Can't reach the practice server. Check that it's running, and the server address in Settings.",
     );
+  } finally {
+    deadline.cancel();
   }
   if (!res.ok) {
     const body = await res.text().catch(() => "");

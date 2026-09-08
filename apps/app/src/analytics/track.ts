@@ -8,8 +8,11 @@
  *
  * Three hard gates keep this honest:
  *  1. Opt-out — if the user switched analytics off, track() is a no-op.
- *  2. Consent — a signed-in under-13 account awaiting parental consent is never
- *     tracked (the server drops these too; this just avoids the round-trip).
+ *  2. Consent — a signed-in account is tracked only once the age gate has said
+ *     "granted", which covers both the under-13 waiting on a parent and the
+ *     accounts created before the gate existed, whose age nobody ever
+ *     established (the server refuses both; this keeps them off the device's
+ *     disk and off the wire in the first place).
  *  3. Cleartext — events are not POSTed over http:// to a non-local host (same
  *     rule the API client applies to the bearer token), so they wait for HTTPS.
  */
@@ -110,17 +113,32 @@ function saveQueue(q: QueuedEvent[]): void {
 // In-memory mirror of the persisted queue, so callers needn't hit storage each time.
 let queue: QueuedEvent[] = loadQueue();
 
-/** A signed-in under-13 account whose parental consent is still pending. */
-function consentPending(): boolean {
+/**
+ * May we record events attributed to the account that is signed in? Anonymous
+ * (nobody signed in) is the pre-signup funnel and stays measurable.
+ *
+ * Only "granted" passes, which is the same door the server keeps. Suppressing
+ * just "pending" let through "none" — the state of every account created before
+ * the age gate became mandatory, so every pre-gate Google or Apple sign-in — and
+ * that cohort's behaviour was queued into localStorage and POSTed with their
+ * session token to a server that answers 200 and stores nothing. The data sat on
+ * the device and went over the wire for accounts whose age was never
+ * established, and the cohort's telemetry still read zero.
+ *
+ * A missing field means an older server that has no verdict to give: fail closed
+ * rather than assume an adult. Losing a little telemetry is the cheap side of
+ * that trade — the other side is behavioural data about a child.
+ */
+function mayAttribute(): boolean {
   const user = useCommunityAuth.getState().user as { consent_status?: string } | null;
-  return user?.consent_status === "pending";
+  return user == null || user.consent_status === "granted";
 }
 
-/** Record an event. No-op when analytics is off or consent is pending. */
+/** Record an event. No-op when analytics is off or the account may not be attributed. */
 export function track(name: AnalyticsEvent, props?: EventProps): void {
   try {
     if (!useAnalyticsPrefs.getState().enabled) return;
-    if (consentPending()) return;
+    if (!mayAttribute()) return;
     queue.push({
       name,
       props,
@@ -136,16 +154,47 @@ export function track(name: AnalyticsEvent, props?: EventProps): void {
   }
 }
 
-let flushing = false;
+/**
+ * The drain in progress, if there is one. A second caller CHAINS onto it instead
+ * of being turned away, because "someone else is already flushing" is not an
+ * answer a caller who awaits the flush can act on: the sign-out path sends its
+ * event and then destroys the queue, so an early return there would lose exactly
+ * the event it asked to send. Chained rather than run in parallel — two drains at
+ * once would both slice the same batch off the front and upload it twice.
+ */
+let inFlight: Promise<void> | null = null;
+
+/**
+ * A request that never settles would hang whoever awaited the flush — the sign-out
+ * button waits on one — so every batch gets a deadline. Analytics is best-effort
+ * and an abandoned batch simply stays queued for the next attempt.
+ */
+const REQUEST_TIMEOUT_MS = 8000;
 
 /**
  * Send queued events to the backend, oldest first, in batches. Safe to call
  * often: it early-returns when there's nothing to send, when offline, when
  * opted out, or when the base URL would leak over cleartext. Failures keep the
- * queue intact for the next attempt.
+ * queue intact for the next attempt. The returned promise settles only once the
+ * queue has actually been drained (or the attempt has given up on it).
  */
-export async function flushAnalytics(): Promise<void> {
-  if (flushing) return;
+export function flushAnalytics(): Promise<void> {
+  const previous = inFlight;
+  const run = (async () => {
+    if (previous) await previous;
+    await drainQueue();
+  })().catch(() => {
+    // Analytics must never break a user flow, and a rejected run must not
+    // poison every caller that later chains onto it.
+  });
+  inFlight = run;
+  void run.finally(() => {
+    if (inFlight === run) inFlight = null;
+  });
+  return run;
+}
+
+async function drainQueue(): Promise<void> {
   if (!useAnalyticsPrefs.getState().enabled) {
     // Opted out after queuing — drop anything pending.
     if (queue.length) {
@@ -155,16 +204,16 @@ export async function flushAnalytics(): Promise<void> {
     return;
   }
   // Consent is re-checked HERE, not only at enqueue: a queue built while consent
-  // stood can still be sitting there when the account's consent_status goes back
-  // to "pending" (a re-prompt, or a fresh under-13 account on this device). Hold
-  // rather than drop — the events are legitimately queued and consent may yet be
-  // granted; a real account change clears the queue outright (see below).
-  if (consentPending()) return;
+  // stood can still be sitting there once the account's verdict is no longer
+  // "granted" — a re-prompt, a fresh under-13 account on this device, or an
+  // anonymous queue whose device has since signed into a never-age-gated account.
+  // Hold rather than drop — the events are legitimately queued and consent may yet
+  // be granted; a real account change clears the queue outright (see below).
+  if (!mayAttribute()) return;
   if (!queue.length) return;
   if (typeof navigator !== "undefined" && navigator.onLine === false) return;
   if (isCleartextBase()) return; // wait for an HTTPS (or local) base
 
-  flushing = true;
   try {
     const token = useCommunityAuth.getState().token;
     const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -173,19 +222,25 @@ export async function flushAnalytics(): Promise<void> {
     // Drain in batches; stop on the first failure so we don't lose events.
     while (queue.length) {
       const batch = queue.slice(0, MAX_BATCH);
-      const res = await fetch(`${apiBaseUrl()}/analytics/events`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ events: batch }),
-      });
+      const abort = new AbortController();
+      const deadline = setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
+      let res: Response;
+      try {
+        res = await fetch(`${apiBaseUrl()}/analytics/events`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ events: batch }),
+          signal: abort.signal,
+        });
+      } finally {
+        clearTimeout(deadline);
+      }
       if (!res.ok) break;
       queue = queue.slice(batch.length);
       saveQueue(queue);
     }
   } catch {
-    /* offline / unreachable — try again next flush */
-  } finally {
-    flushing = false;
+    /* offline / unreachable / timed out — try again next flush */
   }
 }
 
@@ -193,9 +248,10 @@ export async function flushAnalytics(): Promise<void> {
  * Drop anything still queued. The queue is deliberately NOT account-scoped — it
  * is one device-wide buffer — so when the active account changes, whatever is in
  * it belongs to the account that just left, and flushAnalytics would upload it
- * under the NEXT account's bearer token. Signing out does not flush first: the
- * token is already gone by then, so there is nothing to send it with. Losing a
- * few unsent events is the same trade the opt-out path already makes.
+ * under the NEXT account's bearer token. Anything the departing account still
+ * wanted on the wire has to have been flushed BEFORE the switch (see
+ * trackSignOut); by the time this runs the token is gone. Losing a few unsent
+ * events is the same trade the opt-out path already makes.
  */
 export function clearAnalyticsQueue(): void {
   if (!queue.length) return;
@@ -219,10 +275,28 @@ accountScope.register({
   absorbAnon: () => {},
 });
 
+/**
+ * Record the sign-out and get it on the wire while the session still exists.
+ *
+ * Both halves matter and both are about timing. Signing out clears the queue
+ * synchronously (see clearAnalyticsQueue), so an event merely queued on the way
+ * past is destroyed microseconds later and never recorded at all, however
+ * confidently the allow-lists on both sides claim the event is measured. And the
+ * flush has to happen before the session is revoked: the ingest endpoint treats
+ * an unknown bearer token as anonymous rather than refusing it, so a batch sent
+ * afterwards would land with no account attached and pad the anonymous bucket.
+ *
+ * Callers must therefore await this BEFORE logging out, not after.
+ */
+export async function trackSignOut(): Promise<void> {
+  track("signout");
+  await flushAnalytics();
+}
+
 /** Test-only: reset module state between cases. */
 export function __resetAnalyticsForTest(): void {
   queue = [];
   saveQueue(queue);
-  flushing = false;
+  inFlight = null;
   sessionId = newSessionId();
 }
