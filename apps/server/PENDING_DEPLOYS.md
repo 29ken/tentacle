@@ -55,6 +55,14 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **CI venv cache made concurrency-safe (#983) — NO DEPLOY NEEDED.** Listed only
+      because it lands under `apps/server/`, so it appears in the
+      `git log … -- apps/server` check above and would otherwise read as an
+      un-triaged pending item. The change is `.github/workflows/ci.yml`,
+      `infra/runner/setup.sh` and `apps/server/tests/test_ci_workflow.py` — build
+      plumbing for the host's three self-hosted runners, nothing in the API image.
+      **Verify:** nothing to run.
+
 - [ ] **Audit 2026-09-07: four server fixes + one stack change.** All ride one API
       image roll except the last, which is a stack update and changes who can reach
       the database — read that one before running it.

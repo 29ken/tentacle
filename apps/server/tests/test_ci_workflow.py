@@ -19,6 +19,7 @@ import os
 import re
 import subprocess
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
@@ -182,11 +183,18 @@ def test_the_dependency_audit_covers_the_tree_that_builds_the_bundle():
     assert "--omit=dev" not in _step_running("client", "npm audit")["run"]
 
 
-def _run_install_deps(tmp_path: Path, venv_age_days: float) -> subprocess.CompletedProcess:
+def _run_install_deps(
+    tmp_path: Path, venv_age_days: float, *, ready: bool = True
+) -> subprocess.CompletedProcess:
     """Run the server job's `Install deps` step against a cached venv of that age.
 
     The stub stands in for `python3.11 -m venv`, so this exercises the reuse decision
     itself rather than downloading 35 packages to observe it.
+
+    The age sets both the venv's mtime and the ISO week in its cache key, because the
+    step spends the staleness window in the key rather than on an mtime test — see the
+    comment above the step. `ready=False` plants the half-built venv a concurrent job
+    would see: `bin/pytest` present, the completion marker not yet written.
     """
     home = tmp_path / "home"
     bindir = tmp_path / "bin"
@@ -207,14 +215,18 @@ def _run_install_deps(tmp_path: Path, venv_age_days: float) -> subprocess.Comple
 
     requirements = REPO / "apps" / "server" / "requirements.txt"
     digest = hashlib.sha256(requirements.read_bytes()).hexdigest()[:12]
-    venv = home / "actions-runner" / "_venvs" / f"server-{digest}"
+    built = time.time() - venv_age_days * 86400
+    iso = datetime.fromtimestamp(built, timezone.utc).isocalendar()
+    week = f"{iso[0]}W{iso[1]:02d}"  # matches `date -u +%GW%V` in the step
+    venv = home / "actions-runner" / "_venvs" / f"server-{digest}-{week}"
     (venv / "bin").mkdir(parents=True)
     (venv / "bin" / "pytest").write_text("#!/bin/sh\nexit 0\n")
     (venv / "bin" / "pytest").chmod(0o755)
     # What a PR can leave behind: `site` imports whatever is in there at every later
     # interpreter start, on every branch.
     (venv / "planted.py").write_text("# left by an earlier run\n")
-    built = time.time() - venv_age_days * 86400
+    if ready:
+        (venv / ".ready").write_text("")
     os.utime(venv, (built, built))
 
     return subprocess.run(
@@ -237,7 +249,7 @@ def test_a_stale_venv_is_rebuilt_rather_than_reused_forever(tmp_path):
     both — it does not close either, see docs/self-hosted-runner.md."""
     result = _run_install_deps(tmp_path, venv_age_days=30)
     assert result.returncode == 0, result.stderr
-    assert "rebuilding" in result.stdout, result.stdout
+    assert "Building a fresh venv" in result.stdout, result.stdout
 
     home = tmp_path / "home"
     planted = next(home.glob("actions-runner/_venvs/server-*/planted.py"), None)
@@ -246,7 +258,23 @@ def test_a_stale_venv_is_rebuilt_rather_than_reused_forever(tmp_path):
 
 def test_a_fresh_venv_is_reused(tmp_path):
     """The other half of the trade: this runner is on home broadband, where a rebuild
-    is ~15 minutes, so it must not happen every run."""
-    result = _run_install_deps(tmp_path, venv_age_days=1)
+    is ~15 minutes, so it must not happen every run.
+
+    Age 0 rather than 1 day so the assertion cannot depend on which weekday CI runs:
+    the key rolls on the ISO week, so a one-day-old venv is in a different week every
+    Monday and the test would go red there and nowhere else."""
+    result = _run_install_deps(tmp_path, venv_age_days=0)
     assert result.returncode == 0, result.stderr
     assert "Reusing venv" in result.stdout, result.stdout
+
+
+def test_a_half_built_venv_is_not_mistaken_for_a_finished_one(tmp_path):
+    """Several runners share this cache, so two server jobs can want the same
+    not-yet-built venv at once. pip drops `bin/pytest` in partway through the install,
+    so testing for that binary let the second job call the cache ready and run the
+    suite against a tree still missing numpy — ImportErrors on a PR that touched
+    nothing related. Readiness is the marker, written only after pip returns 0."""
+    result = _run_install_deps(tmp_path, venv_age_days=0, ready=False)
+    assert result.returncode == 0, result.stderr
+    assert "Reusing venv" not in result.stdout, result.stdout
+    assert "Building a fresh venv" in result.stdout, result.stdout
