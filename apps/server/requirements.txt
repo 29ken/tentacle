@@ -31,7 +31,7 @@ google-auth==2.57.1          # verify Google Sign-In ID tokens (/community/oauth
 boto3==1.43.89               # S3 for imported PDF scans (app/library/scanstore.py); lazily imported, only needed when TENTACLE_SCAN_BUCKET is set
 
 # Score-based intonation scoring (adapted from 29ken/main-tentacles)
-librosa==0.11.0              # pYIN pitch detection + onset detection; chroma + DTW (compare)
+librosa==1.0.0              # pYIN pitch detection + onset detection; chroma + DTW (compare)
 soundfile==0.14.0            # WAV/AIFF I/O for librosa + sample generation
 numpy==2.4.6                 # array ops for the scoring/compare pipelines
 # Optional, self-disabling neural pitch detectors (see app/scoring/pitch_detectors.py).
