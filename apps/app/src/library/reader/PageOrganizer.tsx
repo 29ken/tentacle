@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { createPortal } from "react-dom";
 import { impactMedium } from "../../ui/haptics.ts";
 import { CheckIcon, ScissorsIcon } from "../../ui/icons.tsx";
@@ -6,6 +13,7 @@ import { mouseShouldDrag, touchIntent } from "../dragToFolder.ts";
 import { type ExportPlanPage, type PageCrop } from "../annot/exportPdf.ts";
 import { CropEditor } from "./CropEditor.tsx";
 import { ORGANIZER_DRAG, carriedOrigin, edgeScrollStep, type LiftFrame } from "./pageOrganizerDrag.ts";
+import { movedBy, tileKeyAction } from "./pageOrganizerKeys.ts";
 
 /**
  * One page of a composed document: a SOURCE page in the original (1-based), optionally cropped
@@ -80,6 +88,10 @@ const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" 
  *     gallery scrolls as normal. Once lifted, a non-passive `touchmove` handler blocks the
  *     scroll for the rest of the drag.
  *   • Mouse / pen — press and move; a small travel starts the drag straight away.
+ *   • Keyboard / switch — a tile is focusable, Enter or Space selects it, and Ctrl/Cmd/Alt with
+ *     an arrow moves it one slot. A drag has no keyboard equivalent, and without this the whole
+ *     gallery — every select, duplicate, crop, delete and reorder — was reachable only by
+ *     pointer. See `pageOrganizerKeys.ts`.
  * The lifted page is carried under the finger: a same-size copy (`Carry` + `LiftFrame`)
  * rises off the grid exactly where the tile was and follows the pointer 1:1, positioned by
  * direct transform writes so a 60 Hz drag never re-renders the gallery. Its tile stays behind
@@ -432,6 +444,38 @@ export function PageOrganizer({
     if (selecting) toggleSelect(key);
   };
 
+  /**
+   * The gallery from a keyboard, Full Keyboard Access or a switch — which cannot press-and-hold,
+   * so without this every page action here is pointer-only (see `pageOrganizerKeys`).
+   *
+   * Enter/Space on a focused tile also STARTS selecting, unlike a tap. A stray tap while
+   * browsing is easy and must not tick a page; a deliberate press on the tile you have just
+   * focused is not, and the alternative is a user who never finds the header's Select button
+   * being unable to duplicate, crop or delete anything at all.
+   *
+   * Ctrl/Cmd/Alt + arrow moves the focused page one slot — the drag taken one step at a time.
+   * The tile keeps its React key, so the browser carries focus along with the moved node and
+   * the next press continues from where the page now is.
+   */
+  const onTileKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>, key: string): void => {
+    if (busy) return;
+    const action = tileKeyAction(e);
+    if (!action) return;
+    e.preventDefault(); // Space would scroll the gallery; the arrows would scroll it twice
+    if (action === "activate") {
+      if (!selecting) setSelecting(true);
+      toggleSelect(key);
+      setStatus(null);
+      return;
+    }
+    const from = items.findIndex((it) => it.key === key);
+    const next = movedBy(items, from, action === "moveBack" ? -1 : 1);
+    if (!next) return; // already at the end of the run — nothing moved
+    orderChanged.current = true;
+    impactMedium(); // the same confirmation a drop gives
+    setItems(next);
+  };
+
   // --- page surgery ----------------------------------------------------------------
 
   /**
@@ -598,10 +642,14 @@ export function PageOrganizer({
               key={it.key}
               data-pkey={it.key}
               role="button"
+              // Focusable, so Tab reaches the pages themselves rather than skipping from the
+              // header to the action bar — without it every page action here is pointer-only.
+              tabIndex={0}
               aria-label={`Page ${idx + 1}`}
               aria-pressed={selecting ? isSel : undefined}
               style={tileStyle(isSel, isCarried)}
               onPointerDown={(e) => onTilePointerDown(e, it.key)}
+              onKeyDown={(e) => onTileKeyDown(e, it.key)}
               onClick={() => onTileClick(it.key)}
             >
               {url ? (

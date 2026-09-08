@@ -246,6 +246,20 @@ describe("pageAtPoint", () => {
     expect(pageAtPoint({ x: 10, y: 5000 }, G)).toBeNull();
     expect(pageAtPoint({ x: 5000, y: 10 }, G)).toBeNull();
   });
+
+  /**
+   * The gap between pages is not a sliver: every immersive arrangement gives a page a SLOT one
+   * scrollport long and writes the leftover as margins, so ~90-130 canonical px of nothing sits
+   * between two pages. Answering "page 0" for a point in there — which a caller that starts its
+   * search at 0 and only overwrites on a hit will do — is how a cursor drag off the bottom of
+   * page 6 seeked to the first bar of the piece (`ScoreView.beatAt`).
+   */
+  it("answers null in the seam between two pages", () => {
+    const seamed: RenderGeometry = { ...G, pageOrigins: [{ x: 0, y: 0 }, { x: 0, y: 1130 }] };
+    expect(pageAtPoint({ x: 10, y: 1060 }, seamed)).toBeNull();
+    expect(pageAtPoint({ x: 10, y: 1130 }, seamed)).toBe(1);
+    expect(pageAtPoint({ x: 10, y: 999 }, seamed)).toBe(0);
+  });
 });
 
 describe("splitStrokeToPixelInk", () => {

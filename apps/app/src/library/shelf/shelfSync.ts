@@ -130,15 +130,25 @@ function backfill(): void {
  * capped at one deliberately: a second conflict means a third device is writing right now,
  * the merged shelf is already safe on disk, and the next change reconciles it. Looping
  * here would be an unbounded retry storm.
+ *
+ * RETURNS WHETHER THE SERVER ACTUALLY TOOK IT, and every caller has to care. `pushShelf`
+ * fails SOFT — offline, signed out, a server with no library DB all resolve `false` rather
+ * than throwing (only a 409 throws) — so advancing the stored rev on the way past treated
+ * those as writes that landed. The rev is the server's conflict guard: it applies an upsert
+ * only WHERE rev < excluded.rev, so a device that spent a flaky afternoon inflating its own
+ * rev eventually pushes a number so far ahead that the guard can never fire again. Its next
+ * successful push is then accepted with no 409 and no merge, and whatever the player's other
+ * device did in the meantime — a rename, a folder deleted — is silently overwritten. The
+ * rev may only move when the server says it took the document.
  */
-async function upload(doc: ShelfDoc): Promise<void> {
+export async function uploadShelf(doc: ShelfDoc): Promise<boolean> {
   const next = pruneShelf({ ...doc, rev: doc.rev + 1 }, Date.now());
   try {
-    await pushShelf(serializeShelf(next), next.rev);
+    if (!(await pushShelf(serializeShelf(next), next.rev))) return false;
     setShelfRev(next.rev);
-    return;
+    return true;
   } catch (e) {
-    if (!(e instanceof ShelfConflict)) return; // soft failure — the next push retries
+    if (!(e instanceof ShelfConflict)) return false; // soft failure — the next push retries
     const winner = e.doc ? parseShelf(e.doc) : null;
     // Merge against what the stores hold NOW, not against `doc`: the player may have
     // dragged something else while this request was in flight, and re-applying a stale
@@ -147,10 +157,12 @@ async function upload(doc: ShelfDoc): Promise<void> {
     const retry = pruneShelf({ ...merged, rev: Math.max(merged.rev, e.rev) + 1 }, Date.now());
     applyShelf(retry);
     try {
-      await pushShelf(serializeShelf(retry), retry.rev);
+      if (!(await pushShelf(serializeShelf(retry), retry.rev))) return false;
       setShelfRev(retry.rev);
+      return true;
     } catch {
       /* still contended — the merge is on disk; the next change reconciles it */
+      return false;
     }
   }
 }
@@ -189,10 +201,12 @@ export function useShelfSync(): void {
         // only the first should stop us retrying, and they are indistinguishable here.
         // So: seed the account from local state now, and let the next change re-push if
         // that upload failed too.
-        await upload(localShelf());
+        const seeded = await uploadShelf(localShelf());
         if (cancelled) return;
         restoredFor.current = token;
-        lastSig.current = shelfSignature(localShelf());
+        // Only claim the account has this if it took it — see `flush` for why a signature
+        // recorded against a push that never landed is an edit nothing retries.
+        lastSig.current = seeded ? shelfSignature(localShelf()) : null;
         markSettled();
         return;
       }
@@ -209,10 +223,11 @@ export function useShelfSync(): void {
       // Fire-and-forget, because nothing in the library waits on it — a scan that hasn't
       // arrived yet is a tile that says so.
       if (mine) void sweepScans();
-      await upload(agreed);
+      const pushed = await uploadShelf(agreed);
       // Read local state back rather than trusting `agreed`: the merge was applied to the
       // stores, and the player may have organised something while the push was in flight.
-      if (!cancelled) lastSig.current = shelfSignature(localShelf());
+      // …and only when the server took it, for the same reason as the seed above.
+      if (!cancelled) lastSig.current = pushed ? shelfSignature(localShelf()) : null;
     };
 
     void attempt().catch(() => {
@@ -245,9 +260,16 @@ export function useShelfSync(): void {
       // prune — and remembering the pruned one would leave local state looking changed
       // forever, pushing twice for every edit the player makes.
       lastSig.current = sig;
-      void upload({ ...doc, rev: Math.max(doc.rev, shelfRev()) }).catch(() => {
-        lastSig.current = null; // upload failed — retry on the next change
-      });
+      // Forget the signature again if the upload did not land, so the next change re-pushes.
+      // `uploadShelf` RESOLVES false for a soft failure rather than throwing (only an
+      // unexpected error rejects), so this used to be dead for the one case it was written
+      // for: an edit made just before the phone lost its network was recorded as pushed and
+      // then never retried until the player happened to organise something else, or relaunched.
+      void uploadShelf({ ...doc, rev: Math.max(doc.rev, shelfRev()) })
+        .catch(() => false)
+        .then((ok) => {
+          if (!ok) lastSig.current = null;
+        });
     };
     const schedule = (): void => {
       if (restoredFor.current !== token) return;

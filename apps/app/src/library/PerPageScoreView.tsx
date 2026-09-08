@@ -292,6 +292,10 @@ const NO_SECTION: SectionRect[] = [];
 const TURN_TAP_SLOP_PX = 10;
 /** How long a released turn's smooth settle owns the scroll — `ScoreView.TURN_SETTLE_MS`. */
 const TURN_SETTLE_MS = 450;
+/** How long after the last resize a rotation is considered finished — `ScoreView.ROTATE_SETTLE_MS`.
+ *  iOS reports the settled viewport size late, so the first measurement during a spin can still be
+ *  the previous orientation's; the trailing pass re-measures once the churn stops. */
+const ROTATE_SETTLE_MS = 280;
 
 /** TEMP DEBUG — mirror the shell's green overlay inputs, same channel `ScoreView` writes. */
 const dbg = (patch: Record<string, unknown>): void => {
@@ -895,6 +899,24 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     const axisAppliedRef = useRef(horizontal);
     const axisKeepPageRef = useRef<number | null>(null);
     const axisKeepRafRef = useRef(0);
+    /**
+     * The same latch for a ROTATION, which rearranges the stops without changing the axis — see
+     * the resize observer. Scoped to one resize BURST rather than to one frame: iOS reports the
+     * settled viewport late, so the passes that matter arrive over a couple of hundred
+     * milliseconds rather than in one commit.
+     *
+     * Taken at whichever signal of the rotation arrives first, because the two race. The media
+     * query's `change` (which flips `spreadActive`) usually lands before the ResizeObserver is
+     * delivered, and the geometry pass it triggers ends in `reportPageInfo` — which would have
+     * overwritten `lastPageInfoRef` with the page the carried-over offset happens to name, i.e.
+     * with the wrong answer, before the observer ever got to ask. So the geometry effect latches
+     * for a spread flip and the observer latches for everything else; whoever is second finds it
+     * already set and leaves it alone.
+     */
+    const rotateKeepPageRef = useRef<number | null>(null);
+    /** The spread arrangement the pages are currently laid out in — the `axisAppliedRef` of the
+     *  rotation, and the thing that tells the geometry pass a rotation is what woke it. */
+    const spreadAppliedRef = useRef(spreadActive);
 
     const applyView = useCallback((scale: number) => {
       const v = clampView(scale, fitRef.current);
@@ -1053,7 +1075,12 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           const i = Math.max(0, Math.min(origins.length - 1, stop));
           const to = origins[i] * viewRef.current;
           const behavior: ScrollBehavior = instant ? "auto" : "smooth";
-          wrap.scrollTo(horizontal ? { left: to, behavior } : { top: to, behavior });
+          // The REF, not the render value — this handle is built once (see `writeScroll`), so a
+          // captured `horizontal` freezes at the axis the reader mounted with. Flip "Page turn"
+          // in the ⚙ menu and every jump that comes through here — a filmstrip thumbnail, a
+          // bookmark, the Bluetooth pedal — would scroll the wrong axis of a container that no
+          // longer overflows that way, i.e. move nothing and read as a dead tap.
+          wrap.scrollTo(horizontalRef.current ? { left: to, behavior } : { top: to, behavior });
         },
         toggleZoomAt(clientX: number, clientY: number) {
           const wrap = wrapRef.current;
@@ -1232,6 +1259,9 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       setSnapshot(null);
       originsYRef.current = [];
       lastPageInfoRef.current = null;
+      // A new page set is a new document as far as the stops are concerned, so a rotation latch
+      // that never got its settled pass must not survive into it and drag the reader somewhere.
+      rotateKeepPageRef.current = null;
       parsedRef.current = null;
       appliedBreakKeyRef.current = null; // synchronous, BEFORE the re-slice effect can read it
       // Re-seed the user's turns for THIS piece (a new URL drops the old piece's edits). Reading
@@ -1410,6 +1440,15 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         axisAppliedRef.current = horizontal;
         axisKeepPageRef.current = lastPageInfoRef.current?.current ?? null;
       }
+      // …and the same, once, for the OPEN-BOOK arrangement, which a rotation flips. Read here,
+      // at the top of the pass, for exactly the reason the axis latch is: below this line the
+      // stops are rebuilt and re-reported, and the reported page would be whatever the stale
+      // offset resolves to under the new arrangement. `rotateKeepPageRef` is dropped by the
+      // resize observer, not here — the rotation is still in progress.
+      if (spreadAppliedRef.current !== spreadActive) {
+        spreadAppliedRef.current = spreadActive;
+        rotateKeepPageRef.current ??= lastPageInfoRef.current?.current ?? null;
+      }
       relayoutOrigins();
       refit();
       // Re-applied on EVERY pass the flip triggers, not only the first: `refit` publishes a new
@@ -1423,6 +1462,14 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         axisKeepRafRef.current = requestAnimationFrame(() => {
           axisKeepPageRef.current = null;
         });
+      } else if (rotateKeepPageRef.current != null) {
+        // A ROTATION rearranges the stops for the same reason a flip does — `refit` publishes a
+        // new slot for the new viewport, and `spreadActive` flips with the orientation — but it
+        // keeps the axis, so the browser carries the old offset over as a raw pixel count and it
+        // simply names a different page in the new arrangement. Same latch, same fixed point; the
+        // resize observer owns taking it and dropping it, because a rotation's passes arrive over
+        // a couple of hundred milliseconds rather than in one commit.
+        parkOnPage(rotateKeepPageRef.current);
       }
       reportPageInfo();
       // `horizontal` is a dep for the same reason `spreadActive` is: flipping the turn axis is a
@@ -1454,23 +1501,65 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
     // Re-fit on a container size change (rotation, split-screen). Pure transform — the pages are
     // already captured, so this only re-scales; a re-report keeps the page counter honest. The
     // thumbnails are NOT rebuilt (the page SVGs never change on resize), so `onRendered` stays out.
+    //
+    // …AND KEEP THE READER'S PAGE, which a bare re-fit does not. Every stop this reader has moves
+    // when the viewport does: `refit` publishes a new `pagePitch` (one scrollport in canonical px)
+    // and a rotation also flips `spreadActive`, so the stops are re-derived at a new spacing under
+    // a new scale. WebKit has no scroll anchoring — it carries the offset across as a raw pixel
+    // count, clamped and nothing more — so that number then names whichever stop it happens to
+    // land nearest in the new arrangement, and the reader was thrown several pages away from the
+    // music the player was in the middle of. The PAGE INDEX is the one quantity both orientations
+    // agree on, so it is latched before anything re-measures and re-applied on every pass of the
+    // burst; the immersive `ScoreView` solves the same problem the same way.
     useEffect(() => {
       const wrap = wrapRef.current;
       if (!wrap || typeof ResizeObserver === "undefined") return;
       let raf = 0;
-      const ro = new ResizeObserver(() => {
+      let settle = 0;
+      // `settled` = the churn has stopped, so this pass measured the NEW orientation and the latch
+      // can be released. The rAF pass is not settled: it exists to keep the fit responsive during
+      // the spin, off metrics that on iOS may still be the previous orientation's.
+      const pass = (settled: boolean): void => {
+        refit();
+        // Park here as well as in the geometry effect: a resize that leaves the slot unchanged
+        // publishes no new `pagePitch`, so that effect never re-runs — but the fit SCALE moved
+        // underneath the same canonical origins, which is enough on its own to strand the reader
+        // between two pages.
+        if (rotateKeepPageRef.current != null) parkOnPage(rotateKeepPageRef.current);
+        if (settled) rotateKeepPageRef.current = null;
+        reportPageInfo();
+      };
+      const schedule = (): void => {
+        // LATCH THE PAGE FIRST, before any code path re-measures — `lastPageInfoRef` still holds
+        // the page the reader was actually on. Once per burst (`== null`): a rotation fires this
+        // repeatedly, and by the second call the rAF pass has already re-fitted, so re-latching
+        // would capture exactly the corrupt reading this exists to avoid.
+        if (rotateKeepPageRef.current == null) {
+          rotateKeepPageRef.current = lastPageInfoRef.current?.current ?? null;
+        }
         cancelAnimationFrame(raf);
-        raf = requestAnimationFrame(() => {
-          refit();
-          reportPageInfo();
-        });
-      });
+        window.clearTimeout(settle);
+        raf = requestAnimationFrame(() => pass(false));
+        settle = window.setTimeout(() => pass(true), ROTATE_SETTLE_MS);
+      };
+      const ro = new ResizeObserver(schedule);
       ro.observe(wrap);
+      // BACKUP TRIGGERS. On iOS WKWebView the wrap's box updates a beat after the viewport turns,
+      // so a ResizeObserver on it can fire with stale metrics or miss the rotation altogether.
+      // `orientationchange` and `visualViewport`'s own `resize` are the reliable "the device
+      // actually rotated" signals; they only decide WHEN — the fit still measures the wrap.
+      const vv = window.visualViewport;
+      window.addEventListener("orientationchange", schedule);
+      vv?.addEventListener("resize", schedule);
       return () => {
         cancelAnimationFrame(raf);
+        window.clearTimeout(settle);
+        rotateKeepPageRef.current = null; // a burst that never settled must not leak into the next
         ro.disconnect();
+        window.removeEventListener("orientationchange", schedule);
+        vv?.removeEventListener("resize", schedule);
       };
-    }, [refit, reportPageInfo]);
+    }, [refit, reportPageInfo, parkOnPage]);
 
     // Apply a pinch's scroll compensation only AFTER React re-sized the scaled layer.
     useLayoutEffect(() => {

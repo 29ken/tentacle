@@ -106,7 +106,8 @@ import { FLIP_MS } from "../library/bookFlip.ts";
 import { decoratePageWithMarks } from "../library/reader/pageMarks.ts";
 import { useReaderPrefs } from "../state/useReaderPrefs.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
-import { pageIndexAt, pageTopFor } from "../library/layout/pageAlign.ts";
+import { measuredIndexAt, measuredTopFor, pageTopFor } from "../library/layout/pageAlign.ts";
+import { trimToBudget } from "./cacheBudget.ts";
 import { readSheetFacts } from "../library/layout/scoreMeasures.ts";
 import {
   analysePublisherLayout,
@@ -139,7 +140,7 @@ import {
 } from "../library/layout/breakOverrides.ts";
 import { StampPalette, type EraserMode, type PenStyle } from "../library/annot/StampPalette.tsx";
 import type { MarkSplice } from "../library/annot/markDoc.ts";
-import type { RenderGeometry } from "../library/layout/markRender.ts";
+import { pageAtPoint, type RenderGeometry } from "../library/layout/markRender.ts";
 import type { LayoutSnapshot } from "../library/annot/anchors.ts";
 import type { Anchor, Mark, StampSymbol } from "../library/annot/types.ts";
 
@@ -406,21 +407,6 @@ interface PaginationResult {
 const NO_PAGINATION: PaginationResult = { reflowed: false, context: null, loaded: null };
 
 /** Identity of an override set, for "has the user changed the pagination since we applied it?". */
-/** Index of the value nearest `pos` — the sideways twin of `pageIndexAt`, which can assume a
- *  uniform page height but has no equivalent for measured x origins. */
-function nearestIndexBy(values: readonly number[], pos: number): number {
-  let best = 0;
-  let bestD = Infinity;
-  values.forEach((v, i) => {
-    const d = Math.abs(v - pos);
-    if (d < bestD - 1e-6) {
-      bestD = d;
-      best = i;
-    }
-  });
-  return best;
-}
-
 const breakKeyOf = (o: BreakOverrides): string => `${o.added.join(",")}|${o.removed.join(",")}`;
 
 /**
@@ -537,19 +523,33 @@ const SCORE_GROUND = "#525659";
  * already viewed renders from disk on the next app launch — the server only ever
  * parses and serves it once.
  */
-const xmlCache = new Map<string, Promise<string>>();
+/** One cached source, with its size once it has resolved — see `XML_CACHE_MAX_CHARS`. */
+interface XmlEntry {
+  text: Promise<string>;
+  /** Characters, or 0 while the fetch is still in flight (it counts against nothing yet). */
+  chars: number;
+}
+const xmlCache = new Map<string, XmlEntry>();
 const XML_CACHE_MAX = 20;
+/**
+ * …and a size budget alongside the count, because twenty entries is not a size: a big
+ * orchestral part is multi-MB of text and twenty of them is tens of MB held for the life of the
+ * process. Generous enough to keep a practice session's pieces (a typical movement is a few
+ * hundred KB), and cheap to be wrong about in the tight direction: every source has a durable
+ * Cache Storage tier under it, so an eviction here costs a disk read, not a download.
+ */
+const XML_CACHE_MAX_CHARS = 8_000_000;
 // Exported so the parallel per-page reader (`PerPageScoreView`) shares one XML cache + durable
 // tier with this one — a piece opened in either reader is fetched, persisted and pinned once.
 export function loadMusicXml(url: string): Promise<string> {
-  let pending = xmlCache.get(url);
-  if (pending) {
+  const hit = xmlCache.get(url);
+  if (hit) {
     // Refresh recency (Map preserves insertion order — oldest is first).
     xmlCache.delete(url);
-    xmlCache.set(url, pending);
-    return pending;
+    xmlCache.set(url, hit);
+    return hit.text;
   }
-  pending = (async () => {
+  const pending = (async () => {
     const persisted = await readPersistedXml(url);
     if (persisted != null) return persisted;
     // Downloaded-for-offline pieces live in a non-evicting bucket keyed by URL —
@@ -570,11 +570,17 @@ export function loadMusicXml(url: string): Promise<string> {
     return text;
   })();
   pending.catch(() => xmlCache.delete(url));
-  xmlCache.set(url, pending);
-  if (xmlCache.size > XML_CACHE_MAX) {
-    const oldest = xmlCache.keys().next().value;
-    if (oldest !== undefined) xmlCache.delete(oldest);
-  }
+  const entry: XmlEntry = { text: pending, chars: 0 };
+  xmlCache.set(url, entry);
+  // The size is only known once the body is in hand, so the budget is applied THEN — measuring
+  // the map while a multi-MB fetch is still in flight would let it through unweighed.
+  void pending
+    .then((text) => {
+      entry.chars = text.length;
+      trimToBudget(xmlCache, XML_CACHE_MAX, XML_CACHE_MAX_CHARS, (e) => e.chars);
+    })
+    .catch(() => {});
+  trimToBudget(xmlCache, XML_CACHE_MAX, XML_CACHE_MAX_CHARS, (e) => e.chars);
   return pending;
 }
 
@@ -606,13 +612,18 @@ interface RenderSnapshot {
 }
 const renderCache = new Map<string, RenderSnapshot>();
 const RENDER_CACHE_MAX = 20;
+/**
+ * …and the size budget that makes the count mean something. One entry is the markup for a WHOLE
+ * engraved score, so twenty of them is unbounded in the way that matters: the map is module
+ * scope, nothing releases it on unmount, and the sign-out purge is its only caller
+ * (`clearScoreCaches`). Sized to hold several ordinary pieces — the instant re-open this cache
+ * exists for is worth a few MB — while a browse through twenty parts evicts as it goes.
+ */
+const RENDER_CACHE_MAX_CHARS = 16_000_000;
 function cacheRender(key: string, snap: RenderSnapshot): void {
   renderCache.delete(key);
   renderCache.set(key, snap);
-  if (renderCache.size > RENDER_CACHE_MAX) {
-    const oldest = renderCache.keys().next().value;
-    if (oldest !== undefined) renderCache.delete(oldest);
-  }
+  trimToBudget(renderCache, RENDER_CACHE_MAX, RENDER_CACHE_MAX_CHARS, (s) => s.html.length);
 }
 
 /**
@@ -943,17 +954,35 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     renderRetryRef.current = null;
   }, []);
 
+  /**
+   * Why the last `osmd.render()` threw, if it did.
+   *
+   * Kept rather than reported, because one throw is not a failure — the retry below exists
+   * because a render into a container that is momentarily zero-sized (the live stage taking
+   * over) heals on the next frame. It becomes the message only once the budget is spent, which
+   * is also the only moment at which the cause is worth showing.
+   */
+  const renderErrorRef = useRef<string | null>(null);
+
   const scheduleRetry = useCallback(() => {
     const prev = renderRetryRef.current;
     const tries = (prev?.tries ?? 0) + 1;
     if (prev) cancelAnimationFrame(prev.raf);
     if (tries > RENDER_MAX_RETRIES) {
-      renderRetryRef.current = null; // gave it enough frames; keep the last good paint
+      renderRetryRef.current = null; // gave it enough frames
+      // "Keep the last good paint" is only true when there IS one — on a re-render of a score
+      // already on screen. On a first load that never drew, saying nothing leaves a blank white
+      // sheet with no spinner, no message and nothing to distinguish it from a score still
+      // loading: rotating the device re-runs the same failure and the only way out is to close
+      // the reader. Say it instead, and say the cause where OSMD gave one.
+      if (!hasRenderedContent()) {
+        setError(renderErrorRef.current ?? "nothing was drawn after several attempts");
+      }
       return;
     }
     const raf = requestAnimationFrame(() => relayoutRef.current());
     renderRetryRef.current = { raf, tries };
-  }, []);
+  }, [hasRenderedContent]);
 
   /** Commit a transform scale, clamped to the factor range around the page-fit scale. */
   const applyView = useCallback((scale: number) => {
@@ -1054,6 +1083,19 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     const seam = Math.max(PAGE_SEAM_PX, Math.round(slot - unit));
     return Math.max(0, Math.floor(seam / 2) - slotPadRef.current);
   }, []);
+  /**
+   * The measured page positions along one axis, in the layout's own (unscaled) px.
+   *
+   * Every "which page is the reader on" and "where does that page start" goes through these
+   * rather than through a page-height stride: the immersive arrangement gives each page a SLOT
+   * one scrollport long, so its pitch is page plus seam and a uniform stride drifts a seam
+   * further short with every page. See `pageAlign`'s measured pair.
+   */
+  const originsAlong = useCallback(
+    (horiz: boolean): number[] =>
+      (frozenRef.current?.pageOrigins ?? []).map((o) => (horiz ? o.x : o.y)),
+    [],
+  );
   const [spreadActive, setSpreadActive] = useState(false);
   const spreadRef = useRef(false);
   const spreadPrefRef = useRef(spreadInLandscape);
@@ -1737,14 +1779,20 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       osmd.zoom = CANONICAL_SCALE;
       osmd.render();
       ok = true;
-    } catch {
-      // a render during teardown is harmless; fall through to the blank-guard
+    } catch (err) {
+      // A render during teardown is harmless; fall through to the blank-guard. The reason is
+      // kept so that a score which never draws at all can say WHY rather than sit blank.
+      renderErrorRef.current = err instanceof Error ? err.message : String(err);
     }
     if (!ok || !hasRenderedContent()) {
       scheduleRetry();
       return;
     }
     clearRetry();
+    // It drew: whatever the earlier attempts complained about no longer applies, and the
+    // resize self-heal is entitled to a clean slate on the next one.
+    renderErrorRef.current = null;
+    setError(null);
     afterRender();
   }, [afterRender, hasRenderedContent, scheduleRetry, clearRetry]);
 
@@ -1836,15 +1884,17 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       // rAF pass has already re-fitted by the second call — re-latching would capture exactly the
       // corrupt reading this exists to avoid.
       if (preRotatePageRef.current == null) {
-        // Latch along the TURN AXIS. Sideways the pages sit in one row, so `scrollTop` is ~0 and the
-        // vertical formula would latch page 0 every time — the reader would re-home to the first
-        // page on every rotation. The measured x origins are the only truth in that arrangement.
-        preRotatePageRef.current = horizontalRef.current
-          ? nearestIndexBy(
-              (frozenRef.current?.pageOrigins ?? []).map((o) => o.x * viewRef.current),
-              wrap.scrollLeft,
-            )
-          : pageIndexAt(wrap.scrollTop, pageSizePxRef.current.height * viewRef.current);
+        // Latch along the TURN AXIS, off the MEASURED origins on both. Sideways the pages sit in
+        // one row, so `scrollTop` is ~0 and a vertical formula would latch page 0 every time.
+        // Stacked, the uniform page-height stride is equally wrong: the immersive arrangement
+        // gives every page a slot one scrollport long, so its real pitch is page + seam and the
+        // stride drifts short by a seam per page down the score.
+        const horiz = horizontalRef.current;
+        preRotatePageRef.current = measuredIndexAt(
+          originsAlong(horiz),
+          horiz ? wrap.scrollLeft : wrap.scrollTop,
+          viewRef.current,
+        );
       }
       cancelAnimationFrame(raf);
       clearTimeout(settle);
@@ -1870,7 +1920,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       window.removeEventListener("orientationchange", schedule);
       vv?.removeEventListener("resize", schedule);
     };
-  }, [refit, hasRenderedContent, clearRetry, previewOnly]);
+  }, [refit, hasRenderedContent, clearRetry, previewOnly, originsAlong]);
 
   // Snap the scroll to the nearest page top after a settled re-fit (see the resize effect's
   // `setAlignTick`). A layout effect so it runs AFTER React has resized the scaled layer to the
@@ -1881,30 +1931,24 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     if (alignTick === 0) return; // never on mount — only after a real rotation/resize settles
     const wrap = wrapRef.current;
     if (!wrap) return;
-    const pageHeightPx = pageSizePxRef.current.height * viewRef.current;
-    const pageCount = frozenRef.current?.pageOrigins.length ?? 1;
-    // The index came from BEFORE the re-fit (see `schedule`); the height is the new orientation's,
-    // read here where `viewRef` already holds the committed scale. Consuming the latch is what
-    // arms the next burst. The fallback re-derives from the current offset — correct only when no
-    // rescale preceded this tick, which is exactly the case where the latch is missing.
-    // Sideways turns keep the same intent — hold the page the reader was on across the rotation —
-    // but the uniform-height arithmetic does not apply along x, where the measured origins are the
-    // only truth (pages can carry a spread's gutter). Fall back to staying put if the page never
-    // measured, which beats jumping to an invented offset.
-    if (horizontalRef.current) {
-      const origins = frozenRef.current?.pageOrigins ?? [];
-      const idxH =
-        preRotatePageRef.current ??
-        nearestIndexBy(origins.map((o) => o.x * viewRef.current), wrap.scrollLeft);
-      preRotatePageRef.current = null;
-      const o = origins[Math.max(0, Math.min(origins.length - 1, idxH))];
-      if (o) wrap.scrollLeft = Math.max(0, o.x - slotLeadIn()) * viewRef.current;
-      return;
-    }
-    const idx = preRotatePageRef.current ?? pageIndexAt(wrap.scrollTop, pageHeightPx);
+    const horiz = horizontalRef.current;
+    const origins = originsAlong(horiz);
+    // The index came from BEFORE the re-fit (see `schedule`); the origins are the new
+    // orientation's, re-measured with `viewRef` already holding the committed scale. Consuming
+    // the latch is what arms the next burst. The fallback re-derives from the current offset —
+    // correct only when no rescale preceded this tick, which is exactly the case where the latch
+    // is missing. Both axes go through the measured origins: a page's true top carries the
+    // arrangement's seams (and, sideways, a spread's gutter), which no uniform stride can. Stay
+    // put if the page never measured, which beats jumping to an invented offset.
+    const idx =
+      preRotatePageRef.current ??
+      measuredIndexAt(origins, horiz ? wrap.scrollLeft : wrap.scrollTop, viewRef.current);
     preRotatePageRef.current = null;
-    wrap.scrollTop = pageTopFor(idx, pageHeightPx, pageCount);
-  }, [alignTick]);
+    const to = measuredTopFor(origins, idx, viewRef.current, slotLeadIn());
+    if (to === null) return;
+    if (horiz) wrap.scrollLeft = to;
+    else wrap.scrollTop = to;
+  }, [alignTick, originsAlong, slotLeadIn]);
 
   // Drop any pending render retry on unmount so it never fires against a torn-down host.
   useEffect(() => clearRetry, [clearRetry]);
@@ -2079,22 +2123,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       const r = host.getBoundingClientRect();
       const hostX = (clientX - r.left) / scale;
       const hostY = (clientY - r.top) / scale;
-      let page = 0;
-      for (let i = 0; i < g.pageOrigins.length; i++) {
-        const o = g.pageOrigins[i];
-        // Both axes: in a two-page spread the left and right page share a y-band, and a
-        // y-only test always resolved to the RIGHT page — seeking the wrong bar for every
-        // tap on the left one.
-        if (
-          o &&
-          hostX >= o.x &&
-          hostX <= o.x + g.pageSizePx.width &&
-          hostY >= o.y &&
-          hostY <= o.y + g.pageSizePx.height
-        ) {
-          page = i;
-        }
-      }
+      // Both axes: in a two-page spread the left and right page share a y-band, and a y-only
+      // test always resolved to the RIGHT page — seeking the wrong bar for every tap on the
+      // left one. A point in NO page's box is a point in the seam between them (every
+      // arrangement puts real space there), and it used to fall back to page 0: a cursor drag
+      // that strayed off the bottom of page 6 seeked to a bar on page 1 and, on release,
+      // restarted playback from the top of the piece. There is no beat there to find.
+      const page = pageAtPoint({ x: hostX, y: hostY }, g);
+      if (page === null) return null;
       const origin = g.pageOrigins[page] ?? { x: 0, y: 0 };
       // Feed de-scaled, page-local coordinates back through the same host rect the helper
       // measures against, so its `(client - rect.left) / unit` arrives at page-local units.
