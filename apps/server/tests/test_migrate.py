@@ -1,6 +1,8 @@
 """The numbered-SQL migration runner: empty DB → up applies every migration, re-run
 is a no-op, and 0001 actually materialises the multi-section schema. Needs
 TENTACLE_TEST_PG (the pg_db fixture skips without it, like the other DB-backed tests)."""
+import pathlib
+
 import psycopg
 
 from app import migrate
@@ -48,16 +50,50 @@ def test_up_applies_then_noop(pg_db, monkeypatch):
 
 def test_stamp_adopts_without_running(pg_db, monkeypatch):
     # A DB that already has the schema (prod, built by the app's auto-init): stamp marks
-    # the migrations applied WITHOUT running their CREATE TABLEs, which would collide.
+    # the named migrations applied WITHOUT running their CREATE TABLEs, which would collide.
     monkeypatch.setenv("DATABASE_URL", pg_db)
     from app.community import db as community_db
 
     community_db.connect().close()  # build the schema the way boot does
 
-    migrate.main(["stamp"])
+    migrate.main(["stamp", *(f"{name}.sql" for name in _expected())])
     assert _versions(pg_db) == _expected()
     migrate.main(["up"])  # no-op, no collision
     assert _versions(pg_db) == _expected()
+
+
+def test_bare_stamp_is_refused(monkeypatch):
+    """`stamp` with no filenames must not adopt the whole backlog.
+
+    The recipe the deploy queue points at used to be a bare `stamp`, written when 0001
+    was the only file. Against today's backlog it records every pending file as applied
+    without running it — and `migrate status`, which is the probe a deploy is ticked off
+    against, then reports a fully migrated database whose later DDL never ran. Refusing
+    needs no DB, so this must fail before it ever dials one.
+    """
+    import pytest
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://nobody@127.0.0.1:1/never-dialled")
+    with pytest.raises(SystemExit) as exc:
+        migrate.main(["stamp"])
+    assert "stamp" in str(exc.value)
+
+
+def test_the_docs_never_hand_out_a_bare_stamp():
+    """No runbook may print `migrate stamp` without the files to stamp.
+
+    The runner refusing the bare form is only half of it: the collaborator copies the
+    command out of a document, and a stale recipe there is what turns a green `status`
+    into false evidence. Both documents that carry the command are checked, because both
+    were written when 0001 was the only migration on disk.
+    """
+    import re
+
+    root = pathlib.Path(__file__).resolve().parents[1]
+    for doc in (root / "migrations" / "README.md", root / "PENDING_DEPLOYS.md"):
+        text = doc.read_text()
+        for line in re.findall(r"migrate stamp[^\n]*", text):
+            assert re.match(r"migrate stamp +[0-9]{4}_", line), f"{doc.name}: {line!r}"
 
 def _build_schema_like_boot():
     """Every Postgres-backed store's init_db, the way a live boot builds them.
@@ -156,3 +192,60 @@ def test_up_builds_everything_boot_builds(pg_db, monkeypatch):
 
     assert booted - migrated == set(), "init_db builds tables no migration creates"
     assert booted_cols - migrated_cols == set(), "init_db builds columns no migration creates"
+
+
+# Foreign keys to users(id), and the indexes that make deleting a user cheap.
+_USER_FKS = """
+SELECT c.conrelid::regclass::text,
+       (SELECT array_agg(a.attname ORDER BY k.ord)
+          FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord)
+          JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum)
+FROM pg_constraint c
+WHERE c.contype = 'f' AND c.confrelid = 'public.users'::regclass
+"""
+_INDEXES = """
+SELECT (SELECT array_agg(a.attname ORDER BY k.ord)
+          FROM unnest(i.indkey::int[]) WITH ORDINALITY AS k(attnum, ord)
+          JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum)
+FROM pg_index i
+WHERE i.indrelid = %s::regclass AND i.indpred IS NULL
+"""
+
+
+def _unindexed_user_fks(dsn):
+    """Referencing columns whose foreign key to users(id) has no index leading with them.
+
+    Partial indexes are excluded (indpred IS NULL): a constraint check cannot use one,
+    which is how device_tokens' `WHERE enabled = 1` index left the disabled rows -- the
+    ones a long-lived account accumulates -- to a sequential scan.
+    """
+    missing = []
+    with psycopg.connect(dsn, autocommit=True) as c:
+        for table, cols in c.execute(_USER_FKS).fetchall():
+            usable = [
+                idx for (idx,) in c.execute(_INDEXES, (table,)).fetchall()
+                if idx and idx[: len(cols)] == cols
+            ]
+            if not usable:
+                missing.append(f"{table}({', '.join(cols)})")
+    return sorted(missing)
+
+
+def test_deleting_a_user_never_sequential_scans(pg_db, monkeypatch):
+    """Every FK pointing at users(id) must have an index Postgres can enforce it with.
+
+    `DELETE /me` ends in one `DELETE FROM users`, and Postgres then checks each
+    referencing constraint. Unindexed, that is a sequential scan per table while the
+    request holds one of six pooled connections -- so erasure gets slower with every row
+    the app ever wrote, and takes the pool with it. Asserted against BOTH builders,
+    because a database built from migrations alone and one built by the app's boot-time
+    auto-init are both real (a restore rehearsal is the first, production is the second).
+    """
+    monkeypatch.setenv("DATABASE_URL", pg_db)
+
+    migrate.main(["up"])
+    assert _unindexed_user_fks(pg_db) == []
+
+    _wipe(pg_db)
+    _build_schema_like_boot()
+    assert _unindexed_user_fks(pg_db) == []

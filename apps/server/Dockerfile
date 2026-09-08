@@ -16,8 +16,30 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 # Install Python deps first so the (slow, heavy) layer is cached across rebuilds.
+# --only-binary=:all: makes requirements.txt's promise enforceable. Its header says the
+# set "cannot fall back to a source build"; that was a property of one afternoon's
+# resolution, not of the install, because transitive versions still float inside their
+# parents' ranges. A release that publishes an sdist hours before its wheel (llvmlite is
+# the classic) would otherwise be COMPILED here — in an image with no toolchain
+# (python:3.11-slim plus three runtime libs) — and the failure arrives as a confusing
+# build error at the moment someone is trying to ship. With the flag, pip names the
+# package that has no wheel and stops.
 COPY requirements.txt ./
-RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir --only-binary=:all: -r requirements.txt
+
+# Run as a non-root uid. ffmpeg decodes anonymous /analyze uploads in this container and
+# is a recurring source of memory-corruption bugs; as uid 0 on a writable image, code
+# that got out of the decoder could rewrite /app's own source and survive every later
+# request for the life of the task. As `app`, /app is not writable, so a compromise ends
+# with the request. It does not hide the environment — DATABASE_URL and the provider keys
+# are readable by any uid in the container — so this bounds persistence, not disclosure.
+# uid 10001 with a home of its own: music21, matplotlib and numba all want somewhere to
+# write on first use, and a read-only HOME turns that into a boot failure.
+RUN useradd --create-home --uid 10001 app
+ENV HOME=/home/app \
+    MPLCONFIGDIR=/tmp/matplotlib \
+    NUMBA_CACHE_DIR=/tmp/numba
 
 # App source (heavy/local dirs excluded via .dockerignore).
 COPY . .
@@ -26,8 +48,16 @@ COPY . .
 # `python -m app.library.curate`) to ./seed_catalog.db before the build; TENTACLE_LIBRARY_DB
 # points the app at it. Baked in so /library search works without the 4.2 GB corpus on
 # the server (the full 66 MB catalog is git/docker-ignored; un-ignored via !seed_catalog.db).
-COPY seed_catalog.db /app/seed_catalog.db
-ENV TENTACLE_LIBRARY_DB=/app/seed_catalog.db
+#
+# It lives OUTSIDE /app, in the one directory the app user owns, because the two things
+# that write at runtime both write here: SQLite opens the catalog in WAL mode and needs
+# to create its -wal/-shm sidecars beside it, and the First Songs seed materialises its
+# MusicXML into the source root on boot (app/library/first_songs.py). Both honour these
+# env vars, so /app itself stays read-only to the process serving requests.
+COPY seed_catalog.db /srv/tentacle/seed_catalog.db
+ENV TENTACLE_LIBRARY_DB=/srv/tentacle/seed_catalog.db \
+    TENTACLE_LIB_FIRSTSONGS_ROOT=/srv/tentacle/firstsongs
+RUN chown -R app:app /srv/tentacle
 
 # Pin the math libraries to ONE thread each. The task has 0.5 vCPU, but numpy/librosa's
 # BLAS/OpenMP backends size their pools from the HOST's core count — so a single /analyze
@@ -49,6 +79,7 @@ ENV OMP_NUM_THREADS=1 \
 ARG GIT_SHA=unknown
 ENV TENTACLE_GIT_SHA=$GIT_SHA
 
+USER app
 EXPOSE 8000
 # --proxy-headers: honour X-Forwarded-Proto/For from the upstream TLS terminator
 #   (so the app knows requests arrived over https).

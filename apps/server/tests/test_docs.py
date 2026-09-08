@@ -251,10 +251,18 @@ def test_the_env_files_that_are_tracked_on_purpose_still_are():
 
 def test_the_image_build_context_refuses_the_same_shapes():
     """apps/server is COPY . . into the image that is pushed to ECR, so a key left here
-    rides into production even if git never sees it."""
+    rides into production even if git never sees it.
+
+    The `**/` prefix is the load-bearing part and not decoration: .dockerignore matches
+    each pattern against the whole context-relative path with Go's filepath.Match, where
+    `**` is the only construct that crosses a `/`. A bare `*.pem` therefore covers the
+    context ROOT only, and a key dropped in a subdirectory — the likelier accident, and
+    one git never reports because it is ignored — ships. test_deploy_artifacts.py runs
+    those semantics over real paths; this list is the shapes that must be in there.
+    """
     patterns = {line.strip() for line in read("apps/server/.dockerignore").splitlines()}
     for pattern in ("*.pem", "*.p8", "*.key", "AuthKey_*", "*-adminsdk-*.json", ".env.*"):
-        assert pattern in patterns, f".dockerignore does not exclude {pattern}"
+        assert f"**/{pattern}" in patterns, f".dockerignore does not exclude **/{pattern}"
 
 
 # ── Endpoints that no longer exist ────────────────────────────────────────────

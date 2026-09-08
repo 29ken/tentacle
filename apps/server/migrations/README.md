@@ -6,8 +6,15 @@ order, tracked in a `schema_migrations` table. Runner: [`app/migrate.py`](../app
 ```bash
 DATABASE_URL=postgres://…  python -m app.migrate          # apply pending
 DATABASE_URL=postgres://…  python -m app.migrate status   # [x] applied / [ ] pending
-DATABASE_URL=postgres://…  python -m app.migrate stamp    # mark pending applied WITHOUT running
+DATABASE_URL=postgres://…  python -m app.migrate stamp 0001_initial.sql   # mark THOSE
+                                                          # files applied WITHOUT running
 ```
+
+`stamp` takes the filenames and the runner refuses a bare one. Stamping everything
+pending is almost always wrong: a live database has the baseline's schema and *not* the
+later files' DDL, so a blanket stamp records real work as done and `status` — the probe
+[`PENDING_DEPLOYS.md`](../PENDING_DEPLOYS.md) ticks deploys off against — then reads
+green for DDL that never ran.
 
 Each file runs once, in its own transaction. Re-running is a no-op. A session advisory
 lock stops two migrators racing during a rolling deploy.
@@ -21,14 +28,21 @@ source of truth going forward; the auto-init stays as a safety net.
 
 ## Adopting on the live DB (one-time)
 
-Aurora already has this schema (built by the auto-init). Don't run `up` there — its plain
-`CREATE TABLE`s would collide. Instead **stamp** it once so future `0002+` apply cleanly:
+Aurora already has this schema (built by the auto-init). Don't run `up` for the baseline
+there — its plain `CREATE TABLE`s would collide. Instead **stamp the baseline by name**,
+then `up` the rest for real:
 
 ```bash
-DATABASE_URL="$(aws ssm get-parameter --name /tentacle/database-url --with-decryption \
-  --query Parameter.Value --output text --profile tentacle)" \
-  python -m app.migrate stamp
+DSN="$(aws ssm get-parameter --name /tentacle/database-url --with-decryption \
+  --query Parameter.Value --output text --profile tentacle)"
+DATABASE_URL="$DSN" python -m app.migrate stamp 0001_initial.sql   # the baseline ONLY
+DATABASE_URL="$DSN" python -m app.migrate status                   # 0002+ still pending
+DATABASE_URL="$DSN" python -m app.migrate up                       # …now run them
 ```
+
+Only `0001_initial.sql` is a dump of what the auto-init already built. Everything after it
+is DDL the live database has never seen unless `up` ran it, and stamping it is how a
+column ends up missing on a database that reports itself fully migrated.
 
 ## How `0001_initial.sql` was generated
 

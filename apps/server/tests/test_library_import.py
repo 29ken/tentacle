@@ -303,10 +303,10 @@ def test_a_reimport_of_the_same_file_is_deduped(client):
 
 def test_user_store_does_not_hijack_the_catalog_db_var(monkeypatch):
     """TENTACLE_LIBRARY_DB is the SQLite CATALOG path (Dockerfile sets it to
-    /app/seed_catalog.db). The user-score store must NOT read it.
+    /srv/tentacle/seed_catalog.db). The user-score store must NOT read it.
 
-    It did, briefly. In prod that meant handing "/app/seed_catalog.db" to psycopg as
-    a DSN on every import; in tests it meant handing a postgres:// URL to sqlite3,
+    It did, briefly. In prod that meant handing that file path to psycopg as a DSN
+    on every import; in tests it meant handing a postgres:// URL to sqlite3,
     which cheerfully created a directory called `postgresql:` on disk. Two different
     databases, one env var.
     """

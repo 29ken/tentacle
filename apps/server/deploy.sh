@@ -37,12 +37,54 @@ fi
 # app.library.curate builds _library/library_curated.db (kept local, like the corpus);
 # copy it into the context (dereferences the _library symlink, which points outside it)
 # so the image can COPY it. It powers /library search on the server — without it, empty.
-if [ ! -f _library/library_curated.db ]; then
-  echo "FATAL: _library/library_curated.db missing — build it first with:"
-  echo "       ./.venv/bin/python -m app.library.curate"
+#
+# This file is the one deploy input that is not in git: it is derived from the local PDMX
+# corpus (gigabytes of scores plus a 200 MB metadata CSV), so only a machine that has the corpus can build it, and the person who
+# deploys is not necessarily that machine. Hence three ways in, in order: an explicit
+# path, the local build, and — because a library catalog must never be what stands
+# between a security fix and production — a deliberate, loud, empty one.
+CATALOG="${TENTACLE_SEED_CATALOG:-_library/library_curated.db}"
+if [ -f "$CATALOG" ]; then
+  cp -f "$CATALOG" seed_catalog.db
+elif [ "${TENTACLE_DEPLOY_WITHOUT_LIBRARY:-0}" = "1" ]; then
+  echo "==> WARNING: no curated catalog at $CATALOG — building with an EMPTY one."
+  echo "    /library search will return nothing on the deployed server until a build"
+  echo "    carries a real catalog. Everything else is unaffected."
+  rm -f seed_catalog.db seed_catalog.db-wal seed_catalog.db-shm
+  python3 -c "import sys; sys.path.insert(0, '.'); from app.library import catalog; catalog.connect('seed_catalog.db').close()"
+  rm -f seed_catalog.db-wal seed_catalog.db-shm
+else
+  echo "FATAL: no library catalog at $CATALOG."
+  echo "       It is built from the local PDMX corpus and is not in git, so a clone"
+  echo "       does not have one. Pick one:"
+  echo "         * you have the corpus:  ./.venv/bin/python -m app.library.curate"
+  echo "         * someone sent you the file:  TENTACLE_SEED_CATALOG=/path/to/it ./deploy.sh"
+  echo "         * you need to ship NOW and can live without /library search:"
+  echo "               TENTACLE_DEPLOY_WITHOUT_LIBRARY=1 ./deploy.sh"
   exit 1
 fi
-cp -f _library/library_curated.db seed_catalog.db
+
+# And it has to be a catalog, not just a file at that path. The check used to be
+# existence only, so an empty or truncated file passed and produced an image whose
+# /library search silently returns nothing — a failure with no error anywhere.
+ROWS="$(python3 -c "
+import sqlite3, sys
+try:
+    print(sqlite3.connect('seed_catalog.db').execute('select count(*) from scores').fetchone()[0])
+except Exception as e:
+    print('unreadable:', e, file=sys.stderr); print(-1)
+")"
+if [ "$ROWS" -lt 0 ]; then
+  echo "FATAL: seed_catalog.db is not a readable library catalog."
+  exit 1
+fi
+if [ "$ROWS" -eq 0 ] && [ "${TENTACLE_DEPLOY_WITHOUT_LIBRARY:-0}" != "1" ]; then
+  echo "FATAL: $CATALOG holds 0 scores — /library search would be empty on the server."
+  echo "       Rebuild it (./.venv/bin/python -m app.library.curate), or deploy without"
+  echo "       a library deliberately: TENTACLE_DEPLOY_WITHOUT_LIBRARY=1 ./deploy.sh"
+  exit 1
+fi
+echo "==> library catalog: $ROWS scores"
 
 # --- provenance: the stamp has to describe what is actually in the image ---
 # /health reports this sha and PENDING_DEPLOYS.md derives "what's not live yet" from
@@ -56,6 +98,10 @@ cp -f _library/library_curated.db seed_catalog.db
 if [ -n "$(git status --porcelain -- .)" ]; then
   echo "==> WARNING: apps/server is not clean — these go into the image:"
   git status --porcelain -- . | sed 's/^/      /'
+  echo "    The stamp becomes <sha>-dirty. That is not a valid git rev, so the pending"
+  echo "    list is computed from \${sha%-dirty} and is only a LOWER bound — copy the"
+  echo "    list above into the PENDING_DEPLOYS.md entry you tick off, because nothing"
+  echo "    else records what this image carried on top of the commit."
   DIRTY="-dirty"
 else
   DIRTY=""

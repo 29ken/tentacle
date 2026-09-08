@@ -22,7 +22,12 @@ Notes that save you a bad afternoon:
   code pointed at a bucket or table that doesn't exist yet degrades or 500s.
 - On a DB that predates the migration runner, `migrate status` may list early
   migrations as pending even though the schema exists — see
-  `migrations/README.md` ("Adopting on the live DB"): `stamp` once, then `up`.
+  `migrations/README.md` ("Adopting on the live DB"): stamp the **baseline by name**
+  (`python -m app.migrate stamp 0001_initial.sql`), then `up`. Only `0001` is a dump of
+  what the auto-init already built; stamping the rest marks DDL applied without running
+  it, and `status` — which is the *Confirm* probe half this queue is ticked off with —
+  then reads green for a schema that never got it. The runner refuses a bare `stamp`
+  for that reason.
 
 ## Seeing what's pending (don't trust this file blindly)
 
@@ -38,6 +43,20 @@ That log **is** the pending list — plus any stack-parameter values (like the
 lessons allowlist) that never show up as commits. If `sha` reads `"unknown"`,
 the server predates the stamp (added 2026-08-21) and the checklist below is the
 best record; the first stamped deploy fixes that permanently.
+
+If `sha` ends in **`-dirty`**, the image was built from a tree with uncommitted or
+untracked files in `apps/server` — `deploy.sh` says so loudly at build time and stamps
+the suffix so it can never be mistaken for a clean commit. `<sha>-dirty` is not a valid
+git rev, so strip it and treat the answer as a **lower bound** on what is pending:
+
+```bash
+sha=$(curl -s https://api.jointentacle.com/v1/health | sed -n 's/.*"sha":"\([^"]*\)".*/\1/p')
+git log --oneline "${sha%-dirty}"..origin/main -- apps/server infra/aws
+```
+
+The live image also holds whatever that build's working tree carried on top, and the
+only record of what that was is the list `deploy.sh` printed — so whoever deploys dirty
+writes it into the entry they tick off here.
 
 ## Queue (re-derived 2026-09-05 against live sha `000fa470`)
 
@@ -86,6 +105,77 @@ it can actually decide:
       formula, so a runner provisioned before this needs `brew install ffmpeg` or a
       re-run of that script. *Verify:* nothing on the live API changes; `GET
       /v1/health` sha may stay where it is.
+- [ ] **Audit 2026-09-07: the deploy path itself (branch `infra`).** One migration,
+      one image roll, three stack updates. The stack updates are independent of the
+      image and none of them changes what the running task does today.
+      - **MIGRATION `0013_user_fk_indexes.sql`** — indexes for the fourteen foreign
+        keys that point at `users(id)`. `DELETE /me` ends in one `DELETE FROM users`
+        and Postgres then enforces every referencing constraint; with no index leading
+        with the referencing column that is a sequential scan per table, while the
+        request holds one of six pooled connections. Also replaces the partial
+        `idx_device_tokens_user` (`WHERE enabled = 1`) with a plain one, because a
+        partial index cannot serve a constraint check. Index builds only — no table
+        rewrite, no lock worth planning around at present sizes. The auto-init creates
+        the same indexes, so the image roll would do it too; running the migration is
+        how `migrate status` stays truthful. **Verify:** `migrate status` lists `0013`
+        as applied, and `\d+ likes` shows `idx_likes_user`.
+      - **IMAGE:** the api container now runs as a non-root uid (10001) and the library
+        catalog moves out of `/app` to `/srv/tentacle`, which is the only directory that
+        user owns — SQLite writes the catalog's WAL sidecars beside it and the First
+        Songs seed materialises MusicXML into it, and those were the only reasons the
+        source tree had to be writable. `TENTACLE_LIBRARY_DB` and
+        `TENTACLE_LIB_FIRSTSONGS_ROOT` are set in the image, so nothing outside it
+        changes. **Verify:** after the roll, `GET /v1/library/search?q=bach` returns
+        results (the catalog is readable and writable from the new uid), and the log has
+        no "first songs seed failed".
+      - **IMAGE:** the per-IP limiter expires each key against the window it was
+        recorded with rather than the caller's, so a 60 s library burst can no longer
+        sweep away a live 3600 s `/analyze` counter. **Verify:** nothing visible; it
+        only matters above 10,000 concurrent limiter keys.
+      - The migration runner's `stamp` subcommand now REQUIRES the files to stamp and
+        refuses a bare invocation, and `migrations/README.md` + the note near the top of
+        this file give the baseline-by-name recipe. Bare, it recorded all twelve pending
+        files as applied without running them, and `status` — which several *Confirm*
+        lines here rely on — then read green for DDL that never ran. **Verify:** nothing
+        on the server; the runner exits with usage when given no files to stamp.
+      - `deploy.sh` no longer hard-fails when `_library/library_curated.db` is absent.
+        That file is built from the local PDMX corpus — gigabytes of scores — and is in
+        no repo, so a deployer
+        without the corpus had no documented way forward at all. Now: `TENTACLE_SEED_CATALOG=/path`
+        for a file you were sent, or `TENTACLE_DEPLOY_WITHOUT_LIBRARY=1` to ship with an
+        empty catalog (`/library` search returns nothing until the next build carries a
+        real one — nothing else is affected). It also checks the catalog holds scores;
+        the old check was existence only, so an empty file produced a server whose
+        library search silently returned nothing. DEPLOY.md has the table.
+      - **STACK `tentacle-ecs`:** gains `AnalyticsDbSecurityGroupId` and, when it is set,
+        a second ingress rule opening the analytics Aurora to this task. Nothing to pass
+        today (analytics still rides the shared DSN) — this is the step the repoint
+        checklist was missing, and doing that repoint without it would have pointed a
+        SYNC dependency at an unreachable host, parking a thread of the shared pool per
+        request until the 90 s pool timeout. `DbSecurityGroupId` also gains an
+        `AllowedPattern` and may now be left EMPTY to import the id from the database
+        stack instead (see below); passing it as you do today keeps working unchanged.
+        The analytics DSN's ARN is pre-listed in the execution role so the repoint is one
+        template edit. **Verify:** `aws cloudformation describe-stacks` shows the new
+        parameters, and `GET /v1/health` still 200.
+      - **STACK `tentacle-db`:** exports its security-group id as
+        `tentacle-db-DbSecurityGroupId`. Deploy this BEFORE any ecs deploy that leaves
+        `DbSecurityGroupId` empty. Output-only; nothing about the database changes.
+        **Verify:** `aws cloudformation list-exports` includes that name.
+      - **STACK `tentacle-ecr`:** the lifecycle rule was "keep the last 2 images,
+        tagStatus any", which expired the commit-sha tag `deploy.sh` pushes after two
+        further deploys — leaving the rollback it exists for good for about a day. Now:
+        untagged layers expire after a day, and the last five tagged builds are kept
+        (~14¢/month each). **Verify:** `aws ecr describe-images --repository-name
+        tentacle-api` still lists the current image after the next two deploys.
+      - **NOT deployable yet — `infra/aws/db-analytics.yaml`** (still staged, see its
+        entry below) now resolves its master password from
+        `/tentacle/analytics-db-password` rather than sharing `/tentacle/db-password`
+        with the main cluster. `/v1/analytics/events` is the only unauthenticated write
+        endpoint, so its DSN is the likelier of the two to end up somewhere it should
+        not be, and one shared credential made that a master credential on the database
+        of accounts, emails and rosters as well. **Create that SecureString before ever
+        deploying this stack**, or it fails at resolve time. **Verify:** n/a until then.
 - [ ] **Audit 2026-09-07: four server fixes + one stack change.** All ride one API
       image roll except the last, which is a stack update and changes who can reach
       the database — read that one before running it.

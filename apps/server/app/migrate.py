@@ -4,10 +4,11 @@ No ORM here, so no Alembic — just ordered ``NNNN_name.sql`` files under
 ``apps/server/migrations/`` and a ``schema_migrations`` bookkeeping table. Each file
 is applied once, in filename order, inside its own transaction. Re-running is a no-op.
 
-    python -m app.migrate            # apply every pending migration
-    python -m app.migrate status     # show applied / pending
-    python -m app.migrate stamp      # mark all pending as applied WITHOUT running them
-                                     # (adopt migrations on a DB that already has the schema)
+    python -m app.migrate                       # apply every pending migration
+    python -m app.migrate status                # show applied / pending
+    python -m app.migrate stamp 0001_initial    # mark THOSE files applied WITHOUT
+                                                # running them (adopt a baseline the DB
+                                                # already has). Files are required.
 
 DSN comes from ``DATABASE_URL`` (same resolution as the app). ``0001_initial.sql`` is a
 pg_dump of the current live schema, so `up` on an empty DB reproduces production exactly.
@@ -99,11 +100,25 @@ def main(argv: list[str]) -> None:
     if cmd == "up":
         _run()
     elif cmd == "stamp":
-        _run(stamp_only=True, only=argv[1:] or None)
+        # Files are REQUIRED. A bare `stamp` used to mean "every pending file", which is
+        # the wrong answer to the only question anyone asks it: a live database has the
+        # baseline's schema and NOT the later files' DDL, so a blanket stamp records
+        # real pending work as done and `status` — the probe the deploy queue is ticked
+        # off against — reads green for DDL that never ran. Name what the database
+        # already has; `up` is what applies the rest.
+        if not argv[1:]:
+            sys.exit(
+                "stamp needs the migration files to mark, e.g.:\n"
+                "    python -m app.migrate stamp 0001_initial.sql\n"
+                "Stamping every pending file records DDL as applied without running it.\n"
+                "Run `status` to see what is pending, stamp only what the database\n"
+                "already has, then `up`."
+            )
+        _run(stamp_only=True, only=argv[1:])
     elif cmd == "status":
         _status()
     else:
-        sys.exit(f"usage: python -m app.migrate [up|status|stamp [file...]]; got {cmd!r}")
+        sys.exit(f"usage: python -m app.migrate [up|status|stamp <file>...]; got {cmd!r}")
 
 
 if __name__ == "__main__":

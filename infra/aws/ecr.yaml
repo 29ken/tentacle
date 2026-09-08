@@ -1,8 +1,9 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >
   Tentacle container registry: a private ECR repo for the API image, with
-  scan-on-push and a "keep only the last 2 images" cleanup rule so storage
-  stays flat (~$0.10/GB-mo; the image is ~1.4 GB, so a few pennies/month).
+  scan-on-push and a cleanup rule that keeps the last few builds so there is
+  always something to roll back to (~$0.10/GB-mo; the image is ~1.4 GB, so
+  five builds is well under a dollar a month).
 
 Resources:
   ApiRepo:
@@ -12,17 +13,35 @@ Resources:
       ImageScanningConfiguration:
         ScanOnPush: true            # free vulnerability scan of every pushed image
       ImageTagMutability: MUTABLE   # allows reusing the ':latest' tag across pushes
+      # deploy.sh pushes each build under its commit sha as well as :latest, and the
+      # sha tag is the only thing a rollback can name — the task definition pins
+      # :latest, which by then means the bad build. "Keep the last 2, tagStatus any"
+      # threw that away after two more deploys, so the way back existed for about a
+      # day. Five keeps a real rollback window; raise the number if a bad build ever
+      # needs to be found further back than that (about 14 cents a month per build).
       LifecyclePolicy:
         LifecyclePolicyText: |
           {
             "rules": [
               {
                 "rulePriority": 1,
-                "description": "keep only the last 2 images",
+                "description": "expire untagged images after a day",
                 "selection": {
-                  "tagStatus": "any",
+                  "tagStatus": "untagged",
+                  "countType": "sinceImagePushed",
+                  "countUnit": "days",
+                  "countNumber": 1
+                },
+                "action": { "type": "expire" }
+              },
+              {
+                "rulePriority": 2,
+                "description": "keep the last 5 tagged builds (rollback window)",
+                "selection": {
+                  "tagStatus": "tagged",
+                  "tagPatternList": ["*"],
                   "countType": "imageCountMoreThan",
-                  "countNumber": 2
+                  "countNumber": 5
                 },
                 "action": { "type": "expire" }
               }

@@ -54,6 +54,25 @@ cd apps/server && ./deploy.sh
 Builds the arm64 image → pushes to ECR → rolls the Fargate service (zero-downtime).
 It auto-starts Docker and runs `aws sso login` if the session has expired.
 
+### The one input that is not in git: the library catalog
+
+The image bakes `seed_catalog.db`, the curated sheet-music index `/library` search
+reads. It is built from the local PDMX corpus (gigabytes of scores plus a 200 MB metadata CSV), so it is **not** in the repo and a
+fresh clone does not have one — including, today, the machine the corpus lives on,
+where it has to be rebuilt after each corpus refresh. `deploy.sh` takes it three ways:
+
+| You have | Do this |
+|---|---|
+| the PDMX corpus (`_library/pdmx/PDMX.csv` + `_library/library.db`) | `./.venv/bin/python -m app.library.curate` — writes `_library/library_curated.db` (~5 MB), which `deploy.sh` finds on its own |
+| the built file, sent to you by someone who has the corpus | `TENTACLE_SEED_CATALOG=/path/to/library_curated.db ./deploy.sh` |
+| neither, and something has to ship now | `TENTACLE_DEPLOY_WITHOUT_LIBRARY=1 ./deploy.sh` — builds with an EMPTY catalog: `/library` search returns nothing until the next build carries a real one, and nothing else is affected |
+
+The third row exists because the queue in `PENDING_DEPLOYS.md` regularly holds security
+and privacy fixes, and a missing dataset must never be the reason one of those waits.
+`deploy.sh` also checks the catalog it found actually holds scores — an empty or
+truncated file used to pass and produce a server whose library search silently
+returned nothing.
+
 ## Environment (set on the ECS task in `infra/aws/ecs.yaml`)
 
 | Var | Purpose | Where set |
@@ -114,7 +133,7 @@ to discover the knob exists. Defaults are the values in code today.
 | `TENTACLE_MAX_SCAN_TOTAL_BYTES` | ceiling on one account's scans in total | 2 GB |
 | `TENTACLE_SCAN_PREFIX` | key prefix for scans in `TENTACLE_SCAN_BUCKET` | `user-scans` |
 | `AWS_REGION` | region for the S3 scan store | `us-east-1` |
-| `TENTACLE_LIBRARY_DB` | path to the local library catalog database | — |
+| `TENTACLE_LIBRARY_DB` | path to the local library catalog database (the image sets it to `/srv/tentacle/seed_catalog.db` — outside `/app`, because the api container runs as a non-root user that owns nothing in the source tree and SQLite writes the catalog's WAL sidecars beside it) | Dockerfile |
 | `TENTACLE_PDMX_ROOT` / `TENTACLE_THESESSION_ROOT` | local corpus roots for those two providers | — |
 | `TENTACLE_SCORES_CDN` | CDN origin to serve score files from | — |
 | `TENTACLE_LIBRARY_MAX_PER_HOUR` / `_BURST_PER_MIN` | budget for unauthenticated library reads | see `app/ratelimit.py` |

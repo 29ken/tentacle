@@ -8,6 +8,7 @@ come back as 400s with a usable message — never a 500 echoing internals.
 
 import io
 import threading
+import time
 
 from fastapi.testclient import TestClient
 
@@ -134,6 +135,37 @@ def test_rate_limiter_table_stays_bounded(monkeypatch):
     for i in range(500):
         ratelimit.record(f"ip:{i}", 3600.0)
     assert len(ratelimit._hits) <= 50, len(ratelimit._hits)
+
+
+def test_sweep_expires_each_key_against_its_own_window(monkeypatch):
+    """A short-window key's sweep must not expire a long-window key that is still live.
+
+    One table holds every budget's counters, and the sweep runs on whichever route
+    recorded last. A library request carries the 60 s burst window; the /analyze
+    ceiling is 3600 s. Judging every key against the caller's window hands an attacker
+    their hourly analysis budget back once a minute — burst 60 analyses, idle a minute
+    while spraying the library, and the counter the ceiling lives in is gone.
+    """
+    monkeypatch.setattr(ratelimit, "MAX_KEYS", 10)
+    ratelimit.reset()
+
+    ratelimit.record("analyze:1.2.3.4", 3600.0)
+    stale = [f"library-burst:stale{i}" for i in range(5)]
+    for key in stale:
+        ratelimit.record(key, 60.0)
+
+    # Age those six by 100 s: past the 60 s burst window, nowhere near the hourly one.
+    old = time.monotonic() - 100
+    for key in ["analyze:1.2.3.4", *stale]:
+        ratelimit._hits[key] = [old]
+
+    # Enough fresh burst keys to push the table over MAX_KEYS, so the sweep runs — with
+    # the 60 s window, because that is what the library route records with.
+    for i in range(6):
+        ratelimit.record(f"library-burst:fresh{i}", 60.0)
+
+    assert "analyze:1.2.3.4" in ratelimit._hits, "the hourly counter was swept early"
+    assert not [k for k in ratelimit._hits if k in stale], "the burst keys should be gone"
 
 
 # A minimal well-formed single-note score, enough to reach the parse (so the guard,
