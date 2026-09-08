@@ -54,7 +54,7 @@ numpy==2.4.6                 # array ops for the scoring/compare pipelines
 # taken to its conclusion — an image rebuild could otherwise resolve to an SDK that
 # handles a truncated/thinking response differently.
 google-genai==2.22.0      # /lessons/process summary via Gemini (default when GEMINI_API_KEY set)
-anthropic==0.109.2        # …or via Claude (when ANTHROPIC_API_KEY set); self-disables without a key
+anthropic==1.4.0        # …or via Claude (when ANTHROPIC_API_KEY set); self-disables without a key
 
 # Push notifications (APNs). Both are OPTIONAL and probed at runtime — without
 # them app/community/push.py reports is_configured() False and every send is a
