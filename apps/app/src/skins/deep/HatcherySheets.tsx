@@ -47,8 +47,10 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
   const closeRef = useRef<HTMLButtonElement | null>(null);
   // Opened over the door, which is itself a dialog: focus starts on the way out,
   // and Tab stays on the paper rather than wandering back onto the pull buttons
-  // underneath it. The trap registered last wins, so the sheet's holds while it
-  // is up and the door's takes over again when it closes.
+  // underneath it. This sheet renders INSIDE the door's element, so the door's
+  // trap sees the sheet's last control as its own last stop; the trap holding the
+  // ring is the innermost one, not the first or last to register (see
+  // ui/focusTrap trapHolds), which is what keeps this one's boundary its own.
   useModalDialog(rootRef, closeRef);
   return (
     <div ref={rootRef} className="hxs" role="dialog" aria-modal="true" aria-label={title}>

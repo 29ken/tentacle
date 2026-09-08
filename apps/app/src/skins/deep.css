@@ -4286,7 +4286,7 @@ html[data-skin="deep"] .hxb-plate-icon {
 }
 html[data-skin="deep"] .hxb-plate-icon img,
 html[data-skin="deep"] .hxb-plate-icon .hx-swatch { width: 30px; height: 30px; object-fit: contain; border-radius: 50%; }
-html[data-skin="deep"] .hxb-plate-icon .hx-flask { font-size: 1.375rem; }
+html[data-skin="deep"] .hxb-plate-icon .hx-flask { font-size: 22px; }
 html[data-skin="deep"] .hxb-plate-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.15; }
 html[data-skin="deep"] .hxb-plate-name {
   font-family: var(--font-display, Georgia, serif);
@@ -4451,12 +4451,19 @@ html[data-skin="deep"] .hxb-draw-cost.is-short { color: #ff9a8a; opacity: 1; }
 html[data-skin="deep"] .hxb-draw:disabled { opacity: 0.55; cursor: default; }
 
 /* the flask: a potion has no sprite, so it is drawn — body, neck, one bubble */
+/* The potion's own picture, drawn rather than drawn ON: the flask is built from
+   ::before/::after in em, so its font-size is what SIZES the icon. Which is why
+   this one stays in px while the rest of the sheet moved to rem — everywhere it
+   appears it stands in for an item's image and sits in a row beside those images
+   at a fixed 26/30px, so growing it with Text size while they hold still tips
+   every one of those rows out of line. Sized like a picture, because it is one.
+   (styles.test.ts's px-font-size scan carves it out by name for this reason.) */
 html[data-skin="deep"] .hx-flask {
   position: relative;
   display: inline-block;
   width: 1em;
   height: 1.3em;
-  font-size: 1.75rem;
+  font-size: 28px;
   flex-shrink: 0;
 }
 html[data-skin="deep"] .hx-flask::before {
@@ -4566,7 +4573,7 @@ html[data-skin="deep"] .hxs-items li { display: flex; align-items: center; gap: 
 html[data-skin="deep"] .hxs-items li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 html[data-skin="deep"] .hxs-items img,
 html[data-skin="deep"] .hxs-items .hx-swatch { width: 26px; height: 26px; flex-shrink: 0; object-fit: contain; border-radius: 50%; }
-html[data-skin="deep"] .hxs-items .hx-flask { font-size: 1.125rem; }
+html[data-skin="deep"] .hxs-items .hx-flask { font-size: 18px; }
 html[data-skin="deep"] .hxs-items li.is-potion { grid-column: 1 / -1; }
 html[data-skin="deep"] .hxs-items li.is-owned { opacity: 0.6; }
 html[data-skin="deep"] .hxs-items li i { margin-left: auto; font-style: normal; color: #2f7f5a; }
@@ -4630,7 +4637,7 @@ html[data-skin="deep"] .hxs-run {
 }
 html[data-skin="deep"] .hxs-row img,
 html[data-skin="deep"] .hxs-row .hx-swatch { width: 26px; height: 26px; object-fit: contain; border-radius: 50%; }
-html[data-skin="deep"] .hxs-row .hx-flask { font-size: 1.125rem; }
+html[data-skin="deep"] .hxs-row .hx-flask { font-size: 18px; }
 html[data-skin="deep"] .hxs-row-name { color: color-mix(in srgb, var(--hx-color) 70%, #2a2620); font-weight: 600; }
 html[data-skin="deep"] .hxs-row.is-three .hxs-row-name { color: inherit; font-weight: 400; }
 html[data-skin="deep"] .hxs-row .hx-stars { font-size: 0.68rem; }

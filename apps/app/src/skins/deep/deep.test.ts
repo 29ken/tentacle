@@ -192,14 +192,14 @@ describe("only the cosmetics scroll", () => {
     // Containment stops the chain; the body lock stops the page underneath moving
     // at all. The global `body { overscroll-behavior: none }` was already in place
     // when this was last reported from a device, so only the two together hold.
+    // Through the shared lock, never `body.style.overflow` by hand: these two are
+    // independent booleans on the same screen, and a pair of hand-rolled
+    // save/restores strands the document when they overlap (ui/bodyScrollLock,
+    // whose own test holds the counting).
     for (const name of ["InkyCustomize", "Hatchery"]) {
       const src = readFileSync(new URL(`./${name}.tsx`, import.meta.url), "utf8");
-      expect(src, `${name} never takes the document's scroll`).toMatch(
-        /document\.body\.style\.overflow = "hidden"/,
-      );
-      expect(src, `${name} never gives it back`).toMatch(
-        /document\.body\.style\.overflow = prevOverflow/,
-      );
+      expect(src, `${name} never takes the document's scroll`).toMatch(/lockBodyScroll\(\)/);
+      expect(src, `${name} sets body overflow itself`).not.toMatch(/body\.style\.overflow =/);
     }
   });
 

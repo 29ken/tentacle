@@ -102,14 +102,27 @@ describe("on-colours clear WCAG in both themes", () => {
   }
 });
 
+/** The selector a declaration sits under — everything between the brace that
+ *  opens its rule and whatever closed the one before (a @media wrapper included). */
+function ruleOf(css: string, at: number): string {
+  const brace = css.lastIndexOf("{", at);
+  const before = Math.max(css.lastIndexOf("}", brace), css.lastIndexOf("{", brace - 1));
+  return css.slice(before + 1, brace).trim();
+}
+
 /**
  * Settings → Text size only reaches text sized in rem: it is one
  * `html { font-size: calc(100% * …) }` rule and nothing else. A px font-size is
  * therefore a piece of the app the setting cannot touch — which is how the whole
  * Deep skin, hero home and all, came to ignore it while the classic screens grew.
  *
- * clamp()s with px bounds are deliberately not counted here: those are sized
- * against the VIEWPORT (fit-the-screen headlines), not against the reader.
+ * Two carve-outs, both for things that are not text:
+ *  • clamp()s with px bounds — sized against the VIEWPORT (fit-the-screen
+ *    headlines), not against the reader.
+ *  • `.hx-flask` — an ICON, drawn from ::before/::after in em, so its font-size
+ *    is its width. It stands in for an item's picture in rows of 26/30px
+ *    pictures, and a glyph that grew while they held still would tip those rows
+ *    out of line.
  */
 describe("the text-size setting", () => {
   for (const [name, css] of [
@@ -118,7 +131,10 @@ describe("the text-size setting", () => {
     ["skins/deep.css", DEEP],
   ] as const) {
     it(`reaches every plain font-size in ${name}`, () => {
-      expect([...css.matchAll(/font-size:\s*[\d.]+px/g)].map((m) => m[0])).toEqual([]);
+      const text = [...css.matchAll(/font-size:\s*[\d.]+px/g)].filter(
+        (m) => !ruleOf(css, m.index).includes(".hx-flask"),
+      );
+      expect(text.map((m) => m[0])).toEqual([]);
     });
   }
 });

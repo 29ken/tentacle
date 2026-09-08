@@ -485,12 +485,16 @@ const dicts: Partial<Record<Locale, Record<string, string>>> = {};
  *
  * The fetch fails for ordinary reasons — a deploy has rotated the chunk hashes
  * under a still-cached bundle, or the device is simply offline the first time
- * that language is used — and staying English is the right answer to that.
- * Retrying is not: ensureDict runs from every locale change, from startI18n, and
- * from the end of every graded run, so an unlatched failure re-fetches the same
- * missing chunk once per run for the life of the session. Unhandled, each one is
- * also an unhandled rejection, which a configured crash reporter files as a
- * fresh crash report.
+ * that language is used — and staying English is the right answer while it
+ * lasts. Retrying on the spot is not: ensureDict runs from every locale change,
+ * from startI18n, and from the end of every graded run, so an unlatched failure
+ * re-fetches the same missing chunk once per run for the life of the session.
+ * Unhandled, each one is also an unhandled rejection, which a configured crash
+ * reporter files as a fresh crash report.
+ *
+ * It is a latch for the session's asking, not for the language: startI18n clears
+ * it when the device comes back online, so the offline first launch — the common
+ * half of this — is not left in English until the app is killed and reopened.
  */
 const failed = new Set<Locale>();
 
@@ -714,6 +718,16 @@ export function startI18n(): void {
     if (s.locale === prev.locale) return;
     if (s.locale === "en") unwatch();
     else watch();
+  });
+  // A device that was offline is not offline for ever, and the latch below is a
+  // guard against asking again and again inside one session, not a verdict on the
+  // language. When the connection comes back the next ask is let through, and if
+  // the chunk is missing for the other reason — a deploy that rotated the hashes
+  // under this bundle — it fails once more and re-latches, which is the most
+  // anything short of a reload can do about that one.
+  window.addEventListener("online", () => {
+    failed.clear();
+    ensureDict(now());
   });
   // Live grading re-renders the score every frame, and every render is a burst of
   // mutations this observer would re-walk — so pause it for the run and do one

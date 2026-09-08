@@ -8,7 +8,11 @@
  * pressed while focus has already escaped still pulls it back.
  */
 import { useEffect, type RefObject } from "react";
-import { nextTrapStop } from "./focusTrap.ts";
+import { nextTrapStop, trapHolds } from "./focusTrap.ts";
+
+/** Every trap currently up, so a dialog nested in another can take the Tab off
+ *  it (see trapHolds — arrival order gets this backwards). */
+const live: RefObject<HTMLElement | null>[] = [];
 
 /** What a Tab can land on, before the disabled/hidden/negative-tabindex filter. */
 const FOCUSABLE = "a[href],button,input,select,textarea,[tabindex]";
@@ -31,6 +35,10 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>): void {
       if (e.key !== "Tab" || e.defaultPrevented) return;
       const root = ref.current;
       if (!root) return;
+      // A sheet opened over this dialog — and rendered inside it — owns the ring
+      // while it is up, including at this dialog's own boundary.
+      const others = live.map((r) => r.current).filter((el): el is HTMLElement => el !== null);
+      if (!trapHolds(root, others, (outer, inner) => outer.contains(inner))) return;
       const items = stops(root);
       const active = document.activeElement;
       const current = active instanceof HTMLElement && root.contains(active) ? active : null;
@@ -44,8 +52,13 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>): void {
         e.preventDefault();
       }
     };
+    live.push(ref);
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    return () => {
+      const i = live.indexOf(ref);
+      if (i !== -1) live.splice(i, 1);
+      document.removeEventListener("keydown", onKey);
+    };
   }, [ref]);
 }
 

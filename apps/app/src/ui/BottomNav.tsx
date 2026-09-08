@@ -28,6 +28,16 @@ const ITEMS: NavItem[] = [
 const HOLD_MS = 260;
 /** Cancel the hold if the finger wanders more than this before it fires. */
 const HOLD_SLOP = 14;
+/**
+ * How long after a scrub the click it synthesizes is still plausible.
+ *
+ * The browser fires that click within a frame or two of the touchend, so this is
+ * generous — but it has to expire, because the release the flag is armed from is
+ * also `touchcancel` (a scrub taken over by a system gesture, a call banner, a
+ * scroll) and that path produces no click at all. Armed for ever, the flag
+ * outlives its own gesture and swallows the next genuine tap.
+ */
+const CLICK_GRACE_MS = 700;
 
 /** The tab that owns the medal cabinet — QuestsView renders inside AccountView. */
 const BADGE_TAB: RootTab = "account";
@@ -101,8 +111,10 @@ export function BottomNav({
     let startX = 0;
     let startY = 0;
     let current: RootTab | null = null;
-    // Suppress the click that a touch sequence synthesizes after a scrub.
-    let suppressNextClick = false;
+    // Until when the click a touch sequence synthesizes after a scrub is to be
+    // swallowed (0 = nothing to swallow). A deadline rather than a flag: see
+    // CLICK_GRACE_MS.
+    let suppressClickUntil = 0;
 
     const tabAt = (x: number, y: number): RootTab | null => {
       const el = document.elementFromPoint(x, y);
@@ -118,14 +130,13 @@ export function BottomNav({
     };
 
     const start = (e: TouchEvent) => {
-      // A new touch means the click this flag was armed for is never coming. It
-      // is armed on every scrub release, including the touchcancel one — a scrub
-      // interrupted by a system gesture, a call banner or a scroll takeover — and
-      // that path produces no click at all, so without this the flag outlives its
-      // own gesture and swallows the user's next genuine tab tap. One dead tap,
-      // and it reads as a dropped touch rather than as anything explicable.
-      suppressNextClick = false;
       if (e.touches.length !== 1) return;
+      // A new single-finger touch means the click this was armed for is never
+      // coming — clear it, or a cancelled scrub's arming survives to swallow this
+      // tap. AFTER the guard, not before: a second finger landing mid-gesture is
+      // not a new tap, and disarming on it would let the scrub's own click
+      // through to re-select a tab.
+      suppressClickUntil = 0;
       const t = e.touches[0];
       startX = t.clientX;
       startY = t.clientY;
@@ -161,7 +172,7 @@ export function BottomNav({
       clearHold();
       if (scrubbing) {
         scrubbing = false;
-        suppressNextClick = true;
+        suppressClickUntil = Date.now() + CLICK_GRACE_MS;
         selectionEnd();
         if (current) onSelectRef.current(current);
         current = null;
@@ -172,8 +183,8 @@ export function BottomNav({
     // A scrub releases a synthesized click on the start element — swallow it
     // (capture phase, before the item's onClick) so it can't re-select.
     const onClickCapture = (e: MouseEvent) => {
-      if (suppressNextClick) {
-        suppressNextClick = false;
+      if (Date.now() < suppressClickUntil) {
+        suppressClickUntil = 0;
         e.stopPropagation();
         e.preventDefault();
       }
