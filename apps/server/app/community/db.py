@@ -314,10 +314,17 @@ def init_db(conn: db_pg.Conn) -> None:
         -- can carry SEVERAL pieces (see assignment_pieces below) — these columns
         -- then hold the FIRST of them, so older clients still see one piece.
         -- `due_at` is an optional ISO date/time.
+        -- author_id is SET NULL, not CASCADE, and that is the whole point of it being
+        -- nullable: an assignment is the CLASS's, not its author's. A co-teacher
+        -- (set_member_role) authors assignments in a class somebody else owns, so
+        -- cascading their personal account deletion took every student's runs, grades,
+        -- feedback and turned-in audio with it — in a class the departing teacher did
+        -- not own, with no warning to the owner and no way back. Deleting the class
+        -- itself still takes its assignments (classroom_id CASCADE), which is correct.
         CREATE TABLE IF NOT EXISTS assignments (
             id                 SERIAL PRIMARY KEY,
             classroom_id       INTEGER NOT NULL REFERENCES classrooms(id) ON DELETE CASCADE,
-            author_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            author_id          INTEGER REFERENCES users(id) ON DELETE SET NULL,
             title              TEXT NOT NULL,
             body               TEXT NOT NULL DEFAULT '',
             piece_title        TEXT,

@@ -38,7 +38,15 @@ OperationalError = psycopg.errors.OperationalError
 # so no call site changes — close() just hands the connection back instead of dropping it.
 _pools: dict[str, "ConnectionPool"] = {}
 _pool_lock = threading.Lock()
-# Per-DSN cap. Three DSNs (community/analytics/student) x this, against Aurora.
+# Per-DSN cap — and in production that is the cap for the WHOLE API, not per section.
+# _pools is keyed by the DSN STRING (see _pool_for), and ecs.yaml injects only
+# DATABASE_URL and TENTACLE_ANALYTICS_DB, both read from the same SSM parameter; the
+# community/student/lessons/library vars are absent, so resolve_dsn falls all five
+# sections back to one identical string and they share ONE pool of this size in the
+# single uvicorn process. Read this number as "concurrent DB-touching requests per
+# task", and mind that a handler holding the request connection while opening a second
+# one (delete_account's side-store erasure does exactly that) spends two of them at
+# once — so the real concurrency ceiling for those routes is half of this.
 POOL_MAX = int(os.environ.get("TENTACLE_PG_POOL_MAX", "6"))
 # Aurora Serverless v2 is configured to scale to 0 ACU after 5 idle minutes (see
 # infra/aws/db.yaml). A pool with min_size>0 holds a keepalive connection open forever,

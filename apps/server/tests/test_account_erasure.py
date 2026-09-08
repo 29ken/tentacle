@@ -418,3 +418,77 @@ def test_export_carries_no_credentials(client, store):
     blob = _json.dumps(data)
     for secret in ("pass_hash", "token_hash", "code_hash"):
         assert secret not in blob
+
+
+def _register_role(client, username, role):
+    """A verified account with an explicit role — teachers need one to create a class."""
+    r = client.post(
+        "/community/register",
+        json={
+            "username": username,
+            "email": f"{username}@example.com",
+            "password": GOOD_PW,
+            "birth_year": 1990,
+            "accepted_terms": True,
+            "role": role,
+        },
+    )
+    assert r.status_code == 200, r.text
+    v = client.post(
+        "/community/verify-email", json={"username": username, "code": r.json()["dev_code"]}
+    )
+    assert v.status_code == 200, v.text
+    return {"Authorization": f"Bearer {v.json()['token']}"}
+
+
+def test_a_departing_co_teacher_does_not_take_the_class_records_with_them(client):
+    """The sharpest edge of the deletion cascade, and the one nobody consented to.
+
+    An assignment used to be owned by whoever typed it: `assignments.author_id` was
+    NOT NULL ... ON DELETE CASCADE. A co-teacher authors assignments in a class
+    somebody ELSE owns, so that person exercising their own right to erasure deleted
+    every assignment they had written — and with it, down the cascades hanging off
+    assignments, every student's runs, grades, teacher feedback and turned-in audio.
+    The class owner was never told, and there is no undo.
+    """
+    owner = _register_role(client, "owner_t", "teacher")
+    coteacher = _register_role(client, "second_t", "teacher")
+
+    cls = client.post("/community/classrooms", json={"name": "Strings 7"}, headers=owner).json()
+
+    # The co-teacher joins and the owner promotes them — the exact path that lets
+    # someone author work inside a class they do not own.
+    assert client.post(
+        "/community/classrooms/join", json={"code": cls["code"]}, headers=coteacher
+    ).status_code == 200
+    client.post(
+        f"/community/classrooms/{cls['id']}/members/second_t/approve", headers=owner
+    )
+    promoted = client.post(
+        f"/community/classrooms/{cls['id']}/members/second_t/role",
+        json={"role": "teacher"},
+        headers=owner,
+    )
+    assert promoted.status_code == 200, promoted.text
+
+    posted = client.post(
+        f"/community/classrooms/{cls['id']}/assignments",
+        json={"title": "Sevcik op.1 no.1", "body": "slowly, in tune"},
+        headers=coteacher,
+    )
+    assert posted.status_code == 200, posted.text
+
+    # …and now they close their own account.
+    assert client.delete("/community/me", headers=coteacher).status_code == 200
+
+    detail = client.get(f"/community/classrooms/{cls['id']}", headers=owner)
+    assert detail.status_code == 200, detail.text
+    titles = [a["title"] for a in detail.json()["assignments"]]
+    assert titles == ["Sevcik op.1 no.1"], (
+        "the class's assignment went with the teacher who typed it — and every "
+        "student's runs, grades and recordings hanging off it went too"
+    )
+    # The author is simply gone; the assignment is still the class's.
+    author = detail.json()["assignments"][0]["author"]
+    assert author["username"] == ""
+    assert author["display_name"] == ""

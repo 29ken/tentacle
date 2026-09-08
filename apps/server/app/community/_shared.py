@@ -721,12 +721,20 @@ class NewRepertoireItem(BaseModel):
 # --- Row -> payload helpers ---------------------------------------------------
 
 def _mini_user(row: sqlite3.Row | dict) -> dict:
+    """The author/actor fields the client renders a name and avatar from.
+
+    Every field is coerced to a string because some of these rows come from a LEFT
+    JOIN that can miss: an assignment outlives the teacher who wrote it (author_id is
+    SET NULL), and the client's `display_name || username` fallback would otherwise be
+    handed a null and print it. An empty name reads as "no longer here", which is what
+    happened; what it must never do is take the assignment down with it.
+    """
     keys = row.keys()
     return {
-        "username": row["username"],
-        "display_name": row["display_name"],
-        "instrument": row["instrument"],
-        "avatar": row["avatar"] if "avatar" in keys else "",
+        "username": row["username"] or "",
+        "display_name": row["display_name"] or "",
+        "instrument": row["instrument"] or "",
+        "avatar": (row["avatar"] or "") if "avatar" in keys else "",
     }
 
 
@@ -1476,7 +1484,11 @@ def _assignments_payload(
         "a.piece_source, a.piece_ext_id, a.piece_composer, a.piece_instrument, "
         "a.piece_kind, a.piece_musicxml_url, a.topic_id, a.needs_recording, "
         "u.username, u.display_name, u.instrument, u.avatar "
-        "FROM assignments a JOIN users u ON u.id = a.author_id "
+        # LEFT, because author_id is SET NULL when its author deletes their account
+        # (see db.py). An inner join here would have made the assignment — and with it
+        # the students' work hanging off it — vanish from the class the moment a
+        # co-teacher left, which is the very outcome the SET NULL exists to prevent.
+        "FROM assignments a LEFT JOIN users u ON u.id = a.author_id "
         "WHERE a.classroom_id = ? ORDER BY a.id DESC",
         (class_id,),
     ).fetchall()
