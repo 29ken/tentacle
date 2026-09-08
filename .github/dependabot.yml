@@ -79,6 +79,21 @@ updates:
         versions: [">=7"]
       - dependency-name: "@vitejs/plugin-react"
         versions: [">=6"]
+      # TypeScript 7 — the native port. The app code is fine; what breaks is
+      # src/i18nDict.test.ts, which imports the compiler API (ts.Node, ts.SourceFile,
+      # ts.isJsxElement…). TS 7 restructured its package exports, so that import now
+      # resolves to typescript/lib/version and every symbol comes back missing
+      # (TS2694/TS2339). Lift when someone can rewrite that test against TS 7's API.
+      - dependency-name: "typescript"
+        versions: [">=7"]
+      # ESLint 10. Another pair that moves together: @eslint/js 10 against eslint
+      # ^9.39.5 is a hard ERESOLVE, so npm ci fails before any lint runs. Check
+      # typescript-eslint supports eslint 10 before lifting these — it sits on the
+      # same peer graph and is pinned at ^8.69.0.
+      - dependency-name: "eslint"
+        versions: [">=10"]
+      - dependency-name: "@eslint/js"
+        versions: [">=10"]
 
   # apps/server/requirements.txt is exact pins by policy (see its header): a bump is
   # meant to be one package at a time with the suite run against it. A grouped weekly
