@@ -367,7 +367,16 @@ def skill_history(
     caller that asks for a series gets a bounded one instead of every observation
     an account has ever produced. Left None for the engine callers, which are
     reading the whole record to judge it and are bounded by the analysis they
-    feed rather than by a page size."""
+    feed rather than by a page size.
+
+    It is a page of ONE series, so it requires ``skill_id``. Applied to the
+    all-skills read the LIMIT would fall on the combined result set, silently
+    truncating each skill's series to an arbitrary fraction of itself and dropping
+    quiet skills out of the dict entirely — and the ordering could no longer use
+    idx_student_skill_history_user (user_id, skill_id, observed_at), so Postgres
+    would sort the account's whole table to do it."""
+    if limit is not None and not skill_id:
+        raise ValueError("skill_history(limit=...) pages one series: pass skill_id too")
     q = ("SELECT skill_id, observed_at, level, confidence, obs_value, weight, source"
          " FROM student_skill_history WHERE user_id = ?")
     args: list = [user_id]

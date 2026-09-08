@@ -18,7 +18,9 @@ forever would otherwise block that user from ever starting a fresh rebuild.
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import threading
 import uuid
 from dataclasses import dataclass
@@ -28,16 +30,27 @@ from . import store
 
 QUEUED, RUNNING, DONE, ERROR = "queued", "running", "done", "error"
 
-# How long a job may sit at the same status before ``active_for`` stops believing
-# in it. A rebuild writes its status twice — once when the thread picks it up and
-# once when it finishes — so nothing heartbeats in between and this has to clear
-# the longest honest replay, which is why it is half an hour rather than minutes.
+# How long a job may go untouched before ``active_for`` stops believing in it.
 # The point is the failure that reclaim_orphans cannot see: if the DB write that
 # was supposed to record the outcome is itself what failed, the row stays queued
 # or running, and without a staleness window active_for hands that dead job back
 # to the user on every later POST — a rebuild they can never start again until
 # the container restarts.
+#
+# It is a LIVENESS window, not a time budget: a worker holds its row open with
+# ``heartbeat`` for as long as it is actually working, so a replay is free to run
+# longer than this. That distinction is the whole safety of it — a window that
+# expired under a live replay would let the next POST start a SECOND one, and
+# ``rebuild`` opens with ``clear_projections``, so the two would clear and replay
+# the same rows underneath each other (student_skill_history has no unique key,
+# so both sets would land and every point would be duplicated). Half an hour is
+# then just a generous multiple of the beat, not a guess at the longest replay.
 STALE_AFTER_MINUTES = 30
+
+# How often a working replay touches its row. Small next to STALE_AFTER_MINUTES
+# so a handful of missed beats (a pool timeout, a blip) still doesn't strand the
+# job, and cheap: one short UPDATE a minute on a pooled connection.
+HEARTBEAT_SECONDS = 60.0
 
 # Only these are writable through update(); anything else is a typo (mirrors the
 # lesson-jobs guard, which caught silent setattr-and-vanish bugs).
@@ -99,7 +112,9 @@ def active_for(user_id: int) -> Job | None:
     A row that has not moved in STALE_AFTER_MINUTES is not in flight — its worker
     died in a way that could not be written down — so it is ignored rather than
     handed back. Without that, a single failed status write blocked that account's
-    rebuilds until the next deploy.
+    rebuilds until the next deploy. A worker that IS alive keeps its row fresh
+    with ``heartbeat`` throughout the replay, so the window never expires under a
+    running rebuild and can never un-coalesce one.
     """
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=STALE_AFTER_MINUTES))
     conn = store.connect()
@@ -161,6 +176,54 @@ def update(job_id: str, **fields) -> None:
             conn.commit()
     finally:
         conn.close()
+
+
+def touch(job_id: str) -> None:
+    """Move ``updated_at`` and nothing else — the liveness signal ``active_for``
+    reads. Scoped to queued/running so a beat that lands after the terminal write
+    (the heartbeat thread is stopped, not killed) cannot resurrect a finished job
+    into the staleness window."""
+    conn = store.connect()
+    try:
+        with _lock:
+            conn.execute(
+                "UPDATE student_rebuild_jobs SET updated_at = ? "
+                "WHERE id = ? AND status IN (?, ?)",
+                (_utcnow_iso(), job_id, QUEUED, RUNNING),
+            )
+            conn.commit()
+    finally:
+        conn.close()
+
+
+@contextlib.contextmanager
+def heartbeat(job_id: str, every_s: float = HEARTBEAT_SECONDS):
+    """Keep ``job_id`` visible to ``active_for`` for as long as the body runs.
+
+    Without this the staleness window would be a deadline: a replay that ran past
+    STALE_AFTER_MINUTES would stop being seen, the next POST would start a second
+    replay, and the two would clear-and-replay each other's rows — exactly what
+    active_for exists to prevent. A failed beat is logged and ignored; the next
+    one is a minute away and the window tolerates several misses.
+    """
+    stop = threading.Event()
+
+    def beat() -> None:
+        while not stop.wait(every_s):
+            try:
+                touch(job_id)
+            except Exception:  # noqa: BLE001 - a missed beat is not a failed job
+                logging.getLogger("tentacle").warning(
+                    "student rebuild %s could not heartbeat", job_id, exc_info=True
+                )
+
+    t = threading.Thread(target=beat, name=f"student-rebuild-beat-{job_id}", daemon=True)
+    t.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        t.join(timeout=5.0)
 
 
 def reclaim_orphans() -> int:

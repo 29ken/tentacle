@@ -91,17 +91,46 @@ MAX_SESSIONS_PER_USER = 20_000
 #
 # Keyed on the account rather than the address, because a classroom shares one
 # address and it is one account's log the cost is proportional to.
-#   * burst — 120/min: finishing a graded take and leaving Studio post together,
-#     and a phone that practised offline flushes a whole backlog the moment it
-#     reconnects, so the burst window has to clear a catch-up, not a take.
+#   * burst — 120/min: nothing the app does approaches it (a graded take posts one
+#     session and leaving Studio posts one more; there is no outbox and no retry
+#     anywhere in the client), and it is deliberately far above the app because a
+#     429 here is NOT retried — postStudentSession is fire-and-forget and every
+#     caller swallows the failure, so a refused take is a take silently lost with
+#     nothing on screen. The burst window is here for a scripted flood only.
 #   * hourly — 600/h: a dozen recorded takes an hour is already hard practice, so
 #     this is the window that actually bounds a sustained loop.
 # 0 disables either window (load tests).
 SESSION_BURST_PER_MIN = int(os.environ.get("TENTACLE_STUDENT_BURST_PER_MIN", "120"))
 SESSION_MAX_PER_HOUR = int(os.environ.get("TENTACLE_STUDENT_SESSIONS_PER_HOUR", "600"))
+
+# The SAME recompute, reached from the other side. set_recommendation_status runs
+# the identical whole-log _refresh_hypotheses, so a brake on the ingest alone left
+# the loop wide open through PATCH /student/recommendations/{id}: one ingest hands
+# the caller a recommendation id, and that id can then be PATCHed as fast as the
+# network allows. Ticking a card off is a tap on a plan that holds a handful of
+# them, so this window can be much tighter than the ingest's.
+REC_BURST_PER_MIN = int(os.environ.get("TENTACLE_STUDENT_REC_BURST_PER_MIN", "30"))
+REC_MAX_PER_HOUR = int(os.environ.get("TENTACLE_STUDENT_RECS_PER_HOUR", "300"))
+
 _BURST_WINDOW_S = 60.0
 _HOUR_WINDOW_S = 3600.0
 _INGEST_BUSY = "You're logging practice sessions faster than we can take them — try again shortly."
+_RECS_BUSY = "You're updating recommendations faster than we can keep up — try again shortly."
+
+
+def _spend(user_id: int, name: str, per_min: int, per_hour: int, detail: str) -> None:
+    """Spend one slot in an account's two windows, or raise 429.
+
+    Check every window BEFORE recording in any, so a request the hourly ceiling
+    refuses doesn't also burn a burst slot (mirrors library._check_library_budget).
+    A window set to 0 is off.
+    """
+    live = [w for w in ((f"{name}-burst:{user_id}", per_min, _BURST_WINDOW_S),
+                        (f"{name}-hour:{user_id}", per_hour, _HOUR_WINDOW_S)) if w[1] > 0]
+    for key, max_hits, window_s in live:
+        ratelimit.check(key, max_hits, window_s, detail)
+    for key, _max_hits, window_s in live:
+        ratelimit.record(key, window_s)
 
 
 def session_budget(user=Depends(classroom_user)) -> None:
@@ -111,17 +140,19 @@ def session_budget(user=Depends(classroom_user)) -> None:
     and therefore refuses a caller BEFORE the request takes one of the six pooled
     student connections — which is the resource the flood actually exhausts.
     """
-    windows = (
-        (f"student-sessions-burst:{user['id']}", SESSION_BURST_PER_MIN, _BURST_WINDOW_S),
-        (f"student-sessions-hour:{user['id']}", SESSION_MAX_PER_HOUR, _HOUR_WINDOW_S),
-    )
-    live = [w for w in windows if w[1] > 0]
-    # Check every window BEFORE recording in any, so a request the hourly ceiling
-    # refuses doesn't also burn a burst slot (mirrors library._check_library_budget).
-    for key, max_hits, window_s in live:
-        ratelimit.check(key, max_hits, window_s, _INGEST_BUSY)
-    for key, _max_hits, window_s in live:
-        ratelimit.record(key, window_s)
+    _spend(user["id"], "student-sessions",
+           SESSION_BURST_PER_MIN, SESSION_MAX_PER_HOUR, _INGEST_BUSY)
+
+
+def recommendation_budget(user=Depends(current_user)) -> None:
+    """The same brake on the other route that provokes the same recompute.
+
+    Same placement and the same reason as ``session_budget``: in the route's
+    ``dependencies``, so the refusal happens before the request takes one of the
+    six pooled student connections.
+    """
+    _spend(user["id"], "student-recs",
+           REC_BURST_PER_MIN, REC_MAX_PER_HOUR, _RECS_BUSY)
 
 
 def bounded_body(request: Request) -> None:
@@ -241,9 +272,11 @@ class SessionIn(BaseModel):
 # at all. It is not one oversized request: the whole thing is json.dumps'd into a
 # single `learning_profile` column and read back and parsed by store.get_meta on
 # the model-load path, so /student/model, /skills, /diagnosis, /plan and /progress
-# ALL re-pay it, for ever, on a 2 GB task — and the only way back under it is
-# DELETE /student/data, which erases the practice log with it. 64 KB is far more
-# than the form can produce and still nothing next to a request budget.
+# ALL re-pay it, on every request, for as long as the row stands, on a 2 GB task.
+# (put_meta replaces the column wholesale, so a second, small PUT does clear one —
+# but nothing tells the student their model pages are slow, or that this is why.)
+# 64 KB is far more than the form can produce and still nothing next to a request
+# budget.
 MAX_PROFILE_BYTES = 64_000
 
 
@@ -614,7 +647,7 @@ def post_note(
     return svc.add_teacher_note(user["id"], note).to_dict()
 
 
-@router.patch("/recommendations/{rec_id}")
+@router.patch("/recommendations/{rec_id}", dependencies=[Depends(recommendation_budget)])
 def patch_recommendation(
     rec_id: str,
     body: RecStatusIn,
@@ -652,14 +685,29 @@ def _run_rebuild(job_id: str, user_id: int) -> None:
         jobs.update(job_id, status=jobs.RUNNING)
         conn = store.connect()
         try:
-            count = StudentModelService(conn).rebuild(user_id)
+            # Hold the row open for as long as the replay actually runs. The
+            # staleness window in jobs.active_for is a liveness check, and without
+            # a beat behind it a replay that outran the window would stop being
+            # seen — the next POST would start a SECOND replay, and rebuild opens
+            # with clear_projections, so the two would clear and replay the same
+            # rows underneath each other.
+            with jobs.heartbeat(job_id):
+                count = StudentModelService(conn).rebuild(user_id)
         finally:
             # Give the replay's connection back BEFORE the terminal status is
             # written. Writing it first meant every rebuild thread wanted two of
             # the six student connections at once, so a few concurrent rebuilds
             # waited each other out on a pool that cannot grow — and a failure in
             # that second write left the row 'running' for good.
-            conn.close()
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001 - never mask the replay's own failure
+                # A raise here would REPLACE the exception on its way out of the
+                # try, and the job row would then record the close error instead of
+                # the cause — the one diagnostic this whole mechanism exists for.
+                logging.getLogger("tentacle").exception(
+                    "student rebuild %s could not release its connection", job_id
+                )
         jobs.update(job_id, status=jobs.DONE, result={"replayed_sessions": count})
     except Exception as e:  # noqa: BLE001 - report failure to the poller, don't hang it
         try:

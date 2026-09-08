@@ -273,7 +273,7 @@ def trend_per_week(points: list[tuple[str, float]]) -> float | None:
     points or under a week of span. Least squares (not last-minus-first) so one
     noisy take doesn't masquerade as a trend."""
     try:
-        parsed = [(_as_utc(_parse_iso(p[0])), float(p[1])) for p in points if p[1] is not None]
+        parsed = [(_parse_iso(p[0]), float(p[1])) for p in points if p[1] is not None]
     except ValueError:
         return None
     # A stamp from the future is a device's clock, not practice that has happened —
@@ -305,8 +305,16 @@ def trend_per_week(points: list[tuple[str, float]]) -> float | None:
     return round(slope_per_day * 7.0, 2)
 
 
-def _parse_iso(ts: str):
-    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+def _parse_iso(ts: str) -> datetime:
+    """Read a stored stamp as an AWARE UTC datetime (same coercion as
+    model._parse_iso and behavior._stamp).
+
+    Naive is the dangerous case, not the malformed one: "2026-06-01T10:00:00" is
+    valid ISO, so it parses, and only blows up on the subtraction that follows —
+    with a TypeError, which the ``except ValueError`` guards around here do not
+    catch. Coercing at the parse means one legacy row cannot take out the whole
+    recommendation step."""
+    return _as_utc(datetime.fromisoformat(ts.replace("Z", "+00:00")))
 
 
 def _as_utc(dt: datetime) -> datetime:
@@ -1032,7 +1040,7 @@ def _cooling_refs(recently_closed: list[Recommendation] | None,
             continue
         try:
             days = (ref_now - _parse_iso(stamp)).total_seconds() / 86_400.0
-        except ValueError:
+        except (ValueError, TypeError, AttributeError):
             continue
         limit = (_DISMISS_COOLDOWN_DAYS if rec.status == "dismissed"
                  else _DONE_COOLDOWN_DAYS)

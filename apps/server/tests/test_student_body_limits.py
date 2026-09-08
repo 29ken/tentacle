@@ -85,9 +85,10 @@ def test_a_missing_or_unparseable_content_length_falls_through():
 # --- the learning profile ----------------------------------------------------
 # Worse placed than a session: the profile is stored as ONE row and re-read and
 # re-parsed by store.get_meta on every /student/model, /skills, /diagnosis, /plan
-# and /progress, so an oversized one is a permanent tax on the account rather than
-# a single expensive request — and the only way back under it erases the practice
-# log too.
+# and /progress, so an oversized one is a standing tax on the account rather than
+# a single expensive request. (put_meta replaces the column wholesale, so a second
+# small PUT does clear one — but nothing tells the student their model pages have
+# gone slow, or why.)
 
 
 def test_an_ordinary_learning_profile_is_accepted():

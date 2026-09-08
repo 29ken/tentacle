@@ -192,24 +192,32 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
       stack. PUT `/student/learning-profile` had no cap of any kind, and the row it
       writes is re-read and re-parsed by `store.get_meta` on the model-load path —
       so `/student/model`, `/skills`, `/diagnosis`, `/plan` and `/progress` all
-      re-pay an oversized one, for ever, and the only way back under it is
-      `DELETE /student/data`, which erases the practice log with it. It now has
-      per-field limits, a 64 KB whole-body cap and its own ingress ceiling.
+      re-pay an oversized one for as long as it stands. (A second, small PUT does
+      clear it — `put_meta` replaces the column wholesale — but nothing tells the
+      student their model pages have gone slow or why.) It now has per-field limits,
+      a 64 KB whole-body cap and its own ingress ceiling.
       `GET /student/skills/{id}/history` was the one unbounded read on the router;
       it takes `limit` (default 500, max 2000) and `since` now and returns the
-      newest points. POST `/student/sessions` gets a per-ACCOUNT budget — 120/min
-      and 600/hour, env `TENTACLE_STUDENT_BURST_PER_MIN` and
-      `TENTACLE_STUDENT_SESSIONS_PER_HOUR`, either set to 0 to disable — because
-      every ingest re-derives the behavioral hypotheses from the account's whole
-      log, so the cost of one POST grows with the log behind it and six such loops
-      hold all six pooled student connections. A rebuild job can no longer strand
+      newest points. **Two** routes provoke the whole-log
+      `_refresh_hypotheses` recompute, so both get a per-ACCOUNT budget: POST
+      `/student/sessions` at 120/min and 600/hour (env
+      `TENTACLE_STUDENT_BURST_PER_MIN`, `TENTACLE_STUDENT_SESSIONS_PER_HOUR`) and
+      PATCH `/student/recommendations/{id}` at 30/min and 300/hour (env
+      `TENTACLE_STUDENT_REC_BURST_PER_MIN`, `TENTACLE_STUDENT_RECS_PER_HOUR`); any
+      of the four set to 0 disables that window. Re-sending the status a
+      recommendation already has is now a no-op instead of a full replay. The
+      recompute itself is still synchronous and still O(log) — the budgets bound how
+      fast it can be provoked, not what it costs. A rebuild job can no longer strand
       itself: the first status write is inside the try, the replay's connection is
       released before the terminal write so no thread wants two, and
-      `jobs.active_for` ignores a row that has not moved in 30 minutes instead of
-      blocking that account's rebuilds until a restart. Two robustness fixes with no
-      API shape change: a non-string `metadata.diagnostic_probe` no longer discards
-      the session's whole engine fold, and a stored timestamp with no UTC offset is
-      read as UTC rather than raising a TypeError past a ValueError guard.
+      `jobs.active_for` ignores a row nothing has touched for 30 minutes instead of
+      blocking that account's rebuilds until a restart — the replay heartbeats its
+      row once a minute while it works, so that window can never expire under a
+      live rebuild. Two robustness fixes with no API shape change: a non-string
+      `metadata.diagnostic_probe` no longer discards the session's whole engine
+      fold, and all three reads of a stored timestamp (`model`, `behavior`,
+      `baseline`) take one with no UTC offset as UTC rather than raising a TypeError
+      past a ValueError guard.
       *Verify:* `curl -s -o /dev/null -w '%{http_code}' -X PUT
       https://api.jointentacle.com/v1/student/learning-profile
       -H 'Content-Type: application/json' --data-binary @<a 4 MB file>` -> **413**
