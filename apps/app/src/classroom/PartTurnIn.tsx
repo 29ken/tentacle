@@ -12,51 +12,41 @@
  * streamed. That buys three things for free: the existing PDF reader (which
  * takes a local import id, not a URL), offline access on a school bus or a bad
  * wifi, and the annotation tools — a student can finger a passage on their part
- * exactly as they would on paper.
+ * exactly as they would on paper. Which import holds which part, and how a
+ * replaced part is noticed, is classroom/classParts.
  */
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { community } from "../api/community.ts";
-import { PdfReader } from "../library/PdfReader.tsx";
-import { scopedKey } from "../state/accountScope.ts";
+import { releaseReaderDoc } from "../state/useReaderSession.ts";
+import { rememberImport, savedImport, type PartAttachment } from "./classParts.ts";
 import { RecordTurnIn, type TurnedIn } from "./RecordTurnIn.tsx";
 import { useHeardPractice } from "./useHeardPractice.ts";
 
-/** Where a class part's local import id is remembered, so re-opening it doesn't
- *  download and re-import the same bytes every time. Keyed by assignment, and
- *  scoped to the account: assignment ids are global, so on a shared device an
- *  unscoped map handed the next student the previous one's imported part —
- *  annotations and all. (Listed in accountScope's SCOPED_BASES so sign-out
- *  purges it, like every other personal bucket.) */
-const KEY = "tentacle.classparts.v1";
-
-function readIds(): Record<string, string> {
-  try {
-    return JSON.parse(localStorage.getItem(scopedKey(KEY)) || "{}") as Record<string, string>;
-  } catch {
-    return {};
-  }
-}
-
-function rememberId(assignmentId: number, importId: string): void {
-  try {
-    localStorage.setItem(scopedKey(KEY), JSON.stringify({ ...readIds(), [assignmentId]: importId }));
-  } catch {
-    /* private mode — it re-imports next time, which still works */
-  }
-}
+// Lazy, exactly as LibraryHome and LibraryDetail load it. A static import here
+// defeated both of those: the classroom is reachable from the app shell without
+// a lazy boundary anywhere on the way (App -> CommunityView -> ClassroomsView ->
+// ClassScreen -> ClassworkTab -> here), so the 7.5k-line reader, the stamp
+// palette, the page organizer and the export sheet all landed in the boot entry
+// chunk and were parsed, compiled and executed on every cold launch — including
+// the sessions that only ever open the tuner.
+const PdfReader = lazy(() =>
+  import("../library/PdfReader.tsx").then((m) => ({ default: m.PdfReader })),
+);
 
 export function PartTurnIn({
   token,
   classId,
   assignmentId,
-  filename,
+  attachment,
   submitted,
   onTurnedIn,
 }: {
   token: string;
   classId: number;
   assignmentId: number;
-  filename: string;
+  /** The part as the server describes it — its name AND its size, which is what
+   *  tells a replaced part from the one already imported. */
+  attachment: PartAttachment;
   submitted: boolean;
   onTurnedIn: (result: TurnedIn) => void;
 }) {
@@ -64,6 +54,7 @@ export function PartTurnIn({
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { filename, size_bytes: size } = attachment;
 
   // Count what they actually PLAY while the part is on screen, against this
   // assignment. Only while the reader is open: the recorder owns the mic when
@@ -71,11 +62,12 @@ export function PartTurnIn({
   useHeardPractice({ token, classId, assignmentId, active: open });
 
   // Recover a part imported on an earlier visit, so opening it is instant and
-  // any annotations the student made are still on it.
+  // any annotations the student made are still on it. A part the teacher has
+  // REPLACED since answers null here, so the next open downloads the new bytes
+  // instead of re-opening a scan the class has moved on from.
   useEffect(() => {
-    const known = readIds()[String(assignmentId)];
-    if (known) setImportId(known);
-  }, [assignmentId]);
+    setImportId(savedImport(assignmentId, { filename, size_bytes: size }));
+  }, [assignmentId, filename, size]);
 
   const openPart = async () => {
     if (importId) return setOpen(true);
@@ -95,7 +87,7 @@ export function PartTurnIn({
         pdfMeta,
       );
       if (!res.savedImport) throw new Error(res.error || "That part couldn't be opened.");
-      rememberId(assignmentId, res.savedImport.id);
+      rememberImport(assignmentId, res.savedImport.id, { filename, size_bytes: size });
       setImportId(res.savedImport.id);
       setOpen(true);
     } catch (e) {
@@ -107,11 +99,22 @@ export function PartTurnIn({
 
   if (open && importId) {
     return (
-      <PdfReader
-        importId={importId}
-        title={filename.replace(/\.pdf$/i, "")}
-        onClose={() => setOpen(false)}
-      />
+      <Suspense fallback={null}>
+        <PdfReader
+          importId={importId}
+          title={filename.replace(/\.pdf$/i, "")}
+          onClose={() => {
+            // Free the decode, not just the UI. The reader pins its decoded
+            // PdfDoc and every page raster in the session store on open and
+            // deliberately leaves them there on unmount, so a student who read
+            // four different assignment parts held four full decodes for the
+            // life of the process — which on a phone is what gets the web view
+            // jetsam-killed and reads to them as "the app crashed".
+            releaseReaderDoc(importId);
+            setOpen(false);
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -122,7 +125,7 @@ export function PartTurnIn({
         <button className="tonal" onClick={openPart} disabled={busy}>
           {busy ? "Opening…" : "Open the part"}
         </button>
-        <span className="hint" style={{ margin: 0, flex: 1, minWidth: 0 }}>
+        <span className="hint" translate="no" style={{ margin: 0, flex: 1, minWidth: 0 }}>
           {filename}
         </span>
       </div>

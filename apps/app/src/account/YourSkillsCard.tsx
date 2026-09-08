@@ -149,23 +149,48 @@ function SkillDials({ skills }: { skills: RadarSkill[] }) {
   );
 }
 
+/**
+ * The word that arms the wipe. Compared literally, so — like Settings' account
+ * deletion, which learned this the hard way — it must never be translated: a
+ * translated prompt asking for 削除 while the gate still wanted the English word
+ * made the control impossible to use in every non-English locale.
+ */
+const WIPE_WORD = "RESET";
+
+/** Whether the typed confirmation arms the wipe. Case- and whitespace-forgiving:
+ *  the gate is there to make the tap deliberate, not to test typing. */
+export function wipeArmed(typed: string): boolean {
+  return typed.trim().toUpperCase() === WIPE_WORD;
+}
+
 /** Dev/testing control: wipe the caller's server-side student model via
  *  DELETE /student/data. Labelled "(testing)" (not gated behind import.meta.env.DEV,
  *  which is false in the production build we deploy to devices — the one place we
- *  actually test). Two-step confirm since it can't be undone. */
+ *  actually test).
+ *
+ *  Which is exactly why it needs the typed confirmation Settings' account deletion
+ *  uses. It ships to every signed-in player, it sits in the Account tab they land
+ *  on, and it destroys the whole server-side student model — skill estimates, the
+ *  hypotheses, the recommendations and the append-only session log — with no undo
+ *  and no local copy to rebuild from (the on-device cache holds 200 runs, not the
+ *  model). Behind two taps, a curious ten-year-old can lose months of it; behind a
+ *  typed word, nobody reaches it without meaning to. */
 function WipeSkills({ token, onWiped }: { token: string; onWiped: () => void }) {
   const [confirming, setConfirming] = useState(false);
+  const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState(false);
 
   const wipe = async () => {
+    if (!wipeArmed(typed)) return; // belt and braces: the button below is disabled too
     setBusy(true);
     setErr(null);
     try {
       await deleteStudentData(token);
       setDone(true);
       setConfirming(false);
+      setTyped("");
       onWiped();
     } catch {
       setErr("Couldn't reset — check your connection and try again.");
@@ -199,6 +224,28 @@ function WipeSkills({ token, onWiped }: { token: string; onWiped: () => void }) 
             Erases your entire server-side student model — skill estimates, the session log and
             history. Dev/testing only; it can&apos;t be undone.
           </span>
+          <span className="hint" style={{ margin: 0 }}>
+            {/* The word is compared literally, so it is marked untranslatable — the
+                same lesson Settings' account deletion learned when a translated
+                prompt asked for 削除 while the gate still wanted DELETE. Keeping it
+                in its own element also leaves the sentence above byte-identical to
+                the key the dictionaries already carry for it. */}
+            <strong translate="no" className="notranslate">
+              {WIPE_WORD}
+            </strong>{" "}
+            to confirm.
+          </span>
+          <input
+            type="text"
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+            translate="no"
+            className="notranslate"
+            placeholder={WIPE_WORD}
+            autoCapitalize="characters"
+            autoCorrect="off"
+            aria-label={`Type ${WIPE_WORD} to confirm wiping your skill stats`}
+          />
           {err && (
             <span className="hint" style={{ margin: 0, color: "var(--md-sys-color-error)" }}>
               {err}
@@ -209,6 +256,7 @@ function WipeSkills({ token, onWiped }: { token: string; onWiped: () => void }) 
               className="tonal"
               onClick={() => {
                 setConfirming(false);
+                setTyped("");
                 setErr(null);
               }}
               disabled={busy}
@@ -219,7 +267,7 @@ function WipeSkills({ token, onWiped }: { token: string; onWiped: () => void }) 
               className="primary"
               style={{ background: "var(--md-sys-color-error)" }}
               onClick={wipe}
-              disabled={busy}
+              disabled={busy || !wipeArmed(typed)}
             >
               {busy ? "Resetting…" : "Wipe skill stats"}
             </button>

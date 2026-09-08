@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../state/secureToken.ts", () => ({ getToken: vi.fn() }));
 
 import { getToken } from "../state/secureToken.ts";
+import { setAgeGateHandler } from "./community.ts";
 import {
   fetchPracticePlan,
   fetchSkillHistory,
@@ -367,5 +368,68 @@ describe("fetchStudentModel", () => {
     expect(await fetchStudentModel()).toBeNull();
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
     expect(await fetchStudentModel()).toBeNull();
+  });
+});
+
+/**
+ * The legacy age gate reaching the one endpoint it could not reach.
+ *
+ * An account created before the gate was mandatory sits on consent_status 'none',
+ * and /student/sessions is behind the same server-side `_require_consent` as the
+ * community writes: it 403s with X-Consent-Required. The interceptor that asks and
+ * replays lives in api/community's request helper, and this path is a raw fetch —
+ * so every graded take of such an account fell into `catch { return false }` with
+ * no prompt, no retry and nothing on screen to explain the empty skills card.
+ */
+describe("student-model ingest and the age gate", () => {
+  const gated = () =>
+    ({
+      ok: false,
+      status: 403,
+      headers: { get: (h: string) => (h === "X-Consent-Required" ? "age_unknown" : null) },
+      json: async () => ({ detail: "tell us the year you were born to continue" }),
+    }) as unknown as Response;
+
+  const accepted = () =>
+    ({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({ session: { id: "ses_x" }, updated_skills: [], recommendations: [] }),
+    }) as unknown as Response;
+
+  afterEach(() => setAgeGateHandler(null));
+
+  it("asks for the birth year and re-sends the take once it is answered", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    const fetchMock = vi.fn().mockResolvedValueOnce(gated()).mockResolvedValueOnce(accepted());
+    vi.stubGlobal("fetch", fetchMock);
+    const asked = vi.fn().mockResolvedValue(true); // …and the answer was `granted`
+    setAgeGateHandler(asked);
+
+    expect(await recordAnalyzedTake({ report: REPORT, source: "karaoke" })).toBe(true);
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("gives up quietly when the prompt is dismissed — one ask, not a loop", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    const fetchMock = vi.fn().mockResolvedValue(gated());
+    vi.stubGlobal("fetch", fetchMock);
+    setAgeGateHandler(vi.fn().mockResolvedValue(false));
+
+    expect(await recordAnalyzedTake({ report: REPORT, source: "karaoke" })).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1); // no replay on a dismissal
+  });
+
+  it("leaves an ordinary failure alone", async () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    const plain = { ok: false, status: 500, headers: { get: () => null } } as unknown as Response;
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(plain));
+    const asked = vi.fn().mockResolvedValue(true);
+    setAgeGateHandler(asked);
+
+    expect(await recordAnalyzedTake({ report: REPORT, source: "karaoke" })).toBe(false);
+    expect(asked).not.toHaveBeenCalled();
   });
 });

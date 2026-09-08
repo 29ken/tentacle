@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { accountScope } from "./accountScope.ts";
 import type { PracticeRun } from "./history.ts";
-import { preferRicher } from "./runArchive.ts";
+import { archiveRuns, preferRicher } from "./runArchive.ts";
 
 /**
  * The IndexedDB plumbing degrades to a no-op under vitest (no `indexedDB`),
@@ -76,5 +77,75 @@ describe("preferRicher", () => {
     }
     expect(archived.detail).toBe(DETAIL);
     expect(archived.note).toBe("keep me");
+  });
+});
+
+/**
+ * Which ACCOUNT a row is filed under, when the scope moves while IndexedDB is
+ * still opening.
+ *
+ * Needs a stand-in for IndexedDB (vitest runs in Node), and only the handful of
+ * calls archiveRuns makes: open a database, one read-write transaction over the
+ * runs and bests stores, a get and a put in each. The stand-in's `open` answers on
+ * a later turn on purpose — that gap is the whole subject, because openDb is not
+ * memoised, so every archive call really does have one in front of it.
+ */
+function fakeIndexedDb() {
+  const rows = new Map<string, Record<string, unknown>>();
+  const store = (name: string) => ({
+    get(key: unknown[]) {
+      const req: Record<string, unknown> = { result: rows.get(`${name}:${JSON.stringify(key)}`) };
+      queueMicrotask(() => (req.onsuccess as (() => void) | undefined)?.());
+      return req;
+    },
+    put(value: Record<string, unknown>) {
+      const key = name === "runs" ? [value._owner, value.id] : [value._owner, value.key];
+      rows.set(`${name}:${JSON.stringify(key)}`, value);
+    },
+  });
+  const db = {
+    objectStoreNames: { contains: () => true },
+    transaction: () => {
+      const tx: Record<string, unknown> = { objectStore: store };
+      // After the microtasks the get/put chain runs on.
+      setTimeout(() => (tx.oncomplete as (() => void) | undefined)?.(), 0);
+      return tx;
+    },
+    close: () => {},
+  };
+  return {
+    rows,
+    idb: {
+      open() {
+        const req: Record<string, unknown> = { result: db };
+        setTimeout(() => (req.onsuccess as (() => void) | undefined)?.(), 0);
+        return req;
+      },
+    },
+  };
+}
+
+describe("archiveRuns — whose archive a run lands in", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    accountScope.switchTo(null);
+  });
+
+  it("files the run under the account that was signed in when it was recorded", async () => {
+    // useHistory.record fires `void archiveRuns([run])` and does not wait for it, so
+    // a sign-out landing inside the IndexedDB open used to re-answer "whose is this?"
+    // as ANONYMOUS. The sign-out purge is addressed to the account by NAME, so it
+    // could not reach the row — the just-graded take was left in the signed-out pile
+    // for the next person on a shared iPad to page into their own history.
+    const { rows, idb } = fakeIndexedDb();
+    vi.stubGlobal("indexedDB", idb);
+    accountScope.switchTo("alice");
+
+    const writing = archiveRuns([run({ id: "just-graded" })]);
+    accountScope.switchTo(null); // …she signs out while the database is opening
+    await writing;
+
+    expect([...rows.keys()]).toContain('runs:["alice","just-graded"]');
+    expect([...rows.keys()]).not.toContain('runs:["","just-graded"]');
   });
 });

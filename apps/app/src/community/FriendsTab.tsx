@@ -21,7 +21,7 @@
  * and nothing social), so for them the tab is the class board alone and the
  * bar only filters it.
  */
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   community,
   type ClassroomSummary,
@@ -183,12 +183,21 @@ export function FriendsTab({
 
   // `enabled` only gates the mount fetch — refresh() would still hit the network,
   // so a pull must skip the live half too while studios are deferred.
-  const refresh = () =>
-    Promise.all([
-      LIVE_STUDIOS_ENABLED ? live.refresh() : Promise.resolve(),
-      scope !== null ? board.refresh() : Promise.resolve(),
-      classes.refresh(),
-    ]);
+  //
+  // Memoized because PullToRefresh re-wires its touch listeners whenever this
+  // changes identity: a re-render landing mid-drag (a board fetch resolving, the
+  // search debounce) reset the gesture's `active` flag, so the release was
+  // ignored and the content stayed pinned at its pulled-down offset with the
+  // spinner gap open until the next touch.
+  const refresh = useCallback(
+    () =>
+      Promise.all([
+        LIVE_STUDIOS_ENABLED ? live.refresh() : Promise.resolve(),
+        scope !== null ? board.refresh() : Promise.resolve(),
+        classes.refresh(),
+      ]),
+    [live.refresh, board.refresh, classes.refresh, scope],
+  );
 
   // What an empty board says depends on why it's empty.
   const empty = boardOff
@@ -246,7 +255,7 @@ export function FriendsTab({
           >
             <option value="all">All my classes</option>
             {myClasses.map((c) => (
-              <option key={c.id} value={c.id}>
+              <option key={c.id} value={c.id} translate="no">
                 {c.name}
               </option>
             ))}
@@ -294,8 +303,12 @@ export function FriendsTab({
               <span className="leaderboard-rank">{rank}</span>
               <Avatar name={e.display_name} size={36} url={e.avatar} />
               <span className="post-names">
-                <span className="post-display">{e.display_name}</span>
-                <span className="post-handle mono">@{e.username}</span>
+                <span className="post-display" translate="no">
+                  {e.display_name}
+                </span>
+                <span className="post-handle mono" translate="no">
+                  @{e.username}
+                </span>
               </span>
               <span className="leaderboard-mins">{formatPractisedTime(e.minutes)}</span>
             </button>
@@ -319,8 +332,12 @@ export function FriendsTab({
                 <button className="post-author" onClick={() => onOpenUser(u.username)}>
                   <Avatar name={u.display_name} size={36} url={u.avatar} />
                   <span className="post-names">
-                    <span className="post-display">{u.display_name}</span>
-                    <span className="post-handle mono">@{u.username}</span>
+                    <span className="post-display" translate="no">
+                      {u.display_name}
+                    </span>
+                    <span className="post-handle mono" translate="no">
+                      @{u.username}
+                    </span>
                   </span>
                 </button>
                 <FollowButton token={token} profile={u} onChanged={patchFound} />

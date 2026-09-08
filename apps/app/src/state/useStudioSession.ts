@@ -171,8 +171,25 @@ function persistTotals(stored: StoredTime, force = false): void {
  * corrects itself the moment the file lands.
  */
 export async function hydrateFromMirror(): Promise<void> {
+  // Whose mirror this read is FOR, captured before the await.
+  //
+  // readStudioMirror resolves the file path from the scope at call time, and
+  // everything below resolves it again — persistTotals writes scopedKey(KEY) and
+  // a mirror file, both named after whoever the scope points at THEN. So a scope
+  // switch landing inside the bridge read would max-merge one scope's day buckets
+  // into the other's totals, persist them under the new owner's name, and let
+  // useStudioStatsSync push them to that account's weekly leaderboard as their
+  // practice. Boot is where the two can cross: this runs at module load under
+  // whatever scope localStorage resolved (anonymous, when iOS evicted the profile
+  // key), while useCommunityAuth.hydrate is a few Keychain reads away from
+  // re-pointing the scope at the account it restored.
+  const owner = accountScope.owner();
   const mirror = await readStudioMirror();
   if (!mirror) return;
+  // The scope moved while the file was in flight: this read belongs to a scope
+  // that is no longer the one we would write back to, so it is not ours to apply.
+  // reload() has already started the incoming scope's own hydrate.
+  if (accountScope.owner() !== owner) return;
   // Read state AFTER the await: a session may have accrued while the file loaded.
   const cur = useStudioSession.getState();
   const totals = maxMergeTotals(cur.totals, mirror.totals);
@@ -350,6 +367,18 @@ interface StudioState {
    *  under a reader ("Paused — play to resume"). A break the player chose is
    *  untouched: that one only ends at resume(). */
   endAutoBreak: () => void;
+  /**
+   * The other half: the clock has gone quiet again past the billing grace on a
+   * screen nobody practises on, so the break the last note ended re-opens.
+   *
+   * Only the ticker calls this, and only where walking onto the screen had
+   * already raised a break — so this is the pause resuming, not a new claim about
+   * the player. It makes no claim of absence either (`absent` decides that, and
+   * raises the takeover), which is why it is not setAbsent: someone scrolling the
+   * piece list is demonstrably here. A no-op while any break is already running,
+   * so the break's own clock keeps running from when the break began.
+   */
+  beginAutoBreak: () => void;
   /** App routing only: the session moved onto a screen of this kind. A browse or
    *  away screen stops the clock at once and shows the slim bar; a practice
    *  screen starts it again (unless the player is on a break they chose). */
@@ -593,6 +622,23 @@ export const useStudioSession = create<StudioState>((set, get) => {
       });
       persistBankedBreak(before);
     },
+
+    beginAutoBreak: () =>
+      set((s) => {
+        if (!s.session || s.onBreak) return s;
+        return {
+          onBreak: true,
+          breakManual: false,
+          breakSince: Date.now(),
+          // Same detail setScreen journals for the same screen, so the focus
+          // score weighs one browse pause the same however it was entered.
+          sessionEvents: journal(
+            s,
+            "break_start",
+            s.screenKind === "browse" ? "browsing" : s.screenKind,
+          ),
+        };
+      }),
 
     setScreen: (kind) => {
       const before = get().breakTotals;

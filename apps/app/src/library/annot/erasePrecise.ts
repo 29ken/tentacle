@@ -90,10 +90,19 @@ export function isCuttable(mark: Mark): mark is InkMark | TapeMark {
  * base by 0.4–1.7), and the radius has to be chosen before the cut positions are known. The
  * base is used: it under-widens the heaviest part of a stroke by less than the old code
  * under-widened all of it, and over-widening would eat the thin tapers.
+ *
+ * `widthScale` converts the STORED width into the same unit as `radius`, and it exists because
+ * the two surfaces genuinely disagree about which axis a `pixel`-anchored width is measured
+ * against. The raster surface stores every scalar as a fraction of the page HEIGHT
+ * (`exportPdf.SCALARS_ARE_PAGE_HEIGHT_FRACTIONS`), which is already the isotropic unit here, so
+ * it passes 1. The frozen engraving divides an ink or tape width by the page WIDTH
+ * (`MarkOverlay`, and `markRender.drawMarks` multiplies it back by `scaleX`), so it passes the
+ * page aspect — without which the half-width term overshoots by 1/aspect, ~1.41× on portrait A4,
+ * and a rub opens a hole visibly wider than the hover ring promised.
  */
-function cutRadius(mark: InkMark | TapeMark, radius: number): number {
+function cutRadius(mark: InkMark | TapeMark, radius: number, widthScale: number): number {
   const w = mark.width;
-  return Number.isFinite(w) && w > 0 ? radius + w / 2 : radius;
+  return Number.isFinite(w) && w > 0 ? radius + (w * widthScale) / 2 : radius;
 }
 
 /** Do the discs come nowhere near this stroke? A cheap box test before the per-segment
@@ -150,6 +159,10 @@ export function precisionErase(
   radius: number,
   aspect: number,
   mintId: () => string,
+  /** How to read `mark.width` in the isotropic unit `radius` is in — 1 where widths are stored
+   *  against the page height (the raster surface), the page aspect where they are stored against
+   *  its width (the frozen engraving). See `cutRadius`; the default is the raster convention. */
+  widthScale = 1,
 ): Mark[] | null {
   if (!isCuttable(mark)) return null;
   const points = mark.points;
@@ -160,9 +173,9 @@ export function precisionErase(
   const scaled = points.map((p) => ({ x: p.x * k, y: p.y }));
   const scaledDiscs = discs.map((p) => ({ x: p.x * k, y: p.y }));
   // The cut reaches a half-width past the disc so the hole that OPENS is the eraser's own
-  // size — see `cutRadius`. Widths are stored against the y axis on every anchor kind, and
-  // the isotropic scaling above leaves y alone, so the two are already in one unit here.
-  const cut = cutRadius(mark, radius);
+  // size — see `cutRadius`. The isotropic scaling above leaves y alone, so `radius` is in
+  // page-height (or staff-space) units and the width is converted into them by `widthScale`.
+  const cut = cutRadius(mark, radius, Number.isFinite(widthScale) && widthScale > 0 ? widthScale : 1);
   if (farApart(scaled, scaledDiscs, cut)) return null;
 
   const runs = erasePolyline(scaled, scaledDiscs, cut);

@@ -1727,6 +1727,7 @@ const DICT: Record<string, string> = {
  "Tentacle’s server keeps the transcript with the job for about a day so it can be delivered and paid for, then drops it.": "Tentacle’s server keeps the transcript with the job for about a day so it can be delivered and paid for, then drops it.",
  "The finished lesson, its transcript and the recording itself are stored on this device under your account; deleting the lesson deletes all three here.": "The finished lesson, its transcript and the recording itself are stored on this device under your account; deleting the lesson deletes all three here.",
  "Everyone being recorded — your teacher included — has agreed to this lesson being recorded, uploaded and transcribed. If anyone is under 18, their parent or guardian has agreed.": "Everyone being recorded — your teacher included — has agreed to this lesson being recorded, uploaded and transcribed. If anyone is under 18, their parent or guardian has agreed.",
- "Everyone in this recording agreed to it being uploaded and transcribed. If anyone is under 18, their parent or guardian has agreed.": "Everyone in this recording agreed to it being uploaded and transcribed. If anyone is under 18, their parent or guardian has agreed."
+ "Everyone in this recording agreed to it being uploaded and transcribed. If anyone is under 18, their parent or guardian has agreed.": "Everyone in this recording agreed to it being uploaded and transcribed. If anyone is under 18, their parent or guardian has agreed.",
+ "You're not in this class any more.": "이 수업에 더 이상 속해 있지 않아요."
 };
 export default DICT;

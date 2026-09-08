@@ -67,6 +67,14 @@
  * user reasonably concluding the app is spying on them. Every exit path — unmount, phase
  * change, backgrounding, fallback, capture, and every early return inside the async
  * capture — goes through `stopStream`.
+ *
+ * `stopStream` CANNOT REACH AN ACQUISITION THAT HAS NOT RESOLVED YET, and that is the one hole
+ * it leaves: it stops what `streamRef` holds, which is nothing until getUserMedia comes back.
+ * Backgrounding during the permission prompt or the camera warm-up therefore stopped nothing,
+ * and the stream that arrived afterwards was stored, attached and played with the app already
+ * gone — the indicator lit behind whatever the user switched to, until they came back. So the
+ * acquisition also asks whether it is still WANTED after each of its three awaits, and releases
+ * the stream itself when it is not. See `backgroundedRef`.
  */
 import {
   useCallback,
@@ -75,6 +83,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { App as CapApp } from "@capacitor/app";
+import { Capacitor } from "@capacitor/core";
 import type { Quad, RgbaImage } from "./geom.ts";
 import { detectPageQuad } from "./detectPage.ts";
 import { exposeForPaper } from "./expose.ts";
@@ -362,6 +372,18 @@ export function CameraStage({
    *  what "sharpness" they should expect from the shutter. */
   const [stillCapture, setStillCapture] = useState(false);
 
+  /**
+   * Whether the app is in the background right now.
+   *
+   * Read by the acquisition after every await, because the visibility handler's `stopStream()`
+   * runs against a null `streamRef` while getUserMedia is still pending and so stops nothing —
+   * the flag is the only thing an in-flight acquisition can consult. Written from BOTH signals:
+   * `visibilitychange` is what a browser gives, and Capacitor's `appStateChange` is
+   * didEnterBackground, which the WKWebView does not always turn into a visibility change (the
+   * same pairing usePitch and the studio monitors make).
+   */
+  const backgroundedRef = useRef(false);
+
   /** Stop the camera. Idempotent, and called from every exit path — see the module note.
    *  Tracks are stopped INDIVIDUALLY because stopping the stream object is not a thing;
    *  dropping the reference alone leaves the hardware running. */
@@ -618,6 +640,20 @@ export function CameraStage({
       }
     };
 
+    /**
+     * Is this acquisition still wanted? Cancelled means the effect is gone (unmount, a phase
+     * change); backgrounded means the app is, and a camera started behind another app is
+     * exactly the leak `stopStream` is written to prevent but cannot reach from here.
+     */
+    const unwanted = (): boolean =>
+      cancelled || backgroundedRef.current || document.visibilityState === "hidden";
+
+    /** Give the hardware back, and drop the reference if this stream had reached it. */
+    const release = (stream: MediaStream): void => {
+      for (const track of stream.getTracks()) track.stop();
+      if (streamRef.current === stream) streamRef.current = null;
+    };
+
     const start = async () => {
       const media = navigator.mediaDevices;
       if (!media?.getUserMedia) {
@@ -627,16 +663,16 @@ export function CameraStage({
       }
       try {
         const stream = await media.getUserMedia(VIDEO_CONSTRAINTS);
-        if (cancelled) {
-          // Unmounted while the permission prompt was up: the stream still arrives and
-          // would otherwise be leaked with no component left to stop it.
-          for (const track of stream.getTracks()) track.stop();
+        if (unwanted()) {
+          // Unmounted — or backgrounded — while the permission prompt was up: the stream
+          // still arrives, and would otherwise be kept and STARTED with nothing on screen.
+          release(stream);
           return;
         }
         streamRef.current = stream;
         const video = videoRef.current;
         if (!video) {
-          for (const track of stream.getTracks()) track.stop();
+          release(stream);
           return;
         }
 
@@ -644,8 +680,8 @@ export function CameraStage({
         // Renegotiate UP before the preview is shown, so the user never sees the stream
         // resize under them and the first detection tick already runs on the real frame.
         if (track) await maximiseResolution(track);
-        if (cancelled) {
-          for (const t of stream.getTracks()) t.stop();
+        if (unwanted()) {
+          release(stream);
           return;
         }
 
@@ -658,8 +694,8 @@ export function CameraStage({
         } catch {
           /* handled by the readyState gate in the loop */
         }
-        if (cancelled) {
-          for (const t of stream.getTracks()) t.stop();
+        if (unwanted()) {
+          release(stream);
           return;
         }
 
@@ -743,18 +779,35 @@ export function CameraStage({
    * a stream in an unknown state.
    */
   useEffect(() => {
+    const left = () => {
+      // Set BEFORE stopping, so an acquisition that resolves in the same tick sees it: this
+      // flag is all an in-flight getUserMedia has, since `stopStream` has no stream to stop.
+      backgroundedRef.current = true;
+      stopStream();
+      setReady(false);
+    };
+    const arrived = () => {
+      backgroundedRef.current = false;
+      if (capturedRef.current) return;
+      stabilityRef.current = initialStability();
+      setOverlay(initialStability());
+      setRemountKey((k) => k + 1);
+    };
     const onVisibility = () => {
-      if (document.visibilityState === "hidden") {
-        stopStream();
-        setReady(false);
-      } else if (!capturedRef.current) {
-        stabilityRef.current = initialStability();
-        setOverlay(initialStability());
-        setRemountKey((k) => k + 1);
-      }
+      if (document.visibilityState === "hidden") left();
+      else arrived();
     };
     document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
+    // The WKWebView does not reliably turn backgrounding into a visibility change, and a
+    // camera left running behind another app is the whole reason this effect exists — so the
+    // native signal drives it too, the same pairing usePitch and the studio monitors make.
+    const handle = Capacitor.isNativePlatform()
+      ? CapApp.addListener("appStateChange", ({ isActive }) => (isActive ? arrived() : left()))
+      : null;
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      void handle?.then((l) => l.remove()).catch(() => {});
+    };
   }, [stopStream]);
 
   const quad = overlay.quad;

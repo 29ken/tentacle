@@ -665,6 +665,19 @@ export function PdfReader({
   planRef.current = plan;
   /** Pages the FILE has — the ceiling every plan is resolved against. */
   const sourcePagesRef = useRef(0);
+  /**
+   * WHICH SCAN the three values above actually describe.
+   *
+   * The reader can be handed a different `importId` without unmounting — a share-in arriving
+   * while a scan is open switches it in place (see useSharedImport) — and until the new
+   * document's page count lands, `numPages`, `plan` and `sourcePagesRef` still hold the
+   * PREVIOUS one's. That is not merely a stale render: the ⚙ menu's "Organize pages…" is
+   * enabled on `numPages`, and saving from the organizer writes `savePlan(importId, …)` — the
+   * OLD document's arrangement filed under the NEW document's key, which the reader then
+   * honours the next time it opens. The star writes bookmarks the same way. So the geometry is
+   * dropped the moment the id it belongs to stops being the open one.
+   */
+  const adoptedForRef = useRef<string | null>(null);
   /** The file's page (1-based) and crop behind display page `n` (1-based). */
   const viewOf = (n: number): PlanPage => planRef.current?.[n - 1] ?? { src: n };
   /** The file's page behind display page `n` — what every `doc.getPage` call must ask for. */
@@ -684,6 +697,24 @@ export function PdfReader({
     planRef.current = arranged;
     setPlan(arranged);
     setNumPages(arranged ? arranged.length : sourceCount);
+    adoptedForRef.current = importId;
+  };
+  /**
+   * Forget the open document's geometry — see `adoptedForRef`.
+   *
+   * `numPages === 0` is what the rest of the reader reads as "there is nothing open here": it
+   * disables the organizer and the export, and it makes the layout effect bail, which runs the
+   * previous build's cleanup and takes the old wrappers and canvases down with it. Emptying
+   * `pageGeom` unmounts the overlay portals in the same commit rather than leaving React holding
+   * containers that have left the document.
+   */
+  const forgetDocument = (): void => {
+    sourcePagesRef.current = 0;
+    planRef.current = null;
+    adoptedForRef.current = null;
+    setPlan(null);
+    setNumPages(0);
+    setPageGeom([]);
   };
   const [page, setPage] = useState(1);
   // Last known page. Only a fallback for before the layout has been measured —
@@ -1511,6 +1542,14 @@ export function PdfReader({
     diskPagesRef.current = new Set();
     diskPendingRef.current.clear();
     stopPrerender();
+    // A DIFFERENT scan is being opened, so nothing this component still holds about the last one
+    // is true of it. Dropped here, before the read, rather than in the failure branches alone:
+    // the window is the whole load, and a slow decode is far commoner than a missing file. A
+    // re-decode of the SAME scan (the ImageBitmap fallback, the error line's Retry) is not a
+    // switch and must keep its geometry — the fallback is documented to leave the pages it has
+    // already drawn alone if it fails too. The fast path below re-adopts in this same effect
+    // body, so a cached scan is not blanked for a frame on the way past.
+    if (adoptedForRef.current !== importId) forgetDocument();
     // FAST PATH: this scan was decoded earlier this session and the store kept the doc alive
     // across the tab-bounce remount. Reuse it — no re-fetch, no JPEG2000 re-decode — and adopt
     // its surviving raster cache so every page already rendered comes back from a blob, not blank.
@@ -4081,8 +4120,13 @@ export function PdfReader({
       return;
     const t = window.setTimeout(() => setChrome(false), CHROME_AUTOHIDE_MS);
     return () => window.clearTimeout(t);
+    // `penMode` is in the list because it is half of the bail condition and the palette can flip
+    // it while a timer is already armed. Turning "Draw with finger" on mid-countdown made the
+    // finger the writer without cancelling the pending hide, and the trap closes behind it: with
+    // the finger drawing, neither recovery tap works (both are gated on the same predicate), so
+    // the top bar, its ✕ and the filmstrip stay gone until the tool is disarmed from the dock.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chrome, toolsOpen, settingsOpen, recordingsOpen, editingName, pendingText, drawing, page, stripTick, bookmarks]);
+  }, [chrome, toolsOpen, settingsOpen, recordingsOpen, editingName, pendingText, drawing, penMode, page, stripTick, bookmarks]);
 
   // Performance mode hides the chrome and keeps it hidden: the only way it comes back is the
   // floating ✕ (which exits the mode). A tap on the sheet, which normally toggles the bars, is

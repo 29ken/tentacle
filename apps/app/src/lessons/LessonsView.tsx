@@ -28,6 +28,7 @@ import { useLessonRecorder } from "./useLessonRecorder.ts";
 import { LessonDetail } from "./LessonDetail.tsx";
 import { usePendingShare } from "../state/usePendingShare.ts";
 import { pickVideoAudio, videoImportAvailable } from "./videoImport.ts";
+import { runSharedLesson } from "./sharedLesson.ts";
 import { LOCALES, appLocale, useLocale } from "../i18n.ts";
 
 function fmtClock(s: number): string {
@@ -446,19 +447,34 @@ export function LessonsView() {
   // already been deleted (state/useSharedImport) — this File is the only one left, and a Back
   // tap while it sat in component state would have destroyed a lesson. Same rule as the
   // recorder: get it onto disk first, ask questions second.
+  //
+  // It is also the one way into the single pending slot that never passes the Record and
+  // Import buttons, which are disabled while a lesson is unfinished. Without the same
+  // refusal here, sharing an unrelated clip in on the way home deleted the lesson recorded
+  // an hour earlier — preserve() mints a new id, so the outgoing marker's audio is dropped
+  // from IndexedDB and the marker itself overwritten — with nothing asked and no way back.
+  // So a share waits its turn instead: it stays in the share store (see lessons/sharedLesson
+  // for why holding it is the safe half of the trade), and freeing the slot below re-runs
+  // this effect and starts it, which is the only thing that can — a share has no button.
   const sharedFile = usePendingShare((s) => s.file);
   const clearShare = usePendingShare((s) => s.set);
   useEffect(() => {
     if (!sharedFile) return;
-    clearShare(null);
-    const ext = (sharedFile.name.split(".").pop() || "m4a").toLowerCase();
-    if (useLessons.getState().processingAcceptedAt === null) {
-      void preserve(sharedFile, ext);
-      return;
-    }
-    void ingest(sharedFile, ext);
+    runSharedLesson(
+      sharedFile,
+      {
+        pending: pending !== null,
+        processingAccepted: useLessons.getState().processingAcceptedAt !== null,
+      },
+      {
+        consume: () => clearShare(null),
+        save: (file, ext) => void preserve(file, ext),
+        process: (file, ext) => void ingest(file, ext),
+        hold: setError,
+      },
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps -- ingest/clearShare stable
-  }, [sharedFile]);
+  }, [sharedFile, pending]);
 
   if (selected) {
     return <LessonDetail lesson={selected} onBack={() => setSelectedId(null)} />;

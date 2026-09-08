@@ -198,6 +198,22 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
       *Verify:* after any later roll, `docker run --rm --entrypoint sh <image> -c 'ls
       -a /app'` shows no `.p8`, `.pem` or `*-adminsdk-*.json`. Everything else in this
       PR is CI, docs and client-side native config, none of which the server runs.
+- [ ] **Migration 0011 + API image: a departing teacher no longer deletes the class's
+      records** (branch `community`, audit 2026-09-07) — **run the migration before or
+      with the image.** `assignments.author_id` was `NOT NULL ... ON DELETE CASCADE`, so
+      a teacher closing their own account deleted every assignment they had written and,
+      down the cascades hanging off assignments, every student's runs, override grades,
+      teacher feedback and turned-in recordings. A promoted co-teacher authors work in a
+      class somebody else owns, so one person's erasure request silently gutted another
+      teacher's gradebook. `0011_assignment_author_set_null.sql` makes the column
+      nullable and re-creates the FK as `ON DELETE SET NULL`; it looks the constraint up
+      by catalog rather than by its default name. The API image goes with it: the class
+      listing had to become a LEFT JOIN, or an authorless assignment would vanish from
+      the class instead — the very outcome this prevents.
+      *Verify:* `migrate status` lists `0011` as applied, and
+      `SELECT confdeltype FROM pg_constraint WHERE conrelid = 'public.assignments'::regclass
+      AND contype = 'f'` includes `n` (SET NULL) rather than only `c`. Then open any class
+      in the app and confirm its assignments still list.
 - [ ] **Profile-edit column allowlist** (`e56d8509`, branch `community`, 2026-08-28
       audit pass 2 rank 31) — API image only; defence-in-depth, no behaviour change.
       The UPDATE's SET list is now intersected with an explicit set of four columns

@@ -22,6 +22,48 @@ const PAGE = 50;
  *  request per tab switch. */
 export const UNREAD_POLL_MS = 60_000;
 
+/** How many consecutive pages of rows this build cannot render the inbox will read
+ *  through before it stops and shows the "Show older" button instead. A bound, not a
+ *  judgement: it keeps one tap on the bell from turning into an unbounded run of
+ *  requests if a newer server ever starts speaking mostly kinds we don't know. */
+const MAX_BLIND_PAGES = 5;
+
+/**
+ * One page of rows this build can actually show, plus where to carry on from.
+ *
+ * The cursor is the oldest RAW id the server sent, NOT the oldest row that survived
+ * `isRenderable`. Paging off the surviving rows is what made a newer server able to
+ * hide an account's whole history: a page of kinds this build doesn't know filters to
+ * nothing, so the cursor never moved and every "Show older" refetched the same fifty
+ * rows for ever — and when that page was the FIRST one, the inbox showed "you're all
+ * caught up" over an unread badge with no way to reach anything older at all. So the
+ * cursor follows the server's rows and unrenderable pages are read straight through.
+ */
+async function renderablePage(
+  token: string,
+  from: number | null,
+): Promise<{ items: AppNotification[]; unread: number; hasMore: boolean; cursor: number | null }> {
+  const items: AppNotification[] = [];
+  let cursor = from;
+  let unread = 0;
+  let hasMore = true;
+  for (let read = 0; read < MAX_BLIND_PAGES && hasMore; read++) {
+    const page = await community.notifications(token, {
+      limit: PAGE,
+      ...(cursor === null ? {} : { beforeId: cursor }),
+    });
+    unread = page.unread;
+    // Judge "is there more" on what the SERVER sent, not on what survived the
+    // renderable filter — a page of unknown kinds is still a full page.
+    hasMore = page.notifications.length >= PAGE;
+    const oldest = page.notifications[page.notifications.length - 1];
+    if (oldest) cursor = oldest.id;
+    items.push(...page.notifications.filter(isRenderable));
+    if (items.length > 0) break;
+  }
+  return { items, unread, hasMore, cursor };
+}
+
 interface NotificationsState {
   items: AppNotification[];
   unread: number;
@@ -33,6 +75,9 @@ interface NotificationsState {
   loaded: boolean;
   /** False once a page came back short — there is nothing older to fetch. */
   hasMore: boolean;
+  /** Where the next page starts: the oldest id the SERVER sent, renderable or not.
+   *  Null before the first fetch. See renderablePage. */
+  cursor: number | null;
   /** When the unread count was last refreshed (ms epoch, 0 = never). */
   lastPolled: number;
 
@@ -54,22 +99,21 @@ export const useNotifications = create<NotificationsState>((set, get) => ({
   error: null,
   loaded: false,
   hasMore: true,
+  cursor: null,
   lastPolled: 0,
 
   refresh: async (token) => {
     if (!token) return;
     set({ loading: true, error: null });
     try {
-      const page = await community.notifications(token, { limit: PAGE });
-      const items = page.notifications.filter(isRenderable);
+      const page = await renderablePage(token, null);
       set({
-        items,
+        items: page.items,
         unread: page.unread,
         loading: false,
         loaded: true,
-        // Judge "is there more" on what the SERVER sent, not on what survived the
-        // renderable filter — a page of unknown kinds is still a full page.
-        hasMore: page.notifications.length >= PAGE,
+        hasMore: page.hasMore,
+        cursor: page.cursor,
         lastPolled: Date.now(),
       });
     } catch (err) {
@@ -78,20 +122,19 @@ export const useNotifications = create<NotificationsState>((set, get) => ({
   },
 
   loadMore: async (token) => {
-    const { items, hasMore, loading } = get();
-    if (!token || !hasMore || loading || items.length === 0) return;
-    const oldest = items[items.length - 1];
+    // Gated on the CURSOR, not on how many rows are on screen: an inbox showing
+    // nothing because this build could render nothing still has older rows to reach.
+    const { cursor, hasMore, loading } = get();
+    if (!token || !hasMore || loading || cursor === null) return;
     set({ loading: true });
     try {
-      const page = await community.notifications(token, {
-        limit: PAGE,
-        beforeId: oldest.id,
-      });
+      const page = await renderablePage(token, cursor);
       set({
-        items: [...get().items, ...page.notifications.filter(isRenderable)],
+        items: [...get().items, ...page.items],
         unread: page.unread,
         loading: false,
-        hasMore: page.notifications.length >= PAGE,
+        hasMore: page.hasMore,
+        cursor: page.cursor,
       });
     } catch (err) {
       set({ loading: false, error: (err as Error).message });
@@ -134,6 +177,7 @@ export const useNotifications = create<NotificationsState>((set, get) => ({
       error: null,
       loaded: false,
       hasMore: true,
+      cursor: null,
       lastPolled: 0,
     });
   },

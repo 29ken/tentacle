@@ -8,6 +8,7 @@
  * opening Settings. Inert on web / in tests: applyPlan no-ops off native.
  */
 import { useEffect } from "react";
+import { appLocale, useLocale } from "../i18n.ts";
 import { calendarQuiet } from "../student/eventDates.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { useNotificationPrefs } from "../state/useNotificationPrefs.ts";
@@ -30,6 +31,11 @@ export function useNotificationScheduler(): void {
   // Re-plan the moment the player records (or clears) a string-change date,
   // rather than leaving a stale reminder armed until the next foreground.
   const stringsTick = useStringAge((s) => `${s.changedOn}|${s.intervalDays}|${s.recordedOn}`);
+  // The armed reminders carry their wording with them — the OS drew it long before the
+  // app is opened again — so switching language has to re-write the queue, not just the
+  // screen. Without this the student who moves the app to Russian keeps getting the
+  // English lock screen until something else happens to re-plan.
+  const locale = useLocale((s) => s.locale);
 
   useEffect(() => {
     const reschedule = () => {
@@ -39,11 +45,16 @@ export function useNotificationScheduler(): void {
       const calendar = calendarQuiet(useStudentEvents.getState().events, now);
       const { changedOn, intervalDays, recordedOn } = useStringAge.getState();
       void applyPlan(
-        planNotifications(prefs, useHistory.getState().runs, now, undefined, frozen, calendar, {
-          changedOn,
-          intervalDays,
-          recordedOn,
-        }),
+        planNotifications(
+          prefs,
+          useHistory.getState().runs,
+          now,
+          undefined,
+          frozen,
+          calendar,
+          { changedOn, intervalDays, recordedOn },
+          appLocale(),
+        ),
       );
     };
     reschedule();
@@ -54,5 +65,5 @@ export function useNotificationScheduler(): void {
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [runs, prefsTick, eventsTick, stringsTick]);
+  }, [runs, prefsTick, eventsTick, stringsTick, locale]);
 }

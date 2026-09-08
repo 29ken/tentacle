@@ -8,7 +8,9 @@
  * transcript (the signature "tap a moment, hear it" flow).
  *
  * Best-effort: if IndexedDB is unavailable (private mode, older WebView, tests)
- * every call degrades to a no-op / null and the UI simply hides the player.
+ * every call degrades to a no-op / null and the UI simply hides the player. The
+ * one exception is `saveLessonAudio`, which reports a failed write rather than
+ * swallowing it — see its own comment for why silence there was a lost lesson.
  */
 
 const DB_NAME = "tentacle-lessons";
@@ -49,23 +51,42 @@ function openDb(): Promise<IDBDatabase | null> {
   });
 }
 
-/** Store (or replace) a lesson's recording. Resolves once written; swallows any
- *  quota / transaction error so a failed save never breaks the flow. */
+/**
+ * Store (or replace) a lesson's recording. Resolves once the write has actually
+ * landed, and REJECTS when it has not.
+ *
+ * This is the one call in the module that may not degrade quietly. Every other one
+ * answers a question — "is there audio for this lesson?" — where "no" is a fine
+ * answer and the UI just hides the player. This one is a promise the app then makes
+ * to the player: the pending marker written after it says "You have an unfinished
+ * lesson … 70.0 MB" and offers a Finish processing button. While a quota abort
+ * resolved like a success, the marker was written for audio that was never stored,
+ * so the retry the card advertised could only ever answer "That recording is no
+ * longer on this device" — and a 60-minute lesson cannot be re-recorded. Rejecting
+ * lets the caller keep the in-memory blob and transcribe from it instead of
+ * promising a retry that cannot work.
+ */
 export async function saveLessonAudio(id: string, blob: Blob): Promise<void> {
   const db = await openDb();
-  if (!db) return;
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(STORE, "readwrite");
-      tx.objectStore(STORE).put({ blob, mime: blob.type } as StoredAudio, id);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-      tx.onabort = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
-  db.close();
+  if (!db) throw new Error("lesson audio storage is unavailable");
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const fail = () => reject(new Error("lesson audio could not be stored"));
+      try {
+        const tx = db.transaction(STORE, "readwrite");
+        tx.objectStore(STORE).put({ blob, mime: blob.type } as StoredAudio, id);
+        tx.oncomplete = () => resolve();
+        // A quota refusal arrives as an abort, not as a throw, which is exactly
+        // why this used to look like a successful save from the outside.
+        tx.onerror = fail;
+        tx.onabort = fail;
+      } catch {
+        fail();
+      }
+    });
+  } finally {
+    db.close();
+  }
 }
 
 /** Read a lesson's recording, or null if none was stored / storage is off. */

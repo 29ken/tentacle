@@ -10,8 +10,15 @@
  * off-by-one that would jump the reader a page away is pinned by a test rather than by spinning a
  * device.
  *
- * The page-height model is deliberately UNIFORM (page index x scaled page height): the frozen
- * pages are all one `A4_P` box, so a single stride is exact and needs no per-page origin list.
+ * The page-height model of the first three functions is UNIFORM (page index x scaled page
+ * height), which is exact only where the pages are stacked with nothing between them — the
+ * INLINE surfaces. The immersive readers lay each page out in a SLOT one scrollport long
+ * (`applySpreadStyles` writes the leftover as margins), so their real pitch is page height plus
+ * a seam and a uniform stride lands short by (pitch - page height) x index: a third of a
+ * viewport by page 8 on an 11" iPad, growing linearly, which is exactly the straddled seam the
+ * snap exists to remove. Those readers measure their page origins out of the DOM, so the
+ * measured pair at the bottom is theirs — same two-step (index before the re-fit, offset after),
+ * over positions that are true whatever the arrangement.
  */
 
 /**
@@ -64,4 +71,57 @@ export function nearestPageTop(
     return Number.isFinite(scrollTop) ? Math.max(0, scrollTop) : 0;
   }
   return pageTopFor(pageIndexAt(scrollTop, pageHeightPx), pageHeightPx, pageCount);
+}
+
+/**
+ * Which MEASURED page a scroll offset is showing — `pageIndexAt` for an arrangement whose pages
+ * are not a uniform stride apart.
+ *
+ * `origins` are the pages' positions along the turn axis in the layout's own (unscaled) px, in
+ * document order; `view` is the transform scale they are drawn at, so `origin * view` is the
+ * offset the scroller reports. Ties go to the EARLIER page, matching every other "which page is
+ * this" in the readers. An empty list answers 0: there is no page to be on.
+ */
+export function measuredIndexAt(
+  origins: readonly number[],
+  offset: number,
+  view: number,
+): number {
+  if (origins.length === 0 || !(view > 0) || !Number.isFinite(offset)) return 0;
+  let best = 0;
+  let bestD = Infinity;
+  for (let i = 0; i < origins.length; i++) {
+    const o = origins[i];
+    if (!Number.isFinite(o)) continue;
+    const d = Math.abs(o * view - offset);
+    if (d < bestD - 1e-6) {
+      bestD = d;
+      best = i;
+    }
+  }
+  return best;
+}
+
+/**
+ * The scroll offset that puts a MEASURED page at the top (or left) of the viewport —
+ * `pageTopFor` for the same arrangements.
+ *
+ * `lead` is the slot's centering shift: the immersive readers split each slot's leftover space
+ * around its page, so the stop is where the SLOT starts, not where the page does — the same
+ * subtraction `scrollToPage` and the flick's stop list make, so a rotation can never land
+ * somewhere a turn would not have.
+ *
+ * Returns null when there is nothing measured for that page, which means "stay put": an
+ * invented offset is worse than the offset the reader already has.
+ */
+export function measuredTopFor(
+  origins: readonly number[],
+  index: number,
+  view: number,
+  lead = 0,
+): number | null {
+  if (origins.length === 0 || !(view > 0) || !Number.isFinite(index)) return null;
+  const o = origins[Math.min(Math.max(Math.round(index), 0), origins.length - 1)];
+  if (!Number.isFinite(o)) return null;
+  return Math.max(0, o - (Number.isFinite(lead) ? lead : 0)) * view;
 }

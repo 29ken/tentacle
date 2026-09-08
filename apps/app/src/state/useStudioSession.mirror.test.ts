@@ -163,4 +163,31 @@ describe("useStudioSession — the durable copy follows its owner", () => {
     await settle();
     expect(files.size).toBe(0);
   });
+
+  it("does not fold one scope's minutes into another that switched in mid-read", async () => {
+    // Boot after iOS evicted the WebView's localStorage: the profile key is gone
+    // with it, so accountScope resolves ANONYMOUS and the module-load hydrate reads
+    // the signed-out pile — the minutes practised on this shared device by whoever
+    // had it before. useCommunityAuth.hydrate then restores the account from the
+    // Keychain and re-points the scope, and if that lands while the Filesystem read
+    // is still in flight, those day buckets used to be max-merged into the account's
+    // totals, persisted under its name and pushed to its weekly leaderboard.
+    useStudioSession.getState().enter();
+    useStudioSession.getState().accrue(42 * 60_000); // the anonymous pile
+    useStudioSession.getState().flush();
+    await settle();
+    restartWithNoWebViewStorage();
+
+    const reading = hydrateFromMirror(); // …started under the anonymous scope
+    accountScope.switchTo("ken"); // …and the Keychain answers mid-read
+    await reading;
+    await settle();
+
+    expect(todayMs(useStudioSession.getState().totals)).toBe(0);
+    // …and the anonymous mirror is untouched, so the claim prompt can still ask
+    // whether that practice belongs to this account.
+    accountScope.switchTo(null);
+    await hydrateFromMirror();
+    expect(todayMs(useStudioSession.getState().totals)).toBe(42 * 60_000);
+  });
 });

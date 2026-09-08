@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { nearestPageTop, pageIndexAt, pageTopFor } from "./pageAlign.ts";
+import {
+  measuredIndexAt,
+  measuredTopFor,
+  nearestPageTop,
+  pageIndexAt,
+  pageTopFor,
+} from "./pageAlign.ts";
 
 describe("nearestPageTop", () => {
   it("snaps to the nearer boundary (down when just past a top)", () => {
@@ -102,5 +108,71 @@ describe("rotation snap (index before the re-fit, offset after)", () => {
     expect(pageIndexAt(NaN, 1170)).toBe(0);
     expect(pageTopFor(4, 0, PAGES)).toBe(0);
     expect(pageTopFor(4, LANDSCAPE, 0)).toBe(0);
+  });
+});
+
+/**
+ * The immersive readers do not stack their pages: each gets a SLOT one scrollport long, with
+ * the leftover split as margins above and below it (`ScoreView.applySpreadStyles`). So the real
+ * pitch is page height PLUS a seam, and the uniform stride above lands a seam short per page —
+ * an 11" iPad at engraving L drifts ~49 screen px a page, a third of the viewport by page 8,
+ * putting the reader on the very seam the snap exists to remove. These take the positions as
+ * MEASURED instead, which are true whatever the arrangement.
+ */
+describe("the measured pair", () => {
+  const PAGE_H = 2036.5; // one A4 page at engraving L, canonical px
+  const SEAM = 130; // what the slot leaves over in portrait on an 11" iPad
+  const VIEW = 0.551; // the portrait fit scale
+  const origins = Array.from({ length: 12 }, (_, i) => i * (PAGE_H + SEAM));
+
+  it("puts the page's own measured top at the top of the viewport", () => {
+    // NOT 8 x PAGE_H x VIEW (8976) — that is 572px short, over the seam and into page 7.
+    expect(measuredTopFor(origins, 8, VIEW)).toBeCloseTo(8 * (PAGE_H + SEAM) * VIEW, 6);
+    expect(measuredTopFor(origins, 8, VIEW)).not.toBeCloseTo(pageTopFor(8, PAGE_H * VIEW, 12), 0);
+  });
+
+  it("subtracts the slot's lead-in, so a rotation lands where a turn would", () => {
+    const lead = SEAM / 2;
+    expect(measuredTopFor(origins, 3, VIEW, lead)).toBeCloseTo(
+      (3 * (PAGE_H + SEAM) - lead) * VIEW,
+      6,
+    );
+    // …and never scrolls before the first page, whose lead-in is above nothing.
+    expect(measuredTopFor(origins, 0, VIEW, lead)).toBe(0);
+  });
+
+  it("reads the index off the same measured positions", () => {
+    expect(measuredIndexAt(origins, 8 * (PAGE_H + SEAM) * VIEW, VIEW)).toBe(8);
+    // Just past a page top is still that page; well into the next one is the next.
+    expect(measuredIndexAt(origins, (2 * (PAGE_H + SEAM) + 40) * VIEW, VIEW)).toBe(2);
+    expect(measuredIndexAt(origins, (2 * (PAGE_H + SEAM) + 0.7 * PAGE_H) * VIEW, VIEW)).toBe(3);
+  });
+
+  it("is a fixed point: the index of a snap is the page that was snapped to", () => {
+    for (let i = 0; i < origins.length; i++) {
+      const to = measuredTopFor(origins, i, VIEW) as number;
+      expect(measuredIndexAt(origins, to, VIEW)).toBe(i);
+    }
+  });
+
+  it("holds the same page across a rotation that changes the seam", () => {
+    // Landscape: the same pages, a different fit and a much smaller seam.
+    const land = Array.from({ length: 12 }, (_, i) => i * (PAGE_H + 16));
+    const landView = 0.796;
+    const idx = measuredIndexAt(land, 8 * (PAGE_H + 16) * landView, landView);
+    expect(idx).toBe(8);
+    expect(measuredTopFor(origins, idx, VIEW)).toBeCloseTo(8 * (PAGE_H + SEAM) * VIEW, 6);
+  });
+
+  it("stays put rather than inventing an offset for a page that never measured", () => {
+    expect(measuredTopFor([], 3, VIEW)).toBeNull();
+    expect(measuredTopFor(origins, 3, 0)).toBeNull();
+    expect(measuredTopFor([NaN, NaN], 0, VIEW)).toBeNull();
+    expect(measuredIndexAt([], 500, VIEW)).toBe(0);
+  });
+
+  it("clamps an index the shorter orientation cannot reach", () => {
+    expect(measuredTopFor(origins, 99, VIEW)).toBeCloseTo(11 * (PAGE_H + SEAM) * VIEW, 6);
+    expect(measuredTopFor(origins, -4, VIEW)).toBe(0);
   });
 });
