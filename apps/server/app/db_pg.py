@@ -136,24 +136,29 @@ class Conn:
             for stmt in _split(script):
                 cur.execute(stmt)
 
-    def execute_outside_transaction(self, sql: str, params: Sequence = ()) -> None:
-        """Run one statement with no transaction wrapped around it.
+    def commit_and_execute_outside_transaction(self, sql: str, params: Sequence = ()) -> None:
+        """COMMIT, then run one statement with no transaction wrapped around it.
 
         Postgres refuses a handful of statements inside a transaction block --
         REFRESH MATERIALIZED VIEW CONCURRENTLY among them -- and psycopg opens a
         transaction implicitly on the first execute, so a handler that has already
-        touched the connection cannot issue one. Commit whatever the caller has done
-        so far, flip to autocommit for the single statement, then put the connection
-        back the way it was found: a pooled connection handed on with autocommit
-        still set would silently stop honouring commit()/rollback() for whoever
-        borrows it next.
+        touched the connection cannot issue one. The only way out is to end that
+        transaction, and ending it by committing is a decision this method makes for
+        the caller -- hence the name. Anything the caller has written and might still
+        want to roll back is durable the moment it calls this, so a handler that has
+        written rows must commit or roll back deliberately before using it.
+
+        The autocommit flag is saved and put back, not forced off. Connections here
+        are pooled: one handed on in a mode its next borrower did not ask for would
+        silently stop honouring commit()/rollback() for them.
         """
         self._pg.commit()  # psycopg refuses to change autocommit mid-transaction
+        was_autocommit = self._pg.autocommit
         self._pg.autocommit = True
         try:
             self._pg.execute(_translate(sql), tuple(params))
         finally:
-            self._pg.autocommit = False
+            self._pg.autocommit = was_autocommit
 
     def commit(self) -> None:
         self._pg.commit()

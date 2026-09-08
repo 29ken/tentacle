@@ -249,9 +249,11 @@ def funnel(
 
     Refreshes the read-model first: the refresh is a full recompute, so repeated
     calls are idempotent and there's no scheduler to feed. It runs CONCURRENTLY
-    (see db.refresh_event_firsts) so the recompute never locks another reader of
-    the view out — a dashboard polling several funnels would otherwise queue each
-    one behind the last.
+    (see db.refresh_event_firsts), which keeps ordinary readers of the view out of
+    the lock queue and holds the lock for the refresh statement rather than for this
+    whole handler. It does not make two overlapping funnel polls independent — the
+    lock CONCURRENTLY takes conflicts with itself, so the second still waits on the
+    first's refresh — and a poll is a little more expensive than it was, not less.
     """
     _require_admin(x_analytics_admin)
     stages = FUNNELS.get(name)

@@ -249,13 +249,16 @@ def test_event_firsts_carries_the_unique_index_the_refresh_needs(pg_db):
 def test_funnel_refresh_does_not_lock_out_a_reader(pg_db):
     """The refresh must not take the lock an ordinary reader waits on.
 
-    A plain REFRESH MATERIALIZED VIEW holds ACCESS EXCLUSIVE on event_firsts for the
-    whole recompute — a GROUP BY over every event ever ingested — so a dashboard
-    polling two funnels queues its second read behind the first, and anything else
+    A plain REFRESH MATERIALIZED VIEW holds ACCESS EXCLUSIVE on event_firsts until its
+    transaction ends — a GROUP BY over every event ever ingested — so anything else
     reading the view waits out the scan. CONCURRENTLY takes EXCLUSIVE instead, which
     ACCESS SHARE (a plain SELECT in an open transaction, which is what `reader` holds
     below) does not conflict with. lock_timeout is what keeps the blocking form a fast
     failure here rather than a hang that would wedge the suite.
+
+    Note what this does NOT pin: two refreshes overlapping. EXCLUSIVE conflicts with
+    itself, so a second funnel poll still waits on the first's refresh — that is why
+    `reader` here holds a SELECT and not a refresh.
     """
     from app.analytics import db as adb
 
@@ -276,3 +279,79 @@ def test_funnel_refresh_does_not_lock_out_a_reader(pg_db):
         worker.commit()
         worker.close()
         reader.close()
+
+
+def test_the_refresh_hop_leaves_autocommit_as_it_found_it():
+    """The connection the funnel borrows must go back to the pool unchanged.
+
+    CONCURRENTLY is illegal inside a transaction block, so the refresh runs on an
+    autocommit hop. Connections are pooled, and one handed on in a mode its next
+    borrower did not ask for silently stops honouring their commit()/rollback() — so
+    the flag has to be *restored*, not set to the value that happens to be usual.
+    No Postgres needed: what is under test is the bookkeeping, and that is ours.
+    """
+    from app import db_pg
+
+    class _FakePg:
+        def __init__(self, autocommit):
+            self.autocommit = autocommit
+            self.commits = 0
+            self.ran_with = None
+
+        def commit(self):
+            self.commits += 1
+
+        def execute(self, sql, params):
+            self.ran_with = self.autocommit
+
+    for started_in in (False, True):
+        pg = _FakePg(started_in)
+        db_pg.Conn(pg).commit_and_execute_outside_transaction("REFRESH MATERIALIZED VIEW x")
+        assert pg.ran_with is True, "the statement must run outside a transaction"
+        assert pg.commits == 1, "the in-flight transaction has to end before the hop"
+        assert pg.autocommit is started_in, (
+            f"borrowed a connection with autocommit={started_in} and returned it with "
+            f"autocommit={pg.autocommit}"
+        )
+
+
+def test_the_funnel_still_answers_without_the_refresh_index(client, monkeypatch):
+    """A view with no unique index must degrade to the slow refresh, not to a 500.
+
+    Boot creates the index best-effort (it needs ownership of the view, and it queues
+    behind an in-flight refresh), and migration 0012 can be skipped, so "the index is
+    not there" is a state the handler has to survive. Postgres rejects the concurrent
+    form outright in that case — SQLSTATE 55000, no rows read — which would surface as
+    a 500 on the owner dashboard rather than as the blocking refresh it can still do.
+    """
+    hdr = _admin(monkeypatch)
+    from app.analytics import db as adb
+
+    conn = adb.connect()
+    conn.execute("INSERT INTO events (session_id, name) VALUES (?, ?)", ("sf", "app_open"))
+    conn.execute("DROP INDEX uq_event_firsts_actor_name")
+    conn.commit()
+    conn.close()
+
+    r = client.get("/analytics/funnels/onboarding", headers=hdr)
+    assert r.status_code == 200, r.text
+    assert [s["count"] for s in r.json()["stages"]] == [1, 0, 0]
+
+
+def test_ingest_survives_an_index_the_boot_path_cannot_create(client, monkeypatch):
+    """init_db must not be able to take ingest down over the refresh index.
+
+    CREATE INDEX on the view is the one statement in the analytics boot script that
+    needs ownership of an object rather than just CREATE on the schema, and it waits on
+    any refresh in flight. If that raised, db_pg.connect() would propagate it, leave the
+    DSN unmarked as initialised, and every /analytics request — ingest first, which is
+    the one that must never drop events — would re-run the whole script and 500.
+    """
+    from app import db_pg
+    from app.analytics import db as adb
+
+    monkeypatch.setattr(adb, "_REFRESH_INDEX_SQL", "CREATE UNIQUE INDEX nope ON no_such_view (x)")
+    db_pg.reset_init_cache()  # force the next connect() to run init_db again
+
+    assert client.post("/analytics/events", json=_events(2)).status_code == 200
+    assert _stored() == 2
