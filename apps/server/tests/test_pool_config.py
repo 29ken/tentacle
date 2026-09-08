@@ -21,11 +21,20 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture
 def pool():
     dsn = "postgresql://nobody@127.0.0.1:1/does-not-exist"
-    db_pg._pools.pop(dsn, None)
-    p = db_pg._pool_for(dsn)
+
+    def init(conn):
+        """Stands in for a store's schema function. _pool_for only ever uses it as
+        part of the cache key, so this is never called."""
+
+    # Pools are keyed by (dsn, init), not by the DSN alone, so that two stores
+    # resolving to the same DATABASE_URL do not share one pool. The cleanup has to
+    # use the same key or it leaves the pool in _pools for the next test to find.
+    key = (dsn, init)
+    db_pg._pools.pop(key, None)
+    p = db_pg._pool_for(dsn, init)
     yield p
     p.close()
-    db_pg._pools.pop(dsn, None)
+    db_pg._pools.pop(key, None)
 
 
 def test_pool_does_not_hold_idle_connections(pool):

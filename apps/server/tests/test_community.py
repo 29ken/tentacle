@@ -4104,3 +4104,113 @@ def test_reporting_a_missing_target_costs_a_slot(client, monkeypatch):
     )
     assert r.status_code == 404
     assert any(k.startswith("report:") for k in charged), "the probe was free"
+
+
+# --- the brakes must not become weapons ---------------------------------------
+
+def test_a_stranger_cannot_lock_the_owner_out_of_their_own_account(client):
+    """The per-account brake reserves its slot BEFORE the password is checked, so
+    while it was keyed on the username alone anyone who could read a username off the
+    public directory could spend its failures and hold the real owner at 429 — the
+    owner's own correct password refused before it was ever evaluated, every fifteen
+    minutes, for ever. Keyed per (account, source), a guesser only locks out
+    themselves."""
+    register(client, "victim")
+
+    attacker = {"CF-Connecting-IP": "203.0.113.9"}
+    for _ in range(12):
+        client.post(
+            "/community/login",
+            json={"username": "victim", "password": "not-the-password"},
+            headers=attacker,
+        )
+
+    # The attacker has spent their own budget against this account…
+    blocked = client.post(
+        "/community/login",
+        json={"username": "victim", "password": "not-the-password"},
+        headers=attacker,
+    )
+    assert blocked.status_code == 429, blocked.text
+
+    # …and the owner, from their own address, signs in untouched.
+    owner = client.post(
+        "/community/login",
+        json={"username": "victim", "password": GOOD_PW},
+        headers={"CF-Connecting-IP": "198.51.100.4"},
+    )
+    assert owner.status_code == 200, owner.text
+    assert owner.json()["user"]["username"] == "victim"
+
+
+def test_a_used_account_is_never_reclaimed_by_re_registering_its_username(client):
+    """POST /register reclaims an unverified username in place, overwriting its
+    credentials and email — the "wrong email?" resubmit flow. The premise was that an
+    unverified account owns nothing, but /login hands an unverified row a full
+    session, so it can have signed in, made classes and taken students' work. Without
+    proof of control that is an unauthenticated takeover, so a row that has ever held
+    a session is off limits."""
+    r = client.post(
+        "/community/register",
+        json={
+            "username": "mrs.kim",
+            "email": "mrs.kim@school.example",
+            "password": GOOD_PW,
+            "birth_year": 1985,
+            "accepted_terms": True,
+        },
+    )
+    assert r.status_code == 200, r.text
+    # She never enters the emailed code, but she does sign in — which is allowed.
+    signed_in = client.post(
+        "/community/login", json={"username": "mrs.kim", "password": GOOD_PW}
+    )
+    assert signed_in.status_code == 200, signed_in.text
+
+    stolen = client.post(
+        "/community/register",
+        json={
+            "username": "mrs.kim",
+            "email": "attacker@evil.example",
+            "password": "attacker-chosen-passphrase-9",
+            "birth_year": 1995,
+            "accepted_terms": True,
+        },
+    )
+    assert stolen.status_code == 409, stolen.text
+
+    # Her password still works and the attacker's does not.
+    assert client.post(
+        "/community/login", json={"username": "mrs.kim", "password": GOOD_PW}
+    ).status_code == 200
+    assert client.post(
+        "/community/login",
+        json={"username": "mrs.kim", "password": "attacker-chosen-passphrase-9"},
+    ).status_code == 401
+
+
+def test_an_untouched_signup_can_still_be_reclaimed(client):
+    """The flow the reclaim exists for is unchanged: a sign-up that mistyped its email
+    and never signed in can be redone."""
+    assert client.post(
+        "/community/register",
+        json={
+            "username": "typo",
+            "email": "wrong@exmaple.com",
+            "password": GOOD_PW,
+            "birth_year": 1990,
+            "accepted_terms": True,
+        },
+    ).status_code == 200
+    again = client.post(
+        "/community/register",
+        json={
+            "username": "typo",
+            "email": "right@example.com",
+            "password": GOOD_PW,
+            "birth_year": 1990,
+            "accepted_terms": True,
+        },
+    )
+    assert again.status_code == 200, again.text
+    assert again.json()["email"] == "right@example.com"
