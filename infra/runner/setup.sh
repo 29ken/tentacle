@@ -330,6 +330,18 @@ info "Registering '$RUNNER_NAME' with $REPO_URL"
   --unattended \
   --replace
 
+# AGAIN, and this is not redundant: `config.sh` writes its own `.path` and `.env`
+# at registration, from the environment it was invoked in, overwriting the ones
+# set above. A fresh runner therefore came up pointing at whatever `node` the host
+# uses day to day instead of the keg CI pins — and because the keg check lives in
+# the workflow, that surfaces a full clone later as "expected Node 22, got v26" on
+# every client job, not as an error here.
+#
+# The first call still earns its place: it fails fast, before a 127MB download and
+# a registration, if the host is missing a toolchain. This one makes it stick.
+info "Re-applying the runner's PATH (config.sh overwrites it during registration)"
+configure_runner_env "$RUNNER_DIR"
+
 info "Installing it as a launchd service so it starts on boot"
 ./svc.sh install
 ./svc.sh start >/dev/null 2>&1 || true

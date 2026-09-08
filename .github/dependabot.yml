@@ -7,16 +7,29 @@
 # advisory that only ever appears in the log of a job nobody opens is not a warning,
 # it is a record that we could have known.
 #
-# Everything is weekly and grouped ON PURPOSE. CI runs on a single self-hosted Mac
-# that executes one job at a time (docs/self-hosted-runner.md), so every pull request
-# opened here costs the queue a run. One grouped PR per ecosystem per week is a cost
-# worth paying; a PR per package is not. Major bumps still arrive on their own, because
-# those are the ones that need a person to read them.
+# Everything is weekly and grouped ON PURPOSE. CI runs on this host's self-hosted
+# runners (docs/self-hosted-runner.md) and every pull request opened here costs the
+# queue a run. One grouped PR per ecosystem per week is a cost worth paying; a PR per
+# package is not. Major bumps still arrive on their own, because those are the ones
+# that need a person to read them.
 #
 # NOTE: this file drives version updates only. Dependabot *security* updates and the
 # vulnerability alerts behind them are a repository setting (Settings → Code security),
 # invisible from the tree — confirm they are on rather than assuming this file covers
 # them.
+#
+# ── On the `ignore:` blocks below ───────────────────────────────────────────────────
+# Each one records a FLOOR this project sits under, not a package we distrust. The
+# first weekly run (2026-09-08, PRs #977–#982) proved the failure mode: four of seven
+# PRs could never go green, three of them failing before a test ever ran, because the
+# upgrade needs a *different, bigger* upgrade first. Left unignored, Dependabot
+# re-proposes each of them every week — a standing red X that trains us to stop
+# reading red X's.
+#
+# So an entry here is a to-do with a precondition, and the way to clear it is to do
+# the migration named in its comment and then DELETE the entry. Ignoring a package
+# silently is how a floor becomes permanent; ignoring it with the reason attached is
+# how it stays a decision.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -40,6 +53,32 @@ updates:
       npm:
         update-types: [minor, patch]
         patterns: ["*"]
+    ignore:
+      # React 19. The whole family has to move in ONE commit — react, react-dom and
+      # both @types — because Dependabot's grouping pairs a package only with its own
+      # types. #982 bumped react-dom + @types/react-dom and left react + @types/react
+      # at 18; npm then nested a second @types/react@18 under apps/app/node_modules,
+      # the tree held two React type identities, and ~30 files failed with
+      # "TS2786 'X' cannot be used as a JSX component". react-dom 19 on react 18 is
+      # also unsupported at runtime, so the types were the symptom, not the problem.
+      # Lift all four together when React 19 is a scheduled piece of work.
+      - dependency-name: "react"
+        versions: [">=19"]
+      - dependency-name: "react-dom"
+        versions: [">=19"]
+      - dependency-name: "@types/react"
+        versions: [">=19"]
+      - dependency-name: "@types/react-dom"
+        versions: [">=19"]
+      # Vite 7. Same coupling, opposite direction, so both halves are pinned: the repo
+      # is on vite ^6.0.3, and @vitejs/plugin-react 6.x imports `vite/internal` — a
+      # subpath that only exists in Vite 7 — so #981 died at vitest startup with
+      # ERR_PACKAGE_PATH_NOT_EXPORTED. Bumping vite alone is no better: plugin-react 4
+      # declares a peer of ^4 || ^5 || ^6. Lift both entries in the same PR.
+      - dependency-name: "vite"
+        versions: [">=7"]
+      - dependency-name: "@vitejs/plugin-react"
+        versions: [">=6"]
 
   # apps/server/requirements.txt is exact pins by policy (see its header): a bump is
   # meant to be one package at a time with the suite run against it. A grouped weekly
@@ -53,3 +92,15 @@ updates:
       python:
         update-types: [minor, patch]
         patterns: ["*"]
+    ignore:
+      # Python 3.11 floor. apps/server/Dockerfile is `FROM python:3.11-slim` and CI
+      # builds its venv with python3.11; both of these now declare Requires-Python
+      # >=3.12, so pip cannot even resolve them ("No matching distribution found").
+      # numpy is the worse of the two because it is a *minor* bump (2.4.6 → 2.5.2) and
+      # therefore lands INSIDE the grouped python PR — it took #977 down with it while
+      # the other five members (fastapi, uvicorn, pydantic, psycopg, pytest) were all
+      # fine. Delete both entries when the image and CI move to 3.12.
+      - dependency-name: "numpy"
+        versions: [">=2.5"]
+      - dependency-name: "librosa"
+        versions: [">=1.0"]

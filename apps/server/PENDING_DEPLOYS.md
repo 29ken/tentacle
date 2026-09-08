@@ -55,6 +55,27 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **CI venv cache made concurrency-safe (#983) — NO DEPLOY NEEDED.** Listed only
+      because it lands under `apps/server/`, so it appears in the
+      `git log … -- apps/server` check above and would otherwise read as an
+      un-triaged pending item. The change is `.github/workflows/ci.yml`,
+      `infra/runner/setup.sh` and `apps/server/tests/test_ci_workflow.py` — build
+      plumbing for the host's three self-hosted runners, nothing in the API image.
+      **Verify:** nothing to run.
+
+- [ ] **cryptography 49.0.0 → 50.0.1 (Dependabot #978).** A one-line pinned bump in
+      `apps/server/requirements.txt`, so it reaches production only when the image is
+      rebuilt — it rides the next `./deploy.sh` with no stack or migration work of its
+      own. Worth a glance rather than a blind roll: this is the library that signs the
+      **ES256 APNs provider token** from the .p8 key (see the requirements header), so
+      if a major bump were going to bite anywhere it is push delivery, not the API
+      surface. The sibling Dependabot PRs in the same batch need nothing here — #980
+      is client-only and #976 is CI-only. **Verify:** after the roll,
+      `curl -s https://api.jointentacle.com/v1/health` returns 200 and reports a `sha`
+      at or past the merge commit; then send one push (or watch the first real one) to
+      confirm the token still signs — a broken signer fails closed, and
+      `is_configured()` staying True would hide it.
+
 - [ ] **Audit 2026-09-07: four server fixes + one stack change.** All ride one API
       image roll except the last, which is a stack update and changes who can reach
       the database — read that one before running it.

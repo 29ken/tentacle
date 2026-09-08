@@ -138,7 +138,7 @@ jobs:
       # SSH key which can push to this repo and a logged-in `gh` — so "whatever v4
       # points at today" is a dependency we cannot review and would never see change.
       # .github/dependabot.yml is what moves the SHA, in a PR, on purpose.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Need history back to the merge-base to diff against the PR target.
           fetch-depth: 0
@@ -200,7 +200,7 @@ jobs:
     runs-on: [self-hosted, macOS]
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # No actions/setup-node, for the same reason the server job drops
       # setup-python: it installs into the hosted tool cache at
       # /Users/runner/hostedtoolcache, which only exists on GitHub's own macOS
@@ -292,7 +292,7 @@ jobs:
     # once by infra/runner/setup.sh. The DSN below is identical to the one the old
     # service container exposed, so nothing else had to change.
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # No actions/setup-python. It installs into $AGENT_TOOLSDIRECTORY, falling
       # back to $RUNNER_TOOL_CACHE = /Users/runner/hostedtoolcache — the path on
       # GitHub's macOS images, where the account is literally named "runner".
@@ -359,37 +359,97 @@ jobs:
       # checkout wipes the workspace every run, so a venv inside it would mean
       # reinstalling 35 packages each time. Keep it outside, keyed by the
       # requirements hash: unchanged deps reuse it, changed deps build a fresh
-      # one. Simpler than actions/cache — there's one machine, so there's no
-      # cross-runner cache to restore or invalidate.
+      # one. Simpler than actions/cache — one host, so there is no cache to
+      # upload or restore, just a directory.
+      #
+      # Keyed on the hash alone, a venv lived forever. Two things rot in it. The
+      # pins in requirements.txt are exact but their own dependencies still float
+      # inside their parents' ranges, so a months-old venv can be executing a
+      # transitive set no production image has ever contained — the split those
+      # exact pins exist to prevent, reintroduced by the cache. And every branch's
+      # tests import this one interpreter, so a run that writes into it is running
+      # code in every later run on every other branch. Rebuilding on a clock does
+      # not close either — only an isolated runner does, see
+      # docs/self-hosted-runner.md § Trust boundary — but it bounds both to a week
+      # instead of "until someone edits requirements.txt".
+      #
+      # That week is spent in the KEY rather than as an mtime test plus `rm -rf`,
+      # because this host now runs several runners. Deleting in place raced two
+      # ways: the sweep could unlink a venv another job was importing from
+      # mid-suite, and two jobs could rebuild the same path at once. Rolling the
+      # key means a rebuild is always a NEW directory that nobody is reading, and
+      # the retired one is swept only once no live job could still hold it.
+      #
+      # Concurrency, for the same reason:
+      #   - Readiness is a MARKER FILE, not `bin/pytest`. pip drops pytest in
+      #     partway through the install, so a second job testing for the binary
+      #     would find it, call the venv ready, and run the suite against a tree
+      #     still missing numpy — a wall of ImportErrors on a PR that touched
+      #     nothing related. The marker is written only after pip returns 0.
+      #   - The build takes a lock, so the loser waits for the winner instead of
+      #     starting a second install over the top of it.
+      # Reusing a finished venv takes no lock; the marker test is the only cost
+      # on the common path.
       - name: Install deps
         run: |
           set -euo pipefail
           HASH="$(shasum -a 256 requirements.txt | cut -c1-12)"
-          VENV="$HOME/actions-runner/_venvs/server-$HASH"
-          # Keyed on the hash alone, a venv lived forever. Two things rot in it. The
-          # pins in requirements.txt are exact but their own dependencies still float
-          # inside their parents' ranges, so a months-old venv can be executing a
-          # transitive set no production image has ever contained — the split those
-          # exact pins exist to prevent, reintroduced by the cache. And every branch's
-          # tests import this one interpreter, so a run that writes into it is running
-          # code in every later run on every other branch. Rebuilding on a clock does
-          # not close either — only an isolated runner does, see
-          # docs/self-hosted-runner.md § Trust boundary — but it bounds both to a week
-          # instead of "until someone edits requirements.txt".
-          STALE_AFTER_DAYS=7
-          if [ -d "$VENV" ] && [ -n "$(find "$VENV" -maxdepth 0 -mtime +$STALE_AFTER_DAYS)" ]; then
-            echo "Venv for requirements $HASH is more than $STALE_AFTER_DAYS days old — rebuilding it."
-            rm -rf "$VENV"
-          fi
-          if [ ! -x "$VENV/bin/pytest" ]; then
-            echo "Building a fresh venv for requirements $HASH"
-            rm -rf "$VENV"
-            python3.11 -m venv "$VENV"
-            "$VENV/bin/python" -m pip install --quiet --upgrade pip
-            "$VENV/bin/pip" install --quiet -r requirements.txt
+          VENVS="$HOME/actions-runner/_venvs"
+          WEEK="$(date -u +%GW%V)"
+          VENV="$VENVS/server-$HASH-$WEEK"
+          READY="$VENV/.ready"
+          LOCK="$VENVS/.build-$HASH-$WEEK.lock"
+          mkdir -p "$VENVS"
+
+          if [ -e "$READY" ]; then
+            echo "Reusing venv for requirements $HASH ($WEEK)"
           else
-            echo "Reusing venv for requirements $HASH"
+            waited=0
+            # mkdir is the atomic test-and-set here; `[ -e ]` then mkdir is not.
+            until mkdir "$LOCK" 2>/dev/null; do
+              # A lock older than any plausible build belongs to a job that died
+              # mid-install (cancelled run, runner restart). Reclaim it rather
+              # than making every later job wait out the full timeout.
+              if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +40 2>/dev/null)" ]; then
+                echo "Build lock for $HASH is >40m old — reclaiming it."
+                rm -rf "$LOCK"
+                continue
+              fi
+              if [ "$waited" -ge 2400 ]; then
+                echo "::error::waited 40m for another job to build venv $HASH."
+                exit 1
+              fi
+              if [ "$((waited % 60))" -eq 0 ]; then
+                echo "Another job is building venv $HASH — waiting (${waited}s)"
+              fi
+              sleep 10
+              waited=$((waited + 10))
+            done
+            trap 'rm -rf "$LOCK"' EXIT
+
+            # Re-test under the lock: the job we queued behind may have just
+            # finished the very build we were about to start.
+            if [ -e "$READY" ]; then
+              echo "Another job built venv $HASH while we waited — reusing it."
+            else
+              echo "Building a fresh venv for requirements $HASH ($WEEK)"
+              rm -rf "$VENV"
+              python3.11 -m venv "$VENV"
+              "$VENV/bin/python" -m pip install --quiet --upgrade pip
+              "$VENV/bin/pip" install --quiet -r requirements.txt
+              # Last, and only on success — this is what makes the venv readable.
+              touch "$READY"
+            fi
           fi
+
+          # Sweep venvs no key can reach any more. A job is capped at 60 minutes
+          # (timeout-minutes below), so a directory untouched for 8 days cannot be
+          # open in a running job — which is what makes this safe to do while
+          # other runners are mid-suite. Left unswept these accumulate at ~700MB
+          # each; the host disk is the binding constraint on runner count.
+          find "$VENVS" -maxdepth 1 -type d -name 'server-*' -mtime +8 \
+            -exec rm -rf {} + 2>/dev/null || true
+
           echo "VENV=$VENV" >> "$GITHUB_ENV"
       # Suite is otherwise hermetic (conftest blocks outbound network/API calls);
       # the optional native engines (verovio/resvg, swift_f0, crepe) aren't
@@ -416,7 +476,7 @@ jobs:
     # this runner's home broadband — the same reason the server job is given an hour.
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Lint the CloudFormation templates
         run: |
           set -euo pipefail
