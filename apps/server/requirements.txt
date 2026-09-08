@@ -16,11 +16,11 @@
 # so a rebuild cannot fall back to a source build. See PENDING_DEPLOYS.md.
 
 # Core API
-fastapi==0.115.14
-uvicorn[standard]==0.34.3
-pydantic==2.13.4
+fastapi==0.141.1
+uvicorn[standard]==0.52.4
+pydantic==2.13.5
 python-multipart==0.0.32      # multipart/form-data uploads (recordings + scores)
-psycopg[binary,pool]==3.3.4   # Postgres driver + connection pool (see app/db_pg.py)
+psycopg[binary,pool]==3.3.5   # Postgres driver + connection pool (see app/db_pg.py)
 psycopg-pool==3.3.1           # the `pool` extra above resolves this separately — pinned
                               # so the pool that fronts Aurora can't change under a rebuild
 
@@ -33,7 +33,7 @@ boto3==1.43.89               # S3 for imported PDF scans (app/library/scanstore.
 # Score-based intonation scoring (adapted from 29ken/main-tentacles)
 librosa==0.11.0              # pYIN pitch detection + onset detection; chroma + DTW (compare)
 soundfile==0.14.0            # WAV/AIFF I/O for librosa + sample generation
-numpy==2.4.6                 # array ops for the scoring/compare pipelines
+numpy==2.5.2                 # array ops for the scoring/compare pipelines
 # Optional, self-disabling neural pitch detectors (see app/scoring/pitch_detectors.py).
 # Both are probed at runtime and fall back when absent, so neither is required.
 #
@@ -66,5 +66,5 @@ cryptography==49.0.0
 h2==4.4.1                 # httpx HTTP/2 transport (APNs speaks HTTP/2 only)
 
 # Dev/test
-pytest==9.1.0
+pytest==9.1.1
 httpx==0.28.1             # FastAPI TestClient transport (also Gladia HTTP in lessons)
