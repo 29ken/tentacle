@@ -214,15 +214,36 @@ def test_the_json_write_routes_get_their_own_ceilings_not_the_global_one():
         assert main._body_limit_for(route) == limit, route  # the bare mount too
 
 
+def test_the_json_ceilings_leave_room_for_the_escaping_they_do_not_measure():
+    """The handler caps the DECODED document; the ingress sees the wire form.
+
+    All three routes carry a document as a JSON string, and the handler measures
+    len(doc.encode()) after json has un-escaped it — while every quote inside that
+    document reaches the ingress as \\" and every newline as \\n. A realistic 20k-entry
+    shelf document measures 1.13x on the wire, so a FIXED slack stops covering the
+    mismatch as soon as the caps are tuned up (they are all env vars), and the ingress
+    starts refusing documents the handler would have stored — with the generic "request
+    body too large", not the route's own message, which is the one pushShelf reads
+    before deciding whether to retry for ever.
+    """
+    for cap in (2 * MB, 4 * MB, 6_000_000, 32 * MB, 64 * MB):
+        assert main._json_route_limit(cap) >= cap * 1.13, cap
+    # ...and a route whose own guard is switched off has nothing to derive from.
+    assert main._json_route_limit(0) == main.MAX_BODY_MB * MB
+
+
 def test_an_oversize_state_body_is_refused_at_the_ingress():
     """...and end to end: over the ceiling nothing downstream ever runs — not the JSON
     parser, not even the auth dependency, so the 413 arrives unauthenticated."""
     from app.community import _shared
 
-    # Over what put_state will store, and nowhere near the global ceiling — so a 413
-    # here can only have come from a ceiling this route was given of its own.
-    body = b"x" * (_shared.MAX_STATE_BYTES + 2 * MB)
-    assert len(body) < main.MAX_BODY_MB * MB
+    # Over what put_state will store (plus the escaping slack the ingress allows for),
+    # and nowhere near the global ceiling — so a 413 here can only have come from a
+    # ceiling this route was given of its own.
+    ceiling = main._body_limit_for("/v1/community/me/state")
+    body = b"x" * (ceiling + 1024)
+    assert _shared.MAX_STATE_BYTES < ceiling
+    assert len(body) * 4 < main.MAX_BODY_MB * MB
     with _client() as client:
         resp = client.put(
             "/v1/community/me/state",
@@ -233,7 +254,7 @@ def test_an_oversize_state_body_is_refused_at_the_ingress():
     assert "too large" in resp.json()["detail"]
 
 
-def test_the_scan_upload_has_headroom_over_its_own_quota():
+def test_the_scan_upload_has_headroom_over_its_own_quota(monkeypatch):
     """The scan PUT is the largest body any route accepts, and it fell through to the
     global ceiling — which is the SAME number, so a scan at exactly the quota had zero
     headroom and the ingress 413 pre-empted the route\'s own message (and its careful
@@ -243,6 +264,9 @@ def test_the_scan_upload_has_headroom_over_its_own_quota():
     limit = main._body_limit_for("/v1/library/scans/abc123")
     assert limit > scanstore.MAX_SCAN_BYTES
     assert main._body_limit_for("/library/scans/abc123") == limit  # the bare mount too
-    # And the global ceiling must clear the largest upload any route reads, which is
-    # this one — the invariant the comment on MAX_BODY_MB states.
-    assert main.MAX_BODY_MB * MB >= scanstore.MAX_SCAN_BYTES
+    # Derived from the quota at request time, so raising the quota carries the headroom
+    # with it instead of colliding with the global ceiling again. (Asserting the global
+    # ceiling clears the quota would prove nothing now — this route no longer reaches
+    # it — and would still accept the exact equality that had no headroom at all.)
+    monkeypatch.setattr(scanstore, "MAX_SCAN_BYTES", 300 * MB)
+    assert main._body_limit_for("/v1/library/scans/abc123") == 300 * MB + main._SLACK_BYTES

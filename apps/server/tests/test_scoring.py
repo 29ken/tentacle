@@ -1436,30 +1436,53 @@ def test_the_pitch_warp_dtw_stays_under_its_cell_budget(monkeypatch):
     assert ref_frames * perf_frames <= sc.WARP_MAX_CELLS + perf_frames
 
 
-def test_a_normal_length_score_keeps_its_full_warp_resolution(monkeypatch):
-    """...and the cell budget must not pay for that by coarsening real pieces: at the
-    hop the warp is tuned for, it only starts binding past ~1000 beats, which is longer
-    than the 600 s of audio a take can even hold."""
+def test_a_long_score_keeps_its_full_warp_resolution(monkeypatch):
+    """...and the cell budget must not be paid for out of GRADING.
+
+    Which side of the DTW gives way decides whether a student is graded differently. A
+    wider reference hop stops representing short notes at all — at 0.5 beats an eighth
+    gets one frame and a sixteenth none — and every grading window is interpolated off
+    that contour, so recording a passage of a 500-bar movement (an ordinary thing to do)
+    would quietly be graded against a contour missing its own notes. The performed side
+    pays instead: it is already sub-sampled from a 10 ms detector, and thinning it only
+    quantises the times the warp reports.
+    """
     import librosa
 
     from app.scoring import scoring as sc
 
-    hops: list[float] = []
+    shapes: list[tuple[int, int]] = []
 
     def spy_dtw(X, Y, **kwargs):
-        hops.append(X.shape[1])
+        shapes.append((X.shape[1], Y.shape[1]))
         n = min(X.shape[1], Y.shape[1])
         return None, np.array([[i, i] for i in range(n)][::-1])
 
     monkeypatch.setattr(librosa.sequence, "dtw", spy_dtw)
 
-    notes = [ExpectedNote(index=i, pitch_name="A4", target_hz=440.0,
-                          beat_start=float(i), duration_beats=1.0) for i in range(400)]
     points = [PitchPoint(timestamp_ms=i * 10, detected_hz=440.0, confidence=1.0)
-              for i in range(3000)]
-    sc._pitch_warp(notes, points)
-    # 400 beats at WARP_HOP_BEATS = one frame per 0.25 beat, endpoints included.
-    assert hops == [int(400 / sc.WARP_HOP_BEATS) + 1]
+              for i in range(3000)]           # a 30 s take
+    for beats in (400, 2000):
+        shapes.clear()
+        notes = [ExpectedNote(index=i, pitch_name="A4", target_hz=440.0,
+                              beat_start=float(i), duration_beats=1.0)
+                 for i in range(beats)]
+        sc._pitch_warp(notes, points)
+        ref_frames, perf_frames = shapes[0]
+        # One frame per WARP_HOP_BEATS of score time, endpoints included — full
+        # resolution, whether the movement is 400 beats long or 2,000.
+        assert ref_frames == int(beats / sc.WARP_HOP_BEATS) + 1, beats
+        assert ref_frames * perf_frames <= sc.WARP_MAX_CELLS, beats
+
+    # And the sizing holds at every length the parser will admit, not just these two.
+    for beats in (100, 500, 1000, 2000, sc.WARP_MAX_BEATS):
+        for n_points in (1200, 3000, 60000):
+            stride, hop = sc._warp_shape(float(beats), n_points)
+            frames = -(-n_points // stride)
+            ref = int(beats / hop) + 2
+            assert hop == sc.WARP_HOP_BEATS, (beats, n_points, hop)
+            assert ref * frames <= sc.WARP_MAX_CELLS, (beats, n_points)
+            assert frames >= sc.WARP_MIN_FRAMES or frames == n_points
 
 
 def test_the_pitch_warp_is_computed_once_per_take(monkeypatch):
@@ -1492,48 +1515,77 @@ def test_the_pitch_warp_is_computed_once_per_take(monkeypatch):
     assert calls["n"] == 2
 
 
-def test_the_tempo_search_bounds_the_onsets_it_considers(monkeypatch):
+def test_the_tempo_search_builds_no_matrix_over_the_onsets(monkeypatch):
     """The note grid was capped at 600 and the onset list was not, but the search is
     240 tempos x 6 offsets, each building a 600 x len(onsets) distance matrix twice.
     Nothing caps what the detector emits, and a dense ten-minute take runs to ~16,000
     onsets — minutes of CPU on half a vCPU, spent holding a slot in the bounded analysis
-    pool long after the caller\'s own 503 gave up on it."""
+    pool long after the caller\'s own 503 gave up on it.
+
+    Capping the onsets instead was the wrong half to cut, because the cost function IS
+    a nearest-onset distance: see the test below. The distance is taken by binary
+    search now, which is exact at any onset count, so nothing in here may build a
+    two-dimensional array again.
+    """
     from app.scoring import scoring as sc
 
-    widths: list[int] = []
+    shapes: list[tuple] = []
 
     class _SpyNumpy:
         def __getattr__(self, name):
             return getattr(np, name)
 
         def abs(self, x):
-            widths.append(x.shape[-1])
+            shapes.append(np.shape(x))
             return np.abs(x)
 
-    monkeypatch.setattr(sc, "TEMPO_FIT_MAX_ONSETS", 50)
     monkeypatch.setattr(sc, "np", _SpyNumpy())
     notes = [ExpectedNote(index=i, pitch_name="A4", target_hz=440.0,
                           beat_start=float(i), duration_beats=1.0) for i in range(40)]
     onsets = [i * 3.0 for i in range(5000)]
     sc._fit_tempo_to_onsets(notes, onsets, 120.0, 0.5, 2.0)
-    assert widths, "the search never ran"
-    # The six earliest are kept whole on top of the sample — they are the offsets tried.
-    assert max(widths) <= 56, max(widths)
+    assert shapes, "the search never ran"
+    assert max(len(sh) for sh in shapes) == 1, [sh for sh in shapes if len(sh) > 1][:3]
 
 
-def test_the_tempo_search_still_finds_a_dense_takes_tempo():
-    """...and the sampling must not cost the answer: a take with far more onsets than
-    the cap still fits the tempo it was played at."""
+def test_the_tempo_search_finds_a_dense_takes_tempo_not_a_grid_it_never_played():
+    """A dense take must be fitted to the tempo it was PLAYED at.
+
+    Sampling the onset list down looked free and was not: the cost is nearest-onset
+    distance, so evenly spaced onsets are the one property it measures, and dropping
+    every k-th one of them (a non-integer decimation) leaves survivors that no grid
+    explains. Measured on this take, sampling to 2,000 answered 120.0 for a take played
+    at 108 (the fit abandoned, falling back to the score marking) and 160.2 for one
+    played at 120 (a grid the player never played to) — and every note in the take is
+    then graded, timed and coached against it. `> 0` cannot see either.
+    """
     from app.scoring.scoring import _fit_tempo_to_onsets
 
-    bpm = 96.0
-    spb_ms = 60000.0 / bpm
-    notes = [ExpectedNote(index=i, pitch_name="A4", target_hz=440.0,
-                          beat_start=float(i), duration_beats=1.0) for i in range(120)]
-    onsets = [i * spb_ms for i in range(120)]
-    dense = sorted(onsets + [i * 3.0 for i in range(4000)])
-    assert _fit_tempo_to_onsets(notes, onsets, 120.0, 0.5, 2.0) == pytest.approx(bpm, abs=1.5)
-    assert _fit_tempo_to_onsets(notes, dense, 120.0, 0.5, 2.0) > 0
+    for played in (108.0, 120.0):
+        spb_ms = 60000.0 / played
+        # Ten minutes of eighths — 2,400 onsets at 4 a second, inside MAX_DECODE_SECONDS
+        # and well past any cap the search could put on them.
+        notes = [ExpectedNote(index=i, pitch_name="A4", target_hz=440.0,
+                              beat_start=i * 0.5, duration_beats=0.5) for i in range(2400)]
+        onsets = [i * 0.5 * spb_ms for i in range(2400)]
+        fitted = _fit_tempo_to_onsets(notes, onsets, 120.0, 0.5, 2.0)
+        assert fitted == pytest.approx(played, abs=0.5), (played, fitted)
+
+
+def test_the_nearest_gap_is_the_distance_matrix_to_the_bit():
+    """The binary search replaces np.abs(a[:, None] - b[None, :]).min(axis=1), so it
+    has to answer identically — a tempo fit that moved even in the last digit would be
+    a grading change smuggled in as an optimisation."""
+    from app.scoring.scoring import _nearest_gap
+
+    rng = np.random.default_rng(4)
+    for _ in range(20):
+        ref = np.sort(rng.uniform(-500, 500, rng.integers(1, 40)))
+        vals = rng.uniform(-600, 600, 25)
+        assert np.array_equal(
+            _nearest_gap(vals, ref),
+            np.abs(vals[:, None] - ref[None, :]).min(axis=1),
+        )
 
 
 def test_the_chord_activation_pass_bounds_the_audio_it_transforms(tmp_path, monkeypatch):
@@ -1560,8 +1612,24 @@ def test_the_chord_activation_pass_bounds_the_audio_it_transforms(tmp_path, monk
         return real_stft(y, **kwargs)
 
     monkeypatch.setattr(librosa, "stft", spy_stft)
+
+    measured: list[int] = []
+    real_spectrum_of = ap.ChordAnalyzer._spectrum_of
+
+    def spy_spectrum_of(self, seg):
+        measured.append(len(seg))
+        return real_spectrum_of(self, seg)
+
+    monkeypatch.setattr(ap.ChordAnalyzer, "_spectrum_of", spy_spectrum_of)
     analyzer = ap.ChordAnalyzer(str(wav))
     # A window the score could ask for and the audio cannot fill: ten minutes.
-    analyzer.measure(0.0, 600_000.0, [440.0, 880.0])
+    result = analyzer.measure(0.0, 600_000.0, [440.0, 880.0])
     assert lengths, "the activation pass never ran"
     assert max(lengths) <= int(sr * ap.ACT_MAX_SECONDS)
+    # The cap bounds the SEARCH, not the measurement. _spectrum_of takes the middle
+    # CHORD_MAX_SECONDS of whatever it is handed, so handing it the first 12 s instead
+    # of the window would move the audio every long window is measured from — including
+    # the "span too brief, use the whole window" fallback, and including the long
+    # windows align_notes hands the last note when the warp mis-aligns.
+    assert max(measured) > int(sr * ap.ACT_MAX_SECONDS), measured
+    assert result[0] == pytest.approx(440.0, abs=1.0), result

@@ -10,6 +10,7 @@ import asyncio
 import io
 import threading
 
+from fastapi import Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.testclient import TestClient
 
@@ -292,13 +293,16 @@ def test_the_analysis_budget_is_spent_before_the_body_is_parsed(monkeypatch):
 def test_the_budget_middleware_never_calls_the_app_once_the_budget_is_gone(monkeypatch):
     """The ASGI half of the same contract, without a router in the way: past the budget
     the middleware answers itself and the downstream app is never entered, so no body is
-    read at all."""
+    read at all — and it answers with the Retry-After the limiter raised, because
+    building the 429 here bypasses the handler that would otherwise have copied it on.
+    """
     monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 1)
     ratelimit.reset()
     entered: list[str] = []
 
     async def app(scope, receive, send):
         entered.append(scope["path"])
+        main._spend_analysis_budget(Request(scope))   # as the real handlers do
 
     sent: list[dict] = []
 
@@ -322,10 +326,49 @@ def test_the_budget_middleware_never_calls_the_app_once_the_budget_is_gone(monke
         "headers": [(b"cf-connecting-ip", b"203.0.113.9")],
         "client": ("127.0.0.1", 1234),
     }
-    asyncio.run(mw(scope, receive, send))   # spends the one slot
+    asyncio.run(mw(scope, receive, send))   # reaches the app, which spends the one slot
     asyncio.run(mw(scope, receive, send))   # over budget
     assert entered == ["/v1/analyze"]
     assert sent[0]["status"] == 429
+    headers = {k.decode(): v.decode() for k, v in sent[0]["headers"]}
+    assert int(headers["retry-after"]) > 0, headers
+
+
+def test_a_request_that_never_analyses_anything_costs_no_budget(monkeypatch):
+    """The check moved out of the handler; the RECORD had to stay in it.
+
+    Spending the slot out here too would charge for every request that never analyses a
+    thing — a body FastAPI rejects as invalid, or one the ingress ceiling refuses as too
+    large. A whole school shares one address's sixty an hour, so one stale client
+    posting the wrong field name would burn the building's allowance on requests that
+    read no body and do no work: the opposite of shedding load. Malformed POSTs must
+    leave the budget exactly where they found it.
+    """
+    monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 2)
+    ratelimit.reset()
+    with _client() as client:
+        for _ in range(3):
+            resp = client.post("/analyze", data={"score_id": "twinkle"})  # no audio part
+            assert resp.status_code == 422, resp.status_code
+        # ...and the budget is still whole: the next real upload is admitted, not 429'd.
+        resp = client.post("/analyze", files={"audio": ("a.wav", io.BytesIO(b"junk"))})
+    assert resp.status_code == 400, resp.status_code
+
+
+def test_the_over_budget_429_says_when_to_come_back(monkeypatch):
+    """Every other limiter in this tree returns Retry-After and four tests assert it.
+    This is the one with an hour-long window — the one where a client most needs to be
+    told when to try again — and its 429 is built by hand in the middleware, so it has
+    to carry the header across by hand too."""
+    monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 1)
+    ratelimit.reset()
+    with _client() as client:
+        assert client.post(
+            "/analyze", files={"audio": ("a.wav", io.BytesIO(b"junk"))}
+        ).status_code == 400
+        resp = client.post("/analyze", files={"audio": ("a.wav", io.BytesIO(b"junk"))})
+    assert resp.status_code == 429
+    assert 0 < int(resp.headers["retry-after"]) <= main._RATE_WINDOW_S
 
 
 def test_responses_are_compressed_at_a_level_the_task_can_afford():
@@ -359,3 +402,15 @@ def test_the_analysis_pool_is_sized_from_the_container_quota_not_the_host(monkey
     assert main._analysis_workers() == 8      # bare metal: fall back to the core count
     monkeypatch.setattr(main, "ANALYZE_WORKERS", 3)
     assert main._analysis_workers() == 3      # ...and the deployment can say outright
+
+
+def test_health_reports_the_pool_width_the_task_actually_got():
+    """Both answers _analysis_workers() can give look identical from outside the
+    container, so a deploy onto a runtime that exposes no CPU quota gets a host-sized
+    pool and nothing says so. /health reports the resolved width (and the boot log
+    prints it beside its inputs) so the deploy after this one can tell which branch
+    fired without guessing."""
+    with _client() as client:
+        body = client.get("/v1/health").json()
+    assert body["analysis_workers"] == main.ANALYSIS_POOL_SIZE
+    assert body["analysis_workers"] >= 2
