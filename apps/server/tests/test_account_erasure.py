@@ -492,3 +492,35 @@ def test_a_departing_co_teacher_does_not_take_the_class_records_with_them(client
     author = detail.json()["assignments"][0]["author"]
     assert author["username"] == ""
     assert author["display_name"] == ""
+
+
+def test_owning_a_class_blocks_the_erasure_until_it_is_handed_over(client):
+    """A class holds other people's work, so it is not the teacher's to delete by
+    implication. classrooms.owner_id cascades, so DELETE /me would take the roster,
+    every assignment and every student's grades, feedback and recordings — an outcome
+    the students never agreed to and the confirm dialog never named. The request is
+    refused while a class is still owned, and says which ones; it is not a denial of
+    erasure, only of doing it silently through the back door."""
+    teacher = _register_role(client, "owner_del", "teacher")
+    cls = client.post(
+        "/community/classrooms", json={"name": "Strings 8"}, headers=teacher
+    ).json()
+
+    refused = client.delete("/community/me", headers=teacher)
+    assert refused.status_code == 409, refused.text
+    assert "Strings 8" in refused.json()["detail"]
+
+    # The account still works — nothing was half-deleted on the way to the refusal.
+    assert client.get("/community/me", headers=teacher).status_code == 200
+
+    # Deliberately delete the class, and the account becomes deletable.
+    assert client.delete(
+        f"/community/classrooms/{cls['id']}", headers=teacher
+    ).status_code == 200
+    assert client.delete("/community/me", headers=teacher).status_code == 200
+
+
+def test_a_teacher_with_no_class_deletes_normally(client):
+    """The guard is scoped to ownership, not to being a teacher."""
+    teacher = _register_role(client, "classless", "teacher")
+    assert client.delete("/community/me", headers=teacher).status_code == 200

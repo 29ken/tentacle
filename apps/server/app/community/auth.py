@@ -566,8 +566,38 @@ def delete_account(
     account itself. Each store COMMITS its own transaction — these connections are not
     the request's, and db_pg's close() rolls back anything uncommitted, so a delete
     without a commit is silently undone the moment the connection goes back to the pool.
+
+    ONE thing does block it: owning a class. See below.
     """
     uid = user["id"]
+
+    # A class is not a possession of the teacher who made it — it holds other people's
+    # work. classrooms.owner_id cascades, so deleting this account would take the class
+    # with it: the roster, every assignment, and every student's runs, override grades,
+    # teacher feedback and turned-in recordings. Those students never agreed to that and
+    # cannot get any of it back, and the confirm dialog they never saw named only
+    # "account, posts, comments, follows and practice history".
+    #
+    # So the erasure is refused while a class is still owned, and the teacher is told
+    # exactly which ones and what to do: hand the class to a co-teacher, or delete it
+    # deliberately (delete_classroom is the endpoint that exists for that and says what
+    # it destroys). This delays an erasure request rather than denying it — the account
+    # is deletable the moment the classes are — which is the trade Ken chose over
+    # letting one tap end thirty students' records.
+    owned = conn.execute(
+        "SELECT name FROM classrooms WHERE owner_id = ? ORDER BY id", (uid,)
+    ).fetchall()
+    if owned:
+        names = ", ".join(f"\u201c{r['name']}\u201d" for r in owned)
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"You still own {names}. Deleting your account would delete the class "
+                "as well — every assignment in it and every student's grades, feedback "
+                "and turned-in recordings. Hand each class to a co-teacher first, or "
+                "delete it yourself if that is what you want."
+            ),
+        )
 
     try:
         from ..student import store as student_store
