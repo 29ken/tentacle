@@ -18,11 +18,19 @@ in on. That is the whole reason this sync is cheap — the hard part was already
 paid for.
 
 **The server does not merge.** It stores an opaque document and guards the
-write with the client's ``rev``. Merging marks needs to know what a mark IS
-(ids, tombstones, paint order) and that logic already exists, tested, on the
-device (library/annot/markMerge.ts). Two devices converge because each merges
-local+remote before pushing; the rev guard below only stops a slow writer from
-stomping a newer document it never saw.
+write. Merging marks needs to know what a mark IS (ids, tombstones, paint
+order) and that logic already exists, tested, on the device
+(library/annot/markMerge.ts).
+
+**The guard is the revision the device last SAW, not its own ``rev``.** ``rev``
+counts a device's own mutations — the eraser commits one per pointermove — so
+the device that has drawn more since its last merge holds the bigger number
+whether or not it has ever seen the other's work, and ordering writes by it let
+a phone full of offline strokes overwrite marks it had never merged. "Each
+device merges local+remote before pushing" is true of the pull path only; the
+debounced push goes straight from the queue. So the write carries ``base_rev``
+and applies only while that is still what is stored — see library/api.py's
+put_marks, which also explains why a client that omits it keeps the old guard.
 
 Its own DSN (``TENTACLE_LIBRARY_USER_DB``, else ``DATABASE_URL``) — the same one
 userdb.py uses, since this is the same section. No FK to users: separate
@@ -73,8 +81,10 @@ def init_db(conn: db_pg.Conn) -> None:
             -- and storing it as text means a client newer than the server round-trips
             -- fields this server has never heard of, untouched.
             doc         TEXT NOT NULL,
-            -- MarkDoc.rev. Monotonic per document; the write guard compares against it
-            -- so a stale device cannot overwrite a newer document.
+            -- MarkDoc.rev, as the writing device counted it. Stored so the next device
+            -- can quote it back as `base_rev`; it is a lineage tag here, NOT an ordering
+            -- (see the module docstring — one device's count is not comparable with
+            -- another's).
             rev         INTEGER NOT NULL DEFAULT 0,
             -- Size of `doc`, denormalised so the per-user quota is one SUM rather than
             -- a scan dragging every document's full text through the DB.
