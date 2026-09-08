@@ -169,7 +169,13 @@ async function fetchBlob(url: string): Promise<Blob | null> {
 /** One share sheet for the whole batch where that's supported, else one per file. A
  *  dismissed sheet counts as handled — we don't then also force downloads. */
 async function shareFiles(files: File[]): Promise<void> {
-  if (files.length > 1 && typeof navigator.share === "function") {
+  // `typeof navigator.share` guards the PROPERTY, not the identifier: where `navigator`
+  // itself is undeclared that expression is a ReferenceError, not `"undefined"`. The app
+  // always has one, but Node does not before 21 — which is what the runner pins — so any
+  // test that reaches this line takes the whole suite down rather than falling through to
+  // the per-file path it is supposed to.
+  const canShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
+  if (files.length > 1 && canShare) {
     const batchable = typeof navigator.canShare === "function" ? navigator.canShare({ files }) : true;
     if (batchable) {
       try {
