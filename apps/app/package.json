@@ -39,7 +39,7 @@
     "@sentry/react": "^10.73.0",
     "@types/three": "^0.185.4",
     "firebase": "^12.18.0",
-    "opensheetmusicdisplay": "^1.8.0",
+    "opensheetmusicdisplay": "^2.1.2",
     "pdfjs-dist": "^6.3.289",
     "pitchfinder": "^2.3.4",
     "pitchy": "^4.1.0",
