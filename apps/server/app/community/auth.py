@@ -58,16 +58,32 @@ def register(
         # A failed INSERT aborts the transaction in Postgres; roll back before the
         # reclaim SELECT/UPDATE below can run on this same connection.
         conn.rollback()
-        # Username taken. If it's an UNVERIFIED password account — an abandoned or
-        # mistyped-email sign-up that never confirmed (owns nothing, reserves no
-        # email) — let this registration reclaim it in place: overwrite its
-        # credentials/email and send a fresh code. This is what makes the "wrong
-        # email?" fix-and-resubmit flow work. A verified or Google-linked account is
-        # a real owner and is never overwritten (still 409).
+        # Username taken. If it's an UNVERIFIED password account that was never used —
+        # an abandoned or mistyped-email sign-up that never confirmed — let this
+        # registration reclaim it in place: overwrite its credentials/email and send a
+        # fresh code. This is what makes the "wrong email?" fix-and-resubmit flow work.
+        # A verified or Google-linked account is a real owner and is never overwritten.
+        #
+        # "Never used" has to be checked, not assumed. The reclaim was written on the
+        # premise that an unverified account owns nothing — but /login below reads no
+        # email_verified at all and hands an unverified row a full session, and
+        # _require_verified_email guards only the feed, comments and follows. So an
+        # unverified account can sign in, create classrooms, take submissions from
+        # students and accumulate lesson transcripts. Overwriting its credentials on
+        # nothing more than knowing the username is then an unauthenticated takeover:
+        # the attacker sets their own password on a live teacher account and inherits
+        # every class, grade, recording and transcript on it, and the owner is locked
+        # out. A row that has ever held a session has been used by somebody, which is
+        # exactly the line the original premise was drawing.
         existing = conn.execute(
             "SELECT id, email_verified, google_sub FROM users WHERE username = ?", (username,)
         ).fetchone()
         if existing is None or existing["email_verified"] or existing["google_sub"] is not None:
+            raise HTTPException(status_code=409, detail="that username is taken")
+        used = conn.execute(
+            "SELECT 1 FROM sessions WHERE user_id = ? LIMIT 1", (existing["id"],)
+        ).fetchone()
+        if used is not None:
             raise HTTPException(status_code=409, detail="that username is taken")
         conn.execute(
             "UPDATE users SET display_name = ?, email = ?, pass_salt = ?, pass_hash = ?, "
@@ -98,15 +114,26 @@ def login(
     username = creds.username.lower().strip()
     ip = _client_ip(request)
     ip_key = f"login:ip:{ip}"
-    user_key = f"login:user:{username}"
+    # Keyed on the account AND where the attempt came from. Keyed on the account
+    # alone, the brake was a weapon: the slot is reserved before the password is
+    # checked, so anyone who could read a username off the public directory could
+    # spend its eight failures every fifteen minutes and hold the real owner at 429
+    # for ever — the owner's own CORRECT password was refused before it was ever
+    # evaluated. Per source, a guesser can only lock out themselves.
+    user_key = f"login:user:{username}:{ip}"
+    # …with an account-wide backstop well above it, so spreading the same attack
+    # across many IPs is still bounded. That one can in principle be driven to a
+    # lockout, but it costs a genuinely distributed attack rather than one stranger.
+    account_key = f"login:account:{username}"
     # Brute-force / credential-stuffing brake: block once too many FAILED attempts
-    # pile up for this username or this IP within the window. The slot is RESERVED
-    # before the password is checked and handed back below when it turns out to be
-    # right — checking first and recording only on failure let a burst of concurrent
-    # requests all pass the check before any of them recorded, so the cap bought
-    # one guess per request instead of eight in total.
+    # pile up for this source, this (account, source) pair, or this account within
+    # the window. The slot is RESERVED before the password is checked and handed back
+    # below when it turns out to be right — checking first and recording only on
+    # failure let a burst of concurrent requests all pass the check before any of
+    # them recorded, so the cap bought one guess per request instead of eight in total.
     _rate_reserve(ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S)
     _rate_reserve(user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S)
+    _rate_reserve(account_key, _LOGIN_MAX_FAILS_ACCOUNT, _LOGIN_WINDOW_S)
     user = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
     if user is None:
         # Hash a dummy so the no-such-user path costs the SAME as a real check —
@@ -119,6 +146,7 @@ def login(
         raise HTTPException(status_code=401, detail="wrong username or password")
     _rate_refund(ip_key)  # a good password isn't a failed attempt — give the slot back
     _rate_clear(user_key)  # ...and it clears this account's failure streak outright
+    _rate_clear(account_key)  # (the same, for the account-wide backstop)
     token = cdb.new_token()
     conn.execute(
         "INSERT INTO sessions (token_hash, user_id, created_at) VALUES (?, ?, ?)",
@@ -141,12 +169,17 @@ def verify_email(
     # attempt counter resets on resend, so this in-memory per-user cap is what bounds
     # total guesses against an account regardless of source IP). Mirrors login.
     ip_key = f"verify:ip:{ip}"
-    user_key = f"verify:user:{username}"
+    # Per (account, source) for the same reason as login: keyed on the account alone,
+    # a stranger could burn a pending sign-up's guesses and stop the real person ever
+    # entering the code that was mailed to them.
+    user_key = f"verify:user:{username}:{ip}"
+    account_key = f"verify:account:{username}"
     # Reserved up front, exactly as login does, so a burst of concurrent guesses
     # can't all clear the cap before any of them is counted; the exits that are NOT
     # a wrong code hand their slot back (_uncharge).
     _rate_reserve(ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S)
     _rate_reserve(user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S)
+    _rate_reserve(account_key, _LOGIN_MAX_FAILS_ACCOUNT, _LOGIN_WINDOW_S)
 
     # Uniform failure for every "your code is no good" case — the SAME 400 body,
     # each charging both brakes — so this endpoint can't be used to probe whether a
@@ -158,6 +191,7 @@ def verify_email(
     def _uncharge() -> None:
         _rate_refund(ip_key)
         _rate_refund(user_key)
+        _rate_refund(account_key)  # every brake this request charged, or it leaks
 
     user = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
     if user is None or user["email_verified"]:

@@ -60,6 +60,12 @@ USERNAME_RE = re.compile(r"^[a-z0-9_.]{3,20}$")
 _LOGIN_MAX_FAILS = int(os.environ.get("TENTACLE_LOGIN_MAX_FAILS", "8"))
 _LOGIN_MAX_FAILS_IP = int(os.environ.get("TENTACLE_LOGIN_MAX_FAILS_IP", "40"))
 _LOGIN_WINDOW_S = int(os.environ.get("TENTACLE_LOGIN_WINDOW_S", "900"))  # 15 min
+# The per-account brake is charged per (account, source), so one guesser's failures
+# cannot lock the owner out — see the comment at the login brake. This is the
+# account-wide backstop that still bounds a guesser spread across many IPs. It has to
+# be well clear of _LOGIN_MAX_FAILS, or it just reinstates the lockout it replaces:
+# reaching it takes a genuinely distributed attack, not one stranger with a username.
+_LOGIN_MAX_FAILS_ACCOUNT = int(os.environ.get("TENTACLE_LOGIN_MAX_FAILS_ACCOUNT", "60"))
 _REGISTER_MAX = int(os.environ.get("TENTACLE_REGISTER_MAX", "20"))
 _REGISTER_WINDOW_S = int(os.environ.get("TENTACLE_REGISTER_WINDOW_S", "3600"))  # 1 hour
 
