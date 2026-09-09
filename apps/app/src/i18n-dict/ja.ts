@@ -943,7 +943,7 @@ const DICT: Record<string, string> = {
  "This is a large score — it can take a while to render, and you can't leave the reader until it finishes. Open full screen?": "これは大きな楽譜です — 表示までに時間がかかる場合があり、完了するまでリーダーを離れることはできません。全画面で開きますか？",
  "This lesson took too long to process and timed out. It may be very long, or the server's transcription service may be unreachable — try a shorter clip, or check the server.": "このレッスンは処理に時間がかかりすぎてタイムアウトしました。レッスンが非常に長いか、サーバーの文字起こしサービスに接続できない可能性があります — 短いクリップを試すか、サーバーを確認してください。",
  "This MusicXML has no playable notes.": "このMusicXMLには再生可能な音符がありません。",
- "This permanently deletes your account, posts, comments, follows and practice history. It can't be undone. Type": "アカウント、投稿、コメント、フォロー、練習履歴が完全に削除されます。取り消しはできません。入力してください：",
+ "This permanently deletes your account, posts, comments, follows and practice history — and, in any class you are a member of, the work you turned in. It can't be undone. Type": "アカウント、投稿、コメント、フォロー、練習履歴が完全に削除されます。参加しているクラスに提出した課題も削除されます。元に戻すことはできません。次を入力してください:",
  "This score has no playable notes (rests only).": "この楽譜には再生可能な音符がありません（休符のみ）。",
  "Three takes": "3回のテイク",
  "Three-octave majors and minors — audition territory.": "3オクターブの長調・短調 — オーディションレベル。",

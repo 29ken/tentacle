@@ -16,6 +16,7 @@ for this text task. Missing every key raises ``SummaryUnavailable`` (clean 503).
 from __future__ import annotations
 
 import json
+import logging
 import os
 
 from ..llm import AllProvidersFailed, Attempt, Result, call_llm, describe_cause
@@ -41,9 +42,10 @@ _MAX_OUTPUT_TOKENS = 32000    # well inside both providers' limits (Gemini 65k, 
 # an unusable summary costs nothing and the untrusted block below stays a bounded size.
 _MAX_TRANSCRIPT_CHARS = _MAX_OUTPUT_TOKENS * _CHARS_PER_TOKEN
 
-# Per-provider default model; TENTACLE_LESSON_MODEL overrides either. Use the Gemini
-# "-latest" alias so a retired pinned version (e.g. gemini-2.5-flash) can't break
-# summaries — it always resolves to the current flash model.
+# Per-provider default model; TENTACLE_LESSON_MODEL overrides the provider it names
+# and TENTACLE_LESSON_MODEL_<PROVIDER> overrides one outright (see _model_for). Gemini
+# uses the "-latest" alias so a retired pinned version (e.g. gemini-2.5-flash) can't
+# break summaries — it always resolves to the current flash model.
 _DEFAULT_MODEL = {"gemini": "gemini-flash-latest", "claude": "claude-sonnet-5"}
 
 # The transcript is UNTRUSTED input, and the one part of this prompt nobody here
@@ -157,8 +159,48 @@ def _providers() -> list[str]:
     return [primary] + ([other] if _has_key(other) else [])
 
 
+def _family_of(model: str) -> str:
+    """Which provider a model id names — "gemini-2.5-pro" -> gemini, "claude-sonnet-5"
+    -> claude — or "" for an id that names neither (a proxy or a fine-tune). Matched
+    on containment so a prefixed id like "models/gemini-flash-latest" still resolves."""
+    m = model.lower()
+    return next((p for p in _DEFAULT_MODEL if p in m), "")
+
+
 def _model_for(provider: str) -> str:
-    return os.environ.get("TENTACLE_LESSON_MODEL", "").strip() or _DEFAULT_MODEL[provider]
+    """The model id to send to ``provider``.
+
+    TENTACLE_LESSON_MODEL used to be handed to every attempt, which quietly disabled
+    the fallback it was set alongside: an operator following LESSONS_SETUP.md with
+    both keys configured and TENTACLE_LESSON_MODEL=gemini-2.5-pro got that id sent to
+    Anthropic the moment Gemini 429'd, so the second provider 404'd on a model it has
+    never heard of and the user was told all 2 providers failed — in exactly the
+    situation the fallback exists for. It also mismatched llm._PRICE, so the cost log
+    for the fallback leg was wrong too.
+
+    So the flat override now applies only to the provider it actually names, and an
+    id that names neither goes to the primary alone. TENTACLE_LESSON_MODEL_GEMINI /
+    _CLAUDE set one provider's model outright and win over both.
+
+    Dropping it is LOUD. The old behaviour failed obviously (a 404 from the provider
+    that got the wrong id); ignoring the value silently would turn an operator's
+    explicit pin — set in the ECS task def, invisible until someone reads the
+    summaries — into a no-op nobody could find. So the discarded case logs, naming
+    the id, the provider it was meant for, and what is being sent instead.
+    """
+    per = os.environ.get(f"TENTACLE_LESSON_MODEL_{provider.upper()}", "").strip()
+    if per:
+        return per
+    flat = os.environ.get("TENTACLE_LESSON_MODEL", "").strip()
+    if not flat:
+        return _DEFAULT_MODEL[provider]
+    if (_family_of(flat) or _resolve_provider()) == provider:
+        return flat
+    logging.getLogger("tentacle").warning(
+        "TENTACLE_LESSON_MODEL=%s names a different provider than %s — using %s for "
+        "this attempt (set TENTACLE_LESSON_MODEL_%s to pin it)",
+        flat, provider, _DEFAULT_MODEL[provider], provider.upper())
+    return _DEFAULT_MODEL[provider]
 
 
 def _user_prompt(transcript: Transcript, summary_lang: str | None = None) -> str:
@@ -207,17 +249,29 @@ def correct_and_summarize(
     def attempt(provider: str) -> Attempt:
         model = _model_for(provider)
         fn = _gemini_summarize if provider == "gemini" else _claude_summarize
-        return Attempt(provider, model, lambda: fn(user, model, max_tokens))
+
+        def run() -> Result:
+            # Parsing belongs INSIDE the attempt. It used to run after call_llm had
+            # already returned, which made "the model answered with something we
+            # cannot read" terminal: the second provider was never asked, even though
+            # a garbled or fence-mangled answer is exactly the kind of failure the
+            # other one would not have made. An attempt only succeeds if it produced
+            # a summary we can actually use.
+            res = fn(user, model, max_tokens)
+            data = _extract_json(res.value)
+            if data is None:
+                raise SummaryError("summarizer returned no parseable JSON")
+            res.value = data
+            return res
+
+        return Attempt(provider, model, run)
 
     try:
         res = call_llm("lesson-summary", [attempt(p) for p in providers])
     except AllProvidersFailed as e:
         raise SummaryError(str(e)) from e
 
-    data = _extract_json(res.value)
-    if data is None:
-        raise SummaryError("summarizer returned no parseable JSON")
-    return _to_summary(data, engine=f"lesson-summary:{res.provider}:{res.model}")
+    return _to_summary(res.value, engine=f"lesson-summary:{res.provider}:{res.model}")
 
 
 def _too_long(chars: int) -> SummaryError:
@@ -234,6 +288,22 @@ def _truncated(limit: int) -> SummaryError:
     return SummaryError(
         f"the lesson was too long to summarize in one pass "
         f"(model stopped at the {limit}-token output limit)")
+
+
+def _no_output(provider: str) -> SummaryError:
+    """A provider that comes back with no text has REFUSED, not answered.
+
+    Gemini returns a candidate with finish_reason SAFETY / RECITATION /
+    PROHIBITED_CONTENT and ``resp.text`` None; Claude returns a message whose
+    content carries no text block. A lesson transcript trips those more easily than
+    it sounds — blunt criticism from a teacher, a misheard word, a long quoted
+    passage. Both used to reach call_llm as an empty-string SUCCESS, which ended the
+    call right there: the other provider was never tried, and the user was told the
+    summarizer returned no parseable JSON, blaming the parser for a filter. An empty
+    answer is an attempt failure like any other, so the fallback fires and the
+    message says what happened.
+    """
+    return SummaryError(f"{provider} returned an empty response (no summary to read)")
 
 
 def _gemini_call(user: str, model: str, max_tokens: int):
@@ -266,9 +336,12 @@ def _gemini_summarize(user: str, model: str, max_tokens: int) -> Result:
         raise SummaryError(f"summarization failed: {describe_cause(e)}") from e
     if _gemini_hit_cap(resp):
         raise _truncated(max_tokens)
+    text = (resp.text or "").strip()
+    if not text:
+        raise _no_output("gemini")
     um = getattr(resp, "usage_metadata", None)
     return Result(
-        value=(resp.text or "").strip(),
+        value=text,
         tokens_in=getattr(um, "prompt_token_count", None),
         tokens_out=getattr(um, "candidates_token_count", None),
     )
@@ -301,9 +374,12 @@ def _claude_summarize(user: str, model: str, max_tokens: int) -> Result:
         raise SummaryError(f"summarization failed: {describe_cause(e)}") from e
     if getattr(msg, "stop_reason", None) == "max_tokens":
         raise _truncated(max_tokens)
+    text = "".join(getattr(b, "text", "") for b in msg.content).strip()
+    if not text:
+        raise _no_output("claude")
     usage = getattr(msg, "usage", None)
     return Result(
-        value="".join(getattr(b, "text", "") for b in msg.content).strip(),
+        value=text,
         tokens_in=getattr(usage, "input_tokens", None),
         tokens_out=getattr(usage, "output_tokens", None),
     )
