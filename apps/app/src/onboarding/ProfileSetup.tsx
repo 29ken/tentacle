@@ -26,6 +26,7 @@ import { ApiError, community, type Profile } from "../api/community.ts";
 import { acquireImage, type ImageSource, isNativePlatform } from "../ui/pickImage.ts";
 import { ImageCropper } from "../ui/ImageCropper.tsx";
 import { useInstrument, type InstrumentId } from "../state/useInstrument.ts";
+import { FormError } from "../ui/FormError.tsx";
 
 /* Instruments offered as tappable chips, grouped by family so the grid stays
  * scannable. Mirrors the Community profile editor's list (PROFILE_INSTRUMENTS);
@@ -405,7 +406,7 @@ function AvatarStep({
           </div>
         )}
       </div>
-      {error && <p className="form-error" style={{ width: "100%" }}>{error}</p>}
+      {error && <FormError style={{ width: "100%" }}>{error}</FormError>}
       {cropSrc && (
         <ImageCropper
           src={cropSrc}

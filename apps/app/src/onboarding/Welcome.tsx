@@ -45,6 +45,8 @@ import { ProfileSetup } from "./ProfileSetup.tsx";
 import { LegalLinks } from "../ui/legalLinks.tsx";
 import { Logo } from "../ui/Logo.tsx";
 import { canStore } from "../state/canStore.ts";
+import { FormError } from "../ui/FormError.tsx";
+import { useModalDialog } from "../ui/useFocusTrap.ts";
 
 /* --- Seen flag (guarded localStorage, mirrors the tour's seen flag) --- */
 
@@ -168,6 +170,13 @@ function Letters({ text, from = 0 }: { text: string; from?: number }) {
 
 export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   const reduce = useRef(prefersReducedMotion()).current;
+  // This covers the whole app on first run, so the keyboard has to come with it:
+  // focus opens inside, Tab stays inside (the screen behind is still tabbable
+  // otherwise, with its focus ring invisible under an opaque layer), and the
+  // control that opened it gets the ring back when it closes.
+  const layerRef = useRef<HTMLDivElement | null>(null);
+  useModalDialog(layerRef);
+
   const [phase, setPhase] = useState<Phase>("hello");
   const [mode, setMode] = useState<"join" | "login">("join");
   const [username, setUsername] = useState("");
@@ -565,6 +574,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
 
   return createPortal(
     <div
+      ref={layerRef}
       className={["welcome-layer", reduce ? "no-motion" : ""].join(" ")}
       role="dialog"
       aria-modal="true"
@@ -865,7 +875,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                   Forgot password?
                 </button>
               )}
-              {error && <p className="form-error">{error}</p>}
+              {error && <FormError>{error}</FormError>}
               {resendMsg && <p className="hint-inline">{resendMsg}</p>}
               <button
                 className="primary welcome-cta"
@@ -966,7 +976,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
               style={{ ["--i" as string]: 10 }}
               onSubmit={submitAgeGate}
             >
-              {error && <p className="form-error">{error}</p>}
+              {error && <FormError>{error}</FormError>}
               <label>
                 Birth year <span className="hint-inline">(required)</span>
                 <input
@@ -1033,7 +1043,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                   back here, and finish up — the account isn't real until you do.
                 </p>
                 <div className="auth-form reveal" style={{ ["--i" as string]: 10 }}>
-                  {error && <p className="form-error">{error}</p>}
+                  {error && <FormError>{error}</FormError>}
                   {resendMsg && <p className="hint-inline">{resendMsg}</p>}
                   <button
                     type="button"
@@ -1073,7 +1083,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                       required
                     />
                   </label>
-                  {error && <p className="form-error">{error}</p>}
+                  {error && <FormError>{error}</FormError>}
                   {resendMsg && <p className="hint-inline">{resendMsg}</p>}
                   <button className="primary welcome-cta" disabled={busy || code.length < 6}>
                     <span>{busy ? "Checking…" : "Verify & continue →"}</span>

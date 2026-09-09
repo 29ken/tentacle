@@ -168,6 +168,12 @@ export const SCOPED_BASES = [
   // are never re-asked (see state/useSkillLevel, state/useInstrument).
   "tentacle.skillLevel",
   "tentacle.instrument",
+  // Whether this player has been asked what they are working toward
+  // (onboarding/intent). Device-global, one student answering or skipping settled
+  // it for every account that used the iPad afterwards — and the ask is the only
+  // thing that ever offers to create the milestone the plan, the countdown and the
+  // quiet lesson night all hang off.
+  "tentacle.intent.asked.v1",
 ] as const;
 
 /** The slice of the Storage API we use (injectable for tests). */
