@@ -943,7 +943,7 @@ const DICT: Record<string, string> = {
  "This is a large score — it can take a while to render, and you can't leave the reader until it finishes. Open full screen?": "Esta es una partitura grande — puede tardar un poco en renderizarse, y no podrás salir del lector hasta que termine. ¿Abrir en pantalla completa?",
  "This lesson took too long to process and timed out. It may be very long, or the server's transcription service may be unreachable — try a shorter clip, or check the server.": "Esta lección tardó demasiado en procesarse y se agotó el tiempo de espera. Puede que sea muy larga, o que el servicio de transcripción del servidor no esté disponible — prueba con un clip más corto o revisa el servidor.",
  "This MusicXML has no playable notes.": "Este archivo MusicXML no tiene notas reproducibles.",
- "This permanently deletes your account, posts, comments, follows and practice history. It can't be undone. Type": "Esto elimina de forma permanente tu cuenta, publicaciones, comentarios, seguidos e historial de práctica. No se puede deshacer. Escribe",
+ "This permanently deletes your account, posts, comments, follows and practice history — and, in any class you are a member of, the work you turned in. It can't be undone. Type": "Esto elimina permanentemente tu cuenta, publicaciones, comentarios, seguimientos e historial de práctica, y también el trabajo que hayas entregado en cualquier clase de la que seas miembro. No se puede deshacer. Escribe",
  "This score has no playable notes (rests only).": "Esta partitura no tiene notas reproducibles (solo silencios).",
  "Three takes": "Tres tomas",
  "Three-octave majors and minors — audition territory.": "Mayores y menores a tres octavas — territorio de audición.",
