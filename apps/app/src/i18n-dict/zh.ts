@@ -943,7 +943,7 @@ const DICT: Record<string, string> = {
  "This is a large score — it can take a while to render, and you can't leave the reader until it finishes. Open full screen?": "这是一份较大的乐谱——渲染可能需要一些时间，在渲染完成前你无法离开阅读器。要以全屏打开吗？",
  "This lesson took too long to process and timed out. It may be very long, or the server's transcription service may be unreachable — try a shorter clip, or check the server.": "该课程处理耗时过长，已超时。可能是课程时长过长，或服务器的转录服务无法访问——请尝试更短的片段，或检查服务器状态。",
  "This MusicXML has no playable notes.": "该 MusicXML 文件中没有可播放的音符。",
- "This permanently deletes your account, posts, comments, follows and practice history. It can't be undone. Type": "这将永久删除你的账号、帖子、评论、关注和练习记录，且无法撤销。请输入",
+ "This permanently deletes your account, posts, comments, follows and practice history — and, in any class you are a member of, the work you turned in. It can't be undone. Type": "这将永久删除你的账户、帖子、评论、关注和练习记录，以及你在所加入的任何班级中提交的作业。此操作无法撤销。请输入",
  "This score has no playable notes (rests only).": "该乐谱中没有可播放的音符（只有休止符）。",
  "Three takes": "三次录制",
  "Three-octave majors and minors — audition territory.": "三个八度的大调与小调音阶——达到考级水平。",

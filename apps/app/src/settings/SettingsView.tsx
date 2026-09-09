@@ -613,8 +613,18 @@ function DeleteAccount({ token, onDeleted }: { token: string; onDeleted: () => v
       await community.deleteAccount(token);
       signOut();
       onDeleted();
-    } catch {
-      setErr("Couldn't delete your account — check your connection and try again.");
+    } catch (e) {
+      // A refusal is not a network problem, and saying it is sends the one person who
+      // can act on it to check their wifi. The server refuses with 409 while this
+      // account still owns a class — deleting it would take the roster, the
+      // assignments and every student's grades and recordings — and its message names
+      // the classes and what to do about them, so show that instead.
+      const refused = e instanceof ApiError && e.status === 409;
+      setErr(
+        refused
+          ? (e as ApiError).message
+          : "Couldn't delete your account — check your connection and try again.",
+      );
       setBusy(false);
     }
   };
@@ -639,8 +649,9 @@ function DeleteAccount({ token, onDeleted }: { token: string; onDeleted: () => v
   return (
     <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}>
       <span className="settings-row-sub">
-        This permanently deletes your account, posts, comments, follows and practice history. It
-        can&apos;t be undone. Type{" "}
+        This permanently deletes your account, posts, comments, follows and practice history —
+        and, in any class you are a member of, the work you turned in. It can&apos;t be undone.
+        Type{" "}
         {/* The token is compared literally below, so it must NOT be translated — a
             translated prompt asked for 削除 while the gate still wanted DELETE, and
             account deletion was impossible in all eight non-English locales. The
