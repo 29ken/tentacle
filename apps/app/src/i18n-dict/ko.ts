@@ -943,7 +943,7 @@ const DICT: Record<string, string> = {
  "This is a large score — it can take a while to render, and you can't leave the reader until it finishes. Open full screen?": "용량이 큰 악보입니다 — 렌더링에 시간이 걸릴 수 있으며, 완료될 때까지 리더 화면을 벗어날 수 없습니다. 전체 화면으로 열까요?",
  "This lesson took too long to process and timed out. It may be very long, or the server's transcription service may be unreachable — try a shorter clip, or check the server.": "이 레슨은 처리 시간이 너무 오래 걸려 시간 초과되었습니다. 레슨이 매우 길거나 서버의 전사 서비스에 연결할 수 없을 수 있습니다 — 더 짧은 클립으로 시도하거나 서버를 확인하세요.",
  "This MusicXML has no playable notes.": "이 MusicXML에는 재생 가능한 음표가 없습니다.",
- "This permanently deletes your account, posts, comments, follows and practice history. It can't be undone. Type": "계정, 게시물, 댓글, 팔로우, 연습 기록이 영구적으로 삭제되며 되돌릴 수 없습니다. 다음을 입력하세요:",
+ "This permanently deletes your account, posts, comments, follows and practice history — and, in any class you are a member of, the work you turned in. It can't be undone. Type": "계정, 게시물, 댓글, 팔로우, 연습 기록이 영구적으로 삭제되며, 참여 중인 수업에 제출한 과제도 함께 삭제됩니다. 되돌릴 수 없습니다. 다음을 입력하세요:",
  "This score has no playable notes (rests only).": "이 악보에는 재생 가능한 음표가 없습니다(쉼표만 있음).",
  "Three takes": "세 번의 테이크",
  "Three-octave majors and minors — audition territory.": "3옥타브 장조와 단조 — 오디션 수준.",
