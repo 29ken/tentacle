@@ -289,6 +289,39 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
       *Verify:* after any later roll, `docker run --rm --entrypoint sh <image> -c 'ls
       -a /app'` shows no `.p8`, `.pem` or `*-adminsdk-*.json`. Everything else in this
       PR is CI, docs and client-side native config, none of which the server runs.
+- [ ] **Migration 0012 + API image: the analytics funnel refresh stops locking readers
+      out of the view** (branch `analytics`, audit 2026-09-07) — **run the migration
+      before or with the image**; no stack change. `GET /analytics/funnels/{name}`
+      (owner-only) ran a plain `REFRESH MATERIALIZED VIEW event_firsts` inside the
+      request transaction, which takes ACCESS EXCLUSIVE on the view and holds it until
+      the handler returns — a full GROUP BY over every event ever ingested, during which
+      nothing else could read the view at all.
+      `0012_event_firsts_unique_index.sql` adds the unique `(actor, name)` index that
+      Postgres requires before it will accept `REFRESH ... CONCURRENTLY` (the view's own
+      GROUP BY already guarantees uniqueness, so the index cannot fail to build), and the
+      image switches to that form on a commit hop, since CONCURRENTLY is illegal inside a
+      transaction block.
+      **What this does and does not buy, so nobody chases the wrong thing later:** a
+      plain `SELECT` on the view now goes straight through (measured on a 400k-event
+      copy: 0.00s during a concurrent refresh, 2.12s during a plain one), and the lock is
+      held for the refresh statement instead of the whole handler. Two *overlapping*
+      funnel polls still serialise — EXCLUSIVE conflicts with itself, so poll #2's
+      refresh waits on poll #1's, for a shorter window than before but it waits. And the
+      concurrent form is the **slower** one: same data, plain 2.68s vs CONCURRENTLY
+      3.10s, so an owner poll costs ~15% more and holds its pooled connection that much
+      longer. Every poll is still a full recompute; whether to throttle or schedule it is
+      an open question for Ken, not something this ships.
+      The auto-init creates the index too, but **best-effort** — it is deliberately
+      allowed to fail (it needs ownership of the view, and it queues behind an in-flight
+      refresh), because init_db raising would take `POST /analytics/events` down with it.
+      So this migration is the path that actually reports trouble: run it. If the index
+      is somehow absent the funnel still answers — it falls back to the blocking refresh
+      and logs `event_firsts has no unique index`.
+      *Verify:* `migrate status` lists `0012` as applied, and
+      `SELECT indexdef FROM pg_indexes WHERE tablename = 'event_firsts'` returns the
+      unique `(actor, name)` index. Then `GET /v1/analytics/funnels/onboarding` with
+      `X-Analytics-Admin` still answers 200 with the same stage counts, and the API log
+      has no `event_firsts has no unique index` line.
 - [ ] **Migration 0011 + API image: a departing teacher no longer deletes the class's
       records** (branch `community`, audit 2026-09-07) — **run the migration before or
       with the image.** `assignments.author_id` was `NOT NULL ... ON DELETE CASCADE`, so
