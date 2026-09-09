@@ -234,13 +234,6 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
       *Verify:* after any later roll, `docker run --rm --entrypoint sh <image> -c 'ls
       -a /app'` shows no `.p8`, `.pem` or `*-adminsdk-*.json`. Everything else in this
       PR is CI, docs and client-side native config, none of which the server runs.
-- [ ] **Migration 0012 + API image: the analytics funnel refresh stops locking the
-      view** (branch `analytics`, audit 2026-09-07) — **run the migration before or with
-      the image**; no stack change. `GET /analytics/funnels/{name}` (owner-only) ran a
-      plain `REFRESH MATERIALIZED VIEW event_firsts` inside the request transaction,
-      which takes ACCESS EXCLUSIVE on the view and holds it until the handler returns —
-      a full GROUP BY over every event ever ingested, during which no one else can read
-      the view, so polling two funnels queues the second behind the first.
 - [ ] **Migration 0012 + API image: the analytics funnel refresh stops locking readers
       out of the view** (branch `analytics`, audit 2026-09-07) — **run the migration
       before or with the image**; no stack change. `GET /analytics/funnels/{name}`
