@@ -238,13 +238,42 @@ def _run_pipeline(
         _slots.release()
 
 
+def _fail(job_id: str, error: str, kind: str) -> None:
+    """Stamp a job's terminal failure. Best effort, because the thing that failed may
+    BE the database: a raise from here escapes the worker thread and leaves the row
+    exactly as it was, which for a job that never reached 'running' means polling
+    'queued' for ever.
+
+    Be honest about what that buys. If the database is what broke, this write breaks
+    too, milliseconds later, and the row still reads 'queued' to every poll inside
+    the client's 8-minute window — jobs.get only ages it after the stale window, by
+    which time nobody is listening. What it does buy: no unhandled traceback out of
+    a thread target, a terminal row for every failure whose cause ISN'T the database
+    (the common case — a rejected upload, a filtered summary), and a row that stops
+    lying about its status even if it takes an hour to stop."""
+    try:
+        jobs.update(job_id, status=jobs.ERROR, error=error, error_kind=kind)
+    except Exception:  # noqa: BLE001 - the database is the likeliest thing that broke
+        logging.getLogger("tentacle").exception(
+            "lesson job could not record its failure job_id=%s", job_id)
+
+
 def _pipeline(
     job_id: str, data: bytes, filename: str, languages: list[str], summary_lang: str | None
 ) -> None:
     """Transcribe -> summarize in the background, updating the job's progress.
     Stage bands: uploading 5 → transcribing 15–75 → summarizing 80–95 → done 100."""
-    jobs.update(job_id, status=jobs.RUNNING, stage="uploading", progress=5)
     try:
+        # Inside the try, not before it. jobs.update is a real connect/UPDATE/commit
+        # round-trip on a connection of its own, so a database blip on this first
+        # write — Aurora scaling back up from zero, a pool timeout — used to kill the
+        # worker thread before any status had been stamped, and the row then sat at
+        # 'queued' until the next process restart reconciled it, which on this
+        # deployment can be weeks away. (It still counts against the account's daily
+        # and monthly quota either way: usage_since counts rows by created_at,
+        # whatever their status, deliberately — the provider bills for work that
+        # failed halfway.) A failure here is a failure of the lesson like any other.
+        jobs.update(job_id, status=jobs.RUNNING, stage="uploading", progress=5)
         data, filename = _extract_audio(data, filename)  # video import → audio-only
 
         def on_tr(frac: float) -> None:
@@ -267,10 +296,10 @@ def _pipeline(
             transcript, output_languages=languages or None, summary_lang=summary_lang
         )
     except (TranscriptionUnavailable, SummaryUnavailable) as e:
-        jobs.update(job_id, status=jobs.ERROR, error=str(e), error_kind="unconfigured")
+        _fail(job_id, str(e), "unconfigured")
         return
     except (TranscriptionError, SummaryError) as e:
-        jobs.update(job_id, status=jobs.ERROR, error=str(e), error_kind="failed")
+        _fail(job_id, str(e), "failed")
         return
     except Exception:  # noqa: BLE001 - never leave a job stuck "running"
         # The text of an unclassified exception is NOT safe to hand back: Job.public()
@@ -280,19 +309,32 @@ def _pipeline(
         # and its port. The real exception goes to CloudWatch; the client gets the
         # kind, which is all it renders anyway.
         logging.getLogger("tentacle").exception("lesson job failed job_id=%s", job_id)
-        jobs.update(
+        _fail(
             job_id,
-            status=jobs.ERROR,
-            error="something went wrong processing this lesson — please try again",
-            error_kind="failed",
+            "something went wrong processing this lesson — please try again",
+            "failed",
         )
         return
 
-    # Prefer the provider's true audio length — the last utterance's end
-    # understates a lesson that ends with playing (no speech after it).
-    duration = transcript.duration_s or (transcript.segments[-1].end_s if transcript.segments else 0.0)
-    result = LessonResult(transcript=transcript, summary=summary, duration_s=duration).to_dict()
-    jobs.update(job_id, status=jobs.DONE, stage="done", progress=100, result=result)
+    # The terminal write is inside a try of its own for the same reason the first one
+    # is: it is a real connect/UPDATE/commit, it is the write that lands AFTER both
+    # providers have been paid, and a pool timeout here used to kill the thread with
+    # the row left at 'running' and the finished result gone. The client then waited
+    # out its 8 minutes and reported "timed-out" for a lesson that had succeeded.
+    # Failing loudly is worse than useless here, so it takes the same route as any
+    # other failure: an honest error the user can retry, not a poll that never moves.
+    try:
+        # Prefer the provider's true audio length — the last utterance's end
+        # understates a lesson that ends with playing (no speech after it).
+        duration = transcript.duration_s or (
+            transcript.segments[-1].end_s if transcript.segments else 0.0)
+        result = LessonResult(transcript=transcript, summary=summary, duration_s=duration).to_dict()
+        jobs.update(job_id, status=jobs.DONE, stage="done", progress=100, result=result)
+    except Exception:  # noqa: BLE001 - a lost result must still be a finished job
+        logging.getLogger("tentacle").exception(
+            "lesson job could not record its result job_id=%s", job_id)
+        _fail(job_id, "something went wrong processing this lesson — please try again",
+              "failed")
 
 
 @router.post("/process")
