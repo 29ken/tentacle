@@ -78,6 +78,13 @@ import { useConnectivityWatchdog } from "./state/useConnectivityWatchdog.ts";
 import { Logo } from "./ui/Logo.tsx";
 import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { useSwipeBack } from "./ui/useSwipeBack.ts";
+import {
+  leaveApp,
+  overlayOnScreen,
+  shellBack,
+  useBackButton,
+  type ShellBack,
+} from "./ui/hardwareBack.ts";
 import { prefetchScoreViewers } from "./ui/osmdView.ts";
 import { playStartupSound, cancelStartupSound } from "./boot/startupSound.ts";
 import { SettingsView } from "./settings/SettingsView.tsx";
@@ -85,8 +92,8 @@ import { NotificationsView } from "./notifications/NotificationsView.tsx";
 import { isOnboarded, SoundCheck, SoundCheckBanner } from "./onboarding/SoundCheck.tsx";
 import { IntentPrompt } from "./onboarding/IntentPrompt.tsx";
 import { Tour } from "./tour/Tour.tsx";
-import { isTourSeen } from "./tour/tour.ts";
-import { Welcome, isWelcomeSeen } from "./onboarding/Welcome.tsx";
+import { isTourSeen, markTourSeen } from "./tour/tour.ts";
+import { Welcome, isWelcomeSeen, markWelcomeSeen } from "./onboarding/Welcome.tsx";
 import { WelcomeBack } from "./onboarding/WelcomeBack.tsx";
 import { StudioMiniBar } from "./studio/StudioMiniBar.tsx";
 import { BreakScreen } from "./studio/BreakScreen.tsx";
@@ -799,6 +806,20 @@ export function App() {
     setTab("home");
     setTourOpen(true);
   };
+  // Done and Skip both land here — the tour writes its own seen flag on the way
+  // out — and both release the sheet-music prompt queued behind it.
+  const closeTour = () => {
+    setTourOpen(false);
+    setTourPending(false);
+  };
+  // Android's Back is the tour's third exit and the only one from outside the
+  // card, so it writes the flag the card's own two exits write. Without it the
+  // auto-start effect above re-opens the tour on the next render, having already
+  // let the prompt behind it through.
+  const dismissTour = () => {
+    markTourSeen();
+    closeTour();
+  };
 
   // After signing out (from Settings): close the pushed view, land back on Home
   // and re-open the Welcome screen — the same join/sign-in surface as first run —
@@ -823,10 +844,67 @@ export function App() {
     const { token, user } = useCommunityAuth.getState();
     if (token && user) setGreetName(user.display_name || user.username);
   };
+  // The same for the Welcome: its own Skip / Done mark it seen and then close,
+  // and `welcomeOpen` starts from that flag at mount — so a Back that only closed
+  // would put the join screen back up on every launch after it.
+  const dismissWelcome = () => {
+    markWelcomeSeen();
+    closeWelcome();
+  };
 
   // Phone back gesture: a left-edge swipe right pops the current pushed view.
   // No-op on a bare root tab. pop() ignores calls mid-transition.
   useSwipeBack(pushed === null ? null : () => pop());
+
+  // …and Android's hardware/gesture Back, which until now was swallowed by the
+  // WebView on every screen in the app. It closes things in the order they are
+  // stacked — the first-run overlays, then the pushed screen, then the tab you
+  // switched away from — and at the tab root it leaves the app rather than doing
+  // nothing at all. Which of those a press means is `shellBack`, so the order can
+  // be read in one place; this half is only the doing.
+  //
+  // Back is an exit those overlays never had, so it has to do everything their
+  // OWN exits do — writing the seen flag included. Skipping that on the tour is
+  // not a lost flag but a lock-in: the auto-start effect above re-tests
+  // `isTourSeen()` whenever `tourOpen` changes, so an unmarked close re-opens it
+  // in the same tick, for ever, having already released the prompt queued behind
+  // it — two first-run cards on the screen at once and no way past either.
+  const runBack = (what: Exclude<ShellBack, "exit">) => {
+    switch (what) {
+      case "tour":
+        return dismissTour();
+      case "welcome":
+        return dismissWelcome();
+      case "sheet-prefs":
+        return dismissSheetPrompt();
+      case "pop":
+        return pop();
+      case "home":
+        return selectTab("home");
+      case "held":
+        // Something outside the frame owns the screen (see hardwareBack). It has
+        // no claim of its own yet, so the press does what it always did: nothing.
+        return;
+    }
+  };
+  useBackButton(() => {
+    const what = shellBack({
+      // Each of these mirrors the condition the overlay is RENDERED under, or
+      // Back would settle a first-run prompt that is still queued behind another.
+      tourOpen,
+      welcomeOpen,
+      sheetPrompt: showSheetPrompt && !welcomeOpen && !tourPending,
+      // Asked at press time, not at render: the readers and the other sections'
+      // prompts are portalled from component state levels down and go up without
+      // the frame re-rendering. The greeting is the frame's own, and this is the
+      // one full-screen thing it puts up that is not a dialog.
+      covered: greetName !== null || overlayOnScreen(),
+      pushed: pushed !== null,
+      homeTab: tab === "home",
+    });
+    if (what === "exit") leaveApp();
+    else runBack(what);
+  });
 
   // The boot veil sits above everything. It opens blank (no mark, no sound) for
   // a beat, then the mark/wordmark mount and ink in; rendering them only from
@@ -1122,14 +1200,7 @@ export function App() {
       {overlays}
       {/* Done and Skip both land here (both mark the tour seen), and both
           release the sheet-music prompt queued behind it. */}
-      {tourOpen && tab === "home" && (
-        <Tour
-          onClose={() => {
-            setTourOpen(false);
-            setTourPending(false);
-          }}
-        />
-      )}
+      {tourOpen && tab === "home" && <Tour onClose={closeTour} />}
     </>
   );
 }

@@ -76,7 +76,8 @@ createRoot(rootEl).render(
 );
 
 // Localize the rendered UI into the active language and keep it in step as React
-// renders new views (no-op while the language is English).
+// renders new views. Nothing is watched while the language is English — the
+// observer is installed the first time another one is chosen.
 startI18n();
 
 void setupNative();

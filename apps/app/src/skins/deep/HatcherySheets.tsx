@@ -12,7 +12,8 @@
  * PITY_RAMP, BOOST_SHARE, SPARE_AT, REBATE — so nothing printed can drift
  * from what the dice do.
  */
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
+import { useModalDialog } from "../../ui/useFocusTrap.ts";
 import { BANNERS, BANNER_IDS, tierOf, type BannerId } from "./banners.ts";
 import { BOOSTS, BOOST_SHARE, isBoost, potionsAt } from "./boosts.ts";
 import {
@@ -42,12 +43,21 @@ function potionOdds(): number {
 }
 
 function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const closeRef = useRef<HTMLButtonElement | null>(null);
+  // Opened over the door, which is itself a dialog: focus starts on the way out,
+  // and Tab stays on the paper rather than wandering back onto the pull buttons
+  // underneath it. This sheet renders INSIDE the door's element, so the door's
+  // trap sees the sheet's last control as its own last stop; the trap holding the
+  // ring is the innermost one, not the first or last to register (see
+  // ui/focusTrap trapHolds), which is what keeps this one's boundary its own.
+  useModalDialog(rootRef, closeRef);
   return (
-    <div className="hxs" role="dialog" aria-modal="true" aria-label={title}>
+    <div ref={rootRef} className="hxs" role="dialog" aria-modal="true" aria-label={title}>
       <div className="hxs-paper">
         <div className="hxs-head">
           <h2>{title}</h2>
-          <button className="hxs-close" onClick={onClose} aria-label="Close">
+          <button ref={closeRef} className="hxs-close" onClick={onClose} aria-label="Close">
             ✕
           </button>
         </div>

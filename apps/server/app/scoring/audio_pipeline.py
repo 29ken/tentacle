@@ -99,6 +99,18 @@ IDENTIFY_GUARD_CENTS = 60.0  # stay this far from another stop / its harmonics
 # measure its pitch precisely over just that span. Simultaneous double stops still
 # work — every note is active the whole window, so the span is the whole window.
 ACT_NFFT = 4096            # spectrogram window (samples) for locating notes in time
+ACT_MAX_SECONDS = 12.0     # ...over at most this much of the chord window. Unlike the
+                           # precise measurement below, which slices a CHORD_MAX_SECONDS
+                           # middle, this one ran over the window whole — and a window is
+                           # sized by the score, so a crafted (or merely absurd) note
+                           # duration stretched it to the entire decoded take and asked
+                           # librosa for a ~1 GB STFT on a 2 GB task. Locating a note in
+                           # time never needs more than a few seconds of context: a rolled
+                           # chord staggers its strings by a fraction of a second, and a
+                           # voice that has not spoken 12 s in is not going to. It bounds
+                           # the SEARCH only: the pitch is still measured over the span
+                           # the search returns, or over the whole window when it finds
+                           # nothing usable, so no window's measured pitch moves.
 ACT_HARMONICS = 4          # harmonics summed to gauge a note's presence over time
 ACT_BAND_CENTS = 50        # half-width of the band summed around each harmonic
 ACT_ON_FRAC = 0.35         # a note is "sounding" in frames above this x its own peak
@@ -718,7 +730,14 @@ class ChordAnalyzer:
         if bounds is None:
             return [None] * len(target_hzs)
         a, b = bounds
-        seg = self._y[a:b]
+        # The ACTIVATION pass (locating each voice in time) reads at most the first
+        # ACT_MAX_SECONDS of the window: every voice of a chord speaks at its onset, so
+        # that is where there is anything to find, and the window is sized by the SCORE
+        # — an absurd notated duration would otherwise hand librosa the whole take.
+        # The precise measurement below still spans whatever the window says, so a
+        # window longer than this is measured from the same audio it always was.
+        act_end = min(b, a + int(self._sr * ACT_MAX_SECONDS))
+        seg = self._y[a:act_end]
         S, sfreqs, hop = self._spectrogram(seg)
         sg_noise = float(np.median(S)) + 1e-12
         nf = min(ACT_NFFT, len(seg))
@@ -738,15 +757,23 @@ class ChordAnalyzer:
                 measured.append(None)
                 continue
             f_lo, f_hi = frames
-            lo2 = f_lo * hop
-            hi2 = min(len(seg), f_hi * hop + nf)
+            # Absolute sample offsets, not offsets into seg: the span located above is
+            # measured out of the FULL window. A voice still sounding where the search
+            # stopped looking runs to the end of the WINDOW, not to the end of the
+            # search — otherwise capping the search would move the audio every long
+            # window is measured from, and a simultaneous double stop (every voice
+            # active throughout, the case the docstring promises is unchanged) would be
+            # measured from its first twelve seconds instead of its middle.
+            lo2 = a + f_lo * hop
+            hi2 = a + f_hi * hop + nf
+            hi2 = b if hi2 >= act_end else min(b, hi2)
             if hi2 - lo2 < CHORD_MIN_SAMPLES:     # span too brief -> use whole window
-                lo2, hi2 = 0, len(seg)
+                lo2, hi2 = a, b
             cached = spec_cache.get((lo2, hi2))
             if cached is not None:
                 spectrum, self._freqs = cached
             else:
-                spectrum = self._spectrum_of(seg[lo2:hi2])
+                spectrum = self._spectrum_of(self._y[lo2:hi2])
                 spec_cache[(lo2, hi2)] = (spectrum, self._freqs)
             noise = float(np.median(spectrum)) + 1e-12
             others = target_hzs[:i] + target_hzs[i + 1:]

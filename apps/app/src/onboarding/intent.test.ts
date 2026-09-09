@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { daysUntilNext, todayISO } from "../student/eventDates.ts";
 import type { StudentEvent } from "../api/student.ts";
@@ -164,5 +164,44 @@ describe("validating an answer", () => {
   it("refuses a missing or out-of-range weekday", () => {
     expect(validateIntent({ kind: "commitment", title: "Lesson" }, WED).ok).toBe(false);
     expect(validateIntent({ kind: "commitment", title: "Lesson", weekday: 7 }, WED).ok).toBe(false);
+  });
+});
+
+describe("who has already been asked", () => {
+  /** node has no localStorage; the flag needs one that exists. */
+  function fakeStorage(): void {
+    const cell = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => cell.get(k) ?? null,
+      setItem: (k: string, v: string) => void cell.set(k, v),
+      removeItem: (k: string) => void cell.delete(k),
+    });
+  }
+
+  afterEach(() => {
+    vi.resetModules();
+    vi.unstubAllGlobals();
+  });
+
+  it("follows the account, not the device", async () => {
+    // The shared-tablet case: one student answers, the next signs in on the same
+    // device. While the flag was device-global the second student was never
+    // asked — and the ask is the only thing that ever proposes the milestone
+    // their plan phasing, their Home countdown and their quiet lesson night are
+    // all built from.
+    fakeStorage();
+    const { accountScope } = await import("../state/accountScope.ts");
+    const { isIntentAsked, markIntentAsked } = await import("./intent.ts");
+
+    accountScope.switchTo("ada");
+    expect(isIntentAsked()).toBe(false);
+    markIntentAsked();
+    expect(isIntentAsked()).toBe(true);
+
+    accountScope.switchTo("ben");
+    expect(isIntentAsked(), "settled by the student before them").toBe(false);
+
+    accountScope.switchTo("ada");
+    expect(isIntentAsked()).toBe(true);
   });
 });

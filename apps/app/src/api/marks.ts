@@ -73,16 +73,33 @@ export async function fetchMarks(scoreId: string): Promise<RemoteMarkDoc | null>
  * `MarksConflict` for the one failure with a remedy — the caller merges the returned
  * document and pushes again. Distinguishing them matters: retrying a soft failure
  * achieves nothing, while not retrying a conflict loses a device's work.
+ *
+ * `baseRev` is what the write is GUARDED on: the revision this device last received from
+ * the account, or `null` when the account held nothing. `rev` counts this device's own
+ * mutations and nothing else — the eraser commits one per pointermove — so it says which
+ * document is bigger, never which came after which, and guarding on it let a device full
+ * of offline strokes overwrite marks it had never merged. `undefined` sends no guard at
+ * all, which is what the server's compatibility path expects; nothing does that on
+ * purpose beyond a score this device has never heard back about.
  */
-export async function pushMarks(scoreId: string, doc: string, rev: number): Promise<boolean> {
+export async function pushMarks(
+  scoreId: string,
+  doc: string,
+  rev: number,
+  baseRev?: number | null,
+): Promise<boolean> {
   const token = await authToken();
   if (!token) return false;
+  const body: Record<string, unknown> = { score_id: scoreId, doc, rev };
+  // Present-and-null and absent mean opposite things to the server, so the key is only
+  // written when this device actually knows what the account holds.
+  if (baseRev !== undefined) body.base_rev = baseRev;
   let res: Response;
   try {
     res = await fetch(`${apiBaseUrl()}/library/marks/doc`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ score_id: scoreId, doc, rev }),
+      body: JSON.stringify(body),
     });
   } catch {
     return false; // offline — the device still holds the document; the next open retries

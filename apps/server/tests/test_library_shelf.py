@@ -160,3 +160,16 @@ def test_shelf_route_is_not_shadowed_by_the_score_catch_all(client):
     auth = register(client)
     _put(client, auth, DOC_V1, 1)
     assert _get(client, auth).json()["doc"] == DOC_V1
+
+
+def test_a_rev_beyond_the_column_is_refused_not_500(client):
+    """`rev` lands in an int4 column and the guard is strictly `<`, so a rev at the top
+    of that range can never be beaten — and every later push of rev+1 overflows into an
+    unhandled 500 that `pushShelf` reads as a soft failure, so the library stops syncing
+    silently and for good. The bound has to refuse the write, not the row after it."""
+    auth = register(client)
+    assert _put(client, auth, DOC_V1, 2**31).status_code == 422
+    assert _put(client, auth, DOC_V1, 2**63).status_code == 422
+    assert _put(client, auth, DOC_V1, -1).status_code == 422
+    # …and the shelf is untouched, so an ordinary sync still works afterwards.
+    assert _put(client, auth, DOC_V1, 1).status_code == 200

@@ -5855,7 +5855,9 @@ export function PdfReader({
       // copy would open blank on the other device until it was edited here. Best-effort:
       // the marks are on this device either way, and the next edit of the copy pushes them.
       if (owner) {
-        void pushMarks(id, serializeDoc(copied), copied.rev).catch(() => {
+        // `null` as the guard: this id was minted a moment ago, so the account has never
+        // held anything for it and only an insert may apply.
+        void pushMarks(id, serializeDoc(copied), copied.rev, null).catch(() => {
           /* offline, or the account is gone — the local write above stands */
         });
       }
