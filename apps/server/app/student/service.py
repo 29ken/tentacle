@@ -398,7 +398,13 @@ class StudentModelService:
         this runs on ingest, rebuild AND a recommendation status change, so
         holding a whole account's log in full is what took the task down. Sessions
         per account are capped too (api.MAX_SESSIONS_PER_USER), which is what
-        bounds the count this list can reach."""
+        bounds the count this list can reach.
+
+        ``skill_history`` is read WHOLE here on purpose, unlike the HTTP read of
+        the same table (store.skill_history's ``limit``): the analyzer uses it to
+        judge whether an intervention preceded improvement, so narrowing it to a
+        recent window changes what it is able to conclude, not just what it costs.
+        Bounding this read is a pedagogy call, not a performance one."""
         sessions = [behavior_view(s)
                     for s in store.iter_sessions_oldest_first(self.conn, user_id)]
         model = self.get_model(user_id, snapshots=0)
@@ -468,6 +474,15 @@ class StudentModelService:
         rec = store.get_recommendation(self.conn, user_id, rec_id)
         if rec is None:
             return None
+        if rec.status == status:
+            # Already there: nothing the hypothesis refresh reads has changed, so
+            # don't pay for one. That refresh is a walk of the account's whole
+            # session log, and this route is the cheapest way to provoke it — a
+            # double tap, a retry after a dropped response, or a loop re-sending
+            # the status a card already has would otherwise each cost a full walk.
+            # It also stops a re-send extending the cool-down clock below, which a
+            # repeat of the same status is not a reason to do.
+            return rec
         rec.status = status
         # Stamp the completion clock the feedback loop measures from (first time only).
         if status == "done" and not rec.completed_at:

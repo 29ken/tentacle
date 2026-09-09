@@ -148,6 +148,34 @@ def test_presented_band_and_staleness_decay():
     assert SkillEstimate.from_dict(fresh) == est
 
 
+def test_a_stored_stamp_with_no_offset_still_decays():
+    """A stamp with no offset is perfectly good ISO, so it parses and only fails
+    later, on the subtraction, with "can't subtract offset-naive and offset-aware
+    datetimes" — a TypeError, which a guard written for ValueError walks straight
+    past. presented() runs for every skill on GET /student/model and
+    /student/skills, so one such row 500s both for that account on every request,
+    and a rebuild only writes the same value back."""
+    est = SkillEstimate(skill_id="intonation", level=70.0, confidence=0.8,
+                        observations=6, consistency=80.0,
+                        last_observed_at="2026-06-01T10:00:00",  # valid ISO, no offset
+                        recent_observations=[60.0, 70.0, 80.0])
+    stale = est.presented(now="2026-07-16T10:00:00.000Z")  # 45 days = one tau
+    # Read as UTC, so the real decay is applied — not skipped by a swallowed error.
+    assert stale["confidence_now"] == pytest.approx(0.8 * math.exp(-1), abs=0.01)
+
+
+def test_the_effect_window_reads_an_offsetless_history_stamp_as_utc():
+    """behavior._level_after carried the identical ValueError-only guard, on the
+    path that judges whether a completed recommendation preceded a gain — and it
+    compares a stored history stamp against another stored stamp, so either side
+    can be the offsetless one."""
+    from app.student.behavior import _level_after
+
+    points = [("2026-06-08T10:00:00", 60.0)]  # valid ISO, no offset
+    assert _level_after(points, "2026-06-01T10:00:00.000Z", 7.0) == 60.0
+    assert _level_after(points, "2026-06-01T10:00:00", 7.0) == 60.0
+
+
 def test_extract_observations_reads_report_fields():
     ses = PracticeSession(id="s", user_id=1, started_at=now_iso())
     ses.analyses = [analysis(report())]
@@ -795,6 +823,76 @@ def test_ingest_updates_model_and_recommends(client):
     assert client.get("/student/skills/shifting/history", headers=auth).json()["points"] == []
 
 
+def test_skill_history_is_a_bounded_page_of_the_newest_points(client):
+    """student_skill_history gets a row per skill per observation and is never
+    pruned, so the only ceiling on this series is a lifetime of practice under
+    MAX_SESSIONS_PER_USER — and the one client caller passes no bound. Unbounded,
+    a long-lived account's series was built whole in memory on a 2 GB task, and
+    held one of six pooled connections while it was, to draw a sparkline."""
+    auth = register(client, "longseries")
+    for i in range(5):
+        assert client.post(
+            "/student/sessions", headers=auth,
+            json=session_body(started_at=f"2026-06-0{i + 1}T10:00:00.000Z"),
+        ).status_code == 201
+
+    all_points = client.get("/student/skills/intonation/history", headers=auth).json()["points"]
+    assert len(all_points) == 5
+
+    page = client.get("/student/skills/intonation/history?limit=2",
+                      headers=auth).json()["points"]
+    # The NEWEST two, still oldest-first: a trend is read off the recent end.
+    assert page == all_points[-2:]
+
+    # And the ceiling is the server's, not the caller's.
+    assert client.get("/student/skills/intonation/history?limit=99999",
+                      headers=auth).status_code == 422
+
+    since = client.get("/student/skills/intonation/history?since=2026-06-04",
+                       headers=auth).json()["points"]
+    assert [p["at"] for p in since] == [p["at"] for p in all_points[-2:]]
+
+
+def test_the_session_ingest_has_a_per_account_brake(client, monkeypatch):
+    """Every ingest re-derives the behavioral hypotheses from the whole log, so the
+    cost of one POST grows with the log behind it and filling a log is quadratic.
+    MAX_SESSIONS_PER_USER only stops that at 20,000 — thousands of requests after
+    each one became expensive, and six such loops hold all six pooled connections."""
+    from app.student import api as student_api
+
+    auth = register(client, "floody")
+    monkeypatch.setattr(student_api, "SESSION_BURST_PER_MIN", 2)
+
+    for _ in range(2):
+        assert client.post("/student/sessions", headers=auth,
+                           json=session_body()).status_code == 201
+    r = client.post("/student/sessions", headers=auth, json=session_body())
+    assert r.status_code == 429
+    assert r.headers.get("Retry-After")
+
+    # Keyed on the account, not the address — a classroom shares one address.
+    other = register(client, "innocent")
+    assert client.post("/student/sessions", headers=other,
+                       json=session_body()).status_code == 201
+
+
+def test_a_probe_tag_that_is_not_a_string_is_still_ordinary_practice(client):
+    """`metadata` is free-form, so `diagnostic_probe` is whatever a client put
+    there. A list landed in a dict lookup as a key and raised "unhashable type"
+    from inside extract_observations — which ingest catches, so the take was stored
+    with its whole fold silently discarded: no skill update, no recommendation, and
+    no way to tell from the 201."""
+    auth = register(client, "badprobe")
+    r = client.post("/student/sessions", headers=auth,
+                    json=session_body(metadata={"diagnostic_probe": ["scale_intonation"]}))
+    assert r.status_code == 201, r.text
+    assert "intonation" in r.json()["updated_skills"]
+
+    # ...and the read side survives it too.
+    diag = client.get("/student/diagnostic", headers=auth).json()
+    assert diag["completed_probe_ids"] == []
+
+
 def test_duration_only_studio_session_counts_time_not_skills(client):
     """The Studio posts duration-only sessions (no analyses) on leave: they must
     make total_minutes/streak honest without inventing skill observations."""
@@ -935,6 +1033,256 @@ def test_rebuild_replays_to_same_state(client):
     assert after["stats"]["sessions_count"] == before["stats"]["sessions_count"]
     # Raw sessions are untouched by a rebuild.
     assert len(client.get("/student/sessions", headers=auth).json()["sessions"]) == 2
+
+
+def test_a_rebuild_that_cannot_write_its_status_does_not_kill_the_thread(monkeypatch):
+    """Every jobs.update takes a pooled connection of its own, so any of them can
+    fail on a pool timeout or a transient database error. The first one used to sit
+    outside the try: it raised, the daemon thread died, and the row stayed 'queued'
+    — which active_for hands back on every later POST, so that account could never
+    rebuild again."""
+    from app.student import api as student_api
+    from app.student import jobs
+
+    def no_database(*a, **k):
+        raise RuntimeError("connection pool exhausted")
+
+    monkeypatch.setattr(jobs, "update", no_database)
+    student_api._run_rebuild("job_dead", 7)      # must return, not raise
+
+
+def test_the_replay_connection_is_released_before_the_terminal_status_write(monkeypatch):
+    """The replay's connection is one of six, and jobs.update wants a second — so
+    writing DONE while the first was still held made every rebuild thread hold two
+    at once, and a handful of concurrent rebuilds waited each other out on a pool
+    that cannot grow."""
+    from app.student import api as student_api
+    from app.student import jobs, store
+
+    closed: list[bool] = []
+    writes: list[tuple[str, bool]] = []
+
+    class FakeConn:
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(store, "connect", lambda: FakeConn())
+    monkeypatch.setattr(student_api.StudentModelService, "rebuild", lambda self, uid: 3)
+    monkeypatch.setattr(jobs, "update",
+                        lambda job_id, **f: writes.append((f.get("status"), bool(closed))))
+
+    student_api._run_rebuild("job_ok", 7)
+    assert writes == [(jobs.RUNNING, False), (jobs.DONE, True)]
+
+
+def test_a_rebuild_job_that_stopped_moving_stops_blocking_that_account(client):
+    """reclaim_orphans only runs at boot. A job whose worker died in a way it could
+    not write down — the database being what failed — was therefore handed back by
+    active_for on every later POST, and that account could not rebuild again until
+    the container restarted."""
+    from datetime import datetime, timedelta, timezone
+
+    from app.student import jobs, store
+
+    uid = 987_654  # no row needed in community: the job table only carries the id
+    job = jobs.create(user_id=uid)
+    assert jobs.active_for(uid) is not None      # one that just started still coalesces
+
+    stale = datetime.now(timezone.utc) - timedelta(minutes=jobs.STALE_AFTER_MINUTES + 5)
+    conn = store.connect()
+    try:
+        conn.execute(
+            "UPDATE student_rebuild_jobs SET status = ?, updated_at = ? WHERE id = ?",
+            (jobs.RUNNING, stale.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z", job.id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert jobs.active_for(uid) is None
+
+
+def _age_job(job_id: str, minutes: float) -> None:
+    """Backdate a job row's updated_at, the way a long-running replay would."""
+    from app.student import store
+
+    stale = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+    conn = store.connect()
+    try:
+        conn.execute(
+            "UPDATE student_rebuild_jobs SET updated_at = ? WHERE id = ?",
+            (stale.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z", job_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_a_replay_that_outruns_the_staleness_window_still_coalesces(client):
+    """The staleness window has to be a LIVENESS check, not a deadline.
+
+    A rebuild writes its status twice — picked up, then finished — so with nothing
+    beating in between, a replay that ran longer than STALE_AFTER_MINUTES stopped
+    being seen by active_for. The next POST would then start a SECOND replay, and
+    rebuild opens with clear_projections: the two clear and replay the same rows
+    underneath each other, and since student_skill_history has no unique key and
+    each replay commits only at the end, both sets land and every point on that
+    account is duplicated. A working replay says so."""
+    import time
+
+    from app.student import jobs
+
+    uid = 987_655
+    job = jobs.create(user_id=uid)
+    jobs.update(job.id, status=jobs.RUNNING)
+    _age_job(job.id, jobs.STALE_AFTER_MINUTES + 5)
+    assert jobs.active_for(uid) is None          # an untouched row is not believed
+
+    with jobs.heartbeat(job.id, every_s=0.01):
+        for _ in range(200):
+            if jobs.active_for(uid) is not None:
+                break
+            time.sleep(0.01)
+    assert jobs.active_for(uid) is not None, (
+        "a live replay stopped coalescing, so the next POST would clear-and-replay "
+        "its rows underneath it"
+    )
+
+    # And the beat cannot resurrect a job that has finished.
+    jobs.update(job.id, status=jobs.DONE)
+    jobs.touch(job.id)
+    assert jobs.active_for(uid) is None
+
+
+def test_a_failing_close_does_not_replace_the_rebuild_error(monkeypatch):
+    """The job row is the only place a background replay's failure is written
+    down. close() runs in a finally around the replay, so a raise there would
+    REPLACE the exception on its way out and the row would record the close error
+    instead of the cause."""
+    from app.student import api as student_api
+    from app.student import jobs, store
+
+    class FakeConn:
+        def close(self):
+            raise RuntimeError("connection already returned to the pool")
+
+    def blow_up(self, uid):
+        raise ValueError("engine blew up mid-replay")
+
+    writes: list[dict] = []
+    monkeypatch.setattr(store, "connect", lambda: FakeConn())
+    monkeypatch.setattr(student_api.StudentModelService, "rebuild", blow_up)
+    monkeypatch.setattr(jobs, "update", lambda job_id, **f: writes.append(f))
+
+    student_api._run_rebuild("job_masked", 7)
+    assert writes[-1]["status"] == jobs.ERROR
+    assert "engine blew up mid-replay" in writes[-1]["error"], writes[-1]
+
+
+def test_history_paging_is_a_page_of_one_series(client):
+    """The LIMIT lands on the whole result set, so an all-skills page would hand
+    back each skill's series truncated to an arbitrary fraction of itself, with
+    the quiet skills missing entirely — and it could no longer use the
+    (user_id, skill_id, observed_at) index to order it."""
+    from app.student import store
+
+    auth = register(client, "pager")
+    for i in range(3):
+        assert client.post(
+            "/student/sessions", headers=auth,
+            json=session_body(started_at=f"2026-06-0{i + 1}T10:00:00.000Z"),
+        ).status_code == 201
+
+    uid = client.get("/student/model", headers=auth).json()["user_id"]
+    conn = store.connect()
+    try:
+        whole = store.skill_history(conn, uid)
+        assert len(whole) > 1, "need more than one skill's series to page across"
+        with pytest.raises(ValueError):
+            store.skill_history(conn, uid, limit=2)
+        page = store.skill_history(conn, uid, skill_id="intonation", limit=2)
+        assert [p["at"] for p in page["intonation"]] == \
+            [p["at"] for p in whole["intonation"][-2:]]
+    finally:
+        conn.close()
+
+
+def test_a_repeat_status_patch_does_not_replay_the_whole_log(client, monkeypatch):
+    """set_recommendation_status runs the same whole-log _refresh_hypotheses an
+    ingest does. Re-sending the status a card already has — a double tap, a retry
+    after a dropped response — changes nothing the refresh reads, so it must not
+    cost a walk of the account's entire session log (or extend the cool-down
+    clock, which a repeat is not a reason to do)."""
+    from app.student import service as student_service
+
+    auth = register(client, "repeater")
+    for _ in range(2):
+        client.post("/student/sessions", json=session_body(), headers=auth)
+    rec_id = client.get("/student/model", headers=auth).json()["recommendations"][0]["id"]
+
+    walks: list[int] = []
+    real = student_service.StudentModelService._refresh_hypotheses
+
+    def counted(self, user_id):
+        walks.append(user_id)
+        return real(self, user_id)
+
+    monkeypatch.setattr(student_service.StudentModelService, "_refresh_hypotheses", counted)
+
+    first = client.patch(f"/student/recommendations/{rec_id}",
+                         json={"status": "dismissed"}, headers=auth)
+    assert first.status_code == 200 and first.json()["status"] == "dismissed"
+    assert len(walks) == 1
+
+    again = client.patch(f"/student/recommendations/{rec_id}",
+                         json={"status": "dismissed"}, headers=auth)
+    assert again.status_code == 200
+    assert len(walks) == 1, "a no-op status change replayed the whole log"
+    assert again.json()["closed_at"] == first.json()["closed_at"]
+
+
+def test_the_recommendation_patch_carries_the_same_brake_as_the_ingest(client, monkeypatch):
+    """The ingest brake alone did not close the loop it was written for: the same
+    whole-log _refresh_hypotheses runs from set_recommendation_status, and one
+    ingest hands the caller a rec id it can then PATCH as fast as the network
+    allows, with the ingest budget fully intact."""
+    from app.student import api as student_api
+
+    auth = register(client, "recflood")
+    for _ in range(2):
+        client.post("/student/sessions", json=session_body(), headers=auth)
+    rec_id = client.get("/student/model", headers=auth).json()["recommendations"][0]["id"]
+
+    monkeypatch.setattr(student_api, "REC_BURST_PER_MIN", 2)
+    for status in ("done", "dismissed"):
+        assert client.patch(f"/student/recommendations/{rec_id}",
+                            json={"status": status}, headers=auth).status_code == 200
+    r = client.patch(f"/student/recommendations/{rec_id}",
+                     json={"status": "open"}, headers=auth)
+    assert r.status_code == 429, r.text
+    assert r.headers.get("Retry-After")
+
+    # Keyed on the account, and on its own counter — the ingest's budget is untouched.
+    assert client.post("/student/sessions", json=session_body(),
+                       headers=auth).status_code == 201
+
+
+def test_a_cool_down_stamp_with_no_offset_does_not_wedge_the_plan():
+    """The third read of a stored timestamp, and the one on the hottest path: the
+    cool-down clock is consulted from _apply's recommendation step on every single
+    ingest. A row written before the boundary normalised stamps is naive, which
+    parses fine and then raises TypeError on the subtraction — past a guard
+    written for ValueError."""
+    from app.student.baseline import _cooling_refs
+
+    dismissed = Recommendation(id="r1", kind="exercise", ref="ex:detache",
+                               title="Détaché", reason="because",
+                               status="dismissed", closed_at="2026-06-01T10:00:00")
+    old = Recommendation(id="r2", kind="exercise", ref="ex:scales",
+                         title="Scales", reason="because",
+                         status="dismissed", closed_at="2026-01-01T10:00:00")
+    cooling = _cooling_refs([dismissed, old], now="2026-06-02T10:00:00Z")
+    assert cooling == {"ex:detache"}   # one day into a fourteen-day cool-down
 
 
 def test_exercise_generator_matches_spec(client):
@@ -1196,6 +1544,40 @@ def test_a_stored_bad_timestamp_does_not_wedge_the_account(client):
     # …and a fresh ingest still lands, so the account is not stuck.
     assert client.post("/student/sessions", headers=auth,
                        json=session_body(started_at="2026-06-02T10:00:00.000Z")).status_code == 201
+
+
+def test_a_skill_row_stamped_without_an_offset_does_not_wedge_the_account(client):
+    """The durable half of the same trap. The boundary normalises incoming stamps
+    now, but a projection row written before it did is still on disk, a rebuild
+    re-derives it from the same stored session and writes it back unchanged, and
+    the only other way out erases the practice log — so the read side has to
+    tolerate one rather than 500 every model fetch for that account."""
+    import json
+
+    from app.student import store
+
+    auth = register(client, "offsetless")
+    assert client.post("/student/sessions", headers=auth,
+                       json=session_body(started_at="2026-06-01T10:00:00.000Z")).status_code == 201
+
+    conn = store.connect()
+    try:
+        rows = conn.execute(
+            "SELECT user_id, skill_id, payload FROM student_skill_state").fetchall()
+        assert rows, "the ingest wrote no skill state, so this proves nothing"
+        for r in rows:
+            payload = json.loads(r["payload"])
+            payload["last_observed_at"] = "2026-06-01T10:00:00"  # valid ISO, no offset
+            conn.execute(
+                "UPDATE student_skill_state SET payload = ? WHERE user_id = ? AND skill_id = ?",
+                (json.dumps(payload), r["user_id"], r["skill_id"]),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert client.get("/student/model", headers=auth).status_code == 200
+    assert client.get("/student/skills", headers=auth).status_code == 200
 
 
 def test_session_log_walk_pages_without_losing_rows(client):

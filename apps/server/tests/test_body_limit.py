@@ -98,6 +98,18 @@ def test_session_ingest_gets_its_own_ceiling_not_the_global_one():
     assert main._body_limit_for("/student/sessions") == limit   # the bare mount too
 
 
+def test_the_learning_profile_gets_its_own_ceiling_not_the_global_one():
+    """The profile is the one /student write whose row is re-read on every later
+    read (store.get_meta is on the model-load path), so an oversized one is paid
+    for ever. Its model-level cap runs after the parse, like every other JSON
+    route's — the ingress ceiling is what stops the body being materialised."""
+    from app.student.api import MAX_PROFILE_BYTES
+
+    limit = main._body_limit_for("/v1/student/learning-profile")
+    assert MAX_PROFILE_BYTES < limit < main.MAX_BODY_MB * MB
+    assert main._body_limit_for("/student/learning-profile") == limit  # the bare mount too
+
+
 def test_global_ceiling_clears_the_largest_upload_any_route_reads():
     from app.community import classroom
     from app.lessons import api as lessons

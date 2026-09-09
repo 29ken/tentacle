@@ -186,25 +186,37 @@ def core_probe_ids() -> list[str]:
     return [p["id"] for p in DIAGNOSTIC_PROBES if p.get("tier", "core") == "core"]
 
 
-def reveals_for(probe_id: str | None) -> frozenset[str] | None:
+def reveals_for(probe_id) -> frozenset[str] | None:
     """Which skills a probe is allowed to seed — the ingest filter.
 
     None for anything that is not a known probe (i.e. ordinary practice, which is
     never filtered). This is what keeps the probes isolated from each other: the
     scale probe seeds pitch, the pulse probe seeds timing, and neither leaks into
     the other's estimate the way they did when `reveals` was only documentation.
+
+    The tag is whatever a client put in ``metadata.diagnostic_probe``, which is a
+    free-form dict on the session body — so it is not necessarily a string, and a
+    list or dict there used to reach this lookup and raise "unhashable type" from
+    inside ingest. A 500 on a value the model does not recognise is the wrong
+    answer twice over: the request that carried it is an ordinary practice
+    session, and the crash rolls back the engines' whole fold. Anything that is
+    not a string is simply not a probe.
     """
-    probe = _BY_ID.get(probe_id or "")
+    probe = _BY_ID.get(probe_id) if isinstance(probe_id, str) else None
     return frozenset(probe["reveals"]) if probe else None
 
 
 def completed_probe_ids(sessions) -> set[str]:
-    """Which probe ids have at least one graded session tagged for them."""
+    """Which probe ids have at least one graded session tagged for them.
+
+    Non-string tags are skipped rather than tested: ``pid in want`` on a list or a
+    dict raises the same "unhashable type" this read path would otherwise inherit
+    from a session someone managed to store."""
     want = set(probe_ids())
     done = set()
     for s in sessions:
         pid = (getattr(s, "metadata", None) or {}).get("diagnostic_probe")
-        if pid in want:
+        if isinstance(pid, str) and pid in want:
             done.add(pid)
     return done
 

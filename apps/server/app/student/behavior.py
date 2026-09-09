@@ -30,7 +30,7 @@ import math
 import statistics
 from collections import Counter
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 from .interfaces import BehaviorAnalyzer
 from .model import (
@@ -79,18 +79,30 @@ def _level_asof(points: list[tuple[str, float]], at: str) -> float | None:
     return prior[-1] if prior else None
 
 
+def _stamp(ts: str) -> datetime | None:
+    """An AWARE UTC datetime, or None if the string isn't a readable stamp.
+
+    Aware, because a naive one is the trap here: a stored "2026-06-01T10:00:00"
+    parses cleanly and only fails later, on subtraction, with a TypeError that a
+    ValueError guard walks straight past — so one legacy row would take out every
+    hypothesis refresh for that account. Same coercion as baseline._as_utc."""
+    try:
+        parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
 def _level_after(points: list[tuple[str, float]], at: str, window_days: float) -> float | None:
     """Skill level ``window_days`` after ``at`` — the first point at/after that,
     but only if it falls inside a sane horizon (twice the window), so a much
     later observation isn't mistaken for the post-intervention level."""
-    try:
-        start = datetime.fromisoformat(at.replace("Z", "+00:00"))
-    except ValueError:
+    start = _stamp(at)
+    if start is None:
         return None
     for t, lv in points:
-        try:
-            dt = datetime.fromisoformat(t.replace("Z", "+00:00"))
-        except ValueError:
+        dt = _stamp(t)
+        if dt is None:
             continue
         days = (dt - start).total_seconds() / 86_400.0
         if window_days <= days <= 2.0 * window_days + 1.0:

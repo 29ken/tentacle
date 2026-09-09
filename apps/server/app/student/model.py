@@ -32,7 +32,19 @@ STALENESS_TAU_DAYS = 45.0
 
 
 def _parse_iso(ts: str) -> datetime:
-    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    """Read a stored stamp as an AWARE UTC datetime.
+
+    Naive is the dangerous case, not the malformed one: "2026-06-01T10:00:00" is
+    perfectly valid ISO, so it parses, and then raises "can't subtract
+    offset-naive and offset-aware datetimes" the moment it meets a server stamp —
+    a TypeError, which a guard written for ValueError does not catch. The API
+    boundary has normalised incoming stamps for a while (api._iso_timestamp), but
+    a row written before that is durable, and a rebuild would only write it back,
+    so the read side has to tolerate one rather than 500 on every model fetch for
+    that account. Same coercion as baseline._as_utc.
+    """
+    parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
 def now_iso() -> str:
@@ -93,8 +105,8 @@ class SkillEstimate:
                 days = ((_parse_iso(now or now_iso()) - _parse_iso(self.last_observed_at))
                         .total_seconds() / 86_400.0)
                 conf = self.confidence * math.exp(-max(0.0, days) / STALENESS_TAU_DAYS)
-            except ValueError:
-                pass  # malformed timestamp -> no decay rather than a crash
+            except (ValueError, TypeError):
+                pass  # unreadable timestamp -> no decay rather than a crash
         if self.level is None:
             data["level_low"] = data["level_high"] = None
         else:

@@ -1,4 +1,4 @@
-"""POST /student/sessions body bounds.
+"""POST /student/sessions and PUT /student/learning-profile body bounds.
 
 Pydantic/dependency level, so these run without a Postgres DSN. The point of the
 fix is that a COUNT cap on `analyses` is not a SIZE cap: `payload`, `summary`,
@@ -12,8 +12,10 @@ from pydantic import ValidationError
 
 from app.student.api import (
     MAX_ANALYSES,
+    MAX_PROFILE_BYTES,
     MAX_SESSION_BYTES,
     AnalysisIn,
+    LearningProfileIn,
     SessionIn,
     bounded_body,
 )
@@ -78,3 +80,39 @@ def test_a_missing_or_unparseable_content_length_falls_through():
     # Chunked uploads advertise no length; they are caught by the model cap.
     assert bounded_body(_Req({})) is None
     assert bounded_body(_Req({"content-length": "not-a-number"})) is None
+
+
+# --- the learning profile ----------------------------------------------------
+# Worse placed than a session: the profile is stored as ONE row and re-read and
+# re-parsed by store.get_meta on every /student/model, /skills, /diagnosis, /plan
+# and /progress, so an oversized one is a standing tax on the account rather than
+# a single expensive request. (put_meta replaces the column wholesale, so a second
+# small PUT does clear one — but nothing tells the student their model pages have
+# gone slow, or why.)
+
+
+def test_an_ordinary_learning_profile_is_accepted():
+    p = LearningProfileIn(instrument="violin", level="beginner",
+                          practice_days=["mon", "wed", "fri"],
+                          interests=["baroque"], notes="hates slow practice")
+    assert p.level == "beginner"
+
+
+def test_the_open_extras_dict_cannot_be_unbounded():
+    # `extras` is the extension point future engines write through, so it has no
+    # per-field limit of its own to lean on — the whole-body cap is the only bound.
+    with pytest.raises(ValidationError) as e:
+        LearningProfileIn(extras={"x": "y" * (MAX_PROFILE_BYTES + 1)})
+    assert "too large" in str(e.value)
+
+
+def test_the_free_text_and_list_fields_are_bounded_too():
+    with pytest.raises(ValidationError):
+        LearningProfileIn(notes="n" * 4001)
+    with pytest.raises(ValidationError):
+        LearningProfileIn(practice_days=["mon"] * 8)      # a week has seven days
+    with pytest.raises(ValidationError):
+        LearningProfileIn(interests=["x"] * 51)
+    with pytest.raises(ValidationError) as e:
+        LearningProfileIn(interests=["i" * (MAX_PROFILE_BYTES // 10)] * 50)
+    assert "too large" in str(e.value)     # short list, unbounded items
