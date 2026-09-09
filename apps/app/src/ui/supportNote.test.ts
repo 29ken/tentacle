@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
 import {
   shouldShowSupportNote,
@@ -174,5 +175,23 @@ describe("cadence over a practising lifetime", () => {
   it("offers the permanent out only to someone who has seen it before", () => {
     expect(offersOptOut({ ...EMPTY_LEDGER, shown: [T0] })).toBe(false);
     expect(offersOptOut({ ...EMPTY_LEDGER, shown: [T0, T0] })).toBe(true);
+  });
+});
+
+describe("the banner yields to the skill check", () => {
+  it("asks the diagnostic store at fire time, not the render it was armed in", () => {
+    // The note is armed when a session summary closes and drops in 900 ms later,
+    // and the skill check can land inside that gap — its own fetch is usually
+    // still in flight when a session ends. A `useDiagnostic()` value closed over
+    // by the effect is the pre-fetch snapshot ("nothing coming"), so the note
+    // drops into the slot the skill check has just taken, both banners hang from
+    // the same 8px below the safe area, and recordShown banks one of the three
+    // appearances this account gets in its lifetime. Only a read off the store
+    // inside the timeout can see the answer that arrived.
+    const src = readFileSync(new URL("./SupportNote.tsx", import.meta.url), "utf8");
+    expect(src).toMatch(/shouldShowDiagnostic\(useDiagnostic\.getState\(\)\)/);
+    // …and there is no component harness here, so the other half of the guard is
+    // that nothing subscribes to the whole store to feed it.
+    expect(src).not.toMatch(/shouldShowDiagnostic\(diag\)/);
   });
 });

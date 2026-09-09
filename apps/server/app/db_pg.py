@@ -36,9 +36,22 @@ OperationalError = psycopg.errors.OperationalError
 # BOTH their own get_db and community's current_user, so they paid it TWICE per request.
 # Pooling keeps warm connections around; `connect()`/`Conn.close()` keep their old shape,
 # so no call site changes — close() just hands the connection back instead of dropping it.
-_pools: dict[str, "ConnectionPool"] = {}
+_pools: dict[tuple, "ConnectionPool"] = {}
 _pool_lock = threading.Lock()
-# Per-DSN cap. Three DSNs (community/analytics/student) x this, against Aurora.
+# Per-STORE cap. Pools are keyed by (dsn, init) — see _pool_for — so each store gets
+# its own, which is what this number has always been written as if it meant.
+#
+# It did not. The key used to be the DSN string alone, and ecs.yaml injects only
+# DATABASE_URL and TENTACLE_ANALYTICS_DB (both from the same SSM parameter) while the
+# community/student/lessons/library vars are absent — so resolve_dsn collapsed every
+# store onto one identical string and the whole API shared a single pool of six in the
+# single uvicorn process. That was survivable until a handler needed two connections at
+# once: delete_account holds the request's while it opens each side store's to erase
+# them, so six concurrent account deletions held all six and then waited on a seventh
+# that could not exist. Nothing could finish, so nothing was released — a hard stall
+# for the full POOL_TIMEOUT, and because the side-store blocks swallow the timeout,
+# four of them in a row. Keying by store fixes it at the root: the second connection
+# comes from a different pool, so it cannot be starved by the first.
 POOL_MAX = int(os.environ.get("TENTACLE_PG_POOL_MAX", "6"))
 # Aurora Serverless v2 is configured to scale to 0 ACU after 5 idle minutes (see
 # infra/aws/db.yaml). A pool with min_size>0 holds a keepalive connection open forever,
@@ -51,16 +64,26 @@ POOL_MAX = int(os.environ.get("TENTACLE_PG_POOL_MAX", "6"))
 POOL_TIMEOUT = float(os.environ.get("TENTACLE_PG_POOL_TIMEOUT", "90"))
 
 
-def _pool_for(dsn: str):
-    """The pool for a DSN, created on first use. None when psycopg_pool isn't installed,
-    in which case connect() falls back to the old connection-per-call behaviour."""
+def _pool_for(dsn: str, init):
+    """The pool for one STORE, created on first use. None when psycopg_pool isn't
+    installed, in which case connect() falls back to the old connection-per-call
+    behaviour.
+
+    Keyed by (dsn, init) rather than by the DSN alone: `init` is the store's own
+    schema function, so it is the thing that distinguishes community from analytics
+    from the student model when — as in production — every one of them resolves to the
+    same DATABASE_URL. Sharing one pool across all of them is what let a handler
+    deadlock against itself (see POOL_MAX). It is the same key `_initialized` uses,
+    for the same reason.
+    """
     if ConnectionPool is None:
         return None
-    pool = _pools.get(dsn)
+    key = (dsn, init)
+    pool = _pools.get(key)
     if pool is not None:
         return pool
     with _pool_lock:
-        pool = _pools.get(dsn)
+        pool = _pools.get(key)
         if pool is None:
             pool = ConnectionPool(
                 dsn,
@@ -71,7 +94,7 @@ def _pool_for(dsn: str):
                 open=False,
             )
             pool.open()
-            _pools[dsn] = pool
+            _pools[key] = pool
     return pool
 
 
@@ -180,7 +203,7 @@ _init_lock = threading.Lock()
 
 
 def connect(dsn: str, init: Callable[["Conn"], None]) -> "Conn":
-    pool = _pool_for(dsn)
+    pool = _pool_for(dsn, init)
     if pool is None:
         conn = Conn(psycopg.connect(dsn, row_factory=_row_factory))
     else:

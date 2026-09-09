@@ -172,7 +172,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
         with _lock:
             rec = _store.get(key)
             if rec is not None and now - rec["ts"] >= _TTL_S:
-                _store.pop(key, None)
+                _forget(key)  # not _store.pop: an expired entry still owns its bytes
                 rec = None
             if rec is None:
                 if len(_store) >= _MAX_KEYS:
@@ -197,7 +197,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             body = b"".join([chunk async for chunk in response.body_iterator])
         except BaseException:
             with _lock:  # handler raised — drop the claim so a retry can try again
-                _store.pop(key, None)
+                _forget(key)
             raise
 
         # Cache only definitive outcomes. A 5xx is transient — let a retry actually retry.

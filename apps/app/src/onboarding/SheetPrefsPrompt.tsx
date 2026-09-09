@@ -1,6 +1,7 @@
 import { useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { useSheetPrefs, type PageDirection } from "../state/useSheetPrefs.ts";
+import { useModalDialog } from "../ui/useFocusTrap.ts";
 
 /**
  * One-time prompt for sheet-music display prefs. Shown when the device has no saved
@@ -57,6 +58,11 @@ export function SheetPrefsPrompt({ onDone }: { onDone: () => void }) {
     setSel(Math.max(0, Math.min(SIZES.length - 1, Math.round(t.scrollLeft / t.clientWidth))));
   };
 
+  // It covers the home screen it is opened over, so it owns the keyboard for as
+  // long as it is up: focus in, Tab held inside, and handed back on close.
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  useModalDialog(rootRef);
+
   const finish = () => {
     setSizeIdx(sel);
     setDirection(direction);
@@ -64,7 +70,7 @@ export function SheetPrefsPrompt({ onDone }: { onDone: () => void }) {
   };
 
   return createPortal(
-    <div style={scrim} role="dialog" aria-label="Set up your sheet music">
+    <div ref={rootRef} style={scrim} role="dialog" aria-modal="true" aria-label="Set up your sheet music">
       <div style={card}>
         <strong style={{ fontSize: "1.15rem" }}>How should sheet music look?</strong>
         <p className="hint" style={{ margin: "6px 0 10px" }}>

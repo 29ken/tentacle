@@ -1,0 +1,183 @@
+/**
+ * Three things a screen reader needs that nothing else in the build checks.
+ *
+ * Each is invisible from a passing run and from the screen itself: the app looks
+ * right, and only someone using it without sight finds out. So they are counted
+ * out of the source instead.
+ *
+ * Two shapes of assertion per rule. The screens this section owns must be CLEAN —
+ * those are the ones this can fix. The rest of the app gets a CEILING that may
+ * only fall: a section fixing one of its own is green without touching this file
+ * (which it could not do anyway — one section per branch), while a new one added
+ * anywhere goes red. Lower the ceiling as they go.
+ */
+import { readFileSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const SRC = fileURLToPath(new URL("..", import.meta.url));
+
+function sources(dir = SRC, out: string[] = []): string[] {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, e.name);
+    if (e.isDirectory()) sources(path, out);
+    else if (e.name.endsWith(".tsx") && !e.name.includes(".test.")) out.push(path);
+  }
+  return out;
+}
+
+const rel = (path: string) => path.slice(SRC.length);
+/** JSX tags are written across several lines; every scan here wants them whole. */
+const flat = (src: string) => src.replace(/\s*\n\s*/g, " ");
+/** The subset of an already-relative list that lives under one of `dirs`. */
+const under = (paths: string[], ...dirs: string[]) =>
+  paths.filter((p) => dirs.some((d) => p.startsWith(d)));
+
+/** Files rendering an error line that says nothing out loud. */
+function silentErrors(): string[] {
+  const out: string[] = [];
+  for (const path of sources()) {
+    for (const tag of flat(readFileSync(path, "utf8")).matchAll(
+      /<p[^>]*className="form-error"[^>]*>/g,
+    )) {
+      if (!tag[0].includes("role=")) out.push(rel(path));
+    }
+  }
+  return out;
+}
+
+describe("a refused submit is announced", () => {
+  /**
+   * The submit button's label flips back from "…" to what it said before and an
+   * error line appears somewhere above it. With no live region nothing is spoken
+   * at all, so what a blind user gets is silence — indistinguishable from a tap
+   * that missed, which is answered by tapping again. The wrong class code, the
+   * taken username and the too-large file all re-submit for ever.
+   */
+  it("on every form this section owns", () => {
+    expect(under(silentErrors(), "ui/", "onboarding/")).toEqual([]);
+  });
+
+  it("and the rest of the app is not getting worse", () => {
+    // ui/FormError.tsx carries the role once; the remaining renders are the ones
+    // still writing the <p> by hand, in other sections' screens.
+    expect(silentErrors().length).toBeLessThanOrEqual(20);
+  });
+});
+
+/**
+ * Whole JSX tags — `>` inside a `{…}` prop and all.
+ *
+ * `<select([^>]*)>` stops at the first `>`, which in this codebase is almost
+ * always the one in `onChange={(e) => …}`: every attribute written after the
+ * handler is then invisible to the scan, so a labelled control reads as nameless
+ * and a section can go red by moving an attribute. Count the braces instead.
+ */
+function tags(src: string, name: string): { at: number; text: string }[] {
+  const out: { at: number; text: string }[] = [];
+  for (const m of src.matchAll(new RegExp(`<${name}\\b`, "g"))) {
+    let depth = 0;
+    for (let i = m.index; i < src.length; i++) {
+      const c = src[i];
+      if (c === "{") depth++;
+      else if (c === "}") depth--;
+      else if (c === ">" && depth === 0) {
+        out.push({ at: m.index, text: src.slice(m.index, i + 1) });
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/** Inside a `<label>` that has not closed yet — which names the control itself. */
+function insideLabel(src: string, at: number): boolean {
+  const before = src.slice(0, at);
+  return (before.match(/<label\b/g) ?? []).length > (before.match(/<\/label>/g) ?? []).length;
+}
+
+/** Files with a <select> or a date field that announces only its own type. */
+function namelessControls(): string[] {
+  const out: string[] = [];
+  for (const path of sources()) {
+    // The shared wrapper spreads its caller's props, including the label.
+    if (rel(path) === "ui/Select.tsx") continue;
+    const src = flat(readFileSync(path, "utf8"));
+    for (const name of ["select", "input"]) {
+      for (const tag of tags(src, name)) {
+        // A placeholder names a text field; a date field has none to give.
+        if (name === "input" && !tag.text.includes('type="date"')) continue;
+        if (/aria-label|aria-labelledby/.test(tag.text)) continue;
+        // An `id` names nothing on its own — only a <label for> pointing at it
+        // does, which in this codebase is written `htmlFor`.
+        const id = /\sid="([^"]+)"/.exec(tag.text);
+        if (id && src.includes(`htmlFor="${id[1]}"`)) continue;
+        if (insideLabel(src, tag.at)) continue;
+        out.push(rel(path));
+      }
+    }
+  }
+  return out;
+}
+
+describe("a control says what it is for", () => {
+  /**
+   * A <select> and an <input type="date"> have no placeholder to fall back on, so
+   * with no label they announce as "pop-up button" and "date picker" and nothing
+   * else. Two adjacent date pickers — the start and the end of a blackout — are
+   * then indistinguishable, and filling them the wrong way round produces an
+   * invalid range in silence.
+   */
+  it("on every screen this section owns", () => {
+    expect(under(namelessControls(), "ui/", "onboarding/", "student/", "skins/")).toEqual([]);
+  });
+
+  it("and so is the rest of the app", () => {
+    // No ceiling on this one: with the schedule editor's two date pickers named,
+    // all sixteen of these controls in the app carry a name — twelve by
+    // aria-label, two by a <label for>, two by the <label> they sit inside — so
+    // the honest guard is that it stays that way rather than a number to sit on.
+    expect(namelessControls()).toEqual([]);
+  });
+});
+
+/**
+ * Files with a modal dialog and no focus trap anywhere in them.
+ *
+ * Per FILE, not per dialog: nothing in the source says which trap belongs to
+ * which dialog, so a file holding two of them counts as covered once either one
+ * calls the hook. The ceiling is therefore a floor on the work — every file in it
+ * has at least one dialog the keyboard walks out of, and a file leaving it may
+ * still owe a second trap.
+ */
+function untrappedDialogs(): string[] {
+  return sources()
+    .filter((path) => {
+      const src = readFileSync(path, "utf8");
+      // The hook has to be CALLED — an import left behind by a deleted call would
+      // otherwise satisfy this, which is exactly how the check would rot.
+      return /role=\{?["']dialog["']\}?/.test(src) && !/\buse(ModalDialog|FocusTrap)\(/.test(src);
+    })
+    .map(rel)
+    // A floating, draggable DEV panel: deliberately NOT modal (no aria-modal), so
+    // trapping the keyboard inside it would be the bug rather than the fix.
+    .filter((p) => p !== "ui/PreviewPanel.tsx");
+}
+
+describe("a modal dialog owns the keyboard", () => {
+  /**
+   * `aria-modal` tells a screen reader the rest of the page is inert; it does
+   * nothing whatever to the Tab ring. Without the trap, focus stays on the
+   * control that opened the dialog — behind an opaque scrim — and Tab walks
+   * forward through every control of the screen underneath, where the focus ring
+   * is invisible and the next Return presses a button nobody can see.
+   */
+  it("on every dialog this section owns", () => {
+    expect(under(untrappedDialogs(), "ui/", "onboarding/", "skins/")).toEqual([]);
+  });
+
+  it("and the rest of the app is not getting worse", () => {
+    expect(untrappedDialogs().length).toBeLessThanOrEqual(23);
+  });
+});

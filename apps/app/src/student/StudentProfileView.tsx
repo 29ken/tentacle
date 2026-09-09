@@ -310,8 +310,15 @@ function ComingUp({
 
       {open ? (
         <div style={{ marginTop: 10, display: "grid", gap: 8 }}>
+          {/* Every control here is labelled explicitly. The form is a bare grid of
+              chips with no <label> anywhere, so with nothing else to go on a screen
+              reader announces "pop-up button", "text field", "date picker", "date
+              picker" — and for a blackout the two date pickers are genuinely
+              indistinguishable, while entering them the wrong way round silently
+              produces an invalid range. */}
           <select
             className="chip"
+            aria-label="What kind"
             value={kind}
             onChange={(e) => setKind(e.target.value as typeof kind)}
           >
@@ -321,6 +328,7 @@ function ComingUp({
           </select>
           <input
             className="chip"
+            aria-label="Name"
             placeholder={
               kind === "commitment"
                 ? "Tuesday lesson"
@@ -334,6 +342,7 @@ function ComingUp({
           {kind === "commitment" ? (
             <select
               className="chip"
+              aria-label="Day of the week"
               value={weekday}
               onChange={(e) => setWeekday(Number(e.target.value))}
             >
@@ -347,6 +356,7 @@ function ComingUp({
             <input
               className="chip"
               type="date"
+              aria-label="Starts on"
               value={startsOn}
               onChange={(e) => setStartsOn(e.target.value)}
             />
@@ -355,6 +365,7 @@ function ComingUp({
             <input
               className="chip"
               type="date"
+              aria-label="Ends on"
               value={endsOn}
               min={startsOn}
               onChange={(e) => setEndsOn(e.target.value)}
@@ -495,6 +506,7 @@ export function StudentProfileView({
             </span>
             <select
               className="chip"
+              aria-label="Skill to focus on"
               disabled={busy}
               value={String(activeGoal?.target.skill_id ?? "")}
               onChange={(e) => {

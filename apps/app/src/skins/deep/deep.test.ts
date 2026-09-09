@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { HeroStats } from "../milestones.ts";
 import { MILESTONES } from "../milestones.ts";
@@ -179,6 +181,41 @@ describe("only the cosmetics scroll", () => {
     expect(blockAfter(deepCss, 'html[data-skin="deep"] .ink-cust {')).toMatch(
       /overscroll-behavior: none/,
     );
+    // The Hatchery is the same shape opened from the same document — a scroller
+    // fixed over a scrolled page — and it is the app's headline reward moment.
+    expect(blockAfter(deepCss, 'html[data-skin="deep"] .hx {')).toMatch(
+      /overscroll-behavior: contain/,
+    );
+  });
+
+  it("…and every full-screen sheet takes the document's scroll away as well", () => {
+    // Containment stops the chain; the body lock stops the page underneath moving
+    // at all. The global `body { overscroll-behavior: none }` was already in place
+    // when this was last reported from a device, so only the two together hold.
+    // Through the shared lock, never `body.style.overflow` by hand: these two are
+    // independent booleans on the same screen, and a pair of hand-rolled
+    // save/restores strands the document when they overlap (ui/bodyScrollLock,
+    // whose own test holds the counting).
+    for (const name of ["InkyCustomize", "Hatchery"]) {
+      const src = readFileSync(new URL(`./${name}.tsx`, import.meta.url), "utf8");
+      expect(src, `${name} never takes the document's scroll`).toMatch(/lockBodyScroll\(\)/);
+      expect(src, `${name} sets body overflow itself`).not.toMatch(/body\.style\.overflow =/);
+    }
+  });
+
+  it("no piece of the skin's art costs more than the art beside it", () => {
+    // The light home banner shipped at 302 kB against its dark twin's 98 kB —
+    // the same banner, the same screen, three times the bytes and ~6 MB of RGBA
+    // once decoded, for a strip that is about 430 CSS px wide on the phone. A
+    // ceiling here rather than a per-file number: every neighbour (den 87 kB,
+    // ceremony 68 kB, 152 WebP sprites) is already well under it, so it only
+    // ever fires on an export nobody looked at.
+    const dir = fileURLToPath(new URL("./img", import.meta.url));
+    const heavy = readdirSync(dir)
+      .map((name) => [name, statSync(join(dir, name)).size] as const)
+      .filter(([, size]) => size > 160_000)
+      .map(([name, size]) => `${name} (${Math.round(size / 1024)} kB)`);
+    expect(heavy).toEqual([]);
   });
 
   it("the scrim is viewport-fixed, so it cannot scroll off the sheet", () => {

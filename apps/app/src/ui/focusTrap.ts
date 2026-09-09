@@ -11,6 +11,25 @@
  */
 
 /**
+ * Whether a trap is the one that should answer this Tab.
+ *
+ * Dialogs nest — a Hatchery sheet opens over the Hatchery door, and the sheet
+ * renders INSIDE the door's own element — and both traps listen on the document,
+ * so both see every Tab. Order of arrival cannot decide it: listeners fire in the
+ * order they were added and the outer dialog mounted first, so at the ring
+ * boundary the OUTER one would take the press and hand focus to a control under
+ * the sheet, which is exactly the escape the trap exists to stop. Containment
+ * decides it instead: a trap with another live trap inside it lets the Tab go.
+ */
+export function trapHolds<T>(
+  root: T,
+  others: readonly T[],
+  contains: (outer: T, inner: T) => boolean,
+): boolean {
+  return !others.some((other) => other !== root && contains(root, other));
+}
+
+/**
  * The stop a Tab must be redirected to, or null when the browser's own order
  * already keeps focus inside. `items` is the dialog's focusable elements in tab
  * order; `current` is the focused one, or null when focus has left the dialog.

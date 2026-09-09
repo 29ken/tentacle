@@ -177,3 +177,35 @@ def test_the_cache_is_bounded_by_bytes_not_only_by_entry_count(monkeypatch):
     actual = sum(len(r.get("body") or b"") for r in idempotency._store.values())
     assert idempotency._body_bytes == actual
     _reset()
+
+
+def test_an_expired_entry_gives_its_bytes_back(monkeypatch):
+    """The byte counter is only a bound while it agrees with the map, and every removal
+    has to go through _forget for that to hold. An entry that timed out was dropped with
+    a bare pop, so its bytes stayed counted forever: enough expiries and the running
+    total sits permanently over the ceiling, which evicts every cached body on sight —
+    the retry the whole middleware exists for starts re-running the handler instead."""
+    from fastapi.testclient import TestClient
+
+    from app import idempotency
+    from app.idempotency import IdempotencyMiddleware, _reset
+
+    _reset()
+    app = FastAPI()
+    app.add_middleware(IdempotencyMiddleware)
+
+    @app.post("/big")
+    def big():
+        return {"pad": "x" * 50_000}
+
+    client = TestClient(app)
+    assert client.post("/big", headers={"Idempotency-Key": "k1"}).status_code == 200
+    assert idempotency._body_bytes > 0
+
+    # The same key again, once its entry has aged out: the expired one is dropped and
+    # the handler re-runs, so the total must reflect one cached body, not two.
+    monkeypatch.setattr(idempotency, "_TTL_S", -1.0)
+    assert client.post("/big", headers={"Idempotency-Key": "k1"}).status_code == 200
+    actual = sum(len(r.get("body") or b"") for r in idempotency._store.values())
+    assert idempotency._body_bytes == actual, "the byte counter drifted past the map"
+    _reset()

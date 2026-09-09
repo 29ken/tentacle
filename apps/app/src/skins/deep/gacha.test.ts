@@ -246,6 +246,24 @@ describe("the v2 migration", () => {
     expect(twice.draws).toHaveLength(1);
   });
 
+  it("drops a receipt charging a negative price, and keeps an honest one", () => {
+    // The blob round-trips through the account and the server stores it opaquely,
+    // so one record's `c` edited to a negative number is a purse with no floor:
+    // spentOnDraws sums it, balanceOf subtracts the sum, and the union merge
+    // carries the poisoned record to every other device with no way to remove it.
+    const g = normalizeGacha({
+      draws: [
+        rec("a", "crown", "2026-01-01T00:00:00.000Z", -100000),
+        rec("b", "beanie", "2026-01-01T00:00:01.000Z", PULL_COST),
+      ],
+    });
+    expect(g.draws.map((d) => d.k)).toEqual(["beanie"]);
+    expect(spentOnDraws(g.draws)).toBe(PULL_COST);
+    // …and a free record (the v2 migration mints those) is still a valid one.
+    expect(normalizeGacha({ draws: [rec("c", "crown", "2026-01-01T00:00:00.000Z", 0)] }).draws)
+      .toHaveLength(1);
+  });
+
   it("keeps a potion record and drops a key we no longer ship", () => {
     const g = normalizeGacha({
       draws: [rec("a", "potion:anchor", "2026-01-01T00:00:00.000Z"), rec("b", "not-a-thing", "2026-01-01T00:00:01.000Z")],

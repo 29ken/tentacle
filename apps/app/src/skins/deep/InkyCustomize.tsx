@@ -43,7 +43,8 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeftIcon } from "../../ui/icons.tsx";
 import { selectionChanged, tapLight } from "../../ui/haptics.ts";
-import { useFocusTrap } from "../../ui/useFocusTrap.ts";
+import { lockBodyScroll } from "../../ui/bodyScrollLock.ts";
+import { useModalDialog } from "../../ui/useFocusTrap.ts";
 import { InkyImage, looksFor } from "./InkyHero.tsx";
 import { partKey, pickerOrder, priceOf, useGlimmers } from "./glimmers.ts";
 import { ownedSet, useGacha } from "./gacha.ts";
@@ -356,27 +357,20 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
       if (e.key === "Escape") onCloseRef.current();
     };
     window.addEventListener("keydown", onKey);
-    // The den behind is a page-flow screen, still scrolled and still scrollable, and
-    // iOS carries `position: fixed` layers along when the document rubber-bands — so
-    // any travel that reached it slid this sheet off its own edges and showed the den
-    // through. The CSS contains the overscroll; taking the document's scroll away for
-    // as long as the sheet is up is the half that cannot be flicked past.
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    // Any travel that reached the den behind slid this sheet off its own edges
+    // and showed it through. The CSS contains the overscroll; this is the half
+    // that cannot be flicked past (counted, so the Hatchery beside it cannot
+    // strand it — see ui/bodyScrollLock).
+    const unlock = lockBodyScroll();
     return () => {
       window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prevOverflow;
+      unlock();
     };
-  }, []);
-  useEffect(() => {
-    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    backRef.current?.focus();
-    return () => prev?.focus();
   }, []);
   // Moving focus in and putting it back is only two thirds of it: the den behind
   // is still in the tab order, so Tab walked out of the sheet onto controls no
-  // one can see under it. This keeps the ring inside for as long as it is up.
-  useFocusTrap(rootRef);
+  // one can see under it. All three together, for every dialog that asks.
+  useModalDialog(rootRef, backRef);
 
   return createPortal(
     <div className="sk-collection ink-cust" role="dialog" aria-modal="true" aria-label="Your Inky" ref={rootRef}>
