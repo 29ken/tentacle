@@ -84,3 +84,31 @@ it("strips identity and URL query out of what it sends", async () => {
     data: { url: "https://a/b" },
   });
 });
+
+it("templates the names and ids that ride in the PATH", async () => {
+  // Half the community API carries the identifier in the path, where trimming
+  // the query string cannot reach it: approving a pending class member sends a
+  // child's username and their class id, and it rides along on the breadcrumbs
+  // of every exception captured in the minutes after.
+  vi.stubEnv("VITE_SENTRY_DSN", "https://key@sentry.invalid/1");
+  stubWindow();
+  const { initSentry } = await import("./sentry.ts");
+  await initSentry();
+  const opts = sdk.init.mock.calls[0][0] as {
+    beforeBreadcrumb: (c: Record<string, unknown>) => { data: { url: string } };
+  };
+  const scrub = (url: string) => opts.beforeBreadcrumb({ category: "fetch", data: { url } }).data.url;
+
+  expect(scrub("https://api.jointentacle.com/v1/community/classrooms/12/members/lily-h/approve")).toBe(
+    "https://api.jointentacle.com/v1/community/classrooms/:id/members/:id/approve",
+  );
+  expect(scrub("https://api/v1/community/users/lily-h/followers")).toBe(
+    "https://api/v1/community/users/:id/followers",
+  );
+  expect(scrub("https://api/v1/community/studios/lily-h/heartbeat")).toBe(
+    "https://api/v1/community/studios/:id/heartbeat",
+  );
+  // …while a route that names nobody keeps the only content it has.
+  expect(scrub("https://api/v1/library/search?q=Ada")).toBe("https://api/v1/library/search");
+  expect(scrub("capacitor://localhost/index.html")).toBe("capacitor://localhost/index.html");
+});

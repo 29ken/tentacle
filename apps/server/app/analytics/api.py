@@ -247,15 +247,20 @@ def funnel(
 ) -> dict:
     """Stage counts for a named funnel, owner-only (same gate as /summary).
 
-    Refreshes the read-model first: REFRESH MATERIALIZED VIEW is a full
-    recompute, so repeated calls are idempotent and there's no scheduler to feed.
+    Refreshes the read-model first: the refresh is a full recompute, so repeated
+    calls are idempotent and there's no scheduler to feed. It runs CONCURRENTLY
+    (see db.refresh_event_firsts), which keeps ordinary readers of the view out of
+    the lock queue and holds the lock for the refresh statement rather than for this
+    whole handler. It does not make two overlapping funnel polls independent — the
+    lock CONCURRENTLY takes conflicts with itself, so the second still waits on the
+    first's refresh — and a poll is a little more expensive than it was, not less.
     """
     _require_admin(x_analytics_admin)
     stages = FUNNELS.get(name)
     if stages is None:
         raise HTTPException(status_code=404, detail="unknown funnel")
 
-    conn.execute("REFRESH MATERIALIZED VIEW event_firsts")
+    adb.refresh_event_firsts(conn)
     marks = ",".join("?" * len(stages))
     rows = conn.execute(
         f"SELECT actor, name, first_ts FROM event_firsts WHERE name IN ({marks})",

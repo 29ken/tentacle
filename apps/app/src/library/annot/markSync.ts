@@ -117,6 +117,25 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
   const queuedRev = new Map<string, number>();
   const revKey = (mine: string | null, scoreId: string): string => `${mine ?? ""}\u0000${scoreId}`;
 
+  /**
+   * What the ACCOUNT last showed us for a score, per account and score, and the thing every
+   * push is guarded on.
+   *
+   * `doc.rev` cannot be that guard: it counts this device's own mutations, and one sweep of
+   * the eraser is dozens of them. So the device that has drawn the most since its last merge
+   * always holds the biggest number, whether or not it has ever seen the other device's work
+   * — and a push ordered by it overwrote a document it had never merged, with no conflict to
+   * act on. The pull path merges, so two devices that both read before writing converge; the
+   * debounced push fires straight from the queue and does not, which is exactly the case
+   * where the marks were lost.
+   *
+   * `null` means "the account holds nothing for this score", which is a different claim from
+   * "I have never asked" — the latter is a missing entry, and sends no guard at all. A pull
+   * that failed for want of a network reads as `null` here; the worst that costs is one 409
+   * and a merge, which is the safe direction.
+   */
+  const serverRev = new Map<string, number | null>();
+
   /** The account took `doc`. Anything newer still waiting to go up keeps the score listed. */
   const acknowledged = (mine: string | null, doc: MarkDoc): void => {
     const key = revKey(mine, doc.scoreId);
@@ -138,13 +157,18 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
    */
   const upload = async ({ doc, owner: mine }: Queued): Promise<void> => {
     if (owner() !== mine) return; // queued by an account that is no longer the one signed in
+    const key = revKey(mine, doc.scoreId);
     try {
       // Only a `true` here means the account HAS it. Offline, signed out, a 413 over the
       // server's size cap and a 503 from an unconfigured marks db all come back false, and
       // the document stays listed as unsynced so the sign-out purge leaves it alone.
-      if (await pushMarks(doc.scoreId, serializeDoc(doc), doc.rev)) acknowledged(mine, doc);
+      if (await pushMarks(doc.scoreId, serializeDoc(doc), doc.rev, serverRev.get(key))) {
+        serverRev.set(key, doc.rev); // the account holds this revision now
+        acknowledged(mine, doc);
+      }
     } catch (e) {
       if (!(e instanceof MarksConflict)) return; // soft failure — the next push retries
+      serverRev.set(key, e.rev); // what beat us is what the account holds
       if (e.doc === null) return;
       const remote = parseDoc(doc.scoreId, e.doc);
       // Only fold it in if that score is still open, for the same account; otherwise the
@@ -155,8 +179,10 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
       const merged = current();
       if (merged.scoreId !== doc.scoreId) return;
       try {
-        if (await pushMarks(merged.scoreId, serializeDoc(merged), merged.rev))
+        if (await pushMarks(merged.scoreId, serializeDoc(merged), merged.rev, e.rev)) {
+          serverRev.set(key, merged.rev);
           acknowledged(mine, merged);
+        }
       } catch {
         /* still contended — the document is on disk; the next open reconciles it */
       }
@@ -210,6 +236,9 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
     const remote = await fetchMarks(scoreId);
     // The reader may have moved on — or the account changed — while this was in flight.
     if (openScoreId() !== scoreId || owner() !== mine) return;
+    // This is the only place the device learns what the account holds, so it is where the
+    // guard every later push carries is set — see `serverRev`.
+    serverRev.set(revKey(mine, scoreId), remote ? remote.rev : null);
     if (!remote) return pushLocal(scoreId, mine);
     const doc = parseDoc(scoreId, remote.doc);
     if (!doc.marks.length && !doc.deleted?.length) return pushLocal(scoreId, mine);

@@ -6,6 +6,7 @@ encoded) so the frontend uses it directly.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import tempfile
@@ -16,7 +17,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from ..scoring.score_pipeline import (
@@ -32,7 +33,7 @@ from ..scoring.score_pipeline import (
 from .. import db_pg, ratelimit, scorefile
 from ..community.api import current_user  # imports are owner-scoped; community owns auth
 from . import catalog, difficulty, marksdb, scanstore, shelfdb, userdb
-from .mxl import read_musicxml
+from .convert import to_musicxml
 from .providers import REGISTRY, get_provider
 from .providers.user import _row as user_provider_row  # one row-shaper, not two
 from .sources import SOURCES
@@ -509,6 +510,17 @@ def delete_import(ext_id: str, user=Depends(current_user)) -> dict:
     return {"deleted": True}
 
 
+# Advisory-lock classes for the two per-user storage quotas. Both are check-then-write —
+# a SUM, then a row somewhere else — and under READ COMMITTED a concurrent writer's row
+# is invisible until it commits, so N simultaneous writes of DIFFERENT ids all read the
+# same pre-write total and all pass. There is no unique index to make them collide (the
+# ids differ), so the quota was advisory rather than enforced. A per-user advisory lock
+# held for the transaction is what orders them; it is released by commit, by rollback,
+# and by close() handing the connection back.
+_SCAN_QUOTA_LOCK = 0x5CA45CA4
+_MARK_QUOTA_LOCK = 0x4D41524B
+
+
 # --- annotation sync -------------------------------------------------------------
 # Marks follow the ACCOUNT, not the device. See marksdb.py for why these are their
 # own rows rather than another slice of /community/me/state.
@@ -520,10 +532,25 @@ def delete_import(ext_id: str, user=Depends(current_user)) -> dict:
 # would collide with the catch-all and break on ids containing a slash.
 
 
+# Both `rev` columns are Postgres int4, and both guards compare against what is
+# stored — so an out-of-range revision is not merely a bad request, it is a wedge.
+# A client that lands a rev at the top of the range can never beat it again (the
+# shelf guard is strictly `<`, and there is no DELETE route for a shelf), and every
+# subsequent push of rev+1 overflows int4 into an unhandled 500 that the client
+# reads as a soft failure — so the library silently stops syncing for good. Bounding
+# the field turns that into a 422 the caller can see, well below the column's range.
+MAX_REV = 2_000_000_000
+
+
 class MarkDocIn(BaseModel):
     score_id: str
     doc: str
-    rev: int = 0
+    rev: int = Field(default=0, ge=0, le=MAX_REV)
+    # The revision this device last RECEIVED from the account for this score — which is
+    # what the write is actually guarded on. `null` means "the account held nothing for
+    # it". OMITTING the field is a client that predates the check, and gets the older,
+    # looser guard; see put_marks.
+    base_rev: int | None = Field(default=None, ge=0, le=MAX_REV)
 
 
 class MarkDocOut(BaseModel):
@@ -604,12 +631,27 @@ def get_marks(score_id: str = Query(...), user=Depends(current_user)) -> MarkDoc
 def put_marks(body: MarkDocIn, user=Depends(current_user)) -> MarkDocOut:
     """Store this account's merged marks for one score.
 
-    Guarded by `rev`, which is monotonic per document on the device. A write whose
-    rev is BELOW what is stored is rejected with 409 and the stored document is
-    returned in the detail, so the caller can merge it in and retry rather than
-    silently losing whichever device was slower. Equal revs are allowed through:
-    the client merges local+remote before pushing, so a same-rev write is that
-    merge being written back, not a stale overwrite.
+    Guarded on the document the caller last SAW, not on how many edits it has made.
+    `rev` is a per-device mutation counter — the eraser alone commits one revision per
+    pointermove, "dozens for one sweep of the hand" — so it carries no lineage: a device
+    that drew forty strokes offline holds a higher number than a device that drew three
+    and pushed them, and comparing the two numbers accepted the forty-stroke document as
+    the newer one and dropped three marks it had never merged. Two devices converge
+    because each merges local+remote before pushing, but that is only true of the PULL
+    path; the debounced push fires straight from the queue, and that is where the loss
+    was — a lesson's markings gone from the account, from the device that was purged on
+    sign-out, and from the device that overwrote them.
+
+    So the caller sends `base_rev`, the revision it last received from here, and the
+    write applies only while that is still what is stored. Anything else is a 409
+    carrying the stored document, which the client merges in and retries — a union, so
+    nothing is chosen and nothing is dropped. `base_rev: null` says "the account held
+    nothing for this score", so only an insert may apply.
+
+    A client that omits `base_rev` altogether predates this and keeps the old guard: the
+    stored rev must not be ahead of the incoming one. That is the unsound comparison
+    above, kept because an app already on a phone has to go on syncing across a server
+    roll — it is a compatibility shim, not the contract.
     """
     sid = _clean_score_id(body.score_id)
     if not marksdb.configured():
@@ -620,26 +662,42 @@ def put_marks(body: MarkDocIn, user=Depends(current_user)) -> MarkDocOut:
 
     conn = marksdb.connect()
     try:
+        # Order this account's writes against each other before reading the total —
+        # see _MARK_QUOTA_LOCK.
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(?::int, ?::int)", (_MARK_QUOTA_LOCK, int(user["id"]))
+        )
         if marksdb.MAX_MARK_TOTAL_BYTES:
             other = marksdb.usage(conn, int(user["id"]), exclude_score_id=sid)
             if other + size > marksdb.MAX_MARK_TOTAL_BYTES:
                 raise HTTPException(413, "your markings are using too much space")
-        # Upsert guarded on rev, in one atomic statement: insert when absent, else
-        # overwrite only when the stored rev is not ahead of ours. A rejected write
-        # applies nothing, so RETURNING is empty and we fall through to the 409.
-        # `updated_at` repeats the column DEFAULT's expression because ON CONFLICT
-        # DO UPDATE does not re-apply defaults — without it, an updated row would
-        # keep the timestamp of its original insert and the index read would report
-        # every re-save as unchanged.
+        # What the caller claims to have merged from, as a guard on the stored row.
+        # `model_fields_set` is what separates "the account held nothing" (an explicit
+        # null) from "this client has never heard of base_rev" (the field absent) —
+        # both arrive as None, and they mean opposite things.
+        if "base_rev" not in body.model_fields_set:
+            guard, guard_params = "user_marks.rev <= excluded.rev", ()
+        elif body.base_rev is None:
+            # The caller looked and found nothing, but a row is here — so it appeared
+            # after they looked. Only the insert may apply; anything else is a 409.
+            guard, guard_params = "false", ()
+        else:
+            guard, guard_params = "user_marks.rev = ?", (int(body.base_rev),)
+        # Upsert guarded in one atomic statement: insert when absent, else overwrite
+        # only when the guard holds. A rejected write applies nothing, so RETURNING is
+        # empty and we fall through to the 409. `updated_at` repeats the column
+        # DEFAULT's expression because ON CONFLICT DO UPDATE does not re-apply defaults
+        # — without it, an updated row would keep the timestamp of its original insert
+        # and the index read would report every re-save as unchanged.
         row = conn.execute(
             "INSERT INTO user_marks (user_id, score_id, doc, rev, bytes) "
             "VALUES (?, ?, ?, ?, ?) "
             "ON CONFLICT(user_id, score_id) DO UPDATE SET "
             "doc = excluded.doc, rev = excluded.rev, bytes = excluded.bytes, "
             "updated_at = to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') "
-            "WHERE user_marks.rev <= excluded.rev "
+            f"WHERE {guard} "
             "RETURNING score_id, doc, rev, updated_at",
-            (int(user["id"]), sid, body.doc, int(body.rev), size),
+            (int(user["id"]), sid, body.doc, int(body.rev), size, *guard_params),
         ).fetchone()
         conn.commit()  # close() rolls back anything uncommitted (db_pg)
         if row is None:
@@ -690,7 +748,7 @@ def delete_marks(score_id: str = Query(...), user=Depends(current_user)) -> dict
 
 class ShelfDocIn(BaseModel):
     doc: str
-    rev: int = 0
+    rev: int = Field(default=0, ge=0, le=MAX_REV)
 
 
 class ShelfDocOut(BaseModel):
@@ -837,21 +895,45 @@ def list_scans(user=Depends(current_user)) -> ScanIndex:
     )
 
 
-async def _read_capped(request: Request, cap: int) -> bytes:
+# --- Concurrency ceiling on the one route that holds an upload in memory ----------
+#
+# A scan PUT is the only request that can hold up to MAX_SCAN_BYTES (100 MB by default)
+# in the task's heap: it has to have the whole file before it can check the PDF magic,
+# measure it against the quota and hand it to S3. Nothing bounded how many could be in
+# flight at once, so one signed-in account with enough uplink could open ten of them and
+# push RSS past the 2 GB the Fargate task is allocated — and with DesiredCount 1 that
+# OOM takes the WHOLE API down (community, classroom, analyze, student model), not just
+# uploads. The per-IP library budget does not apply here (it guards the anonymous,
+# CPU-bound reads) and there was no semaphore either, unlike the lesson pipeline.
+#
+# Waiting for a slot rather than refusing outright, because the shape of the honest
+# traffic is a burst: a class restoring their libraries at the start of a lesson is
+# thirty devices sweeping at once, each uploading serially, so the queue drains. Only a
+# flood that outlasts the wait is told to come back later — and a waiting request holds
+# a socket, not a hundred megabytes.
+MAX_CONCURRENT_SCANS = int(os.environ.get("TENTACLE_MAX_SCAN_CONCURRENT", "3"))
+SCAN_QUEUE_WAIT_S = float(os.environ.get("TENTACLE_SCAN_QUEUE_WAIT_S", "20"))
+_scan_slots = asyncio.Semaphore(max(1, MAX_CONCURRENT_SCANS))
+
+
+async def _read_capped(request: Request, cap: int) -> bytearray:
     """Read the request body, refusing anything over `cap` WITHOUT buffering it all.
 
     A plain `await request.body()` would hold the whole upload in the task's memory before
     the size check could reject it, which is the one way a per-file limit can still be
     used to exhaust the server. Streaming means an oversized body costs one chunk.
+
+    ONE buffer, not a list of chunks joined at the end. The join allocated a second
+    full-size copy, so the peak for an at-cap body was TWICE the limit — the opposite of
+    what the streaming above is for. A `bytearray` grows in place and boto3 accepts one
+    as a body, so a hundred-megabyte scan is never copied.
     """
-    chunks: list[bytes] = []
-    total = 0
+    buf = bytearray()
     async for chunk in request.stream():
-        total += len(chunk)
-        if cap and total > cap:
+        if cap and len(buf) + len(chunk) > cap:
             raise HTTPException(413, "that scan is too large to store")
-        chunks.append(chunk)
-    return b"".join(chunks)
+        buf += chunk
+    return buf
 
 
 @router.put("/scans/{scan_id}")
@@ -868,55 +950,92 @@ async def put_scan(scan_id: str, request: Request, user=Depends(current_user)) -
     sid = _clean_scan_id(scan_id)
     if not scanstore.configured():
         raise HTTPException(503, "scan sync isn't available on this server")
-    data = await _read_capped(request, scanstore.MAX_SCAN_BYTES)
-    if not data:
-        raise HTTPException(400, "no bytes")
-    # A PDF and nothing else. The reader on the other device will try to parse whatever
-    # comes back, so refusing here is how it never opens on something that isn't a score.
-    if not data.startswith(b"%PDF"):
-        raise HTTPException(400, "that file is not a PDF")
 
-    uid = int(user["id"])
+    # Claim a slot BEFORE the body is read — see _scan_slots. That ordering is the whole
+    # point: a slot taken after the read would bound the uploads but not the memory.
+    try:
+        await asyncio.wait_for(_scan_slots.acquire(), SCAN_QUEUE_WAIT_S)
+    except asyncio.TimeoutError:
+        raise HTTPException(429, "too many scans uploading right now — please try again shortly")
+    try:
+        data = await _read_capped(request, scanstore.MAX_SCAN_BYTES)
+        if not data:
+            raise HTTPException(400, "no bytes")
+        # A PDF and nothing else. The reader on the other device will try to parse whatever
+        # comes back, so refusing here is how it never opens on something that isn't a score.
+        if not data.startswith(b"%PDF"):
+            raise HTTPException(400, "that file is not a PDF")
 
-    def _store() -> None:
-        conn = scanstore.connect()
-        try:
-            if scanstore.MAX_SCAN_TOTAL_BYTES:
-                other = scanstore.usage(conn, uid, exclude_scan_id=sid)
-                if other + len(data) > scanstore.MAX_SCAN_TOTAL_BYTES:
-                    raise HTTPException(413, "your scans are using too much space")
-            key = scanstore.storage_key(uid, sid)
-            # Bytes first, row second: a row with no object behind it would be a tile that
-            # fails to open, while an object with no row is invisible and costs pennies until
-            # the next upload overwrites it.
-            #
-            # A storage failure is 503, not 500. The commonest cause by far is a bucket named
-            # in the environment that does not exist yet — the two stacks deploy separately,
-            # and between them the task is configured for storage it cannot reach. The client
-            # reads 503 as "no remote half", which is device-local behaviour and correct;
-            # a 500 would look like a bug in the app.
+        uid = int(user["id"])
+        size = len(data)
+
+        def _store() -> None:
+            conn = scanstore.connect()
             try:
-                scanstore.put_object(key, data)
-            except Exception as exc:  # noqa: BLE001 - any storage failure degrades the same way
-                raise HTTPException(503, "scan sync isn't available on this server") from exc
-            conn.execute(
-                "INSERT INTO user_scan_files (user_id, scan_id, storage_key, bytes) "
-                "VALUES (?, ?, ?, ?) "
-                "ON CONFLICT(user_id, scan_id) DO UPDATE SET "
-                "storage_key = excluded.storage_key, bytes = excluded.bytes",
-                (uid, sid, key, len(data)),
-            )
-            conn.commit()  # close() rolls back anything uncommitted (db_pg)
-        finally:
-            conn.close()
+                # Order this account's uploads against each other before reading the
+                # total — see _SCAN_QUOTA_LOCK.
+                conn.execute(
+                    "SELECT pg_advisory_xact_lock(?::int, ?::int)", (_SCAN_QUOTA_LOCK, uid)
+                )
+                prior = conn.execute(
+                    "SELECT storage_key FROM user_scan_files WHERE user_id = ? AND scan_id = ?",
+                    (uid, sid),
+                ).fetchone()
+                if scanstore.MAX_SCAN_TOTAL_BYTES:
+                    other = scanstore.usage(conn, uid, exclude_scan_id=sid)
+                    if other + size > scanstore.MAX_SCAN_TOTAL_BYTES:
+                        raise HTTPException(413, "your scans are using too much space")
+                key = scanstore.storage_key(uid, sid)
+                # Row first, bytes second, and NEITHER is final until both have happened:
+                # the row is written inside the transaction the upload has to survive, so
+                # a storage failure rolls it back and a failed commit takes the object out
+                # again. The old order — object, then row — left an object with no row
+                # behind whenever the write failed after the upload, and the index rows
+                # are the only record of which keys belong to whom, so account erasure
+                # could not find it and nothing could enumerate it (the task role is
+                # deliberately granted no s3:ListBucket).
+                conn.execute(
+                    "INSERT INTO user_scan_files (user_id, scan_id, storage_key, bytes) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(user_id, scan_id) DO UPDATE SET "
+                    "storage_key = excluded.storage_key, bytes = excluded.bytes",
+                    (uid, sid, key, size),
+                )
+                # A storage failure is 503, not 500. The commonest cause by far is a bucket
+                # named in the environment that does not exist yet — the two stacks deploy
+                # separately, and between them the task is configured for storage it cannot
+                # reach. The client reads 503 as "no remote half", which is device-local
+                # behaviour and correct; a 500 would look like a bug in the app.
+                try:
+                    scanstore.put_object(key, data)
+                except Exception as exc:  # noqa: BLE001 - any storage failure degrades the same
+                    raise HTTPException(503, "scan sync isn't available on this server") from exc
+                try:
+                    conn.commit()  # close() rolls back anything uncommitted (db_pg)
+                except Exception as exc:  # noqa: BLE001 - the row never landed
+                    # Take the object back out so it is not left orphaned — unless this
+                    # upload REPLACED one, in which case the committed row still points at
+                    # the key and deleting it would leave a tile that cannot open. A scan
+                    # id is the hash of its own bytes, so a replacement is the same file:
+                    # the surviving row still describes what is in the bucket.
+                    if prior is None:
+                        try:
+                            scanstore.delete_object(key)
+                        except Exception:  # noqa: BLE001 - best effort; the row is gone
+                            pass
+                    raise HTTPException(503, "scan sync isn't available on this server") from exc
+            finally:
+                conn.close()
 
-    # OFF THE EVENT LOOP. The handler has to be `async def` for `request.stream()`, but
-    # everything after the read blocks: the psycopg pool checkout waits up to POOL_TIMEOUT
-    # (90 s) while Aurora Serverless wakes from 0 ACU, and boto3's `put_object` uploads the
-    # whole body synchronously — seconds for a 100 MB scan. Run inline, one student syncing
-    # a large scan froze every other request on this task, health checks included.
-    await run_in_threadpool(_store)
-    return {"scan_id": sid, "bytes": len(data)}
+        # OFF THE EVENT LOOP. The handler has to be `async def` for `request.stream()`, but
+        # everything after the read blocks: the psycopg pool checkout waits up to POOL_TIMEOUT
+        # (90 s) while Aurora Serverless wakes from 0 ACU, and boto3's `put_object` uploads the
+        # whole body synchronously — seconds for a 100 MB scan. Run inline, one student syncing
+        # a large scan froze every other request on this task, health checks included.
+        await run_in_threadpool(_store)
+    finally:
+        _scan_slots.release()
+    return {"scan_id": sid, "bytes": size}
 
 
 @router.get("/scans/{scan_id}")
@@ -1008,7 +1127,15 @@ def get_musicxml(source: str, ext_id: str, request: Request) -> Response:
         # Reuse the path already resolved for the ETag (which also warmed the CDN
         # cache) instead of re-resolving via provider.musicxml(); fall back for
         # providers without a musicxml_path.
-        xml = read_musicxml(path) if path is not None else provider.musicxml(uid)
+        #
+        # `to_musicxml`, NOT `read_musicxml`: a provider's files are not necessarily
+        # MusicXML. The Session stores ABC, a KernScores/Mutopia folder stores .krn
+        # or .mei, and the music21 corpus is a mix — the conversion to MusicXML lives
+        # in the providers, which this shortcut bypasses. Reading such a file verbatim
+        # answered `X:1\nT:...` under the MusicXML content type, so OSMD threw on
+        # every tune from those sources while /notes (which still went through the
+        # pipeline) worked, and the failure read as a rendering bug.
+        xml = to_musicxml(path) if path is not None else provider.musicxml(uid)
     except FileNotFoundError:
         raise HTTPException(404, "MusicXML not found for this score")
     return Response(content=xml, media_type=_MUSICXML_MEDIA, headers=headers)

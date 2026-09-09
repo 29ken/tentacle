@@ -1,0 +1,23 @@
+-- A unique index on the analytics funnel read-model, so its refresh can run
+-- CONCURRENTLY.
+--
+-- Without one, the only refresh Postgres will accept is the plain form, which takes
+-- ACCESS EXCLUSIVE on public.event_firsts and holds it until the transaction ends — a
+-- full GROUP BY over every event ever ingested, during which every reader of the view
+-- waits. REFRESH ... CONCURRENTLY takes EXCLUSIVE instead, which ACCESS SHARE does not
+-- conflict with, so readers go straight through; Postgres only allows that form on a
+-- view carrying a unique index over plain columns that covers every row.
+--
+-- It does not make two overlapping refreshes independent — EXCLUSIVE conflicts with
+-- itself, so a second funnel poll still waits on the first's refresh, just for a
+-- shorter window. And the concurrent form is the slower of the two (it diffs a fresh
+-- snapshot against the old), so this trades a little latency for not blocking readers.
+--
+-- (actor, name) is exactly the view's GROUP BY, so the index cannot fail to build.
+-- The app's own init_db creates it too, but best-effort: this file is the path that
+-- reports failure, so run it rather than relying on boot.
+--
+-- Schema-qualified: 0001_initial (a pg_dump) resets search_path to '' for the
+-- runner's session, so an unqualified name would not resolve here.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_event_firsts_actor_name
+    ON public.event_firsts (actor, name);

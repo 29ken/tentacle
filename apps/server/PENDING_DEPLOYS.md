@@ -337,6 +337,134 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
       *Verify:* as A, block B; as B, `POST /v1/community/posts/<A's post>/comments`
       -> **404** (today: 201). And `GET /v1/community/posts/<id>/comments?page=99999999`
       -> **422** (today: 500).
+- [ ] **Student model: bound the profile, the history read and the ingest rate**
+      (branch `student-model`, audit 2026-09-07) — API image only; no migration, no
+      stack. PUT `/student/learning-profile` had no cap of any kind, and the row it
+      writes is re-read and re-parsed by `store.get_meta` on the model-load path —
+      so `/student/model`, `/skills`, `/diagnosis`, `/plan` and `/progress` all
+      re-pay an oversized one for as long as it stands. (A second, small PUT does
+      clear it — `put_meta` replaces the column wholesale — but nothing tells the
+      student their model pages have gone slow or why.) It now has per-field limits,
+      a 64 KB whole-body cap and its own ingress ceiling.
+      `GET /student/skills/{id}/history` was the one unbounded read on the router;
+      it takes `limit` (default 500, max 2000) and `since` now and returns the
+      newest points. **Two** routes provoke the whole-log
+      `_refresh_hypotheses` recompute, so both get a per-ACCOUNT budget: POST
+      `/student/sessions` at 120/min and 600/hour (env
+      `TENTACLE_STUDENT_BURST_PER_MIN`, `TENTACLE_STUDENT_SESSIONS_PER_HOUR`) and
+      PATCH `/student/recommendations/{id}` at 30/min and 300/hour (env
+      `TENTACLE_STUDENT_REC_BURST_PER_MIN`, `TENTACLE_STUDENT_RECS_PER_HOUR`); any
+      of the four set to 0 disables that window. Re-sending the status a
+      recommendation already has is now a no-op instead of a full replay. The
+      recompute itself is still synchronous and still O(log) — the budgets bound how
+      fast it can be provoked, not what it costs. A rebuild job can no longer strand
+      itself: the first status write is inside the try, the replay's connection is
+      released before the terminal write so no thread wants two, and
+      `jobs.active_for` ignores a row nothing has touched for 30 minutes instead of
+      blocking that account's rebuilds until a restart — the replay heartbeats its
+      row once a minute while it works, so that window can never expire under a
+      live rebuild. Two robustness fixes with no API shape change: a non-string
+      `metadata.diagnostic_probe` no longer discards the session's whole engine
+      fold, and all three reads of a stored timestamp (`model`, `behavior`,
+      `baseline`) take one with no UTC offset as UTC rather than raising a TypeError
+      past a ValueError guard.
+      *Verify:* `curl -s -o /dev/null -w '%{http_code}' -X PUT
+      https://api.jointentacle.com/v1/student/learning-profile
+      -H 'Content-Type: application/json' --data-binary @<a 4 MB file>` -> **413**
+      (today: 401, after the whole body was read). And, signed in,
+      `GET /v1/student/skills/intonation/history?limit=1` returns one point (today:
+      the whole series) while `?limit=99999` -> **422**.
+- [ ] **Lessons: retract the provider copy, and no job that never ends**
+      (branch `studio`, audit 2026-09-07) — API image only; no migration, no stack,
+      no env change. Four things, all inside `apps/server/app/lessons/`.
+      The transcriber now DELETEs the uploaded audio and the transcription result
+      from Gladia in a `finally`, whichever way the transcription **returns** — a
+      good lesson, a rejected language, a provider error, a timeout. That copy was
+      the one no erasure path here could reach: `DELETE /me` clears five databases
+      and S3 and answers `{"deleted": true}` while both sat in the Gladia project
+      for ever, and a lesson is two people talking with one of them usually a child.
+      **Scope it honestly, because the privacy copy will be written from this:** it
+      does *not* cover a lesson this task does not live to finish. The worker is a
+      daemon thread and there is no shutdown drain, so a **task replacement mid-
+      lesson leaves that one at Gladia**, and no Gladia id is persisted anywhere, so
+      nothing here can name it later either — those age out on Gladia's own
+      retention window (`reclaim_orphans` counts them at the next boot). Closing
+      that needs a column + a sweep, and is not in this roll. It also does not reach
+      what is **already** in the account from before the roll: clear that in
+      Gladia's console, and it is worth doing.
+      A lesson can no longer strand at "queued". The pipeline's first status write
+      sat outside its try, so a database blip there — Aurora scaling up from zero —
+      killed the worker with nothing stamped, and only the next process restart's
+      `reclaim_orphans` reconciled the row, which on a container that runs for weeks
+      is not an answer. That write is inside the try now, so is the terminal `done`
+      write (the one that lands after both providers have been paid), the failure
+      stamp is best-effort, and a row that has not moved in `_STALE_RUNNING_MIN`
+      (60m) is stamped `interrupted` when it is next read instead of answering
+      "queued" for ever. **That last one makes `GET /lessons/process/{id}` write**
+      — one guarded UPDATE, only for an already-dead row. Note the app gives up at 8
+      minutes, so this heals the table, not the user's wait; the quota is unchanged
+      either way (`usage_since` counts rows by `created_at` whatever their status,
+      deliberately — the provider bills for work that failed halfway).
+      A summarizer that returns no text is a failure, not a success: Gemini blocking
+      a candidate (finish_reason SAFETY/RECITATION) or Claude refusing with no text
+      block used to reach `call_llm` as an empty-string SUCCESS, so the lesson died
+      with "summarizer returned no parseable JSON" — the parser blamed for a filter,
+      after Gladia had billed and the minutes were charged. `_extract_json` moved
+      inside the attempt too, so unreadable output falls through as well.
+      And `TENTACLE_LESSON_MODEL` now applies only to the provider whose id it
+      names, with `TENTACLE_LESSON_MODEL_GEMINI` / `_CLAUDE` for one outright. The
+      flat override went to every attempt, so a deployment following
+      `LESSONS_SETUP.md` with both keys and a pinned Gemini model sent that id to
+      Anthropic the moment Gemini 429'd — both providers "failed", in exactly the
+      situation the fallback exists for. Nothing to change here: neither var is set,
+      and a dropped override now logs rather than vanishing.
+      **Verify:** process one short lesson end to end while watching the Gladia
+      dashboard — it completes as before, and neither the file nor the transcription
+      is left in the project afterwards. Then check the API log for
+      `lesson cleanup` — **no line means both DELETEs were accepted**; a line names
+      what is still sitting there (a refused host, or the HTTP status Gladia gave),
+      which is the only signal this ever produces. Worth one look, because Gladia's
+      `/upload` may hand back a signed CDN url rather than an `api.gladia.io` one,
+      and the audio half would then be skipped and logged rather than deleted. The
+      last two changes are invisible on this deployment (only `GEMINI_API_KEY` is
+      injected, so the provider list has one entry); the only visible change is a
+      blocked lesson's `error` text.
+- [ ] **Analysis + ingress: the guards run before the work does** (branch `karaoke`,
+      audit 2026-09-07) — API image only; no migration, no stack.
+      PUT `/community/me/state`, `/library/marks/doc` and `/library/shelf` measured
+      the body only after FastAPI had parsed it, so all three rode the 100 MB global
+      ceiling and one request could materialise 100 MB of Python objects (the state
+      route twice over — it re-serialises the parsed dict before its 6 MB check) on a
+      2 GB task. They now get ingress ceilings derived from their own caps (the cap
+      plus a quarter, because the handler measures the decoded document and the wire
+      form carries the JSON escaping), and the scan PUT gets one too rather than
+      sitting exactly on the global number. The per-IP `/analyze` + `/score/notes`
+      budget is CHECKED in a pure-ASGI middleware, so an over-budget upload is refused
+      before the multipart is read and spooled instead of after; the slot is still
+      SPENT in the handler, so a request that never analyses anything (422, or a 413
+      from the ceiling) costs a caller nothing. Its 429 carries `Retry-After`.
+      Responses compress at gzip level 6, not Starlette's default 9.
+      The analysis pool sizes itself from the container's cgroup CPU quota instead of
+      the host's core count, which is what `os.cpu_count()` reports inside a task —
+      **but only if the runtime exposes a quota at `/sys/fs/cgroup/cpu.max`, which is
+      not established for this Fargate task.** If it does not, the pool is exactly what
+      it was and `TENTACLE_ANALYZE_WORKERS=2` has to be set on the task definition (an
+      `infra`/ecs.yaml change) to get the intended width. The probe below is how you
+      tell, and the boot log prints the same number beside its inputs.
+      Two allocation ceilings in the grader — the chord activation STFT and the
+      pitch-warp DTW (also computed once per take now, not three times) — each of
+      which was sized by the uploaded score and could ask for ~1 GB on its own. The
+      tempo search is bounded by taking its nearest-onset distances with a binary
+      search instead of a 600 x n matrix, so a dense ten-minute take costs ~0.1 s
+      rather than minutes and the fitted tempo is unchanged to the bit.
+      *Verify:* `curl -s -o /dev/null -w '%{http_code}' -X PUT
+      https://api.jointentacle.com/v1/community/me/state -H 'Content-Type: application/json'
+      --data-binary @<a 12 MB file>` -> **413** (today: 401/422, after the whole body
+      was read). `curl -s https://api.jointentacle.com/v1/health` reports
+      `analysis_workers` — **2** on the 0.5 vCPU task; anything larger means the task
+      exposes no CPU quota and needs the env var above. And
+      `curl -sI https://api.jointentacle.com/v1/scores -H 'Accept-Encoding: gzip'`
+      still reports `content-encoding: gzip`.
 - [ ] **Image hygiene: .dockerignore stops shipping credentials and nested trees**
       (branch `infra`, audit 2026-09-07) — **no stack update and no migration; this
       rides whatever the next API image roll happens to be**, so there is nothing to
@@ -348,6 +476,39 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
       *Verify:* after any later roll, `docker run --rm --entrypoint sh <image> -c 'ls
       -a /app'` shows no `.p8`, `.pem` or `*-adminsdk-*.json`. Everything else in this
       PR is CI, docs and client-side native config, none of which the server runs.
+- [ ] **Migration 0012 + API image: the analytics funnel refresh stops locking readers
+      out of the view** (branch `analytics`, audit 2026-09-07) — **run the migration
+      before or with the image**; no stack change. `GET /analytics/funnels/{name}`
+      (owner-only) ran a plain `REFRESH MATERIALIZED VIEW event_firsts` inside the
+      request transaction, which takes ACCESS EXCLUSIVE on the view and holds it until
+      the handler returns — a full GROUP BY over every event ever ingested, during which
+      nothing else could read the view at all.
+      `0012_event_firsts_unique_index.sql` adds the unique `(actor, name)` index that
+      Postgres requires before it will accept `REFRESH ... CONCURRENTLY` (the view's own
+      GROUP BY already guarantees uniqueness, so the index cannot fail to build), and the
+      image switches to that form on a commit hop, since CONCURRENTLY is illegal inside a
+      transaction block.
+      **What this does and does not buy, so nobody chases the wrong thing later:** a
+      plain `SELECT` on the view now goes straight through (measured on a 400k-event
+      copy: 0.00s during a concurrent refresh, 2.12s during a plain one), and the lock is
+      held for the refresh statement instead of the whole handler. Two *overlapping*
+      funnel polls still serialise — EXCLUSIVE conflicts with itself, so poll #2's
+      refresh waits on poll #1's, for a shorter window than before but it waits. And the
+      concurrent form is the **slower** one: same data, plain 2.68s vs CONCURRENTLY
+      3.10s, so an owner poll costs ~15% more and holds its pooled connection that much
+      longer. Every poll is still a full recompute; whether to throttle or schedule it is
+      an open question for Ken, not something this ships.
+      The auto-init creates the index too, but **best-effort** — it is deliberately
+      allowed to fail (it needs ownership of the view, and it queues behind an in-flight
+      refresh), because init_db raising would take `POST /analytics/events` down with it.
+      So this migration is the path that actually reports trouble: run it. If the index
+      is somehow absent the funnel still answers — it falls back to the blocking refresh
+      and logs `event_firsts has no unique index`.
+      *Verify:* `migrate status` lists `0012` as applied, and
+      `SELECT indexdef FROM pg_indexes WHERE tablename = 'event_firsts'` returns the
+      unique `(actor, name)` index. Then `GET /v1/analytics/funnels/onboarding` with
+      `X-Analytics-Admin` still answers 200 with the same stage counts, and the API log
+      has no `event_firsts has no unique index` line.
 - [ ] **Migration 0011 + API image: a departing teacher no longer deletes the class's
       records** (branch `community`, audit 2026-09-07) — **run the migration before or
       with the image.** `assignments.author_id` was `NOT NULL ... ON DELETE CASCADE`, so
@@ -763,6 +924,58 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
       response to the 241st request in one minute from one address is **429** with a
       `Retry-After` header. `POST /v1/analyze` past 60/h from one address is still
       **429** (unchanged).
+- [ ] **Library sync: the marks guard, the scan upload's ceilings, and two quota
+      races** (branch `library`, audit 2026-09-07) — **API image only; no stack, no
+      migration.**
+      - `PUT /library/marks/doc` now guards on `base_rev` — the revision the writing
+        device last received from the server — instead of on the device's own `rev`.
+        `rev` counts a device's own mutations (the eraser commits one per pointermove),
+        so the device with the most unmerged work always held the biggest number: a
+        phone that pulled at rev 100 and then erased a passage offline overwrote, with a
+        200 and no conflict, the three marks a shared iPad had pushed in between. A
+        client that sends no `base_rev` keeps the old looser guard, so the app already
+        on a phone goes on syncing across this roll.
+        **Verify:** `PUT /v1/library/marks/doc` twice as one account —
+        `{"score_id":"t","doc":"{}","rev":1,"base_rev":null}` → **200**, then
+        `{"score_id":"t","doc":"{}","rev":99,"base_rev":null}` → **409** carrying the
+        stored document. The same pair without `base_rev` is still 200/200.
+      - `PUT /library/scans/{id}` reads its body into one buffer instead of a chunk
+        list it then joins (the join made an at-cap body cost twice the 100 MB limit),
+        and takes one of `TENTACLE_MAX_SCAN_CONCURRENT` slots (default **3**) before
+        reading a byte, waiting up to `TENTACLE_SCAN_QUEUE_WAIT_S` (default **20 s**)
+        and answering **429** past that. Nothing bounded concurrent uploads before, so
+        a handful of parallel 100 MB PUTs from one signed-in account could take the
+        whole 2 GB task — and with `DesiredCount: 1` the whole API — down with an OOM.
+        **Verify:** a normal scan upload still returns 200 with its byte count; four
+        simultaneous large uploads answer 200/200/200 and 429 rather than killing the
+        task (`aws ecs describe-tasks` shows no restart).
+      - The two per-account storage quotas (2 GB of scans, 100 MB of marks) are now
+        ordered by a per-user `pg_advisory_xact_lock`. Both were a SUM read before a
+        row was written elsewhere, and a concurrent writer's row is invisible under
+        READ COMMITTED, so N simultaneous uploads of different ids all read the same
+        pre-write total and all passed — the ceilings were advisory.
+        **Verify:** `GET /v1/library/scans` `used_bytes` for a heavy account stays at
+        or below `quota_bytes`.
+      - A scan's index row is now written inside the transaction the S3 upload has to
+        survive, so a storage failure rolls the row back and a failed commit deletes
+        the object again. The old order wrote the object first, so a row that failed to
+        land left a file nothing could find: account erasure drives deletion off those
+        rows and the task role has no `s3:ListBucket`.
+        **Verify:** nothing to probe directly — it is a failure-path ordering change.
+        After the roll, upload and delete one scan and confirm `GET /v1/library/scans`
+        no longer lists it.
+      - `rev` on `PUT /library/shelf` and `PUT /library/marks/doc` is bounded
+        (0 … 2,000,000,000), so a value past the int4 column is a **422** instead of an
+        unhandled 500. A stored `2147483647` would have wedged that account's shelf sync
+        for good — the guard is strictly `<` and there is no DELETE route for a shelf.
+        **Verify:** `PUT /v1/library/shelf` with `{"doc":"{}","rev":2147483648}` →
+        **422** (today: 500).
+      - `GET /library/{source}/{id}/musicxml` converts a source file that is not
+        MusicXML instead of serving it verbatim under the MusicXML content type. Dormant
+        on today's catalog (only PDMX is ingested), and live the moment The Session,
+        KernScores or the music21 corpus is.
+        **Verify:** nothing on the current catalog; if a folk/Humdrum source is ever
+        ingested, its `/musicxml` body starts `<?xml` and contains `score-partwise`.
 
 ### Can't tell from git — confirm, don't guess
 

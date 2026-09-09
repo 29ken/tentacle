@@ -126,6 +126,25 @@ def _wipe(dsn):
     db_pg.reset_init_cache()  # forget "schema already created" so connect() rebuilds it
 
 
+def _matview_indexes(dsn):
+    """Indexes on materialized views, as (view, unique?, columns) — no index names.
+
+    _tables() reads pg_tables, which does not list materialized views, so the whole
+    table/column comparison is blind to event_firsts and to the unique index its
+    REFRESH ... CONCURRENTLY is only legal with. Compared by the catalog's own
+    rendering rather than by name so a rename is not a difference.
+    """
+    with psycopg.connect(dsn, autocommit=True) as c:
+        rows = c.execute(
+            "SELECT c.relname, i.indisunique, pg_get_indexdef(i.indexrelid)"
+            " FROM pg_index i"
+            " JOIN pg_class c ON c.oid = i.indrelid"
+            " JOIN pg_namespace n ON n.oid = c.relnamespace"
+            " WHERE c.relkind = 'm' AND n.nspname = 'public'"
+        ).fetchall()
+    return {(r[0], r[1], r[2].split(" USING ", 1)[-1]) for r in rows}
+
+
 def _columns(dsn, table):
     with psycopg.connect(dsn, autocommit=True) as c:
         rows = c.execute(
@@ -184,16 +203,21 @@ def test_up_builds_everything_boot_builds(pg_db, monkeypatch):
     migrate.main(["up"])
     migrated = _tables(pg_db)
     migrated_cols = {(t, c) for t in migrated for c in _columns(pg_db, t)}
+    migrated_mv_indexes = _matview_indexes(pg_db)
 
     _wipe(pg_db)
     _build_schema_like_boot()
     booted = _tables(pg_db)
     booted_cols = {(t, c) for t in booted for c in _columns(pg_db, t)}
+    booted_mv_indexes = _matview_indexes(pg_db)
 
     assert booted - migrated == set(), "init_db builds tables no migration creates"
     assert booted_cols - migrated_cols == set(), "init_db builds columns no migration creates"
-
-
+    assert booted_mv_indexes - migrated_mv_indexes == set(), (
+        "init_db builds a materialized-view index no migration creates — analytics'"
+        " REFRESH ... CONCURRENTLY is only legal while that index exists, so a database"
+        " built from migrations alone falls back to the refresh that locks readers out"
+    )
 # Foreign keys to users(id), and the indexes that make deleting a user cheap.
 _USER_FKS = """
 SELECT c.conrelid::regclass::text,

@@ -30,7 +30,11 @@ def store(monkeypatch):
     """An in-memory stand-in for the bucket, so the routes run without AWS."""
     objects: dict[str, bytes] = {}
     monkeypatch.setattr(scanstore, "BUCKET", "test-bucket")
-    monkeypatch.setattr(scanstore, "put_object", lambda key, data: objects.__setitem__(key, data))
+    # bytes(), because the handler hands the route's growing bytearray straight to
+    # boto3 rather than making a second full-size copy of a hundred-megabyte scan.
+    monkeypatch.setattr(
+        scanstore, "put_object", lambda key, data: objects.__setitem__(key, bytes(data))
+    )
     monkeypatch.setattr(scanstore, "get_object", lambda key: objects[key])
     monkeypatch.setattr(scanstore, "delete_object", lambda key: objects.pop(key, None))
     return objects
@@ -216,3 +220,129 @@ def test_scan_routes_are_not_shadowed_by_the_score_catch_all(client):
     auth = register(client)
     _put(client, auth)
     assert _get(client, auth).content == PDF
+
+
+# --- The upload path's ceilings: memory, concurrency, and the two halves of a store ---
+
+
+def test_the_body_is_handed_to_storage_without_a_second_copy(client, monkeypatch):
+    """The route reads the upload into ONE growing buffer and hands that buffer to the
+    bucket. It used to collect the chunks in a list and `b"".join` them, so an at-cap
+    body cost twice the limit in the task's heap — the opposite of what streaming the
+    read is for, and with a 100 MB cap on a 2 GB task that is what makes a handful of
+    concurrent uploads an OOM of the whole API."""
+    seen: list[object] = []
+    monkeypatch.setattr(scanstore, "put_object", lambda key, data: seen.append(data))
+    auth = register(client)
+    assert _put(client, auth, SCAN_A, PDF).status_code == 200
+    assert seen and isinstance(seen[0], bytearray), type(seen[0])
+    assert bytes(seen[0]) == PDF
+
+
+def test_only_so_many_uploads_may_be_in_flight_at_once(client, monkeypatch):
+    """Each upload holds its whole body in memory, so the number that can be in flight
+    is a hard memory ceiling on the single task. Without one, ten concurrent PUTs of a
+    100 MB scan take the API down for everybody."""
+    import asyncio
+    import threading
+    import time
+
+    from app.library import api as library_api
+
+    monkeypatch.setattr(library_api, "_scan_slots", asyncio.Semaphore(1))
+    monkeypatch.setattr(library_api, "SCAN_QUEUE_WAIT_S", 0.05)
+    real_put = scanstore.put_object
+    monkeypatch.setattr(
+        scanstore,
+        "put_object",
+        lambda key, data: (time.sleep(1.0), real_put(key, data))[1],
+    )
+
+    auth = register(client)
+    codes: list[int] = []
+    lock = threading.Lock()
+
+    def upload(scan_id: str) -> None:
+        r = _put(client, auth, scan_id, PDF)
+        with lock:
+            codes.append(r.status_code)
+
+    threads = [threading.Thread(target=upload, args=(sid,)) for sid in (SCAN_A, SCAN_B)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+    assert sorted(codes) == [200, 429], codes
+
+
+def test_two_uploads_at_once_cannot_both_pass_the_same_quota_check(client, monkeypatch):
+    """The ceiling is a SUM read before the row is written, and a concurrent upload's
+    row is invisible until it commits — so without ordering them, N simultaneous PUTs of
+    different scans all read the same pre-write total and all pass, and the per-account
+    storage cap is advisory rather than enforced."""
+    import threading
+    import time
+
+    auth = register(client)
+    # Two distinct files of the SAME size, and room for exactly one of them — so which
+    # of the pair is refused is up to the ordering, not to which is bigger.
+    one = b"%PDF-1.4\n" + b"1" * 100
+    two = b"%PDF-1.4\n" + b"2" * 100
+    monkeypatch.setattr(scanstore, "MAX_SCAN_TOTAL_BYTES", len(one) + 1)
+    real_usage = scanstore.usage
+
+    def lingering_usage(conn, user_id, exclude_scan_id=None):
+        total = real_usage(conn, user_id, exclude_scan_id)
+        time.sleep(0.4)  # widen the window between reading the total and writing the row
+        return total
+
+    monkeypatch.setattr(scanstore, "usage", lingering_usage)
+
+    codes: list[int] = []
+    lock = threading.Lock()
+
+    def upload(scan_id: str, data: bytes) -> None:
+        r = _put(client, auth, scan_id, data)
+        with lock:
+            codes.append(r.status_code)
+
+    threads = [
+        threading.Thread(target=upload, args=(SCAN_A, one)),
+        threading.Thread(target=upload, args=(SCAN_B, two)),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+    assert sorted(codes) == [200, 413], codes
+    body = client.get("/library/scans", headers=auth).json()
+    assert body["used_bytes"] <= scanstore.MAX_SCAN_TOTAL_BYTES, body
+
+
+def test_a_row_that_never_lands_leaves_nothing_behind_in_the_bucket(client, monkeypatch, store):
+    """The index rows are the only record of which keys belong to whom — the task role is
+    deliberately granted no s3:ListBucket, and account erasure drives object deletion off
+    those rows. So an object written before a row that then fails to commit is invisible
+    for ever: it survives "delete my account" and nothing can enumerate it."""
+
+    class _CommitFails:
+        """The real connection, except the commit drops — a pool checkout that dies while
+        Aurora Serverless is waking, or a connection lost mid-transaction."""
+
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def commit(self):
+            raise RuntimeError("connection dropped before the row landed")
+
+    real_connect = scanstore.connect
+    monkeypatch.setattr(scanstore, "connect", lambda *a, **k: _CommitFails(real_connect(*a, **k)))
+
+    auth = register(client)
+    assert _put(client, auth, SCAN_A, PDF).status_code == 503
+    assert store == {}, "the object outlived the row that was supposed to index it"
