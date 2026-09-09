@@ -6,6 +6,7 @@
  * so what's inside the ring is exactly what shows on the profile).
  */
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
+import { useModalDialog } from "./useFocusTrap.ts";
 
 const OUT_SIZE = 256; // px — crisp avatar without bloating the stored data URL
 const JPEG_QUALITY = 0.85;
@@ -26,6 +27,11 @@ export function ImageCropper({
   const [zoom, setZoom] = useState(1); // multiplier over the cover-fit base scale
   const [offset, setOffset] = useState({ x: 0, y: 0 }); // image top-left within the stage
   const drag = useRef<{ px: number; py: number; ox: number; oy: number } | null>(null);
+  // A scrim over the profile editor: focus opens on the zoom slider (the first
+  // control inside), Tab cannot walk out onto the form underneath it, and the
+  // button that opened the picker gets the ring back.
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  useModalDialog(rootRef);
 
   // Size the stage to fit the screen (and keep it square on rotate/resize).
   useEffect(() => {
@@ -110,7 +116,13 @@ export function ImageCropper({
   };
 
   return (
-    <div className="cropper-scrim" role="dialog" aria-label="Position your profile picture">
+    <div
+      ref={rootRef}
+      className="cropper-scrim"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Position your profile picture"
+    >
       {/* No tap-outside-to-dismiss: on iOS a stray click fires right after the
           native picker closes and would instantly cancel the cropper. */}
       <div className="cropper-card">

@@ -224,6 +224,42 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
       (today: 401, after the whole body was read). And, signed in,
       `GET /v1/student/skills/intonation/history?limit=1` returns one point (today:
       the whole series) while `?limit=99999` -> **422**.
+- [ ] **Analysis + ingress: the guards run before the work does** (branch `karaoke`,
+      audit 2026-09-07) — API image only; no migration, no stack.
+      PUT `/community/me/state`, `/library/marks/doc` and `/library/shelf` measured
+      the body only after FastAPI had parsed it, so all three rode the 100 MB global
+      ceiling and one request could materialise 100 MB of Python objects (the state
+      route twice over — it re-serialises the parsed dict before its 6 MB check) on a
+      2 GB task. They now get ingress ceilings derived from their own caps (the cap
+      plus a quarter, because the handler measures the decoded document and the wire
+      form carries the JSON escaping), and the scan PUT gets one too rather than
+      sitting exactly on the global number. The per-IP `/analyze` + `/score/notes`
+      budget is CHECKED in a pure-ASGI middleware, so an over-budget upload is refused
+      before the multipart is read and spooled instead of after; the slot is still
+      SPENT in the handler, so a request that never analyses anything (422, or a 413
+      from the ceiling) costs a caller nothing. Its 429 carries `Retry-After`.
+      Responses compress at gzip level 6, not Starlette's default 9.
+      The analysis pool sizes itself from the container's cgroup CPU quota instead of
+      the host's core count, which is what `os.cpu_count()` reports inside a task —
+      **but only if the runtime exposes a quota at `/sys/fs/cgroup/cpu.max`, which is
+      not established for this Fargate task.** If it does not, the pool is exactly what
+      it was and `TENTACLE_ANALYZE_WORKERS=2` has to be set on the task definition (an
+      `infra`/ecs.yaml change) to get the intended width. The probe below is how you
+      tell, and the boot log prints the same number beside its inputs.
+      Two allocation ceilings in the grader — the chord activation STFT and the
+      pitch-warp DTW (also computed once per take now, not three times) — each of
+      which was sized by the uploaded score and could ask for ~1 GB on its own. The
+      tempo search is bounded by taking its nearest-onset distances with a binary
+      search instead of a 600 x n matrix, so a dense ten-minute take costs ~0.1 s
+      rather than minutes and the fitted tempo is unchanged to the bit.
+      *Verify:* `curl -s -o /dev/null -w '%{http_code}' -X PUT
+      https://api.jointentacle.com/v1/community/me/state -H 'Content-Type: application/json'
+      --data-binary @<a 12 MB file>` -> **413** (today: 401/422, after the whole body
+      was read). `curl -s https://api.jointentacle.com/v1/health` reports
+      `analysis_workers` — **2** on the 0.5 vCPU task; anything larger means the task
+      exposes no CPU quota and needs the env var above. And
+      `curl -sI https://api.jointentacle.com/v1/scores -H 'Accept-Encoding: gzip'`
+      still reports `content-encoding: gzip`.
 - [ ] **Image hygiene: .dockerignore stops shipping credentials and nested trees**
       (branch `infra`, audit 2026-09-07) — **no stack update and no migration; this
       rides whatever the next API image roll happens to be**, so there is nothing to
@@ -235,6 +271,22 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
       *Verify:* after any later roll, `docker run --rm --entrypoint sh <image> -c 'ls
       -a /app'` shows no `.p8`, `.pem` or `*-adminsdk-*.json`. Everything else in this
       PR is CI, docs and client-side native config, none of which the server runs.
+- [ ] **Migration 0011 + API image: a departing teacher no longer deletes the class's
+      records** (branch `community`, audit 2026-09-07) — **run the migration before or
+      with the image.** `assignments.author_id` was `NOT NULL ... ON DELETE CASCADE`, so
+      a teacher closing their own account deleted every assignment they had written and,
+      down the cascades hanging off assignments, every student's runs, override grades,
+      teacher feedback and turned-in recordings. A promoted co-teacher authors work in a
+      class somebody else owns, so one person's erasure request silently gutted another
+      teacher's gradebook. `0011_assignment_author_set_null.sql` makes the column
+      nullable and re-creates the FK as `ON DELETE SET NULL`; it looks the constraint up
+      by catalog rather than by its default name. The API image goes with it: the class
+      listing had to become a LEFT JOIN, or an authorless assignment would vanish from
+      the class instead — the very outcome this prevents.
+      *Verify:* `migrate status` lists `0011` as applied, and
+      `SELECT confdeltype FROM pg_constraint WHERE conrelid = 'public.assignments'::regclass
+      AND contype = 'f'` includes `n` (SET NULL) rather than only `c`. Then open any class
+      in the app and confirm its assignments still list.
 - [ ] **Profile-edit column allowlist** (`e56d8509`, branch `community`, 2026-08-28
       audit pass 2 rank 31) — API image only; defence-in-depth, no behaviour change.
       The UPDATE's SET list is now intersected with an explicit set of four columns
@@ -634,6 +686,58 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
       response to the 241st request in one minute from one address is **429** with a
       `Retry-After` header. `POST /v1/analyze` past 60/h from one address is still
       **429** (unchanged).
+- [ ] **Library sync: the marks guard, the scan upload's ceilings, and two quota
+      races** (branch `library`, audit 2026-09-07) — **API image only; no stack, no
+      migration.**
+      - `PUT /library/marks/doc` now guards on `base_rev` — the revision the writing
+        device last received from the server — instead of on the device's own `rev`.
+        `rev` counts a device's own mutations (the eraser commits one per pointermove),
+        so the device with the most unmerged work always held the biggest number: a
+        phone that pulled at rev 100 and then erased a passage offline overwrote, with a
+        200 and no conflict, the three marks a shared iPad had pushed in between. A
+        client that sends no `base_rev` keeps the old looser guard, so the app already
+        on a phone goes on syncing across this roll.
+        **Verify:** `PUT /v1/library/marks/doc` twice as one account —
+        `{"score_id":"t","doc":"{}","rev":1,"base_rev":null}` → **200**, then
+        `{"score_id":"t","doc":"{}","rev":99,"base_rev":null}` → **409** carrying the
+        stored document. The same pair without `base_rev` is still 200/200.
+      - `PUT /library/scans/{id}` reads its body into one buffer instead of a chunk
+        list it then joins (the join made an at-cap body cost twice the 100 MB limit),
+        and takes one of `TENTACLE_MAX_SCAN_CONCURRENT` slots (default **3**) before
+        reading a byte, waiting up to `TENTACLE_SCAN_QUEUE_WAIT_S` (default **20 s**)
+        and answering **429** past that. Nothing bounded concurrent uploads before, so
+        a handful of parallel 100 MB PUTs from one signed-in account could take the
+        whole 2 GB task — and with `DesiredCount: 1` the whole API — down with an OOM.
+        **Verify:** a normal scan upload still returns 200 with its byte count; four
+        simultaneous large uploads answer 200/200/200 and 429 rather than killing the
+        task (`aws ecs describe-tasks` shows no restart).
+      - The two per-account storage quotas (2 GB of scans, 100 MB of marks) are now
+        ordered by a per-user `pg_advisory_xact_lock`. Both were a SUM read before a
+        row was written elsewhere, and a concurrent writer's row is invisible under
+        READ COMMITTED, so N simultaneous uploads of different ids all read the same
+        pre-write total and all passed — the ceilings were advisory.
+        **Verify:** `GET /v1/library/scans` `used_bytes` for a heavy account stays at
+        or below `quota_bytes`.
+      - A scan's index row is now written inside the transaction the S3 upload has to
+        survive, so a storage failure rolls the row back and a failed commit deletes
+        the object again. The old order wrote the object first, so a row that failed to
+        land left a file nothing could find: account erasure drives deletion off those
+        rows and the task role has no `s3:ListBucket`.
+        **Verify:** nothing to probe directly — it is a failure-path ordering change.
+        After the roll, upload and delete one scan and confirm `GET /v1/library/scans`
+        no longer lists it.
+      - `rev` on `PUT /library/shelf` and `PUT /library/marks/doc` is bounded
+        (0 … 2,000,000,000), so a value past the int4 column is a **422** instead of an
+        unhandled 500. A stored `2147483647` would have wedged that account's shelf sync
+        for good — the guard is strictly `<` and there is no DELETE route for a shelf.
+        **Verify:** `PUT /v1/library/shelf` with `{"doc":"{}","rev":2147483648}` →
+        **422** (today: 500).
+      - `GET /library/{source}/{id}/musicxml` converts a source file that is not
+        MusicXML instead of serving it verbatim under the MusicXML content type. Dormant
+        on today's catalog (only PDMX is ingested), and live the moment The Session,
+        KernScores or the music21 corpus is.
+        **Verify:** nothing on the current catalog; if a folk/Humdrum source is ever
+        ingested, its `/musicxml` body starts `<?xml` and contains `score-partwise`.
 
 ### Can't tell from git — confirm, don't guess
 

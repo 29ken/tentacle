@@ -413,6 +413,37 @@ def test_thesession_ingest_and_abc_to_musicxml(tmp_path, monkeypatch):
     assert len(converter.parse(xml, format="musicxml").parts) >= 1
 
 
+def test_musicxml_endpoint_converts_a_non_musicxml_source(tmp_path, monkeypatch):
+    """GET /{source}/{id}/musicxml must serve MusicXML even when the file on disk
+    isn't. The endpoint reuses the path it resolved for the ETag, and reading that
+    path verbatim handed The Session's ABC back under the MusicXML content type —
+    OSMD threw on every tune while /notes still worked, so it looked like a
+    rendering bug rather than a serving one."""
+    from fastapi.testclient import TestClient
+
+    from app import main
+
+    db = tmp_path / "library.db"
+    root = tmp_path / "thesession"
+    monkeypatch.setenv("TENTACLE_LIBRARY_DB", str(db))
+    csv_path = tmp_path / "tunes.csv"
+    csv_path.write_text(_TUNES_CSV, encoding="utf-8")
+    assert ingest_thesession.ingest(source_file=csv_path, root=root, db_path=db) == 1
+
+    original = REGISTRY.get("thesession")
+    register(TheSessionProvider(root=root))
+    try:
+        with TestClient(main.app) as client:
+            res = client.get("/library/thesession/1/musicxml")
+    finally:
+        if original is not None:
+            register(original)
+
+    assert res.status_code == 200, res.text
+    assert "score-partwise" in res.text
+    assert not res.text.lstrip().startswith("X:")  # the raw ABC, served as MusicXML
+
+
 def test_search_spans_sources(tmp_path, monkeypatch, truth_xml):
     # Both providers write to one catalog; an unfiltered search returns both,
     # and a source filter narrows it.

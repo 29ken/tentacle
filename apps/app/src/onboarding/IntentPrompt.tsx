@@ -18,36 +18,20 @@
  * Functional UI only (policy): the layout reuses the shared `sc-banner` + intro
  * panel pattern (see DiagnosticBanner); styling is deferred.
  */
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { createStudentEvent } from "../api/student.ts";
-import { canStore } from "../state/canStore.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useDiagnostic, shouldShowDiagnostic } from "../state/useDiagnostic.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { mondayIndex, todayISO } from "../student/eventDates.ts";
-import { shouldAskIntent, validateIntent, WEEKDAY_LABELS, type IntentKind } from "./intent.ts";
-
-/** Same recipe as Sound Check's / the tour's seen flag. Device-local on purpose:
- *  it only suppresses the ASK — the answer itself lives on the account. */
-const ASKED_KEY = "tentacle.intent.asked.v1";
-
-export function isIntentAsked(): boolean {
-  if (!canStore()) return true; // can't persist → don't risk asking every launch
-  try {
-    return localStorage.getItem(ASKED_KEY) === "1";
-  } catch {
-    return true;
-  }
-}
-
-export function markIntentAsked(): void {
-  if (!canStore()) return;
-  try {
-    localStorage.setItem(ASKED_KEY, "1");
-  } catch {
-    /* storage full / denied — worst case we ask again next launch */
-  }
-}
+import {
+  isIntentAsked,
+  markIntentAsked,
+  shouldAskIntent,
+  validateIntent,
+  WEEKDAY_LABELS,
+  type IntentKind,
+} from "./intent.ts";
 
 const veil: CSSProperties = {
   position: "fixed",
@@ -62,13 +46,18 @@ const veil: CSSProperties = {
 const card: CSSProperties = { maxWidth: 460, width: "100%", maxHeight: "80vh", overflowY: "auto" };
 
 export function IntentPrompt() {
-  const signedIn = useCommunityAuth((s) => !!s.user);
+  const username = useCommunityAuth((s) => s.user?.username ?? null);
+  const signedIn = username !== null;
   const runs = useHistory((s) => s.runs);
   const diagInfo = useDiagnostic((s) => s.info);
   const diagDismissed = useDiagnostic((s) => s.dismissed);
   const diagLoaded = useDiagnostic((s) => s.loaded);
 
   const [asked, setAsked] = useState(() => isIntentAsked());
+  // The flag belongs to the account, so it has to be re-read when the account
+  // changes — otherwise the answer the previous student gave on this iPad is
+  // still in state, and the student who just signed in is never asked.
+  useEffect(() => setAsked(isIntentAsked()), [username]);
   const [dismissed, setDismissed] = useState(false);
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<IntentKind>("commitment");

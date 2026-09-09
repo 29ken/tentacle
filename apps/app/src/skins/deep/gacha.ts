@@ -183,7 +183,16 @@ const isDrawRec = (x: unknown): boolean => {
     (isPart(e.k) || isBoost(e.k)) &&
     typeof e.t === "string" &&
     typeof e.d === "string" &&
-    Number.isFinite(e.c)
+    // A price, and prices are not negative. The receipt was the one field in the
+    // ledger with no bound at all, and the fold that reads it is subtracted from
+    // the purse — so a single record edited to a negative charge in the synced
+    // practice blob mints glimmers, on every device, for ever: the log is
+    // append-only and merges by union, so nothing can take the record back out.
+    // There is deliberately no ceiling. The charge is stamped at mint from the
+    // price in force, and a release that lowered PULL_COST would then start
+    // dropping honestly-bought records — and with them the parts they own.
+    Number.isFinite(e.c) &&
+    e.c >= 0
   );
 };
 

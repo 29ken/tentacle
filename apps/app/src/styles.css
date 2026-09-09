@@ -2109,14 +2109,20 @@ html.dark .fnd-reco {
    alias --grade-* through var(), so remapping the grade tokens cascades to them. */
 html[data-cb] {
   --grade-green: #0072b2;
-  --grade-green-on: #ffffff;
+  /* Ink for the PALE container, not for the filled swatch — the two tokens are
+     one letter apart and were mixed up here: white on these three containers is
+     1.27:1, so every grade chip, tag and note pill (and the ✓ ~ ✕ glyph, which
+     inherits this colour) was invisible for exactly the players who turn the
+     colourblind palette on. Same darkened-hue recipe as the default light
+     palette above. */
+  --grade-green-on: #06304a;
   --on-grade-green: #fff;
   --grade-green-container: #d3e7f5;
   --grade-yellow: #b25f00;
-  --grade-yellow-on: #ffffff;
+  --grade-yellow-on: #3d2000;
   --grade-yellow-container: #f4e2c6;
   --grade-red: #d55e00;
-  --grade-red-on: #ffffff;
+  --grade-red-on: #4a1f00;
   --grade-red-container: #f6d8c6;
 }
 html[data-cb].dark {
@@ -3126,7 +3132,7 @@ html.dark .score-wrap {
 
 .diag-toast-icon {
   flex: none;
-  font-size: 26px;
+  font-size: 1.625rem;
   line-height: 1;
 }
 
@@ -3157,7 +3163,7 @@ html.dark .score-wrap {
   background: none;
   color: inherit;
   opacity: 0.7;
-  font-size: 22px;
+  font-size: 1.375rem;
   line-height: 1;
   cursor: pointer;
 }
@@ -7142,7 +7148,7 @@ html:not(.dark) .app-shell.shell-account .panel {
   stroke-dasharray: 2 3;
 }
 .acct-line-tick {
-  font-size: 9px;
+  font-size: 0.5625rem;
   fill: var(--md-on-surface-variant);
   font-family: var(--font-mono);
 }
@@ -13961,7 +13967,7 @@ body.lib-dragging .lib-face {
 }
 .pv-title {
   flex: 1;
-  font-size: 11px;
+  font-size: 0.6875rem;
   letter-spacing: 0.09em;
   text-transform: uppercase;
   opacity: 0.75;
@@ -13972,7 +13978,7 @@ body.lib-dragging .lib-face {
   color: inherit;
   border-radius: 8px;
   padding: 4px 9px;
-  font-size: 12px;
+  font-size: 0.75rem;
   cursor: pointer;
 }
 .pv-btn.wide {
@@ -13999,12 +14005,12 @@ body.lib-dragging .lib-face {
   gap: 8px;
 }
 .pv-dial-label {
-  font-size: 12px;
+  font-size: 0.75rem;
   opacity: 0.8;
 }
 .pv-dial-value {
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
 }
 .pv-dial input[type="range"] {
@@ -14022,7 +14028,7 @@ body.lib-dragging .lib-face {
   background: var(--md-surface-container);
   color: inherit;
   font: inherit;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   text-align: right;
@@ -14038,7 +14044,7 @@ body.lib-dragging .lib-face {
   color: inherit;
   border-radius: 999px;
   padding: 4px 9px;
-  font-size: 12px;
+  font-size: 0.75rem;
   cursor: pointer;
 }
 .pv-chip.is-on {
@@ -14055,7 +14061,7 @@ body.lib-dragging .lib-face {
 }
 .pv-note {
   margin: 0;
-  font-size: 10.5px;
+  font-size: 0.65625rem;
   line-height: 1.35;
   opacity: 0.6;
 }

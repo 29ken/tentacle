@@ -12,7 +12,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { tapLight } from "../../ui/haptics.ts";
-import { useFocusTrap } from "../../ui/useFocusTrap.ts";
+import { lockBodyScroll } from "../../ui/bodyScrollLock.ts";
+import { useModalDialog } from "../../ui/useFocusTrap.ts";
 import type { BannerId } from "./banners.ts";
 import { useInkyScaleVar } from "./deepState.ts";
 import type { Draw } from "./gacha.ts";
@@ -60,12 +61,16 @@ export function Hatchery({ onClose }: { onClose: () => void }) {
     return () => document.removeEventListener("keydown", onKey, true);
   }, [run, onClose]);
 
-  useEffect(() => {
-    closeRef.current?.focus();
-  }, []);
-  // ...and Tab keeps it here: the den behind is still tabbable otherwise, and
-  // its focus ring is invisible under a full-screen sheet.
-  useFocusTrap(rootRef);
+  // A drag anywhere on the reveal used to slide this sheet off its own edges and
+  // show the den through, during the one moment the app most wants to be looked
+  // at. The CSS contains the overscroll; this is the half that cannot be flicked
+  // past (and it is counted, so the customize sheet beside it cannot strand it —
+  // see ui/bodyScrollLock).
+  useEffect(() => lockBodyScroll(), []);
+  // Focus opens on the way out (never on a pull button), Tab keeps it here — the
+  // den behind is still tabbable otherwise, and its focus ring is invisible under
+  // a full-screen sheet — and the control that opened the door gets it back.
+  useModalDialog(rootRef, closeRef);
 
   return createPortal(
     <div className="hx" role="dialog" aria-modal="true" aria-label="The Hatchery" ref={rootRef} style={scaleVar}>

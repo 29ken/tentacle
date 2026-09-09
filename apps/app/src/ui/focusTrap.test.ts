@@ -1,5 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { nextTrapStop } from "./focusTrap.ts";
+import { nextTrapStop, trapHolds } from "./focusTrap.ts";
+
+describe("trapHolds", () => {
+  // The Hatchery's Rates sheet renders inside the Hatchery door's own element,
+  // so the door's trap counts the sheet's last button as its own last stop —
+  // and, having mounted first, its document listener runs first. Tab off the
+  // sheet's last control would land on the door's ✕, underneath the sheet.
+  const contains = (outer: string, inner: string) => inner.startsWith(outer);
+
+  it("hands the ring to a dialog nested inside this one", () => {
+    expect(trapHolds("door", ["door", "door/sheet"], contains)).toBe(false);
+    expect(trapHolds("door/sheet", ["door", "door/sheet"], contains)).toBe(true);
+  });
+
+  it("keeps it when nothing is nested inside", () => {
+    expect(trapHolds("door", ["door"], contains)).toBe(true);
+    // Two dialogs side by side (neither inside the other) both keep their own.
+    expect(trapHolds("door", ["door", "sheet"], contains)).toBe(true);
+  });
+});
 
 describe("nextTrapStop", () => {
   const items = ["back", "buy", "close"];
