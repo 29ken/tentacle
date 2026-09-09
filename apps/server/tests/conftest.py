@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 
 import pytest
@@ -116,9 +117,27 @@ def _wipe_public_schema(dsn: str) -> None:
             'Postgres, or a database with "test" in its name.',
             returncode=2,
         )
-    with psycopg.connect(dsn, autocommit=True) as conn:
-        conn.execute("DROP SCHEMA IF EXISTS public CASCADE")
-        conn.execute("CREATE SCHEMA public")
+    # DROP SCHEMA takes ACCESS EXCLUSIVE on every object in it, while a pooled
+    # connection left over from the previous test may still hold ACCESS SHARE on one
+    # it read — and the two can wait on each other, at which point Postgres kills one
+    # of them as a deadlock. The fixture closes its pools before calling this, but
+    # close() is bounded and cannot reclaim a connection a test leaked, so the race
+    # survives in the tail. It is a race and not a wedge, so a short lock_timeout and
+    # a retry settle it: whichever side loses simply comes round again, by which time
+    # the other has finished. Terminating the other backend outright would be the
+    # wrong cure — some of them belong to the app under test in THIS process, and
+    # killing those hands the next request a dead connection.
+    for attempt in range(5):
+        try:
+            with psycopg.connect(dsn, autocommit=True) as conn:
+                conn.execute("SET lock_timeout = '5s'")
+                conn.execute("DROP SCHEMA IF EXISTS public CASCADE")
+                conn.execute("CREATE SCHEMA public")
+            return
+        except (psycopg.errors.DeadlockDetected, psycopg.errors.LockNotAvailable):
+            if attempt == 4:
+                raise
+            time.sleep(0.5 * (attempt + 1))
 
 
 @pytest.fixture()
