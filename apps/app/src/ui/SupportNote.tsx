@@ -59,7 +59,6 @@ export function SupportNote() {
   const user = useCommunityAuth((s) => s.user);
   const token = useCommunityAuth((s) => s.token);
   const summary = useStudioSession((s) => s.summary);
-  const diag = useDiagnostic();
 
   const [ledger, setLedger] = useState<SupportNoteLedger | null>(null); // non-null = on screen
   const [pull, setPull] = useState(0);
@@ -122,13 +121,20 @@ export function SupportNote() {
 
     const timer = window.setTimeout(() => {
       // Re-checked on the way in, not just on the way here: the skill check is
-      // dismissed per launch and may have dropped in while we waited.
-      if (shouldShowDiagnostic(diag)) return;
+      // dismissed per launch and may have dropped in while we waited. Read off
+      // the STORE, not the render's `diag` — that binding is the snapshot from
+      // whenever this effect last ran, which for a session ending while the
+      // diagnostic fetch is still in flight is `info: null`, i.e. "no skill check
+      // coming". The answer landing inside the wait then drops the skill check
+      // into the slot, this fires against the stale copy, and the funding note
+      // lands on top of it — and banks one of the three it gets in a lifetime.
+      if (shouldShowDiagnostic(useDiagnostic.getState())) return;
       setLedger(recordShown(Date.now()));
     }, AFTER_WRAP_MS);
     return () => window.clearTimeout(timer);
-    // `diag` is read at fire time inside the timeout; re-running this on every
-    // diagnostic tick would re-arm the note against a session already counted.
+    // Deliberately not depending on the diagnostic store: re-running this on
+    // every diagnostic tick would re-arm the note against a session already
+    // counted. The read above is what keeps it current instead.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [summary, token, user]);
 

@@ -13,13 +13,31 @@ const early: unknown[] = [];
 const latchError = (e: ErrorEvent) => void early.push(e.error ?? e.message);
 const latchRejection = (e: PromiseRejectionEvent) => void early.push(e.reason);
 
-/** A URL with its query and fragment removed — those are where the identifying bits
- *  ride (a search term, a signed CDN link, a token). Anything that isn't a string is
- *  handed back untouched; the SDK fills these slots, so it may well be undefined. */
+/**
+ * Path segments after which the NEXT segment names a person or one of their
+ * things rather than a route: `/community/users/<username>`,
+ * `/community/classrooms/<id>/members/<username>/approve`,
+ * `/community/studios/<username>/join`. Taken from the templates in api/*.ts.
+ *
+ * Route words like `/library/search` are deliberately not in here — templating
+ * those would cost the breadcrumb its only useful content.
+ */
+const NAMES_SOMEONE =
+  /\/(users|studios|members|classrooms|posts|imports|repertoire|recommendations|process)\/[^/]+/g;
+
+/** A URL with everything identifying taken out: the query and fragment (a search
+ *  term, a signed CDN link, a token), and the path segments that carry a name or
+ *  an id. The users here are children, and a breadcrumb reaches the error backend
+ *  on every captured exception — so a route has to arrive as its template, not as
+ *  the one a particular child walked. Anything that isn't a string is handed back
+ *  untouched; the SDK fills these slots, so it may well be undefined. */
 function scrubUrl(url: unknown): unknown {
   if (typeof url !== "string") return url;
   const cut = url.search(/[?#]/);
-  return cut === -1 ? url : url.slice(0, cut);
+  const path = cut === -1 ? url : url.slice(0, cut);
+  // …and then anything left that is a bare number, which is how class, post and
+  // assignment ids ride when they are not behind one of the words above.
+  return path.replace(NAMES_SOMEONE, "/$1/:id").replace(/\/\d+(?=\/|$)/g, "/:id");
 }
 
 /** Start crash reporting. Call once at boot; no-ops without a DSN. */

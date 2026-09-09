@@ -20,7 +20,43 @@
  * /student/events. Nothing here defines its own event schema or transport.
  */
 import type { StudentEventKind } from "../api/student.ts";
+import { scopedKey } from "../state/accountScope.ts";
+import { canStore } from "../state/canStore.ts";
 import { mondayIndex, todayISO, WEEKDAYS } from "../student/eventDates.ts";
+
+/**
+ * "This account has been asked." Account-scoped, which means it must also be
+ * listed in accountScope's SCOPED_BASES (no ScopedStore: the flag lives only in
+ * localStorage). Exported so the two cannot drift; state/scopedBases.test.ts
+ * asserts they agree.
+ *
+ * It was a bare device key, on the same reasoning as Sound Check's seen flag —
+ * "it only suppresses the ASK". But the ask is the only thing that ever proposes
+ * the goal, so on the class iPad that this app is built for, the first student to
+ * answer or skip settled the question for every student who used the device
+ * afterwards: no milestone on their account, so no phased plan, no countdown on
+ * Home, and the evening nudge fires on their lesson night. The same fix as
+ * tentacle.notifications and tentacle.skillLevel, for the same reason.
+ */
+export const INTENT_ASKED_KEY = "tentacle.intent.asked.v1";
+
+export function isIntentAsked(): boolean {
+  if (!canStore()) return true; // can't persist → don't risk asking every launch
+  try {
+    return localStorage.getItem(scopedKey(INTENT_ASKED_KEY)) === "1";
+  } catch {
+    return true;
+  }
+}
+
+export function markIntentAsked(): void {
+  if (!canStore()) return;
+  try {
+    localStorage.setItem(scopedKey(INTENT_ASKED_KEY), "1");
+  } catch {
+    /* storage full / denied — worst case we ask again next launch */
+  }
+}
 
 /**
  * PRODUCT KNOB — how many graded runs before we ask.

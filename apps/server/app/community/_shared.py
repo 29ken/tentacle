@@ -60,6 +60,12 @@ USERNAME_RE = re.compile(r"^[a-z0-9_.]{3,20}$")
 _LOGIN_MAX_FAILS = int(os.environ.get("TENTACLE_LOGIN_MAX_FAILS", "8"))
 _LOGIN_MAX_FAILS_IP = int(os.environ.get("TENTACLE_LOGIN_MAX_FAILS_IP", "40"))
 _LOGIN_WINDOW_S = int(os.environ.get("TENTACLE_LOGIN_WINDOW_S", "900"))  # 15 min
+# The per-account brake is charged per (account, source), so one guesser's failures
+# cannot lock the owner out — see the comment at the login brake. This is the
+# account-wide backstop that still bounds a guesser spread across many IPs. It has to
+# be well clear of _LOGIN_MAX_FAILS, or it just reinstates the lockout it replaces:
+# reaching it takes a genuinely distributed attack, not one stranger with a username.
+_LOGIN_MAX_FAILS_ACCOUNT = int(os.environ.get("TENTACLE_LOGIN_MAX_FAILS_ACCOUNT", "60"))
 _REGISTER_MAX = int(os.environ.get("TENTACLE_REGISTER_MAX", "20"))
 _REGISTER_WINDOW_S = int(os.environ.get("TENTACLE_REGISTER_WINDOW_S", "3600"))  # 1 hour
 
@@ -721,12 +727,20 @@ class NewRepertoireItem(BaseModel):
 # --- Row -> payload helpers ---------------------------------------------------
 
 def _mini_user(row: sqlite3.Row | dict) -> dict:
+    """The author/actor fields the client renders a name and avatar from.
+
+    Every field is coerced to a string because some of these rows come from a LEFT
+    JOIN that can miss: an assignment outlives the teacher who wrote it (author_id is
+    SET NULL), and the client's `display_name || username` fallback would otherwise be
+    handed a null and print it. An empty name reads as "no longer here", which is what
+    happened; what it must never do is take the assignment down with it.
+    """
     keys = row.keys()
     return {
-        "username": row["username"],
-        "display_name": row["display_name"],
-        "instrument": row["instrument"],
-        "avatar": row["avatar"] if "avatar" in keys else "",
+        "username": row["username"] or "",
+        "display_name": row["display_name"] or "",
+        "instrument": row["instrument"] or "",
+        "avatar": (row["avatar"] or "") if "avatar" in keys else "",
     }
 
 
@@ -1476,7 +1490,11 @@ def _assignments_payload(
         "a.piece_source, a.piece_ext_id, a.piece_composer, a.piece_instrument, "
         "a.piece_kind, a.piece_musicxml_url, a.topic_id, a.needs_recording, "
         "u.username, u.display_name, u.instrument, u.avatar "
-        "FROM assignments a JOIN users u ON u.id = a.author_id "
+        # LEFT, because author_id is SET NULL when its author deletes their account
+        # (see db.py). An inner join here would have made the assignment — and with it
+        # the students' work hanging off it — vanish from the class the moment a
+        # co-teacher left, which is the very outcome the SET NULL exists to prevent.
+        "FROM assignments a LEFT JOIN users u ON u.id = a.author_id "
         "WHERE a.classroom_id = ? ORDER BY a.id DESC",
         (class_id,),
     ).fetchall()
