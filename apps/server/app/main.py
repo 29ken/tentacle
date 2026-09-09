@@ -41,6 +41,8 @@ from .audio.api import router as audio_router
 from .lessons import jobs as lesson_jobs
 from .lessons.api import router as lessons_router
 from .student import jobs as student_jobs
+from .community import _shared as community_shared
+from .library import marksdb, scanstore, shelfdb
 from .library.api import router as library_router
 from .library.providers import get_provider
 from .library.titles import normalize_title
@@ -54,6 +56,7 @@ from .scoring import (
     build_report,
     clear_decoded_audio_cache,
     clear_parsed_score_cache,
+    clear_pitch_warp_cache,
     detect_onsets,
     leading_silence_ms,
     fit_tempo_from_onsets,
@@ -68,13 +71,67 @@ from .scoring import (
     write_lead_trimmed,
 )
 
-# CPU-bound librosa analyses (/analyze, /compare) run on their OWN bounded thread
-# pool, not FastAPI's default 40-thread one: unbounded, a burst of uploads
-# oversubscribes every core (each analysis also spins BLAS threads) and ALL of
-# them crawl. Pool size caps concurrency — excess requests queue. Sized to match
-# the old semaphore bound, so steady-state behaviour is unchanged.
+# The CPU-bound upload routes — /analyze (librosa) and /score/notes (music21) — run on
+# their OWN bounded thread pool, not FastAPI's default 40-thread one: unbounded, a
+# burst of uploads oversubscribes every core (each analysis also spins BLAS threads)
+# and ALL of them crawl. Pool size caps concurrency — excess requests queue. Sized to
+# match the old semaphore bound, so steady-state behaviour is unchanged.
+# Explicit override for a deployment that knows better than either measurement below.
+ANALYZE_WORKERS = int(os.environ.get("TENTACLE_ANALYZE_WORKERS", "0"))
+
+
+def _cgroup_cpus(root: Path = Path("/sys/fs/cgroup")) -> float | None:
+    """CPU cores this container is actually allowed, from the cgroup quota, or None.
+
+    cgroup v2 states it as "<quota> <period>" in cpu.max ("max" = unlimited); v1 as a
+    quota/period pair of files. Anything unreadable or unlimited (a dev machine, a
+    task with no CPU limit) answers None so the caller falls back.
+    """
+    try:
+        quota, period = (root / "cpu.max").read_text().split()[:2]
+        if quota != "max" and int(period) > 0:
+            return int(quota) / int(period)
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        quota = int((root / "cpu" / "cpu.cfs_quota_us").read_text())
+        period = int((root / "cpu" / "cpu.cfs_period_us").read_text())
+        if quota > 0 and period > 0:
+            return quota / period
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _analysis_workers() -> int:
+    """How many analyses may run at once.
+
+    Deliberately NOT os.cpu_count(): inside a container that is the HOST's core count,
+    not the task's share of it — the same trap the Dockerfile already works around by
+    pinning OMP/OPENBLAS/MKL/NUMBA to one thread rather than letting them size
+    themselves. On the 0.5 vCPU Fargate task a host-sized pool would admit four
+    analyses onto half a core, so each gets an eighth of one and a take that grades in
+    25 s on a free core blows the ANALYZE_TIMEOUT_S ceiling instead — and a timed-out
+    worker keeps its slot until it returns (see _run_bounded), so the queue behind it
+    waits on work nobody is listening for any more.
+
+    So: the cgroup quota when the kernel exposes one, the reported core count only as
+    a fallback for a bare-metal dev machine, and the env var over both. The floor of 2
+    keeps a small task from serialising every upload behind one slow take.
+    """
+    if ANALYZE_WORKERS > 0:
+        return ANALYZE_WORKERS
+    cpus = _cgroup_cpus()
+    if cpus is None:
+        cpus = float(os.cpu_count() or 4)
+    return max(2, int(cpus // 2))
+
+
+# Resolved once, and kept: /health reports it and the boot log prints it, because from
+# outside the container a quota-sized pool and a host-sized one look identical.
+ANALYSIS_POOL_SIZE = _analysis_workers()
 _HEAVY_POOL = ThreadPoolExecutor(
-    max_workers=max(2, (os.cpu_count() or 4) // 2), thread_name_prefix="analyze"
+    max_workers=ANALYSIS_POOL_SIZE, thread_name_prefix="analyze"
 )
 # Wall-clock ceiling for one analysis. Generous: a long piece — or the first take
 # after a cold start, before the warmup thread finishes JIT-compiling — is slow
@@ -127,16 +184,58 @@ _check_score_payload = scorefile.check_score_payload
 # is what stops a multi-GB multipart from being written at all. Derived from those
 # caps at request time (so tuning or monkeypatching them carries through): the two
 # analysis routes get their uploads plus a little multipart overhead, everything else
-# the global ceiling, which must stay above the largest upload any route reads (the
-# 80 MB lesson recording).
+# the global ceiling, which must stay above the largest upload any route reads — the
+# 100 MB scan PUT (library/scanstore.MAX_SCAN_BYTES), not the 80 MB lesson recording.
 MAX_BODY_MB = int(os.environ.get("TENTACLE_MAX_BODY_MB", "100"))
 _BODY_SLACK_MB = 1  # multipart boundaries + form fields
+_SLACK_BYTES = _BODY_SLACK_MB * 1024 * 1024
+
+
+# How much bigger the raw request body may be than the string the handler measures.
+# These three routes carry a document as a JSON *string*, and the handler caps
+# len(doc.encode()) — the DECODED string — while the ingress sees the wire form, where
+# every quote inside the document arrives as \" and every newline as \n. A realistic
+# 20k-entry shelf document measures 1.13x on the wire, so the mismatch is proportional
+# and a fixed slack stops covering it once the caps are tuned upwards: a flat 1 MiB
+# leaves the ingress refusing documents the handler would have stored the moment
+# TENTACLE_MAX_SHELF_BYTES passes ~8 MB. Refused there, the caller gets the generic
+# "request body too large" instead of the route's own "your library is too large to
+# sync" — and pushShelf treats anything that isn't a 409 as a soft failure it retries
+# for ever. A quarter is roughly double the measured escaping.
+_JSON_ESCAPE_SLACK_FRAC = 4
+
+
+def _json_route_limit(cap: int) -> int:
+    """Ingress ceiling for a JSON route whose handler caps the parsed body at ``cap``.
+
+    A handler-level cap runs AFTER FastAPI has read and json-parsed the whole body,
+    which is the expensive half — so without this the route rode the 100 MB global
+    ceiling and one request could make the task materialise 100 MB of Python objects
+    before anything refused it. Derived from ``cap`` with room for JSON escaping (see
+    _JSON_ESCAPE_SLACK_FRAC) so the ingress never refuses a body the handler would
+    have accepted. ``cap`` of 0 means the route's own guard is switched off, so there
+    is nothing to derive from: keep the global ceiling.
+    """
+    if not cap:
+        return MAX_BODY_MB * 1024 * 1024
+    return cap + cap // _JSON_ESCAPE_SLACK_FRAC + _SLACK_BYTES
+
+
 # Ceiling for the unauthenticated analytics ingest — see _body_limit_for.
 ANALYTICS_BODY_BYTES = int(os.environ.get("TENTACLE_ANALYTICS_BODY_BYTES", str(1024 * 1024)))
+# Response compression level — see the GZipMiddleware line at the bottom of this file.
+GZIP_LEVEL = int(os.environ.get("TENTACLE_GZIP_LEVEL", "6"))
+
+
+def _route_of(path: str) -> str:
+    """The router path for a request path. The whole router is mounted twice (under
+    /v1 and bare, for one deprecation cycle), so anything that keys off a route has to
+    strip the mount prefix or it only guards half the requests."""
+    return path[3:] if path.startswith("/v1/") else path
 
 
 def _body_limit_for(path: str) -> int:
-    route = path[3:] if path.startswith("/v1/") else path
+    route = _route_of(path)
     if route == "/analyze":
         mb = MAX_AUDIO_MB + MAX_SCORE_MB + _BODY_SLACK_MB
     elif route in ("/score/notes", "/library/import"):
@@ -147,7 +246,23 @@ def _body_limit_for(path: str) -> int:
         # length and its model-level cap runs AFTER the body is parsed — which is
         # the expensive part — so a chunked session body rode the 100 MB global
         # ceiling and was parsed in full first. This cuts it off as it streams.
-        return MAX_SESSION_BYTES + _BODY_SLACK_MB * 1024 * 1024
+        return MAX_SESSION_BYTES + _SLACK_BYTES
+    elif route == "/community/me/state":
+        # The practice backup. Worse than the others: put_state json.dumps the parsed
+        # dict back out before measuring it, so a body that reached the handler cost
+        # TWICE its size in the task's heap before the 6 MB guard could refuse it.
+        return _json_route_limit(community_shared.MAX_STATE_BYTES)
+    elif route == "/library/marks/doc":
+        return _json_route_limit(marksdb.MAX_MARK_BYTES)
+    elif route == "/library/shelf":
+        return _json_route_limit(shelfdb.MAX_SHELF_BYTES)
+    elif route.startswith("/library/scans/"):
+        # The one route that legitimately carries ~100 MB — a raw PDF body, not
+        # multipart. It used to fall through to the global ceiling, which is the SAME
+        # number, so a scan at exactly the quota had zero headroom and any change to
+        # either constant would have had the ingress 413 pre-empt the route's own
+        # "that scan is too large to store" (and its 503-vs-413 degradation).
+        return scanstore.MAX_SCAN_BYTES + _SLACK_BYTES
     elif route == "/community/notifications/read":
         # The inbox holds at most NOTIFICATIONS_MAX_PER_PAGE rows a client can mark,
         # so the body is a short list of integers. The model caps its length, but
@@ -179,19 +294,93 @@ ANALYZE_MAX_PER_HOUR = int(os.environ.get("TENTACLE_ANALYZE_MAX_PER_HOUR", "60")
 _RATE_WINDOW_S = 3600.0
 
 
-def _check_rate_limit(request: Request) -> None:
-    """429 when one client IP exceeds the hourly analysis budget."""
+def _analysis_budget_key(request: Request) -> str:
+    # trusts CF-Connecting-IP, not the spoofable XFF
+    return f"analyze:{ratelimit.client_ip(request)}"
+
+
+def _check_analysis_budget(request: Request) -> None:
+    """429 when one client IP is already past the hourly analysis budget.
+
+    Checks only. Spending a slot is ``_spend_analysis_budget``, and the two live in
+    different places on purpose: the CHECK has to run before the body is read (that is
+    the load this sheds), while the RECORD has to run where an analysis is actually
+    admitted. Doing both out here charged a slot for every request that never analysed
+    anything — a body FastAPI rejects as invalid, or one the ceiling below refuses as
+    too large — so one stale client posting the wrong field name could burn a whole
+    school's hourly allowance without the task doing a single note of work.
+    """
     if ANALYZE_MAX_PER_HOUR <= 0:
         return
-    # trusts CF-Connecting-IP, not the spoofable XFF
-    key = f"analyze:{ratelimit.client_ip(request)}"
     ratelimit.check(
-        key,
+        _analysis_budget_key(request),
         ANALYZE_MAX_PER_HOUR,
         _RATE_WINDOW_S,
         "Too many analyses from this address — try again later.",
     )
-    ratelimit.record(key, _RATE_WINDOW_S)
+
+
+def _spend_analysis_budget(request: Request) -> None:
+    """Charge one analysis to the caller's hourly budget — see _check_analysis_budget.
+
+    Called from the handler, which is the first point at which the request is going to
+    be analysed: the body has been read and validated and the ingress ceiling has let
+    it through. A 422 or a 413 never gets this far and so costs nothing.
+    """
+    if ANALYZE_MAX_PER_HOUR <= 0:
+        return
+    ratelimit.record(_analysis_budget_key(request), _RATE_WINDOW_S)
+
+
+# The routes the analysis budget covers. Both are unauthenticated, CPU-bound uploads.
+_ANALYSIS_ROUTES = frozenset({"/analyze", "/score/notes"})
+
+
+class AnalysisBudgetMiddleware:
+    """Spend the per-IP analysis budget BEFORE the upload is read.
+
+    The check used to be the first statement of each handler, which reads as "first"
+    but isn't: FastAPI awaits ``request.form()`` — parsing the whole multipart, each
+    file part spooling to /tmp past 1 MiB — before it solves dependencies or calls the
+    endpoint. So a caller that had already burned its budget still made the task read
+    and write 30 MB per request on half a vCPU, and the limiter that exists to shed
+    that load shed none of it. Only something outside the router can refuse first.
+
+    Pure ASGI, like BodyLimitMiddleware, and for the same reason: it must not sit
+    between that middleware and the router (a BaseHTTPMiddleware there turns the 413
+    raised out of ``receive`` into an ExceptionGroup). It passes ``receive`` straight
+    through untouched and answers the refusal itself, so nothing downstream is started
+    for a request that is already refused.
+
+    It only CHECKS. The slot is spent by the handler (``_spend_analysis_budget``), for
+    the reason given there: out here it would also be spent by requests that get no
+    further than validation or the body ceiling.
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if (
+            scope["type"] == "http"
+            and scope.get("method") == "POST"
+            and _route_of(scope.get("path", "")) in _ANALYSIS_ROUTES
+        ):
+            try:
+                _check_analysis_budget(Request(scope))
+            except HTTPException as exc:
+                # headers, not just the body: ratelimit.check raises with Retry-After,
+                # and answering the refusal here bypasses the exception handler that
+                # would otherwise have copied it onto the response. A limiter with a
+                # one-hour window is the one a client most needs it from.
+                response = JSONResponse(
+                    {"detail": exc.detail},
+                    status_code=exc.status_code,
+                    headers=exc.headers,
+                )
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
 
 
 def _setup_logging() -> None:
@@ -208,6 +397,16 @@ def _setup_logging() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     _setup_logging()
+    # Say out loud how wide the analysis pool came out. _analysis_workers() answers the
+    # cgroup quota when the kernel exposes one and os.cpu_count() when it does not, and
+    # from outside the container those two look the same — a deploy that lands on a
+    # runtime with no quota gets the HOST's core count and nothing says so. One line in
+    # the log (and analysis_workers on /health) is how the next deploy tells which
+    # branch fired, and whether TENTACLE_ANALYZE_WORKERS needs setting on the task.
+    logging.getLogger("tentacle").info(
+        "analysis pool: %d worker(s) (cgroup quota: %s, cpu_count: %s, env: %s)",
+        ANALYSIS_POOL_SIZE, _cgroup_cpus(), os.cpu_count(), ANALYZE_WORKERS or "unset",
+    )
     # Compile the heavy audio-analysis JIT paths in the background so the first
     # /analyze isn't a multi-minute cold start on the small task (librosa JITs on
     # first use). Non-blocking so /health and normal routes stay responsive; a take
@@ -301,6 +500,11 @@ api = APIRouter()
 # out through gzip + CORS, so the WebView sees a 413 rather than a network error.
 app.add_middleware(BodyLimitMiddleware, limit_for=_body_limit_for)
 
+# Analysis budget — see AnalysisBudgetMiddleware. Added second so it sits just OUTSIDE
+# the body ceiling: an over-budget upload is refused before the router parses (and
+# spools) a byte of it, and the body ceiling stays innermost as its own comment requires.
+app.add_middleware(AnalysisBudgetMiddleware)
+
 # Idempotency: replay the stored response for a repeated Idempotency-Key so a retried
 # write runs once. Innermost bar the body ceiling — it caches the raw route response
 # (before gzip) and the replay flows back out through gzip + CORS like any other.
@@ -309,7 +513,14 @@ app.add_middleware(IdempotencyMiddleware)
 # Compress JSON bodies — a long piece's /notes timeline runs to hundreds of KB
 # of highly repetitive JSON (~10-18x smaller gzipped). Added before CORS so CORS
 # stays outermost (its headers must reach error responses too).
-app.add_middleware(GZipMiddleware, minimum_size=1024)
+#
+# Level 6, not Starlette's default of 9. On text this repetitive the two are within a
+# couple of percent of each other on size, while 9 costs several times the CPU — and
+# the CPU here is half a vCPU shared with the librosa analyses. The burst this has to
+# survive is a class opening the same piece at once (thirty devices x musicxml+notes
+# inside a few seconds, which is what the library limiter is sized for), so spending
+# that CPU for a rounding error in bytes makes the burst slower to serve, not faster.
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=GZIP_LEVEL)
 
 # CORS. Default to a SAFE allow-list, not '*': an unset/misconfigured env var must
 # not silently open the API to every origin on the internet (fail closed). The
@@ -410,6 +621,11 @@ class HealthResponse(BaseModel):
     # "unknown" outside a deployed image. PENDING_DEPLOYS.md diffs main against
     # this to list what's merged but not yet live.
     sha: str
+    # How many analyses may run at once (see _analysis_workers). Reported because the
+    # two ways it can be decided — the container's CPU quota or the host's core count —
+    # are indistinguishable from outside, and a deploy that silently got the second one
+    # is a pool four times wider than the task can run.
+    analysis_workers: int
 
 
 @api.get("/health", response_model=HealthResponse)
@@ -419,6 +635,7 @@ async def health() -> HealthResponse:
         service="tentacle-api",
         version=__version__,
         sha=os.environ.get("TENTACLE_GIT_SHA", "unknown"),
+        analysis_workers=ANALYSIS_POOL_SIZE,
     )
 
 
@@ -522,13 +739,15 @@ async def score_notes_from_upload(
     Listen preview (default: the soloist).
 
     Unauthenticated and CPU-bound (music21 parse), so it carries the same two guards
-    /analyze does, in the same order: the per-IP hourly rate limit FIRST — before a
-    byte of the upload is touched, so a flood is shed instead of paid for — then the
-    bounded heavy pool (503 past the timeout) so a burst of uploads can't
-    oversubscribe every core. This was the one music21-parse upload route with
-    neither.
+    /analyze does, in the same order: the per-IP hourly budget FIRST — checked in
+    AnalysisBudgetMiddleware, which is what makes "first" true (a check inside this
+    function runs after FastAPI has parsed and spooled the whole multipart) and spent
+    HERE, where the upload has survived validation and the ingress ceiling and is
+    actually about to be parsed — then the bounded heavy pool (503 past the timeout)
+    so a burst of uploads can't oversubscribe every core. This was the one
+    music21-parse upload route with neither.
     """
-    _check_rate_limit(request)
+    _spend_analysis_budget(request)
 
     def _work() -> dict:
         # Reading and vetting the upload belongs HERE, not in the coroutine body:
@@ -637,9 +856,12 @@ async def analyze(
     true cents).
 
     The blocking librosa analysis runs on the bounded heavy pool (503 past the
-    timeout) rather than stalling the event loop.
+    timeout) rather than stalling the event loop. The per-IP hourly budget is CHECKED
+    before this is reached, in AnalysisBudgetMiddleware — a check here would run only
+    after FastAPI had already read and spooled the whole recording — and spent here,
+    where the recording has survived validation and the ingress ceiling.
     """
-    _check_rate_limit(request)
+    _spend_analysis_budget(request)
     return await _run_bounded(lambda: _analyze_impl(
         audio, score_id, score, library_source, library_id, tuning_a, expressive,
         auto_tempo, lead_ms, graded_notes, pitch_engine, level, instrument, click_bpm,
@@ -827,6 +1049,9 @@ def _analyze_impl(
         raise HTTPException(status_code=500, detail="analysis failed — see server logs")
     finally:
         clear_decoded_audio_cache()
+        # The warp memo exists to serve one request three times; past that it is a pool
+        # thread holding this take's whole pitch contour until it analyses another.
+        clear_pitch_warp_cache()
         # An UPLOADED score parsed to a unique temp path can never be asked for again, but
         # the music21 Score (tens of MB) stayed pinned in the parse memo. Library/built-in
         # scores are requested again, so only drop the memo when we actually parsed an upload.

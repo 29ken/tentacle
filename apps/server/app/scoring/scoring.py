@@ -328,7 +328,7 @@ def fit_tempo_from_onsets(
     search answers alone, exactly as before.
     """
     from_onsets = _fit_tempo_to_onsets(expected, onsets, score_bpm, lo, hi)
-    warp = _pitch_warp(expected, score_bpm, points) if points else None
+    warp = _pitch_warp(expected, points) if points else None
     if warp is None:
         return from_onsets
     from_starts = _fit_tempo_to_starts(expected, warp, score_bpm, lo, hi)
@@ -346,6 +346,24 @@ def fit_tempo_from_onsets(
     return from_starts if misfit_s < TEMPO_FIT_OVERRIDE * misfit_o else from_onsets
 
 
+def _nearest_gap(values: np.ndarray, ref: np.ndarray) -> np.ndarray:
+    """Distance from each of ``values`` to the nearest element of SORTED ``ref``.
+
+    The same answer as ``np.abs(values[:, None] - ref[None, :]).min(axis=1)`` and none
+    of its cost. That expression materialises a len(values) x len(ref) matrix, and the
+    tempo search runs it 240 tempos x 6 offsets x 2 directions per take — so a dense
+    ten-minute take (the detector puts no ceiling on what it emits; tremolo or a click
+    ~30 ms apart reaches ~16,000 onsets) turned into a 600 x 16,000 matrix built 2,880
+    times: minutes of CPU on half a vCPU, holding a slot in the bounded analysis pool
+    the caller's own 503 gave up on long ago. Two binary searches per call instead,
+    which is a few milliseconds at any onset count and answers to the bit.
+    """
+    idx = np.searchsorted(ref, values)
+    left = ref[np.clip(idx - 1, 0, len(ref) - 1)]
+    right = ref[np.clip(idx, 0, len(ref) - 1)]
+    return np.minimum(np.abs(values - left), np.abs(values - right))
+
+
 def _fit_tempo_to_onsets(
     expected: list[ExpectedNote],
     onsets: list[float],
@@ -361,6 +379,13 @@ def _fit_tempo_to_onsets(
     # Cap the work on very long pieces (evenly sample the note grid).
     if len(starts) > 600:
         starts = starts[np.linspace(0, len(starts) - 1, 600).astype(int)]
+    # The onset side is NOT sampled down. It was, briefly, and it changed the answer:
+    # the cost below is nearest-neighbour distance, so it measures how evenly the onsets
+    # are spaced, and dropping every k-th one (a non-integer decimation of a steady take)
+    # is exactly the property it reads. Measured on a 2400-onset take: 108.2 -> 120.0
+    # (the fit abandoned, falling back to the score marking) and 120.3 -> 160.2 (a grid
+    # the player never played to). The CPU that motivated it is bounded below instead,
+    # by not building the distance matrix at all.
 
     best_cost, best_bpm = float("inf"), score_bpm
     for bpm in np.linspace(score_bpm * lo, score_bpm * hi, 240):
@@ -370,15 +395,17 @@ def _fit_tempo_to_onsets(
         # Try a few offsets (align the first note to each of the earliest onsets).
         for off in ons[:6] - exp[0]:
             grid = exp + off
-            d_en = np.minimum(np.abs(grid[:, None] - ons[None, :]).min(axis=1), cap)
+            d_en = np.minimum(_nearest_gap(grid, ons), cap)
             # Symmetric cost: onsets INSIDE the grid's span that no expected note
             # explains vote AGAINST this tempo. One-directional cost lets a short
             # expected grid (partial take, graded_notes) ride a slower grid onto
             # metronome-tail clicks — classic tempo halving. Onsets beyond the
             # span (the un-graded tail itself) stay free.
-            in_span = ons[(ons >= grid[0] - cap) & (ons <= grid[-1] + cap)]
+            lo_i = int(np.searchsorted(ons, grid[0] - cap, "left"))
+            hi_i = int(np.searchsorted(ons, grid[-1] + cap, "right"))
+            in_span = ons[lo_i:hi_i]
             if len(in_span):
-                d_ne = np.minimum(np.abs(in_span[:, None] - grid[None, :]).min(axis=1), cap)
+                d_ne = np.minimum(_nearest_gap(in_span, grid), cap)
                 mean_d = 0.5 * (float(np.mean(d_en)) + float(np.mean(d_ne)))
             else:
                 mean_d = float(np.mean(d_en))
@@ -425,6 +452,14 @@ WARP_HOP_BEATS = 0.25       # score sampled this fine → warp resolves sub-beat
 WARP_MAX_FRAMES = 1500      # cap performed frames so the ref x perf DTW stays bounded
 WARP_MAX_BEATS = 4096       # cap the REFERENCE side too — its frame count is total_beats /
                             # WARP_HOP_BEATS, sized directly by the (untrusted) score
+# Ceiling on the DTW's ref x perf CELL count. Capping the two sides separately was not a
+# bound on the thing that actually allocates: librosa's dtw builds three full-shape
+# matrices (the cost matrix, the accumulated cost, and the int32 step table), ~26 bytes
+# per cell, so the two caps above still permitted 16,385 x 1,500 = 640 MB in one call on
+# a 2 GB task — reachable from a ~1 KB MusicXML whose second note sits at beat 4000, and
+# from any genuinely long score, which MAX_SCORE_BEATS exists to allow.
+WARP_MAX_CELLS = 6_000_000
+WARP_MIN_FRAMES = 300       # ...but the performed side is never thinned below this
 WARP_MIN_POINTS = 12        # too short a contour to warp — keep the onset/grid windows
 # If more than this share of the aligned frames disagree on pitch class, the take
 # doesn't resemble the score (wrong piece / unusable audio): don't trust the warp.
@@ -532,7 +567,75 @@ def _warp_anchors(expected, starts, onset_list, spb_ms):
     return anchors
 
 
-def _pitch_warp(expected, bpm, points):
+# The pitch warp, remembered per THREAD for the call that asks for it again.
+#
+# One /analyze request wants the same warp three times — fit_tempo_from_onsets, then
+# align_notes from build_report, then align_notes again from attach_note_metrics — over
+# the same expected notes and the same points list each time. Each was a full DTW, so a
+# request paid three times the CPU and hit its peak allocation three times over, on a
+# task that runs two analyses at once. Keyed on list IDENTITY (`is`) like _timestamps
+# below, so it can never hand back another take's warp; one slot, because the reuse is
+# always inside one request — and dropped at the end of it (clear_pitch_warp_cache), so
+# a pool thread doesn't sit on a finished take's contour until its next one.
+_warp_local = threading.local()
+
+
+def clear_pitch_warp_cache() -> None:
+    """Drop this thread's memoised warp — call it when a request is done with it.
+
+    The slot holds the expected notes, the contour and the warp with strong references
+    (identity keying on a freed list would hand back another take's answer), and a
+    600 s take is on the order of 60,000 PitchPoint objects. One per pool thread, kept
+    until that thread next analyses something, is real retention on a 2 GB task — and
+    the whole point of the memo is reuse WITHIN one request, so there is nothing to
+    keep afterwards.
+    """
+    _warp_local.slot = None
+
+
+def _pitch_warp(expected, points):
+    """The cached front of :func:`_compute_pitch_warp` — see the note above."""
+    slot = getattr(_warp_local, "slot", None)
+    if slot is not None and slot[0] is expected and slot[1] is points:
+        return slot[2]
+    warp = _compute_pitch_warp(expected, points)
+    _warp_local.slot = (expected, points, warp)
+    return warp
+
+
+def _warp_shape(total_beats: float, n_points: int) -> tuple[int, float]:
+    """(stride, hop_beats) for one warp: how finely each side of the DTW is sampled.
+
+    The two are chosen together because their PRODUCT is what allocates (WARP_MAX_CELLS),
+    and which side pays for that matters. A coarser reference hop stops representing
+    short notes at all — at 0.5 beats an eighth gets one frame and a sixteenth gets
+    none — and every grading window is interpolated off that contour, so a student
+    recording a passage of a long movement would be graded against a contour their
+    shorter notes are missing from. A coarser performed hop only quantises the times
+    the warp reports, on a contour that is already sub-sampled from a 10 ms detector.
+
+    So the performed side pays first, down to WARP_MIN_FRAMES, and the reference hop
+    widens only if that still doesn't fit. With the shipped constants it never does:
+    the longest score the guard above admits is WARP_MAX_BEATS, i.e. 16,385 reference
+    frames at the full hop, and 16,385 x 300 is under the cell budget. The widening
+    branch is there so the invariant survives someone raising WARP_MAX_BEATS. What a
+    long score costs instead is performed resolution: a 30 s take of a 2,000-beat score
+    gets 600 frames (50 ms) rather than 1,500 (20 ms), and keeps every one of its
+    reference frames.
+    """
+    stride = max(1, n_points // WARP_MAX_FRAMES)
+    frames = -(-n_points // stride)
+    ref_frames = int(total_beats / WARP_HOP_BEATS) + 2
+    if ref_frames * frames > WARP_MAX_CELLS:
+        allowed = max(WARP_MIN_FRAMES, WARP_MAX_CELLS // ref_frames)
+        if allowed < frames:
+            stride = -(-n_points // allowed)
+            frames = -(-n_points // stride)
+    hop_beats = max(WARP_HOP_BEATS, total_beats / max(2, WARP_MAX_CELLS // frames))
+    return stride, hop_beats
+
+
+def _compute_pitch_warp(expected, points):
     """A monotone beat->time map (ms per note-start) from DTW over the PITCH contour,
     or None if there's nothing reliable to align.
 
@@ -562,9 +665,12 @@ def _pitch_warp(expected, bpm, points):
     if not math.isfinite(total_beats) or total_beats > WARP_MAX_BEATS:
         return None
 
-    # Reference contour: one chroma frame per WARP_HOP_BEATS of score time. Row 12 is
-    # a "silence" class so rests/gaps align to unvoiced audio (and cosine is defined).
-    ref_beats = np.arange(0.0, total_beats + WARP_HOP_BEATS, WARP_HOP_BEATS)
+    stride, hop_beats = _warp_shape(total_beats, len(points))
+    pts = points[::stride]
+
+    # Reference contour: one chroma frame per hop of score time. Row 12 is a "silence"
+    # class so rests/gaps align to unvoiced audio (and cosine is defined).
+    ref_beats = np.arange(0.0, total_beats + hop_beats, hop_beats)
     ref = np.zeros((13, len(ref_beats)))
     for k, b in enumerate(ref_beats):
         idx = bisect.bisect_right(starts_b, b + 1e-9) - 1
@@ -574,9 +680,7 @@ def _pitch_warp(expected, bpm, points):
         else:
             ref[12, k] = 1.0
 
-    # Performed contour, one frame per point (down-sampled to keep the DTW bounded).
-    stride = max(1, len(points) // WARP_MAX_FRAMES)
-    pts = points[::stride]
+    # Performed contour, one frame per point (down-sampled above to keep the DTW bounded).
     perf = np.zeros((13, len(pts)))
     perf_ms = np.array([p.timestamp_ms for p in pts], dtype=float)
     for k, p in enumerate(pts):
@@ -663,7 +767,7 @@ def align_notes(expected: list[ExpectedNote], bpm: float, onsets: list[float],
     onset_list = sorted(float(o) for o in onsets) if onsets else []
 
     # WINDOW STARTS. Prefer the pitch-warp; else the onset-anchored grid (old behaviour).
-    warp = _pitch_warp(expected, bpm, points) if points else None
+    warp = _pitch_warp(expected, points) if points else None
     if warp is not None:
         starts = np.maximum.accumulate(np.maximum(np.asarray(warp, dtype=float), 0.0))
         anchored = dict(_warp_anchors(expected, starts, onset_list, spb_ms))

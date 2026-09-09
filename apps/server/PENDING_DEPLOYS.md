@@ -187,6 +187,42 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
       *Verify:* as A, block B; as B, `POST /v1/community/posts/<A's post>/comments`
       -> **404** (today: 201). And `GET /v1/community/posts/<id>/comments?page=99999999`
       -> **422** (today: 500).
+- [ ] **Analysis + ingress: the guards run before the work does** (branch `karaoke`,
+      audit 2026-09-07) — API image only; no migration, no stack.
+      PUT `/community/me/state`, `/library/marks/doc` and `/library/shelf` measured
+      the body only after FastAPI had parsed it, so all three rode the 100 MB global
+      ceiling and one request could materialise 100 MB of Python objects (the state
+      route twice over — it re-serialises the parsed dict before its 6 MB check) on a
+      2 GB task. They now get ingress ceilings derived from their own caps (the cap
+      plus a quarter, because the handler measures the decoded document and the wire
+      form carries the JSON escaping), and the scan PUT gets one too rather than
+      sitting exactly on the global number. The per-IP `/analyze` + `/score/notes`
+      budget is CHECKED in a pure-ASGI middleware, so an over-budget upload is refused
+      before the multipart is read and spooled instead of after; the slot is still
+      SPENT in the handler, so a request that never analyses anything (422, or a 413
+      from the ceiling) costs a caller nothing. Its 429 carries `Retry-After`.
+      Responses compress at gzip level 6, not Starlette's default 9.
+      The analysis pool sizes itself from the container's cgroup CPU quota instead of
+      the host's core count, which is what `os.cpu_count()` reports inside a task —
+      **but only if the runtime exposes a quota at `/sys/fs/cgroup/cpu.max`, which is
+      not established for this Fargate task.** If it does not, the pool is exactly what
+      it was and `TENTACLE_ANALYZE_WORKERS=2` has to be set on the task definition (an
+      `infra`/ecs.yaml change) to get the intended width. The probe below is how you
+      tell, and the boot log prints the same number beside its inputs.
+      Two allocation ceilings in the grader — the chord activation STFT and the
+      pitch-warp DTW (also computed once per take now, not three times) — each of
+      which was sized by the uploaded score and could ask for ~1 GB on its own. The
+      tempo search is bounded by taking its nearest-onset distances with a binary
+      search instead of a 600 x n matrix, so a dense ten-minute take costs ~0.1 s
+      rather than minutes and the fitted tempo is unchanged to the bit.
+      *Verify:* `curl -s -o /dev/null -w '%{http_code}' -X PUT
+      https://api.jointentacle.com/v1/community/me/state -H 'Content-Type: application/json'
+      --data-binary @<a 12 MB file>` -> **413** (today: 401/422, after the whole body
+      was read). `curl -s https://api.jointentacle.com/v1/health` reports
+      `analysis_workers` — **2** on the 0.5 vCPU task; anything larger means the task
+      exposes no CPU quota and needs the env var above. And
+      `curl -sI https://api.jointentacle.com/v1/scores -H 'Accept-Encoding: gzip'`
+      still reports `content-encoding: gzip`.
 - [ ] **Image hygiene: .dockerignore stops shipping credentials and nested trees**
       (branch `infra`, audit 2026-09-07) — **no stack update and no migration; this
       rides whatever the next API image roll happens to be**, so there is nothing to
