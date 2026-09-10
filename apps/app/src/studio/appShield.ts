@@ -38,15 +38,33 @@ interface AppShieldPlugin {
 
 const UNAVAILABLE: ShieldStatus = { available: false, authorized: false, count: 0 };
 
-let pluginPromise: Promise<AppShieldPlugin | null> | undefined;
+/**
+ * The plugin is held in a BOX, and the box is what the promise resolves to.
+ *
+ * Capacitor's `registerPlugin` returns a Proxy that answers every property with
+ * a method wrapper — it special-cases `$$typeof`, `toJSON`, `addListener` and
+ * `removeListener`, and `then` is not among them. That makes the plugin a
+ * thenable, so resolving a promise WITH it makes the promise machinery try to
+ * assimilate it: it calls `plugin.then(resolve, reject)`, which sends a "then"
+ * call to a native side that has no such method. The rejection takes the whole
+ * bridge down with it — every method reporting "unavailable" for the rest of
+ * the session, which is indistinguishable from a build that genuinely can't
+ * shield. One wrapper object, and the proxy is never a promise's own value.
+ */
+interface Boxed {
+  plugin: AppShieldPlugin | null;
+}
 
-function get(): Promise<AppShieldPlugin | null> {
+let pluginPromise: Promise<Boxed> | undefined;
+
+function get(): Promise<Boxed> {
   if (pluginPromise === undefined) {
-    pluginPromise = import("@capacitor/core").then(({ Capacitor, registerPlugin }) =>
-      Capacitor.getPlatform() === "ios"
-        ? registerPlugin<AppShieldPlugin>("AppShield")
-        : null,
-    );
+    pluginPromise = import("@capacitor/core").then(({ Capacitor, registerPlugin }) => ({
+      plugin:
+        Capacitor.getPlatform() === "ios"
+          ? registerPlugin<AppShieldPlugin>("AppShield")
+          : null,
+    }));
   }
   return pluginPromise;
 }
@@ -54,7 +72,7 @@ function get(): Promise<AppShieldPlugin | null> {
 /** Can this build shield apps, has the player allowed it, and how many are picked? */
 export async function shieldStatus(): Promise<ShieldStatus> {
   try {
-    return (await (await get())?.status()) ?? UNAVAILABLE;
+    return (await (await get()).plugin?.status()) ?? UNAVAILABLE;
   } catch {
     // An older native build has no such plugin; registerPlugin hands back a
     // proxy that only rejects when called, which is exactly here.
@@ -66,7 +84,7 @@ export async function shieldStatus(): Promise<ShieldStatus> {
  *  on a build without the entitlement this is a fact to state, not an error. */
 export async function authorizeShield(): Promise<{ authorized: boolean; error?: string }> {
   try {
-    return (await (await get())?.authorize()) ?? { authorized: false };
+    return (await (await get()).plugin?.authorize()) ?? { authorized: false };
   } catch {
     return { authorized: false };
   }
@@ -75,7 +93,7 @@ export async function authorizeShield(): Promise<{ authorized: boolean; error?: 
 /** Open the system picker. Resolves with the new count once it's dismissed. */
 export async function pickShieldedApps(): Promise<number> {
   try {
-    return (await (await get())?.pick())?.count ?? 0;
+    return (await (await get()).plugin?.pick())?.count ?? 0;
   } catch {
     return 0;
   }
@@ -84,7 +102,7 @@ export async function pickShieldedApps(): Promise<number> {
 /** Raise the shield. A no-op unless authorized with something actually picked. */
 export async function raiseShield(): Promise<boolean> {
   try {
-    return (await (await get())?.shield())?.shielded ?? false;
+    return (await (await get()).plugin?.shield())?.shielded ?? false;
   } catch {
     return false;
   }
@@ -93,7 +111,7 @@ export async function raiseShield(): Promise<boolean> {
 /** Lift it. Safe to call when nothing is up — the session's cleanup always does. */
 export async function dropShield(): Promise<void> {
   try {
-    await (await get())?.unshield();
+    await (await get()).plugin?.unshield();
   } catch {
     /* nothing to lift */
   }

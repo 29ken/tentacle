@@ -82,6 +82,36 @@ describe("appShield bridge", () => {
     });
   });
 
+  it("does not let the promise machinery mistake the plugin for a thenable", async () => {
+    // Capacitor's proxy answers EVERY property with a method wrapper — it
+    // special-cases only $$typeof, toJSON, addListener and removeListener, and
+    // `then` is not among them. So a plugin returned from *inside* a .then()
+    // gets assimilated: the promise calls proxy.then(resolve, reject), which
+    // dispatches a "then" call at the native side, which has no such method.
+    // On a device that rejects and the whole bridge goes dark — every method
+    // reporting "unavailable" forever, which looks exactly like a build without
+    // the entitlement. This proxy is the real one's shape.
+    const proxy = new Proxy(
+      {},
+      {
+        get(_target, prop) {
+          if (prop === "status") {
+            return () => Promise.resolve({ available: true, authorized: true, count: 3 });
+          }
+          return () => {
+            throw new Error(`"AppShield.${String(prop)}()" is not implemented on ios`);
+          };
+        },
+      },
+    );
+    vi.doMock("@capacitor/core", () => ({
+      Capacitor: { getPlatform: () => "ios" },
+      registerPlugin: () => proxy,
+    }));
+    const mod = await import("./appShield.ts");
+    expect(await mod.shieldStatus()).toEqual({ available: true, authorized: true, count: 3 });
+  });
+
   it("registers the plugin once under the fan-out a session start causes", async () => {
     const registerPlugin = vi.fn(() => ({
       status: () => Promise.resolve({ available: true, authorized: true, count: 1 }),
