@@ -33,6 +33,7 @@ import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { usePedalPrefs } from "../library/reader/usePagePedal.ts";
 import { Toggle } from "../ui/Toggle.tsx";
 import { useSessionLock } from "../state/useSessionLock.ts";
+import { FocusSetup } from "./FocusSetup.tsx";
 import { useStudioPrefs } from "../state/useStudioPrefs.ts";
 import { useDiagnostic } from "../state/useDiagnostic.ts";
 import { DiagnosticRunner } from "../onboarding/Diagnostic.tsx";
@@ -1346,6 +1347,9 @@ export function SettingsView({
             side button to lock. Always keeps the screen awake.
           </p>
         )}
+        {/* The one route that makes the icons themselves disappear — iOS's own,
+            set up once in Focus and Shortcuts. Nothing the shield can do. */}
+        <FocusSetup />
         <ServerRow />
       </div>
 
