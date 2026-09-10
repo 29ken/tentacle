@@ -1090,8 +1090,8 @@ export function SettingsView({
   const setWidgetStyle = useTheme((s) => s.setWidgetStyle);
   const studioLayout = useStudioLayout((s) => s.layout);
   const setStudioLayout = useStudioLayout((s) => s.setLayout);
-  const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
-  const setLockDuringPractice = useSessionLock((s) => s.setLockDuringPractice);
+  const shield = useSessionLock((s) => s.shield);
+  const setShield = useSessionLock((s) => s.setShield);
   const autoSession = useStudioPrefs((s) => s.autoSession);
   const setAutoSession = useStudioPrefs((s) => s.setAutoSession);
   const colorblind = useTheme((s) => s.colorblind);
@@ -1289,21 +1289,63 @@ export function SettingsView({
             label="Automatic practice sessions"
           />
         </div>
-        <div className="settings-row">
-          <div className="settings-row-text">
-            <span className="settings-row-title">Lock into practice</span>
-            <span className="settings-row-sub">
-              Locks the phone to Tentacle while you practise, so you're not interrupted. Automatic
-              on a supervised device (or once Assessment Mode is approved); otherwise triple-click
-              the side button to lock. Always keeps the screen awake.
-            </span>
-          </div>
-          <Toggle
-            checked={lockDuringPractice}
-            onChange={setLockDuringPractice}
-            label="Lock into practice"
-          />
+        <div className="settings-row-text" style={{ marginTop: 12 }}>
+          <span className="settings-row-title">Studio shield</span>
+          <span className="settings-row-sub">
+            What happens when you leave Tentacle for another app during a session.
+          </span>
         </div>
+        <div
+          className="segmented"
+          role="radiogroup"
+          aria-label="Studio shield"
+          style={{ marginTop: 8 }}
+        >
+          {/* Written out rather than mapped: each label is then a JSX text node
+              the dictionary test can see, so a new level can't ship untranslated. */}
+          <button
+            role="radio"
+            aria-checked={shield === "off"}
+            className={`segment ${shield === "off" ? "segment-active" : ""}`}
+            onClick={() => setShield("off")}
+          >
+            Off
+          </button>
+          <button
+            role="radio"
+            aria-checked={shield === "nudge"}
+            className={`segment ${shield === "nudge" ? "segment-active" : ""}`}
+            onClick={() => setShield("nudge")}
+          >
+            Nudge me back
+          </button>
+          <button
+            role="radio"
+            aria-checked={shield === "lock"}
+            className={`segment ${shield === "lock" ? "segment-active" : ""}`}
+            onClick={() => setShield("lock")}
+          >
+            Lock the phone
+          </button>
+        </div>
+        {shield === "off" ? (
+          <p className="hint">
+            Other apps behave as usual. The practice clock still pauses while you're away.
+          </p>
+        ) : (
+          <p className="hint">
+            Leaving Tentacle pauses the clock and sends a notification calling you back a minute
+            later. When you come back, the studio says how long you were gone.
+          </p>
+        )}
+        {/* The lock is additive — it does everything above, and this as well. */}
+        {shield === "lock" && (
+          <p className="hint">
+            Locks the phone to Tentacle while you practise, so you're not interrupted. Automatic on
+            a supervised device (or once Assessment Mode is approved); otherwise triple-click the
+            side button to lock. Always keeps the screen awake.
+          </p>
+        )}
         <ServerRow />
       </div>
 
