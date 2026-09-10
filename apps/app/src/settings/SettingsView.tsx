@@ -33,6 +33,7 @@ import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { usePedalPrefs } from "../library/reader/usePagePedal.ts";
 import { Toggle } from "../ui/Toggle.tsx";
 import { useSessionLock } from "../state/useSessionLock.ts";
+import { AppShieldRow } from "./AppShieldRow.tsx";
 import { FocusSetup } from "./FocusSetup.tsx";
 import { useStudioPrefs } from "../state/useStudioPrefs.ts";
 import { useDiagnostic } from "../state/useDiagnostic.ts";
@@ -1347,6 +1348,10 @@ export function SettingsView({
             side button to lock. Always keeps the screen awake.
           </p>
         )}
+        {/* Screen Time's block screen, for players who want named apps stopped
+            rather than only the clock paused. Invisible until the build can
+            actually do it (ios/App/App/SCREENTIME.md). */}
+        <AppShieldRow />
         {/* The one route that makes the icons themselves disappear — iOS's own,
             set up once in Focus and Shortcuts. Nothing the shield can do. */}
         <FocusSetup />
