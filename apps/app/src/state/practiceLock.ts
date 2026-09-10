@@ -24,15 +24,31 @@ interface PracticeLockPlugin {
 // after the first. useSessionLock fires several of these at once on mount (isLocked
 // + onLockChange, then begin/guided-access on activation), which is exactly that
 // race. Memoizing the promise means every caller awaits the same single registration.
-let pluginPromise: Promise<PracticeLockPlugin | null> | undefined;
+//
+// The plugin is kept in a BOX, and the box is what the promise resolves to.
+// Capacitor's proxy answers every property with a method wrapper — it
+// special-cases only `$$typeof`, `toJSON`, `addListener` and `removeListener`,
+// and `then` is not among them — so the plugin is itself a thenable. Resolving
+// a promise WITH it made the promise machinery assimilate it: it called
+// `plugin.then(resolve, reject)`, dispatching a "then" call at a native side
+// that has no such method, and the rejection took the bridge down for the whole
+// session. Every call then returned its failure value — isLocked() false,
+// beginAssessment() false — which is indistinguishable from the missing
+// entitlement this lock was always assumed to be waiting on.
+interface Boxed {
+  plugin: PracticeLockPlugin | null;
+}
 
-function get(): Promise<PracticeLockPlugin | null> {
+let pluginPromise: Promise<Boxed> | undefined;
+
+function get(): Promise<Boxed> {
   if (pluginPromise === undefined) {
-    pluginPromise = import("@capacitor/core").then(({ Capacitor, registerPlugin }) =>
-      Capacitor.getPlatform() === "ios"
-        ? registerPlugin<PracticeLockPlugin>("PracticeLock")
-        : null,
-    );
+    pluginPromise = import("@capacitor/core").then(({ Capacitor, registerPlugin }) => ({
+      plugin:
+        Capacitor.getPlatform() === "ios"
+          ? registerPlugin<PracticeLockPlugin>("PracticeLock")
+          : null,
+    }));
   }
   return pluginPromise;
 }
@@ -41,7 +57,7 @@ function get(): Promise<PracticeLockPlugin | null> {
  *  the entitlement); false → the caller falls back to Guided Access. */
 export async function beginAssessmentLock(): Promise<boolean> {
   try {
-    const res = await (await get())?.beginAssessment();
+    const res = await (await get()).plugin?.beginAssessment();
     return res?.success ?? false;
   } catch {
     return false;
@@ -51,7 +67,7 @@ export async function beginAssessmentLock(): Promise<boolean> {
 /** Autonomous Single App Mode — succeeds only on a supervised device. */
 export async function requestGuidedAccess(enabled: boolean): Promise<boolean> {
   try {
-    const res = await (await get())?.requestGuidedAccess({ enabled });
+    const res = await (await get()).plugin?.requestGuidedAccess({ enabled });
     return res?.success ?? false;
   } catch {
     return false;
@@ -61,9 +77,9 @@ export async function requestGuidedAccess(enabled: boolean): Promise<boolean> {
 /** Release whichever lock is active (assessment session + ASAM). */
 export async function endLock(): Promise<void> {
   try {
-    const p = await get();
-    await p?.endAssessment();
-    await p?.requestGuidedAccess({ enabled: false });
+    const { plugin } = await get();
+    await plugin?.endAssessment();
+    await plugin?.requestGuidedAccess({ enabled: false });
   } catch {
     /* nothing to release */
   }
@@ -71,7 +87,7 @@ export async function endLock(): Promise<void> {
 
 export async function isLocked(): Promise<boolean> {
   try {
-    const res = await (await get())?.isLocked();
+    const res = await (await get()).plugin?.isLocked();
     return res?.locked ?? false;
   } catch {
     return false;
@@ -83,9 +99,9 @@ export function onLockChange(cb: (locked: boolean) => void): () => void {
   let handle: PluginListenerHandle | undefined;
   let removed = false;
   void (async () => {
-    const p = await get();
-    if (!p) return;
-    const h = await p.addListener("lockChanged", (d) => cb(!!d.locked));
+    const { plugin } = await get();
+    if (!plugin) return;
+    const h = await plugin.addListener("lockChanged", (d) => cb(!!d.locked));
     if (removed) void h.remove();
     else handle = h;
   })();

@@ -14,6 +14,7 @@ import { App as CapApp } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
 import { ensurePermission } from "../notifications/localNotifications.ts";
 import { useSessionLock, type ShieldMode } from "../state/useSessionLock.ts";
+import { dropShield, raiseShield } from "./appShield.ts";
 import { cancelNudge, scheduleNudge } from "./shieldNotify.ts";
 import { emptyShield, shieldStep, NUDGE_AFTER_MS, type ShieldEvent } from "./studioShield.ts";
 
@@ -31,9 +32,17 @@ export function useStudioShield(mode: ShieldMode, active: boolean): void {
       // ended can't arrive after the fact, and drop any note it earned.
       state.current = emptyShield();
       void cancelNudge();
+      void dropShield();
       setAwayMs(0);
       return;
     }
+
+    // Screen Time's block screen behind the apps the player picked themselves.
+    // Applies at every level above "off": picking the apps IS the opt-in, so a
+    // player who chose them means it whether they asked to be nudged or locked.
+    // A no-op on any build that can't do it — no entitlement, no plugin, not
+    // iOS — so nothing below needs to know which build this is.
+    void raiseShield();
 
     // Ask now rather than on the way out. Permission is requested with a system
     // prompt, and the moment we need it — the app is being backgrounded — is
@@ -76,6 +85,9 @@ export function useStudioShield(mode: ShieldMode, active: boolean): void {
       document.removeEventListener("visibilitychange", onVisibility);
       void handle?.then((l) => l.remove()).catch(() => {});
       void cancelNudge();
+      // The shield outlives this process if we don't, so it comes down with the
+      // session — not only when the app happens to be killed and relaunched.
+      void dropShield();
     };
   }, [active, mode, setAwayMs]);
 }
