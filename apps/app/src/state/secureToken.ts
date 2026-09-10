@@ -28,9 +28,23 @@ function lsGet(key: string): string | null {
   }
 }
 
+/**
+ * The plugin, in a BOX.
+ *
+ * Capacitor's plugin object is a Proxy that answers EVERY property with a method
+ * wrapper — it special-cases only `$$typeof`, `toJSON`, `addListener` and
+ * `removeListener`, so `then` gets one too and the plugin is itself a thenable.
+ * Returning it from an async function therefore made the promise machinery try
+ * to assimilate it: it calls `plugin.then(resolve, reject)`, the wrapper calls
+ * neither callback, and the await NEVER SETTLES. That is the "in some
+ * iOS/WKWebView states the call can hang" the read below races against — and it
+ * is why the writes, which have no race, never reached the Keychain at all: the
+ * token lived only in the localStorage mirror. Boxing it keeps the proxy from
+ * ever being a promise's own value.
+ */
 async function secure() {
   const { SecureStorage } = await import("@aparajita/capacitor-secure-storage");
-  return SecureStorage;
+  return { store: SecureStorage };
 }
 
 /** Token at rest is encrypted only on a real device. */
@@ -73,7 +87,7 @@ export async function getToken(): Promise<string | null> {
     // hit this; they use the cached store token). The token is mirrored in
     // localStorage, so timing out and falling back is safe.
     const fromKeychain = await Promise.race([
-      (async () => (await secure()).getItem(TOKEN_KEY))(),
+      (async () => (await secure()).store.getItem(TOKEN_KEY))(),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
     ]);
     if (fromKeychain) return fromKeychain;
@@ -93,7 +107,7 @@ export async function setToken(token: string): Promise<void> {
   }
   if (!Capacitor.isNativePlatform()) return;
   try {
-    await (await secure()).setItem(TOKEN_KEY, token);
+    await (await secure()).store.setItem(TOKEN_KEY, token);
   } catch (e) {
     console.warn("[tentacle] secure token write failed", e);
   }
@@ -107,7 +121,7 @@ export async function clearToken(): Promise<void> {
   }
   if (!Capacitor.isNativePlatform()) return;
   try {
-    await (await secure()).removeItem(TOKEN_KEY);
+    await (await secure()).store.removeItem(TOKEN_KEY);
   } catch {
     /* ignore */
   }
@@ -122,7 +136,7 @@ const SECURE_USER_KEY = "tentacle.user";
 export async function getUserBlob(): Promise<string | null> {
   if (!Capacitor.isNativePlatform()) return null;
   try {
-    return await (await secure()).getItem(SECURE_USER_KEY);
+    return await (await secure()).store.getItem(SECURE_USER_KEY);
   } catch {
     return null;
   }
@@ -131,7 +145,7 @@ export async function getUserBlob(): Promise<string | null> {
 export async function setUserBlob(json: string): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   try {
-    await (await secure()).setItem(SECURE_USER_KEY, json);
+    await (await secure()).store.setItem(SECURE_USER_KEY, json);
   } catch {
     /* ignore */
   }
@@ -140,7 +154,7 @@ export async function setUserBlob(json: string): Promise<void> {
 export async function clearUserBlob(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   try {
-    await (await secure()).removeItem(SECURE_USER_KEY);
+    await (await secure()).store.removeItem(SECURE_USER_KEY);
   } catch {
     /* ignore */
   }
