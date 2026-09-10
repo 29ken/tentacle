@@ -7,8 +7,11 @@ import AudioToolbox
 import AutomaticAssessmentConfiguration
 import AVFoundation
 import Capacitor
+import FamilyControls
+import ManagedSettings
 import PDFKit
 import PhotosUI
+import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 import VisionKit
@@ -30,6 +33,7 @@ class TentacleViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(PencilInteractionPlugin())
         bridge?.registerPluginInstance(SharedImportPlugin())
         bridge?.registerPluginInstance(DocScanPlugin())
+        bridge?.registerPluginInstance(AppShieldPlugin())
     }
 
     /**
@@ -1555,5 +1559,223 @@ public class DocScanPlugin: CAPPlugin, CAPBridgedPlugin, VNDocumentCameraViewCon
     ) {
         controller.dismiss(animated: true)
         finish(["status": "error", "message": error.localizedDescription])
+    }
+}
+
+// MARK: - App shield (Screen Time)
+
+/**
+ * Blocks the player's own chosen apps while a studio session is open — the
+ * mechanism Opal and the other focus apps use, which is Apple's Screen Time API
+ * rather than anything we invent:
+ *
+ *  • `FamilyControls` — one system consent prompt (`.individual`), then
+ *    `FamilyActivityPicker`, the system's own list of apps, categories and web
+ *    domains. The picker hands back **opaque tokens**: we never learn which apps
+ *    were chosen, only how many. That is Apple's design, and it is also why the
+ *    UI can say "12 blocked" and never "Instagram".
+ *  • `ManagedSettings` — `store.shield.*` puts a system block screen behind each
+ *    chosen app until we lift it. The icons stay on the Home Screen; nothing in
+ *    iOS lets an app remove another app's icon. (Settings → Practice explains
+ *    the Focus route for that.)
+ *
+ * **Requires the `com.apple.developer.family-controls` entitlement**, which is
+ * Apple-granted on request and needs a paid developer account — see
+ * `ios/App/App/SCREENTIME.md`. Without it `authorize` fails and every other
+ * method reports `authorized: false`, so the JS layer simply never offers the
+ * feature. Nothing here throws on a build that doesn't have it.
+ *
+ * Lives in this already-compiled file, like `PracticeLockPlugin`, so it needs no
+ * Xcode/pbxproj change — which matters because the project file is git-ignored
+ * and per-machine.
+ *
+ * **The lockout hazard, and what answers it.** A shield outlives the process
+ * that set it: if we are killed mid-session the phone stays shielded with
+ * nothing left to lift it. So `load()` clears the shield on every cold launch,
+ * and the session re-applies it. The gap that leaves — killed, and never
+ * relaunched — is covered by iOS itself: revoking Screen Time access for
+ * Tentacle (or deleting the app) drops the shield. A custom block screen with a
+ * "back to practice" button would need a ShieldConfiguration app extension, a
+ * new target, and an App Group; deliberately not done yet.
+ */
+@objc(AppShieldPlugin)
+public class AppShieldPlugin: CAPPlugin, CAPBridgedPlugin {
+    public let identifier = "AppShieldPlugin"
+    public let jsName = "AppShield"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "status", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "authorize", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pick", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "shield", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "unshield", returnType: CAPPluginReturnPromise),
+    ]
+
+    /// The player's picked apps, as an encoded FamilyActivitySelection. Plain
+    /// UserDefaults, not the App Group: only this process reads it today, and a
+    /// group would be one more entitlement to sign for no gain until the shield
+    /// extensions exist.
+    fileprivate static let selectionKey = "tentacle.appshield.selection"
+
+    override public func load() {
+        // Never inherit a shield from a process that is gone (see the note above).
+        if #available(iOS 16.0, *) { AppShieldPlugin.clearShield() }
+    }
+
+    /// What the JS layer needs to decide whether to offer any of this:
+    /// `available` = the OS is new enough, `authorized` = Screen Time access was
+    /// granted (which is where a missing entitlement shows up), `count` = how
+    /// many things are picked.
+    @objc func status(_ call: CAPPluginCall) {
+        guard #available(iOS 16.0, *) else {
+            call.resolve(["available": false, "authorized": false, "count": 0])
+            return
+        }
+        let selection = AppShieldPlugin.loadSelection()
+        call.resolve([
+            "available": true,
+            "authorized": AuthorizationCenter.shared.authorizationStatus == .approved,
+            "count": AppShieldPlugin.count(of: selection),
+        ])
+    }
+
+    /// One system consent prompt. Resolves (never rejects) with the reason on
+    /// failure — the overwhelmingly likely one being a build without the
+    /// entitlement, which is a fact for the UI to state, not an error to throw.
+    @objc func authorize(_ call: CAPPluginCall) {
+        guard #available(iOS 16.0, *) else {
+            call.resolve(["authorized": false, "error": "Screen Time needs iOS 16."])
+            return
+        }
+        Task {
+            do {
+                try await AuthorizationCenter.shared.requestAuthorization(for: .individual)
+                call.resolve(["authorized": true])
+            } catch {
+                call.resolve(["authorized": false, "error": error.localizedDescription])
+            }
+        }
+    }
+
+    /// Present the system picker. The selection is saved here rather than passed
+    /// back, because tokens are meaningless outside this process.
+    @objc func pick(_ call: CAPPluginCall) {
+        guard #available(iOS 16.0, *) else {
+            call.resolve(["count": 0])
+            return
+        }
+        DispatchQueue.main.async {
+            guard let host = self.bridge?.viewController else {
+                call.reject("No view controller to present from")
+                return
+            }
+            let model = ShieldSelectionModel(AppShieldPlugin.loadSelection())
+            var hosting: UIHostingController<ShieldPickerView>?
+            let view = ShieldPickerView(model: model) { selection in
+                AppShieldPlugin.saveSelection(selection)
+                hosting?.dismiss(animated: true)
+                call.resolve(["count": AppShieldPlugin.count(of: selection)])
+            }
+            let controller = UIHostingController(rootView: view)
+            hosting = controller
+            host.present(controller, animated: true)
+        }
+    }
+
+    /// Raise the shield for whatever is picked. A no-op with nothing picked, so
+    /// a session never blocks apps the player didn't choose.
+    @objc func shield(_ call: CAPPluginCall) {
+        guard #available(iOS 16.0, *),
+              AuthorizationCenter.shared.authorizationStatus == .approved else {
+            call.resolve(["shielded": false])
+            return
+        }
+        let selection = AppShieldPlugin.loadSelection()
+        guard AppShieldPlugin.count(of: selection) > 0 else {
+            call.resolve(["shielded": false])
+            return
+        }
+        let store = ManagedSettingsStore(named: AppShieldPlugin.storeName)
+        store.shield.applications =
+            selection.applicationTokens.isEmpty ? nil : selection.applicationTokens
+        store.shield.applicationCategories =
+            selection.categoryTokens.isEmpty
+            ? nil
+            : ShieldSettings.ActivityCategoryPolicy.specific(selection.categoryTokens)
+        store.shield.webDomains =
+            selection.webDomainTokens.isEmpty ? nil : selection.webDomainTokens
+        call.resolve(["shielded": true])
+    }
+
+    @objc func unshield(_ call: CAPPluginCall) {
+        if #available(iOS 16.0, *) { AppShieldPlugin.clearShield() }
+        call.resolve()
+    }
+
+    // MARK: helpers
+
+    @available(iOS 16.0, *)
+    fileprivate static var storeName: ManagedSettingsStore.Name {
+        ManagedSettingsStore.Name(rawValue: "tentacleStudioShield")
+    }
+
+    @available(iOS 16.0, *)
+    fileprivate static func clearShield() {
+        let store = ManagedSettingsStore(named: storeName)
+        store.shield.applications = nil
+        store.shield.applicationCategories = nil
+        store.shield.webDomains = nil
+    }
+
+    @available(iOS 16.0, *)
+    fileprivate static func loadSelection() -> FamilyActivitySelection {
+        guard let data = UserDefaults.standard.data(forKey: selectionKey),
+              let selection = try? JSONDecoder().decode(FamilyActivitySelection.self, from: data)
+        else { return FamilyActivitySelection() }
+        return selection
+    }
+
+    @available(iOS 16.0, *)
+    fileprivate static func saveSelection(_ selection: FamilyActivitySelection) {
+        guard let data = try? JSONEncoder().encode(selection) else { return }
+        UserDefaults.standard.set(data, forKey: selectionKey)
+    }
+
+    /// Apps + categories + web domains. One number, because the UI has nothing
+    /// else it is allowed to know.
+    @available(iOS 16.0, *)
+    fileprivate static func count(of selection: FamilyActivitySelection) -> Int {
+        selection.applicationTokens.count
+            + selection.categoryTokens.count
+            + selection.webDomainTokens.count
+    }
+}
+
+/// Holds the picker's selection while it is on screen. `FamilyActivityPicker`
+/// wants a Binding, which needs something observable to bind to.
+@available(iOS 16.0, *)
+final class ShieldSelectionModel: ObservableObject {
+    @Published var selection: FamilyActivitySelection
+    init(_ selection: FamilyActivitySelection) { self.selection = selection }
+}
+
+/// The system picker with a Done button. Titles are English-only: this is native
+/// UI, so the app's own DOM translator (i18n.ts) can't reach it, and the picker's
+/// contents are localized by iOS regardless.
+@available(iOS 16.0, *)
+struct ShieldPickerView: View {
+    @ObservedObject var model: ShieldSelectionModel
+    let onDone: (FamilyActivitySelection) -> Void
+
+    var body: some View {
+        NavigationStack {
+            FamilyActivityPicker(selection: $model.selection)
+                .navigationTitle("Block while practising")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { onDone(model.selection) }
+                    }
+                }
+        }
     }
 }
