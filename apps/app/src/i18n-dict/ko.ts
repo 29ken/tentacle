@@ -366,6 +366,7 @@ const DICT: Record<string, string> = {
  "on a break": "휴식 중",
  "On a break": "휴식 중",
  "On a break — start playing to resume the clock.": "휴식 중 — 연주를 시작하면 시계가 다시 작동합니다.",
+ "The practice clock paused while you were in another app.": "다른 앱을 사용하는 동안 시계가 멈춰 있었습니다.",
  "One cell per measure, first to last — where the piece slips, at a glance.": "마디마다 하나의 셀, 처음부터 끝까지 — 곡이 어디서 흔들리는지 한눈에 보입니다.",
  "One-finger scale": "한 손가락 스케일",
  "Open": "열기",

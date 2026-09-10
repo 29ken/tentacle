@@ -97,11 +97,13 @@ import { Welcome, isWelcomeSeen, markWelcomeSeen } from "./onboarding/Welcome.ts
 import { WelcomeBack } from "./onboarding/WelcomeBack.tsx";
 import { StudioMiniBar } from "./studio/StudioMiniBar.tsx";
 import { BreakScreen } from "./studio/BreakScreen.tsx";
+import { StudioAwayBar } from "./studio/StudioAwayBar.tsx";
 import { StudioBrowseBar } from "./studio/StudioBrowseBar.tsx";
 import { StudioTimePill } from "./studio/StudioTimePill.tsx";
 import { useFullscreenReader } from "./state/useFullscreenReader.ts";
 import { useHomeShowing } from "./state/useHomeShowing.ts";
 import { useStudioPlayingMonitor } from "./studio/useStudioPlayingMonitor.ts";
+import { useStudioShield } from "./studio/useStudioShield.ts";
 import { studioScreenKind, studioShouldListen } from "./studio/studioScreens.ts";
 import { useStudioActivityWatch } from "./studio/activitySignal.ts";
 import { StudioSummary } from "./studio/StudioSummary.tsx";
@@ -250,6 +252,12 @@ export function App() {
   );
   const lockDuringPractice = useSessionLock((s) => s.lockDuringPractice);
   useStudioLock(studioAdopted && lockDuringPractice);
+  // The other half of the same setting, and the half that works on a phone with
+  // no entitlement: notice a trip into another app, call the player back, and
+  // account for it on their return. Guards the same sessions the lock does —
+  // an ambient session started by tapping a scale never asked to be defended.
+  const shield = useSessionLock((s) => s.shield);
+  useStudioShield(shield, studioAdopted);
   // Which UI identity is active (Settings → Appearance). Classic renders the
   // shipped HomeView; any skin swaps in the hero home (skins/SkinHome).
   const skin = useTheme((s) => s.skin);
@@ -951,6 +959,10 @@ export function App() {
           economy the whole practice loop pays into. */}
       {import.meta.env.DEV && <PreviewPanel />}
       <LockPrompt />
+      {/* Says what the trip into the other app cost, on the way back in. Lives
+          here with LockPrompt for the same reason: the excursion can start from
+          any screen the session was open on, tab or pushed. */}
+      <StudioAwayBar />
       {/* Asks the one question a pre-gate account was never asked. The block it
           answers can come from any screen — the API client raises it, and
           replays the blocked request once it's answered. */}

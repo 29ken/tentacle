@@ -366,6 +366,7 @@ const DICT: Record<string, string> = {
  "on a break": "en pausa",
  "On a break": "En pausa",
  "On a break — start playing to resume the clock.": "En pausa — empieza a tocar para reanudar el reloj.",
+ "The practice clock paused while you were in another app.": "El reloj se pausó mientras estabas en otra aplicación.",
  "One cell per measure, first to last — where the piece slips, at a glance.": "Una celda por compás, de principio a fin — dónde se desliza la pieza, de un vistazo.",
  "One-finger scale": "Escala a un dedo",
  "Open": "Abrir",
