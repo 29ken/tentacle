@@ -1,13 +1,29 @@
 /**
- * "Lock during practice" setting + the effect that enforces it.
+ * The studio shield setting + the effect that enforces its strong half.
  *
- * When on, starting a studio session locks the phone to Tentacle and holds a
- * screen wake lock so practice isn't interrupted; leaving the session releases
- * both. The lock is attempted in order (see practiceLock.ts / PracticeLockPlugin):
- * Assessment Mode → Autonomous Single App Mode → a "triple-click to lock" prompt.
+ * One preference, three levels, because iOS gives an ordinary app exactly two
+ * levers against a mid-practice detour into another app and they are worth
+ * choosing between:
  *
- * The `lockDuringPractice` setting is persisted (guarded localStorage, same
- * pattern as useHomeLayout); `locked` / `manualPrompt` are transient runtime state.
+ *   • "off"   — nothing.
+ *   • "nudge" — leaving Tentacle pauses the clock (it already did), fires an OS
+ *               notification calling the player back a minute in, and reports
+ *               the trip on their return. Works on any device, needs no
+ *               entitlement. See studio/useStudioShield.ts.
+ *   • "lock"  — everything above, plus locking the phone to Tentacle for the
+ *               duration: Assessment Mode → Autonomous Single App Mode → a
+ *               "triple-click to lock" prompt (practiceLock.ts /
+ *               PracticeLockPlugin). Also holds a screen wake lock.
+ *
+ * "lock" is the level that actually blocks other apps, and on a personal device
+ * it degrades to the manual prompt — `App.entitlements` is still an empty dict,
+ * so Assessment Mode always fails. That degradation is why "nudge" exists:
+ * something has to work on the phone the player actually has. Blocking *named*
+ * apps ("Instagram no, Messages yes") is a third lever we cannot pull at all —
+ * Screen Time's ManagedSettings needs Apple's Family Controls entitlement.
+ *
+ * The mode is persisted (guarded localStorage, same pattern as useHomeLayout);
+ * `locked` / `manualPrompt` / `awayMs` are transient runtime state.
  */
 import { useEffect } from "react";
 import { create } from "zustand";
@@ -21,19 +37,40 @@ import {
   requestGuidedAccess,
 } from "./practiceLock.ts";
 
-const KEY = "tentacle.sessionlock";
+/** How hard the studio defends a session against the rest of the phone. */
+export type ShieldMode = "off" | "nudge" | "lock";
 
-function load(): boolean {
-  if (!canStore()) return false;
+const KEY = "tentacle.studio.shield";
+/** What the setting was before it had levels: "1" = lock the phone. Still
+ *  written on every change so downgrading the app doesn't lose the choice. */
+const LEGACY_KEY = "tentacle.sessionlock";
+
+function isMode(v: string | null): v is ShieldMode {
+  return v === "off" || v === "nudge" || v === "lock";
+}
+
+function load(): ShieldMode {
+  if (!canStore()) return "off";
   try {
-    return localStorage.getItem(KEY) === "1";
+    const stored = localStorage.getItem(KEY);
+    if (isMode(stored)) return stored;
+    // Nobody has set the new key yet: inherit the old boolean. A player who had
+    // "Lock into practice" on keeps their phone locking, and everyone else
+    // starts at "off" — an OS notification is not something to opt someone into.
+    return localStorage.getItem(LEGACY_KEY) === "1" ? "lock" : "off";
   } catch {
-    return false;
+    return "off";
   }
 }
 
 interface SessionLockState {
+  shield: ShieldMode;
+  setShield: (mode: ShieldMode) => void;
+  /** Derived from `shield`, kept in the store so selectors stay referentially
+   *  stable — the device lock is the "lock" level and nothing else. */
   lockDuringPractice: boolean;
+  /** The boolean view of the same setting, for call sites that only care
+   *  whether the phone locks (LockPrompt reads the getter; this is its pair). */
   setLockDuringPractice: (on: boolean) => void;
   /** The device is currently locked to us (Guided Access or Assessment Mode). */
   locked: boolean;
@@ -41,27 +78,45 @@ interface SessionLockState {
   /** Fallback nudge: a session wants the lock but it couldn't engage automatically. */
   manualPrompt: boolean;
   setManualPrompt: (on: boolean) => void;
+  /** The last excursion into another app worth reporting, in ms; 0 = nothing to
+   *  say. Set by useStudioShield, read (and cleared) by StudioAwayBar. */
+  awayMs: number;
+  setAwayMs: (ms: number) => void;
 }
 
-export const useSessionLock = create<SessionLockState>((set) => ({
-  lockDuringPractice: load(),
-  setLockDuringPractice: (lockDuringPractice) => {
-    try {
-      if (canStore()) localStorage.setItem(KEY, lockDuringPractice ? "1" : "0");
-    } catch {
-      /* stay in-memory */
+/** Persist + apply one mode. Shared by both setters so the derived boolean and
+ *  the two stored keys can never drift apart. */
+function apply(set: (partial: Partial<SessionLockState>) => void, shield: ShieldMode): void {
+  try {
+    if (canStore()) {
+      localStorage.setItem(KEY, shield);
+      localStorage.setItem(LEGACY_KEY, shield === "lock" ? "1" : "0");
     }
-    set({ lockDuringPractice });
-  },
+  } catch {
+    /* stay in-memory */
+  }
+  set({ shield, lockDuringPractice: shield === "lock" });
+}
+
+const initial = load();
+
+export const useSessionLock = create<SessionLockState>((set) => ({
+  shield: initial,
+  setShield: (shield) => apply(set, shield),
+  lockDuringPractice: initial === "lock",
+  setLockDuringPractice: (on) => apply(set, on ? "lock" : "off"),
   locked: false,
   setLocked: (locked) => set({ locked }),
   manualPrompt: false,
   setManualPrompt: (manualPrompt) => set({ manualPrompt }),
+  awayMs: 0,
+  setAwayMs: (awayMs) => set({ awayMs }),
 }));
 
 /**
- * Enforce the lock while `active` (a session is open *and* the setting is on).
- * Holds a screen wake lock and drives the device lock; both release on cleanup.
+ * Enforce the device lock while `active` (a session is open *and* the shield is
+ * at "lock"). Holds a screen wake lock and drives the device lock; both release
+ * on cleanup.
  */
 export function useStudioLock(active: boolean): void {
   useWakeLock(active);
