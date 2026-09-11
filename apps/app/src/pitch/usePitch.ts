@@ -162,7 +162,7 @@ export interface UsePitch {
 /**
  * Core on-device pitch hook (Phase 2 foundation, reused by the tuner, practice
  * drills, and live scoring). Opens the mic, streams windows from the pitch
- * worklet, runs pitchy(MPM)+pitchfinder(YIN), gates on clarity/RMS, and
+ * worklet, runs pitchy(MPM)+our own YIN, gates on clarity/RMS, and
  * median-smooths the frequency. Exposes the nearest-note reading as state and,
  * optionally, every frame via onReading.
  */
