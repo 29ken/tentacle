@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 
 import pytest
@@ -116,9 +117,27 @@ def _wipe_public_schema(dsn: str) -> None:
             'Postgres, or a database with "test" in its name.',
             returncode=2,
         )
-    with psycopg.connect(dsn, autocommit=True) as conn:
-        conn.execute("DROP SCHEMA IF EXISTS public CASCADE")
-        conn.execute("CREATE SCHEMA public")
+    # DROP SCHEMA takes ACCESS EXCLUSIVE on every object in it, while a pooled
+    # connection left over from the previous test may still hold ACCESS SHARE on one
+    # it read — and the two can wait on each other, at which point Postgres kills one
+    # of them as a deadlock. The fixture closes its pools before calling this, but
+    # close() is bounded and cannot reclaim a connection a test leaked, so the race
+    # survives in the tail. It is a race and not a wedge, so a short lock_timeout and
+    # a retry settle it: whichever side loses simply comes round again, by which time
+    # the other has finished. Terminating the other backend outright would be the
+    # wrong cure — some of them belong to the app under test in THIS process, and
+    # killing those hands the next request a dead connection.
+    for attempt in range(5):
+        try:
+            with psycopg.connect(dsn, autocommit=True) as conn:
+                conn.execute("SET lock_timeout = '5s'")
+                conn.execute("DROP SCHEMA IF EXISTS public CASCADE")
+                conn.execute("CREATE SCHEMA public")
+            return
+        except (psycopg.errors.DeadlockDetected, psycopg.errors.LockNotAvailable):
+            if attempt == 4:
+                raise
+            time.sleep(0.5 * (attempt + 1))
 
 
 @pytest.fixture()
@@ -138,8 +157,39 @@ def pg_db(monkeypatch):
     dsn = os.environ.get("TENTACLE_TEST_PG")
     if not dsn:
         pytest.skip(TEST_PG_SKIP)
+    _close_pools()  # see below — must happen BEFORE the wipe
     _wipe_public_schema(dsn)
     db_pg.reset_init_cache()  # forget "schema already created" so connect() rebuilds it
     monkeypatch.setenv("TENTACLE_COMMUNITY_DB", dsn)
     monkeypatch.setenv("TENTACLE_ANALYTICS_DB", dsn)
-    return dsn
+    yield dsn
+    _close_pools()
+
+
+def _close_pools() -> None:
+    """Drop every pooled connection between tests.
+
+    Two reasons, and the second is what makes it load-bearing. A pooled connection
+    outlives the schema it was opened against, so after ``_wipe_public_schema`` the
+    pool hands the next test a connection whose view of the database no longer
+    exists. And pools are keyed per STORE (db_pg._pool_for), so a process that has
+    touched community, analytics, the student model, lessons and the library's four
+    holds up to eight pools of POOL_MAX each — where it used to hold one. Local
+    Postgres ships ``max_connections = 100`` and this machine runs several CI jobs
+    at once against a single instance, so leaving them open is how a whole run
+    starts waiting out POOL_TIMEOUT (90 s) per acquisition instead of failing
+    honestly. Idle pools cost nothing to rebuild: min_size is 0, so the next
+    connect() dials on demand.
+    """
+    from app import db_pg
+
+    for key in list(db_pg._pools):
+        pool = db_pg._pools.pop(key, None)
+        try:
+            if pool is not None:
+                # Bounded: close() waits for checked-out connections to come back, and
+                # a test that leaked one would otherwise wedge the whole run here
+                # rather than failing on its own terms.
+                pool.close(timeout=2.0)
+        except Exception:  # noqa: BLE001 - teardown must never fail a test
+            pass

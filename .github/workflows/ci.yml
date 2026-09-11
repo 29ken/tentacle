@@ -170,10 +170,15 @@ jobs:
             # infra-only PR used to spend ~15 minutes running the JavaScript suite
             # over files it never opens and then report green on a template nothing
             # had checked. They get their own job below instead.
-            if echo "$relevant" | grep -qvE '^(apps/server/|\.github/|infra/aws/)'; then
+            if echo "$relevant" | grep -qvE '^(apps/server/|\.github/|infra/aws/|infra/runner/)'; then
               client=true
             fi
-            if echo "$relevant" | grep -qE '^apps/server/'; then
+            # infra/runner/ provisions the machine the server job runs on, and the
+            # server suite is where that is checked: tests/test_ci_workflow.py reads
+            # setup.sh and fails when it stops installing something a job demands.
+            # Leaving it out meant the one PR shape those tests exist for — a change
+            # to setup.sh alone — ran neither job and merged green.
+            if echo "$relevant" | grep -qE '^(apps/server/|infra/runner/)'; then
               server=true
             fi
             if echo "$relevant" | grep -qE '^infra/aws/'; then
@@ -311,6 +316,34 @@ jobs:
             exit 1
           fi
           python3.11 --version
+      # ffmpeg is a production dependency — the Dockerfile installs it, and it is how
+      # a phone .m4a reaches the grader — but on this runner it is only a host tool,
+      # so the tests that pin the decoder's guards gate themselves on it and skip when
+      # it is absent. A skip among the several hundred this suite already prints is the
+      # same colour as a pass, and the guards it covers are the ones that stop a
+      # crafted container asking ffmpeg for a multi-megahertz resample (~38 GB) on a
+      # 2 GB task. Assert the tools rather than letting that coverage opt out quietly
+      # the next time the runner is rebuilt or moved to a dedicated account.
+      #
+      # Know the blast radius before that rebuild: this is a hard failure on the ONE
+      # machine that runs server PRs, so if it comes back without ffmpeg every server
+      # PR is red until somebody with access to that Mac runs `brew install ffmpeg`
+      # (infra/runner/setup.sh does it, and a server PR now runs when setup.sh
+      # changes). It is not a wedge — `on: pull_request` reads the head branch's copy
+      # of this file, so a PR that removes this step runs without it — but the normal
+      # recovery is a person at the host, not a merge, and CLAUDE.md rules out
+      # `--admin`.
+      - name: Check ffmpeg and ffprobe are present
+        run: |
+          set -euo pipefail
+          for t in ffmpeg ffprobe; do
+            if ! command -v "$t" >/dev/null 2>&1; then
+              echo "::error::$t is not on the runner's PATH — the decoder guard tests would skip silently."
+              echo "::error::Install it on the host: brew install ffmpeg, then re-run infra/runner/setup.sh"
+              exit 1
+            fi
+          done
+          ffmpeg -version | head -1
       # Self-healing rather than just asserting: macOS launchd sometimes accepts
       # the brew service but pends its RunAtLoad spawn forever (runs=0, no log,
       # `brew services start` still reports success). A reboot can leave Postgres
@@ -457,8 +490,18 @@ jobs:
       # TENTACLE_TEST_PG comes from the Postgres step above: a scratch database
       # private to this runner. Every pg_db test drops and recreates its `public`
       # schema on that DSN, so it must never point at anything real.
+      # --basetemp is not a nicety. pytest's tmp_path lives under a per-USER root
+      # (/var/folders/.../T/pytest-of-kenk/pytest-NNN) and, at startup, it deletes
+      # all but the newest few of those numbered directories. The runners are three
+      # processes owned by the same user on one Mac, so a job starting up garbage-
+      # collects a directory a job already running is still writing into — which
+      # surfaces, minutes later and in whichever suite happened to be reading a
+      # fixture file at the time, as `FileNotFoundError: .../pytest-of-kenk/pytest-190`
+      # on a hundred-odd unrelated tests. Giving each job its own root under
+      # RUNNER_TEMP (which the runner owns and cleans up itself) makes the runs
+      # invisible to each other.
       - name: Run tests
-        run: "$VENV/bin/pytest"
+        run: "$VENV/bin/pytest --basetemp=\"$RUNNER_TEMP/pytest\""
 
   # The CloudFormation templates are applied BY HAND, from a queue that can be days
   # deep (apps/server/PENDING_DEPLOYS.md), which meant the first thing to read

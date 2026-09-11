@@ -29,6 +29,10 @@ from fastapi import HTTPException, Request
 
 _lock = threading.Lock()
 _hits: dict[str, list[float]] = {}
+# The window each key was recorded with. One table holds keys from several budgets at
+# once (a 60 s library burst next to a 3600 s /analyze ceiling), and _sweep has to
+# expire each of them against its OWN window — see _sweep.
+_windows: dict[str, float] = {}
 
 # Ceiling on the number of distinct keys held at once. Same env var (and the same
 # reasoning) as the community limiter's _RL_MAX_KEYS — see _sweep.
@@ -67,17 +71,32 @@ def _sweep(now: float, window_s: float) -> None:
     the expired keys first, and if that isn't enough, evict the coldest down to a
     low-water mark (mirrors app/community/_shared.py's _rl_sweep, which has the long
     version of this note).
+
+    Expiry is judged per key, against the window that key was RECORDED with — never
+    against the caller's. One table holds every budget's counters, and the caller here
+    is whichever route happened to record last: a library request carrying the 60 s
+    burst window would otherwise expire a 3600 s ``analyze:`` counter that is only a
+    minute old. That is the counter's own budget being handed back, which is the whole
+    point of the hourly ceiling on the CPU-heavy route.
     """
     if len(_hits) <= MAX_KEYS:
         return
-    for k in [k for k, v in _hits.items() if not v or now - v[-1] >= window_s]:
-        del _hits[k]
+    for k in [
+        k for k, v in _hits.items() if not v or now - v[-1] >= _windows.get(k, window_s)
+    ]:
+        _forget(k)
     if len(_hits) <= MAX_KEYS:
         return
     target = int(MAX_KEYS * 0.9)
     coldest = sorted(_hits, key=lambda k: _hits[k][-1])
     for k in coldest[: len(_hits) - target]:
-        del _hits[k]
+        _forget(k)
+
+
+def _forget(key: str) -> None:
+    """Drop a key from both tables. Caller must hold _lock."""
+    _hits.pop(key, None)
+    _windows.pop(key, None)
 
 
 def _prune(key: str, window_s: float, now: float) -> list[float]:
@@ -85,7 +104,7 @@ def _prune(key: str, window_s: float, now: float) -> list[float]:
     if hits:
         _hits[key] = hits
     else:
-        _hits.pop(key, None)
+        _forget(key)
     return hits
 
 
@@ -109,6 +128,7 @@ def record(key: str, window_s: float) -> None:
         hits = _prune(key, window_s, now)
         hits.append(now)
         _hits[key] = hits
+        _windows[key] = window_s
         _sweep(now, window_s)  # keep the table bounded (see MAX_KEYS)
 
 
@@ -117,3 +137,4 @@ def reset() -> None:
     tests (the table is module-global, the test client's IP is always the same)."""
     with _lock:
         _hits.clear()
+        _windows.clear()

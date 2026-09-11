@@ -22,7 +22,12 @@ Notes that save you a bad afternoon:
   code pointed at a bucket or table that doesn't exist yet degrades or 500s.
 - On a DB that predates the migration runner, `migrate status` may list early
   migrations as pending even though the schema exists — see
-  `migrations/README.md` ("Adopting on the live DB"): `stamp` once, then `up`.
+  `migrations/README.md` ("Adopting on the live DB"): stamp the **baseline by name**
+  (`python -m app.migrate stamp 0001_initial.sql`), then `up`. Only `0001` is a dump of
+  what the auto-init already built; stamping the rest marks DDL applied without running
+  it, and `status` — which is the *Confirm* probe half this queue is ticked off with —
+  then reads green for a schema that never got it. The runner refuses a bare `stamp`
+  for that reason.
 
 ## Seeing what's pending (don't trust this file blindly)
 
@@ -38,6 +43,20 @@ That log **is** the pending list — plus any stack-parameter values (like the
 lessons allowlist) that never show up as commits. If `sha` reads `"unknown"`,
 the server predates the stamp (added 2026-08-21) and the checklist below is the
 best record; the first stamped deploy fixes that permanently.
+
+If `sha` ends in **`-dirty`**, the image was built from a tree with uncommitted or
+untracked files in `apps/server` — `deploy.sh` says so loudly at build time and stamps
+the suffix so it can never be mistaken for a clean commit. `<sha>-dirty` is not a valid
+git rev, so strip it and treat the answer as a **lower bound** on what is pending:
+
+```bash
+sha=$(curl -s https://api.jointentacle.com/v1/health | sed -n 's/.*"sha":"\([^"]*\)".*/\1/p')
+git log --oneline "${sha%-dirty}"..origin/main -- apps/server infra/aws
+```
+
+The live image also holds whatever that build's working tree carried on top, and the
+only record of what that was is the list `deploy.sh` printed — so whoever deploys dirty
+writes it into the entry they tick off here.
 
 ## Queue (re-derived 2026-09-05 against live sha `000fa470`)
 
@@ -75,6 +94,137 @@ it can actually decide:
       at or past the merge commit; then send one push (or watch the first real one) to
       confirm the token still signs — a broken signer fails closed, and
       `is_configured()` staying True would hide it.
+
+- [ ] **anthropic 0.109.2 → 1.4.0 (Dependabot #990).** Another pinned bump in
+      `apps/server/requirements.txt`, so it too only reaches production on the next
+      `./deploy.sh` — no stack or migration work. It is a **major** (0.x → 1.x), but CI
+      ran the full server suite against it green, and the only consumer is
+      `app/lessons/summarize.py`, which is the optional Claude path for lesson
+      summaries and self-disables without `ANTHROPIC_API_KEY`. So the blast radius is
+      lesson summarisation, not the API. **Verify:** after the roll, run one lesson
+      through transcribe → summarize and confirm a summary comes back; if the key is
+      unset in this environment there is nothing to check, because the path is off.
+
+- [ ] **Consent, ffmpeg and grading floors: CI coverage only** (branch `infra`,
+      2026-09-07) — **nothing to deploy.** No stack, no migration, no image: the
+      change is four test files, `.github/workflows/ci.yml`, `infra/runner/setup.sh`
+      and the eval harness `apps/server/scripts/eval_real_takes.py` (`scripts/` is in
+      `.dockerignore`, so it is not in the image at all). Nothing under
+      `apps/server/app/` moved, so no request the API serves behaves differently.
+      **One action, and it is on the CI runner Mac, not in AWS:** the server job now
+      *fails* when `ffmpeg`/`ffprobe` are missing (the decoder-guard tests used to skip
+      themselves silently without them). `infra/runner/setup.sh` installs the formula,
+      so **a runner provisioned before this needs `brew install ffmpeg`, or a re-run of
+      that script, or every server PR is red** — and the fix is a person at that host,
+      since CLAUDE.md rules out `--admin` merges. That Mac has ffmpeg 8.0 today; this
+      bites at the next rebuild or the move to a dedicated account.
+      *Verify:* nothing on the live API changes; `GET /v1/health` sha may stay where it
+      is. On the runner: `ffmpeg -version | head -1` prints a version.
+- [ ] **Audit 2026-09-07: the deploy path itself (branch `infra`).** One migration,
+      one image roll, three stack updates. The stack updates are independent of the
+      image and none of them changes what the running task does today.
+      - **MIGRATION `0013_user_fk_indexes.sql`** — indexes for the fourteen foreign
+        keys that point at `users(id)`. `DELETE /me` ends in one `DELETE FROM users`
+        and Postgres then enforces every referencing constraint; with no index leading
+        with the referencing column that is a sequential scan per table, while the
+        request holds one of six pooled connections. It also drops the partial
+        `idx_device_tokens_user` (`WHERE enabled = 1`), which a constraint check cannot
+        use at all, and builds a plain `idx_device_tokens_user_id` in its place — a new
+        NAME on purpose, because `CREATE INDEX IF NOT EXISTS` matches on the name and
+        reusing it would leave this database, the one that HAS the partial index, with
+        the defect. No table rewrite, but not a metadata-only change either: each
+        `CREATE INDEX` holds a SHARE lock — readers fine, **writes to that table blocked**
+        — and `app/migrate.py` runs the whole file in one transaction, so all fourteen
+        locks are held together until it commits. Seconds at pilot row counts; the day
+        one of these tables is large, split it out and build that one `CONCURRENTLY`
+        (which cannot run inside a transaction, so it cannot live in a migration file).
+        The auto-init builds the same indexes and drops the same old one, so the image
+        roll alone would leave the schema in the same place — running the migration is
+        how `migrate status` stays truthful. **Verify:** `migrate status` lists `0013`
+        as applied, and `\d+ likes` shows `idx_likes_user`.
+      - **IMAGE:** the api container now runs as a non-root uid (10001) and the library
+        catalog moves out of `/app` to `/srv/tentacle`, which is the only directory that
+        user owns — SQLite writes the catalog's WAL sidecars beside it and the First
+        Songs seed materialises MusicXML into it, and those were the only reasons the
+        source tree had to be writable. `TENTACLE_LIBRARY_DB` and
+        `TENTACLE_LIB_FIRSTSONGS_ROOT` are set in the image, so nothing outside it
+        changes. **Verify:** after the roll, `GET /v1/library/search?q=bach` returns
+        results (the catalog is readable and writable from the new uid), and the log has
+        no "first songs seed failed".
+      - **IMAGE:** the per-IP limiter expires each key against the window it was
+        recorded with rather than the caller's, so a 60 s library burst can no longer
+        sweep away a live 3600 s `/analyze` counter. **Verify:** nothing visible; it
+        only matters above 10,000 concurrent limiter keys.
+      - The migration runner's `stamp` subcommand now REQUIRES the files to stamp and
+        refuses a bare invocation, and `migrations/README.md` + the note near the top of
+        this file give the baseline-by-name recipe. Bare, it recorded every pending file
+        as applied without running it, and `status` — which several *Confirm*
+        lines here rely on — then read green for DDL that never ran. **Verify:** nothing
+        on the server; the runner exits with usage when given no files to stamp.
+      - `deploy.sh` no longer hard-fails when `_library/library_curated.db` is absent.
+        That file is built from the local PDMX corpus — gigabytes of scores — and is in
+        no repo, so a deployer
+        without the corpus had no documented way forward at all. Now: `TENTACLE_SEED_CATALOG=/path`
+        for a file you were sent, or `TENTACLE_DEPLOY_WITHOUT_LIBRARY=1` to ship with an
+        empty catalog (`/library` search returns nothing until the next build carries a
+        real one — nothing else is affected). It also checks the catalog holds scores;
+        the old check was existence only, so an empty file produced a server whose
+        library search silently returned nothing — and if the file it finds is truncated
+        or otherwise unreadable, `TENTACLE_DEPLOY_WITHOUT_LIBRARY=1` gets you past that
+        too, not only past a missing one. Both checks run on `./.venv/bin/python` when
+        there is one: the catalog's only table is an fts5 virtual table, so a `python3`
+        whose sqlite3 lacks FTS5 would fail a perfectly good file. DEPLOY.md has the
+        table.
+      - **STACK `tentacle-ecs`:** gains `DbStackName` and `AnalyticsDbSecurityGroupId`,
+        and, when the second is set, an ingress rule opening the analytics Aurora to this
+        task. **Name both new parameters on this first update even though both have
+        defaults** — `aws cloudformation deploy` sends `UsePreviousValue` for every
+        parameter it is not given, and a parameter the stack has never had has no
+        previous value, so the change set is rejected outright:
+
+        ```bash
+        aws cloudformation deploy --template-file infra/aws/ecs.yaml \
+          --stack-name tentacle-ecs --capabilities CAPABILITY_IAM \
+          --parameter-overrides DbStackName=tentacle-db AnalyticsDbSecurityGroupId=''
+        ```
+
+        Analytics still rides the shared DSN, so the empty value is the right one today —
+        the ingress rule is the step the repoint checklist was missing, and doing that
+        repoint without it would point a SYNC dependency at an unreachable host, parking
+        a thread of the shared pool per request until the 90 s pool timeout.
+        `DbSecurityGroupId` also gains an `AllowedPattern` and may now be left EMPTY to
+        import the id from the database stack instead (see below); passing it as you do
+        today keeps working unchanged. The analytics DSN's ARN is pre-listed in the
+        execution role so the repoint is one template edit. The cloudflared sidecar is
+        also pinned (`cloudflare/cloudflared:2026.8.3`) instead of tracking `:latest`;
+        that is the image `:latest` resolved to on 2026-08-31, so this is a new task
+        definition carrying the two images the running task already has. **Verify:** `aws
+        cloudformation describe-stacks --stack-name tentacle-ecs` shows both new
+        parameters, and `GET /v1/health` still 200 once the service takes the revision.
+      - **STACK `tentacle-db`:** exports its security-group id as
+        `tentacle-db-DbSecurityGroupId`. Deploy this BEFORE any ecs deploy that leaves
+        `DbSecurityGroupId` empty. Output-only; nothing about the database changes.
+        **Verify:** `aws cloudformation list-exports` includes that name.
+      - **STACK `tentacle-ecr`:** the lifecycle rule kept the last 2 images, which
+        expired the commit-sha tag `deploy.sh` pushes after two further deploys —
+        leaving the rollback it exists for good for about a day. Two rules now: untagged
+        layers expire after a day, then `tagStatus: any` keeps the last five images
+        (~14¢/month each), i.e. five deploys of rollback window. CloudFormation passes
+        the policy through as an opaque string and cfn-lint does not parse it, so ECR's
+        own `PutLifecyclePolicy` during this update is the first thing that validates it
+        — it fails loudly and rolls back if it objects, which is why this one is worth
+        watching rather than firing and forgetting. **Verify:** `aws ecr
+        get-lifecycle-policy --repository-name tentacle-api` returns the two rules right
+        after the update, and `describe-images` still lists the current image after the
+        next two deploys.
+      - **NOT deployable yet — `infra/aws/db-analytics.yaml`** (still staged, see its
+        entry below) now resolves its master password from
+        `/tentacle/analytics-db-password` rather than sharing `/tentacle/db-password`
+        with the main cluster. `/v1/analytics/events` is the only unauthenticated write
+        endpoint, so its DSN is the likelier of the two to end up somewhere it should
+        not be, and one shared credential made that a master credential on the database
+        of accounts, emails and rosters as well. **Create that SecureString before ever
+        deploying this stack**, or it fails at resolve time. **Verify:** n/a until then.
 
 - [ ] **Audit 2026-09-07: four server fixes + one stack change.** All ride one API
       image roll except the last, which is a stack update and changes who can reach

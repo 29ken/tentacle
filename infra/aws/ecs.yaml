@@ -9,20 +9,53 @@ Description: >
 Parameters:
   CloudflaredImage:
     Type: String
-    Default: cloudflare/cloudflared:latest
+    Default: cloudflare/cloudflared:2026.8.3
     Description: >
-      The tunnel sidecar image. Pin it to a version tag or a digest when you next
-      have a moment to check what Cloudflare publishes — the API image gets its
-      version discipline from GIT_SHA and this one currently gets none, while
-      being just as Essential to serving traffic.
+      The tunnel sidecar image, pinned. It is as Essential as the API container — if it
+      does not start, nothing reaches the service — and on ':latest' every task restart
+      was a silent upgrade to whatever Cloudflare had published that morning, with no
+      record of which version the last good deploy ran. 2026.8.3 (2026-08-31) is what
+      ':latest' resolved to when this was pinned, so it changes nothing today; moving it
+      is a one-line edit here plus a stack update, and the version to move to is the
+      newest tag on hub.docker.com/r/cloudflare/cloudflared.
   VpcId:
     Type: AWS::EC2::VPC::Id
   SubnetIds:
     Type: List<AWS::EC2::Subnet::Id>
     Description: 'Public subnets (task gets a public IP for outbound — ECR pull + tunnel).'
+  DbStackName:
+    Type: String
+    Default: tentacle-db
+    Description: >
+      The database stack whose security group this task is let into, when
+      DbSecurityGroupId is left empty. db.yaml exports the id as
+      "<that stack name>-DbSecurityGroupId".
   DbSecurityGroupId:
     Type: String
-    Description: The Aurora security group to open for this task (sg-... from tentacle-db).
+    Default: ''
+    AllowedPattern: '^(sg-[0-9a-f]{8,17})?$'
+    Description: >
+      Override: the Aurora security group to open for this task (sg-... from tentacle-db).
+      Leave EMPTY to import it from DbStackName instead, which is the safer path. A
+      hand-copied id that is valid but STALE — the id of a security group db.yaml has
+      since replaced — deploys successfully and leaves the task with no route to
+      Postgres at all, a failure that shows up only as every DB-backed route erroring.
+      An import is always current, and it also makes CloudFormation refuse to delete or
+      replace the group while this stack depends on it.
+  AnalyticsDbSecurityGroupId:
+    Type: String
+    Default: ''
+    AllowedPattern: '^(sg-[0-9a-f]{8,17})?$'
+    Description: >
+      The analytics Aurora's security group (db-analytics.yaml's DbSecurityGroupId
+      output), set only once that stack is deployed AND TENTACLE_ANALYTICS_DB below is
+      repointed at it. Empty = analytics rides the main DSN and needs no second path.
+      Repointing without this is the failure worth knowing about: the task would dial a
+      host no security group lets it reach, and the analytics dependency is a SYNC one
+      resolved before the endpoint body, so every /analytics/events post parks a thread
+      of the shared pool for the psycopg pool timeout before failing — and the rate
+      limiter inside the handler never gets to shed it. A telemetry misconfiguration
+      would take sign-in and the library down with it.
   Cpu:
     Type: String
     Default: '512'          # 0.5 vCPU
@@ -75,6 +108,11 @@ Parameters:
       known vocabulary so a typo fails the deploy rather than silently leaving Lessons
       off. Turn back off by redeploying with '' and rolling the service.
 
+Conditions:
+  # Empty means "import it from the database stack" — see DbSecurityGroupId.
+  DbSgOverridden: !Not [!Equals [!Ref DbSecurityGroupId, '']]
+  HasAnalyticsDb: !Not [!Equals [!Ref AnalyticsDbSecurityGroupId, '']]
+
 Resources:
   Cluster:
     Type: AWS::ECS::Cluster
@@ -96,16 +134,36 @@ Resources:
       GroupDescription: tentacle-api task - outbound only, no inbound
       VpcId: !Ref VpcId
 
-  # Let (only) this task reach Postgres.
+  # Let (only) this task reach Postgres. This rule is the API's ONLY route to the
+  # database — db.yaml's own inline ingress admits a single developer /32 and nothing
+  # else — so it is worth addressing by an import rather than by a pasted id.
   DbIngressFromTask:
     Type: AWS::EC2::SecurityGroupIngress
     Properties:
-      GroupId: !Ref DbSecurityGroupId
+      GroupId: !If
+        - DbSgOverridden
+        - !Ref DbSecurityGroupId
+        - Fn::ImportValue: !Sub '${DbStackName}-DbSecurityGroupId'
       IpProtocol: tcp
       FromPort: 5432
       ToPort: 5432
       SourceSecurityGroupId: !GetAtt TaskSecurityGroup.GroupId
       Description: tentacle-api Fargate task
+
+  # The same, for the analytics cluster, and created only when its id is given. Without
+  # it the task has no network path to that database at all: db-analytics.yaml's own
+  # ingress admits the developer /32, and nothing else grants anything. The comment on
+  # TENTACLE_ANALYTICS_DB below lists this as one of the three things a repoint needs.
+  AnalyticsDbIngressFromTask:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: HasAnalyticsDb
+    Properties:
+      GroupId: !Ref AnalyticsDbSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      SourceSecurityGroupId: !GetAtt TaskSecurityGroup.GroupId
+      Description: tentacle-api Fargate task (analytics)
 
   # ECS uses this to pull the image, write logs, and read the two SSM secrets.
   ExecutionRole:
@@ -129,6 +187,11 @@ Resources:
                 Resource:
                   - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/cloudflared-token'
                   - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/database-url'
+                  # Listed ahead of the parameter existing, so repointing analytics at
+                  # its own cluster is a template edit and not also an IAM edit that is
+                  # easy to forget — an unreadable secret fails the task at START, with
+                  # the previous task already draining.
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/analytics-database-url'
                   - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/gladia-api-key'
                   - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/gemini-api-key'
               - Effect: Allow
@@ -219,8 +282,12 @@ Resources:
               ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/database-url'
             # Analytics prefers its own DB; until the dedicated instance exists this
             # points at the shared DSN, so it resolves identically to DATABASE_URL (no-op).
-            # Repoint ValueFrom to /tentacle/analytics-database-url once db.yaml provisions it
-            # (and add that ARN to ExecutionRole's ssm:GetParameters then).
+            # Repointing it at the dedicated cluster takes THREE things together, and the
+            # third is the one that used to be missing from this list: (1) write the DSN
+            # to /tentacle/analytics-database-url, (2) change ValueFrom below to that
+            # path, (3) pass AnalyticsDbSecurityGroupId so this task is actually let into
+            # that database. Do 3 and the task can reach it; skip 3 and every analytics
+            # write blocks a thread until the pool times out.
             - Name: TENTACLE_ANALYTICS_DB
               ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/database-url'
             - Name: GLADIA_API_KEY
