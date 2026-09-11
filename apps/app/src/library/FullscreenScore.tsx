@@ -74,6 +74,12 @@ import { RecordingsPanel } from "./RecordingsPanel.tsx";
 import { useRecordings } from "./recordings.ts";
 import { useMarksFullscreenReader } from "../state/useFullscreenReader.ts";
 import type { Anchor, StampSymbol } from "./annot/types.ts";
+import { libraryDialogCopy } from "./dialogCopy.ts";
+import { appLocale } from "../i18n.ts";
+
+/** The confirmation copy for the active locale. Read per call rather than once at
+ *  module load: the player can change language while the reader is open. */
+const copy = () => libraryDialogCopy(appLocale());
 
 /**
  * Full-screen sheet-music reader for a library piece.
@@ -678,11 +684,7 @@ export function FullscreenScore({
        * honest version of that trade: the markings move WITH the music, but a region anchor
        * is approximate, so they may shift slightly. Declining leaves everything untouched.
        */
-      if (
-        !window.confirm(
-          "Changing size will move your markings with the music — they may shift slightly. Continue?",
-        )
-      ) {
+      if (!window.confirm(copy().sizeChangeMovesMarks)) {
         return;
       }
       // The migration needs the layout the marks were drawn on — the CURRENT snapshot and geometry,
@@ -724,7 +726,7 @@ export function FullscreenScore({
       // → clear their overrides and fall through to the next preset (which reflows to that size's
       // own computed turns, off "auto"). Decline → nothing changes. (Not reachable while pixel ink
       // locks the turns; the branch above owns that case.)
-      if (!window.confirm("Changing the note size will reset the page turns you set. Continue?")) {
+      if (!window.confirm(copy().sizeChangeResetsPageTurns)) {
         return;
       }
       scoreRef.current?.clearBreakOverrides();
@@ -750,9 +752,7 @@ export function FullscreenScore({
     // migrates the ink onto the music, which is approximate. The consent names that cost.
     // BOTH readers now run that migration (the per-page one merges its slices into the same
     // snapshot shape), so there is one promise again rather than a per-reader variant.
-    const ok = window.confirm(
-      `Marking up locks this piece at size ${size} — changing the note size later will move your markings with the music, and they may shift slightly. Continue?`,
-    );
+    const ok = window.confirm(copy().lockSizeToAnnotate(size));
     if (ok) sizeLockConfirmedRef.current = true;
     return ok;
   };

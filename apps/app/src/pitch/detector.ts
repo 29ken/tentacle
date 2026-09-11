@@ -1,25 +1,24 @@
 /**
  * Pitch detection: pitchy (McLeod Pitch Method) as the primary estimator, with
- * pitchfinder (YIN) as an octave cross-check.
+ * our own YIN (./yin.ts) as an octave cross-check.
  *
  * MPM gives a clarity figure we gate on; its main failure mode on bowed strings
  * is octave errors (especially the violin E string). YIN tends to disagree in a
- * different way, so when the two are ~an octave apart we trust YIN's octave.
+ * different way, so when the two are ~an octave apart we trust YIN's octave. The
+ * cross-check has to be a DIFFERENT algorithm for that to mean anything — a
+ * second MPM pass would share the first one's octave bias and agree with it
+ * exactly where the veto is supposed to intervene.
  *
- * LICENCE, unresolved: `pitchfinder` is GPL-3.0 ("GNU v3" in its package.json) and
- * it is the ONLY copyleft package among the client's 29 runtime dependencies. This
- * import is what pulls it into the shipped bundle, so the app as distributed is a
- * combined work with GPL-3.0 code in it — which is not compatible with shipping a
- * proprietary binary through the App Store. Nothing here can settle that: the
- * options are to relicense the app, to replace the YIN cross-check (pitchy is MIT
- * and already does MPM, but the octave veto is load-bearing for accuracy — see the
- * pitch eval harness before touching it), or to obtain a different licence. Raised
- * by the 2026-09-07 audit; flagged here because this line is what creates the
- * obligation.
+ * The YIN used to come from `pitchfinder`, which is GPL-3.0 (its YIN carries an
+ * explicit GPLv3-or-later notice inherited from aubio). Linking that into a
+ * proprietary binary shipped through the App Store would have put the whole app
+ * under GPLv3, so it is implemented from the paper here instead. Measured before
+ * the swap, over 13,035 voiced frames of the real-violin takes: the veto changes
+ * MPM's answer on 0.12% of frames, all of them inside double stops.
  */
 import { PitchDetector } from "pitchy";
-import { YIN } from "pitchfinder";
 import { centsBetween } from "./notes.ts";
+import { createYin } from "./yin.ts";
 
 export interface PitchEstimate {
   hz: number;
@@ -79,8 +78,15 @@ export class PitchEngine {
     lowHz?: number,
   ) {
     this.mpm = PitchDetector.forFloat32Array(windowSize);
-    this.yin = YIN({ sampleRate });
     this.yinWindow = yinWindowFor(sampleRate, lowHz, windowSize);
+    // Bounded by the instrument, not by the window: the lag search is the whole
+    // cost of YIN, and a violin has no business looking as far down as a bass.
+    // The floor matches yinWindowFor's own violin-safe default.
+    this.yin = createYin({
+      sampleRate,
+      minHz: lowHz ? lowHz * 0.94 : 180,
+      maxHz: 2500,
+    });
   }
 
   /** Forget the previous note. Silent hops never reach `detect()`, so without this
