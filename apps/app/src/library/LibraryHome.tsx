@@ -35,6 +35,12 @@ import { EmptyState } from "../ui/EmptyState.tsx";
 import { BookIcon, SearchIcon, StarIcon, TargetIcon } from "../ui/icons.tsx";
 import { track } from "../analytics/track.ts";
 import { accountHasScan, pullScan } from "./shelf/scanSync.ts";
+import { libraryDialogCopy } from "./dialogCopy.ts";
+import { appLocale } from "../i18n.ts";
+
+/** The confirmation copy for the active locale. Read per call rather than once at
+ *  module load: the player can change language while the Library is open. */
+const copy = () => libraryDialogCopy(appLocale());
 
 // The search / import screen is now reached from "+ New" — lazy so the grid is the
 // light default and the search bundle only loads when someone goes to add music.
@@ -305,14 +311,14 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   const onBulkDelete = () => {
     const nFolders = plan.folderIds.length;
     const nDocs = plan.docs.length;
+    const c = copy();
     const parts = [
-      nFolders ? `${nFolders} folder${nFolders === 1 ? "" : "s"}` : "",
-      nDocs ? `${nDocs} item${nDocs === 1 ? "" : "s"}` : "",
+      nFolders ? c.countFolders(nFolders) : "",
+      nDocs ? c.countDocs(nDocs) : "",
     ].filter(Boolean);
     // Say out loud that a folder takes its contents with it — this is the one place in the
     // library where that happens (the ⋯ menu's "Delete folder" moves them up a level).
-    const inside = nFolders ? " Everything inside the folders goes too." : "";
-    if (!window.confirm(`Delete ${parts.join(" and ")}?${inside} This can't be undone.`)) return;
+    if (!window.confirm(c.deleteSelection(c.join(parts), nFolders > 0))) return;
     void runBulk("delete", () => deleteSelection(plan, refresh));
   };
 
@@ -1082,8 +1088,7 @@ function FolderTile({
               className="lib-menu-danger"
               onClick={() => {
                 closeMenu();
-                if (window.confirm(`Delete the folder “${folder.name}”? Everything inside it moves up a level.`))
-                  remove(folder.id);
+                if (window.confirm(copy().deleteFolder(folder.name))) remove(folder.id);
               }}
             >
               Delete folder

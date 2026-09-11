@@ -18,6 +18,7 @@ import { useSwipeBack } from "../ui/useSwipeBack.ts";
 import { releaseReaderDoc } from "../state/useReaderSession.ts";
 import { NotationSkeleton } from "../ui/Skeleton.tsx";
 import { appLocale } from "../i18n.ts";
+import { libraryDialogCopy } from "./dialogCopy.ts";
 
 // Reuse the OMR notation renderer; lazy so OSMD stays out of the main bundle.
 const ScoreView = lazy(() =>
@@ -292,12 +293,7 @@ export function LibraryDetail({
   // until it's done" is expected, then open. Small scores open straight away.
   const requestFullscreen = () => {
     const big = (score.n_notes ?? 0) > 2000;
-    if (
-      big &&
-      !window.confirm(
-        "This is a large score — it can take a while to render, and you can't leave the reader until it finishes. Open full screen?",
-      )
-    ) {
+    if (big && !window.confirm(libraryDialogCopy(appLocale()).largeScoreFullscreen)) {
       return;
     }
     setFullscreen(true);

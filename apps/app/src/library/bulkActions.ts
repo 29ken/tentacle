@@ -23,6 +23,12 @@ import {
   resultLine,
   type SelectionPlan,
 } from "./selection.ts";
+import { libraryDialogCopy } from "./dialogCopy.ts";
+import { appLocale } from "../i18n.ts";
+
+/** The confirmation copy for the active locale. Read per call rather than once at
+ *  module load: the player can change language while the Library is open. */
+const copy = () => libraryDialogCopy(appLocale());
 
 /**
  * What the Library's select-mode bar actually does — export, duplicate, delete — applied
@@ -416,11 +422,10 @@ export async function removeDoc(
 ): Promise<boolean> {
   const folders = useLibraryFolders.getState();
   if (doc.origin === "scan" && doc.scan) {
-    if (ask && !window.confirm(`Delete “${doc.title}”? This removes the scanned pages from this device.`))
-      return false;
+    if (ask && !window.confirm(copy().deleteScan(doc.title))) return false;
     await useImports.getState().remove(doc.scan.id);
   } else if (doc.origin === "import" && doc.score) {
-    if (ask && !window.confirm(`Delete “${doc.title}”? This removes your imported score.`)) return false;
+    if (ask && !window.confirm(copy().deleteImport(doc.title))) return false;
     // Offline, or a server that said no: the score is still the account's and the next
     // listImports() hands it straight back — with, if the tail below ran, no folder, no
     // custom name and a grave telling the player's other devices to drop it.
@@ -436,16 +441,12 @@ export async function removeDoc(
   } else if (doc.origin === "generated" && doc.score) {
     // A generated sheet is local and rebuildable — but its markings are not, so it
     // still asks before going.
-    if (ask && !window.confirm(`Delete “${doc.title}”? This removes the sheet you generated.`)) return false;
+    if (ask && !window.confirm(copy().deleteGenerated(doc.title))) return false;
     useGeneratedSheets.getState().remove(doc.score.ext_id);
   } else if (doc.origin === "shelf") {
     // A piece the ACCOUNT knows about whose file lives on another device. There is
     // nothing here to destroy, so say so rather than implying there is.
-    if (
-      ask &&
-      !window.confirm(`Remove “${doc.title}” from your library? The file stays on the device that has it.`)
-    )
-      return false;
+    if (ask && !window.confirm(copy().removeFromLibrary(doc.title))) return false;
   }
   folders.forget(doc.key);
   useDocTitles.getState().forget(doc.key); // …and the name they gave it, if any
