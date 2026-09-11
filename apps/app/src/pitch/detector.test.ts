@@ -22,7 +22,7 @@ function saw(hz: number, n = WINDOW, sr = SAMPLE_RATE): Float32Array {
   return buf;
 }
 
-describe("PitchEngine (pitchy MPM + pitchfinder YIN)", () => {
+describe("PitchEngine (pitchy MPM + our own YIN)", () => {
   const engine = new PitchEngine(WINDOW, SAMPLE_RATE);
 
   it("detects A4 (440 Hz) from a clean sine within a few cents", () => {

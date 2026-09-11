@@ -1,14 +1,19 @@
 /**
- * Cross-engine agreement: pitchy (MPM) and pitchfinder (YIN) — the two detectors
+ * Cross-engine agreement: pitchy (MPM) and our own YIN — the two detectors
  * PitchEngine combines — must independently land on the same pitch on clean,
  * periodic fixtures. The octave veto in detector.ts only works because the two
  * engines fail DIFFERENTLY on hard signals; this locks the baseline where they
- * must NOT differ, so a dependency bump or config change that skews either
- * engine fails here before it reaches the tuner.
+ * must NOT differ, so a dependency bump or a change to either engine fails here
+ * before it reaches the tuner.
+ *
+ * This used to compare against pitchfinder's YIN. Ours replaced it (see yin.ts —
+ * that one was GPL-3.0), and the comparison is worth more now, not less: pitchy
+ * is the third-party half, so this is what would catch a pitchy bump skewing away
+ * from an implementation we control.
  */
 import { describe, expect, it } from "vitest";
 import { PitchDetector } from "pitchy";
-import { YIN } from "pitchfinder";
+import { createYin } from "./yin.ts";
 import { hzFromMidi } from "./notes.ts";
 
 const SAMPLE_RATE = 48000;
@@ -38,7 +43,9 @@ const MIDIS = [55, 57, 60, 62, 64, 67, 69, 71, 74, 76, 81, 88];
 
 describe("MPM/YIN detector agreement on clean fixtures", () => {
   const mpm = PitchDetector.forFloat32Array(WINDOW);
-  const yin = YIN({ sampleRate: SAMPLE_RATE });
+  // Floor below the lowest fixture (G3, 196 Hz) — the lag search is bounded by the
+  // range it is given, and PitchEngine bounds it the same way from the instrument.
+  const yin = createYin({ sampleRate: SAMPLE_RATE, minHz: 180 });
 
   for (const [label, harmonics] of [
     ["pure sine", 1],
