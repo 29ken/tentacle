@@ -4,7 +4,7 @@ import re
 
 import pytest
 from fastapi import HTTPException
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, RouteContext, iter_route_contexts
 from fastapi.testclient import TestClient
 
 from app import main
@@ -1056,7 +1056,7 @@ _UNGATED_PENDING_A_RULING = {
 }
 
 
-def _mutating_routes() -> dict[tuple[str, str], APIRoute]:
+def _mutating_routes() -> dict[tuple[str, str], RouteContext]:
     """Every write the app exposes, keyed by (method, path) → the route itself.
 
     main.py mounts the same router twice while clients finish moving to the prefixed
@@ -1064,14 +1064,24 @@ def _mutating_routes() -> dict[tuple[str, str], APIRoute]:
     and keep whichever copy the app actually registered: the walk then keeps working
     unchanged the day the bare mount is dropped, rather than quietly finding nothing
     left to probe.
+
+    Walked through `iter_route_contexts`, not `app.routes` directly. Since FastAPI
+    0.141 `include_router` no longer copies a router's routes into the app — the app
+    holds a lazy reference to the router and resolves the effective routes on demand
+    — so `app.routes` is two opaque includes and no `APIRoute` at all. Iterating it
+    found nothing, and a walk that finds nothing passes every "each route must…"
+    assertion for free. The helper is what OpenAPI generation itself uses to see the
+    flattened table, and each context carries the effective path (prefix applied)
+    and the effective dependant (include-time dependencies merged), which is exactly
+    what the probe and the gate check need.
     """
-    found: dict[tuple[str, str], APIRoute] = {}
-    for route in main.app.routes:
-        if not isinstance(route, APIRoute):
+    found: dict[tuple[str, str], RouteContext] = {}
+    for route in iter_route_contexts(main.app.routes):
+        if not isinstance(route.original_route, APIRoute) or not route.path:
             continue
         path = route.path
         canon = path[len("/v1"):] if path.startswith("/v1/") else path
-        for method in route.methods & {"POST", "PUT", "PATCH", "DELETE"}:
+        for method in (route.methods or set()) & {"POST", "PUT", "PATCH", "DELETE"}:
             if (method, canon) not in found or path == canon:
                 found[(method, canon)] = route
     return found
@@ -1080,7 +1090,7 @@ def _mutating_routes() -> dict[tuple[str, str], APIRoute]:
 _CONSENT_DEPS = {"current_user", "consented_user", "classroom_user"}
 
 
-def _gates(route: APIRoute) -> set[str]:
+def _gates(route: RouteContext) -> set[str]:
     """The name of every dependency in the route's tree — which is how we tell WHICH
     consent gate a route sits behind, rather than only that something answered 403."""
     names: set[str] = set()
@@ -1093,7 +1103,7 @@ def _gates(route: APIRoute) -> set[str]:
     return names
 
 
-def _probe(client, method: str, route: APIRoute, headers: dict):
+def _probe(client, method: str, route: RouteContext, headers: dict):
     # Placeholder ids: the gate is a dependency, so it raises before the path params
     # are validated and long before the handler could 404.
     return client.request(method, re.sub(r"\{[^}]+\}", "1", route.path), json={}, headers=headers)
