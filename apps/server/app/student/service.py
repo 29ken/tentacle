@@ -22,6 +22,7 @@ needs.
 from __future__ import annotations
 
 import logging
+import time
 import os
 from dataclasses import dataclass, field, replace
 from typing import Callable
@@ -159,6 +160,12 @@ def resolve_piece_difficulty(session: PracticeSession) -> PracticeSession:
     if resolved is None:
         return session
     return replace(session, piece={**piece, "difficulty": resolved})
+
+
+# A whole-log recompute slower than this is logged as a WARNING rather than INFO.
+# Two seconds is roughly where a 0.5 vCPU task starts feeling it under concurrent
+# ingests; the number is a tripwire, not a limit — nothing is refused.
+RECOMPUTE_WARN_MS = 2000.0
 
 
 class StudentModelService:
@@ -404,7 +411,14 @@ class StudentModelService:
         the same table (store.skill_history's ``limit``): the analyzer uses it to
         judge whether an intervention preceded improvement, so narrowing it to a
         recent window changes what it is able to conclude, not just what it costs.
-        Bounding this read is a pedagogy call, not a performance one."""
+        Bounding this read is a pedagogy call, not a performance one.
+
+        Timed, and said out loud. The cost grows with the log and nothing else here
+        bounds it (Ken's ruling, audit b3#59: leave the recompute, watch it), so every
+        run logs how many sessions it walked and how long it took, and one that
+        crosses RECOMPUTE_WARN_MS is a warning — the signal to make this incremental,
+        arriving before the account that needs it does rather than after."""
+        t0 = time.perf_counter()
         sessions = [behavior_view(s)
                     for s in store.iter_sessions_oldest_first(self.conn, user_id)]
         model = self.get_model(user_id, snapshots=0)
@@ -417,6 +431,14 @@ class StudentModelService:
             self.conn, user_id,
             self.engines.behavior.analyze(model, sessions, assignments,
                                           completed_recs=completed, skill_history=history),
+        )
+        ms = (time.perf_counter() - t0) * 1000.0
+        log = logging.getLogger("tentacle")
+        log.log(
+            logging.WARNING if ms >= RECOMPUTE_WARN_MS else logging.INFO,
+            "student behavior recompute: user=%s sessions=%d history=%d %.0fms%s",
+            user_id, len(sessions), len(history), ms,
+            " — over budget; time to make this incremental" if ms >= RECOMPUTE_WARN_MS else "",
         )
 
     # -- documents ------------------------------------------------------------

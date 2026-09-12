@@ -6,6 +6,7 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Notices": "Avisos",
  "with the lower note": "junto con la nota grave",
  "Your library stays on this device until a parent approves your account.": "Tu biblioteca se queda en este dispositivo hasta que un padre o madre apruebe tu cuenta.",
  "Tell us your birth year in Settings to back up your library.": "Dinos tu año de nacimiento en Ajustes para hacer copia de tu biblioteca.",

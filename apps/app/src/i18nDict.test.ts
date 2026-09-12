@@ -134,8 +134,13 @@ function translatable(k: string): boolean {
 function screens(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
     const path = join(dir, name);
-    if (statSync(path).isDirectory()) screens(path, out);
-    else if (name.endsWith(".tsx") && !name.includes(".test.")) out.push(path);
+    if (statSync(path).isDirectory()) {
+      if (name !== "i18n-dict") screens(path, out);
+    } else if ((name.endsWith(".tsx") || name.endsWith(".ts")) && !name.includes(".test.")) {
+      // .ts too: a label table in a plain module calls tf() as well, and that call
+      // is the only thing the visitor can find there (no JSX in a .ts file).
+      out.push(path);
+    }
   }
   return out;
 }
@@ -183,7 +188,7 @@ function rendered(): Map<string, string[]> {
       readFileSync(file, "utf8"),
       ts.ScriptTarget.Latest,
       true,
-      ts.ScriptKind.TSX,
+      file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
     );
     const visit = (node: ts.Node): void => {
       if (ts.isJsxText(node)) {
@@ -206,6 +211,18 @@ function rendered(): Map<string, string[]> {
         const e = node.expression;
         if (e && (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e))) {
           if (!inSkippedSubtree(node, src)) add(e.text, file, node, src);
+        }
+      } else if (
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === "tf" &&
+        node.arguments.length >= 1
+      ) {
+        // tf("Delete {name}", …) — the TEMPLATE is the key (i18n.ts). Both the module
+        // function and the `const tf = useTf()` binding are called `tf` on purpose.
+        const a = node.arguments[0];
+        if (ts.isStringLiteral(a) || ts.isNoSubstitutionTemplateLiteral(a)) {
+          add(a.text, file, node, src);
         }
       }
       ts.forEachChild(node, visit);
@@ -250,5 +267,24 @@ describe("locale dictionaries cover the JSX", () => {
     // KEEP_ENGLISH is the opt-out, and it only means anything if the strings on
     // it are actually still rendered somewhere.
     expect([...KEEP_ENGLISH].filter((k) => !found.has(k))).toEqual([]);
+  });
+
+  it("keeps every {placeholder} of a template in every translation", () => {
+    // A translation that drops "{name}" renders "Delete" with nothing to delete;
+    // one that invents a placeholder renders it literally. Reordering is fine —
+    // that is the point of a template.
+    const holes = (t: string) => [...t.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+    const bad: string[] = [];
+    for (const [k] of strings) {
+      const want = holes(k);
+      if (!want.length) continue;
+      for (const locale of Object.keys(DICTS)) {
+        const v = DICTS[locale][k];
+        if (v !== undefined && JSON.stringify(holes(v)) !== JSON.stringify(want)) {
+          bad.push(`${locale}: ${JSON.stringify(k)} → ${JSON.stringify(v)}`);
+        }
+      }
+    }
+    expect(bad).toEqual([]);
   });
 });
