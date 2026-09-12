@@ -6,6 +6,13 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Remove {step}": "{step} entfernen",
+ "Reorder {step}, {n} of {total}. Use the up and down arrows.": "{step} verschieben, {n} von {total}. Pfeiltasten nach oben und unten verwenden.",
+ "Add {name}": "{name} hinzufügen",
+ "Beat {n}": "Schlag {n}",
+ "Beat {n}: accent": "Schlag {n}: Akzent",
+ "Beat {n}: muted": "Schlag {n}: stumm",
+ "Beat {n}: normal": "Schlag {n}: normal",
  "Notices": "Hinweise",
  "Your library stays on this device until a parent approves your account.": "Deine Bibliothek bleibt auf diesem Gerät, bis ein Elternteil dein Konto freigibt.",
  "Tell us your birth year in Settings to back up your library.": "Gib in den Einstellungen dein Geburtsjahr an, um deine Bibliothek zu sichern.",

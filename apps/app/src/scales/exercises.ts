@@ -321,6 +321,23 @@ export function isPolyphonic(family: ExerciseFamily): boolean {
   return family === "doubleStops";
 }
 
+/**
+ * Does the Direction control (up / up & down) change this exercise at all?
+ *
+ * Three drills are up-and-back by their nature and ignore `direction` when they
+ * are built: the open-string pulse, the Fundamentals foundation rungs, and
+ * "Shift & return" (shift up to the position and come back IS the drill). The
+ * control used to be shown for them anyway, the summary claimed a direction, and
+ * the setup id carried it — so starring "up" and "up & down" banked two chips that
+ * played the same music, and saving both made two library sheets the dedupe was
+ * designed to prevent (audit b3#4; Ken: hide it and stop claiming one).
+ */
+export function hasDirection(family: ExerciseFamily, shiftPattern?: ShiftPattern): boolean {
+  if (family === "pulse" || family === "foundation") return false;
+  if (family === "shifting") return shiftPattern === "oneFinger";
+  return true;
+}
+
 const INTERVAL_LABEL: Record<DoubleStopInterval, string> = {
   thirds: "in 3rds",
   sixths: "in 6ths",
