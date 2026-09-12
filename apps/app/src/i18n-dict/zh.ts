@@ -6,6 +6,21 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Your practice hasn't uploaded yet — it will sync the next time you sign in.": "你的练习尚未上传 — 下次登录时会自动同步。",
+ "Practice happened on this device while no one was signed in:": "有人在未登录的情况下用这台设备练习过：",
+ "Practice time": "练习时长",
+ "Marked-up scores": "有标注的乐谱",
+ "Imported scores": "导入的乐谱",
+ "Add it to your account?": "添加到你的账户？",
+ "Add it to @{username}?": "添加到 @{username}？",
+ "Scores of your last {n} takes": "最近 {n} 次录音的得分",
+ "Sort: {sort}. Tap to change": "排序：{sort}。点按可更改",
+ "Achievements: {earned} of {total} earned. Open the cabinet": "成就：已获得 {earned}/{total}。打开陈列柜",
+ "{skill}: {level} out of 100, 1 observation, {confidence} percent confident": "{skill}：{level}/100，1 次观测，置信度 {confidence}%",
+ "{skill}: {level} out of 100, {n} observations, {confidence} percent confident": "{skill}：{level}/100，{n} 次观测，置信度 {confidence}%",
+ "1 observation · confidence {confidence}%": "1 次观测 · 置信度 {confidence}%",
+ "{n} observations · confidence {confidence}%": "{n} 次观测 · 置信度 {confidence}%",
+ "Type {word} to confirm wiping your skill stats": "输入 {word} 以确认清除你的技能数据",
  "Remove {step}": "移除{step}",
  "Reorder {step}, {n} of {total}. Use the up and down arrows.": "重新排序{step}，第 {n} 项，共 {total} 项。使用上下箭头。",
  "Add {name}": "添加{name}",

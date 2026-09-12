@@ -6,6 +6,21 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Your practice hasn't uploaded yet — it will sync the next time you sign in.": "Dein Üben wurde noch nicht hochgeladen — es wird bei deiner nächsten Anmeldung synchronisiert.",
+ "Practice happened on this device while no one was signed in:": "Auf diesem Gerät wurde geübt, während niemand angemeldet war:",
+ "Practice time": "Übungszeit",
+ "Marked-up scores": "Kommentierte Noten",
+ "Imported scores": "Importierte Noten",
+ "Add it to your account?": "Zu deinem Konto hinzufügen?",
+ "Add it to @{username}?": "Zu @{username} hinzufügen?",
+ "Scores of your last {n} takes": "Ergebnisse deiner letzten {n} Aufnahmen",
+ "Sort: {sort}. Tap to change": "Sortierung: {sort}. Zum Ändern tippen",
+ "Achievements: {earned} of {total} earned. Open the cabinet": "Erfolge: {earned} von {total} erreicht. Vitrine öffnen",
+ "{skill}: {level} out of 100, 1 observation, {confidence} percent confident": "{skill}: {level} von 100, 1 Beobachtung, {confidence} Prozent sicher",
+ "{skill}: {level} out of 100, {n} observations, {confidence} percent confident": "{skill}: {level} von 100, {n} Beobachtungen, {confidence} Prozent sicher",
+ "1 observation · confidence {confidence}%": "1 Beobachtung · Sicherheit {confidence}%",
+ "{n} observations · confidence {confidence}%": "{n} Beobachtungen · Sicherheit {confidence}%",
+ "Type {word} to confirm wiping your skill stats": "Gib {word} ein, um das Löschen deiner Statistik zu bestätigen",
  "Remove {step}": "{step} entfernen",
  "Reorder {step}, {n} of {total}. Use the up and down arrows.": "{step} verschieben, {n} von {total}. Pfeiltasten nach oben und unten verwenden.",
  "Add {name}": "{name} hinzufügen",

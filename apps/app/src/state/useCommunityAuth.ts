@@ -113,7 +113,8 @@ interface CommunityAuthState {
   signIn: (token: string, user: Profile) => void;
   /** Refresh the cached profile (e.g. after an edit) without touching the token. */
   setUser: (user: Profile) => void;
-  signOut: () => void;
+  /** Uploads what the server has not received first; resolves once the purge is done. */
+  signOut: () => Promise<void>;
 }
 
 /**
@@ -218,9 +219,25 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     saveUser(user);
     set({ user });
   },
-  signOut: () => {
+  signOut: async () => {
+    // The epoch bump is synchronous and first: a hydrate() racing this sign-out must
+    // see it before the first await below, or it re-saves the dead session.
     authEpoch++;
     const username = get().user?.username ?? null;
+    // Sync FIRST, while the token and the scope are still this account's. What the
+    // server has not received is uploaded now; what cannot be uploaded (offline, a
+    // token already dead, a restore that never finished) is HELD: clearAccount below
+    // leaves the practice buckets under this account's own scope, where only this
+    // account signing back in can reach them, and the sync then merges and uploads
+    // them. Nothing is ever attached to whoever signs in next (audit b3#48).
+    let held = false;
+    if (username && get().token) {
+      const { flushPracticeSync } = await import("./usePracticeSync.ts");
+      if ((await flushPracticeSync()) === "failed") {
+        accountScope.holdPractice(username);
+        held = true;
+      }
+    }
     void clearToken();
     saveUser(null);
     clearAuthStrikes();
@@ -241,19 +258,24 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     //   - The PRACTICE ARCHIVE is uncapped on device but the backup is capped at
     //     200 runs / 50 details (see state/runArchive.ts, which says so itself).
     //     Everything past the cap is gone with nothing to recover from.
-    //   - An UNSYNCED session is cancelled, not flushed: the push is debounced
-    //     2500 ms from an effect keyed on the token, so setting token: null tears
-    //     the effect down and its cleanup clears the timer. A session practised
-    //     offline is purged before it was ever uploaded.
+    //   - An UNSYNCED session used to be cancelled, not flushed: the push is
+    //     debounced 2500 ms from an effect keyed on the token, so setting token:
+    //     null tore the effect down and its cleanup cleared the timer. That is
+    //     what the flush ABOVE is for — it runs before the token goes, so its 409
+    //     branch (applySnapshot) still writes into this account's own scope, not
+    //     the next person's — and what it cannot upload is held rather than purged.
     //
-    // Whether the purge should be narrowed, or gated on an unsynced check the way
-    // library/annot/markPending.ts gates the annotation purge, is a product call
-    // about shared devices — not something to change quietly here. Note also that
-    // a flush on this path cannot simply call pushSnapshot: its 409 branch calls
-    // applySnapshot, which would write this account's data back into the stores
-    // the next person is about to use.
+    // Narrowing the rest of the purge (lessons, the archive past the cap) is still
+    // a product call about shared devices, not something to change quietly here.
     accountScope.switchTo(null);
     accountScope.clearAccount(username);
+    if (held) {
+      const { notify } = await import("../ui/notices.ts");
+      notify({
+        text: "Your practice hasn't uploaded yet — it will sync the next time you sign in.",
+        key: "practice-held",
+      });
+    }
     // The in-memory resource cache is NOT account-scoped ("community:classrooms",
     // "community:leaderboard:friends", …), and useCachedResource paints from it before
     // revalidating — so without this the next account briefly saw this one's classrooms

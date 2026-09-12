@@ -27,11 +27,13 @@ import { useStudioSession } from "../state/useStudioSession.ts";
 import { GlyphIcon } from "../quests/widgets.tsx";
 import { ChevronRightIcon } from "../ui/icons.tsx";
 import { appLocale } from "../i18n.ts";
+import { useTf } from "../i18n.ts";
 
 /** How many earned medals the shelf shows before the "next up" slot. */
 const SHELF = 3;
 
 export function AchievementsCard({ onOpen }: { onOpen: () => void }) {
+  const tf = useTf();
   const xp = useGamification((s) => s.xp);
   const bestStreak = useGamification((s) => s.bestStreak);
   const unlocked = useGamification((s) => s.unlocked);
@@ -56,7 +58,7 @@ export function AchievementsCard({ onOpen }: { onOpen: () => void }) {
   };
 
   return (
-    <button className="panel acct-ach" onClick={onOpen} aria-label={`Achievements: ${earned} of ${ACHIEVEMENTS.length} earned. Open the cabinet`}>
+    <button className="panel acct-ach" onClick={onOpen} aria-label={tf("Achievements: {earned} of {total} earned. Open the cabinet", { earned, total: ACHIEVEMENTS.length })}>
       <span className="acct-card-head" style={{ marginBottom: 0 }}>
         <strong>Achievements</strong>
         <span className="row" style={{ gap: 8, flex: "none" }}>
