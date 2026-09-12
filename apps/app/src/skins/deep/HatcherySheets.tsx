@@ -165,12 +165,11 @@ export function Log({ onClose }: { onClose: () => void }) {
           4★ within <b>{toFourFloor(draws) + 1}</b>
         </span>
       </div>
-      <div className="hxs-filter" role="tablist" aria-label="Banner">
+      <div className="hxs-filter" role="group" aria-label="Banner">
         {(["all", ...BANNER_IDS] as Filter[]).map((f) => (
           <button
             key={f}
-            role="tab"
-            aria-selected={only === f}
+            aria-pressed={only === f}
             className={only === f ? "is-on" : ""}
             onClick={() => setOnly(f)}
           >

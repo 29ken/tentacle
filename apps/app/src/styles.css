@@ -4425,6 +4425,60 @@ html.dark .score-wrap {
 }
 
 /* Celebration toast (quest done / badge earned / streak extended) */
+/* ---- Notices (ui/notices.ts + ui/NoticeBar.tsx): one line the player needs to see,
+   pinned under the top safe area, above the app but below a dialog. Tap to dismiss. */
+.notice-stack {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 8px);
+  left: 0;
+  right: 0;
+  z-index: 950; /* above .bottom-nav and the offline bar (900), below any dialog */
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  pointer-events: none; /* the bars take their own clicks; the gaps let taps through */
+}
+.notice-bar {
+  pointer-events: auto;
+  display: flex;
+  align-items: stretch;
+  max-width: min(94vw, 480px);
+  width: 100%;
+  border-radius: 14px;
+  background: var(--md-surface-container-highest);
+  color: var(--md-on-surface);
+  border: 1px solid var(--md-outline-variant);
+  box-shadow: var(--elev-2);
+  overflow: hidden;
+  animation: celebrate-in 360ms var(--spring);
+}
+.notice-text,
+.notice-action {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.notice-text {
+  flex: 1 1 auto;
+  padding: 12px 14px;
+  line-height: 1.35;
+}
+.notice-action {
+  flex: 0 0 auto;
+  padding: 12px 16px;
+  font-weight: 600;
+  color: var(--md-primary);
+  border-left: 1px solid var(--md-outline-variant);
+}
+.notice-action:active {
+  background: var(--md-surface-container-high);
+}
+
 .celebrate {
   position: fixed;
   left: 50%;
