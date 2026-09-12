@@ -23,6 +23,7 @@ import { Avatar } from "./Avatar.tsx";
 import { FollowButton } from "./FollowButton.tsx";
 import { PostCard } from "./FeedView.tsx";
 import { appLocale } from "../i18n.ts";
+import { useTf } from "../i18n.ts";
 
 /** Which list a profile has drilled into; null = the profile itself. The shell
  *  remembers it per profile on its drill-in stack. */
@@ -712,6 +713,7 @@ function ProfileBadges({
   token: string;
   onChanged: (p: Profile) => void;
 }) {
+  const tf = useTf();
   const owned = new Set(badges);
   const earned = ACHIEVEMENTS.filter((a) => owned.has(a.id));
   const byId = new Map(earned.map((a) => [a.id, a]));
@@ -820,7 +822,7 @@ function ProfileBadges({
                     type="button"
                     className="badge-slot-clear"
                     onClick={() => clearSlot(i)}
-                    aria-label={`Empty slot ${i + 1}`}
+                    aria-label={tf("Empty slot {n}", { n: i + 1 })}
                   >
                     ×
                   </button>
@@ -954,6 +956,7 @@ function ProfileRepertoire({
   onRemoved: (id: number) => void;
   onOpen: (item: RepertoireItem) => void;
 }) {
+  const tf = useTf();
   const [busyId, setBusyId] = useState<number | null>(null);
 
   const remove = async (id: number) => {
@@ -978,7 +981,7 @@ function ProfileRepertoire({
               <button
                 className="repertoire-text"
                 onClick={() => onOpen(item)}
-                aria-label={`Open sheet music for ${item.title}`}
+                aria-label={tf("Open sheet music for {title}", { title: item.title })}
               >
                 <span className="repertoire-title">{item.title}</span>
                 {(item.composer || item.instrument) && (
@@ -990,7 +993,7 @@ function ProfileRepertoire({
               {isMe && (
                 <button
                   className="zoom-btn"
-                  aria-label={`Remove ${item.title}`}
+                  aria-label={tf("Remove {title}", { title: item.title })}
                   disabled={busyId === item.id}
                   onClick={() => remove(item.id)}
                 >
