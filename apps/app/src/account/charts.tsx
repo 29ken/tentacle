@@ -74,6 +74,59 @@ export function Columns({ items, label, sparse }: { items: Column[]; label: stri
   );
 }
 
+export interface PickColumn extends Column {
+  /** What `onPick` gets; also the selection key. */
+  key: string;
+  /** Drawn as an empty dotted track — a month that hasn't happened yet. */
+  isFuture?: boolean;
+  /** Read out for the column (its label alone is a single letter). */
+  name: string;
+}
+
+/** `Columns`, but each column is a button the reader can pick to see its
+ *  detail — the year's twelve months, as the calendar heatmap does for days. */
+export function PickColumns({
+  items,
+  label,
+  selected,
+  onPick,
+}: {
+  items: PickColumn[];
+  label: string;
+  selected: string | null;
+  onPick: (key: string) => void;
+}) {
+  return (
+    <div className="acct-bars" role="group" aria-label={label}>
+      {items.map((c) => (
+        <button
+          key={c.key}
+          type="button"
+          className={[
+            "acct-bar",
+            "acct-bar-btn",
+            c.isCurrent ? "is-today" : "",
+            c.isFuture ? "is-future" : "",
+            c.share > 0 ? "has-time" : "",
+            selected === c.key ? "is-selected" : "",
+          ].join(" ")}
+          disabled={c.isFuture}
+          aria-pressed={selected === c.key}
+          aria-label={c.title ?? c.name}
+          onClick={() => onPick(c.key)}
+        >
+          {c.value && <b>{c.value}</b>}
+          {/* A percentage height can't resolve inside a button (its anonymous inner
+              box has no definite height), so the bar takes its share as a variable
+              and the stylesheet turns it into pixels. */}
+          <i style={{ "--share": c.share } as React.CSSProperties} />
+          <em aria-hidden="true">{c.label}</em>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 const LINE_W = 320;
 const LINE_H = 120;
 const LINE_PAD = { top: 8, right: 8, bottom: 6, left: 26 };
