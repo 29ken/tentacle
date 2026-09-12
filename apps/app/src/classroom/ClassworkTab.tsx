@@ -41,6 +41,7 @@ import { timeAgo } from "../community/timeago.ts";
 import { PiecePicker } from "./PiecePicker.tsx";
 import { ClassAvatar, NoteIcon, assignmentProgressKey, localToday } from "./shared.tsx";
 import { formatMinutes } from "./studentStats.ts";
+import { useTf } from "../i18n.ts";
 
 /** Rebuild the LibraryScore an attached assignment piece references, so tapping it
  *  opens the same notation view as the Library tab (mirrors repertoireToScore). */
@@ -354,6 +355,7 @@ function AssignmentComposer({
   editing?: Assignment;
   onDone: (updated: ClassroomDetail | null) => void;
 }) {
+  const tf = useTf();
   const [title, setTitle] = useState(editing?.title ?? "");
   const [body, setBody] = useState(editing?.body ?? "");
   const [pieces, setPieces] = useState<LibraryScore[]>(
@@ -568,7 +570,7 @@ function AssignmentComposer({
                       placeholder="all"
                       value={passageDraft(piece.uid).from}
                       onChange={(e) => setPassageField(piece.uid, "from", e.target.value)}
-                      aria-label={`First bar of ${piece.title}`}
+                      aria-label={tf("First bar of {title}", { title: piece.title })}
                     />
                     <span>to</span>
                     <input
@@ -579,7 +581,7 @@ function AssignmentComposer({
                       placeholder="all"
                       value={passageDraft(piece.uid).to}
                       onChange={(e) => setPassageField(piece.uid, "to", e.target.value)}
-                      aria-label={`Last bar of ${piece.title}`}
+                      aria-label={tf("Last bar of {title}", { title: piece.title })}
                     />
                   </span>
                   <span className="composer-passage-group">
@@ -592,7 +594,7 @@ function AssignmentComposer({
                       placeholder="—"
                       value={passageDraft(piece.uid).bpm}
                       onChange={(e) => setPassageField(piece.uid, "bpm", e.target.value)}
-                      aria-label={`Starting tempo for ${piece.title}`}
+                      aria-label={tf("Starting tempo for {title}", { title: piece.title })}
                     />
                   </span>
                 </span>
@@ -601,7 +603,7 @@ function AssignmentComposer({
             <button
               className="composer-attachment-remove"
               onClick={() => togglePiece(piece)}
-              aria-label={`Remove ${piece.title}`}
+              aria-label={tf("Remove {title}", { title: piece.title })}
             >
               ✕
             </button>
@@ -1254,6 +1256,7 @@ function ProgressPanel({
   classId: number;
   assignmentId: number;
 }) {
+  const tf = useTf();
   // Durable, like the rest of the class: a teacher checking who has turned work in
   // shouldn't lose the answer the moment the building's wifi drops.
   const roster = useCachedResource<AssignmentProgress>(
@@ -1373,7 +1376,7 @@ function ProgressPanel({
                   assignmentId={assignmentId}
                   student={s.user.username}
                   isTeacher
-                  placeholder={`Tell ${s.user.display_name} what to work on…`}
+                  placeholder={tf("Tell {name} what to work on…", { name: s.user.display_name })}
                   onCountChanged={() => void refreshRoster()}
                 />
               </div>

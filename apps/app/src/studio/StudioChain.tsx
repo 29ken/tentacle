@@ -22,11 +22,13 @@ import { chainGrid } from "./studioChain.ts";
 import { stepTitle } from "../state/usePracticeSet.ts";
 import { formatSpan } from "../state/studioTime.ts";
 import { EmptySet, type StudioLayoutProps } from "./studioParts.tsx";
+import { useTf } from "../i18n.ts";
 
 const WEEKS = 10;
 const DAY_INITIALS = ["M", "T", "W", "T", "F", "S", "S"];
 
 export function StudioChain(p: StudioLayoutProps) {
+  const tf = useTf();
   const cols = chainGrid(p.daily, new Date(), WEEKS);
   const { length, litToday, atRisk, best } = p.chain;
 
@@ -76,7 +78,7 @@ export function StudioChain(p: StudioLayoutProps) {
             <span key={i}>{d}</span>
           ))}
         </div>
-        <div className="chain-grid" role="img" aria-label={`${length} days practised in a row`}>
+        <div className="chain-grid" role="img" aria-label={tf("{n} days practised in a row", { n: length })}>
           {cols.map((week, i) => (
             <div className="chain-week" key={i}>
               {week.map((c) => (

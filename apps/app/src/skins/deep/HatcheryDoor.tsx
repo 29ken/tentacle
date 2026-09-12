@@ -43,6 +43,7 @@ import { InkyImage, looksFor } from "./InkyHero.tsx";
 import { prizeFace, prizeOf } from "./prize.ts";
 import { useHatchery } from "./useHatchery.ts";
 import { useInkyLook } from "./useInkyLook.ts";
+import { useTf } from "../../i18n.ts";
 
 type Sheet = "rates" | "log" | null;
 
@@ -61,8 +62,9 @@ function featuredOf(path: string | null, crowns: { key: string; owned: boolean }
 
 /** A row of dots: `at` filled, the last one a star. For a short counter. */
 function Dots({ n, at, label, left }: { n: number; at: number; label: string; left: number }) {
+  const tf = useTf();
   return (
-    <div className="hxb-dots" role="img" aria-label={`${label} within ${left}`}>
+    <div className="hxb-dots" role="img" aria-label={tf("{what} within {n}", { what: label, n: left })}>
       <span className="hxb-dots-label">{label}</span>
       <span className="hxb-dots-row">
         {Array.from({ length: n }, (_, i) => (
@@ -81,9 +83,10 @@ function Dots({ n, at, label, left }: { n: number; at: number; label: string; le
  * into it is the thing worth seeing.
  */
 function PityBar({ at, left }: { at: number; left: number }) {
+  const tf = useTf();
   const rampFrom = PITY_AT - PITY_RAMP.length;
   return (
-    <div className="hxb-dots" role="img" aria-label={`5 star within ${left}`}>
+    <div className="hxb-dots" role="img" aria-label={tf("5 star within {n}", { n: left })}>
       <span className="hxb-dots-label">5★</span>
       <span className={`hxb-bar${at >= rampFrom ? " is-hot" : ""}`}>
         <i className="hxb-bar-ramp" style={{ left: `${(100 * rampFrom) / PITY_AT}%` }} />
@@ -103,6 +106,7 @@ export function HatcheryDoor({
   onBanner: (id: BannerId) => void;
   onRun: (draws: Draw[]) => void;
 }) {
+  const tf = useTf();
   const h = useHatchery(banner);
   const [sheet, setSheet] = useState<Sheet>(null);
   // Fetch the reveal's 3D engine while the child reads the banner, so Draw
@@ -212,7 +216,13 @@ export function HatcheryDoor({
                 <button
                   disabled={!can}
                   aria-pressed={on}
-                  aria-label={`${prizeOf(c.key).name}${c.owned ? " — yours" : can ? " — wish for it" : ""}`}
+                  aria-label={
+                    c.owned
+                      ? tf("{prize} — yours", { prize: prizeOf(c.key).name })
+                      : can
+                        ? tf("{prize} — wish for it", { prize: prizeOf(c.key).name })
+                        : prizeOf(c.key).name
+                  }
                   onClick={() => {
                     tapLight();
                     h.setPath(on ? null : c.key);

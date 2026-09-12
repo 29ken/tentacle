@@ -7,6 +7,7 @@
 import { RARITIES, type Rarity } from "./gacha.ts";
 import { isBoost } from "./boosts.ts";
 import { prizeOf } from "./prize.ts";
+import { useTf } from "../../i18n.ts";
 
 export const RANK: Record<Rarity, number> = { three: 0, four: 1, five: 2 };
 /** How many stars a tier draws. The names ARE the counts. */
@@ -24,9 +25,10 @@ export const TIER_ORDER: Rarity[] = [...RARITIES].reverse();
  * for the good ones teaches the child to dread the others.
  */
 export function Stars({ rarity, stamp = false }: { rarity: Rarity; stamp?: boolean }) {
+  const tf = useTf();
   const n = STARS[rarity];
   return (
-    <span className={`hx-stars${stamp ? " is-stamp" : ""} is-${rarity}`} role="img" aria-label={`${n} stars`}>
+    <span className={`hx-stars${stamp ? " is-stamp" : ""} is-${rarity}`} role="img" aria-label={tf("{n} stars", { n })}>
       {Array.from({ length: n }, (_, i) => (
         <i key={i} style={{ animationDelay: `${i * 110 + (i === n - 1 && n === 5 ? 260 : 0)}ms` }} aria-hidden="true">
           ✦

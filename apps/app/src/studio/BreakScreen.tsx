@@ -8,6 +8,7 @@ import {
   formatDuration,
   todayMs,
 } from "../state/studioTime.ts";
+import { useBackButton } from "../ui/hardwareBack.ts";
 
 /**
  * The break screen — a full-screen takeover shown whenever the studio practice
@@ -60,6 +61,9 @@ export function BreakScreen() {
   const today = useStudioSession((s) => todayMs(s.totals));
   const breaksToday = useStudioSession((s) => todayMs(s.breakTotals));
   const resume = useStudioSession((s) => s.resume);
+  // Android Back on the break takeover means "I'm back": the same as the resume
+  // button, never a hidden pop of the screen underneath (ui/hardwareBack).
+  useBackButton(resume);
   const leave = useStudioSession((s) => s.leave);
 
   // Whether the takeover is up is worked out here rather than by returning early,

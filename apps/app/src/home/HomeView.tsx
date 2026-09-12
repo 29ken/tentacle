@@ -33,6 +33,7 @@ import {
   OpenStringsIcon,
   TunerIcon,
 } from "../ui/icons.tsx";
+import { useTf } from "../i18n.ts";
 
 interface HomeViewProps {
   onOpenTuner: () => void;
@@ -515,6 +516,7 @@ function PlanBar({
   plan: StudentPlanOut;
   onLaunchRef?: (ref: string, title?: string) => void;
 }) {
+  const tf = useTf();
   return (
     <div style={{ display: "flex", gap: 3, height: 50 }}>
         {plan.segments.map((seg, i) => {
@@ -566,7 +568,7 @@ function PlanBar({
               key={i}
               type="button"
               title={seg.why}
-              aria-label={`${seg.title}, ${seg.minutes} minutes`}
+              aria-label={tf("{title}, {n} minutes", { title: seg.title, n: seg.minutes })}
               onClick={() => onLaunchRef?.(seg.ref ?? "", seg.title)}
               style={{ ...block, cursor: "pointer", font: "inherit", textAlign: "left" }}
             >
