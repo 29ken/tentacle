@@ -42,9 +42,23 @@ def test_pool_does_not_hold_idle_connections(pool):
     assert pool.min_size == 0
 
 
-def test_pool_wait_outlasts_an_aurora_resume(pool):
-    """A cold request has to survive the ~15-30s wake, or it 500s instead."""
-    assert pool.timeout >= 60
+def test_pool_wait_outlasts_an_aurora_resume():
+    """A cold request has to survive the ~15-30s wake, or it 500s instead.
+
+    Asserted on the SHIPPED default rather than on a live pool, because the suite
+    deliberately runs with a short wait (tests/conftest.py): against a local Postgres
+    the production value is 22 minutes of dead time and nothing else. Reading the live
+    pool here would only re-assert whatever the test environment chose, which is the
+    one value this guard does not care about.
+    """
+    assert db_pg.POOL_TIMEOUT_DEFAULT >= 60
+
+
+def test_a_pool_is_built_with_the_configured_wait(pool):
+    """The other half: the default above only protects production if the pool actually
+    uses the resolved value. Without this, POOL_TIMEOUT could stop reaching the pool at
+    all and the guard above would still pass."""
+    assert pool.timeout == db_pg.POOL_TIMEOUT
 
 
 def test_bogus_dsn_never_dialled(pool):
