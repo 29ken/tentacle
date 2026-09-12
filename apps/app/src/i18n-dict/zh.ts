@@ -6,6 +6,9 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Tune the {string} string": "调 {string} 弦",
+ "Your {instrument}: the pegs at the top, the fine tuners on the tailpiece below": "你的{instrument}：弦轴在上方，微调器在下方的拉弦板上",
+ "{instrument} open strings": "{instrument}的空弦",
  "{title}, {n} minutes": "{title}，{n} 分钟",
  "Your practice hasn't uploaded yet — it will sync the next time you sign in.": "你的练习尚未上传 — 下次登录时会自动同步。",
  "Practice happened on this device while no one was signed in:": "有人在未登录的情况下用这台设备练习过：",
