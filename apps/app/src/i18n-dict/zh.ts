@@ -6,6 +6,20 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Join or create": "加入或创建",
+ "Piece source": "曲目来源",
+ "Class section": "班级板块",
+ "Community section": "社区板块",
+ "Board": "榜单",
+ "Empty slot {n}": "空位 {n}",
+ "Open sheet music for {title}": "打开《{title}》的乐谱",
+ "Remove {title}": "移除《{title}》",
+ "First bar of {title}": "《{title}》的起始小节",
+ "Last bar of {title}": "《{title}》的结束小节",
+ "Starting tempo for {title}": "《{title}》的起始速度",
+ "Tell {name} what to work on…": "告诉 {name} 要练什么…",
+ "{name}'s practice": "{name} 的练习",
+ "{day}: {n} min": "{day}：{n} 分钟",
  "Remove {step}": "移除{step}",
  "Reorder {step}, {n} of {total}. Use the up and down arrows.": "重新排序{step}，第 {n} 项，共 {total} 项。使用上下箭头。",
  "Add {name}": "添加{name}",

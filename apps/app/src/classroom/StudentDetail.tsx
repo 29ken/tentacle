@@ -22,6 +22,7 @@ import {
   sparkDays,
   sparkHeights,
 } from "./studentStats.ts";
+import { useTf } from "../i18n.ts";
 
 export function StudentDetail({
   student,
@@ -40,6 +41,7 @@ export function StudentDetail({
    *  noise, and this is where a teacher already came to look at that person. */
   children?: ReactNode;
 }) {
+  const tf = useTf();
   useDismissOnEscape(onClose);
   const state = attention(student);
   const heights = sparkHeights(student.minutes_by_day);
@@ -53,7 +55,7 @@ export function StudentDetail({
         style={card}
         role="dialog"
         aria-modal="true"
-        aria-label={`${student.user.display_name}'s practice`}
+        aria-label={tf("{name}'s practice", { name: student.user.display_name })}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="row" style={{ gap: 10, alignItems: "center" }}>
@@ -110,7 +112,7 @@ export function StudentDetail({
             {heights.map((h, i) => (
               <span
                 key={days[i] ?? i}
-                title={`${days[i] ?? ""}: ${student.minutes_by_day[i]} min`}
+                title={tf("{day}: {n} min", { day: days[i] ?? "", n: student.minutes_by_day[i] })}
                 style={{
                   ...bar,
                   // A silent day keeps a visible baseline, so the row reads as a

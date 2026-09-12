@@ -74,6 +74,10 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **Feed-gate note — NO DEPLOY NEEDED, but it does touch a shipped file (branch
+      `community`).** A comment on `FEED_ENABLED` in `app/community/posts.py` recording
+      that the client sends no Idempotency-Key and must before the feed turns on (audit
+      b1#10, parked). No code changes. **Verify:** nothing to run.
 - [ ] **Catalog count cache keyed on the file — IMAGE, no behaviour change in prod
       (branch `library`).** `catalog._cached_count` keyed on `id(conn)`, which CPython
       recycles; with one catalog file production could not be bitten, tests were. Rides the

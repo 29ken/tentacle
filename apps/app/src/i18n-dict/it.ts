@@ -6,6 +6,20 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Join or create": "Entra o crea",
+ "Piece source": "Origine del brano",
+ "Class section": "Sezione della classe",
+ "Community section": "Sezione della community",
+ "Board": "Bacheca",
+ "Empty slot {n}": "Posto vuoto {n}",
+ "Open sheet music for {title}": "Apri lo spartito di {title}",
+ "Remove {title}": "Rimuovi {title}",
+ "First bar of {title}": "Prima battuta di {title}",
+ "Last bar of {title}": "Ultima battuta di {title}",
+ "Starting tempo for {title}": "Tempo iniziale di {title}",
+ "Tell {name} what to work on…": "Di’ a {name} su cosa lavorare…",
+ "{name}'s practice": "Pratica di {name}",
+ "{day}: {n} min": "{day}: {n} min",
  "Remove {step}": "Rimuovi {step}",
  "Reorder {step}, {n} of {total}. Use the up and down arrows.": "Riordina {step}, {n} di {total}. Usa le frecce su e giù.",
  "Add {name}": "Aggiungi {name}",

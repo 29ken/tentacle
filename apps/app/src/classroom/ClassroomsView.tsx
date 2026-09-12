@@ -360,7 +360,7 @@ function JoinOrCreate({
         </div>
 
         {canCreate && (
-          <div className="segmented" role="tablist" style={{ marginTop: 8 }}>
+          <div className="segmented" role="group" aria-label="Join or create" style={{ marginTop: 8 }}>
             {(
               [
                 ["join", "Join a class"],
@@ -369,8 +369,7 @@ function JoinOrCreate({
             ).map(([id, label]) => (
               <button
                 key={id}
-                role="tab"
-                aria-selected={mode === id}
+                aria-pressed={mode === id}
                 className={["segment", mode === id ? "segment-active" : ""].join(" ")}
                 onClick={() => {
                   setMode(id);
