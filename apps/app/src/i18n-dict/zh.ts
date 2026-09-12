@@ -22,6 +22,7 @@ const DICT: Record<string, string> = {
  "{prize} — yours": "{prize} — 已拥有",
  "{what} within {n}": "{n} 次内出{what}",
  "Replay the playing at {at}, {length}": "回放 {at} 处的演奏，{length}",
+ "{title}, {n} minutes": "{title}，{n} 分钟",
  "Your practice hasn't uploaded yet — it will sync the next time you sign in.": "你的练习尚未上传 — 下次登录时会自动同步。",
  "Practice happened on this device while no one was signed in:": "有人在未登录的情况下用这台设备练习过：",
  "Practice time": "练习时长",

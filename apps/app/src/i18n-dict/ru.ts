@@ -22,6 +22,7 @@ const DICT: Record<string, string> = {
  "{prize} — yours": "{prize} — уже у тебя",
  "{what} within {n}": "{what} в течение {n}",
  "Replay the playing at {at}, {length}": "Прослушать игру на {at}, {length}",
+ "{title}, {n} minutes": "{title}, {n} мин",
  "Your practice hasn't uploaded yet — it will sync the next time you sign in.": "Твоя практика ещё не загружена — она синхронизируется при следующем входе.",
  "Practice happened on this device while no one was signed in:": "На этом устройстве занимались, пока никто не был в аккаунте:",
  "Practice time": "Время практики",
