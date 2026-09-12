@@ -43,6 +43,7 @@ import {
   useGamification,
   type Persisted,
 } from "./useGamification.ts";
+import { accountScope } from "./accountScope.ts";
 
 // v3 added Inky's look to the deep backup. Nothing reads this number — every
 // field is normalized defensively — it's here to date a blob when debugging.
@@ -200,6 +201,44 @@ export async function pushSnapshot(
   }
 }
 
+/** What a sign-out's flush found. "nothing": the server already has everything.
+ *  "synced": it did not, and does now. "failed": it did not, and still does not —
+ *  offline, a dead token, no restore yet, or a push that timed out. */
+export type FlushResult = "synced" | "nothing" | "failed";
+
+/** Registered by the mounted hook, which owns the version/signature refs. */
+let flusher: (() => Promise<FlushResult>) | null = null;
+
+/** Test seam. */
+export function _setFlusherForTests(f: (() => Promise<FlushResult>) | null): void {
+  flusher = f;
+}
+
+/**
+ * Upload whatever the server has not received, now, and say whether it landed.
+ * Bounded: a sign-out on dead Wi-Fi must not hang on a request with no timeout of
+ * its own. With no hook mounted (a test, a signed-out app) there is nothing to
+ * flush and the answer is "nothing".
+ */
+export async function flushPracticeSync(timeoutMs = 5000): Promise<FlushResult> {
+  if (!flusher) return "nothing";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<FlushResult>((resolve) => {
+    timer = setTimeout(() => resolve("failed"), timeoutMs);
+  });
+  try {
+    return await Promise.race([flusher().catch((): FlushResult => "failed"), timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/** A push landed: the account's practice is on the server, so the hold, if any, is
+ *  over and the next sign-out may purge. */
+function landed(): void {
+  accountScope.releasePractice(useCommunityAuth.getState().user?.username ?? null);
+}
+
 export function usePracticeSync(): void {
   const token = useCommunityAuth((s) => s.token);
   // The token we've finished restoring for; pushing is gated on this so we never
@@ -247,6 +286,7 @@ export function usePracticeSync(): void {
       useSyncStatus.getState().markRestored(CHANNEL, token);
       try {
         await pushSnapshot(token, merged, versionRef, lastSig);
+        landed();
       } catch {
         lastSig.current = null; // seeding failed — let the next change retry
       }
@@ -271,10 +311,32 @@ export function usePracticeSync(): void {
         const sig = snapshotSignature(snap);
         if (sig === lastSig.current) return;
         lastSig.current = sig;
-        pushSnapshot(token, snap, versionRef, lastSig).catch(() => {
-          lastSig.current = null; // upload failed — retry on the next change
-        });
+        pushSnapshot(token, snap, versionRef, lastSig)
+          .then(landed)
+          .catch(() => {
+            lastSig.current = null; // upload failed — retry on the next change
+          });
       }, PUSH_DEBOUNCE_MS);
+    };
+    // The sign-out's flush: the same push, now, outside the debounce. Only after the
+    // restore for this token — before it, the device may be BEHIND the server and a
+    // push would overwrite the account's backup with stale-empty local state, which
+    // is the one thing this hook exists to prevent; "failed" then keeps the local
+    // copy, which is the right answer for an unknown.
+    flusher = async () => {
+      if (restoredFor.current !== token) return "failed";
+      const snap = localSnapshot();
+      const sig = snapshotSignature(snap);
+      if (sig === lastSig.current) return "nothing";
+      if (timer !== undefined) window.clearTimeout(timer);
+      try {
+        await pushSnapshot(token, snap, versionRef, lastSig);
+        landed();
+        return "synced";
+      } catch {
+        lastSig.current = null;
+        return "failed";
+      }
     };
     const unsubHistory = useHistory.subscribe(schedule);
     const unsubGamify = useGamification.subscribe(schedule);
@@ -290,6 +352,7 @@ export function usePracticeSync(): void {
     // their other device, so it uploads like anything else.
     const unsubLook = useInkyLook.subscribe(schedule);
     return () => {
+      flusher = null;
       if (timer !== undefined) window.clearTimeout(timer);
       unsubHistory();
       unsubGamify();

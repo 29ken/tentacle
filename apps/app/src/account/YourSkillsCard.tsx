@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { deleteStudentData, fetchStudentModel, type StudentModelOut } from "../api/student.ts";
 import { scoreBand } from "../community/share.ts";
 import { SkillRadar, type RadarSkill } from "./SkillRadar.tsx";
+import { useTf } from "../i18n.ts";
 
 /** Prettify a skill id ("bow_control" → "Bow control"). Mirrors the local helper
  *  the Home card and the profile screen each keep. */
@@ -103,6 +104,7 @@ export function YourSkillsCard({
 /** Cold-start fallback (1–2 skills): the radial dials the card used to show — fill
  *  = level, colour = grade band, opacity = confidence. */
 function SkillDials({ skills }: { skills: RadarSkill[] }) {
+  const tf = useTf();
   return (
     <div
       style={{ display: "flex", flexWrap: "wrap", gap: 14, justifyContent: "center", padding: "2px 0 4px" }}
@@ -110,9 +112,10 @@ function SkillDials({ skills }: { skills: RadarSkill[] }) {
       {skills.map((s) => (
         <div
           key={s.id}
-          title={`${s.observations} observation${s.observations === 1 ? "" : "s"} · confidence ${Math.round(
-            s.confidence * 100,
-          )}%`}
+          title={tf(
+            s.observations === 1 ? "1 observation · confidence {confidence}%" : "{n} observations · confidence {confidence}%",
+            { n: s.observations, confidence: Math.round(s.confidence * 100) },
+          )}
           style={{
             display: "flex",
             flexDirection: "column",
@@ -176,6 +179,7 @@ export function wipeArmed(typed: string): boolean {
  *  model). Behind two taps, a curious ten-year-old can lose months of it; behind a
  *  typed word, nobody reaches it without meaning to. */
 function WipeSkills({ token, onWiped }: { token: string; onWiped: () => void }) {
+  const tf = useTf();
   const [confirming, setConfirming] = useState(false);
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
@@ -244,7 +248,7 @@ function WipeSkills({ token, onWiped }: { token: string; onWiped: () => void }) 
             placeholder={WIPE_WORD}
             autoCapitalize="characters"
             autoCorrect="off"
-            aria-label={`Type ${WIPE_WORD} to confirm wiping your skill stats`}
+            aria-label={tf("Type {word} to confirm wiping your skill stats", { word: WIPE_WORD })}
           />
           {err && (
             <span className="hint" style={{ margin: 0, color: "var(--md-sys-color-error)" }}>

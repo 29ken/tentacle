@@ -11,8 +11,10 @@ import { clockParts } from "./studioStats.ts";
 import { StudioRoom } from "./StudioRoom.tsx";
 import { FocusRing, ToolButton, TodaySet, VIS_LABEL, greeting, type StudioLayoutProps } from "./studioParts.tsx";
 import { formatSpan } from "../state/studioTime.ts";
+import { useTf } from "../i18n.ts";
 
 export function StudioClassic(p: StudioLayoutProps) {
+  const tf = useTf();
   const clock = clockParts(p.todayMs);
   const completedSteps = p.steps.filter((s) => p.done.includes(s.id)).length;
 
@@ -49,7 +51,7 @@ export function StudioClassic(p: StudioLayoutProps) {
           <FocusRing pct={p.focus.pct} />
 
           {p.streak > 0 && (
-            <div className="studio-streak" title={`${p.streak} day practice streak`}>
+            <div className="studio-streak" title={tf("{n} day practice streak", { n: p.streak })}>
               <StreakFlame streak={p.streak} size={24} />
               <b>{p.streak}</b>
               <span>day streak</span>

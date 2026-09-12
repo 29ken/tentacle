@@ -241,7 +241,9 @@ accountScope.register({
   // and the piece bests computed from them — is destroyed here with nothing to
   // recover it from. The rows are already addressed by [_owner, id], so the next
   // signer-in cannot read them either way; the purge buys deletion, not isolation.
-  clearAccount: (username) => void clearArchive(username),
+  clearAccount: (username, keepPractice) => {
+    if (!keepPractice) void clearArchive(username);
+  },
   // A username change. The rows are keyed by owner NAME, so without this they are
   // orphaned under the old one: unreadable, and unerasable by both the sign-out
   // purge and account deletion, which only ever ask about the current name.

@@ -22,6 +22,7 @@ import { GuidedTune } from "./GuidedTune.tsx";
 import { tuningTarget } from "./guide.ts";
 import { defaultLayout, useTunerLayout } from "./useTunerLayout.ts";
 import { useFoundation } from "../practice/useFoundation.ts";
+import { useTf } from "../i18n.ts";
 
 /** In-tune within ±5 cents (green), close within ±15 (amber), else off (red). */
 function centsClass(cents: number): string {
@@ -55,11 +56,12 @@ function OpenStrings({
   onPick?: (midi: number) => void;
   activeMidi?: number | null;
 }) {
+  const tf = useTf();
   const instrument = useInstrument((s) => s.instrument);
   return (
     <div
       role={onPick ? "group" : undefined}
-      aria-label={`${instrument.name} open strings`}
+      aria-label={tf("{instrument} open strings", { instrument: instrument.name })}
       style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 10 }}
     >
       <span className="hint" style={{ margin: 0 }}>

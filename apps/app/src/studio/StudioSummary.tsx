@@ -13,6 +13,7 @@ import {
   formatSpan,
   tallyStudioActivity,
 } from "../state/studioTime.ts";
+import { useBackButton } from "../ui/hardwareBack.ts";
 
 /**
  * The leave-the-studio report — a full-screen takeover shown once a session
@@ -35,6 +36,7 @@ import {
 export function StudioSummary() {
   const summary = useStudioSession((s) => s.summary);
   const dismiss = useStudioSession((s) => s.dismissSummary);
+  useBackButton(dismiss); // Android Back closes the summary, like Done
   // The present, on exactly the terms the purse itself appears on (SkinHome):
   // The Deep, signed in, with an Inky adopted. Glimmers accrue for everyone —
   // the balance is derived from studio minutes whatever skin is on — but they

@@ -74,6 +74,10 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **Feed-gate note — NO DEPLOY NEEDED, but it does touch a shipped file (branch
+      `community`).** A comment on `FEED_ENABLED` in `app/community/posts.py` recording
+      that the client sends no Idempotency-Key and must before the feed turns on (audit
+      b1#10, parked). No code changes. **Verify:** nothing to run.
 - [ ] **Catalog count cache keyed on the file — IMAGE, no behaviour change in prod
       (branch `library`).** `catalog._cached_count` keyed on `id(conn)`, which CPython
       recycles; with one catalog file production could not be bitten, tests were. Rides the
@@ -95,6 +99,38 @@ it can actually decide:
       points at (today: the shared `tentacle` DB). **Verify:** `migrate status` lists
       `0015`; `GET /v1/analytics/funnels/onboarding` (owner token) returns three stages
       starting with `signup`.
+- [ ] **Audit rulings 2026-09-12, infra half (branch `infra`).** Four things, in the order
+      that costs least if one goes wrong:
+      - **IMAGE:** the Dockerfile now installs `requirements.lock.txt` — the full
+        transitive set, resolved under Python 3.11 — instead of the direct pins, so the
+        image and CI's venv install the same 89 packages. Same direct versions as today;
+        the only behavioural change is that sub-dependencies stop floating. **Verify:**
+        `GET /v1/health` after the roll; `docker run --rm --entrypoint pip <image> freeze
+        | diff - apps/server/requirements.lock.txt` is empty apart from pip/setuptools.
+      - **STACK `tentacle-ecs`, no-op update:** `TENTACLE_ANALYZE_WORKERS=2` is now set
+        explicitly (it was left to the cgroup read, untested on Fargate), and a new
+        `DatabaseUrlParameter` names which SSM parameter carries the API's DSN —
+        defaulting to today's `/tentacle/database-url`, so this update changes nothing
+        yet. `/tentacle/app-database-url` is pre-authorised in the execution role.
+        **Verify:** `aws ecs describe-task-definition --task-definition tentacle-api
+        --query 'taskDefinition.containerDefinitions[0].environment'` lists
+        `TENTACLE_ANALYZE_WORKERS`.
+      - **CUT-OVER to the restricted DB role — a runbook, your hands:** DEPLOY.md →
+        "Restricted database role". Creates `tentacle_app` (owns the app's tables in
+        `tentacle`, nothing else — `ops/app_role.sql`, dry-run against a local Postgres),
+        stores its DSN at `/tentacle/app-database-url`, flips `DatabaseUrlParameter`.
+        Rollback is the same flip back. **Verify:** in the runbook, step 5.
+      - **CATALOG to S3 — once, your hands:** `cd apps/server && ./scripts/publish_catalog.sh`
+        from the machine that has `_library/library_curated.db`. From then on
+        `deploy.sh` fetches it (`s3://jointentacle-scores/catalog/library_curated.db`)
+        when there is no local copy, so a deploy from any machine no longer dead-ends.
+        **Verify:** `aws s3 ls s3://jointentacle-scores/catalog/` shows the file, and a
+        deploy from a clone without `_library/` prints "fetching the published one".
+      Also on this branch, no deploy: cloudflared's pin is now watched by Dependabot
+      through `infra/aws/pins/cloudflared.Dockerfile` (a bump PR goes red until
+      `ecs.yaml` follows); CI gained an advisories job (npm high/critical, pip any) —
+      `npm audit fix` moved 79 transitive lines in `package-lock.json` to clear three
+      highs; and the fork-PR setting is a click for Ken (docs/self-hosted-runner.md).
 - [ ] **Octave / unison double stops graded as one event — IMAGE (branch `karaoke`).**
       A chord voice with no partials of its own (an octave, unison or twelfth sitting
       under the lower stop's partial) used to abstain and grade "missing" with a phantom

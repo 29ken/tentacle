@@ -244,10 +244,89 @@ def test_the_runner_installs_the_media_tools_the_server_job_demands():
     assert "ffmpeg" in installed, installed
 
 
-def test_the_dependency_audit_covers_the_tree_that_builds_the_bundle():
-    """`--omit=dev` skipped vite, vitest, typescript and the eslint toolchain — the
-    packages that execute during `npm run build` and can reach what ships."""
-    assert "--omit=dev" not in _step_running("client", "npm audit")["run"]
+def test_the_advisory_gate_runs_on_every_pr_and_gates_the_merge():
+    """A published vulnerability in something we install fails the PR — every PR, since
+    an advisory arrives with no commit of ours involved. The whole npm tree (the dev
+    tree is what builds the bundle, so `--omit=dev` would audit everything except
+    that) and the Python lock."""
+    job = JOBS["advisories"]
+    assert "if" not in job, "the gate must not skip itself by changed area"
+    run = _step_running("advisories", "audit.sh")["run"]
+    assert "infra/ci/audit.sh" in run
+    assert "advisories" in JOBS["ci"]["needs"], "the aggregate must wait on it"
+    script = (REPO / "infra" / "ci" / "audit.sh").read_text()
+    assert "--omit=dev" not in script
+    assert "requirements.lock.txt" in script, "pip-audit must read the lock, not the floating set"
+    assert "--no-deps" in script and "--strict" in script
+
+
+def test_the_mic_hooks_are_probed_in_a_real_browser_with_a_retry():
+    """usePitch and useLiveScore are where the device-only mic defects lived; the probe
+    renders them in Chromium with a fake microphone. It must run in the client job,
+    fail the job when it fails twice, and never be `continue-on-error`."""
+    step = _step_running("client", "eval/mic/run.mjs")
+    assert not step.get("continue-on-error"), "the probe is a gate, not a report"
+    assert step["run"].count("node apps/app/eval/mic/run.mjs") == 2, "exactly one retry"
+    probe = (REPO / "apps" / "app" / "eval" / "mic" / "probe.tsx").read_text()
+    for scenario in ('"opens"', '"deaf"', '"wedge"', '"run"'):
+        assert scenario in probe, f"the probe lost the {scenario} scenario"
+    assert "--use-fake-device-for-media-stream" in (REPO / "apps" / "app" / "eval" / "mic" / "run.mjs").read_text()
+
+
+def _gate():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("npm_audit_gate", REPO / "infra" / "ci" / "npm_audit_gate.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _report(**vulns) -> dict:
+    """A minimal `npm audit --json` shape: name → (severity, [GHSA ids], fixAvailable)."""
+    counts = {"info": 0, "low": 0, "moderate": 0, "high": 0, "critical": 0, "total": 0}
+    out = {}
+    for name, (sev, ids, fix) in vulns.items():
+        counts[sev] += 1
+        counts["total"] += 1
+        out[name] = {
+            "severity": sev,
+            "fixAvailable": fix,
+            "via": [{"url": f"https://github.com/advisories/{i}", "title": f"{name} does a bad thing"} for i in ids],
+        }
+    return {"metadata": {"vulnerabilities": counts}, "vulnerabilities": out}
+
+
+def test_the_npm_gate_fails_on_high_and_names_the_fix():
+    gate = _gate()
+    bad, stale, _ = gate.evaluate(_report(leftpad=("high", ["GHSA-aaaa-bbbb-cccc"], True)), set())
+    assert bad and "GHSA-aaaa-bbbb-cccc" in bad[0] and "npm audit fix" in bad[0]
+    bad, _, _ = gate.evaluate(_report(x=("critical", ["GHSA-1"], {"name": "big", "version": "9.0.0"})), set())
+    assert bad and "big@9.0.0 (semver-major)" in bad[0]
+    bad, _, _ = gate.evaluate(_report(x=("high", ["GHSA-2"], False)), set())
+    assert bad and "no fix yet" in bad[0]
+
+
+def test_the_npm_gate_lets_moderate_through_and_honours_the_ignore_list():
+    gate = _gate()
+    bad, stale, counts = gate.evaluate(_report(m=("moderate", ["GHSA-m"], True)), set())
+    assert bad == [] and counts["moderate"] == 1
+    bad, stale, _ = gate.evaluate(_report(h=("high", ["GHSA-h"], True)), {"GHSA-h"})
+    assert bad == [] and stale == []
+    # An ignore that no longer matches anything is reported, not kept quietly.
+    bad, stale, _ = gate.evaluate(_report(), {"GHSA-gone"})
+    assert bad == [] and stale == ["GHSA-gone"]
+
+
+def test_the_ignore_file_is_well_formed_and_every_entry_carries_a_reason():
+    import json
+
+    data = json.loads((REPO / "infra" / "ci" / "audit-ignore.json").read_text())
+    assert set(data) >= {"npm", "pip"}
+    for eco in ("npm", "pip"):
+        for k, reason in data[eco].items():
+            assert isinstance(reason, str) and len(reason) > 20, f"{eco}:{k} needs a real reason"
 
 
 def _run_install_deps(
@@ -280,8 +359,12 @@ def _run_install_deps(
     )
     stub.chmod(0o755)
 
-    requirements = REPO / "apps" / "server" / "requirements.txt"
-    digest = hashlib.sha256(requirements.read_bytes()).hexdigest()[:12]
+    server = REPO / "apps" / "server"
+    # The key is `cat requirements.txt requirements.lock.txt | shasum`: both files, in
+    # that order, so an edited pin without a regenerated lock still changes it.
+    digest = hashlib.sha256(
+        (server / "requirements.txt").read_bytes() + (server / "requirements.lock.txt").read_bytes()
+    ).hexdigest()[:12]
     built = time.time() - venv_age_days * 86400
     iso = datetime.fromtimestamp(built, timezone.utc).isocalendar()
     week = f"{iso[0]}W{iso[1]:02d}"  # matches `date -u +%GW%V` in the step
@@ -297,7 +380,7 @@ def _run_install_deps(
     os.utime(venv, (built, built))
 
     return subprocess.run(
-        ["bash", "-c", _step_running("server", "requirements.txt | cut")["run"]],
+        ["bash", "-c", _step_running("server", "requirements.lock.txt | shasum")["run"]],
         cwd=REPO / "apps" / "server",
         capture_output=True,
         text=True,

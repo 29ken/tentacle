@@ -126,6 +126,13 @@ in this job's HOME" line on an isolated runner cannot be read as "nothing carrie
    edit — so check its value in Settings rather than inferring it from this file, and
    never enable fork runs without doing the isolation below first. Note that *read*
    access is enough to fork a private repo; write access is not required.
+
+   **Ruled 2026-09-12 (audit b3#114): set it explicitly, do not rely on the default.**
+   Settings → Actions → General → Fork pull request workflows from outside
+   collaborators → **Require approval for all outside collaborators** — belt and
+   braces, so the boundary survives the repository ever going public or the default
+   ever changing. This is a click in GitHub settings, invisible from the tree; when
+   it has been done, record the date here: _set on: ________ by: ________._
 2. **CI refuses fork PRs itself** — the first step of the first job, before anything is
    checked out, failing rather than skipping (a skipped job reports success, and a
    green tick on code nobody ran is worse than a red one). Keep it, but know what it
