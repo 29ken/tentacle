@@ -44,7 +44,6 @@ const DICT: Record<string, string> = {
  "Board": "ボード",
  "Empty slot {n}": "空きスロット{n}",
  "Open sheet music for {title}": "{title}の楽譜を開く",
- "Remove {title}": "{title}を削除",
  "First bar of {title}": "{title}の最初の小節",
  "Last bar of {title}": "{title}の最後の小節",
  "Starting tempo for {title}": "{title}の開始テンポ",
