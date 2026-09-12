@@ -6,6 +6,7 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "{title}, {n} minutes": "{title}、{n}分",
  "Your practice hasn't uploaded yet — it will sync the next time you sign in.": "練習データはまだアップロードされていません — 次回サインイン時に同期されます。",
  "Practice happened on this device while no one was signed in:": "誰もサインインしていない間に、この端末で練習がありました：",
  "Practice time": "練習時間",
