@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { isFullPage, type PageCrop } from "../annot/exportPdf.ts";
+import { useBackButton } from "../../ui/hardwareBack.ts";
 
 /** A normalised crop rectangle, all in 0..1 of the page. The plan's own `PageCrop`. */
 export type CropRect = PageCrop;
@@ -43,6 +44,7 @@ export function CropEditor({
   onApply: (crop: CropRect | undefined) => void;
   onClose: () => void;
 }) {
+  useBackButton(onClose); // Android Back closes the editor, like its Cancel
   const [url, setUrl] = useState<string | null>(null);
   const [aspect, setAspect] = useState(3 / 4); // w/h, updated from the loaded image
   const [rect, setRect] = useState<CropRect>(() => (initial && !isFullPage(initial) ? { ...initial } : FULL));

@@ -143,6 +143,7 @@ import type { MarkSplice } from "../library/annot/markDoc.ts";
 import { pageAtPoint, type RenderGeometry } from "../library/layout/markRender.ts";
 import type { LayoutSnapshot } from "../library/annot/anchors.ts";
 import type { Anchor, Mark, StampSymbol } from "../library/annot/types.ts";
+import { useTf } from "../i18n.ts";
 
 interface Overlay {
   left: number;
@@ -667,6 +668,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   onRendered,
   onDerivedSize,
 }: ScoreViewProps, ref) {
+  const tf = useTf();
   // Content key (not array identity) so an inline `flaggedMeasures={[]}` from a
   // parent that re-renders every frame (e.g. during live play) doesn't reload OSMD.
   const flaggedKey = flaggedMeasures.join(",");
@@ -3458,7 +3460,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
               <div
                 key={o.measure}
                 className="score-flag"
-                title={`Measure ${o.measure} — flagged for review`}
+                title={tf("Measure {n} — flagged for review", { n: o.measure })}
                 style={{ left: o.left, top: o.top, width: o.width, height: o.height }}
               />
             ))}

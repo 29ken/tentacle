@@ -33,6 +33,7 @@ import {
   type Pos,
   type SheetToolId,
 } from "./sheetToolPos.ts";
+import { useTf } from "../../i18n.ts";
 
 export type { SheetToolId };
 
@@ -204,6 +205,7 @@ function ToolWindow({
   onClose: () => void;
   children: ReactNode;
 }) {
+  const tf = useTf();
   const ref = useRef<HTMLDivElement | null>(null);
   const posRef = useRef<Pos | null>(null);
   if (posRef.current === null) posRef.current = loadPos(id) ?? defaultPos(id, window.innerWidth);
@@ -284,7 +286,7 @@ function ToolWindow({
         </span>
         <span style={windowTitleStyle}>{title}</span>
         <button
-          aria-label={`Close ${title.toLowerCase()}`}
+          aria-label={tf("Close {tool}", { tool: title.toLowerCase() })}
           title="Close"
           style={windowCloseStyle}
           onClick={onClose}

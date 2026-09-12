@@ -2,6 +2,10 @@ import { useEffect, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { useMarksFullscreenReader } from "../state/useFullscreenReader.ts";
 import { SheetToolButtons, SheetToolWindows, useSheetTools } from "./reader/sheetTools.tsx";
+import { Capacitor } from "@capacitor/core";
+import { useBackButton } from "../ui/hardwareBack.ts";
+import { canFrameThirdParty } from "./frameSafety.ts";
+import { useTf } from "../i18n.ts";
 
 /**
  * An external score (an IMSLP scan) read INSIDE the app.
@@ -28,6 +32,7 @@ interface ExternalScoreViewProps {
 }
 
 export function ExternalScoreView({ url, title, source, onClose }: ExternalScoreViewProps) {
+  const tf = useTf();
   // Tell the app shell it is covered, so the studio's practice clock can follow
   // you in here — the bars it normally speaks through are all underneath us.
   useMarksFullscreenReader();
@@ -41,6 +46,13 @@ export function ExternalScoreView({ url, title, source, onClose }: ExternalScore
   // is cross-origin, so we can't reach into its history to go back a step.
   const [visit, setVisit] = useState(0);
   const label = source.toUpperCase();
+  // An Android WebView old enough to use the legacy bridge would hand this frame the
+  // app's native plugins (library/frameSafety.ts). Then there is no frame: a note and
+  // the page's address for the system browser, which has no bridge to hand over.
+  const safe = canFrameThirdParty(Capacitor.getPlatform(), navigator.userAgent);
+
+  // Android Back closes it, like Escape and the ✕ (ui/hardwareBack).
+  useBackButton(onClose);
 
   // Escape closes it, like every other full-screen surface in the app.
   useEffect(() => {
@@ -65,31 +77,44 @@ export function ExternalScoreView({ url, title, source, onClose }: ExternalScore
             setLoading(true);
             setVisit((v) => v + 1);
           }}
-          aria-label={`Back to the ${label} page`}
+          aria-label={tf("Back to the {source} page", { source: label })}
         >
           ↺
         </button>
       </div>
 
-      {loading && (
+      {!safe ? (
         <div className="omr-status" style={statusStyle}>
-          <span className="spinner" /> Loading {label}…
+          <p>{tf("This version of Android System WebView is too old to open {source} safely inside Tentacle.", { source: label })}</p>
+          <p>Update Android System WebView from the Play Store, or open the page in your browser:</p>
+          {/* An external host: Capacitor hands the navigation to the system browser. */}
+          <a className="primary" href={url} target="_blank" rel="noopener noreferrer">
+            Open in your browser
+          </a>
         </div>
-      )}
+      ) : (
+        <>
+          {loading && (
+            <div className="omr-status" style={statusStyle}>
+              <span className="spinner" /> Loading {label}…
+            </div>
+          )}
 
-      <iframe
-        key={visit}
-        src={url}
-        title={title}
-        style={frameStyle}
-        onLoad={() => setLoading(false)}
-        // A third-party page, given no more of the app than it needs to render itself.
-        // Note what is NOT here: `allow-popups`. A popup is a new window, and on iOS a new
-        // window is Safari — which is the one thing this screen exists to avoid. Downloads
-        // stay allowed so the scan itself can open in the frame.
-        sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
-        referrerPolicy="no-referrer-when-downgrade"
-      />
+          <iframe
+            key={visit}
+            src={url}
+            title={title}
+            style={frameStyle}
+            onLoad={() => setLoading(false)}
+            // A third-party page, given no more of the app than it needs to render itself.
+            // Note what is NOT here: `allow-popups`. A popup is a new window, and on iOS a new
+            // window is Safari — which is the one thing this screen exists to avoid. Downloads
+            // stay allowed so the scan itself can open in the frame.
+            sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
+            referrerPolicy="no-referrer-when-downgrade"
+          />
+        </>
+      )}
 
       {/* Outside the frame, so a cross-origin page can neither see them nor be covered by
           anything it could reach into. */}

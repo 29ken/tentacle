@@ -43,6 +43,15 @@ export type NormQuad = readonly [Pt, Pt, Pt, Pt];
 export interface ScanPageDraft {
   shot: CapturedShot;
   quad: NormQuad;
+  /**
+   * The spread split decided in the finishing stage, carried to Save so the saved
+   * PDF has the page count the preview showed: a fraction of the flattened width
+   * where the fold was found and accepted, `null` for "keep as one page" (no fold,
+   * or the split vetoed), and `undefined` for a page never shown the stage at all
+   * — Save then detects, as it always did. Preview and Save used to decide
+   * independently, at different scales, and could disagree (audit b1#20).
+   */
+  gutterFrac?: number | null;
 }
 
 export interface ScanSession {
@@ -126,6 +135,12 @@ export function removePage(s: ScanSession, index: number): ScanSession {
  * cost the user the first four. Re-cropping an existing page and discarding it removes
  * that page; a fresh unconmitted shot just disappears.
  */
+/** Stamp the draft with the split it was shown (see ScanPageDraft.gutterFrac). */
+export function decideDraft(s: ScanSession, gutterFrac: number | null | undefined): ScanSession {
+  if (!s.draft || gutterFrac === undefined) return s;
+  return { ...s, draft: { ...s.draft, gutterFrac } };
+}
+
 export function discardDraft(s: ScanSession): ScanSession {
   if (s.draft === null) return s;
   if (s.draftIndex === null) return { ...s, draft: null };
