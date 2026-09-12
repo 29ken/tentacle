@@ -15,6 +15,7 @@ rather than sharing note structs with other subsystems.
 from __future__ import annotations
 
 import json
+from typing import NamedTuple
 from dataclasses import asdict, dataclass, field
 
 
@@ -60,6 +61,16 @@ class ExpectedNote:
         return len(self.chord_hzs) >= 2
 
 
+class MaskedVoice(NamedTuple):
+    """An expected pitch with no evidence of its own: every partial it has sits under a
+    lower stop's coincident partial (octave, unison, twelfth), and nothing independent
+    stands above the noise. Distinct from ``None`` (looked for it, found nothing) — the
+    energy IS there, at ``shared_hz``; one microphone just cannot say whose it is. The
+    grader treats the pair as one event (see scoring.score_chord)."""
+
+    shared_hz: float
+
+
 @dataclass
 class PitchResult:
     """One graded pitch within a chord (double stop)."""
@@ -76,6 +87,14 @@ class PitchResult:
     played_name: str | None = None     # nearest note actually heard, e.g. "F4"
     played_hz: float | None = None
     played_cents: float | None = None  # signed cents of the played note vs played_name
+    # True when this voice could not be measured on its own — every partial it has
+    # coincides with a lower stop's (an octave, unison or twelfth) — and was graded as
+    # ONE EVENT with that stop: its reading is the lower voice's coincident partial, so
+    # an in-tune lower voice makes the pair in tune. One microphone cannot tell that
+    # pair from a lower voice played alone, and the grader gives the benefit of the
+    # doubt (Ken's ruling, audit b1#89) rather than mark a staple exercise "missing".
+    # Reports may say "assumed from the lower note"; the grade counts.
+    assumed: bool = False
 
 
 @dataclass

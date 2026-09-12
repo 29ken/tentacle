@@ -21,7 +21,7 @@ import librosa
 import numpy as np
 
 from ..media_guard import UnsafeMediaError
-from .contract import PitchPoint
+from .contract import PitchPoint, MaskedVoice
 from .pitch_detectors import active_floor, detect_f0
 
 # How often we measure pitch. 10 ms steps = 100 measurements per second.
@@ -77,6 +77,7 @@ OCTAVE_SEP_CENTS = 4         # floor for the octave-separation guard; the real g
                              # abstaining on detunes the spectrum could resolve
 GUARD_LOBE_BINS = 2.5        # FFT main-lobe width to exclude around a shared peak
 OCTAVE_MIN_REL = 0.1         # an upper octave must be >=10% of the shared peak
+
 CHORD_EDGE_TRIM = 0.15       # ignore attack/release edges of the chord window
 CHORD_EDGE_MAX_S = 0.05      # ...but trim at most this much (rolled chords speak low strings early)
 CHORD_PRESENCE_RATIO = 4.0   # a real partial must stand this far above the noise
@@ -717,8 +718,8 @@ class ChordAnalyzer:
         peak_hz, _ = self._refine_peak(spectrum, rough_hz, df, search_cents)
         return peak_hz if peak_hz is not None else rough_hz
 
-    def measure(self, start_ms: float, end_ms: float, target_hzs: list[float]) -> list[float | None]:
-        """Detected Hz (or None) for each expected pitch in this chord window.
+    def measure(self, start_ms: float, end_ms: float, target_hzs: list[float]) -> list["float | MaskedVoice | None"]:
+        """Detected Hz (or None, or a MaskedVoice) for each expected pitch in this chord window.
 
         Time-aware: a coarse spectrogram locates WHEN each expected pitch sounds
         (rolled string chords stagger onsets; low strings may speak only briefly),
@@ -779,7 +780,9 @@ class ChordAnalyzer:
             others = target_hzs[:i] + target_hzs[i + 1:]
             val = self._measure_one(spectrum, noise, f0, others, lower_funds)
             measured.append(val)
-            if val is not None:
+            # A masked voice adds no fundamental of its own — its partials are already
+            # the lower stop's — so it does not join the set later voices hide behind.
+            if val is not None and not isinstance(val, MaskedVoice):
                 lower_funds.append(val)
         return measured
 
@@ -943,12 +946,14 @@ class ChordAnalyzer:
         ):
             return peak_hz
         # No independent evidence of this voice — its energy is fully masked by the
-        # lower stop's coincident partial (an in-tune octave/unison/fifth, OR a voice
-        # that was never played). From one channel those are indistinguishable, so we
-        # ABSTAIN (None) rather than fall back to ``shared_hz`` and report it perfectly
-        # in tune. For a coaching tool an honest "can't assess this voice" beats a
-        # confident false "in tune" on a note that may not have been played.
-        return None
+        # lower stop's coincident partial (an in-tune octave/unison/twelfth, OR a voice
+        # that was never played). From one channel those are indistinguishable. This
+        # used to ABSTAIN (None), and the grader then marked the voice "missing" and
+        # named a phantom neighbour — so a perfectly in-tune octave, a staple of
+        # violin study, graded WORSE than one played 15 cents out (which the guard
+        # band could resolve). Ken ruled the pair one event: hand back the partial it
+        # hides under, flagged, and let the grader give the benefit of the doubt.
+        return MaskedVoice(shared_hz)
 
     def _local_floor(self, spectrum, f_hz, half_cents: float = 200.0) -> float:
         """Median spectral magnitude in a band around ``f_hz`` — the LOCAL background.

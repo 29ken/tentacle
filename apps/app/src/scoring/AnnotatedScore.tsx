@@ -476,11 +476,13 @@ function NoteDetailPopup({
           {res.chord_notes!.map((p, i) => (
             <span key={i} className={`chord-pitch grade-${p.grade}`}>
               {p.pitch_name}{" "}
-              {p.cents_off != null
-                ? `${p.cents_off > 0 ? "+" : ""}${Math.round(p.cents_off)}¢`
-                : p.played_name
-                  ? `played ${p.played_name}?`
-                  : "—"}
+              {p.assumed
+                ? "with the lower note"
+                : p.cents_off != null
+                  ? `${p.cents_off > 0 ? "+" : ""}${Math.round(p.cents_off)}¢`
+                  : p.played_name
+                    ? `played ${p.played_name}?`
+                    : "—"}
             </span>
           ))}
         </div>

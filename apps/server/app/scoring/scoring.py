@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from .contract import ExpectedNote, NoteResult, PerformanceReport, PitchPoint, PitchResult
+from .contract import ExpectedNote, MaskedVoice, NoteResult, PerformanceReport, PitchPoint, PitchResult
 
 if TYPE_CHECKING:
     from .audio_pipeline import ChordAnalyzer
@@ -1003,7 +1003,11 @@ def score_chord(
     # the pair is placed), and the pair's anchor DRIFT from concert pitch is graded
     # separately with a looser band. Off (e.g. with fixed-pitch accompaniment) or when
     # the lowest voice wasn't detected → strict absolute-ET grading, exactly as before.
-    det_bottom = snap_to_octave(measured[0], targets[0]) if measured and measured[0] is not None else None
+    det_bottom = (
+        snap_to_octave(measured[0], targets[0])
+        if measured and measured[0] is not None and not isinstance(measured[0], MaskedVoice)
+        else None
+    )
     use_just = just_double_stops and len(targets) > 1 and det_bottom is not None
     drift_bands = (bands[0] * DRIFT_BAND_MULT, bands[1] * DRIFT_BAND_MULT)
 
@@ -1025,6 +1029,14 @@ def score_chord(
                                        played_name=played_name, played_hz=played_hz,
                                        played_cents=played_cents))
             continue
+        # A voice with nothing of its own to measure — an octave, unison or twelfth
+        # above a stop whose partial it sits under — is graded as ONE EVENT with that
+        # stop: its reading is the coincident partial. Under just grading that is the
+        # exact interval (0¢) whenever the lower voice was found; under strict grading
+        # it carries the lower voice's drift. Flagged, so the report can say so.
+        assumed = isinstance(det, MaskedVoice)
+        if assumed:
+            det = det.shared_hz
         det = snap_to_octave(det, target_hz)
         if use_just and i == 0:
             # Anchor (lowest) voice: grade how far the pair sits from concert pitch
@@ -1043,7 +1055,8 @@ def score_chord(
             cents = cents_between(det, target_hz)
             grade = grade_cents(cents, target_hz, expressive, bands=bands)
         pitches.append(
-            PitchResult(name, round(target_hz, 2), round(det, 2), round(cents, 1), grade)
+            PitchResult(name, round(target_hz, 2), round(det, 2), round(cents, 1), grade,
+                        assumed=assumed)
         )
 
     overall_grade = max((p.grade for p in pitches), key=lambda g: _GRADE_RANK[g]) if pitches else "missing"

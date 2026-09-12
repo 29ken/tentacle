@@ -74,6 +74,16 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Octave / unison double stops graded as one event — IMAGE (branch `karaoke`).**
+      A chord voice with no partials of its own (an octave, unison or twelfth sitting
+      under the lower stop's partial) used to abstain and grade "missing" with a phantom
+      neighbour named; it now takes the coincident partial as its reading, flagged
+      `assumed: true` in `chord_notes`, so an in-tune lower voice makes the pair green.
+      Client (same PR) prints "with the lower note" for it. Deep reports on takes with
+      octave double stops will grade higher than before, on purpose. **Verify:** POST a
+      take with an in-tune octave double stop to `/v1/analyze` — the upper voice's
+      `chord_notes[1].grade` is `green` and `assumed` is `true`; a 40-cent-sharp one is
+      still `yellow`/`red` with `assumed` false.
 - [ ] **Library writes gated on consent — IMAGE (branch `library`).** `POST /library/import`,
       `PUT`/`DELETE /library/marks/doc`, `PUT /library/shelf`, `PUT`/`DELETE
       /library/scans/{id}` and `DELETE /library/imports/{id}` now depend on
