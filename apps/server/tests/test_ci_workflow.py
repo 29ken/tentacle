@@ -283,11 +283,15 @@ def test_a_pin_bump_runs_the_suite_that_checks_the_pin_against_the_stack(tmp_pat
 
 def test_the_container_image_is_built_on_server_prs_and_gates_the_merge():
     """The image used to be assembled for the first time at deploy (b3#142). Built on
-    every server PR now, for production's platform, from the lock — and it fails loudly
-    with the install command when the runner has no container runtime, rather than
-    skipping: a skipped build is the deploy-time surprise back again with a green tick."""
+    every server PR now, for production's platform, from the lock. It is held behind
+    the CI_CONTAINER_RUNTIME variable until the runtime is installed on the runner —
+    held is SKIPPED, and the CI summary warns on every server PR while it is — and once
+    the variable is set a missing runtime fails the job with the install command."""
     job = JOBS["image"]
-    assert job["if"] == "needs.changes.outputs.server == 'true'"
+    assert job["if"] == "needs.changes.outputs.server == 'true' && vars.CI_CONTAINER_RUNTIME == 'ready'"
+    gate = JOBS["ci"]["steps"][0]["run"]
+    assert "CI_CONTAINER_RUNTIME" in gate and '"$IMAGE" = "skipped"' in gate, "a held image must be named at the merge button"
+    assert JOBS["ci"]["steps"][0]["env"]["IMAGE"] == "${{ needs.image.result }}"
     run = _step_running("image", "docker build")["run"]
     assert "--platform linux/arm64" in run
     assert "requirements.lock.txt" in run and "pip" in run and "freeze" in run, "the image must install the lock"

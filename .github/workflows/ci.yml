@@ -573,12 +573,18 @@ jobs:
   # lock, with the catalog gate bypassed (the image is built, not shipped). Needs a
   # container runtime on the runner host: `brew install colima docker docker-buildx &&
   # colima start --arch aarch64 --cpu 2 --memory 4 && brew services start colima`
-  # (docs/self-hosted-runner.md). Fails loudly without one — a skipped build is the
-  # deploy-time surprise back again with a green tick on it.
+  # (docs/self-hosted-runner.md).
+  #
+  # Until that install, the job is held behind the CI_CONTAINER_RUNTIME repository
+  # variable rather than failing: the PR that introduced it could not itself go green,
+  # and neither could any server PR behind it, for want of a one-time install on one
+  # machine. Held is SKIPPED, not green — the check shows as skipped and the CI
+  # summary names the variable — and once the runtime is there (`gh variable set
+  # CI_CONTAINER_RUNTIME --body ready`) a missing runtime fails the job outright.
   image:
     name: Server — container image
     needs: changes
-    if: needs.changes.outputs.server == 'true'
+    if: needs.changes.outputs.server == 'true' && vars.CI_CONTAINER_RUNTIME == 'ready'
     runs-on: [self-hosted, macOS]
     timeout-minutes: 30
     steps:
@@ -658,6 +664,8 @@ jobs:
       - name: Verify no job failed
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          SERVER: ${{ needs.changes.outputs.server }}
+          IMAGE: ${{ needs.image.result }}
         run: |
           set -euo pipefail
           echo "Upstream job results: $RESULTS"
@@ -667,4 +675,9 @@ jobs:
               *) echo "::error::A required job reported '$r'." ; exit 1 ;;
             esac
           done
+          # A server PR whose image was not built is green with a hole in it: say so
+          # where the merge button is, every time, until the runtime is installed.
+          if [ "$SERVER" = "true" ] && [ "$IMAGE" = "skipped" ]; then
+            echo "::warning::server changed but the container image was NOT built: set the CI_CONTAINER_RUNTIME repository variable to 'ready' once a runtime is on the runner (docs/self-hosted-runner.md)."
+          fi
           echo "All jobs passed or were skipped as irrelevant."

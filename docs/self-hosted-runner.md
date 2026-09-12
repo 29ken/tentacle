@@ -66,15 +66,22 @@ recreates its `public` schema. Never point that DSN at anything real.
 
 `Server — container image` builds the production container on every server PR, for
 `linux/arm64`, from `requirements.lock.txt` (audit b3#142). It needs a container
-runtime on this Mac and fails with the exact command when there is none. One-time, as
-the runner's user:
+runtime on this Mac. Until one is installed the job is **held** — it shows as
+*skipped* on every server PR and the `CI` summary carries a warning naming this
+section — because the PR that introduced it could not go green without the install,
+and neither could any server PR behind it. One-time, as the runner's user:
 
 ```bash
 brew install colima docker docker-buildx
 colima start --arch aarch64 --cpu 2 --memory 4    # a VM; arm64 to match Fargate
 brew services start colima                         # so it survives a reboot
-docker info                                        # must succeed before re-running the job
+docker info                                        # must succeed before the next step
+gh variable set CI_CONTAINER_RUNTIME --body ready  # releases the hold; the job now RUNS
 ```
+
+From then on a missing runtime fails the job with the exact command, rather than
+skipping: a skipped build with the variable set would be the deploy-time surprise back
+again with a green tick on it.
 
 Colima rather than Docker Desktop because the runner is a background user account:
 Desktop wants a logged-in GUI session, Colima is a `brew services` daemon. The job
