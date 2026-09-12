@@ -24,6 +24,7 @@ import {
   type Tune,
 } from "./bowScore.ts";
 import { loadMicGain, saveMicGain } from "./micGain.ts";
+import { useTf } from "../i18n.ts";
 
 /**
  * Open-strings / bow-control warm-up — graded on-device. Each finished take is
@@ -135,6 +136,7 @@ export function BowCheck({
   preset,
 }: { onStarted?: () => void; preset?: BowPreset } = {}) {
   const samplesRef = useRef<Sample[]>([]);
+  const tf = useTf();
   // Streaming per-take state: the attack guard (break grading), the pitch-defect
   // reference, and the stroke segmenter (whose completed-stroke CVs accumulate for
   // the whole take, not just the rolling window). All reset on Start.
@@ -584,7 +586,7 @@ export function BowCheck({
                 lvl === 2 ? "accent" : lvl === 0 ? "mute" : "normal",
                 metro.beat === i ? "on" : "",
               ].join(" ")}
-              aria-label={`Beat ${i + 1}`}
+              aria-label={tf("Beat {n}", { n: i + 1 })}
               onClick={() => cycleAccent(i)}
             />
           ))}

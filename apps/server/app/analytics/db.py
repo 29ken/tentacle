@@ -47,26 +47,24 @@ def init_db(conn: db_pg.Conn) -> None:
         CREATE INDEX IF NOT EXISTS idx_events_server_ts ON events(server_ts);
         CREATE INDEX IF NOT EXISTS idx_events_user      ON events(user_id);
 
-        -- Query-side read-model: the first time each actor reached each event.
-        -- An actor is a signed-in user, with anonymous pre-signup events stitched
-        -- in via the session that later signed in; a session that never signs in
-        -- is its own actor. Funnels (api.FUNNELS) are computed over this.
-        -- refresh_event_firsts() is a full recompute — idempotent.
+        -- Query-side read-model: the first time each ACCOUNT reached each event.
+        -- Signed-in events only. It used to stitch anonymous pre-signup events to
+        -- the account that later signed in, keyed on a shared session id — but the
+        -- client re-mints the session id on every account switch, on purpose (a
+        -- shared iPad must never merge two children), so the stitch matched
+        -- nothing and the acquisition funnel could never pass its first stage.
+        -- Ken ruled (audit b3#90): measure ACTIVATION, from signup on, and drop the
+        -- stitch rather than build an explicit hand-over. Anonymous events stay in
+        -- `events`; they are simply not funnel actors. Funnels (api.FUNNELS) are
+        -- computed over this. refresh_event_firsts() is a full recompute.
+        -- Schema change → migrations/0015 drops and recreates it on a live DB.
         CREATE MATERIALIZED VIEW IF NOT EXISTS event_firsts AS
-            WITH session_owner AS (
-                SELECT session_id, MIN(user_id) AS user_id
-                FROM events
-                WHERE session_id IS NOT NULL AND user_id IS NOT NULL
-                GROUP BY session_id
-            )
             SELECT
-                COALESCE('u:' || COALESCE(e.user_id, su.user_id)::text,
-                         's:' || e.session_id) AS actor,
+                'u:' || e.user_id::text AS actor,
                 e.name,
                 MIN(e.server_ts) AS first_ts
             FROM events e
-            LEFT JOIN session_owner su ON su.session_id = e.session_id
-            WHERE e.user_id IS NOT NULL OR e.session_id IS NOT NULL
+            WHERE e.user_id IS NOT NULL
             GROUP BY 1, 2
         """
     )

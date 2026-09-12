@@ -59,8 +59,14 @@ EVENT_NAMES: frozenset[str] = frozenset(
 # read-model (see db.init_db). An actor advances to stage k only if it reached
 # every earlier stage first (non-decreasing first-seen times).
 FUNNELS: dict[str, tuple[str, ...]] = {
-    # #22 — acquisition → activation, over the events wired in the onboarding flow.
-    "onboarding": ("app_open", "signup", "onboarding_completed"),
+    # Activation, from signup on: does an account that signs up finish onboarding,
+    # and does it go on to complete a practice? It used to start at app_open — an
+    # acquisition funnel — but anonymous app-opens could never be joined to the
+    # account they became (see db.init_db's event_firsts), so stage 1 was always
+    # 100% of the world and stage 2 always 0%. Ken ruled to measure what can be
+    # measured (audit b3#90). practice_completed is emitted at four client sites;
+    # practice_started at one, which is why it is not the stage here.
+    "onboarding": ("signup", "onboarding_completed", "practice_completed"),
 }
 
 MAX_BATCH = 100  # events per request
