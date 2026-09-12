@@ -996,17 +996,27 @@ describe("refineQuad — cost", () => {
   it("costs a small fraction of a frame at 12MP and is trivial at preview size", () => {
     const big = projectPage(ADVERSARY_POSE, CAP_W, CAP_H, 0.85 * CAP_H);
     const bigImg = render({ width: CAP_W, height: CAP_H, quad: big, desk: 78, paper: 226, seed: 8 });
-    let t0 = performance.now();
-    refineQuad(bigImg, big);
-    const bigMs = performance.now() - t0;
-
     const smallW = 256;
     const smallH = 341;
     const small = projectPage(ADVERSARY_POSE, smallW, smallH, 0.85 * smallH);
     const smallImg = render({ width: smallW, height: smallH, quad: small, desk: 78, paper: 226, seed: 8 });
-    t0 = performance.now();
-    for (let i = 0; i < 20; i++) refineQuad(smallImg, small);
-    const smallMs = (performance.now() - t0) / 20;
+
+    // The cost is the BEST of several trials, not one reading. Another job's load on the
+    // self-hosted runner only ever adds time, and it does so unevenly: the 256px refine is
+    // ~0.6ms on an idle machine and was measured at 12.1ms once, against this 12ms ceiling,
+    // with three PRs sharing the box. One noisy trial cannot fail this; the regression it
+    // exists to catch — a sample budget raised by an order of magnitude — shows in every trial.
+    const best = (run: () => void, reps: number, trials: number): number => {
+      let min = Infinity;
+      for (let t = 0; t < trials; t++) {
+        const t0 = performance.now();
+        for (let i = 0; i < reps; i++) run();
+        min = Math.min(min, (performance.now() - t0) / reps);
+      }
+      return min;
+    };
+    const bigMs = best(() => refineQuad(bigImg, big), 1, 5);
+    const smallMs = best(() => refineQuad(smallImg, small), 20, 5);
 
     // Loose enough not to flake on a loaded CI box, tight enough to catch someone raising a
     // sample count by an order of magnitude and quietly costing the live preview its budget.
