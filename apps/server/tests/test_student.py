@@ -1688,3 +1688,31 @@ def test_an_engine_failure_does_not_destroy_the_practice_record(client, monkeypa
     sessions = client.get("/student/sessions", headers=auth).json()["sessions"]
     assert len(sessions) == 1
     assert sessions[0]["duration_minutes"] == 25.0
+
+
+def test_the_behavior_recompute_says_how_long_it_took(client, caplog, monkeypatch):
+    """The recompute walks the whole session log on every ingest and nothing bounds
+    it — Ken's ruling was to leave that and WATCH it (audit b3#59). So every run logs
+    sessions walked and milliseconds, and one over budget is a warning: the signal to
+    make it incremental, arriving before the account that needs it does."""
+    import logging
+
+    from app.student import service as svc
+
+    auth = register(client)
+    with caplog.at_level(logging.INFO, logger="tentacle"):
+        assert client.post("/student/sessions", json=session_body(), headers=auth).status_code == 201
+    lines = [r for r in caplog.records if "student behavior recompute" in r.getMessage()]
+    assert lines, "no timing line — the cliff would arrive unannounced"
+    assert lines[-1].levelno == logging.INFO
+    assert "sessions=1" in lines[-1].getMessage() and "ms" in lines[-1].getMessage()
+
+    # Over budget → a warning, worded as the instruction it is.
+    monkeypatch.setattr(svc, "RECOMPUTE_WARN_MS", 0.0)
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="tentacle"):
+        assert client.post("/student/sessions", json=session_body(), headers=auth).status_code == 201
+    lines = [r for r in caplog.records if "student behavior recompute" in r.getMessage()]
+    assert lines and lines[-1].levelno == logging.WARNING
+    assert "make this incremental" in lines[-1].getMessage()
+    assert "sessions=2" in lines[-1].getMessage()
