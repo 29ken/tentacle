@@ -229,7 +229,7 @@ def test_submit_then_poll_returns_transcript_and_summary(client, monkeypatch):
     seen_summary_langs: list = []
     seen_app_langs: list = []
 
-    def fake_transcribe(data, name, on_progress=None, languages=None):
+    def fake_transcribe(data, name, on_progress=None, languages=None, job_id=None):
         seen_languages.append(languages)
         return fake_tr
 
@@ -270,7 +270,7 @@ def test_pipeline_prefers_provider_audio_duration(client, monkeypatch):
                     languages=["en"], provider="gladia@v2",
                     duration_s=600.0)  # ten minutes of audio, speech ends at 3s
     monkeypatch.setattr(lessons_api, "transcribe",
-                        lambda data, name, on_progress=None, languages=None: tr)
+                        lambda data, name, on_progress=None, languages=None, job_id=None: tr)
     monkeypatch.setattr(lessons_api, "correct_and_summarize",
                         lambda t, output_languages=None, summary_lang=None: LessonSummary(corrected_transcript="hi", headline="h"))
     r = client.post("/lessons/process", headers=AUTH,
@@ -473,7 +473,7 @@ def test_a_cleanup_the_provider_refuses_is_said_out_loud(monkeypatch, caplog):
 def test_submit_without_languages_passes_none_for_auto(client, monkeypatch):
     seen: list = []
 
-    def fake_transcribe(data, name, on_progress=None, languages=None):
+    def fake_transcribe(data, name, on_progress=None, languages=None, job_id=None):
         seen.append(languages)
         return Transcript(text="hi", segments=[], languages=["en"], provider="gladia@v2")
 
@@ -491,7 +491,7 @@ def test_submit_without_languages_passes_none_for_auto(client, monkeypatch):
 
 
 def test_job_reports_unconfigured_provider_as_error_kind(client, monkeypatch):
-    def boom(data, name, on_progress=None, languages=None):
+    def boom(data, name, on_progress=None, languages=None, job_id=None):
         raise TranscriptionUnavailable("set GLADIA_API_KEY")
     monkeypatch.setattr(lessons_api, "transcribe", boom)
 
@@ -509,7 +509,7 @@ def test_an_unexpected_failure_does_not_echo_its_exception_text(client, monkeypa
     connection error raised from the progress callback while Aurora is paused or
     scaling names the database host, its private IP and its port — and Job.public()
     hands `error` back to the client verbatim."""
-    def boom(data, name, on_progress=None, languages=None):
+    def boom(data, name, on_progress=None, languages=None, job_id=None):
         raise RuntimeError(
             'connection failed: host "tentacle.cluster-cxy.eu-west-2.rds.amazonaws.com" '
             "(10.0.3.17), port 5432 failed"
@@ -1185,3 +1185,132 @@ def test_expired_transcripts_are_dropped_without_waiting_for_a_restart(client):
         conn.close()
     assert row is not None, "the row itself stays — it is the cost record"
     assert row["result"] is None, "an expired transcript must not survive"
+
+
+# --- the provider ledger: nothing survives a dead process -----------------------------
+
+
+@pytest.fixture()
+def lessons_db(pg_db, monkeypatch):
+    """A real lessons store, without the API client (these drive transcribe directly)."""
+    monkeypatch.setenv("TENTACLE_LESSONS_DB", pg_db)
+    return pg_db
+
+
+def test_a_finished_lesson_leaves_nothing_in_the_ledger(monkeypatch, lessons_db):
+    """The ordinary path: both objects are recorded while they exist at the
+    provider and struck the moment their DELETE is confirmed."""
+    from app.lessons import retention
+
+    _RecordingGladia.deleted = []
+    monkeypatch.setenv("GLADIA_API_KEY", "k")
+    seen: list[list[str]] = []
+    real_forget = transcribe_mod._forget
+
+    def spying_forget(client, headers, url):
+        # By the time the first DELETE goes out, both objects must be on the books —
+        # that is the whole promise: written before use, not after.
+        seen.append(sorted(u for u, _j, _t in retention.outstanding()))
+        return real_forget(client, headers, url)
+
+    monkeypatch.setattr(transcribe_mod, "_forget", spying_forget)
+    monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: _RecordingGladia())
+    assert transcribe_mod.transcribe(b"x", "l.m4a", job_id="job-7").text == "hi"
+
+    assert seen[0] == [
+        "https://api.gladia.io/file/aud-1",
+        "https://api.gladia.io/v2/pre-recorded/j-1",
+    ], "both provider objects must be in the ledger before cleanup starts"
+    assert retention.outstanding() == [], "a confirmed DELETE strikes the entry"
+
+
+def test_the_sweep_goes_back_for_what_a_dead_process_left(monkeypatch, lessons_db):
+    """A Spot reclaim kills the task mid-poll: the finally never runs, and before
+    the ledger nothing could ever name the copy left at Gladia. Now the next boot
+    (or the next job) deletes it."""
+    from app.lessons import jobs, retention
+
+    _RecordingGladia.deleted = []
+    monkeypatch.setenv("GLADIA_API_KEY", "k")
+    monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: _RecordingGladia())
+    # The process dies before cleanup: model it as the cleanup simply not happening.
+    monkeypatch.setattr(transcribe_mod, "_forget", lambda *a, **k: False)
+    assert transcribe_mod.transcribe(b"x", "l.m4a", job_id="job-9").text == "hi"
+    left = retention.outstanding()
+    assert [u for u, _j, _t in left] == [
+        "https://api.gladia.io/file/aud-1",
+        "https://api.gladia.io/v2/pre-recorded/j-1",
+    ]
+    assert {j for _u, j, _t in left} == {"job-9"}
+    assert _RecordingGladia.deleted == [], "nothing was deleted — the process was gone"
+
+    # A new process boots. reclaim_orphans is what main.py runs; it sweeps.
+    monkeypatch.undo()  # restore the real _forget
+    monkeypatch.setenv("TENTACLE_LESSONS_DB", lessons_db)
+    monkeypatch.setenv("GLADIA_API_KEY", "k")
+    monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: _RecordingGladia())
+    jobs.reclaim_orphans()
+    assert sorted(_RecordingGladia.deleted) == [
+        "https://api.gladia.io/file/aud-1",
+        "https://api.gladia.io/v2/pre-recorded/j-1",
+    ]
+    assert retention.outstanding() == []
+
+
+def test_a_refused_delete_stays_on_the_books(monkeypatch, lessons_db):
+    """The provider answering 5xx to a DELETE used to be one warning line and then
+    silence. Now the object stays recorded and the next sweep tries again."""
+    from app.lessons import retention
+
+    class Refusing(_RecordingGladia):
+        def delete(self, url, headers=None, timeout=None):
+            type(self).deleted.append(url)
+            return _FakeResponse(503, {})
+
+    Refusing.deleted = []
+    monkeypatch.setenv("GLADIA_API_KEY", "k")
+    monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: Refusing())
+    assert transcribe_mod.transcribe(b"x", "l.m4a").text == "hi"
+    assert len(retention.outstanding()) == 2, "refused → still at the provider → still recorded"
+
+    # The provider recovers; the sweep clears them. A 404 counts as gone too.
+    class Gone(_RecordingGladia):
+        def delete(self, url, headers=None, timeout=None):
+            return _FakeResponse(404, {})
+
+    monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: Gone())
+    assert transcribe_mod.sweep_provider_leftovers() == 2
+    assert retention.outstanding() == []
+
+
+def test_the_sweep_needs_a_key_and_says_so(monkeypatch, lessons_db, caplog):
+    from app.lessons import retention
+
+    retention.remember("https://api.gladia.io/file/aud-x", "job-x")
+    monkeypatch.delenv("GLADIA_API_KEY", raising=False)
+    with caplog.at_level(logging.WARNING, logger="tentacle"):
+        assert transcribe_mod.sweep_provider_leftovers() == 0
+    assert "no GLADIA_API_KEY" in caplog.text
+    assert len(retention.outstanding()) == 1, "left for a process that has a key"
+
+
+def test_bookkeeping_failure_does_not_fail_the_lesson(monkeypatch, caplog):
+    """No lessons DB at all (a dev box): the lesson still transcribes, and the
+    ledger is simply not kept — the pre-existing situation, logged, not a crash."""
+    from app.lessons import retention
+
+    monkeypatch.delenv("TENTACLE_LESSONS_DB", raising=False)
+    _RecordingGladia.deleted = []
+    monkeypatch.setenv("GLADIA_API_KEY", "k")
+    monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: _RecordingGladia())
+    # And a ledger that raises on write behaves the same way.
+    monkeypatch.setattr(retention.ldb, "configured", lambda: True)
+
+    def boom(*a, **k):
+        raise RuntimeError("ledger down")
+
+    monkeypatch.setattr(retention.ldb, "connect", boom)
+    with caplog.at_level(logging.WARNING, logger="tentacle"):
+        assert transcribe_mod.transcribe(b"x", "l.m4a").text == "hi"
+    assert "could not record a provider object" in caplog.text
+    assert len(_RecordingGladia.deleted) == 2, "cleanup still ran"

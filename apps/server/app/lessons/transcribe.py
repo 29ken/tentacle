@@ -34,6 +34,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from ..llm import AllProvidersFailed, Attempt, Result, call_llm, describe_cause
+from . import retention
 from .glossary import STRING_TERMS
 from .model import Transcript, TranscriptSegment
 
@@ -61,7 +62,8 @@ class TranscriptionError(RuntimeError):
     """The provider rejected the audio or failed."""
 
 
-def transcribe(audio: bytes, filename: str, on_progress=None, languages=None) -> Transcript:
+def transcribe(audio: bytes, filename: str, on_progress=None, languages=None,
+               job_id: str | None = None) -> Transcript:
     """Transcribe lesson audio via the configured provider.
 
     ``on_progress`` (optional) is called with a 0.0–1.0 fraction of estimated
@@ -73,7 +75,7 @@ def transcribe(audio: bytes, filename: str, on_progress=None, languages=None) ->
         raise TranscriptionUnavailable(f"unknown transcriber: {provider!r}")
 
     def run() -> Result:
-        tr = _gladia_transcribe(audio, filename, on_progress, languages)
+        tr = _gladia_transcribe(audio, filename, on_progress, languages, job_id)
         # Gladia bills per audio-hour, not tokens → log the seconds as the cost driver.
         return Result(value=tr, cost_units=tr.duration_s)
 
@@ -126,7 +128,7 @@ def _host_of(url) -> str:
         return "?"
 
 
-def _forget(client: httpx.Client, headers: dict, url) -> None:
+def _forget(client: httpx.Client, headers: dict, url) -> bool:
     """Best-effort DELETE of something we put in the Gladia account.
 
     Erasure is the reason this exists. A lesson recording and its transcript are
@@ -145,26 +147,67 @@ def _forget(client: httpx.Client, headers: dict, url) -> None:
     recording at the provider, and a promise nobody can check is not one. One
     warning line is the difference between an unverifiable claim and an observable
     one; it is the only signal there will ever be.
+
+    Returns whether the provider no longer holds it — a 2xx, or a 404 (already
+    gone) — so the caller can strike it from the ledger. False means it is still
+    there and the sweep should come back for it.
     """
     if not url:
-        return
+        return True
     log = logging.getLogger("tentacle")
     try:
         if not _is_provider_url(url):
             log.warning(
                 "lesson cleanup refused a url that is not the provider's (host=%s) — "
                 "the recording is still there", _host_of(url))
-            return
+            return False
         r = client.delete(url, headers=headers, timeout=_CLEANUP_TIMEOUT_S)
+        if r.status_code == 404:
+            return True
         if r.status_code >= 400:
             log.warning(
                 "lesson cleanup was refused by the provider (HTTP %s) — the recording "
                 "is still there", r.status_code)
+            return False
+        return True
     except Exception as e:  # noqa: BLE001 - cleanup must never fail the transcription
         log.warning("lesson cleanup did not reach the provider: %s", describe_cause(e))
+        return False
 
 
-def _gladia_transcribe(audio: bytes, filename: str, on_progress=None, languages=None) -> Transcript:
+def sweep_provider_leftovers() -> int:
+    """Go back for whatever the ledger says is still at the provider.
+
+    A lesson that was mid-poll when the process died left two objects behind and
+    no thread to clean them up; a DELETE the provider refused left one. Both are in
+    ``provider_objects``. Runs at boot and on every new job. Returns how many were
+    confirmed gone — worth logging, because a nonzero count is a copy that outlived
+    its lesson and would have outlived it for ever before this existed.
+
+    Without an API key nothing can be deleted, so nothing is attempted and the
+    ledger is left intact for a process that has one.
+    """
+    left = retention.outstanding()
+    if not left:
+        return 0
+    key = os.environ.get("GLADIA_API_KEY", "").strip()
+    if not key:
+        logging.getLogger("tentacle").warning(
+            "%d provider object(s) are recorded as still at Gladia and there is no "
+            "GLADIA_API_KEY to delete them with", len(left))
+        return 0
+    headers = {"x-gladia-key": key}
+    gone = 0
+    with httpx.Client(timeout=_CLEANUP_TIMEOUT_S) as client:
+        for url, _job_id, _at in left:
+            if _forget(client, headers, url):
+                retention.release(url)
+                gone += 1
+    return gone
+
+
+def _gladia_transcribe(audio: bytes, filename: str, on_progress=None, languages=None,
+                       job_id: str | None = None) -> Transcript:
     key = os.environ.get("GLADIA_API_KEY", "").strip()
     if not key:
         raise TranscriptionUnavailable(
@@ -181,6 +224,9 @@ def _gladia_transcribe(audio: bytes, filename: str, on_progress=None, languages=
             audio_url = up.json().get("audio_url")
             if not audio_url:
                 raise TranscriptionError("upload returned no audio_url")
+            # Written down BEFORE it is used: from here on a dead process would
+            # otherwise leave a recording at the provider that nothing could name.
+            retention.remember(audio_url, job_id)
 
             # 2) request transcription. language_config is the CURRENT v2 schema —
             #    the legacy top-level detect_language/enable_code_switching flags
@@ -226,6 +272,7 @@ def _gladia_transcribe(audio: bytes, filename: str, on_progress=None, languages=
                             "(host=%s) — polling by id instead", _host_of(result_url))
                     result_url = (f"{GLADIA_BASE}/pre-recorded/"
                                   f"{quote(str(started_body.get('id') or ''), safe='')}")
+                retention.remember(result_url, job_id)
 
                 # 3) poll until done (Gladia processes asynchronously). Report an
                 #    eased fraction as we wait — Gladia gives no true percentage, so
@@ -254,8 +301,10 @@ def _gladia_transcribe(audio: bytes, filename: str, on_progress=None, languages=
                 # uploaded media. Both, because the upload survives the job that
                 # consumed it and a transcription id we no longer hold cannot be
                 # asked for later: this call is the only chance either gets.
-                _forget(client, headers, result_url)
-                _forget(client, headers, audio_url)
+                if _forget(client, headers, result_url):
+                    retention.release(result_url)
+                if _forget(client, headers, audio_url):
+                    retention.release(audio_url)
     except httpx.HTTPError as e:  # network / non-2xx
         raise TranscriptionError(f"transcription provider error: {describe_cause(e)}") from e
 

@@ -138,6 +138,10 @@ def create(user_id: int | None = None) -> Job:
         conn.commit()  # close() rolls back anything uncommitted (db_pg)
     finally:
         conn.close()
+    # Same reasoning for the provider's leftovers: boot is far too rare to be the
+    # only time anyone goes back for them. One indexed SELECT when the ledger is
+    # empty, which is nearly always.
+    _sweep_provider()
     return job
 
 
@@ -337,6 +341,24 @@ def reclaim_orphans() -> int:
         # purge_expired_results — because boot is far too rare on its own.
         purge_expired_results(conn)
         conn.commit()
-        return len(rows)
     finally:
         conn.close()
+    # Whatever those interrupted jobs left at the provider is in the ledger; go back
+    # for it now, while the boot is the one moment we know no lesson is mid-flight.
+    _sweep_provider()
+    return len(rows)
+
+
+def _sweep_provider() -> None:
+    """Delete the provider's leftover copies (see retention.py). Never raises: a
+    provider outage must not stop the server booting or a lesson being created."""
+    from . import transcribe  # lazy — transcribe imports nothing of ours at import time
+
+    try:
+        gone = transcribe.sweep_provider_leftovers()
+        if gone:
+            logging.getLogger("tentacle").warning(
+                "retracted %d recording/transcript object(s) a previous process left at "
+                "the transcription provider", gone)
+    except Exception as e:  # noqa: BLE001
+        logging.getLogger("tentacle").warning("provider sweep did not run: %s", e)
