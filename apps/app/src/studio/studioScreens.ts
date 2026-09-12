@@ -139,7 +139,13 @@ const SCREENS = {
   metronome: practice(true),
   notifications: away,
   scales: practice(false),
-  play: practice(false),
+  // The mic is held here: PerformStage — the full-screen sheet you play from — is
+  // on this screen, and BETWEEN graded takes nothing else is listening. Practising a
+  // phrase from the sheet then counted only the seconds spent touching the glass,
+  // and the break takeover landed on people mid-phrase (audit b1#43). The monitor
+  // stands itself down for the take's own mic (useMicOwners), so this costs the
+  // run nothing and gives the practice in between its minutes.
+  play: practice(true),
   settings: away,
   soundcheck: practice(false),
   bowcheck: practice(false),

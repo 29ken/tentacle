@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { PauseIcon } from "../ui/icons.tsx";
 import { useStudioSession } from "../state/useStudioSession.ts";
 import { formatDuration, todayMs } from "../state/studioTime.ts";
+import { useTf } from "../i18n.ts";
 
 /**
  * The practice clock, said quietly on the screens you actually play on.
@@ -37,6 +38,7 @@ import { formatDuration, todayMs } from "../state/studioTime.ts";
 const ANNOUNCE_MS = 6_000;
 
 export function StudioTimePill({ show, onReturn }: { show: boolean; onReturn: () => void }) {
+  const tf = useTf();
   const active = useStudioSession((s) => s.session !== null);
   const onBreak = useStudioSession((s) => s.onBreak);
   // Quiet past the billing grace: not a break, but not counting either.
@@ -71,7 +73,11 @@ export function StudioTimePill({ show, onReturn }: { show: boolean; onReturn: ()
       onClick={onReturn}
       /* The whole sentence lives here, so a screen reader gets the state and the
          number whether or not the label happens to be showing. */
-      aria-label={`${counting ? "Practice clock running" : "Practice clock paused"} — practised today ${clock}. Back to your studio.`}
+      aria-label={
+        counting
+          ? tf("Practice clock running — practised today {time}. Back to your studio.", { time: clock })
+          : tf("Practice clock paused — practised today {time}. Back to your studio.", { time: clock })
+      }
     >
       <span className="studio-pill-mark" aria-hidden="true">
         {counting ? <span className="studio-pill-dot" /> : <PauseIcon />}
