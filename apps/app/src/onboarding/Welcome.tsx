@@ -685,7 +685,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                   <span className="hint-inline" style={{ display: "block", marginBottom: 6 }}>
                     I'm signing up as a…
                   </span>
-                  <div className="segmented" role="tablist" aria-label="Account type">
+                  <div className="segmented" role="group" aria-label="Account type">
                     {(
                       [
                         ["student", "Student"],
@@ -695,8 +695,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                       <button
                         key={id}
                         type="button"
-                        role="tab"
-                        aria-selected={role === id}
+                        aria-pressed={role === id}
                         className={["segment", role === id ? "segment-active" : ""].join(" ")}
                         onClick={() => {
                           setRole(id);
