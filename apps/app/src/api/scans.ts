@@ -1,5 +1,6 @@
 import { Capacitor } from "@capacitor/core";
 import { Directory, Filesystem } from "@capacitor/filesystem";
+import { noteLibraryPush } from "../library/syncHold.ts";
 import { apiBaseUrl, authToken } from "./client.ts";
 
 /**
@@ -79,6 +80,7 @@ export async function uploadScan(scanId: string, bytes: Uint8Array): Promise<Upl
       // to ArrayBufferLike is not a valid BodyInit.
       body: new Uint8Array(bytes),
     });
+    noteLibraryPush(res);
     if (res.ok) return "ok";
     if (res.status === 503) return "unavailable";
     if (res.status === 413) {
@@ -102,6 +104,7 @@ export async function deleteScan(scanId: string): Promise<boolean> {
       method: "DELETE",
       headers: { Authorization: `Bearer ${token}` },
     });
+    noteLibraryPush(res);
     return res.ok;
   } catch {
     return false;

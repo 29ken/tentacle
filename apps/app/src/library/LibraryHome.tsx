@@ -6,6 +6,7 @@ import { useLibraryDocs, type LibraryDoc } from "./useLibraryDocs.ts";
 import { captureFile } from "./importCapture.ts";
 import { askSheetName, defaultSheetName } from "./nameOnSave.ts";
 import { ROOT_TARGET } from "./dragToFolder.ts";
+import { libraryHoldCopy, useLibraryHold } from "./syncHold.ts";
 import { coverSourceFor } from "./covers.ts";
 import { PageCover } from "./PageCover.tsx";
 import { liveParentId } from "./folderNest.ts";
@@ -101,6 +102,7 @@ type GridItem =
  * bulkActions.ts for what each action does).
  */
 export function LibraryHome({ onPractice }: LibraryHomeProps) {
+  const hold = useLibraryHold();
   const { docs, loading, refresh } = useLibraryDocs();
   const folders = useLibraryFolders((s) => s.folders);
   const membership = useLibraryFolders((s) => s.membership);
@@ -548,6 +550,14 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
                 ? "No saved music yet"
                 : `${docs.length} item${docs.length === 1 ? "" : "s"}${folders.length ? ` · ${folders.length} folder${folders.length === 1 ? "" : "s"}` : ""}`}
           </div>
+          {/* The server is refusing this account's library writes until consent lands
+              (see syncHold.ts). Everything on the device keeps working; say why it
+              isn't backing up rather than let the sync fail quietly forever. */}
+          {hold && (
+            <div className="hint library-hold" role="status">
+              {libraryHoldCopy(hold)}
+            </div>
+          )}
         </div>
         {/* "Select" sits to the LEFT of the layout toggle, and in select mode becomes the
             select-all / Done pair — the toggle keeps its place either way. */}

@@ -31,7 +31,14 @@ from ..scoring.score_pipeline import (
     solo_part_index,
 )
 from .. import db_pg, ratelimit, scorefile
-from ..community.api import current_user  # imports are owner-scoped; community owns auth
+# Reads stay on `current_user`; every WRITE below is on `classroom_user`. A library
+# is a child's own sheet music, scans and annotations — the medium their class
+# work arrives in and is done on — so it is gated the way the student model is:
+# a parent's consent OR a school's (COPPA 312.5(c)). Nothing here is published;
+# the social surfaces keep the stricter `consented_user`. Before this, these
+# writes had no consent gate at all and an under-13 awaiting a parent was
+# uploading to the server on day one.
+from ..community.api import classroom_user, current_user  # community owns auth
 from . import catalog, difficulty, marksdb, scanstore, shelfdb, userdb
 from .convert import to_musicxml
 from .providers import REGISTRY, get_provider
@@ -384,7 +391,7 @@ def import_score(
     title: str | None = Form(None),
     composer: str | None = Form(None),
     instrument: str | None = Form(None),
-    user=Depends(current_user),
+    user=Depends(classroom_user),
 ) -> LibraryScore:
     """Store an uploaded MusicXML/.mxl as a library score owned by this user."""
     if not userdb.configured():
@@ -491,7 +498,7 @@ def list_imports(user=Depends(current_user)) -> list[LibraryScore]:
 
 
 @router.delete("/imports/{ext_id}")
-def delete_import(ext_id: str, user=Depends(current_user)) -> dict:
+def delete_import(ext_id: str, user=Depends(classroom_user)) -> dict:
     """Delete one of your own imports. Scoped by user_id in the WHERE clause, so
     knowing someone else's id doesn't let you delete their score — only read it."""
     if not userdb.configured():
@@ -628,7 +635,7 @@ def get_marks(score_id: str = Query(...), user=Depends(current_user)) -> MarkDoc
 
 
 @router.put("/marks/doc", response_model=MarkDocOut)
-def put_marks(body: MarkDocIn, user=Depends(current_user)) -> MarkDocOut:
+def put_marks(body: MarkDocIn, user=Depends(classroom_user)) -> MarkDocOut:
     """Store this account's merged marks for one score.
 
     Guarded on the document the caller last SAW, not on how many edits it has made.
@@ -722,7 +729,7 @@ def put_marks(body: MarkDocIn, user=Depends(current_user)) -> MarkDocOut:
 
 
 @router.delete("/marks/doc")
-def delete_marks(score_id: str = Query(...), user=Depends(current_user)) -> dict:
+def delete_marks(score_id: str = Query(...), user=Depends(classroom_user)) -> dict:
     """Drop this account's marks for one score. Scoped by user_id in the WHERE."""
     sid = _clean_score_id(score_id)
     if not marksdb.configured():
@@ -781,7 +788,7 @@ def get_shelf(user=Depends(current_user)) -> ShelfDocOut | None:
 
 
 @router.put("/shelf", response_model=ShelfDocOut)
-def put_shelf(body: ShelfDocIn, user=Depends(current_user)) -> ShelfDocOut:
+def put_shelf(body: ShelfDocIn, user=Depends(classroom_user)) -> ShelfDocOut:
     """Store this account's merged shelf.
 
     Guarded by `rev`, STRICTLY: a write is applied only when it is ahead of what is
@@ -937,7 +944,7 @@ async def _read_capped(request: Request, cap: int) -> bytearray:
 
 
 @router.put("/scans/{scan_id}")
-async def put_scan(scan_id: str, request: Request, user=Depends(current_user)) -> dict:
+async def put_scan(scan_id: str, request: Request, user=Depends(classroom_user)) -> dict:
     """Store this account's copy of one scan's PDF bytes.
 
     The body is the raw PDF, not multipart: the client already holds the file as bytes and
@@ -1073,7 +1080,7 @@ def get_scan(scan_id: str, user=Depends(current_user)) -> Response:
 
 
 @router.delete("/scans/{scan_id}")
-def delete_scan(scan_id: str, user=Depends(current_user)) -> dict:
+def delete_scan(scan_id: str, user=Depends(classroom_user)) -> dict:
     """Drop this account's stored copy. The file on whichever device holds it is
     untouched — this only withdraws it from the account."""
     sid = _clean_scan_id(scan_id)

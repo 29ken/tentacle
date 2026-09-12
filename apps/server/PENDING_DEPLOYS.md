@@ -74,6 +74,16 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Library writes gated on consent — IMAGE (branch `library`).** `POST /library/import`,
+      `PUT`/`DELETE /library/marks/doc`, `PUT /library/shelf`, `PUT`/`DELETE
+      /library/scans/{id}` and `DELETE /library/imports/{id}` now depend on
+      `classroom_user`: an under-13 with neither a parent's nor a school's consent gets
+      the same `403` + `X-Consent-Required` the community writes send. Reads unchanged.
+      Client side (same PR) records the refusal and shows one line in the Library instead
+      of retrying silently. **Verify:** with a pending under-13's token,
+      `curl -X PUT $API/v1/library/shelf -H "Authorization: Bearer …" -d '{"doc":"{}","rev":1}'`
+      → `403` with `X-Consent-Required: parental_consent_required`; the same call with a
+      class-admitted student's token → `200`.
 - [x] **CI pool timeout bounded for tests — NO DEPLOY NEEDED, but it does touch a shipped
       file.** `db_pg.POOL_TIMEOUT` now reads its 90s default from a named
       `POOL_TIMEOUT_DEFAULT` instead of the `"90"` literal. Production behaviour is

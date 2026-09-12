@@ -1,3 +1,4 @@
+import { noteLibraryPush } from "../library/syncHold.ts";
 import { apiBaseUrl, authToken } from "./client.ts";
 
 /**
@@ -79,6 +80,7 @@ export async function pushShelf(doc: string, rev: number): Promise<boolean> {
   } catch {
     return false; // offline — the next change pushes again
   }
+  noteLibraryPush(res);
   if (res.ok) return true;
   if (res.status !== 409) return false;
   // FastAPI wraps a raised HTTPException's payload in `detail`; a proxy or an older
