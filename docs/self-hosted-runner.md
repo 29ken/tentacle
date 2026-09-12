@@ -62,6 +62,26 @@ if it isn't up.
 The `tentacle_test` database is **scratch**. Every `pg_db` test drops and
 recreates its `public` schema. Never point that DSN at anything real.
 
+### A container runtime, for the image job
+
+`Server — container image` builds the production container on every server PR, for
+`linux/arm64`, from `requirements.lock.txt` (audit b3#142). It needs a container
+runtime on this Mac and fails with the exact command when there is none. One-time, as
+the runner's user:
+
+```bash
+brew install colima docker docker-buildx
+colima start --arch aarch64 --cpu 2 --memory 4    # a VM; arm64 to match Fargate
+brew services start colima                         # so it survives a reboot
+docker info                                        # must succeed before re-running the job
+```
+
+Colima rather than Docker Desktop because the runner is a background user account:
+Desktop wants a logged-in GUI session, Colima is a `brew services` daemon. The job
+also diffs the image's `pip freeze` against the lock; a mismatch is a platform-marker
+difference in the lock, fixed by regenerating it inside the image
+(`apps/server/scripts/lock_requirements.sh` does that once Docker is present).
+
 ## What the workflow does
 
 Five jobs (`.github/workflows/ci.yml`):
