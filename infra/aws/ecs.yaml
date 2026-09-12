@@ -16,8 +16,22 @@ Parameters:
       was a silent upgrade to whatever Cloudflare had published that morning, with no
       record of which version the last good deploy ran. 2026.8.3 (2026-08-31) is what
       ':latest' resolved to when this was pinned, so it changes nothing today; moving it
-      is a one-line edit here plus a stack update, and the version to move to is the
-      newest tag on hub.docker.com/r/cloudflare/cloudflared.
+      is a one-line edit here plus a stack update. Dependabot proposes the move: it
+      watches infra/aws/pins/cloudflared.Dockerfile, and a test keeps this default
+      equal to that file's FROM line, so a bump PR stays red until both agree.
+  DatabaseUrlParameter:
+    Type: String
+    Default: /tentacle/database-url
+    AllowedValues: [/tentacle/database-url, /tentacle/app-database-url]
+    Description: >
+      The SSM SecureString the API reads its Postgres DSN from. /tentacle/database-url
+      is the MASTER credential — full rights on both clusters, which is what the API has
+      run as so far. /tentacle/app-database-url is the restricted application role
+      (apps/server/ops/app_role.sql): it owns the app's tables in the `tentacle`
+      database and nothing else — no rds_superuser, no role management, no other
+      database. Flip this to the second value once that role exists and its DSN is in
+      SSM (runbook in DEPLOY.md); flip it back to roll back. Both ARNs are already in
+      the execution role's policy so the flip is a parameter change and nothing else.
   VpcId:
     Type: AWS::EC2::VPC::Id
   SubnetIds:
@@ -58,7 +72,7 @@ Parameters:
       would take sign-in and the library down with it.
   Cpu:
     Type: String
-    Default: '512'          # 0.5 vCPU
+    Default: '512'          # 0.5 vCPU — TENTACLE_ANALYZE_WORKERS (below) is sized for this
   Memory:
     Type: String
     Default: '2048'         # 2 GB — headroom for the librosa/numpy audio stack
@@ -187,6 +201,10 @@ Resources:
                 Resource:
                   - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/cloudflared-token'
                   - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/database-url'
+                  # The restricted role's DSN, listed ahead of it existing for the same
+                  # reason as the analytics one below: the cut-over is then only the
+                  # DatabaseUrlParameter flip.
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/app-database-url'
                   # Listed ahead of the parameter existing, so repointing analytics at
                   # its own cluster is a template edit and not also an IAM edit that is
                   # easy to forget — an unreadable secret fails the task at START, with
@@ -264,6 +282,12 @@ Resources:
             - { Name: PORT, Value: '8000' }
             - { Name: TENTACLE_CORS_ORIGINS, Value: !Ref CorsOrigins }
             - { Name: TENTACLE_ANALYZE_MAX_PER_HOUR, Value: '60' }
+            # Sized for the Cpu parameter above (512 = 0.5 vCPU): two analysis workers.
+            # The pool would otherwise size itself from the cgroup quota, and nothing
+            # in this repo has confirmed what Fargate exposes at /sys/fs/cgroup/cpu.max
+            # — a fallback to the host's core count would put many librosa workers on
+            # half a core. Explicit is one line; if Cpu changes, change this with it.
+            - { Name: TENTACLE_ANALYZE_WORKERS, Value: '2' }
             # No public /docs, /redoc or /openapi.json — they are unauthenticated and
             # publish the whole route map plus every route docstring, and /docs runs a
             # third-party CDN bundle on this origin. Local dev leaves them on.
@@ -279,7 +303,7 @@ Resources:
             - { Name: TENTACLE_LESSONS_ENABLED, Value: !Ref LessonsEnabled }
           Secrets:
             - Name: DATABASE_URL
-              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/database-url'
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${DatabaseUrlParameter}'
             # Analytics prefers its own DB; until the dedicated instance exists this
             # points at the shared DSN, so it resolves identically to DATABASE_URL (no-op).
             # Repointing it at the dedicated cluster takes THREE things together, and the
@@ -289,7 +313,7 @@ Resources:
             # that database. Do 3 and the task can reach it; skip 3 and every analytics
             # write blocks a thread until the pool times out.
             - Name: TENTACLE_ANALYTICS_DB
-              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/database-url'
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${DatabaseUrlParameter}'
             - Name: GLADIA_API_KEY
               ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tentacle/gladia-api-key'
             - Name: GEMINI_API_KEY

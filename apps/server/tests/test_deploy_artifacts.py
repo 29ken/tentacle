@@ -97,6 +97,7 @@ def test_what_the_server_reads_at_runtime_still_ships():
     for path in [
         "app/main.py",
         "requirements.txt",
+        "requirements.lock.txt",
         "migrations/0001_initial.sql",
         "scores/twinkle.musicxml",
         "seed_catalog.db",  # re-included after **/*.db — the whole library catalog
@@ -165,10 +166,76 @@ def test_the_dependency_install_cannot_fall_back_to_a_source_build():
     with a confusing message; with it, pip names the package that has no wheel.
     """
     installs = [ln for ln in DOCKERFILE.splitlines() if "pip install" in ln]
-    reqs = [ln for ln in installs if "requirements.txt" in ln]
-    assert reqs, "no pip install of requirements.txt"
+    reqs = [ln for ln in installs if "requirements" in ln]
+    assert reqs, "no pip install of the requirements"
     for line in reqs:
         assert "--only-binary=:all:" in line, line
+
+
+# --- the lock: CI and the image install the same set -----------------------------------
+
+REQS = (SERVER / "requirements.txt").read_text()
+LOCK = (SERVER / "requirements.lock.txt").read_text()
+CI = (SERVER.parents[1] / ".github" / "workflows" / "ci.yml").read_text()
+
+
+def _pins(text: str) -> dict[str, str]:
+    """name → version for every `name==version` line; extras stripped, names normalised."""
+    import re
+
+    out: dict[str, str] = {}
+    for ln in text.splitlines():
+        ln = ln.split("#", 1)[0].strip()
+        m = re.match(r"^([A-Za-z0-9_.\-]+)(?:\[[^\]]*\])?==(\S+)$", ln)
+        if m:
+            out[m.group(1).lower().replace("_", "-")] = m.group(2)
+    return out
+
+
+def test_the_image_and_ci_install_the_lock_not_the_floating_set():
+    """No lockfile meant the venv CI resolved and the wheels the Dockerfile installed could
+    drift apart silently — sub-dependencies float inside their parents' ranges, and the
+    two are resolved on different days on different machines. Both now install
+    requirements.lock.txt, and a test rather than a convention keeps them there."""
+    assert any("requirements.lock.txt" in ln and "pip install" in ln for ln in DOCKERFILE.splitlines()), (
+        "the Dockerfile must install requirements.lock.txt"
+    )
+    assert "requirements.lock.txt" in CI and "-r requirements.lock.txt" in CI, (
+        "CI's venv must install requirements.lock.txt"
+    )
+    # And the venv cache key must move when either file does, or an edited pin reuses a
+    # stale venv (see the cache-key comment in ci.yml).
+    assert "requirements.txt requirements.lock.txt" in CI
+
+
+def test_every_direct_pin_is_in_the_lock_at_the_same_version():
+    """requirements.txt is the human-edited list; the lock is its resolution. Editing one
+    without regenerating the other is exactly the drift the lock exists to stop, so it
+    fails here — with the line to fix — rather than in production."""
+    direct, locked = _pins(REQS), _pins(LOCK)
+    assert direct, "requirements.txt has no exact pins?"
+    assert len(locked) > len(direct), "the lock should carry the transitive set too"
+    wrong = {
+        name: (v, locked.get(name))
+        for name, v in direct.items()
+        if locked.get(name) != v
+    }
+    assert not wrong, (
+        "requirements.txt and requirements.lock.txt disagree — run scripts/lock_requirements.sh:\n  "
+        + "\n  ".join(f"{n}: requirements.txt says {a}, lock says {b}" for n, (a, b) in sorted(wrong.items()))
+    )
+
+
+def test_the_lock_is_a_plain_pinned_list():
+    """Nothing pip could interpret as anything but `name==version`: no editables, no
+    URLs, no hashes-of-nothing, no index overrides — the image's install must not be
+    steerable from this file."""
+    for ln in LOCK.splitlines():
+        body = ln.split("#", 1)[0].strip()
+        if not body:
+            continue
+        assert "==" in body and not body.startswith("-"), f"not a plain pin: {ln!r}"
+        assert "://" not in body and " @ " not in body, f"a URL in the lock: {ln!r}"
 
 
 # --- the scripts -------------------------------------------------------------------
@@ -416,3 +483,76 @@ def test_the_dirty_stamp_deploy_can_emit_is_documented(tmp_path):
     assert 'DIRTY="-dirty"' in deploy, "the producer no longer emits a suffix"
     queue = (SERVER / "PENDING_DEPLOYS.md").read_text()
     assert "-dirty" in queue and "%-dirty" in queue, "the consumer document does not handle it"
+
+
+def test_deploy_fetches_the_published_catalog_when_there_is_no_local_one(tmp_path):
+    """The catalog's canonical home is the scores bucket, not somebody's laptop.
+
+    A machine with no local copy asks S3 before it asks the person — so the deploy
+    dead-end that needed the corpus, or a file sent by hand, is now the fallback
+    rather than the first thing that happens. The file is the test, not `aws`'s exit
+    code: a stubbed or mis-profiled `aws` exits 0 having written nothing.
+    """
+    box = _deploy_sandbox(tmp_path)
+    published = tmp_path / "published.db"
+    _catalog(published, 7)
+    # An `aws` that behaves: `s3 cp <src> <dst>` lands the published catalog at <dst>.
+    _stub(
+        box / "bin" / "aws",
+        'if [ "$1" = "s3" ] && [ "$2" = "cp" ]; then cp "%s" "$4"; fi\nexit 0\n' % published,
+    )
+    out = _run(box, "deploy.sh", {})
+    assert "fetching the published one" in out.stdout, out.stdout
+    assert "library catalog: 7 scores" in out.stdout, out.stdout
+    assert (box / "_library" / "library_curated.db").exists(), "kept locally for next time"
+
+
+def test_a_hand_delivered_catalog_is_not_second_guessed_by_the_fetch(tmp_path):
+    """TENTACLE_SEED_CATALOG names a file on purpose; a missing one is that person's
+    error to see, not something to paper over with whatever S3 holds."""
+    box = _deploy_sandbox(tmp_path)
+    _stub(box / "bin" / "aws", 'echo "aws $*" >> "$PWD/aws.log"\nexit 0\n')
+    out = _run(box, "deploy.sh", {"TENTACLE_SEED_CATALOG": str(tmp_path / "nope.db")})
+    assert out.returncode != 0
+    assert "no library catalog" in out.stdout
+    log = (box / "aws.log").read_text() if (box / "aws.log").exists() else ""
+    assert "s3 cp" not in log, "must not have gone to S3 behind an explicit path"
+
+
+def test_the_publish_script_refuses_an_empty_or_unreadable_catalog(tmp_path):
+    (tmp_path / "scripts").mkdir()
+    box = _sandbox(tmp_path, "scripts/publish_catalog.sh")
+    _stub(box / "bin" / "aws", 'echo "aws $*" >> "$PWD/aws.log"\nexit 0\n')
+    empty = tmp_path / "empty.db"
+    _catalog(empty, 0)
+    out = _run(box, "scripts/publish_catalog.sh", {"TENTACLE_SEED_CATALOG": str(empty)})
+    assert out.returncode != 0 and "refusing to publish" in out.stdout, out.stdout
+    assert not (box / "aws.log").exists()
+
+    good = tmp_path / "good.db"
+    _catalog(good, 3)
+    out = _run(box, "scripts/publish_catalog.sh", {"TENTACLE_SEED_CATALOG": str(good)})
+    assert out.returncode == 0, out.stdout + out.stderr
+    log = (box / "aws.log").read_text()
+    assert "s3 cp" in log and "catalog/library_curated.db" in log, log
+    assert "library_curated." in log and ".db" in log, "the by-content copy"
+
+
+def test_the_cloudflared_pin_and_the_stack_agree():
+    """Dependabot watches infra/aws/pins/cloudflared.Dockerfile; the stack reads
+    infra/aws/ecs.yaml. A bump lands in the first and this fails until someone moves
+    the second — which is the whole point: the tunnel only changes with a stack update
+    somebody chose to run, and the version is written in two places that cannot drift."""
+    import re
+
+    infra = SERVER.parents[1] / "infra" / "aws"
+    pin = re.search(r"^FROM\s+(\S+)", (infra / "pins" / "cloudflared.Dockerfile").read_text(), re.M)
+    assert pin, "the pin file must have exactly one FROM line"
+    default = re.search(r"CloudflaredImage:\s*\n\s*Type: String\s*\n\s*Default:\s*(\S+)",
+                        (infra / "ecs.yaml").read_text())
+    assert default, "ecs.yaml must pin CloudflaredImage with a Default"
+    assert pin.group(1) == default.group(1), (
+        f"pins/cloudflared.Dockerfile says {pin.group(1)} but ecs.yaml's default is "
+        f"{default.group(1)} — move the ecs.yaml default to match, then update the stack"
+    )
+    assert not pin.group(1).endswith(":latest")

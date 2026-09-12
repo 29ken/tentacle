@@ -41,6 +41,7 @@
 import type { CSSProperties } from "react";
 import type { StringInstrument } from "../state/useInstrument.ts";
 import { IN_TUNE_CENTS, guidance, stringLabel, type TuneGuidance } from "./guide.ts";
+import { useTf } from "../i18n.ts";
 
 // The meter tuner's own status green (styles.css --grade-*), so the guided one
 // agrees with it, follows the theme, and turns blue under colour-blind mode.
@@ -85,6 +86,7 @@ export function GuidedTune({
   fineTuners: boolean;
   onToggleFineTuners: (on: boolean) => void;
 }) {
+  const tf = useTf();
   // A double bass tunes with geared machine heads — there are no separate fine
   // tuners to offer, so the toggle disappears rather than asking a question
   // that has no answer on their instrument.
@@ -133,7 +135,7 @@ export function GuidedTune({
               type="button"
               onClick={() => onPickString(s.midi)}
               aria-pressed={on}
-              aria-label={`Tune the ${stringLabel(s.name)} string`}
+              aria-label={tf("Tune the {string} string", { string: stringLabel(s.name) })}
               style={{ ...chip, ...(on ? chipOn : null) }}
             >
               {stringLabel(s.name)}
@@ -248,6 +250,7 @@ function TuningEnds({
   /** The violin's E keeps its fine tuner even with the toggle off. */
   eAlways: boolean;
 }) {
+  const tf = useTf();
   const hasScrew = (i: number) =>
     fineTuners || (eAlways && stringLabel(strings[i]?.name ?? "") === "E");
   return (
@@ -256,7 +259,7 @@ function TuningEnds({
       height={323}
       viewBox="0 0 240 310"
       role="img"
-      aria-label={`Your ${instrumentName}: the pegs at the top, the fine tuners on the tailpiece below`}
+      aria-label={tf("Your {instrument}: the pegs at the top, the fine tuners on the tailpiece below", { instrument: instrumentName })}
     >
       <defs>
         <linearGradient id="scrollWood" x1="0" y1="0" x2="0" y2="1">
