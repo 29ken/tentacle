@@ -65,7 +65,12 @@ describe("studioShouldListen", () => {
     expect(studioShouldListen(on({ tab: "community" }))).toBe(false);
     // The graded tools run their own pitch engine — two mic sessions fight on iOS.
     expect(studioShouldListen(on({ pushed: "tuner" }))).toBe(false);
-    expect(studioShouldListen(on({ pushed: "play" }))).toBe(false);
+  });
+
+  it("listens on the play screen between takes, so practice from the sheet counts", () => {
+    // PerformStage lives here and holds no mic of its own between graded runs; the
+    // monitor yields to the take's mic through useMicOwners, not through this table.
+    expect(studioShouldListen(on({ pushed: "play" }))).toBe(true);
   });
 
   it("holds no mic with no session to time", () => {

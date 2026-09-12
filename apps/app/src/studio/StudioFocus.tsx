@@ -21,6 +21,8 @@ import { StudioRoom } from "./StudioRoom.tsx";
 import { EmptySet, ToolButton, stepSub, type StudioLayoutProps } from "./studioParts.tsx";
 import { stepTitle } from "../state/usePracticeSet.ts";
 import { formatSpan } from "../state/studioTime.ts";
+import { useBackButton } from "../ui/hardwareBack.ts";
+import { useTf } from "../i18n.ts";
 
 /** The circumference the progress arc is drawn on (r = 46 in a 100-box). */
 const R = 46;
@@ -45,6 +47,7 @@ function FocusDial({
   holding: boolean;
   onBreak: boolean;
 }) {
+  const tf = useTf();
   const clock = clockParts(todayMs);
   const frac = total > 0 ? done / total : 0;
   const label =
@@ -67,7 +70,7 @@ function FocusDial({
         )}
       </svg>
       <div className="focus-dial-in">
-        <span className="focus-dial-time" role="timer" aria-label={`Practised today: ${formatSpan(todayMs)}`}>
+        <span className="focus-dial-time" role="timer" aria-label={tf("Practised today: {time}", { time: formatSpan(todayMs) })}>
           {/* The trailing unit is quieter than the leading one: at a glance the
               dial should say "48 minutes", with the seconds available to anyone
               who looks twice — not "4800". */}
@@ -95,6 +98,7 @@ function FocusDial({
 
 /** A pull-up sheet for the things this layout keeps out of the way. */
 function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+  useBackButton(onClose); // Android Back closes the sheet, like the scrim
   return (
     <div className="focus-sheet-wrap" role="dialog" aria-modal="true" aria-label={title}>
       <button className="focus-scrim" aria-label="Close" onClick={onClose} />
@@ -112,6 +116,7 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
 }
 
 export function StudioFocus(p: StudioLayoutProps) {
+  const tf = useTf();
   const [sheet, setSheet] = useState<null | "tools" | "room">(null);
   const completed = p.steps.filter((s) => p.done.includes(s.id)).length;
   // Everyone in the room who isn't the owner — the only social fact this layout
@@ -169,7 +174,7 @@ export function StudioFocus(p: StudioLayoutProps) {
           Tools
         </button>
         {p.streak > 0 && (
-          <span className="focus-rail-streak" title={`${p.streak} day practice streak`}>
+          <span className="focus-rail-streak" title={tf("{n} day practice streak", { n: p.streak })}>
             <StreakFlame streak={p.streak} size={18} />
             {p.streak}
           </span>

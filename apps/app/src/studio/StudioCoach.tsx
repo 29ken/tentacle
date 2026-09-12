@@ -22,6 +22,7 @@ import { StreakFlame } from "../quests/widgets.tsx";
 import type { CoachAction } from "./studioCoach.ts";
 import { EmptySet, type StudioLayoutProps } from "./studioParts.tsx";
 import { formatSpan } from "../state/studioTime.ts";
+import { useTf } from "../i18n.ts";
 
 /** The studio openers an action maps onto. Kept here rather than in the pure
  *  module so the decision stays testable without React in the room. */
@@ -43,6 +44,7 @@ function useRun(p: StudioLayoutProps) {
 }
 
 export function StudioCoach(p: StudioLayoutProps) {
+  const tf = useTf();
   const run = useRun(p);
   const [first, ...rest] = p.coach;
   // Three alternatives at most. A list of six is the decision we just removed,
@@ -66,7 +68,7 @@ export function StudioCoach(p: StudioLayoutProps) {
           {p.onBreak ? "On a break" : p.todayMs > 0 ? `${formatSpan(p.todayMs)} in today` : "Nothing on the clock yet today"}
         </span>
         {p.streak > 0 && (
-          <span className="coach-streak" title={`${p.streak} day streak`}>
+          <span className="coach-streak" title={tf("{n} day streak", { n: p.streak })}>
             <StreakFlame streak={p.streak} size={18} />
             {p.streak}
           </span>

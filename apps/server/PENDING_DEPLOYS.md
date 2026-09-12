@@ -74,6 +74,10 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **Feed-gate note — NO DEPLOY NEEDED, but it does touch a shipped file (branch
+      `community`).** A comment on `FEED_ENABLED` in `app/community/posts.py` recording
+      that the client sends no Idempotency-Key and must before the feed turns on (audit
+      b1#10, parked). No code changes. **Verify:** nothing to run.
 - [ ] **cloudflared 2026.8.3 → 2026.9.1 — STACK `tentacle-ecs` (branch `infra`).** Dependabot's
       #1026 moved the pin file; `ecs.yaml`'s `CloudflaredImage` default follows it here.
       The usual stack update; the sidecar restarts on the new tag. **Verify:**

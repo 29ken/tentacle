@@ -230,12 +230,11 @@ export function FriendsTab({
 
       <div className="panel">
         {scopes.length > 1 && (
-          <div className="segmented" role="tablist">
+          <div className="segmented" role="group" aria-label="Board">
             {scopes.map(([id, label]) => (
               <button
                 key={id}
-                role="tab"
-                aria-selected={scope === id}
+                aria-pressed={scope === id}
                 className={["segment", scope === id ? "segment-active" : ""].join(" ")}
                 onClick={() => setPicked(id)}
               >
