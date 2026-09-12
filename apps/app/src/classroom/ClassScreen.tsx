@@ -203,12 +203,11 @@ export function ClassroomScreen({
             </button>
           )}
         </div>
-        <div className="segmented class-tabs" role="tablist">
+        <div className="segmented class-tabs" role="group" aria-label="Class section">
           {tabs.map(([id, label]) => (
             <button
               key={id}
-              role="tab"
-              aria-selected={tab === id}
+              aria-pressed={tab === id}
               className={["segment", tab === id ? "segment-active" : ""].join(" ")}
               onClick={() => setTab(id)}
             >

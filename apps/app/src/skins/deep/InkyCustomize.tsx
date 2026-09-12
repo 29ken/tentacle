@@ -64,6 +64,7 @@ import {
   type PartOption,
   type PartSlot,
 } from "./parts.ts";
+import { useTf } from "../../i18n.ts";
 
 type Kind = "eye" | "mouth" | "cheek" | "hat" | "cos";
 /** Colour is a category like any other here, but its tiles are dots, not art. */
@@ -291,6 +292,7 @@ function ColorGrid({ trying, onTry }: { trying: string | null; onTry: (id: strin
 }
 
 export function InkyCustomize({ onClose }: { onClose: () => void }) {
+  const tf = useTf();
   const worn = useInkyLook((s) => s.face);
   const wornColorway = useInkyLook((s) => s.colorway);
   const resetFace = useInkyLook((s) => s.resetFace);
@@ -390,7 +392,7 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
           <span className="sk-label">The Deep</span>
           <h1 className="sk-collection-title">Your Inky</h1>
         </div>
-        <span className="ink-purse" aria-label={`${balance} glimmers`}>
+        <span className="ink-purse" aria-label={tf("{n} glimmers", { n: balance })}>
           <i aria-hidden="true">✦</i>
           {balance}
         </span>

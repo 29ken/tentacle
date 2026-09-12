@@ -168,7 +168,9 @@ describe("the roll", () => {
     for (let i = 0; i < n; i++) if (isBoost(roll(rng, crest, new Set(), 0).key)) potions += 1;
     expect(potions / n).toBeGreaterThan(p * 0.9);
     expect(potions / n).toBeLessThan(p * 1.1);
-  });
+    // 100k rolls: the same shape as the base-rate test above, and it has now
+    // turned two PRs red the same way (5.3s and 6.1s against the 5s default)
+  }, 15_000);
 
   it("only ever draws parts from the banner it was given", () => {
     for (const d of run(200, curio, 5)) {

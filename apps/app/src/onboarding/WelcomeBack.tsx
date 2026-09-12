@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Logo } from "../ui/Logo.tsx";
+import { useTf } from "../i18n.ts";
 
 const HOLD_MS = 1500; // fully shown before it starts leaving
 const FADE_MS = 420; // fade-out duration — keep in sync with .welcomeback-out in styles.css
@@ -13,6 +14,7 @@ const FADE_MS = 420; // fade-out duration — keep in sync with .welcomeback-out
  * prefers-reduced-motion (handled in styles.css).
  */
 export function WelcomeBack({ name, onDone }: { name: string; onDone: () => void }) {
+  const tf = useTf();
   const [leaving, setLeaving] = useState(false);
   const doneRef = useRef(false);
   const onDoneRef = useRef(onDone);
@@ -37,7 +39,7 @@ export function WelcomeBack({ name, onDone }: { name: string; onDone: () => void
       className={["welcomeback-layer", leaving ? "is-leaving" : ""].join(" ")}
       onClick={close}
       role="status"
-      aria-label={`Welcome back, ${name}`}
+      aria-label={tf("Welcome back, {name}", { name })}
     >
       <div className="welcomeback-card">
         <span className="welcomeback-logo">

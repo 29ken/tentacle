@@ -14,6 +14,7 @@ import { LessonPlayer } from "./LessonPlayer.tsx";
 import { parseHomework } from "./homework.ts";
 import { buildRows } from "./transcriptRows.ts";
 import { appLocale } from "../i18n.ts";
+import { useTf } from "../i18n.ts";
 
 function fmtDuration(s: number): string {
   // Round FIRST so 119.7s is "2m 0s", never the impossible "1m 60s".
@@ -151,6 +152,7 @@ function HomeworkList({ lesson }: { lesson: Lesson }) {
 }
 
 export function LessonDetail({ lesson, onBack }: { lesson: Lesson; onBack: () => void }) {
+  const tf = useTf();
   const remove = useLessons((s) => s.remove);
   const rename = useLessons((s) => s.rename);
   const [tab, setTab] = useState<"summary" | "transcript">("summary");
@@ -366,7 +368,7 @@ export function LessonDetail({ lesson, onBack }: { lesson: Lesson; onBack: () =>
                       ref={(el) => (segRefs.current[i] = el)}
                       onClick={() => audioUrl && seekTo(row.start_s, row.end_s)}
                       disabled={!audioUrl}
-                      aria-label={`Replay the playing at ${fmtStamp(row.start_s)}, ${fmtDuration(row.end_s - row.start_s)}`}
+                      aria-label={tf("Replay the playing at {at}, {length}", { at: fmtStamp(row.start_s), length: fmtDuration(row.end_s - row.start_s) })}
                       style={rowStyle}
                     >
                       <span
