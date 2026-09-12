@@ -7359,6 +7359,202 @@ html:not(.dark) .app-shell.shell-account .panel {
   white-space: nowrap;
 }
 
+/* Stats → Growth (account/GrowthTimelineView.tsx): the same cards as the Stats
+   tab, then one folding card per year. */
+.acct-growth {
+  display: block;
+}
+/* The headline stays on one line; the span on record is what wraps. */
+.acct-growth .acct-card-head > strong {
+  flex: none;
+}
+.acct-growth .acct-card-head > .hint {
+  text-align: right;
+}
+.acct-growth-note {
+  margin: -4px 0 0;
+}
+/* Skills: before → after on aligned columns, so the numbers read down. */
+.acct-journeys {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto minmax(4.5em, auto);
+  column-gap: 12px;
+}
+.acct-journey {
+  display: contents;
+}
+.acct-journey > span {
+  padding: 7px 0;
+  border-top: 1px solid var(--md-outline-variant);
+  font-size: 0.86rem;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.acct-journey:first-child > span {
+  border-top: none;
+  padding-top: 0;
+}
+.acct-journey-skill {
+  font-weight: 600;
+}
+.acct-journey-path {
+  font-size: 0.82rem;
+  color: var(--md-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+.acct-journey .acct-delta {
+  text-align: right;
+}
+.acct-journey-note {
+  font-size: 0.76rem;
+  color: var(--md-on-surface-variant);
+  text-align: right;
+}
+/* A year: the whole card head is the fold button. */
+.acct-year {
+  padding-top: 14px;
+  padding-bottom: 14px;
+}
+.acct-year-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 0;
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: 0;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.acct-year-title {
+  font-size: 1.15rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+.acct-year-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+}
+.acct-year-body .acct-bars {
+  height: 72px;
+}
+.acct-year-line {
+  margin: 2px 0 0;
+}
+.acct-year-label {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+.acct-year-count {
+  opacity: 0.75;
+}
+/* A column that is also a button: same look as the plain column, plus a
+   pressed state. Its bar is sized in pixels from `--share` because a
+   percentage height never resolves inside a button (the anonymous inner box
+   has no definite height), and the chart height leaves room for the value
+   above and the letter below. */
+.acct-bar-btn {
+  --acct-pick-bar: 40px;
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  min-height: 0;
+}
+.acct-bar-btn i {
+  height: calc(var(--share, 0) * var(--acct-pick-bar));
+}
+.acct-bar-btn.is-future i {
+  height: var(--acct-pick-bar) !important;
+}
+.acct-bar-btn:disabled {
+  cursor: default;
+}
+.acct-bar-btn.is-selected i {
+  opacity: 1;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.acct-bar-btn.is-selected em {
+  color: var(--accent);
+}
+/* Everything the year dated, in one list: day · what kind · which. */
+.acct-milestones {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.acct-milestone {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--md-outline-variant);
+  font-size: 0.86rem;
+}
+.acct-milestone:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+.acct-milestone-date {
+  flex: none;
+  width: 3.6em;
+  font-size: 0.76rem;
+  color: var(--md-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+.acct-milestone-kind {
+  flex: none;
+  width: 5.6em;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+.acct-milestone-kind.is-played,
+.acct-milestone-kind.is-saved {
+  color: var(--accent);
+}
+.acct-milestone-kind.is-badge {
+  color: var(--grade-yellow);
+}
+.acct-milestone-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acct-year-more {
+  align-self: flex-start;
+  background: none;
+  border: none;
+  min-height: 0;
+  padding: 4px 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--md-primary);
+}
+
 @media (max-width: 359px) {
   .acct-grid2,
   .acct-habits {

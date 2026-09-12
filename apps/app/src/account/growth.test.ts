@@ -4,17 +4,23 @@ import type { StudentSessionRecord, StudentSkillTrend } from "../api/student.ts"
 import {
   activeDays,
   buildTimeline,
+  dayMonthLabel,
   DEPTH_STAGES,
   formatSpan,
   groupByYear,
+  growthYears,
   historyDepth,
   LESSONS_COUNT_AS_PRACTICE,
   localDay,
+  type Milestone,
+  monthInitial,
   monthLabel,
+  playedMilestones,
   sessionCoverage,
   sessionPiece,
   sessionScore,
   skillJourneys,
+  yearMonths,
 } from "./growth.ts";
 
 /** A session stamped in LOCAL time, so the tests don't depend on the runner's
@@ -342,5 +348,86 @@ describe("sessionCoverage", () => {
 
   it("treats an empty account as complete rather than partial", () => {
     expect(sessionCoverage([], 0)).toEqual({ state: "complete", shown: 0, total: 0 });
+  });
+});
+
+describe("growthYears", () => {
+  const ms = (kind: Milestone["kind"], at: Date, title: string = kind): Milestone => ({
+    kind,
+    at: at.toISOString(),
+    title,
+    key: `${kind}:${title}:${at.getTime()}`,
+  });
+
+  it("gives a year a card when only a lesson or badge dates it — the log walk is bounded", () => {
+    const timeline = buildTimeline([ses({ at: new Date(2026, 1, 3, 18, 0) })]);
+    const years = growthYears(timeline, [ms("lesson", new Date(2023, 4, 2)), ms("badge", new Date(2026, 1, 9))]);
+    expect(years.map((y) => y.year)).toEqual([2026, 2023]);
+    expect(years[0].detail?.minutes).toBe(20);
+    expect(years[0].milestones.map((m) => m.kind)).toEqual(["badge"]);
+    expect(years[1].detail).toBeNull();
+    expect(years[1].milestones.map((m) => m.kind)).toEqual(["lesson"]);
+  });
+
+  it("orders a year's milestones newest first, whatever order the strands arrived in", () => {
+    const years = growthYears(buildTimeline([]), [
+      ms("saved", new Date(2026, 0, 5), "Gavotte"),
+      ms("lesson", new Date(2026, 5, 1), "Vibrato"),
+      ms("played", new Date(2026, 2, 12), "Minuet"),
+    ]);
+    expect(years).toHaveLength(1);
+    expect(years[0].milestones.map((m) => m.title)).toEqual(["Vibrato", "Minuet", "Gavotte"]);
+  });
+
+  it("is empty for an account with nothing dated at all", () => {
+    expect(growthYears(buildTimeline([]), [])).toEqual([]);
+  });
+});
+
+describe("playedMilestones", () => {
+  const timeline = buildTimeline([
+    ses({ at: new Date(2025, 8, 3, 18, 0), piece: { title: "Gavotte" } }),
+    ses({ at: new Date(2025, 8, 20, 18, 0), piece: { title: "Minuet" } }),
+    ses({ at: new Date(2025, 10, 2, 18, 0), piece: { title: "Bourrée" } }),
+  ]);
+
+  it("dates each piece's first session on a complete walk", () => {
+    expect(playedMilestones(timeline, false).map((m) => m.title)).toEqual(["Gavotte", "Minuet", "Bourrée"]);
+  });
+
+  it("drops the oldest month's pieces on a bounded walk — they are not beginnings", () => {
+    expect(playedMilestones(timeline, true).map((m) => m.title)).toEqual(["Bourrée"]);
+  });
+});
+
+describe("yearMonths", () => {
+  const now = new Date(2026, 8, 12, 12, 0); // September
+
+  it("always yields twelve columns, quiet months empty rather than absent", () => {
+    const timeline = buildTimeline([ses({ at: new Date(2025, 2, 4, 18, 0), duration_minutes: 30 })]);
+    const cols = yearMonths(2025, timeline.years[0], now);
+    expect(cols).toHaveLength(12);
+    expect(cols.map((c) => c.minutes)).toEqual([0, 0, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    expect(cols[2].detail?.activeDays).toBe(1);
+    expect(cols.every((c) => !c.isFuture && !c.isCurrent)).toBe(true);
+  });
+
+  it("marks this month and the months still to come in the current year", () => {
+    const cols = yearMonths(2026, null, now);
+    expect(cols.map((c) => c.isCurrent)).toEqual([false, false, false, false, false, false, false, false, true, false, false, false]);
+    expect(cols.filter((c) => c.isFuture).map((c) => c.month)).toEqual(["2026-10", "2026-11", "2026-12"]);
+  });
+
+  it("marks nothing as future in a past year", () => {
+    expect(yearMonths(2024, null, now).some((c) => c.isFuture || c.isCurrent)).toBe(false);
+  });
+});
+
+describe("monthInitial / dayMonthLabel", () => {
+  it("reduce a month to one letter and a day to day + month", () => {
+    expect(monthInitial("2026-03")).toBe("M");
+    expect(monthInitial("nope")).toBe("");
+    expect(dayMonthLabel(new Date(2026, 2, 12, 15, 0).toISOString())).toMatch(/12/);
+    expect(dayMonthLabel("garbage")).toBe("");
   });
 });

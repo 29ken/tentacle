@@ -437,3 +437,108 @@ export function monthLabel(month: string): string {
   if (Number.isNaN(d.getTime())) return month;
   return d.toLocaleDateString(appLocale(), { month: "long", year: "numeric" });
 }
+
+// ---------------------------------------------------------------------------
+// The year cards: months as columns, and everything dated folded into the year
+// ---------------------------------------------------------------------------
+
+/** What the timeline can date besides practice time. `played` is a piece's first
+ *  session (from the log walk, so bounded like the months); the other three are
+ *  complete strands from their own stores. */
+export type MilestoneKind = "played" | "saved" | "lesson" | "badge";
+
+export interface Milestone {
+  kind: MilestoneKind;
+  /** ISO. */
+  at: string;
+  title: string;
+  /** Stable React key — kind + the source's own id. */
+  key: string;
+}
+
+/**
+ * One card per calendar year, newest first. A year exists if ANY strand dates
+ * something in it: the session walk is bounded, so an account's early years
+ * often hold lessons, badges and saved pieces but no month detail — that year
+ * still gets a card (with `detail` null), because the lessons happened.
+ */
+export interface GrowthYear {
+  year: number;
+  /** The session-log strand for this year, or null when the walk holds none. */
+  detail: TimelineYear | null;
+  /** Newest first. */
+  milestones: Milestone[];
+}
+
+/**
+ * Each piece's first session as a milestone. On a bounded walk the oldest month
+ * in hand is where every piece the player already knew "starts", so when the
+ * coverage is partial that edge month's pieces are dropped rather than stamped
+ * as beginnings — a missing row is honest, a false "new piece" is not.
+ */
+export function playedMilestones(timeline: Timeline, partial: boolean): Milestone[] {
+  const edge = partial && timeline.firstSession ? localDay(timeline.firstSession)?.slice(0, 7) : null;
+  return timeline.repertoire
+    .filter((r) => edge == null || localDay(r.firstPlayed)?.slice(0, 7) !== edge)
+    .map((r) => ({ kind: "played" as const, at: r.firstPlayed, title: r.title, key: `played:${r.title}` }));
+}
+
+export function growthYears(timeline: Timeline, milestones: readonly Milestone[]): GrowthYear[] {
+  const byYear = new Map<number, GrowthYear>();
+  const yearOf = (y: number) => {
+    let g = byYear.get(y);
+    if (!g) {
+      g = { year: y, detail: null, milestones: [] };
+      byYear.set(y, g);
+    }
+    return g;
+  };
+  for (const y of timeline.years) yearOf(y.year).detail = y;
+  for (const g of groupByYear(milestones, (m) => m.at)) yearOf(g.year).milestones = g.items;
+  return [...byYear.values()].sort((a, b) => b.year - a.year);
+}
+
+/** A month as one column of a year's chart. Quiet months are present but
+ *  empty (a year always has twelve), and the current year's remaining months
+ *  are marked so the chart can draw them as still to come. */
+export interface MonthColumn {
+  /** Local "YYYY-MM". */
+  month: string;
+  minutes: number;
+  detail: TimelineMonth | null;
+  isCurrent: boolean;
+  isFuture: boolean;
+}
+
+export function yearMonths(year: number, detail: TimelineYear | null, now = new Date()): MonthColumn[] {
+  const byMonth = new Map((detail?.months ?? []).map((m) => [m.month, m]));
+  const thisMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const out: MonthColumn[] = [];
+  for (let i = 1; i <= 12; i++) {
+    const month = `${year}-${String(i).padStart(2, "0")}`;
+    const m = byMonth.get(month) ?? null;
+    out.push({
+      month,
+      minutes: m?.minutes ?? 0,
+      detail: m,
+      isCurrent: month === thisMonth,
+      isFuture: month > thisMonth,
+    });
+  }
+  return out;
+}
+
+/** "M" / "J" — the one-letter month for a twelve-column chart. */
+export function monthInitial(month: string): string {
+  const m = /^(\d{4})-(\d{2})$/.exec(month);
+  if (!m) return "";
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, 1);
+  return d.toLocaleDateString(appLocale(), { month: "narrow" });
+}
+
+/** "12 Mar" — a milestone's day; the year is the card it sits in. */
+export function dayMonthLabel(iso: string): string {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return "";
+  return new Date(t).toLocaleDateString(appLocale(), { day: "numeric", month: "short" });
+}
