@@ -26,6 +26,7 @@ import { describeCents, describeConfidence, describeGesture, describeTiming } fr
 import { ShareIcon } from "../ui/icons.tsx";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 import { annotatedScoreToPng } from "./exportScore.ts";
+import { useTf } from "../i18n.ts";
 
 /**
  * The graded report drawn ON the sheet music instead of as a flat list: each
@@ -438,6 +439,7 @@ function NoteDetailPopup({
   showConfidence: boolean;
   onClose: () => void;
 }) {
+  const tf = useTf();
   const { res } = sel;
   const cents = describeCents(res);
   const timing = describeTiming(res);
@@ -454,7 +456,7 @@ function NoteDetailPopup({
       className={`note-popup${sel.flip ? " below" : ""}`}
       style={{ left: sel.left, top: sel.top }}
       role="dialog"
-      aria-label={`${res.pitch_name} — ${res.grade}`}
+      aria-label={tf("{note} — {grade}", { note: res.pitch_name, grade: tf(res.grade, {}) })}
       onClick={(e) => e.stopPropagation()}
     >
       <button
@@ -476,11 +478,13 @@ function NoteDetailPopup({
           {res.chord_notes!.map((p, i) => (
             <span key={i} className={`chord-pitch grade-${p.grade}`}>
               {p.pitch_name}{" "}
-              {p.cents_off != null
-                ? `${p.cents_off > 0 ? "+" : ""}${Math.round(p.cents_off)}¢`
-                : p.played_name
-                  ? `played ${p.played_name}?`
-                  : "—"}
+              {p.assumed
+                ? "with the lower note"
+                : p.cents_off != null
+                  ? `${p.cents_off > 0 ? "+" : ""}${Math.round(p.cents_off)}¢`
+                  : p.played_name
+                    ? `played ${p.played_name}?`
+                    : "—"}
             </span>
           ))}
         </div>

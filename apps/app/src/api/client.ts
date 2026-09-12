@@ -665,6 +665,11 @@ export interface PitchResult {
   played_name?: string | null;
   played_hz?: number | null;
   played_cents?: number | null;
+  /** This voice had nothing of its own to measure — an octave, unison or twelfth
+   *  sitting under the lower stop's partial — and was graded as one event with that
+   *  stop. Its cents are the lower voice's; the report says so instead of "+0¢".
+   *  Older servers omit it. */
+  assumed?: boolean;
 }
 
 /** Expressive/tone metrics for one note (vibrato, steadiness, dynamics). */

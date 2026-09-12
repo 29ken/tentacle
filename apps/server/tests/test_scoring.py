@@ -1633,3 +1633,53 @@ def test_the_chord_activation_pass_bounds_the_audio_it_transforms(tmp_path, monk
     # windows align_notes hands the last note when the warp mis-aligns.
     assert max(measured) > int(sr * ap.ACT_MAX_SECONDS), measured
     assert result[0] == pytest.approx(440.0, abs=1.0), result
+
+
+def test_an_in_tune_octave_double_stop_is_one_event_not_a_missing_note(tmp_path):
+    """A perfectly in-tune octave — the interval every violinist tunes by — put the
+    upper voice exactly on the lower's second partial, and from one microphone that is
+    indistinguishable from the lower note played alone. The grader used to abstain:
+    the top notehead painted "missing", the popup named a phantom neighbour, the row
+    counted toward "play louder". Played 15 cents OUT, the guard band could resolve
+    the two and the report got better. Ken ruled the pair one event (audit b1#89):
+    the masked voice takes the coincident partial as its reading, flagged, and an
+    in-tune lower voice makes the pair green."""
+    path = tmp_path / "octave.wav"
+    sf.write(str(path), _synth_dyad([(196.0, 392.0)]), 44100)  # G3 + G4, both in tune
+    chord = ExpectedNote(
+        index=0, pitch_name="G3", target_hz=196.0, beat_start=0.0, duration_beats=1.0,
+        chord_names=["G3", "G4"], chord_hzs=[196.0, 392.0],
+    )
+    report = build_report(
+        [chord], bpm=60, points=[], onsets=[], chord_analyzer=ChordAnalyzer(str(path))
+    )
+    r = report.notes[0]
+    by = {p.pitch_name: p for p in r.chord_notes}
+    assert by["G3"].grade == "green" and not by["G3"].assumed
+    top = by["G4"]
+    assert top.grade == "green", f"an in-tune octave graded {top.grade}"
+    assert top.assumed, "the report must say this voice was taken from the lower one"
+    assert top.detected_hz is not None and abs(cents_between(top.detected_hz, 392.0)) < 10
+    assert top.played_name is None, "no phantom neighbour may be named for an assumed voice"
+    assert r.grade == "green"
+    # And it is no longer a "missing" note anywhere in the roll-up.
+    assert all(n.grade != "missing" for n in report.notes)
+
+
+def test_a_detuned_octave_is_still_graded_on_its_own_reading(tmp_path):
+    """Benefit of the doubt only where there is genuinely nothing to measure. Push the
+    upper voice 40 cents sharp and it has partials of its own beside the lower's; the
+    analyzer measures it, the grader grades it, and nothing is assumed."""
+    path = tmp_path / "octave_sharp.wav"
+    sf.write(str(path), _synth_dyad([(196.0, 392.0)], cents={(0, 1): 40.0}), 44100)
+    chord = ExpectedNote(
+        index=0, pitch_name="G3", target_hz=196.0, beat_start=0.0, duration_beats=1.0,
+        chord_names=["G3", "G4"], chord_hzs=[196.0, 392.0],
+    )
+    report = build_report(
+        [chord], bpm=60, points=[], onsets=[], chord_analyzer=ChordAnalyzer(str(path))
+    )
+    top = {p.pitch_name: p for p in report.notes[0].chord_notes}["G4"]
+    assert not top.assumed
+    assert top.grade in ("yellow", "red"), top
+    assert top.cents_off is not None and top.cents_off > 20
