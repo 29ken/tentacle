@@ -74,6 +74,11 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Catalog count cache keyed on the file — IMAGE, no behaviour change in prod
+      (branch `library`).** `catalog._cached_count` keyed on `id(conn)`, which CPython
+      recycles; with one catalog file production could not be bitten, tests were. Rides the
+      next image roll. **Verify:** nothing to run — `GET /v1/library/search?q=` totals are
+      unchanged.
 - [ ] **Student-model recompute is timed and logged — IMAGE (branch `student-model`).**
       Every ingest's whole-log behaviour recompute logs `student behavior recompute:
       user=… sessions=N history=M …ms` at INFO, and at WARNING with "time to make this
