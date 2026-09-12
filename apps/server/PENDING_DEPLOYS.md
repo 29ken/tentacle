@@ -74,6 +74,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Student-model recompute is timed and logged — IMAGE (branch `student-model`).**
+      Every ingest's whole-log behaviour recompute logs `student behavior recompute:
+      user=… sessions=N history=M …ms` at INFO, and at WARNING with "time to make this
+      incremental" past 2 s. No behaviour change; it is the tripwire Ken chose over
+      bounding the recompute (b3#59). **Verify:** after a POST /v1/student/sessions the
+      task log carries that line; a WARNING on any real account is the signal to act.
 - [ ] **Onboarding funnel measures activation — MIGRATION `0015_event_firsts_activation.sql`
       + IMAGE (branch `analytics`).** `event_firsts` no longer stitches anonymous sessions
       to the account that later signed in (the client re-mints the session id on every
