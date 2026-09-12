@@ -4,6 +4,7 @@ import { MuteIcon } from "../ui/icons.tsx";
 import { subscribeSilent } from "../audio/silentGate.ts";
 import { respectSilentSwitch, restoreAudioSession } from "./audioSession.ts";
 import { resizeAccents, useMetronome, type Level, type SoundId } from "./useMetronome.ts";
+import { useTf } from "../i18n.ts";
 
 /**
  * Metronome — a full practice metronome in the spirit of Smart Metronome,
@@ -49,6 +50,7 @@ const clampBpm = (n: number) => Math.max(MIN_BPM, Math.min(MAX_BPM, Math.round(n
 
 export function Metronome() {
   const [bpm, setBpm] = useState(100);
+  const tf = useTf();
   const [beatsPerBar, setBeatsPerBar] = useState(4);
   const [subdivision, setSubdivision] = useState(1);
   const [sound, setSound] = useState<SoundId>("click");
@@ -148,7 +150,13 @@ export function Metronome() {
               lvl === 2 ? "accent" : lvl === 0 ? "mute" : "normal",
               beat === i ? "on" : "",
             ].join(" ")}
-            aria-label={`Beat ${i + 1}: ${lvl === 2 ? "accent" : lvl === 0 ? "muted" : "normal"}`}
+            aria-label={
+              lvl === 2
+                ? tf("Beat {n}: accent", { n: i + 1 })
+                : lvl === 0
+                  ? tf("Beat {n}: muted", { n: i + 1 })
+                  : tf("Beat {n}: normal", { n: i + 1 })
+            }
             onClick={() => cycleAccent(i)}
           />
         ))}

@@ -156,12 +156,14 @@ def _admin(monkeypatch):
 
 
 def test_onboarding_funnel_counts_stages_from_real_events(client, monkeypatch):
+    """Activation, from signup on. The anonymous app_open before a signup is sent
+    under a DIFFERENT session id than the signed-in events — that is what the client
+    does on every account switch — and it must neither join the account's funnel nor
+    be a funnel actor of its own: the funnel starts at signup and counts accounts."""
     hdr = _admin(monkeypatch)
-    # Session A: anonymous app_open, then signs up and finishes onboarding. The
-    # pre-signup app_open only chains to the signup because the read-model
-    # stitches the anonymous session to the user it later signed into.
+    # Anonymous app_open, session "anon" — the id the client will re-mint at sign-in.
     r = client.post(
-        "/analytics/events", json={"events": [{"name": "app_open", "session_id": "sa"}]}
+        "/analytics/events", json={"events": [{"name": "app_open", "session_id": "anon"}]}
     )
     assert r.json()["accepted"] == 1
     auth = _register(client, "fay")
@@ -169,22 +171,26 @@ def test_onboarding_funnel_counts_stages_from_real_events(client, monkeypatch):
         "/analytics/events",
         json={
             "events": [
-                {"name": "signup", "session_id": "sa"},
-                {"name": "onboarding_completed", "session_id": "sa"},
+                {"name": "signup", "session_id": "fay-1"},
+                {"name": "onboarding_completed", "session_id": "fay-1"},
+                {"name": "practice_completed", "session_id": "fay-2"},  # a later launch
             ]
         },
         headers=auth,
     )
-    assert r.json()["accepted"] == 2
-    # Session B: opened the app and bounced.
+    assert r.json()["accepted"] == 3
+    # A second account that signed up and stopped there.
+    auth2 = _register(client, "gus")
+    client.post("/analytics/events", json={"events": [{"name": "signup", "session_id": "g"}]}, headers=auth2)
+    # Somebody who opened the app and bounced: not an actor.
     client.post("/analytics/events", json={"events": [{"name": "app_open", "session_id": "sb"}]})
 
     r = client.get("/analytics/funnels/onboarding", headers=hdr)
     assert r.status_code == 200, r.text
     assert r.json()["stages"] == [
-        {"name": "app_open", "count": 2},
-        {"name": "signup", "count": 1},
+        {"name": "signup", "count": 2},
         {"name": "onboarding_completed", "count": 1},
+        {"name": "practice_completed", "count": 1},
     ]
 
     # The refresh is a full recompute — asking again changes nothing.
@@ -201,8 +207,8 @@ def test_stage_reached_out_of_order_does_not_advance_the_funnel(client, monkeypa
     conn.executemany(
         "INSERT INTO events (user_id, session_id, name, server_ts) VALUES (?, ?, ?, ?)",
         [
-            (None, "sz", "signup", "2026-07-16T00:00:00.000Z"),
-            (None, "sz", "app_open", "2026-07-16T00:00:01.000Z"),
+            (7, "sz", "onboarding_completed", "2026-07-16T00:00:00.000Z"),
+            (7, "sz", "signup", "2026-07-16T00:00:01.000Z"),
         ],
     )
     conn.commit()  # close() rolls back anything uncommitted
@@ -328,7 +334,7 @@ def test_the_funnel_still_answers_without_the_refresh_index(client, monkeypatch)
     from app.analytics import db as adb
 
     conn = adb.connect()
-    conn.execute("INSERT INTO events (session_id, name) VALUES (?, ?)", ("sf", "app_open"))
+    conn.execute("INSERT INTO events (user_id, session_id, name) VALUES (?, ?, ?)", (3, "sf", "signup"))
     conn.execute("DROP INDEX uq_event_firsts_actor_name")
     conn.commit()
     conn.close()

@@ -6,6 +6,13 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Remove {step}": "{step} 제거",
+ "Reorder {step}, {n} of {total}. Use the up and down arrows.": "{step} 순서 바꾸기, {total}개 중 {n}번째. 위아래 화살표를 사용하세요.",
+ "Add {name}": "{name} 추가",
+ "Beat {n}": "{n}박",
+ "Beat {n}: accent": "{n}박: 강세",
+ "Beat {n}: muted": "{n}박: 음소거",
+ "Beat {n}: normal": "{n}박: 보통",
  "Practice clock running — practised today {time}. Back to your studio.": "연습 시계 작동 중 — 오늘 연습 {time}. 스튜디오로 돌아가기.",
  "Practice clock paused — practised today {time}. Back to your studio.": "연습 시계 일시정지 — 오늘 연습 {time}. 스튜디오로 돌아가기.",
  "{n} day practice streak": "{n}일 연속 연습",

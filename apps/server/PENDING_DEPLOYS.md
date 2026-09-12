@@ -80,6 +80,16 @@ it can actually decide:
       incremental" past 2 s. No behaviour change; it is the tripwire Ken chose over
       bounding the recompute (b3#59). **Verify:** after a POST /v1/student/sessions the
       task log carries that line; a WARNING on any real account is the signal to act.
+- [ ] **Onboarding funnel measures activation — MIGRATION `0015_event_firsts_activation.sql`
+      + IMAGE (branch `analytics`).** `event_firsts` no longer stitches anonymous sessions
+      to the account that later signed in (the client re-mints the session id on every
+      account switch, so the stitch matched nothing and the funnel never left stage 1);
+      the view is signed-in events only and the funnel is signup → onboarding_completed →
+      practice_completed. `0015` drops and recreates the view (derived data, nothing
+      lost) and puts the unique index back; run it on the database TENTACLE_ANALYTICS_DB
+      points at (today: the shared `tentacle` DB). **Verify:** `migrate status` lists
+      `0015`; `GET /v1/analytics/funnels/onboarding` (owner token) returns three stages
+      starting with `signup`.
 - [ ] **Library writes gated on consent — IMAGE (branch `library`).** `POST /library/import`,
       `PUT`/`DELETE /library/marks/doc`, `PUT /library/shelf`, `PUT`/`DELETE
       /library/scans/{id}` and `DELETE /library/imports/{id}` now depend on
