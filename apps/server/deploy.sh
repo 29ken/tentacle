@@ -58,6 +58,26 @@ PY="./.venv/bin/python"
 WITHOUT_LIBRARY="${TENTACLE_DEPLOY_WITHOUT_LIBRARY:-0}"
 CATALOG="${TENTACLE_SEED_CATALOG:-_library/library_curated.db}"
 
+# The catalog's canonical home. It is derived from a multi-gigabyte corpus only one
+# machine has, so it used to be passed hand to hand — which is how a deploy could
+# dead-end on it. The corpus itself already lives in this bucket (infra/aws/storage.yaml);
+# the ~5 MB catalog built from it sits alongside, and a machine without a local copy
+# fetches it here. scripts/publish_catalog.sh is the other direction.
+CATALOG_S3="${TENTACLE_CATALOG_S3:-s3://jointentacle-scores/catalog/library_curated.db}"
+
+if [ ! -f "$CATALOG" ] && [ "$WITHOUT_LIBRARY" != "1" ] && [ -z "${TENTACLE_SEED_CATALOG:-}" ]; then
+  echo "==> no local catalog at $CATALOG — fetching the published one from $CATALOG_S3"
+  mkdir -p "$(dirname "$CATALOG")"
+  # The exit code is not the test — a stubbed or misconfigured aws can exit 0 and
+  # write nothing. The file is.
+  aws s3 cp "$CATALOG_S3" "$CATALOG" >/dev/null 2>&1 || true
+  if [ -f "$CATALOG" ]; then
+    echo "    fetched $(du -h "$CATALOG" | cut -f1) — this is the catalog the build will carry"
+  else
+    echo "    nothing published there (or no access) — falling through to the local options"
+  fi
+fi
+
 empty_catalog() {   # a real but empty catalog, so the Dockerfile's COPY has a file to take
   rm -f seed_catalog.db seed_catalog.db-wal seed_catalog.db-shm
   "$PY" -c "import sys; sys.path.insert(0, '.'); from app.library import catalog; catalog.connect('seed_catalog.db').close()"
@@ -76,6 +96,8 @@ else
   echo "       It is built from the local PDMX corpus and is not in git, so a clone"
   echo "       does not have one. Pick one:"
   echo "         * you have the corpus:  ./.venv/bin/python -m app.library.curate"
+  echo "           then publish it so the next machine does not need the corpus:"
+  echo "               ./scripts/publish_catalog.sh"
   echo "         * someone sent you the file:  TENTACLE_SEED_CATALOG=/path/to/it ./deploy.sh"
   echo "         * you need to ship NOW and can live without /library search:"
   echo "               TENTACLE_DEPLOY_WITHOUT_LIBRARY=1 ./deploy.sh"
