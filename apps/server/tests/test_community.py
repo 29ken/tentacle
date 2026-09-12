@@ -1031,21 +1031,9 @@ _SCHOOL_CONSENT_IS_ENOUGH = {
     ("POST", "/student/notes"): "student-model ingest",
     ("POST", "/student/sessions"): "student-model ingest",
     ("PUT", "/student/learning-profile"): "student-model ingest",
-}
-
-# Writes that persist content for an account behind a bare Depends(current_user) — no
-# consent check on the route and none inside the handler. A pending under-13's marks,
-# shelf and scans reach the server today, which is what consented_user's own docstring
-# says must not happen.
-#
-# Closing it is not this test's call: gating these means library sync stops dead for a
-# child awaiting a parent, and the client has no story for a 403 — markSync.ts treats
-# any failed push as "soft failure — the next push retries", so it would loop quietly
-# forever rather than say anything. Listed rather than silently outside the walk, so the
-# net still catches a NEW ungated write here, and so the gap is written down where the
-# decision has to be made. The test under the walk fails the day one of these starts
-# refusing a pending account — that is the signal to delete the entry, not to relax it.
-_UNGATED_PENDING_A_RULING = {
+    # The library: a child's own sheet music, scans and annotations — the medium their
+    # class work arrives in and is done on — so a school's consent covers it the way it
+    # covers the student model. Nothing here is published to anyone.
     ("POST", "/library/import"): "imports a score into the account's library",
     ("DELETE", "/library/imports/{ext_id}"): "removes one",
     ("PUT", "/library/marks/doc"): "stores the account's annotations for a score",
@@ -1054,6 +1042,15 @@ _UNGATED_PENDING_A_RULING = {
     ("PUT", "/library/scans/{scan_id}"): "stores the PDF bytes of a scan",
     ("DELETE", "/library/scans/{scan_id}"): "deletes one",
 }
+
+# Writes that persist content for an account behind a bare Depends(current_user) — no
+# consent check on the route and none inside the handler. Empty since the library
+# writes were ruled schoolwork and moved onto classroom_user (see
+# _SCHOOL_CONSENT_IS_ENOUGH); kept as a table so a NEW ungated write has somewhere
+# to be written down while its ruling is pending, rather than silently outside the walk.
+# The test under the walk fails the day an entry here starts refusing a pending
+# account — that is the signal to delete the entry, not to relax it.
+_UNGATED_PENDING_A_RULING: dict[tuple[str, str], str] = {}
 
 
 def _mutating_routes() -> dict[tuple[str, str], RouteContext]:

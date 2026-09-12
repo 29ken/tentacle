@@ -74,7 +74,17 @@ it can actually decide:
 
 ### Dark — merged, not live
 
-- [ ] **Lesson audio: the provider ledger — IMAGE (branch `studio`).** Every URL Gladia
+- [ ] **Library writes gated on consent — IMAGE (branch `library`).** `POST /library/import`,
+      `PUT`/`DELETE /library/marks/doc`, `PUT /library/shelf`, `PUT`/`DELETE
+      /library/scans/{id}` and `DELETE /library/imports/{id}` now depend on
+      `classroom_user`: an under-13 with neither a parent's nor a school's consent gets
+      the same `403` + `X-Consent-Required` the community writes send. Reads unchanged.
+      Client side (same PR) records the refusal and shows one line in the Library instead
+      of retrying silently. **Verify:** with a pending under-13's token,
+      `curl -X PUT $API/v1/library/shelf -H "Authorization: Bearer …" -d '{"doc":"{}","rev":1}'`
+      → `403` with `X-Consent-Required: parental_consent_required`; the same call with a
+      class-admitted student's token → `200`.
+- [ ] **Lesson audio: the provider ledger — MIGRATION `0014_provider_objects.sql` + IMAGE (branch `studio`).** Every URL Gladia
       hands back (the upload, the transcription) is written to a new `provider_objects`
       table in the lessons DB before it is used and struck only when its DELETE is
       confirmed; `reclaim_orphans()` at boot and every `jobs.create()` sweep whatever is
