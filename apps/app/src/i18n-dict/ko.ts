@@ -6,6 +6,18 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "1 observation · {confidence}% confidence now": "관측 1회 · 현재 신뢰도 {confidence}%",
+ "5 star within {n}": "{n}회 안에 5성",
+ "Remove {title}": "{title} 제거",
+ "Reset to the score's {bpm} bpm": "악보의 {bpm} bpm으로 되돌리기",
+ "Suggested focus, {n} minutes": "추천 연습 초점, {n}분",
+ "Welcome back, {name}": "다시 오셨네요, {name}",
+ "{n} glimmers": "글리머 {n}개",
+ "{n} observations · {confidence}% confidence now": "관측 {n}회 · 현재 신뢰도 {confidence}%",
+ "{n} stars": "별 {n}개",
+ "{prize} — wish for it": "{prize} — 소원 빌기",
+ "{prize} — yours": "{prize} — 내 것",
+ "{what} within {n}": "{n}회 안에 {what}",
  "Your practice hasn't uploaded yet — it will sync the next time you sign in.": "연습 기록이 아직 업로드되지 않았어요 — 다음에 로그인하면 동기화돼요.",
  "Practice happened on this device while no one was signed in:": "아무도 로그인하지 않은 동안 이 기기에서 연습이 있었어요:",
  "Practice time": "연습 시간",

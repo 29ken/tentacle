@@ -6,6 +6,18 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "1 observation · {confidence}% confidence now": "1 次观测 · 当前置信度 {confidence}%",
+ "5 star within {n}": "{n} 次内出五星",
+ "Remove {title}": "移除《{title}》",
+ "Reset to the score's {bpm} bpm": "恢复为乐谱的 {bpm} bpm",
+ "Suggested focus, {n} minutes": "建议练习重点，{n} 分钟",
+ "Welcome back, {name}": "欢迎回来，{name}",
+ "{n} glimmers": "{n} 个微光",
+ "{n} observations · {confidence}% confidence now": "{n} 次观测 · 当前置信度 {confidence}%",
+ "{n} stars": "{n} 星",
+ "{prize} — wish for it": "{prize} — 许愿",
+ "{prize} — yours": "{prize} — 已拥有",
+ "{what} within {n}": "{n} 次内出{what}",
  "Your practice hasn't uploaded yet — it will sync the next time you sign in.": "你的练习尚未上传 — 下次登录时会自动同步。",
  "Practice happened on this device while no one was signed in:": "有人在未登录的情况下用这台设备练习过：",
  "Practice time": "练习时长",
