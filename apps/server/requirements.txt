@@ -5,13 +5,15 @@
 # tested set instead of "whatever PyPI had that morning".
 #
 # Scope: the DIRECT dependencies below, plus psycopg-pool (pulled by an extra, and load-
-# bearing — see app/db_pg.py). Transitive versions still float inside their parents'
-# ranges; the alternative is a full lock, which cannot be derived here because the dev
-# venv runs Python 3.14 while the image and CI run 3.11, and a 3.14 freeze carries
-# 3.13+-only shims (audioop-lts, standard-aifc) that will not install on 3.11 at all.
+# bearing — see app/db_pg.py). The transitive set is pinned too, in
+# requirements.lock.txt, which is what the Dockerfile and CI actually install — this
+# file is the human-edited list, that one is the resolution of it under Python 3.11.
+# (The dev venv runs a newer Python for which some locked versions have no wheels, so
+# run.sh keeps installing this file.)
 #
-# Bumping one: change the version, run `apps/server/.venv/bin/pytest`, and say what moved
-# in the commit. The whole set was resolved as a wheels-only install for cp311 on both
+# Bumping one: change the version here, run `scripts/lock_requirements.sh`, commit both
+# files, and say what moved in the commit. tests/test_deploy_artifacts.py fails when the
+# two disagree. The whole set was resolved as a wheels-only install for cp311 on both
 # targets that matter — the runner's macOS arm64 and the image's manylinux_2_28 x86_64 —
 # so a rebuild cannot fall back to a source build. See PENDING_DEPLOYS.md.
 

@@ -24,9 +24,12 @@ WORKDIR /app
 # (python:3.11-slim plus three runtime libs) — and the failure arrives as a confusing
 # build error at the moment someone is trying to ship. With the flag, pip names the
 # package that has no wheel and stops.
-COPY requirements.txt ./
+# The LOCK, not requirements.txt: every transitive version pinned, the same set CI
+# tested (see scripts/lock_requirements.sh). requirements.txt is copied only so the
+# lock's provenance line can be checked against it.
+COPY requirements.txt requirements.lock.txt ./
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir --only-binary=:all: -r requirements.txt
+    && pip install --no-cache-dir --only-binary=:all: -r requirements.lock.txt
 
 # Run as a non-root uid. ffmpeg decodes anonymous /analyze uploads in this container and
 # is a recurring source of memory-corruption bugs; as uid 0 on a writable image, code
