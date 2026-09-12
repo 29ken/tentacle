@@ -75,5 +75,15 @@ def init_db(conn: db_pg.Conn) -> None:
             ON lesson_jobs(user_id, created_at);
         -- Boot-time orphan reclaim scans by status.
         CREATE INDEX IF NOT EXISTS idx_lesson_jobs_status ON lesson_jobs(status);
+
+        -- Everything we have put at the transcription provider and not yet taken
+        -- back (see retention.py). A row is written before the URL is used and
+        -- deleted only when the provider confirms the DELETE; whatever is still
+        -- here after a crash is what the sweep goes back for.
+        CREATE TABLE IF NOT EXISTS provider_objects (
+            url        TEXT PRIMARY KEY,
+            job_id     TEXT,
+            created_at TEXT NOT NULL
+        );
         """
     )

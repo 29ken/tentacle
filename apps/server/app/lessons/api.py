@@ -279,7 +279,8 @@ def _pipeline(
         def on_tr(frac: float) -> None:
             jobs.update(job_id, stage="transcribing", progress=15 + int(frac * 60))
 
-        transcript = transcribe(data, filename, on_progress=on_tr, languages=languages or None)
+        transcript = transcribe(data, filename, on_progress=on_tr, languages=languages or None,
+                                job_id=job_id)
 
         # Bill here, not at DONE. Gladia has charged for this lesson the moment it
         # hands back a transcript — whether or not summarising then falls over. If

@@ -84,6 +84,17 @@ it can actually decide:
       `curl -X PUT $API/v1/library/shelf -H "Authorization: Bearer …" -d '{"doc":"{}","rev":1}'`
       → `403` with `X-Consent-Required: parental_consent_required`; the same call with a
       class-admitted student's token → `200`.
+- [ ] **Lesson audio: the provider ledger — MIGRATION `0014_provider_objects.sql` + IMAGE (branch `studio`).** Every URL Gladia
+      hands back (the upload, the transcription) is written to a new `provider_objects`
+      table in the lessons DB before it is used and struck only when its DELETE is
+      confirmed; `reclaim_orphans()` at boot and every `jobs.create()` sweep whatever is
+      left. Closes the one gap in "deleted after processing": a Spot reclaim mid-poll
+      used to leave a copy nothing could ever name. The table is created by
+      `lessons/db.init_db` on first connect — no migration to apply. **Verify:** after
+      the roll, `SELECT count(*) FROM provider_objects` on the lessons DB exists and is
+      0 (or drains to 0 on the next lesson); a `retracted N recording/transcript
+      object(s)` warning in the task log on first boot is the sweep finding leftovers
+      from before this shipped.
 - [x] **CI pool timeout bounded for tests — NO DEPLOY NEEDED, but it does touch a shipped
       file.** `db_pg.POOL_TIMEOUT` now reads its 90s default from a named
       `POOL_TIMEOUT_DEFAULT` instead of the `"90"` literal. Production behaviour is
