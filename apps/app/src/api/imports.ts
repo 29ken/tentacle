@@ -8,6 +8,7 @@
  * already works on a LibraryScore works on it.
  */
 
+import { libraryHoldCopy, noteLibraryPush } from "../library/syncHold.ts";
 import { apiBaseUrl, authToken, type LibraryScore } from "./client.ts";
 
 /** Upload a MusicXML/.mxl file and get back a real LibraryScore. Signed-in only —
@@ -30,9 +31,15 @@ export async function importScore(
     headers: { Authorization: `Bearer ${token}` },
     body: form,
   });
+  noteLibraryPush(res);
   if (!res.ok) {
-    // The server's messages here are written to be shown ("that doesn't look like
-    // MusicXML", "delete one first"), so surface them rather than a generic error.
+    // A consent refusal is worded for the social surfaces ("post, comment or follow");
+    // say what it means for a library instead. Every other refusal is written to be
+    // shown ("that doesn't look like MusicXML", "delete one first"), so surface it.
+    const hold = res.headers.get("X-Consent-Required");
+    if (res.status === 403 && (hold === "age_unknown" || hold === "parental_consent_required")) {
+      throw new Error(libraryHoldCopy(hold));
+    }
     const body = await res.text().catch(() => "");
     let detail = "";
     try {

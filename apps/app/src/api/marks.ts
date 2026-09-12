@@ -15,6 +15,7 @@
  * the document that beat us and the caller has to act on it.
  */
 
+import { noteLibraryPush } from "../library/syncHold.ts";
 import { apiBaseUrl, authToken } from "./client.ts";
 
 /** One score's stored markings, as the server holds them. `doc` is opaque JSON text —
@@ -104,6 +105,7 @@ export async function pushMarks(
   } catch {
     return false; // offline — the device still holds the document; the next open retries
   }
+  noteLibraryPush(res);
   if (res.status === 409) {
     const detail = await res
       .json()
@@ -139,6 +141,7 @@ export async function deleteMarks(scoreId: string): Promise<boolean> {
       `${apiBaseUrl()}/library/marks/doc?score_id=${encodeURIComponent(scoreId)}`,
       { method: "DELETE", headers: { Authorization: `Bearer ${token}` } },
     );
+    noteLibraryPush(res);
     return res.ok;
   } catch {
     return false;
