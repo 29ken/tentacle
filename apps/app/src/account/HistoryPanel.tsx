@@ -37,6 +37,7 @@ import {
   type PieceSort,
   type RunFilter,
 } from "./log.ts";
+import { useTf } from "../i18n.ts";
 
 type View = "pieces" | "days";
 
@@ -61,6 +62,7 @@ function gradeWords(g: GradeCounts): string {
 }
 
 export function HistoryPanel({ focusPiece }: { focusPiece?: string | null }) {
+  const tf = useTf();
   const cached = useHistory((s) => s.runs);
   const sheets = useHistory((s) => s.sheets);
   const remove = useHistory((s) => s.remove);
@@ -200,7 +202,7 @@ export function HistoryPanel({ focusPiece }: { focusPiece?: string | null }) {
               onChange={(e) => setQuery(e.target.value)}
               aria-label="Find a piece"
             />
-            <button className="text-btn" onClick={() => setSort(nextSort(sort))} aria-label={`Sort: ${sortLabel}. Tap to change`}>
+            <button className="text-btn" onClick={() => setSort(nextSort(sort))} aria-label={tf("Sort: {sort}. Tap to change", { sort: sortLabel })}>
               {sortLabel}
             </button>
           </div>

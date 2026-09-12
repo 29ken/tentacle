@@ -26,9 +26,11 @@ import { useEffect, useSyncExternalStore, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { accountScope } from "../state/accountScope.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
-import { describeClaim } from "./claimCopy.ts";
+import { claimKinds } from "./claimCopy.ts";
+import { useTf } from "../i18n.ts";
 
 export function ClaimAnonPrompt() {
+  const tf = useTf();
   const claim = useSyncExternalStore(accountScope.onClaimChange, accountScope.pendingClaim);
   const username = useCommunityAuth((s) => s.user?.username ?? null);
 
@@ -44,10 +46,21 @@ export function ClaimAnonPrompt() {
     <div style={scrim} role="dialog" aria-modal="true" aria-label="Is this your practice?">
       <div style={card}>
         <strong style={{ fontSize: "1.15rem" }}>Is this your practice?</strong>
+        {/* What was found, as kinds rather than counts (claimCopy.ts): each label is
+            its own text node, so the translator can match it. */}
         <p className="hint" style={{ margin: "10px 0 0" }}>
-          {describeClaim(claim.minutes, claim.takes, claim.marked, claim.scans)} happened on
-          this device while no one was signed in.
-          {username ? ` Add it to @${username}?` : " Add it to your account?"}
+          Practice happened on this device while no one was signed in:
+        </p>
+        <p className="hint" style={{ margin: "6px 0 0" }}>
+          {claimKinds(claim.minutes, claim.takes, claim.marked, claim.scans).map((k, i, all) => (
+            <span key={k}>
+              {k}
+              {i < all.length - 1 ? " · " : ""}
+            </span>
+          ))}
+        </p>
+        <p className="hint" style={{ margin: "10px 0 0" }}>
+          {username ? tf("Add it to @{username}?", { username }) : "Add it to your account?"}
         </p>
         <button
           className="primary"

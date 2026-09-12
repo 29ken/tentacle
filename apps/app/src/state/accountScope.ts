@@ -57,6 +57,35 @@ export const CLAIM_KEY = "tentacle.scope.claim.v1";
 /** Mirrors useCommunityAuth's USER_KEY (read-only peek; no import to stay a leaf). */
 const AUTH_USER_KEY = "tentacle.community.v1";
 
+/**
+ * Set (per account) when a sign-out could not upload the practice the server had not
+ * received — offline, or a token already dead. While it is set, clearAccount() leaves
+ * the PRACTICE_BASES and the durable practice stores in place under that account's own
+ * scope, where nothing but that account signing back in can read them; the sync then
+ * merges and uploads them and releases the hold. The alternative was what used to
+ * happen: an offline session purged before it was ever uploaded (audit b3#48; Ken:
+ * sync first, keep it if that fails, never attach it to another account).
+ */
+export const PRACTICE_HOLD_KEY = "tentacle.practice.hold.v1";
+
+/** The buckets a sign-out keeps while a practice hold is set: everything the practice
+ *  snapshot uploads (usePracticeSync), plus the studio clock's day buckets, which have
+ *  no server copy at all and are the minutes the player watched accrue. */
+export const PRACTICE_BASES = new Set([
+  "tentacle.history.v1",
+  "tentacle.history.sheets.v1",
+  "tentacle.gamify.v1",
+  "tentacle.studio.v1",
+  "tentacle.dailyprogress.v1",
+  "tentacle.deep.v1",
+  "tentacle.deep.awards.v1",
+  "tentacle.deep.glimmers.v1",
+  "tentacle.deep.gacha.v3",
+  "tentacle.deep.gacha.v2",
+  "tentacle.deep.gacha.v1",
+  "tentacle.deep.look.v1",
+]);
+
 /** Every localStorage key that holds account-personal data. A store that adds
  *  a personal bucket must list its key here (adoption, absorption, and the
  *  anon clear-out iterate this list) AND register a ScopedStore adapter. */
@@ -224,8 +253,10 @@ export interface ScopedStore {
    *  localStorage keys, and an IndexedDB/Filesystem twin outlives that — so a
    *  signed-out account's takes would still be there for the next person, and
    *  would rehydrate on re-login. `username` is passed because the active scope
-   *  is already anonymous by the time this runs. */
-  clearAccount?(username: string): void;
+   *  is already anonymous by the time this runs. `keepPractice` is the hold
+   *  (PRACTICE_HOLD_KEY): a store holding practice the server never received must
+   *  leave it in place under that account's name. */
+  clearAccount?(username: string, keepPractice: boolean): void;
   /** Follow a username change for durable data keyed by the owner NAME outside
    *  localStorage. Without it a rename orphans that data under the old name:
    *  invisible to the app, and missed by both the sign-out purge and account
@@ -269,8 +300,16 @@ export interface ScopeManager {
   /** Erase an account's on-device buckets (called on sign-out). The server
    *  backup (usePracticeSync) restores real data on the next sign-in, so this
    *  loses nothing — while ensuring a signed-out account leaves no cached bucket
-   *  a recycled username could inherit on a shared device. No-op for null/empty. */
+   *  a recycled username could inherit on a shared device. No-op for null/empty.
+   *  Honours holdPractice(): the practice buckets of an account whose last upload
+   *  did not land stay, under that account's own scope. */
   clearAccount(username: string | null): void;
+  /** The sign-out could not upload this account's practice: keep it for the next
+   *  sign-in as this account. */
+  holdPractice(username: string): void;
+  /** The practice has reached the server; the next sign-out may purge. */
+  releasePractice(username: string | null): void;
+  practiceHeld(username: string | null): boolean;
 }
 
 /** The suffix that turns a base key into one account's key. Exported for the stores
@@ -443,13 +482,25 @@ export function createScopeManager(storage: ScopedStorage | null): ScopeManager 
     },
     clearAccount: (username) => {
       if (!username) return;
-      for (const base of SCOPED_BASES) del(base + suffixFor(username));
+      const keep = get(PRACTICE_HOLD_KEY + suffixFor(username)) === "1";
+      for (const base of SCOPED_BASES) {
+        if (keep && PRACTICE_BASES.has(base)) continue;
+        del(base + suffixFor(username));
+      }
       // …and the copies that outlive localStorage. The point of the purge is that a
       // signed-out account leaves nothing on a shared device; an IndexedDB archive
       // or a cache folder that survives it defeats that entirely, and rehydrates the
-      // moment the same username signs back in.
-      for (const s of stores) s.clearAccount?.(username);
+      // moment the same username signs back in. Under a hold that rehydration is
+      // the point: the takes wait, under this name only, for this name to return.
+      for (const s of stores) s.clearAccount?.(username, keep);
     },
+    holdPractice: (username) => {
+      if (username) set(PRACTICE_HOLD_KEY + suffixFor(username), "1");
+    },
+    releasePractice: (username) => {
+      if (username) del(PRACTICE_HOLD_KEY + suffixFor(username));
+    },
+    practiceHeld: (username) => !!username && get(PRACTICE_HOLD_KEY + suffixFor(username)) === "1",
     pendingClaim: () => claim,
     refreshClaim: () => {
       if (!unresolved) return;

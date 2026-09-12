@@ -11,6 +11,7 @@ import type { DayBar } from "../studio/studioStats.ts";
 import type { ChainCell } from "../studio/studioChain.ts";
 import { scoreBand } from "../community/share.ts";
 import { dayLabel, minutesLabel } from "./insights.ts";
+import { useTf } from "../i18n.ts";
 
 /** A piece's score trend in one glance: a line, the last take a dot. */
 export function Sparkline({ values, width = 64, height = 22 }: { values: number[]; width?: number; height?: number }) {
@@ -136,6 +137,7 @@ const LINE_PAD = { top: 8, right: 8, bottom: 6, left: 26 };
  * them. Dots take their grade colour so the line reads at a glance.
  */
 export function ScoreLine({ scores, avg }: { scores: number[]; avg: number[] }) {
+  const tf = useTf();
   const n = scores.length;
   const innerW = LINE_W - LINE_PAD.left - LINE_PAD.right;
   const innerH = LINE_H - LINE_PAD.top - LINE_PAD.bottom;
@@ -143,7 +145,7 @@ export function ScoreLine({ scores, avg }: { scores: number[]; avg: number[] }) 
   const y = (v: number) => LINE_PAD.top + (1 - Math.min(100, Math.max(0, v)) / 100) * innerH;
   const path = avg.map((v, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join(" ");
   return (
-    <svg className="acct-line" viewBox={`0 0 ${LINE_W} ${LINE_H}`} role="img" aria-label={`Scores of your last ${n} takes`}>
+    <svg className="acct-line" viewBox={`0 0 ${LINE_W} ${LINE_H}`} role="img" aria-label={tf("Scores of your last {n} takes", { n })}>
       {[25, 50, 75, 100].map((g) => (
         <g key={g}>
           <line x1={LINE_PAD.left} x2={LINE_W - LINE_PAD.right} y1={y(g)} y2={y(g)} className="acct-line-grid" />
