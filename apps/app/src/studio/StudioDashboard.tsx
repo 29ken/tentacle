@@ -29,6 +29,7 @@ import {
 import { stepTitle } from "../state/usePracticeSet.ts";
 import { formatSpan } from "../state/studioTime.ts";
 import type { DayBar } from "./studioStats.ts";
+import { useTf } from "../i18n.ts";
 
 /**
  * This week as columns, Monday → Sunday. The days still to come are empty
@@ -38,6 +39,7 @@ import type { DayBar } from "./studioStats.ts";
  * the same thing all week, without scoring a day that hasn't happened.
  */
 function WeekChart({ bars }: { bars: DayBar[] }) {
+  const tf = useTf();
   const total = bars.reduce((n, b) => n + b.ms, 0);
   return (
     <div className="dash-week">
@@ -57,8 +59,8 @@ function WeekChart({ bars }: { bars: DayBar[] }) {
                   className="dash-bar"
                   style={{ height: `${Math.round(b.height * 100)}%` }}
                   role="img"
-                  aria-label={`${b.day}: ${formatSpan(b.ms)}`}
-                  title={`${b.day} · ${formatSpan(b.ms)}`}
+                  aria-label={tf("{day}: {time}", { day: b.day, time: formatSpan(b.ms) })}
+                  title={tf("{day} · {time}", { day: b.day, time: formatSpan(b.ms) })}
                 />
               )}
             </div>

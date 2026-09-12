@@ -6,6 +6,14 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Practice clock running — practised today {time}. Back to your studio.": "Таймер практики идёт — сегодня занимался {time}. Назад в студию.",
+ "Practice clock paused — practised today {time}. Back to your studio.": "Таймер практики на паузе — сегодня занимался {time}. Назад в студию.",
+ "{n} day practice streak": "Серия практики: {n} дн.",
+ "{n} days practised in a row": "{n} дн. практики подряд",
+ "{day}: {time}": "{day}: {time}",
+ "{day} · {time}": "{day} · {time}",
+ "Practised today: {time}": "Сегодня занимался: {time}",
+ "{n} day streak": "Серия: {n} дн.",
  "Notices": "Уведомления",
  "Your library stays on this device until a parent approves your account.": "Твоя библиотека остаётся на этом устройстве, пока родитель не одобрит аккаунт.",
  "Tell us your birth year in Settings to back up your library.": "Укажи год рождения в настройках, чтобы сохранить резервную копию библиотеки.",
