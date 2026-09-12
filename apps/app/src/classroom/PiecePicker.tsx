@@ -143,12 +143,11 @@ export function PiecePicker({ attached, onToggle, onClose, max }: PiecePickerPro
               : "Set a scale or drill. Students play it in the Scales tool and it's graded and turned in the same way a piece is."}
         </p>
 
-        <div className="segmented" role="tablist" style={{ marginTop: 8 }}>
+        <div className="segmented" role="group" aria-label="Piece source" style={{ marginTop: 8 }}>
           {(["library", "scales"] as const).map((m) => (
             <button
               key={m}
-              role="tab"
-              aria-selected={mode === m}
+              aria-pressed={mode === m}
               className={["segment", mode === m ? "segment-active" : ""].join(" ")}
               onClick={() => setMode(m)}
             >

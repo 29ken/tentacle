@@ -75,6 +75,7 @@ import { useHatcheryLedger } from "./deep/useHatcheryLedger.ts";
 const Hatchery = lazy(() => import("./deep/Hatchery.tsx").then((m) => ({ default: m.Hatchery })));
 import { dayKey } from "../state/studioTime.ts";
 import { useStudioSession } from "../state/useStudioSession.ts";
+import { useTf } from "../i18n.ts";
 
 // The den (and through it the whole three.js stage) stays OUT of the boot path:
 // SkinHome renders on every launch, the den only when the player opens the
@@ -158,6 +159,7 @@ function greeting(): string {
 }
 
 export function SkinHome(props: SkinHomeProps) {
+  const tf = useTf();
   const skin = useTheme((s) => s.skin) as Exclude<Skin, "classic">;
   const meta = skinMeta(skin);
   const stats = useHeroStats();
@@ -398,7 +400,7 @@ export function SkinHome(props: SkinHomeProps) {
         <div className="sk-top-actions">
           {/* …and only while there is an Inky to spend them on */}
           {skin === "deep" && hasInky && (
-            <span className="sk-purse" aria-label={`${glimmers} glimmers`}>
+            <span className="sk-purse" aria-label={tf("{n} glimmers", { n: glimmers })}>
               <i aria-hidden="true">✦</i>
               {glimmers}
             </span>
@@ -656,6 +658,7 @@ function TodayCard({
   onLaunchRef?: (ref: string, title?: string) => void;
   signedIn: boolean;
 }) {
+  const tf = useTf();
   const steps = usePracticeSet((s) => s.steps);
   const done = useDailyProgress((s) => s.done);
   const refresh = useDailyProgress((s) => s.refresh);
@@ -709,7 +712,7 @@ function TodayCard({
               <span className="sk-today-plan-label">Suggested focus</span>
               <span className="sk-today-plan-min">{plan.total_minutes} min</span>
             </div>
-            <div className="sk-plan" aria-label={`Suggested focus, ${plan.total_minutes} minutes`}>
+            <div className="sk-plan" aria-label={tf("Suggested focus, {n} minutes", { n: plan.total_minutes })}>
               {plan.segments.map((seg, i) => {
                 const startable = Boolean(onLaunchRef && canLaunchRef(seg.ref));
                 const style: CSSProperties = {

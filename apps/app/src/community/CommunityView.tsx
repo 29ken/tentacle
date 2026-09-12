@@ -208,7 +208,7 @@ export function CommunityView({
       {/* Profile is opened from the Account header, not a Community tab — so hide
           the tab bar when showing it (nothing in the bar would be selected). */}
       {shownTab !== "profile" && (
-        <div className="segmented community-tabs" role="tablist">
+        <div className="segmented community-tabs" role="group" aria-label="Community section">
           {(
             [
               ["classes", "Classes"],
@@ -220,8 +220,7 @@ export function CommunityView({
             .map(([id, label]) => (
               <button
                 key={id}
-                role="tab"
-                aria-selected={shownTab === id}
+                aria-pressed={shownTab === id}
                 className={["segment", shownTab === id ? "segment-active" : ""].join(" ")}
                 onClick={() => setTab(id)}
               >

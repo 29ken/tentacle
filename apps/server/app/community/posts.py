@@ -18,6 +18,13 @@ router = APIRouter()
 # child-safety burden — and a feed with no critical mass is worse than no feed. The
 # social graph itself (accounts, follows, studios, classrooms) stays on; only the
 # content stream on top of it ships OFF. Flip TENTACLE_FEED_ENABLED=1 to turn it on
+#
+# BEFORE FLIPPING IT ON (audit b1#10, parked until this ships): no client call sends an
+# Idempotency-Key, so a retried POST of a post, comment or like lands twice. The server
+# side already exists (app/idempotency.py); the gap is the client's write paths in
+# api/community.ts. Today nothing duplicates because this is off and a repeated
+# homework turn-in is a legitimate extra take. The week the feed turns on is the week
+# that stops being true.
 # for everyone; TENTACLE_FEED_ALLOWLIST is a comma/space-separated list of account
 # ids that keep access while it is deferred (internal/demo accounts), so we can keep
 # dogfooding without exposing the surface to the general user base. Deleting posts
