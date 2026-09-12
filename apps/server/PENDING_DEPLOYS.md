@@ -74,6 +74,27 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Catalog count cache keyed on the file — IMAGE, no behaviour change in prod
+      (branch `library`).** `catalog._cached_count` keyed on `id(conn)`, which CPython
+      recycles; with one catalog file production could not be bitten, tests were. Rides the
+      next image roll. **Verify:** nothing to run — `GET /v1/library/search?q=` totals are
+      unchanged.
+- [ ] **Student-model recompute is timed and logged — IMAGE (branch `student-model`).**
+      Every ingest's whole-log behaviour recompute logs `student behavior recompute:
+      user=… sessions=N history=M …ms` at INFO, and at WARNING with "time to make this
+      incremental" past 2 s. No behaviour change; it is the tripwire Ken chose over
+      bounding the recompute (b3#59). **Verify:** after a POST /v1/student/sessions the
+      task log carries that line; a WARNING on any real account is the signal to act.
+- [ ] **Onboarding funnel measures activation — MIGRATION `0015_event_firsts_activation.sql`
+      + IMAGE (branch `analytics`).** `event_firsts` no longer stitches anonymous sessions
+      to the account that later signed in (the client re-mints the session id on every
+      account switch, so the stitch matched nothing and the funnel never left stage 1);
+      the view is signed-in events only and the funnel is signup → onboarding_completed →
+      practice_completed. `0015` drops and recreates the view (derived data, nothing
+      lost) and puts the unique index back; run it on the database TENTACLE_ANALYTICS_DB
+      points at (today: the shared `tentacle` DB). **Verify:** `migrate status` lists
+      `0015`; `GET /v1/analytics/funnels/onboarding` (owner token) returns three stages
+      starting with `signup`.
 - [ ] **Audit rulings 2026-09-12, infra half (branch `infra`).** Four things, in the order
       that costs least if one goes wrong:
       - **IMAGE:** the Dockerfile now installs `requirements.lock.txt` — the full

@@ -146,14 +146,37 @@ _count_cache: dict[tuple, int] = {}
 _COUNT_CACHE_MAX = 512
 
 
+def _db_file(conn: sqlite3.Connection) -> str:
+    """Which database this connection is open on — the file, not the object.
+
+    The cache used to be keyed on ``id(conn)``, and CPython reuses an object's id
+    the moment it is collected: a fresh connection to a DIFFERENT catalog could
+    inherit a closed one's id, its data_version (new databases start at the same
+    number) and its total_changes (0 on a read-only connection), and be handed
+    that catalog's count. Every test that opens its own scratch catalog is that
+    situation; production, with one catalog file, was merely lucky. The file name
+    cannot be recycled.
+    """
+    try:
+        for _seq, name, file in conn.execute("PRAGMA database_list"):
+            if name == "main":
+                return str(file) or ":memory:"
+    except sqlite3.Error:
+        pass
+    return f"conn:{id(conn)}"
+
+
 def _cached_count(conn: sqlite3.Connection, sql: str, params: tuple) -> int:
     try:
         version = conn.execute("PRAGMA data_version").fetchone()[0]
     except sqlite3.Error:
         return int(conn.execute(sql, params).fetchone()[0])
     # total_changes covers writes made through THIS connection (data_version
-    # only moves for other connections' commits).
-    key = (id(conn), version, conn.total_changes, sql, params)
+    # only moves for other connections' commits). The connection's identity is
+    # the file it is open on — see _db_file for why not id(conn) — but data_version
+    # is per connection, so id(conn) stays in the key as well: two live
+    # connections to the same file may hold different versions.
+    key = (_db_file(conn), id(conn), version, conn.total_changes, sql, params)
     hit = _count_cache.get(key)
     if hit is not None:
         return hit

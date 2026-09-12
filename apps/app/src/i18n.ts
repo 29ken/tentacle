@@ -421,10 +421,14 @@ function apply(l: Locale) {
 interface LocaleState {
   locale: Locale;
   setLocale: (l: Locale) => void;
+  /** Bumped when a lazily-fetched dictionary lands, so `useTf` re-renders a
+   *  component whose label was formatted before its locale's table arrived. */
+  dictVersion: number;
 }
 
 export const useLocale = create<LocaleState>((set) => ({
   locale: load(),
+  dictVersion: 0,
   setLocale: (locale) => {
     if (canStore()) {
       try {
@@ -472,6 +476,49 @@ export function useT(): (key: MsgKey) => string {
   return (key) => messages[locale][key] ?? messages.en[key] ?? key;
 }
 
+// ─── Templates: the one thing the DOM translator cannot do ───────────────────
+// The translator matches a rendered string by its exact English text, so a label
+// built from a value — `Delete ${name}`, `${n} days practised in a row` — never
+// matches anything and ships in English inside a translated app. Screen-reader
+// users got sixty-odd of those. The fix is to look the TEMPLATE up, then fill it:
+// the dictionaries carry "Delete {name}" → "{name} 삭제", and tf() substitutes.
+//
+// Convention: placeholders are `{name}` — a word in braces, no spaces, no format
+// specifiers. The key is the exact English template. A translation must keep every
+// placeholder the template has (i18nDict.test.ts checks), and may reorder them,
+// which is the whole reason a template beats string concatenation for a label:
+// "{n} days" puts the number first in English and last in Japanese.
+
+/** Fill a `{name}` template. Exported for the test; the callers want tf/useTf. */
+export function fill(template: string, params: Record<string, string | number>): string {
+  return template.replace(/\{(\w+)\}/g, (m, name: string) =>
+    Object.hasOwn(params, name) ? String(params[name]) : m,
+  );
+}
+
+/**
+ * Translate a template in the active locale and fill its placeholders.
+ * English (and a locale whose dictionary has not arrived, or has no entry) fills
+ * the English template. The result is final text: the DOM translator will not
+ * match it, which is correct — it is already in the right language.
+ */
+export function tf(template: string, params: Record<string, string | number>): string {
+  const l = useLocale.getState().locale;
+  return fill(translateText(template, l), params);
+}
+
+/**
+ * Reactive `tf` for components: re-renders on a locale change AND when the
+ * locale's dictionary finishes loading, since the first render after a language
+ * switch can beat the fetch and would otherwise stay English until something
+ * else re-rendered the component.
+ */
+export function useTf(): (template: string, params: Record<string, string | number>) => string {
+  const locale = useLocale((s) => s.locale);
+  useLocale((s) => s.dictVersion); // subscribe; the value itself is not needed
+  return (template, params) => fill(translateText(template, locale), params);
+}
+
 // ─── Lazy per-locale dictionaries ────────────────────────────────────────────
 // Each non-English locale's exact-match table lives in its own module and is
 // fetched only when that locale is active, so the main bundle ships no
@@ -509,6 +556,7 @@ function ensureDict(locale: Locale): void {
     .then((m) => {
       dicts[locale] = m.default;
       if (useLocale.getState().locale === locale) translateNow(locale);
+      useLocale.setState((st) => ({ dictVersion: st.dictVersion + 1 }));
     })
     .catch(() => failed.add(locale));
 }

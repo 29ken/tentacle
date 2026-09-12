@@ -941,3 +941,38 @@ def test_cdn_cache_dedups_concurrent_misses(tmp_path, monkeypatch):
     assert calls["n"] == 1, f"expected a single CDN fetch, got {calls['n']}"
     assert results[0] == results[1] and results[0] is not None
     assert results[0].read_bytes() == xml
+
+
+def test_the_count_cache_cannot_hand_one_catalog_another_catalogs_total(tmp_path, monkeypatch, truth_xml):
+    """The cache was keyed on id(conn), and CPython recycles an object's id the moment
+    it is collected — so a fresh connection to a different scratch catalog could inherit
+    a closed one's id, data_version and total_changes and be handed its count.
+    test_search_spans_sources reported 10 rows in a 2-row catalog on CI once the venv's
+    allocation pattern shifted. Force every id to collide and the file name in the key
+    has to be what keeps the two apart."""
+    monkeypatch.setattr(catalog, "id", lambda _o: 4242, raising=False)  # shadows the builtin in the module
+
+    a = tmp_path / "a.db"
+    b = tmp_path / "b.db"
+    root = tmp_path / "pdmx"
+    _make_mxl(root / "one.mxl", truth_xml)
+    _make_mxl(root / "two.mxl", truth_xml)
+    (root / "PDMX.csv").write_text(
+        "title,genres,mxl,is_license_conflict\nOne,exercise,one.mxl,0\nTwo,exercise,two.mxl,0\n",
+        encoding="utf-8",
+    )
+    ingest.ingest(root=root, db_path=a)  # two rows in A, none in B
+    catalog.connect(b).close()  # B's schema exists too, so both connects below are no-op inits:
+    # same data_version, same total_changes, and (forced) the same id — every part of the
+    # old key equal, which is exactly the collision CI hit.
+
+    ca = catalog.connect(a)
+    try:
+        assert catalog.search(ca, "", 1, 50)[1] == 2
+    finally:
+        ca.close()
+    cb = catalog.connect(b)
+    try:
+        assert catalog.search(cb, "", 1, 50)[1] == 0, "B was handed A's cached count"
+    finally:
+        cb.close()

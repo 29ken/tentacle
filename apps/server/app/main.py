@@ -458,11 +458,23 @@ async def lifespan(_app: FastAPI):
     # Materialise + ingest the built-in First Songs (beginner repertoire) if the
     # catalog doesn't have the current set. Background + best-effort: a boot must
     # never hang on music21, and an already-current catalog returns immediately.
+    #
+    # WHICH catalog is decided here, on the boot thread, and handed to the worker.
+    # ensure_first_songs() resolves TENTACLE_LIBRARY_DB at call time, and the worker
+    # runs whenever the scheduler gets to it — on a contended CI runner that was
+    # after the next test had pointed the variable at its own scratch catalog, which
+    # then held eight first songs it never asked for (test_search_spans_sources:
+    # "10 == 2"). In production the variable never moves; the binding is still the
+    # only correct reading of "the catalog this server booted with".
+    from .library.catalog import _resolve_db_path
+    from .library.first_songs import default_root, ensure_first_songs
+
+    seed_db = _resolve_db_path(None)
+    seed_root = default_root()
+
     def _seed_first_songs() -> None:
         try:
-            from .library.first_songs import ensure_first_songs
-
-            ensure_first_songs()
+            ensure_first_songs(db_path=seed_db, root=seed_root)
         except Exception:  # noqa: BLE001 - the library works without them
             logging.getLogger("tentacle").exception("first songs seed failed")
 

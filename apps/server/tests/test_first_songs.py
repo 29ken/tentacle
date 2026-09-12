@@ -80,3 +80,45 @@ def test_seed_is_idempotent_and_versioned(tmp_path, monkeypatch):
     # A version bump (edited TUNES) rebuilds.
     (Path(root) / ".version").write_text("0")
     assert first_songs.ensure_first_songs(db_path=db, root=root) == 8
+
+
+def test_the_boot_seed_targets_the_catalog_the_server_booted_with(tmp_path, monkeypatch):
+    """The lifespan seeds the first songs on a background thread. It used to call
+    ensure_first_songs() with no arguments, so the thread resolved TENTACLE_LIBRARY_DB
+    whenever it got scheduled — on a busy CI runner, after the next test had pointed
+    that variable at its own scratch catalog, which then held eight songs it never
+    asked for ("10 == 2" in test_search_spans_sources). The catalog is decided at
+    boot now and handed to the worker explicitly."""
+    import threading
+
+    from fastapi.testclient import TestClient
+
+    from app import main
+    from app.library import first_songs
+
+    booted_db = tmp_path / "booted.db"
+    booted_root = tmp_path / "booted-root"
+    monkeypatch.setenv("TENTACLE_LIBRARY_DB", str(booted_db))
+    monkeypatch.setenv("TENTACLE_LIB_FIRSTSONGS_ROOT", str(booted_root))
+
+    calls: list[tuple[object, object]] = []
+
+    def record(db_path=None, root=None):
+        calls.append((db_path, root))
+        return 0
+
+    monkeypatch.setattr(first_songs, "ensure_first_songs", record)
+
+    with TestClient(main.app):
+        # The next test's move, made while the seed thread may not have run yet.
+        monkeypatch.setenv("TENTACLE_LIBRARY_DB", str(tmp_path / "somebody-elses.db"))
+        for t in threading.enumerate():
+            if t.name == "first-songs-seed":
+                t.join(timeout=10)
+
+    assert calls, "the boot did not seed"
+    db_path, root = calls[-1]
+    assert db_path is not None and str(db_path) == str(booted_db), (
+        f"seed targeted {db_path!r}, not the catalog the server booted with"
+    )
+    assert root is not None and str(root) == str(booted_root)

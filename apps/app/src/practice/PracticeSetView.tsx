@@ -40,6 +40,7 @@ import {
   readDailyTarget,
   writeDailyTarget,
 } from "./dailyTarget.ts";
+import { useTf } from "../i18n.ts";
 
 const STEP_ICON: Record<StepKind, ReactNode> = {
   tuning: <TunerIcon />,
@@ -481,6 +482,7 @@ function EditList({
   onOpenPicker: (stepId: string) => void;
 }) {
   const [drag, setDrag] = useState<DragState | null>(null);
+  const tf = useTf();
   // The step whose name is being edited in place, or null (names are static
   // text otherwise — tapping one opens this).
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -549,7 +551,7 @@ function EditList({
               className="practice-remove"
               disabled={steps.length <= 1}
               onClick={() => removeStep(step.id)}
-              aria-label={`Remove ${stepTitle(step)}`}
+              aria-label={tf("Remove {step}", { step: stepTitle(step) })}
             >
               −
             </button>
@@ -588,7 +590,11 @@ function EditList({
               // routine was impossible without one — no role, no focus, no keys.
               role="button"
               tabIndex={0}
-              aria-label={`Reorder ${stepTitle(step)}, ${i + 1} of ${steps.length}. Use the up and down arrows.`}
+              aria-label={tf("Reorder {step}, {n} of {total}. Use the up and down arrows.", {
+                step: stepTitle(step),
+                n: i + 1,
+                total: steps.length,
+              })}
               onPointerDown={(e) => onGripDown(e, step.id, i)}
               onPointerMove={onGripMove}
               onPointerUp={onGripUp}
@@ -658,6 +664,7 @@ const STEP_SHORT: Record<StepKind, string> = {
 
 function EditFooter() {
   const { addStep, resetToDefault } = usePracticeSet.getState();
+  const tf = useTf();
   return (
     <div className="practice-edit-footer">
       <div className="practice-add">
@@ -669,7 +676,7 @@ function EditFooter() {
             key={p.kind}
             className="practice-kind-chip"
             onClick={() => addStep(p.kind)}
-            aria-label={`Add ${p.label}`}
+            aria-label={tf("Add {name}", { name: p.label })}
           >
             <span className={`practice-kind-icon hue-${STEP_HUE[p.kind]}`} aria-hidden="true">
               {STEP_ICON[p.kind]}
