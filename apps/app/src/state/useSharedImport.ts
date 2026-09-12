@@ -34,6 +34,8 @@ import { deleteFileAt, readFileBytes } from "./fileBytes.ts";
 import { usePendingShare } from "./usePendingShare.ts";
 import { extractSharedVideo } from "../lessons/videoImport.ts";
 import { MAX_UPLOAD_MB } from "../api/lessons.ts";
+import { notify } from "../ui/notices.ts";
+import { tf } from "../i18n.ts";
 
 /** Native bridge to the Share Extension drop-box (SharedImportPlugin.swift). Returns the
  *  Inbox file:// URLs of PDFs shared via the top-row share target, once each. */
@@ -109,9 +111,16 @@ export async function handleSharedUrl(
   const isScore = SCORE.test(clean);
   if (!isScore && !AUDIO_VIDEO.test(clean)) return; // not a share we handle — ignore
   const name = decodeURIComponent(clean.split("/").pop() || "shared-lesson.m4a");
+  // What the player is told when this does not work. It used to be a console.warn and
+  // a deleted Inbox copy: the share simply appeared to have done nothing, and the only
+  // copy was gone (audit b3#54). Ken ruled: keep the copy, say so, offer a way on. The
+  // Retry runs this same handler on the same Inbox file, which is still there.
+  let ok = false;
+  let why: string | null = null;
   try {
     if (isScore) {
-      if (await handleSharedScore(clean, name)) onScore?.();
+      ok = await handleSharedScore(clean, name);
+      if (ok) onScore?.();
       return;
     }
     if (VIDEO.test(clean)) {
@@ -122,13 +131,14 @@ export async function handleSharedUrl(
       if (audio) {
         const audioName = name.replace(/\.[^.]+$/, ".m4a");
         usePendingShare.getState().set(new File([audio], audioName, { type: "audio/mp4" }));
+        ok = true;
         return;
       }
       // No extractor (older shell / Android): only read the raw video if it's
       // small enough to survive both the base64 round-trip and the upload cap.
       const stat = await Filesystem.stat({ path: clean }).catch(() => null);
       if (stat && stat.size > MAX_UPLOAD_MB * 1024 * 1024) {
-        console.warn("[tentacle] shared video too large to import without the native extractor");
+        why = tf("{name} is too large to import here.", { name });
         return;
       }
     }
@@ -136,15 +146,28 @@ export async function handleSharedUrl(
     if (!bytes) return;
     const file = new File([bytes], name, { type: extType(name) });
     usePendingShare.getState().set(file);
+    ok = true;
   } catch (e) {
     console.warn("[tentacle] shared-file import failed", e);
   } finally {
-    // The Inbox copy is spent either way: a score was pinned into the import store, media
-    // became an in-memory File, and a failure has nothing that will ever retry this path.
-    // Leaving it made every share a PERMANENT duplicate in Documents (iCloud-backed) —
-    // nothing ever read the Inbox again. Only Inbox files: a doc-types launch can hand us
-    // other URLs, and those are not ours to delete.
-    if (/^file:.*\/Inbox\//.test(clean)) void deleteFileAt(clean);
+    // A SPENT Inbox copy is deleted: a score was pinned into the import store, media
+    // became an in-memory File. Leaving those made every share a PERMANENT duplicate in
+    // Documents (iCloud-backed) — nothing ever read the Inbox again. A copy the import
+    // FAILED on is kept, because it is the only copy and the Retry below needs it;
+    // sweepInbox clears it after an hour if nobody does. Only Inbox files either way: a
+    // doc-types launch can hand us other URLs, and those are not ours to delete.
+    const inbox = /^file:.*\/Inbox\//.test(clean);
+    if (ok) {
+      if (inbox) void deleteFileAt(clean);
+    } else {
+      notify({
+        text: why ?? tf("Couldn't import {name}.", { name }),
+        key: `share:${clean}`,
+        action: why
+          ? undefined
+          : { label: "Retry", run: () => void handleSharedUrl(url, onScore) },
+      });
+    }
   }
 }
 

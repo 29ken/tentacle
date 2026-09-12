@@ -76,6 +76,8 @@ import { useMarksFullscreenReader } from "../state/useFullscreenReader.ts";
 import type { Anchor, StampSymbol } from "./annot/types.ts";
 import { libraryDialogCopy } from "./dialogCopy.ts";
 import { appLocale } from "../i18n.ts";
+import { useBackButton } from "../ui/hardwareBack.ts";
+import { useTf } from "../i18n.ts";
 
 /** The confirmation copy for the active locale. Read per call rather than once at
  *  module load: the player can change language while the reader is open. */
@@ -233,6 +235,8 @@ export function FullscreenScore({
   onPlayAlong: () => void;
   onClose: () => void;
 }) {
+  const tf = useTf();
+  useBackButton(onClose); // Android Back closes the reader, like Escape and the ✕
   // Tell the app shell it is covered, so the studio's practice clock can follow
   // you in here — the bars it normally speaks through are all underneath us.
   useMarksFullscreenReader();
@@ -1834,7 +1838,7 @@ export function FullscreenScore({
                   <button
                     key={i}
                     type="button"
-                    aria-label={`Go to page ${i + 1}`}
+                    aria-label={tf("Go to page {n}", { n: i + 1 })}
                     aria-current={onScreen}
                     style={thumbTileStyle(onScreen)}
                     // `goToPage` stops playback first: a jump mid-playback would be yanked straight

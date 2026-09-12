@@ -127,6 +127,8 @@ import {
   type NormQuad,
   type ScanSession,
 } from "./scanSession.ts";
+import { useBackButton } from "../../ui/hardwareBack.ts";
+import { useTf } from "../../i18n.ts";
 
 /**
  * Long edge of the copy we run detection on. Not about accuracy — detectPageQuad
@@ -358,6 +360,8 @@ export function ScanCapture({
   onCancel: () => void;
   onSaved: (saved: SavedImport) => void;
 }) {
+  const tf = useTf();
+  useBackButton(onCancel); // Android Back cancels the scan, like the ✕
   // Start in the live viewfinder. Tapping "Scan" IS the intent to shoot, and the live
   // stage shows the page outline BEFORE the shutter — which is the whole point of it.
   const [phase, setPhase] = useState<Phase>("camera");
@@ -1268,7 +1272,7 @@ export function ScanCapture({
                     r={HIT_R}
                     fill="transparent"
                     style={{ cursor: "grab" }}
-                    aria-label={`Page corner ${i + 1}`}
+                    aria-label={tf("Page corner {n}", { n: i + 1 })}
                     onPointerDown={phase === "editing" ? onHandleDown(i) : undefined}
                     onPointerMove={onHandleMove}
                     onPointerUp={onHandleUp}
@@ -1481,7 +1485,7 @@ export function ScanCapture({
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder={`Scan ${todayStamp()}`}
+              placeholder={tf("Scan {date}", { date: todayStamp() })}
               style={{ width: "100%", padding: "8px 10px", borderRadius: 8 }}
             />
           </label>
@@ -1572,7 +1576,7 @@ export function ScanCapture({
                 >
                   <img
                     src={p.shot.dataUrl}
-                    alt={`Page ${i + 1}`}
+                    alt={tf("Page {n}", { n: i + 1 })}
                     style={{
                       width: 56,
                       height: 72,
@@ -1599,7 +1603,7 @@ export function ScanCapture({
                       className="tonal"
                       style={{ padding: "2px 6px", fontSize: "0.7rem" }}
                       disabled={busy}
-                      aria-label={`Remove page ${i + 1}`}
+                      aria-label={tf("Remove page {n}", { n: i + 1 })}
                       onClick={() => deletePage(i)}
                     >
                       Remove

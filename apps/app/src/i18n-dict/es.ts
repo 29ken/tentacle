@@ -6,6 +6,23 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Couldn't import {name}.": "No se pudo importar {name}.",
+ "{name} is too large to import here.": "{name} es demasiado grande para importarlo aquí.",
+ "This version of Android System WebView is too old to open {source} safely inside Tentacle.": "Esta versión de Android System WebView es demasiado antigua para abrir {source} de forma segura dentro de Tentacle.",
+ "Update Android System WebView from the Play Store, or open the page in your browser:": "Actualiza Android System WebView desde Play Store o abre la página en tu navegador:",
+ "Open in your browser": "Abrir en tu navegador",
+ "Back to the {source} page": "Volver a la página de {source}",
+ "Back to {where}": "Volver a {where}",
+ "Open folder {name}": "Abrir la carpeta {name}",
+ "{name} options": "Opciones de {name}",
+ "Page {n}": "Página {n}",
+ "Close {tool}": "Cerrar {tool}",
+ "Go to page {n}": "Ir a la página {n}",
+ "Remove the page turn at measure {n}": "Quitar el cambio de página en el compás {n}",
+ "Page corner {n}": "Esquina {n} de la página",
+ "Scan {date}": "Escaneo {date}",
+ "Remove page {n}": "Quitar la página {n}",
+ "Measure {n} — flagged for review": "Compás {n} — marcado para revisar",
  "Your practice hasn't uploaded yet — it will sync the next time you sign in.": "Tu práctica aún no se ha subido — se sincronizará la próxima vez que inicies sesión.",
  "Practice happened on this device while no one was signed in:": "Hubo práctica en este dispositivo sin nadie con sesión iniciada:",
  "Practice time": "Tiempo de práctica",

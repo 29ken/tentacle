@@ -6,6 +6,23 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Couldn't import {name}.": "无法导入 {name}。",
+ "{name} is too large to import here.": "{name} 太大，无法在此导入。",
+ "This version of Android System WebView is too old to open {source} safely inside Tentacle.": "此版本的 Android System WebView 太旧，无法在 Tentacle 内安全打开 {source}。",
+ "Update Android System WebView from the Play Store, or open the page in your browser:": "请从 Play 商店更新 Android System WebView，或在浏览器中打开该页面：",
+ "Open in your browser": "在浏览器中打开",
+ "Back to the {source} page": "返回 {source} 页面",
+ "Back to {where}": "返回{where}",
+ "Open folder {name}": "打开文件夹“{name}”",
+ "{name} options": "“{name}”的选项",
+ "Page {n}": "第 {n} 页",
+ "Close {tool}": "关闭{tool}",
+ "Go to page {n}": "前往第 {n} 页",
+ "Remove the page turn at measure {n}": "移除第 {n} 小节的翻页",
+ "Page corner {n}": "页面角 {n}",
+ "Scan {date}": "扫描 {date}",
+ "Remove page {n}": "移除第 {n} 页",
+ "Measure {n} — flagged for review": "第 {n} 小节 — 已标记待检查",
  "Your practice hasn't uploaded yet — it will sync the next time you sign in.": "你的练习尚未上传 — 下次登录时会自动同步。",
  "Practice happened on this device while no one was signed in:": "有人在未登录的情况下用这台设备练习过：",
  "Practice time": "练习时长",

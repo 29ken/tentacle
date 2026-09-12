@@ -42,6 +42,7 @@ import {
   type BreakContext,
   type BreakSource,
 } from "./breakOverrides.ts";
+import { useTf } from "../../i18n.ts";
 
 export interface BreakEditorProps {
   /** Everything about the score's own layout — see `BreakContext`. */
@@ -83,6 +84,7 @@ export function BreakEditor({
   locked = false,
   lockedReason,
 }: BreakEditorProps) {
+  const tf = useTf();
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -165,7 +167,7 @@ export function BreakEditor({
                 <span style={{ ...noteStyle, flex: 1, margin: 0 }}>{text.note}</span>
                 <button
                   type="button"
-                  aria-label={`Remove the page turn at measure ${e.measure}`}
+                  aria-label={tf("Remove the page turn at measure {n}", { n: e.measure })}
                   title={locked ? (lockedReason ?? "Locked") : (blocked ?? "Remove this page turn")}
                   style={{ ...iconBtn, opacity: locked || blocked ? 0.35 : 1 }}
                   disabled={locked || blocked !== null}

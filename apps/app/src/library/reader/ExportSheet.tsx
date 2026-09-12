@@ -1,5 +1,6 @@
 import { useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
+import { useBackButton } from "../../ui/hardwareBack.ts";
 
 /**
  * "Export PDF" — the one choice (annotations or not), then the button. A bottom sheet over
@@ -25,6 +26,7 @@ export function ExportSheet({
   onExport: (marks: boolean, onProgress: (done: number, total: number) => void) => Promise<string>;
   onClose: () => void;
 }) {
+  useBackButton(onClose); // Android Back closes the sheet
   const [withMarks, setWithMarks] = useState(true);
   const [busy, setBusy] = useState<{ done: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);

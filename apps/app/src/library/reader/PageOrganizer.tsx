@@ -14,6 +14,8 @@ import { type ExportPlanPage, type PageCrop } from "../annot/exportPdf.ts";
 import { CropEditor } from "./CropEditor.tsx";
 import { ORGANIZER_DRAG, carriedOrigin, edgeScrollStep, type LiftFrame } from "./pageOrganizerDrag.ts";
 import { movedBy, tileKeyAction } from "./pageOrganizerKeys.ts";
+import { useBackButton } from "../../ui/hardwareBack.ts";
+import { useTf } from "../../i18n.ts";
 
 /**
  * One page of a composed document: a SOURCE page in the original (1-based), optionally cropped
@@ -130,6 +132,8 @@ export function PageOrganizer({
   onRestoreOriginal: () => string;
   onClose: () => void;
 }) {
+  const tf = useTf();
+  useBackButton(onClose); // Android Back leaves the organizer, like its Done/Cancel flow
   const [items, setItems] = useState<Item[]>(() => identityItems(pageCount));
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -645,7 +649,7 @@ export function PageOrganizer({
               // Focusable, so Tab reaches the pages themselves rather than skipping from the
               // header to the action bar — without it every page action here is pointer-only.
               tabIndex={0}
-              aria-label={`Page ${idx + 1}`}
+              aria-label={tf("Page {n}", { n: idx + 1 })}
               aria-pressed={selecting ? isSel : undefined}
               style={tileStyle(isSel, isCarried)}
               onPointerDown={(e) => onTilePointerDown(e, it.key)}

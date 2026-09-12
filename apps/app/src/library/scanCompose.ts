@@ -6,7 +6,6 @@ import {
   type ExportPageSource,
 } from "./annot/exportPdf.ts";
 import { emptyDoc } from "./annot/types.ts";
-import { loadPdf } from "./pdfjs.ts";
 import { isIdentityPlan, type PlanPage } from "./reader/pagePlan.ts";
 
 /**
@@ -29,6 +28,12 @@ import { isIdentityPlan, type PlanPage } from "./reader/pagePlan.ts";
  * choice is offered explicitly.
  */
 export async function composeArrangedScan(bytes: Uint8Array, pages: readonly PlanPage[]): Promise<Uint8Array | null> {
+  // Dynamic, not static: this module is reachable from the entry (LibraryHome →
+  // bulkActions → here), and a static edge to pdfjs.ts put the whole PDF engine in
+  // the boot preload of every launch — the tuner included (audit b3#43). Composing
+  // a scan is the only thing here that needs it, and it is never the first thing
+  // a launch does.
+  const { loadPdf } = await import("./pdfjs.ts");
   const doc = await loadPdf(bytes);
   try {
     // A plan naming a page the file lacks cannot be honoured, and a plan that shows the file

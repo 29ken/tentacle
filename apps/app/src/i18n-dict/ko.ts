@@ -6,6 +6,23 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Couldn't import {name}.": "{name}을(를) 가져오지 못했어요.",
+ "{name} is too large to import here.": "{name}은(는) 너무 커서 여기서 가져올 수 없어요.",
+ "This version of Android System WebView is too old to open {source} safely inside Tentacle.": "이 Android System WebView 버전은 너무 오래되어 Tentacle 안에서 {source}을(를) 안전하게 열 수 없어요.",
+ "Update Android System WebView from the Play Store, or open the page in your browser:": "Play 스토어에서 Android System WebView를 업데이트하거나 브라우저에서 페이지를 여세요:",
+ "Open in your browser": "브라우저에서 열기",
+ "Back to the {source} page": "{source} 페이지로 돌아가기",
+ "Back to {where}": "{where}(으)로 돌아가기",
+ "Open folder {name}": "{name} 폴더 열기",
+ "{name} options": "{name} 옵션",
+ "Page {n}": "{n}페이지",
+ "Close {tool}": "{tool} 닫기",
+ "Go to page {n}": "{n}페이지로 이동",
+ "Remove the page turn at measure {n}": "{n}마디의 페이지 넘김 제거",
+ "Page corner {n}": "페이지 모서리 {n}",
+ "Scan {date}": "스캔 {date}",
+ "Remove page {n}": "{n}페이지 제거",
+ "Measure {n} — flagged for review": "{n}마디 — 검토 필요로 표시됨",
  "Your practice hasn't uploaded yet — it will sync the next time you sign in.": "연습 기록이 아직 업로드되지 않았어요 — 다음에 로그인하면 동기화돼요.",
  "Practice happened on this device while no one was signed in:": "아무도 로그인하지 않은 동안 이 기기에서 연습이 있었어요:",
  "Practice time": "연습 시간",

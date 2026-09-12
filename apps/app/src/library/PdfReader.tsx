@@ -209,6 +209,8 @@ import {
   thumbsToRender,
   visibleThumbRange,
 } from "./thumbs.ts";
+import { useBackButton } from "../ui/hardwareBack.ts";
+import { useTf } from "../i18n.ts";
 
 /**
  * The shared policy speaks `AnnotTool`, which has no `text` member — text is a PDF-only tool.
@@ -450,6 +452,7 @@ export function PdfReader({
   title: string;
   onClose: () => void;
 }) {
+  const tf = useTf();
   // Tell the app shell it is covered, so the studio's practice clock can follow
   // you in here — the bars it normally speaks through are all underneath us.
   useMarksFullscreenReader();
@@ -3952,6 +3955,12 @@ export function PdfReader({
   const layerOpenRef = useRef(false);
   layerOpenRef.current =
     organize || exportSheet || editingName || pendingText !== null || exporting !== null;
+  // Android Back: the same rule as Escape. A layer with a claim of its own (the
+  // organizer, the export sheet, the crop editor) answers first by depth; one
+  // without (a name being edited, a text mark being typed) holds the press here.
+  useBackButton(() => {
+    if (!layerOpenRef.current) onClose();
+  });
 
   // Esc to close; lock the background scroll while the overlay is up.
   useEffect(() => {
@@ -6122,7 +6131,7 @@ export function PdfReader({
             <button
               key={n}
               type="button"
-              aria-label={`Page ${n}`}
+              aria-label={tf("Page {n}", { n })}
               aria-current={onScreen}
               style={thumbTileStyle(onScreen, pageGeom[0])}
               onClick={() => goToPage(n, true)}

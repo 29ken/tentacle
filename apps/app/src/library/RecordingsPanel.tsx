@@ -18,6 +18,7 @@ import { recordingUrl, useRecordings, type Recording } from "./recordings.ts";
 import { CloseIcon, PauseIcon, PlayIcon, RecordIcon, StopIcon, TrashIcon } from "../ui/icons.tsx";
 import { usePerformanceRecorder, type RecordedTake } from "./usePerformanceRecorder.ts";
 import { appLocale } from "../i18n.ts";
+import { useTf } from "../i18n.ts";
 
 function fmtClock(t: number): string {
   if (!isFinite(t) || t < 0) t = 0;
@@ -75,6 +76,7 @@ export function RecordingsPanel({
   onJumpToPage: (page: number) => void;
   onClose: () => void;
 }) {
+  const tf = useTf();
   // The panel's own ✕ is disabled mid-record, but the reader's ✕, Escape, a re-tap of 🎙 and a
   // route pop all unmount it anyway — and the take exists nowhere else. Save what the recorder
   // salvages on the way down; the store and IndexedDB outlive this screen.
@@ -366,7 +368,7 @@ export function RecordingsPanel({
                       {rec.page > 0 && (
                         <button
                           style={pageTagStyle}
-                          title={`Go to page ${rec.page}`}
+                          title={tf("Go to page {n}", { n: rec.page })}
                           onClick={() => onJumpToPage(rec.page)}
                         >
                           p.{rec.page}
