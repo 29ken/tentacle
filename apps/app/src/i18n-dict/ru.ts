@@ -6,6 +6,9 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Tune the {string} string": "Настроить струну {string}",
+ "Your {instrument}: the pegs at the top, the fine tuners on the tailpiece below": "Твой инструмент ({instrument}): колки сверху, машинки на подгрифнике снизу",
+ "{instrument} open strings": "Открытые струны: {instrument}",
  "Couldn't import {name}.": "Не удалось импортировать {name}.",
  "{name} is too large to import here.": "{name} слишком большой для импорта здесь.",
  "This version of Android System WebView is too old to open {source} safely inside Tentacle.": "Эта версия Android System WebView слишком старая, чтобы безопасно открыть {source} внутри Tentacle.",
