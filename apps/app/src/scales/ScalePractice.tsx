@@ -35,6 +35,7 @@ import {
   buildExercise,
   exerciseLabel,
   exerciseSpecKey,
+  hasDirection,
   isPolyphonic,
   type DoubleStopInterval,
   type ExerciseFamily,
@@ -908,18 +909,22 @@ export function ScalePractice({
                 options={[1, 2, 3, 4].map((o) => ({ value: String(o), label: String(o) }))}
               />
             </label>
-            <label className="a-ref">
-              Direction
-              <Select
-                value={direction}
-                onChange={(v) => setDirection(v as ScaleDirection)}
-                disabled={active}
-                options={[
-                  { value: "up", label: "Up" },
-                  { value: "updown", label: "Up & down" },
-                ]}
-              />
-            </label>
+            {/* Hidden, not disabled, for a drill that ignores it: a control that does
+                nothing is a lie the summary used to repeat (exercises.hasDirection). */}
+            {hasDirection(family, shiftPattern) && (
+              <label className="a-ref">
+                Direction
+                <Select
+                  value={direction}
+                  onChange={(v) => setDirection(v as ScaleDirection)}
+                  disabled={active}
+                  options={[
+                    { value: "up", label: "Up" },
+                    { value: "updown", label: "Up & down" },
+                  ]}
+                />
+              </label>
+            )}
           </div>
 
           {/* How the take is tuned and judged — set once, then left alone. */}
@@ -1026,10 +1031,9 @@ export function ScalePractice({
         </Suspense>
       )}
 
-      <div className="segmented" role="tablist" aria-label="Practice mode" style={{ marginTop: 12 }}>
+      <div className="segmented" role="group" aria-label="Practice mode" style={{ marginTop: 12 }}>
         <button
-          role="tab"
-          aria-selected={mode === "live"}
+          aria-pressed={mode === "live"}
           className={`segment ${mode === "live" ? "segment-active" : ""}`}
           onClick={() => setMode("live")}
           disabled={active}
@@ -1037,8 +1041,7 @@ export function ScalePractice({
           Play live
         </button>
         <button
-          role="tab"
-          aria-selected={mode === "audio"}
+          aria-pressed={mode === "audio"}
           className={`segment ${mode === "audio" ? "segment-active" : ""}`}
           onClick={() => setMode("audio")}
           disabled={active}

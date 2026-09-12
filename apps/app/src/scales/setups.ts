@@ -29,7 +29,7 @@ import { create } from "zustand";
 import { accountScope, scopedKey } from "../state/accountScope.ts";
 import { ROOTS, SCALE_TYPES, INSTRUMENTS, rootByName, scaleTypeById } from "./scales.ts";
 import type { ScaleDirection } from "./scales.ts";
-import { exerciseLabel } from "./exercises.ts";
+import { exerciseLabel, hasDirection } from "./exercises.ts";
 import type { DoubleStopInterval, ExerciseFamily, ShiftPattern } from "./exercises.ts";
 
 /** Every control that defines a run, in one object. */
@@ -152,7 +152,10 @@ export function setupId(s: ScaleSetup): string {
     s.typeId,
     s.octaves,
     s.startOctave,
-    s.direction,
+    // A direction the drill ignores is not part of its identity — otherwise "up"
+    // and "up & down" of the same up-and-back drill are two chips that play the
+    // same music (see exercises.hasDirection).
+    hasDirection(s.family, s.shiftPattern) ? s.direction : "-",
     s.instrumentId,
     s.expressive ? "x" : "-",
     s.family === "doubleStops" ? (s.interval ?? "thirds") : "",
@@ -202,7 +205,8 @@ export function setupLabel(s: ScaleSetup): string {
 /** The full one-line summary shown above the controls (adds shape + tempo). */
 export function setupSummary(s: ScaleSetup): string {
   const dir = s.direction === "updown" ? "up & down" : "up";
-  const shape = s.family === "pulse" ? "" : ` · ${dir}`;
+  // No direction claimed for a drill that has none (pulse, foundation, shift & return).
+  const shape = hasDirection(s.family, s.shiftPattern) ? ` · ${dir}` : "";
   return `${setupLabel(s)}${shape} · ${s.bpm} bpm`;
 }
 
@@ -220,7 +224,15 @@ interface SetupsState {
 
 /** Read both persisted values once at module load, like state/useA4. */
 function initial(storage: SetupStorage = defaultStorage): { favorites: ScaleSetup[]; last: ScaleSetup | null } {
-  const favorites = parseSetups(storage.getItem(scopedKey(FAVORITES_KEY)));
+  // Favourites starred before setupId stopped counting an ignored direction can hold
+  // two entries that now share an id; keep the first so the chip list stays unique.
+  const seen = new Set<string>();
+  const favorites = parseSetups(storage.getItem(scopedKey(FAVORITES_KEY))).filter((f) => {
+    const id = setupId(f);
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
   let last: ScaleSetup | null = null;
   try {
     const raw = storage.getItem(scopedKey(LAST_KEY));
