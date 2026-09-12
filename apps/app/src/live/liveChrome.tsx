@@ -1,6 +1,7 @@
 import { isDownbeat } from "./metronome.ts";
 import { TIMING_OFF_MS } from "./liveMetrics.ts";
 import type { LiveGrade, LiveNoteState } from "./useLiveScore.ts";
+import { useTf } from "../i18n.ts";
 
 /**
  * The live run's read-outs — the metronome and the note strip — as their own components.
@@ -95,6 +96,7 @@ export function NoteStrip({
   scrollRef?: React.RefObject<HTMLDivElement>;
   style?: React.CSSProperties;
 }) {
+  const tf = useTf();
   // Non-rest slots only, but remember each one's real timeline index for coloring/active.
   const playable = notes.map((n, i) => ({ n, i })).filter(({ n }) => !n.isRest);
   return (
@@ -121,9 +123,9 @@ export function NoteStrip({
                 {n.voices.map((v, k) => (
                   <span
                     key={k}
-                    title={`${k === 0 ? "low" : "high"}: ${
-                      v.cents != null ? `${v.cents > 0 ? "+" : ""}${Math.round(v.cents)}¢` : "—"
-                    }`}
+                    title={tf(k === 0 ? "low: {cents}" : "high: {cents}", {
+                      cents: v.cents != null ? `${v.cents > 0 ? "+" : ""}${Math.round(v.cents)}¢` : "—",
+                    })}
                     style={{
                       width: 6,
                       height: 6,

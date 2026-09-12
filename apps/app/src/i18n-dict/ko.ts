@@ -6,6 +6,17 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Score {score} out of 100": "점수 {score}/100",
+ "Quick score {score}, refined to {refined} out of 100 by the full report above": "빠른 점수 {score}, 위의 상세 보고서에서 {refined}/100으로 보정",
+ "{n} of {total} notes in tune": "{total}개 중 {n}개 음정 정확",
+ "stopped early": "일찍 중단",
+ "low: {cents}": "낮은 음: {cents}",
+ "high: {cents}": "높은 음: {cents}",
+ "{note} — {grade}": "{note} — {grade}",
+ "yellow": "노랑",
+ "red": "빨강",
+ "missing": "누락",
+ "rest": "쉼표",
  "Remove {step}": "{step} 제거",
  "Reorder {step}, {n} of {total}. Use the up and down arrows.": "{step} 순서 바꾸기, {total}개 중 {n}번째. 위아래 화살표를 사용하세요.",
  "Add {name}": "{name} 추가",

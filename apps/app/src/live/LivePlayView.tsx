@@ -8,6 +8,7 @@ import { LiveMetronome, NoteStrip, centreActiveChip } from "./liveChrome.tsx";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 import { useSkillLevel } from "../state/useSkillLevel.ts";
 import type { UseLiveScore } from "./useLiveScore.ts";
+import { useTf } from "../i18n.ts";
 
 /** "3 notes behind the beat (~180 ms)" — the right-pitch-wrong-time readout.
  *  A measured tempo drift adds ", rushing" / ", dragging": the player pulled
@@ -96,6 +97,7 @@ export function LivePlayView({
   refinable = false,
   improvement = null,
 }: LivePlayViewProps) {
+  const tf = useTf();
   const stripRef = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -191,11 +193,20 @@ export function LivePlayView({
           className="score-summary"
           role="status"
           aria-live="polite"
-          aria-label={`${
+          aria-label={[
             supersededBy == null
-              ? `Score ${live.overall} out of 100`
-              : `Quick score ${live.overall}, refined to ${supersededBy} out of 100 by the full report above`
-          }.${improvement ? ` ${improvement.label}.` : ""} ${greens} of ${graded.length} notes in tune${live.rhythm ? `, ${rhythmLabel(live.rhythm, plainWords)}` : ""}${live.partial ? ", stopped early" : ""}.`}
+              ? tf("Score {score} out of 100", { score: live.overall ?? "—" })
+              : tf("Quick score {score}, refined to {refined} out of 100 by the full report above", {
+                  score: live.overall ?? "—",
+                  refined: supersededBy,
+                }),
+            improvement ? improvement.label : "",
+            tf("{n} of {total} notes in tune", { n: greens, total: graded.length }) +
+              (live.rhythm ? `, ${rhythmLabel(live.rhythm, plainWords)}` : "") +
+              (live.partial ? `, ${tf("stopped early", {})}` : ""),
+          ]
+            .filter(Boolean)
+            .join(". ") + "."}
         >
           {/* Once the full report has graded this take there is exactly ONE score
               on the screen, and it is that one: the quick number stops being a

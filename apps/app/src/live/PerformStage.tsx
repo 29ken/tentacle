@@ -24,6 +24,7 @@ import { useChromeOverlap } from "./stageInsets.ts";
 import { stageReaderMode } from "./stageReader.ts";
 import type { UseLiveScore } from "./useLiveScore.ts";
 import type { AnnotationProps } from "../omr/ScoreView.tsx";
+import { useBackButton } from "../ui/hardwareBack.ts";
 
 // OSMD notation, lazy (shared chunk with the library/OMR viewers).
 const ScoreView = lazy(() => import("../omr/ScoreView.tsx").then((m) => ({ default: m.ScoreView })));
@@ -367,6 +368,10 @@ export function PerformStage({
   // move focus into the overlay on open, take the app root out of the tree (`inert`) so a screen
   // reader / keyboard can't wander onto controls it can't see behind the sheet, and restore focus
   // on close.
+  // Android Back means what Escape means: close the stage, but never under a
+  // running take — then it does nothing, and the stage's aria-modal keeps the
+  // shell from answering the press underneath (ui/hardwareBack).
+  useBackButton(open && !running ? onClose : null);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
