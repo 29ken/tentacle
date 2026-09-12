@@ -98,6 +98,13 @@ updates:
   # apps/server/requirements.txt is exact pins by policy (see its header): a bump is
   # meant to be one package at a time with the suite run against it. A grouped weekly
   # PR fits that — CI runs pytest on it, and the PR says what moved.
+  # The cloudflared sidecar pin (infra/aws/pins/cloudflared.Dockerfile — see the
+  # comment in that file; it is never built). One image, so no grouping needed.
+  - package-ecosystem: docker
+    directory: /infra/aws/pins
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 1
   - package-ecosystem: pip
     directory: /apps/server
     schedule:

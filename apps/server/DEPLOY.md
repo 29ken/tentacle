@@ -230,6 +230,69 @@ analytics, and student** stores share it via `app/db_pg.py`; schema auto-creates
 on first connect (`CREATE TABLE IF NOT EXISTS`), so there's no manual DDL step.
 The library FTS5 catalog stays **SQLite** (a derived, read-only index).
 
+### Restricted database role (cut the API off the master credential)
+
+The API has run as the cluster's **master** user — full rights on both clusters. The
+fix is its own role, `tentacle_app`, which owns the app's tables in the `tentacle`
+database and nothing else: no `rds_superuser`, no role management, no other database.
+The SQL is `ops/app_role.sql` (idempotent, with the reasoning inside); the stack side
+is already wired — `DatabaseUrlParameter` in `infra/aws/ecs.yaml` names which SSM
+parameter carries the API's DSN, and both candidates are in the execution role's
+policy, so the cut-over and the rollback are each one parameter flip.
+
+The whole thing, in order. Every step is reversible until step 4, and step 4 is
+reversed by step 6.
+
+```bash
+# 1. A password for the role, into SSM. Never in git, never in a shell history file:
+#    generate it into the parameter directly.
+aws ssm put-parameter --name /tentacle/db-app-password --type SecureString \
+  --value "$(openssl rand -base64 30)" --overwrite
+
+# 2. The role, created BY THE MASTER USER (that is what gives master ADMIN on it,
+#    which app_role.sql needs to hand the tables over), then the grants.
+MASTER_DSN="$(aws ssm get-parameter --name /tentacle/database-url --with-decryption --query Parameter.Value --output text)"
+APP_PW="$(aws ssm get-parameter --name /tentacle/db-app-password --with-decryption --query Parameter.Value --output text)"
+psql "$MASTER_DSN" -v ON_ERROR_STOP=1 -c "CREATE ROLE tentacle_app LOGIN PASSWORD '$APP_PW'"
+psql "$MASTER_DSN" -v ON_ERROR_STOP=1 -f ops/app_role.sql
+
+# 3. The app's DSN: the master DSN with the user and password swapped. Check it
+#    connects and can see the tables BEFORE anything points at it.
+APP_DSN="$(python3 -c "
+import sys, urllib.parse as u
+m = u.urlsplit(sys.argv[1]); pw = u.quote(sys.argv[2], safe='')
+print(u.urlunsplit(m._replace(netloc=f'tentacle_app:{pw}@{m.hostname}:{m.port or 5432}')))
+" "$MASTER_DSN" "$APP_PW")"
+psql "$APP_DSN" -Atc "select count(*) from users"          # a number, not an error
+aws ssm put-parameter --name /tentacle/app-database-url --type SecureString --value "$APP_DSN" --overwrite
+
+# 4. The flip. Same stack update as any other ecs.yaml change, one parameter different;
+#    the service rolls to a task reading the new DSN (~3 min).
+aws cloudformation deploy --stack-name tentacle-ecs --template-file infra/aws/ecs.yaml \
+  --capabilities CAPABILITY_NAMED_IAM --parameter-overrides DatabaseUrlParameter=/tentacle/app-database-url
+
+# 5. Verify — the API is up AND it is the app role that is connected.
+curl -fsS https://api.jointentacle.com/v1/health
+psql "$MASTER_DSN" -Atc "select distinct usename from pg_stat_activity where datname='tentacle' and usename like 'tentacle%'"
+#    → tentacle_app (the master may still appear for your own psql session)
+psql "$MASTER_DSN" -Atc "select rolsuper, rolcreaterole, rolcreatedb from pg_roles where rolname='tentacle_app'"
+#    → f|f|f
+
+# 6. Rollback, if the task will not start or health fails: the same deploy with
+#    DatabaseUrlParameter=/tentacle/database-url. Nothing in the database needs undoing —
+#    the master is a member of tentacle_app and can do everything it could before.
+```
+
+Afterwards, migrations keep running as the master (`migrate up` with the master DSN,
+as today): the script grants the master membership in `tentacle_app`, which is how
+Postgres lets it `ALTER` a table the app now owns. A table a migration creates is
+usable by the app without a second trip to `app_role.sql` (default privileges).
+
+Not done here, and worth its own ruling: the app still runs DDL at boot
+(`CREATE TABLE IF NOT EXISTS` in every `init_db`), which is why the role has to own
+the tables rather than merely read and write them. The stricter shape — the app does
+no DDL and migrations are the only schema path — is a server change, not a grant.
+
 ## Point the app at the server
 
 `apps/app/.env`:

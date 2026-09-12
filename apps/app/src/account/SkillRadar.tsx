@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { scoreBand } from "../community/share.ts";
+import { useTf } from "../i18n.ts";
 
 /** One skill plotted on the radar: level is the radius (0–100), the rest feeds
  *  the tap-to-reveal readout (exact score, observations, confidence). */
@@ -41,6 +42,7 @@ const RINGS = [25, 50, 75, 100];
  * callers gate on that and fall back to a plain list for cold-start (1–2 skills).
  */
 export function SkillRadar({ skills }: { skills: RadarSkill[] }) {
+  const tf = useTf();
   const [sel, setSel] = useState<string | null>(null);
   const n = skills.length;
   const angleAt = (i: number) => (i * 360) / n;
@@ -112,9 +114,12 @@ export function SkillRadar({ skills }: { skills: RadarSkill[] }) {
               key={s.id}
               role="button"
               aria-pressed={isSel}
-              aria-label={`${s.label}: ${Math.round(s.level)} out of 100, ${s.observations} observation${
-                s.observations === 1 ? "" : "s"
-              }, ${Math.round(s.confidence * 100)} percent confident`}
+              aria-label={tf(
+                s.observations === 1
+                  ? "{skill}: {level} out of 100, 1 observation, {confidence} percent confident"
+                  : "{skill}: {level} out of 100, {n} observations, {confidence} percent confident",
+                { skill: s.label, level: Math.round(s.level), n: s.observations, confidence: Math.round(s.confidence * 100) },
+              )}
               // A `role="button"` has to be reachable and pressable without a pointer: an SVG
               // group takes no focus of its own, so Tab skipped every spoke and the per-skill
               // detail was pointer-only. Enter and Space press it, exactly as on a real button.

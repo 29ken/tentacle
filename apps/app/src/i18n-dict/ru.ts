@@ -6,6 +6,21 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Your practice hasn't uploaded yet — it will sync the next time you sign in.": "Твоя практика ещё не загружена — она синхронизируется при следующем входе.",
+ "Practice happened on this device while no one was signed in:": "На этом устройстве занимались, пока никто не был в аккаунте:",
+ "Practice time": "Время практики",
+ "Marked-up scores": "Ноты с пометками",
+ "Imported scores": "Импортированные ноты",
+ "Add it to your account?": "Добавить в твой аккаунт?",
+ "Add it to @{username}?": "Добавить к @{username}?",
+ "Scores of your last {n} takes": "Оценки последних {n} записей",
+ "Sort: {sort}. Tap to change": "Сортировка: {sort}. Нажми, чтобы изменить",
+ "Achievements: {earned} of {total} earned. Open the cabinet": "Достижения: {earned} из {total}. Открыть витрину",
+ "{skill}: {level} out of 100, 1 observation, {confidence} percent confident": "{skill}: {level} из 100, 1 наблюдение, уверенность {confidence} процентов",
+ "{skill}: {level} out of 100, {n} observations, {confidence} percent confident": "{skill}: {level} из 100, наблюдений: {n}, уверенность {confidence} процентов",
+ "1 observation · confidence {confidence}%": "1 наблюдение · уверенность {confidence}%",
+ "{n} observations · confidence {confidence}%": "Наблюдений: {n} · уверенность {confidence}%",
+ "Type {word} to confirm wiping your skill stats": "Введи {word}, чтобы подтвердить сброс статистики",
  "Remove {step}": "Убрать {step}",
  "Reorder {step}, {n} of {total}. Use the up and down arrows.": "Переместить {step}, {n} из {total}. Используй стрелки вверх и вниз.",
  "Add {name}": "Добавить {name}",

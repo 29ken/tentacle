@@ -6,6 +6,21 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Your practice hasn't uploaded yet — it will sync the next time you sign in.": "연습 기록이 아직 업로드되지 않았어요 — 다음에 로그인하면 동기화돼요.",
+ "Practice happened on this device while no one was signed in:": "아무도 로그인하지 않은 동안 이 기기에서 연습이 있었어요:",
+ "Practice time": "연습 시간",
+ "Marked-up scores": "필기한 악보",
+ "Imported scores": "가져온 악보",
+ "Add it to your account?": "내 계정에 추가할까요?",
+ "Add it to @{username}?": "@{username}에 추가할까요?",
+ "Scores of your last {n} takes": "최근 {n}회 녹음 점수",
+ "Sort: {sort}. Tap to change": "정렬: {sort}. 탭하여 변경",
+ "Achievements: {earned} of {total} earned. Open the cabinet": "업적: {total}개 중 {earned}개 달성. 진열장 열기",
+ "{skill}: {level} out of 100, 1 observation, {confidence} percent confident": "{skill}: 100점 중 {level}점, 관측 1회, 신뢰도 {confidence}%",
+ "{skill}: {level} out of 100, {n} observations, {confidence} percent confident": "{skill}: 100점 중 {level}점, 관측 {n}회, 신뢰도 {confidence}%",
+ "1 observation · confidence {confidence}%": "관측 1회 · 신뢰도 {confidence}%",
+ "{n} observations · confidence {confidence}%": "관측 {n}회 · 신뢰도 {confidence}%",
+ "Type {word} to confirm wiping your skill stats": "{word}를 입력해 실력 통계 삭제를 확인",
  "Remove {step}": "{step} 제거",
  "Reorder {step}, {n} of {total}. Use the up and down arrows.": "{step} 순서 바꾸기, {total}개 중 {n}번째. 위아래 화살표를 사용하세요.",
  "Add {name}": "{name} 추가",

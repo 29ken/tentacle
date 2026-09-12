@@ -9,6 +9,7 @@ import {
   createScopeManager,
   SCOPE_KEY,
   SCOPED_BASES,
+  scopeSuffix,
   type AnonClaim,
   type ScopedStore,
 } from "./accountScope.ts";
@@ -438,5 +439,60 @@ describe("without storage", () => {
     expect(scope.scopedKey(HISTORY)).toBe(HISTORY);
     scope.switchTo("ken");
     expect(calls).toEqual(["reload"]); // detach still happens, no absorb
+  });
+});
+
+describe("a practice hold survives the sign-out purge", () => {
+  const u = (base: string) => `${base}${scopeSuffix("ken")}`;
+
+  it("keeps the practice buckets, and only those, while the hold is set", () => {
+    const storage = memStorage({
+      [u("tentacle.history.v1")]: "[1]",
+      [u("tentacle.gamify.v1")]: "{}",
+      [u("tentacle.studio.v1")]: "{}",
+      [u("tentacle.lessons.v1")]: "[]",
+      [u("tentacle.classseen.v1")]: "{}",
+    });
+    const scope = createScopeManager(storage);
+    const cleared: Array<[string, boolean]> = [];
+    scope.register({
+      keys: [],
+      reload: () => {},
+      absorbAnon: () => {},
+      clearAccount: (username: string, keep: boolean) => void cleared.push([username, keep]),
+    } as never);
+
+    scope.holdPractice("ken");
+    expect(scope.practiceHeld("ken")).toBe(true);
+    scope.clearAccount("ken");
+    const left = storage.dump();
+    // What the server never received stays, under ken's own scope…
+    expect(left[u("tentacle.history.v1")]).toBe("[1]");
+    expect(left[u("tentacle.gamify.v1")]).toBe("{}");
+    expect(left[u("tentacle.studio.v1")]).toBe("{}");
+    // …and everything else about the account is gone as before.
+    expect(left[u("tentacle.lessons.v1")]).toBeUndefined();
+    expect(left[u("tentacle.classseen.v1")]).toBeUndefined();
+    // The durable stores were told to keep theirs too.
+    expect(cleared).toEqual([["ken", true]]);
+
+    // The upload lands on the next sign-in; the next sign-out purges.
+    scope.releasePractice("ken");
+    expect(scope.practiceHeld("ken")).toBe(false);
+    scope.clearAccount("ken");
+    expect(storage.dump()[u("tentacle.history.v1")]).toBeUndefined();
+    expect(cleared.at(-1)).toEqual(["ken", false]);
+  });
+
+  it("is per account: another account's purge is untouched by ken's hold", () => {
+    const storage = memStorage({
+      [u("tentacle.history.v1")]: "[1]",
+      [`tentacle.history.v1${scopeSuffix("gus")}`]: "[2]",
+    });
+    const scope = createScopeManager(storage);
+    scope.holdPractice("ken");
+    scope.clearAccount("gus");
+    expect(storage.dump()[`tentacle.history.v1${scopeSuffix("gus")}`]).toBeUndefined();
+    expect(storage.dump()[u("tentacle.history.v1")]).toBe("[1]");
   });
 });

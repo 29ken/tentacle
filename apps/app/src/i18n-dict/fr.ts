@@ -6,6 +6,21 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Your practice hasn't uploaded yet — it will sync the next time you sign in.": "Ta pratique n’a pas encore été envoyée — elle sera synchronisée à ta prochaine connexion.",
+ "Practice happened on this device while no one was signed in:": "De la pratique a eu lieu sur cet appareil sans que personne ne soit connecté :",
+ "Practice time": "Temps de pratique",
+ "Marked-up scores": "Partitions annotées",
+ "Imported scores": "Partitions importées",
+ "Add it to your account?": "L’ajouter à ton compte ?",
+ "Add it to @{username}?": "L’ajouter à @{username} ?",
+ "Scores of your last {n} takes": "Scores de tes {n} dernières prises",
+ "Sort: {sort}. Tap to change": "Tri : {sort}. Touche pour changer",
+ "Achievements: {earned} of {total} earned. Open the cabinet": "Succès : {earned} sur {total} obtenus. Ouvrir la vitrine",
+ "{skill}: {level} out of 100, 1 observation, {confidence} percent confident": "{skill} : {level} sur 100, 1 observation, {confidence} pour cent de confiance",
+ "{skill}: {level} out of 100, {n} observations, {confidence} percent confident": "{skill} : {level} sur 100, {n} observations, {confidence} pour cent de confiance",
+ "1 observation · confidence {confidence}%": "1 observation · confiance {confidence}%",
+ "{n} observations · confidence {confidence}%": "{n} observations · confiance {confidence}%",
+ "Type {word} to confirm wiping your skill stats": "Saisis {word} pour confirmer l’effacement de tes statistiques",
  "Remove {step}": "Retirer {step}",
  "Reorder {step}, {n} of {total}. Use the up and down arrows.": "Réordonner {step}, {n} sur {total}. Utilise les flèches haut et bas.",
  "Add {name}": "Ajouter {name}",

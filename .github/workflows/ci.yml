@@ -267,16 +267,22 @@ jobs:
           else
             echo "apps/app/eval/pitch/run.mjs is not on this branch yet — skipping the pitch bench."
           fi
+      # The mic hooks — usePitch and, through it, useLiveScore — rendered for real in
+      # Chromium with a fake microphone and walked through the ways the mic has died on
+      # a phone (eval/mic/probe.tsx). This is the coverage the two device-only defects
+      # (#713 deaf mic; the resume wedge) never had, and jsdom could not have given
+      # them: it has no AudioContext. One retry, because a browser on a busy runner can
+      # miss a sub-second window once; twice is a failure.
+      - name: Mic hook probe (in-browser)
+        run: |
+          set -euo pipefail
+          if [ ! -f apps/app/eval/mic/run.mjs ]; then
+            echo "apps/app/eval/mic/run.mjs is not on this branch yet — skipping the mic probe."
+            exit 0
+          fi
+          node apps/app/eval/mic/run.mjs || { echo "::warning::mic probe failed once — retrying"; node apps/app/eval/mic/run.mjs; }
       - name: Build
         run: npm run build
-      # Deliberately NOT --omit=dev. The dev tree is vite, vitest, typescript, the
-      # eslint toolchain and playwright — the packages that actually execute during
-      # `npm run build`, so omitting them audited everything except the code that
-      # builds what ships. Still informational: the step reports, .github/dependabot.yml
-      # is what turns an advisory into a pull request somebody sees.
-      - name: Dependency audit (informational — does not fail the build)
-        run: npm audit
-        continue-on-error: true
 
   server:
     name: Server — pytest
@@ -426,7 +432,10 @@ jobs:
       - name: Install deps
         run: |
           set -euo pipefail
-          HASH="$(shasum -a 256 requirements.txt | cut -c1-12)"
+          # Keyed on the LOCK, which is what gets installed; requirements.txt rides
+          # along so a direct-pin edit without a regenerated lock still forces a fresh
+          # build (and the drift test then says which line disagrees).
+          HASH="$(cat requirements.txt requirements.lock.txt | shasum -a 256 | cut -c1-12)"
           VENVS="$HOME/actions-runner/_venvs"
           WEEK="$(date -u +%GW%V)"
           VENV="$VENVS/server-$HASH-$WEEK"
@@ -469,7 +478,7 @@ jobs:
               rm -rf "$VENV"
               python3.11 -m venv "$VENV"
               "$VENV/bin/python" -m pip install --quiet --upgrade pip
-              "$VENV/bin/pip" install --quiet -r requirements.txt
+              "$VENV/bin/pip" install --quiet --only-binary=:all: -r requirements.lock.txt
               # Last, and only on success — this is what makes the venv readable.
               touch "$READY"
             fi
@@ -553,13 +562,48 @@ jobs:
           # redden a PR nobody can act on is a rule people learn to ignore.
           "$VENV/bin/cfn-lint" --non-zero-exit-code error -- infra/aws/*.yaml
 
+  # A published vulnerability in something we install fails the PR. Every PR, not
+  # only the ones that touch dependencies: an advisory is published against a
+  # version we already have, with no commit of ours involved, and the next PR —
+  # whatever it is about — is the moment it should stop being news. The whole npm
+  # tree at high/critical (the dev tree is what builds the bundle), the Python lock
+  # at any severity; infra/ci/audit-ignore.json waves one through with a reason.
+  advisories:
+    name: Dependencies — advisories
+    needs: changes
+    runs-on: [self-hosted, macOS]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Advisory gate (npm + pip)
+        run: |
+          set -euo pipefail
+          export PATH="/opt/homebrew/opt/node@20/bin:$PATH"
+          if ! command -v python3.11 >/dev/null 2>&1; then
+            echo "::error::python3.11 is not on the runner's PATH."
+            exit 1
+          fi
+          # pip-audit in its own small venv, keyed on its pinned version — same
+          # arrangement as cfn-lint, for the same home-broadband reason.
+          PIP_AUDIT_VERSION=2.10.1
+          VENV="$HOME/actions-runner/_venvs/pip-audit-$PIP_AUDIT_VERSION"
+          if [ ! -x "$VENV/bin/pip-audit" ]; then
+            echo "Building a fresh venv for pip-audit $PIP_AUDIT_VERSION"
+            rm -rf "$VENV"
+            python3.11 -m venv "$VENV"
+            "$VENV/bin/python" -m pip install --quiet --upgrade pip
+            "$VENV/bin/pip" install --quiet "pip-audit==$PIP_AUDIT_VERSION"
+          fi
+          # npm audit reads package-lock.json; it needs no node_modules and no install.
+          PIP_AUDIT="$VENV/bin/pip-audit" infra/ci/audit.sh
+
   # Single stable check for branch protection to require. The jobs above skip
   # themselves when their half of the repo is untouched, and a skipped job never
   # satisfies a required status check — it sits pending forever. This one always
   # runs, and fails only when something genuinely failed.
   ci:
     name: CI
-    needs: [changes, client, server, infra]
+    needs: [changes, client, server, infra, advisories]
     if: always()
     runs-on: [self-hosted, macOS]
     timeout-minutes: 5
