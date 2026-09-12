@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { Capacitor } from "@capacitor/core";
 import { App } from "./App.tsx";
 import { QuestToaster } from "./quests/widgets.tsx";
+import { NoticeBar } from "./ui/NoticeBar.tsx";
 import { StreakRestorePrompt } from "./quests/StreakRestorePrompt.tsx";
 import { DiagnosticBanner } from "./onboarding/Diagnostic.tsx";
 import { SupportNote } from "./ui/SupportNote.tsx";
@@ -12,10 +13,12 @@ import { initTheme } from "./state/useTheme.ts";
 import { initLocale, startI18n } from "./i18n.ts";
 import { initSentry } from "./boot/sentry.ts";
 import "./styles.css";
-// The identity skins (Settings → Appearance → UI style) — loaded after
-// styles.css so their equal-specificity overrides win by source order.
-import "./skins/skins.css";
-import "./skins/deep.css";
+// The identity skin's stylesheets are NOT imported here. They are a quarter-megabyte
+// keyed entirely on html[data-skin="deep"], so state/useTheme.ts loads them (as one
+// chunk, skins/deepStyles.ts) the moment the skin becomes the Deep and sets the
+// attribute only once they have arrived. A launch on the classic skin parses none
+// of it. Load order still puts them after styles.css — a later-inserted <link>
+// wins equal-specificity ties by source order, exactly as the static import did.
 
 // Apply the persisted theme (System/Light/Dark) before first paint; the theme
 // store also keeps the native status-bar STYLE in step.
@@ -60,6 +63,8 @@ createRoot(rootEl).render(
       {/* Celebration toasts (quest done / badge earned / streak extended) —
           outside App so page-turn transitions never unmount one mid-show. */}
       <QuestToaster />
+      {/* One-line notices any module can raise (ui/notices.ts) — same reason. */}
+      <NoticeBar />
       {/* The freeze-spending moment: a broken streak offered back. Mounted here
           so it holds over any tab, and layered under the boot veil so a launch
           never opens on top of it. */}

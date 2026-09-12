@@ -102,15 +102,57 @@ function loadWidgetStyle(): WidgetStyle {
   }
 }
 
+// The skin's stylesheets, loaded on demand (see skins/deepStyles.ts). One promise for
+// the session: a second switch to the Deep is instant, and a failed fetch (offline on
+// the very first switch) is forgotten so the next attempt tries again.
+let skinStyles: Promise<void> | null = null;
+let skinStylesReady = false;
+
+/** Resolve once the skin's CSS is in the document. Immediate for classic. */
+export function ensureSkinStyles(skin: Skin): Promise<void> {
+  if (skin === "classic" || skinStylesReady) return Promise.resolve();
+  skinStyles ??= import("../skins/deepStyles.ts")
+    .then(() => {
+      skinStylesReady = true;
+    })
+    .catch((e) => {
+      skinStyles = null;
+      throw e;
+    });
+  return skinStyles;
+}
+
+/** Test seam: forget the loaded sheets. */
+export function _resetSkinStylesForTests(): void {
+  skinStyles = null;
+  skinStylesReady = false;
+}
+
 /** Push the effective theme into the DOM, browser chrome, and native status bar. */
 function apply(mode: ThemeMode, skin: Skin): void {
   if (typeof document === "undefined") return;
   const effective = resolveTheme(mode, systemPrefersDark());
   document.documentElement.classList.toggle("dark", effective === "dark");
   // Classic renders with NO attribute, so every existing selector is untouched;
-  // the new identities live entirely under html[data-skin=…].
-  if (skin === "classic") document.documentElement.removeAttribute("data-skin");
-  else document.documentElement.setAttribute("data-skin", skin);
+  // the new identities live entirely under html[data-skin=…]. The attribute goes on
+  // only once that skin's CSS is present: set it earlier and the whole app paints
+  // in classic's colours under a skin's layout for a frame or two — worst at boot,
+  // where the intro would flash — and there is nothing the attribute buys before
+  // the sheet that matches it exists.
+  if (skin === "classic") {
+    document.documentElement.removeAttribute("data-skin");
+  } else if (skinStylesReady) {
+    document.documentElement.setAttribute("data-skin", skin);
+  } else {
+    void ensureSkinStyles(skin)
+      .then(() => {
+        // Still the chosen skin? A switch back to classic while the fetch ran wins.
+        if (useTheme.getState().skin === skin) document.documentElement.setAttribute("data-skin", skin);
+      })
+      .catch(() => {
+        /* offline on the first switch: classic stays until the next apply */
+      });
+  }
   const bg = SKIN_BG[skin][effective];
   document.querySelectorAll('meta[name="theme-color"]').forEach((m) => {
     m.setAttribute("content", bg);

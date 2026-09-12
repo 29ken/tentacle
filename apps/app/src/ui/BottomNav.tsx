@@ -209,7 +209,6 @@ export function BottomNav({
     <nav
       ref={navRef}
       className={["bottom-nav", hover ? "scrubbing" : ""].join(" ")}
-      role="tablist"
       aria-label="Primary"
     >
       {ITEMS.map((it) => {
@@ -223,8 +222,7 @@ export function BottomNav({
           <button
             key={it.id}
             data-tab={it.id}
-            role="tab"
-            aria-selected={on}
+            aria-current={on ? "page" : undefined}
             aria-label={
               ringed
                 ? `${it.label} — level ${level}${dot ? ", new badge earned" : ""}`

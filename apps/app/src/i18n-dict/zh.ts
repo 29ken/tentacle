@@ -6,6 +6,14 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Remove {step}": "移除{step}",
+ "Reorder {step}, {n} of {total}. Use the up and down arrows.": "重新排序{step}，第 {n} 项，共 {total} 项。使用上下箭头。",
+ "Add {name}": "添加{name}",
+ "Beat {n}": "第 {n} 拍",
+ "Beat {n}: accent": "第 {n} 拍：重音",
+ "Beat {n}: muted": "第 {n} 拍：静音",
+ "Beat {n}: normal": "第 {n} 拍：普通",
+ "Notices": "通知",
  "Your library stays on this device until a parent approves your account.": "在家长批准你的账户之前，你的乐谱库只保存在这台设备上。",
  "Tell us your birth year in Settings to back up your library.": "在“设置”中填写出生年份，即可备份你的乐谱库。",
  "‹ Back": "‹ 返回",
