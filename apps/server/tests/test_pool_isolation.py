@@ -98,3 +98,26 @@ def test_each_pool_is_built_with_the_configured_ceiling(pools):
     # min_size stays 0 so an idle service lets Aurora Serverless pause; a keepalive
     # connection blocks that pause and we pay for it around the clock.
     assert built.kwargs["min_size"] == 0
+
+
+def test_the_suite_runs_with_a_bounded_pool_timeout():
+    """The 90s production default must not be what a test waits.
+
+    Aurora Serverless v2 scales to zero and takes 15-30s to wake, so 90s is correct in
+    production — a shorter wait would 500 on the first request after an idle period.
+    Against a local Postgres that never sleeps it buys nothing, and it is not free: the
+    account export/erase tests each touch community, analytics and the student model,
+    and when a store's connection does not arrive they wait the full timeout on all
+    three. 3 x 90 = 270s per test, five such tests, and they PASS at the end of it
+    because every side-store block swallows the timeout — 22 minutes of a 25-minute
+    job spent reaching the same result.
+
+    Bounding it is conftest's job, which sets the variable before any test module can
+    import db_pg and freeze it into POOL_TIMEOUT. Asserting on the imported value is
+    what makes that ordering a tested property rather than a comment: move the
+    setdefault after an app import and this goes red.
+    """
+    assert db_pg.POOL_TIMEOUT <= 10, (
+        f"POOL_TIMEOUT is {db_pg.POOL_TIMEOUT}s under test — conftest did not bound it "
+        "(it must set TENTACLE_PG_POOL_TIMEOUT before db_pg is first imported)."
+    )

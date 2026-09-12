@@ -61,7 +61,15 @@ POOL_MAX = int(os.environ.get("TENTACLE_PG_POOL_MAX", "6"))
 # out at 30s forever: nothing dialled Aurora, so Aurora never resumed. Hard-down.
 # min_size=0 fixes both -- idle means idle, and a real request dials, which is what wakes
 # Aurora. The wake costs ~15-30s, so the wait has to outlast it or we 500 on the cold hit.
-POOL_TIMEOUT = float(os.environ.get("TENTACLE_PG_POOL_TIMEOUT", "90"))
+#
+# Named separately from the resolved value because the two guard different things. The
+# suite overrides the variable (tests/conftest.py) -- against a local Postgres that never
+# sleeps, this wait is only ever spent on a connection that is not coming, and it cost 22
+# of the server job's 25 minutes. So a check reading the live POOL_TIMEOUT would be
+# asserting the test environment's setting; what must not regress is what PRODUCTION gets
+# when the variable is unset, which is this.
+POOL_TIMEOUT_DEFAULT = 90.0
+POOL_TIMEOUT = float(os.environ.get("TENTACLE_PG_POOL_TIMEOUT", POOL_TIMEOUT_DEFAULT))
 
 
 def _pool_for(dsn: str, init):

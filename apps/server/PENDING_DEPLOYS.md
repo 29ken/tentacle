@@ -74,6 +74,15 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **CI pool timeout bounded for tests — NO DEPLOY NEEDED, but it does touch a shipped
+      file.** `db_pg.POOL_TIMEOUT` now reads its 90s default from a named
+      `POOL_TIMEOUT_DEFAULT` instead of the `"90"` literal. Production behaviour is
+      byte-for-byte identical (`float("90") == float(90.0)`, and the env var still wins);
+      the constant exists only so the Aurora-resume guard can assert what production
+      ships rather than what the suite overrides. The actual change is in
+      `tests/conftest.py`. **Verify:** nothing to run — but if you are rolling the image
+      anyway, `GET /v1/health` is unaffected.
+
 - [x] **CI venv cache made concurrency-safe (#983) — NO DEPLOY NEEDED.** Listed only
       because it lands under `apps/server/`, so it appears in the
       `git log … -- apps/server` check above and would otherwise read as an

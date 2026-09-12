@@ -1,7 +1,32 @@
+import os
 import time
 from pathlib import Path
 
 import pytest
+
+# Set BEFORE any test module imports app.db_pg, which reads this into a module-level
+# POOL_TIMEOUT at import time. conftest imports no app module itself, so here is early
+# enough; a fixture would be far too late.
+#
+# 90s is the production default and is right there: Aurora Serverless v2 scales to zero
+# and a cold wake costs 15-30s, so a shorter wait would 500 on the first request after
+# an idle period. Against a local Postgres that never sleeps, the same 90s is only ever
+# spent waiting for a connection that is not coming.
+#
+# It was costing 22 of the server job's 25 minutes. Five tests in test_community.py --
+# the account export/erase paths, which touch community, analytics and the student model
+# -- each waited the full timeout on all three stores, 3 x 90 = 270s apiece, and then
+# passed anyway because every side-store block swallows the timeout and moves on. Pure
+# dead time: same result, 22 minutes later. Measured 270s -> ~7s per test at 5s.
+#
+# Per-store pool keying (see test_pool_isolation.py) fixed the *production* deadlock
+# this grew out of, where one shared pool of six let concurrent deletes starve each
+# other. It did not shorten the wait here, because what stalls in tests is a store whose
+# connection never arrives at all rather than one pool being contended.
+#
+# setdefault, not a plain assignment: a test that wants to exercise real timeout
+# behaviour can still set its own value in the environment and have it respected.
+os.environ.setdefault("TENTACLE_PG_POOL_TIMEOUT", "5")
 
 TESTDATA = Path(__file__).resolve().parent.parent / "testdata" / "scores"
 
