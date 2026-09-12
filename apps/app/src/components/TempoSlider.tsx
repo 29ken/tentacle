@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import { effectiveTempoMap, type PlayTimeline } from "../live/timeline.ts";
 import { TapTempo } from "./TapTempo.tsx";
+import { useTf } from "../i18n.ts";
 
 export const MIN_BPM = 40;
 export const MAX_BPM = 208;
@@ -20,6 +21,7 @@ interface TempoSliderProps {
 
 /** Playback-tempo slider with −/+ nudge buttons and reset to the score's marking. */
 export function TempoSlider({ bpm, onChange, scoreBpm, label = "Tempo", disabled }: TempoSliderProps) {
+  const tf = useTf();
   return (
     <div className="tempo-control">
       <label className="a-ref" style={{ flex: 1 }}>
@@ -56,7 +58,7 @@ export function TempoSlider({ bpm, onChange, scoreBpm, label = "Tempo", disabled
             className="zoom-btn"
             onClick={() => onChange(scoreBpm)}
             disabled={disabled}
-            title={`Reset to the score's ${scoreBpm} bpm`}
+            title={tf("Reset to the score's {bpm} bpm", { bpm: scoreBpm })}
           >
             ⟳
           </button>

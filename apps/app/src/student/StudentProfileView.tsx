@@ -42,6 +42,7 @@ import {
 } from "./experiments.ts";
 import { canLaunchRef } from "./launchRef.ts";
 import { appLocale } from "../i18n.ts";
+import { useTf } from "../i18n.ts";
 
 const KIND_TITLES: Record<string, string> = {
   habit: "Practice habits",
@@ -179,6 +180,7 @@ function Evidence({ s }: { s: StudentSkillEstimate }) {
 }
 
 function SkillRow({ s }: { s: StudentSkillEstimate }) {
+  const tf = useTf();
   const [open, setOpen] = useState(false);
   const [history, setHistory] = useState<SkillHistoryPoint[] | null | undefined>(undefined);
 
@@ -209,7 +211,10 @@ function SkillRow({ s }: { s: StudentSkillEstimate }) {
           font: "inherit",
           textAlign: "left",
         }}
-        title={`${s.observations} observation${s.observations === 1 ? "" : "s"} · ${Math.round(conf * 100)}% confidence now`}
+        title={tf(
+          s.observations === 1 ? "1 observation · {confidence}% confidence now" : "{n} observations · {confidence}% confidence now",
+          { n: s.observations, confidence: Math.round(conf * 100) },
+        )}
       >
         <span style={{ width: 110, flexShrink: 0, fontSize: "0.85rem" }}>{skillLabel(s.skill_id)}</span>
         <BandMeter s={s} />
@@ -249,6 +254,7 @@ function ComingUp({
   onAdd: (input: Parameters<typeof createStudentEvent>[0]) => void | Promise<void>;
   onDrop: (id: string) => void | Promise<void>;
 }) {
+  const tf = useTf();
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<"commitment" | "milestone" | "blackout">("commitment");
   const [title, setTitle] = useState("");
@@ -298,7 +304,7 @@ function ComingUp({
                 type="button"
                 className="chip"
                 disabled={busy}
-                aria-label={`Remove ${ev.title}`}
+                aria-label={tf("Remove {title}", { title: ev.title })}
                 onClick={() => void onDrop(ev.id)}
               >
                 ✕
