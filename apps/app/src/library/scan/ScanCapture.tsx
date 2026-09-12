@@ -116,6 +116,7 @@ import {
   beginPage,
   collectPages,
   commitDraft,
+  decideDraft,
   discardDraft,
   editPage,
   emptySession,
@@ -518,6 +519,10 @@ export function ScanCapture({
    * anywhere the plugin doesn't answer.
    */
   const [nativeScan, setNativeScan] = useState<boolean | null>(null);
+  /** VisionKit pages still waiting for their turn in the finishing stage. */
+  const nativeQueue = useRef<CapturedShot[]>([]);
+  /** How many the scanner handed over, for "Next page (2 of 5)". */
+  const [nativeTotal, setNativeTotal] = useState(0);
   useEffect(() => {
     let cancelled = false;
     void docScanAvailable()
@@ -571,17 +576,27 @@ export function ScanCapture({
               `${lost} of ${res.captured} scanned page${res.captured === 1 ? "" : "s"} couldn't be read — scan ${lost === 1 ? "it" : "them"} again before saving.`,
             );
           }
+          // Every page goes through the SAME finishing stage the camera path gets —
+          // the flattened preview, the blur and glare warnings, the finish picker and
+          // the spread veto — one at a time: the first becomes the draft, "Next page"
+          // commits it with its decisions and begins the next, Save takes the last.
+          // They used to be committed straight to review with a full-frame quad, so a
+          // landscape part that the fold detector misread was cut in two at Save with
+          // nothing ever shown and no way to say no (audit b1#20; Ken: same stage).
+          const shots: CapturedShot[] = [];
           for (const bytes of res.pages) {
             const dataUrl = await bytesToDataUrl(bytes);
             const im = await decodeImage(dataUrl);
-            const shot: CapturedShot = {
-              dataUrl,
-              width: im.naturalWidth,
-              height: im.naturalHeight,
-            };
-            setSession((s) => commitDraft(beginPage(s, { shot, quad: FULL_QUAD })));
+            shots.push({ dataUrl, width: im.naturalWidth, height: im.naturalHeight });
           }
-          setPhase("review");
+          if (shots.length === 0) {
+            setPhase("review");
+            return;
+          }
+          nativeQueue.current = shots.slice(1);
+          setNativeTotal(shots.length);
+          setSession((s) => beginPage(s, { shot: shots[0], quad: FULL_QUAD }));
+          setPhase("editing");
         } catch (e) {
           if (!mountedForNativeRef.current) return;
           setError(readableError(e));
@@ -875,10 +890,31 @@ export function ScanCapture({
     e.currentTarget.releasePointerCapture?.(e.pointerId);
   };
 
+  /**
+   * The split the draft on screen was shown: what the fold chip says, or nothing when
+   * the preview has not rendered yet (then Save detects, as before). Stamped on the
+   * draft at every commit, so Save cannot disagree with the stage.
+   */
+  const shownSplit = (): number | null | undefined =>
+    flat ? (splitSpreads && flat.gutterFrac != null ? flat.gutterFrac : null) : undefined;
+
   const addPage = () => {
     if (!shot) return;
-    setSession(commitDraft);
+    setSession((s) => commitDraft(decideDraft(s, shownSplit())));
     openCamera(false, () => setPhase("review"));
+  };
+
+  /** Commit the VisionKit page on screen and bring up the next one from the queue. */
+  const nextNativePage = () => {
+    if (!shot) return;
+    const next = nativeQueue.current.shift();
+    setError(null);
+    setDetected(false);
+    setSession((s) => {
+      const committed = commitDraft(decideDraft(s, shownSplit()));
+      return next ? beginPage(committed, { shot: next, quad: FULL_QUAD }) : committed;
+    });
+    setPhase(next ? "editing" : "review");
   };
 
   /** Reject just this photo. Without it, Cancel was the only button that meant "no" —
@@ -909,7 +945,7 @@ export function ScanCapture({
   };
 
   const save = async () => {
-    const all = collectPages(session);
+    const all = collectPages(decideDraft(session, shownSplit()));
     if (all.length === 0) {
       setError("Take a photo of the page first.");
       return;
@@ -925,6 +961,7 @@ export function ScanCapture({
           // Thunk, not a decoded image: one page in memory at a time (see the module note).
           image: () => fullPixels(p.shot.dataUrl, size.width, size.height),
           quad: toSourceQuad(p.quad, size.width, size.height),
+          gutterFrac: p.gutterFrac,
         };
       });
       const { bytes, pageSizes } = await scanPagesToPdf(scanPages, encodeJpeg, processing);
@@ -1534,9 +1571,14 @@ export function ScanCapture({
               className="tonal"
               style={pill}
               disabled={busy || !shot}
-              onClick={addPage}
+              onClick={nativeQueue.current.length > 0 ? nextNativePage : addPage}
             >
-              Add page
+              {nativeQueue.current.length > 0
+                ? tf("Next page ({n} of {total})", {
+                    n: nativeTotal - nativeQueue.current.length + 1,
+                    total: nativeTotal,
+                  })
+                : "Add page"}
             </button>
             {/* Rejecting THIS photo must not mean rejecting the session — without this
                 button Cancel is the only thing that reads as "no". */}

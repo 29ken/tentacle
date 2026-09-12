@@ -608,6 +608,55 @@ describe("processedPage / ScanProcessing", () => {
     expect(single.pageSizes).toHaveLength(1);
   });
 
+  it("saves the split the finishing stage decided, and never re-judges a decided page", async () => {
+    // The same spread as above — one the detector WOULD split. The stage decides.
+    const W = 800;
+    const H = 520;
+    const spread: RgbaImage = (() => {
+      const data = new Uint8ClampedArray(W * H * 4);
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const ink = ((x >= 40 && x < 372) || (x >= 428 && x < 760)) && y % 14 < 2;
+          const v = ink ? 40 : 238;
+          const i = (y * W + x) * 4;
+          data[i] = v;
+          data[i + 1] = v;
+          data[i + 2] = v;
+          data[i + 3] = 255;
+        }
+      }
+      return { width: W, height: H, data };
+    })();
+
+    // Vetoed in the stage ("Keep as 1 page"): one page, whatever the detector thinks —
+    // this is the case that used to ship two half-pages nobody had been shown.
+    const kept = await scanPagesToPdf(
+      [{ image: spread, quad: rectQuad(W, H), gutterFrac: null }],
+      fakeEncoder().encode,
+      { splitSpreads: true },
+    );
+    expect(kept.pageSizes).toHaveLength(1);
+
+    // Accepted in the stage at a stated fraction: split THERE, not where a second
+    // detection at this scale might put it.
+    const decided = await scanPagesToPdf(
+      [{ image: spread, quad: rectQuad(W, H), gutterFrac: 0.25 }],
+      fakeEncoder().encode,
+      { splitSpreads: true },
+    );
+    expect(decided.pageSizes).toHaveLength(2);
+    expect(decided.pageSizes[0].width).toBeLessThan(W * 0.3);
+    expect(decided.pageSizes[1].width).toBeGreaterThan(W * 0.6);
+
+    // Never shown the stage (undefined): detected at save, as before.
+    const undecided = await scanPagesToPdf(
+      [{ image: spread, quad: rectQuad(W, H) }],
+      fakeEncoder().encode,
+      { splitSpreads: true },
+    );
+    expect(undecided.pageSizes).toHaveLength(2);
+  });
+
   it("scanPagesToPdf hands the ENCODER the processed pixels but keeps the geometry", async () => {
     const { encode, sizes } = fakeEncoder();
     const img = musicPhoto(320, 240, 0);
