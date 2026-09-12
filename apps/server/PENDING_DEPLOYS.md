@@ -74,6 +74,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Student-model recompute is timed and logged — IMAGE (branch `student-model`).**
+      Every ingest's whole-log behaviour recompute logs `student behavior recompute:
+      user=… sessions=N history=M …ms` at INFO, and at WARNING with "time to make this
+      incremental" past 2 s. No behaviour change; it is the tripwire Ken chose over
+      bounding the recompute (b3#59). **Verify:** after a POST /v1/student/sessions the
+      task log carries that line; a WARNING on any real account is the signal to act.
 - [ ] **Library writes gated on consent — IMAGE (branch `library`).** `POST /library/import`,
       `PUT`/`DELETE /library/marks/doc`, `PUT /library/shelf`, `PUT`/`DELETE
       /library/scans/{id}` and `DELETE /library/imports/{id}` now depend on
