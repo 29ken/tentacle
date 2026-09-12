@@ -267,6 +267,20 @@ jobs:
           else
             echo "apps/app/eval/pitch/run.mjs is not on this branch yet — skipping the pitch bench."
           fi
+      # The mic hooks — usePitch and, through it, useLiveScore — rendered for real in
+      # Chromium with a fake microphone and walked through the ways the mic has died on
+      # a phone (eval/mic/probe.tsx). This is the coverage the two device-only defects
+      # (#713 deaf mic; the resume wedge) never had, and jsdom could not have given
+      # them: it has no AudioContext. One retry, because a browser on a busy runner can
+      # miss a sub-second window once; twice is a failure.
+      - name: Mic hook probe (in-browser)
+        run: |
+          set -euo pipefail
+          if [ ! -f apps/app/eval/mic/run.mjs ]; then
+            echo "apps/app/eval/mic/run.mjs is not on this branch yet — skipping the mic probe."
+            exit 0
+          fi
+          node apps/app/eval/mic/run.mjs || { echo "::warning::mic probe failed once — retrying"; node apps/app/eval/mic/run.mjs; }
       - name: Build
         run: npm run build
 

@@ -260,6 +260,19 @@ def test_the_advisory_gate_runs_on_every_pr_and_gates_the_merge():
     assert "--no-deps" in script and "--strict" in script
 
 
+def test_the_mic_hooks_are_probed_in_a_real_browser_with_a_retry():
+    """usePitch and useLiveScore are where the device-only mic defects lived; the probe
+    renders them in Chromium with a fake microphone. It must run in the client job,
+    fail the job when it fails twice, and never be `continue-on-error`."""
+    step = _step_running("client", "eval/mic/run.mjs")
+    assert not step.get("continue-on-error"), "the probe is a gate, not a report"
+    assert step["run"].count("node apps/app/eval/mic/run.mjs") == 2, "exactly one retry"
+    probe = (REPO / "apps" / "app" / "eval" / "mic" / "probe.tsx").read_text()
+    for scenario in ('"opens"', '"deaf"', '"wedge"', '"run"'):
+        assert scenario in probe, f"the probe lost the {scenario} scenario"
+    assert "--use-fake-device-for-media-stream" in (REPO / "apps" / "app" / "eval" / "mic" / "run.mjs").read_text()
+
+
 def _gate():
     import importlib.util
 
