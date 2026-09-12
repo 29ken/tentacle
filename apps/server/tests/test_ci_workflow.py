@@ -273,6 +273,33 @@ def test_the_mic_hooks_are_probed_in_a_real_browser_with_a_retry():
     assert "--use-fake-device-for-media-stream" in (REPO / "apps" / "app" / "eval" / "mic" / "run.mjs").read_text()
 
 
+def test_a_pin_bump_runs_the_suite_that_checks_the_pin_against_the_stack(tmp_path):
+    """infra/aws/pins/ is watched by Dependabot and checked against ecs.yaml by the
+    server suite. Dependabot's #1026 bumped the pin, ran only the CloudFormation lint,
+    and merged green with the two files disagreeing — the same shape as the setup.sh
+    case above, one directory over."""
+    assert _classify(["infra/aws/pins/cloudflared.Dockerfile"], tmp_path)["server"] == "true"
+
+
+def test_the_container_image_is_built_on_server_prs_and_gates_the_merge():
+    """The image used to be assembled for the first time at deploy (b3#142). Built on
+    every server PR now, for production's platform, from the lock. It is held behind
+    the CI_CONTAINER_RUNTIME variable until the runtime is installed on the runner —
+    held is SKIPPED, and the CI summary warns on every server PR while it is — and once
+    the variable is set a missing runtime fails the job with the install command."""
+    job = JOBS["image"]
+    assert job["if"] == "needs.changes.outputs.server == 'true' && vars.CI_CONTAINER_RUNTIME == 'ready'"
+    gate = JOBS["ci"]["steps"][0]["run"]
+    assert "CI_CONTAINER_RUNTIME" in gate and '"$IMAGE" = "skipped"' in gate, "a held image must be named at the merge button"
+    assert JOBS["ci"]["steps"][0]["env"]["IMAGE"] == "${{ needs.image.result }}"
+    run = _step_running("image", "docker build")["run"]
+    assert "--platform linux/arm64" in run
+    assert "requirements.lock.txt" in run and "pip" in run and "freeze" in run, "the image must install the lock"
+    assert "::error::no container runtime" in run and "colima" in run
+    assert "continue-on-error" not in str(job)
+    assert "image" in JOBS["ci"]["needs"]
+
+
 def _gate():
     import importlib.util
 

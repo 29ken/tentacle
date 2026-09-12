@@ -178,7 +178,11 @@ jobs:
             # setup.sh and fails when it stops installing something a job demands.
             # Leaving it out meant the one PR shape those tests exist for — a change
             # to setup.sh alone — ran neither job and merged green.
-            if echo "$relevant" | grep -qE '^(apps/server/|infra/runner/)'; then
+            # infra/aws/pins/ is the same shape again: the cloudflared pin is checked
+            # against ecs.yaml by the server suite (tests/test_deploy_artifacts.py), and
+            # Dependabot's #1026 bumped the pin, ran only the CloudFormation lint, and
+            # merged green with the two files disagreeing.
+            if echo "$relevant" | grep -qE '^(apps/server/|infra/runner/|infra/aws/pins/)'; then
               server=true
             fi
             if echo "$relevant" | grep -qE '^infra/aws/'; then
@@ -562,6 +566,55 @@ jobs:
           # redden a PR nobody can act on is a rule people learn to ignore.
           "$VENV/bin/cfn-lint" --non-zero-exit-code error -- infra/aws/*.yaml
 
+  # The production container, built on every server PR (b3#142). The image used to be
+  # assembled for the first time at deploy, on the collaborator's machine, on arm64 —
+  # so a Dockerfile that no longer built, or a wheel that had no arm64 build, was
+  # discovered with the deploy half done. Same platform as production, from the same
+  # lock, with the catalog gate bypassed (the image is built, not shipped). Needs a
+  # container runtime on the runner host: `brew install colima docker docker-buildx &&
+  # colima start --arch aarch64 --cpu 2 --memory 4 && brew services start colima`
+  # (docs/self-hosted-runner.md).
+  #
+  # Until that install, the job is held behind the CI_CONTAINER_RUNTIME repository
+  # variable rather than failing: the PR that introduced it could not itself go green,
+  # and neither could any server PR behind it, for want of a one-time install on one
+  # machine. Held is SKIPPED, not green — the check shows as skipped and the CI
+  # summary names the variable — and once the runtime is there (`gh variable set
+  # CI_CONTAINER_RUNTIME --body ready`) a missing runtime fails the job outright.
+  image:
+    name: Server — container image
+    needs: changes
+    if: needs.changes.outputs.server == 'true' && vars.CI_CONTAINER_RUNTIME == 'ready'
+    runs-on: [self-hosted, macOS]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the API image for linux/arm64
+        working-directory: apps/server
+        run: |
+          set -euo pipefail
+          export PATH="/opt/homebrew/bin:$PATH"
+          if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+            echo "::error::no container runtime on this runner. Install one on the host:"
+            echo "::error::  brew install colima docker docker-buildx && colima start --arch aarch64 --cpu 2 --memory 4 && brew services start colima"
+            echo "::error::then re-run this job. See docs/self-hosted-runner.md."
+            exit 1
+          fi
+          # The Dockerfile COPYs seed_catalog.db; a real one lives on one machine. An
+          # empty catalog is what deploy.sh builds without one, and it is the build
+          # being checked here, not the library.
+          "$(command -v python3.11)" -c "import sys; sys.path.insert(0, '.'); from app.library import catalog; catalog.connect('seed_catalog.db').close()"
+          docker build --platform linux/arm64 --build-arg GIT_SHA="${GITHUB_SHA}" -t tentacle-api:ci .
+          # And the lock is what got installed — the same 89 packages CI's venv tested.
+          docker run --rm --platform linux/arm64 --entrypoint pip tentacle-api:ci freeze \
+            | grep -v -E '^(pip|setuptools|wheel)==' | LC_ALL=C sort > "$RUNNER_TEMP/image-freeze.txt"
+          grep -v '^#' requirements.lock.txt | grep -v '^$' | LC_ALL=C sort > "$RUNNER_TEMP/lock-sorted.txt"
+          if ! diff -u "$RUNNER_TEMP/lock-sorted.txt" "$RUNNER_TEMP/image-freeze.txt"; then
+            echo "::error::the image's installed set differs from requirements.lock.txt (above)."
+            exit 1
+          fi
+          echo "image builds and installs exactly the lock."
+
   # A published vulnerability in something we install fails the PR. Every PR, not
   # only the ones that touch dependencies: an advisory is published against a
   # version we already have, with no commit of ours involved, and the next PR —
@@ -603,7 +656,7 @@ jobs:
   # runs, and fails only when something genuinely failed.
   ci:
     name: CI
-    needs: [changes, client, server, infra, advisories]
+    needs: [changes, client, server, image, infra, advisories]
     if: always()
     runs-on: [self-hosted, macOS]
     timeout-minutes: 5
@@ -611,6 +664,8 @@ jobs:
       - name: Verify no job failed
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          SERVER: ${{ needs.changes.outputs.server }}
+          IMAGE: ${{ needs.image.result }}
         run: |
           set -euo pipefail
           echo "Upstream job results: $RESULTS"
@@ -620,4 +675,9 @@ jobs:
               *) echo "::error::A required job reported '$r'." ; exit 1 ;;
             esac
           done
+          # A server PR whose image was not built is green with a hole in it: say so
+          # where the merge button is, every time, until the runtime is installed.
+          if [ "$SERVER" = "true" ] && [ "$IMAGE" = "skipped" ]; then
+            echo "::warning::server changed but the container image was NOT built: set the CI_CONTAINER_RUNTIME repository variable to 'ready' once a runtime is on the runner (docs/self-hosted-runner.md)."
+          fi
           echo "All jobs passed or were skipped as irrelevant."

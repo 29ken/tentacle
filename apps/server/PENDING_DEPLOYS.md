@@ -78,6 +78,12 @@ it can actually decide:
       `community`).** A comment on `FEED_ENABLED` in `app/community/posts.py` recording
       that the client sends no Idempotency-Key and must before the feed turns on (audit
       b1#10, parked). No code changes. **Verify:** nothing to run.
+- [ ] **cloudflared 2026.8.3 → 2026.9.1 — STACK `tentacle-ecs` (branch `infra`).** Dependabot's
+      #1026 moved the pin file; `ecs.yaml`'s `CloudflaredImage` default follows it here.
+      The usual stack update; the sidecar restarts on the new tag. **Verify:**
+      `aws ecs describe-task-definition --task-definition tentacle-api --query
+      'taskDefinition.containerDefinitions[?name==`cloudflared`].image'` shows `2026.9.1`
+      and `GET /v1/health` answers through the tunnel.
 - [ ] **Catalog count cache keyed on the file — IMAGE, no behaviour change in prod
       (branch `library`).** `catalog._cached_count` keyed on `id(conn)`, which CPython
       recycles; with one catalog file production could not be bitten, tests were. Rides the
