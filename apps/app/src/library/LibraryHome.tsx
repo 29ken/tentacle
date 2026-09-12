@@ -38,6 +38,7 @@ import { track } from "../analytics/track.ts";
 import { accountHasScan, pullScan } from "./shelf/scanSync.ts";
 import { libraryDialogCopy } from "./dialogCopy.ts";
 import { appLocale } from "../i18n.ts";
+import { useTf } from "../i18n.ts";
 
 /** The confirmation copy for the active locale. Read per call rather than once at
  *  module load: the player can change language while the Library is open. */
@@ -102,6 +103,7 @@ type GridItem =
  * bulkActions.ts for what each action does).
  */
 export function LibraryHome({ onPractice }: LibraryHomeProps) {
+  const tf = useTf();
   const hold = useLibraryHold();
   const { docs, loading, refresh } = useLibraryDocs();
   const folders = useLibraryFolders((s) => s.folders);
@@ -534,7 +536,7 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
                 ref={setRootTarget}
                 className={["text-btn library-crumb", drag.overId === ROOT_TARGET ? "drop-over" : ""].join(" ")}
                 onClick={() => setFolderId(upId)}
-                aria-label={`Back to ${upId ? folders.find((f) => f.id === upId)?.name ?? "Library" : "Library"}`}
+                aria-label={tf("Back to {where}", { where: upId ? folders.find((f) => f.id === upId)?.name ?? tf("Library", {}) : tf("Library", {}) })}
               >
                 ←
               </button>
@@ -977,6 +979,7 @@ function FolderTile({
   onMenu: () => void;
   closeMenu: () => void;
 }) {
+  const tf = useTf();
   const rename = useLibraryFolders((s) => s.rename);
   const recolor = useLibraryFolders((s) => s.recolor);
   const toggleFav = useLibraryFolders((s) => s.toggleFavorite);
@@ -1023,7 +1026,7 @@ function FolderTile({
           // Selecting: the tick layer above owns every tap, so keep the tab stop out of
           // reach too — the checkbox is the control now.
           tabIndex={chrome.selecting ? -1 : undefined}
-          aria-label={`Open folder ${folder.name}`}
+          aria-label={tf("Open folder {name}", { name: folder.name })}
         >
           <FolderArt sheets={count} />
           {/* A locked folder (Fundamentals) is the app's shelf, not the player's — it can't
@@ -1046,7 +1049,7 @@ function FolderTile({
           onLift={lift}
         />
         {!chrome.selecting && (
-          <button className="lib-menu-btn" aria-label={`${folder.name} options`} onClick={onMenu}>
+          <button className="lib-menu-btn" aria-label={tf("{name} options", { name: folder.name })} onClick={onMenu}>
             ⋯
           </button>
         )}
@@ -1134,6 +1137,7 @@ function DocTile({
   onMove: () => void;
   onRemove: () => void;
 }) {
+  const tf = useTf();
   const list = chrome.view === "list";
   const cover = coverSourceFor(doc);
   const lift = (e: ReactPointerEvent) => onLift(e, { id: doc.key, title: doc.title, face: doc.kind });
@@ -1200,7 +1204,7 @@ function DocTile({
           onLift={lift}
         />
         {!chrome.selecting && (
-          <button className="lib-menu-btn" aria-label={`${doc.title} options`} onClick={onMenu}>
+          <button className="lib-menu-btn" aria-label={tf("{name} options", { name: doc.title })} onClick={onMenu}>
             ⋯
           </button>
         )}

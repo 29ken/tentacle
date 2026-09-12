@@ -113,6 +113,9 @@ export type PageImage = RgbaImage | (() => RgbaImage | Promise<RgbaImage>);
 export interface ScanPage {
   image: PageImage;
   quad: Quad;
+  /** The split the finishing stage decided: fraction of the flattened width, `null` for
+   *  none, `undefined` when nothing was decided (detect here). See scanSession. */
+  gutterFrac?: number | null;
 }
 
 /** Compress an RGBA image to JPEG bytes. Supplied by the caller — see the module note. */
@@ -305,7 +308,22 @@ export async function scanPagesToPdf(
     // avoid.
     const image = typeof page.image === "function" ? await page.image() : page.image;
     const { width, height } = cappedOutputSize(page.quad, image.width, image.height);
-    const { page: flat, gutterX } = flattenScanPage(image, page.quad, width, height, processing);
+    // A page the finishing stage decided is not re-judged here at a different scale —
+    // that is how the saved PDF got a page count the preview never showed. Only a page
+    // never shown the stage is detected at save time.
+    const decided = page.gutterFrac !== undefined;
+    const { page: flat, gutterX: detected } = flattenScanPage(
+      image,
+      page.quad,
+      width,
+      height,
+      decided ? { ...processing, splitSpreads: false } : processing,
+    );
+    const gutterX = decided
+      ? page.gutterFrac === null
+        ? null
+        : Math.max(1, Math.min(width - 2, Math.round((page.gutterFrac as number) * width)))
+      : detected;
     if (gutterX !== null) {
       // An open book saves as the two pages it always was, left then right —
       // reading order. Sizes diverge from the pre-split `width` here on purpose;

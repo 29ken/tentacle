@@ -10,6 +10,11 @@ build/
 *.log
 .DS_Store
 
+# Python bytecode. apps/server/ ignores its own; infra/ci/ and scripts/ run Python too,
+# and #1015 committed a .pyc from infra/ci/ because nothing here said not to.
+__pycache__/
+*.pyc
+
 # Patch residue — failed hunks and backups from git apply/patch (see CLAUDE.md:
 # "Don't commit runtime/generated artifacts")
 *.rej

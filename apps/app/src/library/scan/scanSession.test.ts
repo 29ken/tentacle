@@ -10,6 +10,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  decideDraft,
   beginPage,
   collectPages,
   commitDraft,
@@ -239,5 +240,32 @@ describe("sessions are immutable", () => {
     collectPages(before).push(page("mutant"));
 
     expect(JSON.stringify(before)).toBe(snapshot);
+  });
+});
+
+describe("the split a page was shown travels with it", () => {
+  const shot = { dataUrl: "data:,", width: 10, height: 10 };
+  const q = [
+    { x: 0, y: 0 },
+    { x: 1, y: 0 },
+    { x: 1, y: 1 },
+    { x: 0, y: 1 },
+  ] as const;
+
+  it("stamps the draft, and only the draft", () => {
+    let s = beginPage(emptySession(), { shot, quad: q });
+    s = decideDraft(s, 0.5);
+    expect(s.draft?.gutterFrac).toBe(0.5);
+    s = commitDraft(s);
+    expect(s.committed[0].gutterFrac).toBe(0.5);
+    // "Keep as 1 page" is a decision too — null, not undefined.
+    s = decideDraft(beginPage(s, { shot, quad: q }), null);
+    expect(s.draft?.gutterFrac).toBeNull();
+  });
+
+  it("leaves an undecided page undecided, so Save detects as it always did", () => {
+    const s = decideDraft(beginPage(emptySession(), { shot, quad: q }), undefined);
+    expect(s.draft?.gutterFrac).toBeUndefined();
+    expect(decideDraft(emptySession(), 0.5).draft).toBeNull();
   });
 });

@@ -46,13 +46,14 @@ function stripCspForDevServer() {
  * pdfjs-dist is the same SIZE problem but only half the same shape, and the difference
  * matters. It is ~455 kB of the vendor chunk on its own, so leaving it there means every
  * launch that never opens a PDF still pays to fetch and compile a PDF engine. Carving it
- * out is necessary and stops app-code churn from busting its cache — but unlike firebase
- * and three it is NOT yet dynamically imported at every call site, so on its own this
- * rule does not take it out of the boot preload: library/scanCompose.ts and
- * library/PdfReader.tsx still import library/pdfjs.ts statically, and the entry reaches
- * both (App → LibraryHome → bulkActions → scanCompose, and classroom/ClassworkTab →
- * PartTurnIn → PdfReader). Until those two edges become `await import()`, the pdfjs chunk
- * simply joins the preload list next to vendor rather than dropping out of it.
+ * out is necessary and stops app-code churn from busting its cache — and, since the
+ * last static edge went (library/scanCompose.ts, reached from the entry via LibraryHome
+ * → bulkActions, now `await import()`s pdfjs.ts; PdfReader was already React.lazy from
+ * every screen that opens it), it is also what takes the engine OUT of the boot
+ * preload: index.html's modulepreload list is react + vendor, and the 480 kB pdfjs
+ * chunk is fetched the first time a PDF is opened or a scan composed (audit b3#43,
+ * verified on the built index.html). Re-adding a static import of library/pdfjs.ts
+ * anywhere the entry can reach would silently put it back.
  */
 export function chunkFor(id: string): string | undefined {
   if (!id.includes("node_modules")) return undefined;

@@ -55,8 +55,10 @@ function mockAll(
   vi.doMock("../library/pdfjs.ts", () => ({ pdfMeta: vi.fn() }));
   vi.doMock("../lessons/videoImport.ts", () => ({ extractSharedVideo: vi.fn() }));
   vi.doMock("../api/lessons.ts", () => ({ MAX_UPLOAD_MB: 100 }));
+  const notify = vi.fn();
+  vi.doMock("../ui/notices.ts", () => ({ notify }));
 
-  return { setPending, openReader, captureBytes, consume, deleteFile, readdir };
+  return { setPending, openReader, captureBytes, consume, deleteFile, readdir, notify };
 }
 
 describe("purgeSharedInbox — sign-out", () => {
@@ -121,6 +123,37 @@ describe("handleSharedUrl — a shared PDF", () => {
 
     expect(onScore).not.toHaveBeenCalled();
     expect(openReader).not.toHaveBeenCalled();
+  });
+
+  it("keeps the Inbox copy when the import fails, says so, and the Retry runs it again", async () => {
+    // The only copy used to be deleted in a finally while nothing was shown — the share
+    // simply appeared to have done nothing (audit b3#54). Ken: keep it, tell them, offer
+    // a way on.
+    const { deleteFile, notify, captureBytes } = mockAll({ captureResult: { format: "pdf", error: "bad pdf" } });
+    const { handleSharedUrl } = await import("./useSharedImport.ts");
+
+    await handleSharedUrl("file:///Inbox/broken.pdf");
+
+    expect(deleteFile).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledTimes(1);
+    const n = notify.mock.calls[0][0];
+    expect(n.text).toBe("Couldn't import broken.pdf.");
+    expect(n.action?.label).toBe("Retry");
+
+    // The file is still there, so Retry can succeed where the first try did not.
+    captureBytes.mockResolvedValueOnce({ format: "pdf", savedImport: { id: "abc" } });
+    n.action.run();
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(deleteFile).toHaveBeenCalledTimes(1); // spent now
+  });
+
+  it("deletes the Inbox copy only once the import has actually succeeded", async () => {
+    const { deleteFile, notify } = mockAll();
+    const { handleSharedUrl } = await import("./useSharedImport.ts");
+    await handleSharedUrl("file:///Inbox/Bach%20Partita.pdf");
+    expect(deleteFile).toHaveBeenCalledTimes(1);
+    expect(notify).not.toHaveBeenCalled();
   });
 
   it("surfaces the Library for a MusicXML score, which has no reader to open", async () => {
@@ -215,13 +248,16 @@ describe("Inbox cleanup — a share must not leave a permanent copy behind", () 
     expect(deleteFile).toHaveBeenCalledWith({ path: "file:///Inbox/Bach%20Partita.pdf" });
   });
 
-  it("deletes the Inbox file even when the capture failed — nothing ever retries it", async () => {
-    const { deleteFile } = mockAll({ captureResult: { format: "pdf", error: "bad pdf" } });
+  it("keeps the Inbox file when the capture failed — the Retry notice needs it", async () => {
+    // This used to assert the opposite ("nothing ever retries it"). Something does now:
+    // the notice's Retry, and the hour-old sweep still bounds what nobody retries.
+    const { deleteFile, notify } = mockAll({ captureResult: { format: "pdf", error: "bad pdf" } });
     const { handleSharedUrl } = await import("./useSharedImport.ts");
 
     await handleSharedUrl("file:///Inbox/broken.pdf", vi.fn());
 
-    expect(deleteFile).toHaveBeenCalledWith({ path: "file:///Inbox/broken.pdf" });
+    expect(deleteFile).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledTimes(1);
   });
 
   it("deletes the Inbox copy of shared audio once it became an in-memory File", async () => {
