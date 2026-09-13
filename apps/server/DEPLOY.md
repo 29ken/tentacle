@@ -114,8 +114,8 @@ corrupt. `no such module: fts5` in that error means the interpreter, not the fil
 
 | Var | Purpose | Where set |
 |-----|---------|-----------|
-| `DATABASE_URL` | Postgres connection; the fallback for all three stores | SSM `/tentacle/database-url` |
-| `TENTACLE_COMMUNITY_DB` / `_ANALYTICS_DB` / `_STUDENT_DB` | optional per-store overrides | — |
+| `DATABASE_URL` | Postgres connection; the fallback for all five stores (community, analytics, student-model, lessons, library user data) | SSM `/tentacle/database-url` |
+| `TENTACLE_COMMUNITY_DB` / `_ANALYTICS_DB` / `_STUDENT_DB` / `_LESSONS_DB` / `_LIBRARY_USER_DB` | optional per-store overrides | — (`_ANALYTICS_DB` is set, to the same parameter) |
 | `TENTACLE_CORS_ORIGINS` | allowed app origins (`capacitor://localhost`, `https://localhost`) | ecs.yaml param |
 | `TENTACLE_FIREBASE_PROJECT_ID` | Firebase token audience (empty ⇒ classic auth) | ecs.yaml param |
 | `TENTACLE_ANALYZE_MAX_PER_HOUR` | per-IP budget for the CPU-heavy `/analyze` (default 60) | ecs.yaml |

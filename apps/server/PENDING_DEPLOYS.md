@@ -89,6 +89,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **`run.sh`'s Aurora guard checks all five store variables; the docs stop saying
+      "three stores" — NO DEPLOY NEEDED.** Dev tooling and prose: the refuse-to-bind
+      check only looked at `DATABASE_URL` and the first three overrides, so a `.env`
+      that reached production only through `TENTACLE_LESSONS_DB` or
+      `TENTACLE_LIBRARY_USER_DB` bound the network unchallenged. DEPLOY.md, the
+      Dockerfile and `.env.example` now list all five. **Verify:** nothing to run.
 - [x] **README prerequisites name Node 22 and a local PostgreSQL — NO DEPLOY NEEDED.**
       Prose plus its guard test in `tests/test_docs.py`. **Verify:** nothing to run.
 - [x] **Node floor `>=22.12` in package.json; the advisories job stops naming the node@20

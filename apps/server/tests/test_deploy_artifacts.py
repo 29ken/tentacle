@@ -334,6 +334,34 @@ def test_run_sh_refuses_to_serve_production_to_the_network(tmp_path):
     assert "--host 0.0.0.0" in allowed.stdout, allowed
 
 
+def _store_env_vars() -> set[str]:
+    """Every TENTACLE_*_DB name a store resolves its DSN from, read out of the source."""
+    import re
+
+    found = set()
+    for src in (SERVER / "app").rglob("*.py"):
+        found.update(re.findall(r'resolve_dsn\([^)]*"(TENTACLE_[A-Z_]+_DB)"', src.read_text()))
+    return found
+
+
+def test_run_sh_refuses_aurora_reached_through_any_store_s_own_variable(tmp_path):
+    """The guard named the first three stores' variables and nothing else, so a .env
+    that reached the production database only through TENTACLE_LIBRARY_USER_DB — the
+    natural thing while debugging the library sync — bound the network and served the
+    production marks, shelf and scan tables to the café. Every variable a store resolves
+    a DSN from has to trip it; the list is derived from the source so the next store is
+    covered the day it exists."""
+    names = _store_env_vars()
+    assert {"TENTACLE_LESSONS_DB", "TENTACLE_LIBRARY_USER_DB"} <= names, names
+    for var in sorted(names):
+        (tmp_path / var).mkdir()
+        box = _run_sandbox(tmp_path / var)
+        (box / ".env").write_text(f"{var}={AURORA_DSN}\n")
+        refused = _run(box, "run.sh", {"HOST": "0.0.0.0"})
+        assert refused.returncode != 0, f"{var} pointed at Aurora and run.sh bound the network"
+        assert "REFUSING" in refused.stderr, (var, refused.stderr)
+
+
 def _deploy_sandbox(tmp_path: Path) -> Path:
     box = _sandbox(tmp_path, "deploy.sh")
     (box / "app").symlink_to(SERVER / "app")

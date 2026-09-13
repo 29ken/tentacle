@@ -76,9 +76,9 @@ ENV OMP_NUM_THREADS=1 \
     NUMBA_NUM_THREADS=1
 
 # All durable data lives in external Postgres (see DEPLOY.md). Set the connection
-# URLs at deploy time — DATABASE_URL, or the per-section overrides
-# TENTACLE_COMMUNITY_DB / TENTACLE_ANALYTICS_DB / TENTACLE_STUDENT_DB. No DB is
-# baked into the image.
+# URLs at deploy time — DATABASE_URL, or the per-store overrides TENTACLE_COMMUNITY_DB /
+# TENTACLE_ANALYTICS_DB / TENTACLE_STUDENT_DB / TENTACLE_LESSONS_DB /
+# TENTACLE_LIBRARY_USER_DB. No DB is baked into the image.
 
 # The commit this image was built from (deploy.sh passes it). /health reports it
 # so anyone can diff the live server against main — see PENDING_DEPLOYS.md. Last
