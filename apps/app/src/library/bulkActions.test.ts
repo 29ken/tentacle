@@ -14,11 +14,18 @@ vi.mock("../ui/share.ts", () => ({
   fileStem: (title: string) => title,
   shareOrSaveFile: vi.fn(async () => {}),
 }));
+// The one server call a Remove makes; nothing here has a network.
+vi.mock("../api/community.ts", () => ({
+  community: { removeRepertoire: vi.fn(async () => ({ ok: true })) },
+}));
 
+import { community } from "../api/community.ts";
+import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useDownloads } from "../state/useDownloads.ts";
 import { FUNDAMENTALS_FOLDER_ID, useLibraryFolders } from "../state/useLibraryFolders.ts";
 import { useImports, type SavedImport } from "../state/useImports.ts";
 import { useGeneratedSheets, sheetDocKey, type SavedSheet } from "./generatedSheets.ts";
-import { deleteSelection, exportSelection, planExportBatch } from "./bulkActions.ts";
+import { deleteSelection, exportSelection, planExportBatch, removeDoc } from "./bulkActions.ts";
 import type { FundamentalsSheet } from "../scales/sheet.ts";
 import type { LibraryDoc } from "./libraryDocs.ts";
 import { planSelection } from "./selection.ts";
@@ -200,5 +207,49 @@ describe("deleteSelection", () => {
     );
     expect(useGeneratedSheets.getState().list).toEqual([]);
     expect(line).toBe("1 deleted");
+  });
+});
+
+describe("removeDoc", () => {
+  it("drops the offline pin of a starred piece along with the star", async () => {
+    // The merge folds a download onto the starred piece and only flags it, so this is one
+    // tile. Removing the star alone left the pin: the next refresh rebuilt the same key
+    // from downloads — back at the root, under the catalogue title, with the folder and
+    // the name already stripped by the tail and a grave already pushed — and a second
+    // Remove was needed for a tile "1 deleted" had just reported gone.
+    useCommunityAuth.setState({ token: "t" });
+    useDownloads.setState({
+      list: [
+        {
+          source: "pdmx",
+          ext_id: "x1",
+          uid: "pdmx:x1",
+          title: "Gavotte",
+          musicxml_url: "https://api.invalid/library/pdmx/x1/musicxml",
+        },
+      ],
+    });
+    const doc: LibraryDoc = {
+      key: "piece:pdmx:x1",
+      title: "Gavotte",
+      kind: "score",
+      addedAt: 1,
+      origin: "repertoire",
+      repertoireId: 7,
+      offline: true,
+      score: {
+        uid: "pdmx:x1",
+        source: "pdmx",
+        ext_id: "x1",
+        title: "Gavotte",
+        composer: null,
+        instrument: "violin",
+        musicxml_url: "https://api.invalid/library/pdmx/x1/musicxml",
+        kind: "musicxml",
+      },
+    };
+    expect(await removeDoc(doc, () => {}, false)).toBe(true);
+    expect(community.removeRepertoire).toHaveBeenCalledWith("t", 7);
+    expect(useDownloads.getState().isDownloaded("pdmx:x1")).toBe(false);
   });
 });

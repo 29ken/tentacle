@@ -448,6 +448,15 @@ export async function removeDoc(
     // nothing here to destroy, so say so rather than implying there is.
     if (ask && !window.confirm(copy().removeFromLibrary(doc.title))) return false;
   }
+  // A starred or imported piece that is ALSO pinned for offline is one tile: the merge
+  // (libraryDocs.mergeLibraryDocs) folds the download onto the listed piece and only
+  // flags it. Removing the listing alone left the pin, so the next refresh rebuilt the
+  // same key from downloads — back at the root, under the catalogue title, with the
+  // folder, the name and the account's record already stripped by the tail below, and
+  // "1 deleted" reported for a tile that was still there. The pin goes with it.
+  if (doc.offline && doc.origin !== "download" && doc.score) {
+    await useDownloads.getState().remove(doc.score.uid);
+  }
   folders.forget(doc.key);
   useDocTitles.getState().forget(doc.key); // …and the name they gave it, if any
   // …and the account's own record of the piece, so the other device drops it too
