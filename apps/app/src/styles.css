@@ -1446,6 +1446,74 @@ input[type="file"]::file-selector-button {
   color: var(--md-on-primary);
 }
 
+/* Settings → Appearance → UI style: the skin picker.
+
+   Deliberately NOT in skins/skins.css. That sheet is part of the Deep's lazily
+   loaded chunk, which arrives only once a player has chosen the Deep — and the
+   picker is how they choose it. When these rules lived there, every install on
+   the default classic skin saw two unstyled buttons: the swatch is an empty span
+   with no size of its own, so the one thing that advertises the Deep was
+   invisible until the player had already picked it once that session. The
+   picker has to render in EVERY skin, so it lives in the always-loaded sheet.
+   Swatches carry their identity's colors literally, since the target skin's
+   tokens aren't active while you're choosing it. */
+
+.skin-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.skin-option {
+  display: grid;
+  grid-template-columns: 44px 1fr;
+  grid-template-areas: "swatch name" "swatch sub";
+  column-gap: 12px;
+  row-gap: 2px;
+  align-items: center;
+  padding: 12px 14px;
+  border: 1.5px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+}
+.skin-option-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 8px 24px -14px var(--glow-hero);
+}
+.skin-option:active {
+  transform: scale(0.99);
+}
+
+.skin-swatch {
+  grid-area: swatch;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+.skin-swatch[data-skin-swatch="classic"] {
+  background: linear-gradient(135deg, #e8dbc0 0%, #e8dbc0 49%, #100c0a 51%, #100c0a 100%);
+}
+.skin-swatch[data-skin-swatch="deep"] {
+  background: radial-gradient(circle at 32% 30%, #f6fffd 0%, #bfe8e2 18%, transparent 40%),
+    linear-gradient(160deg, #0b2233 0%, #04080f 60%, #123a3a 100%);
+}
+
+.skin-option-name {
+  grid-area: name;
+  font-weight: 600;
+  font-size: 0.9375rem;
+}
+.skin-option-sub {
+  grid-area: sub;
+  font-size: 0.78125rem;
+  color: var(--md-on-surface-variant);
+}
+
 .live-settings {
   margin-top: 12px;
   padding: 12px 14px;
