@@ -971,6 +971,12 @@ export class ApiError extends Error {
   readonly status: number;
   /** The X-Consent-Required header, when the server sent one. */
   readonly consentRequired: ConsentRequirement | null;
+  /** Whether the API itself answered, as opposed to something in front of it.
+   *  Every refusal the server writes is JSON (FastAPI's `{"detail": …}`, and the
+   *  500 middleware's too); an edge or proxy page is HTML. A caller that acts
+   *  destructively on a status — dropping a class's offline copy on a 403 — has
+   *  to know which it is looking at. */
+  readonly fromApi: boolean;
 
   constructor(message: string, res: Response) {
     super(message);
@@ -979,6 +985,7 @@ export class ApiError extends Error {
     const h = res.headers.get("X-Consent-Required");
     this.consentRequired =
       h === "age_unknown" || h === "parental_consent_required" ? h : null;
+    this.fromApi = /\bjson\b/i.test(res.headers.get("Content-Type") ?? "");
   }
 }
 

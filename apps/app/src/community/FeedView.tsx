@@ -13,6 +13,7 @@ import { earliestId, prependEarlier, threadFromPage, type Thread } from "./comme
 import { useCachedResource } from "../state/resourceCache.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
+import { FormError } from "../ui/FormError.tsx";
 import { Skeleton } from "../ui/Skeleton.tsx";
 import { CommentIcon, HeartIcon } from "../ui/icons.tsx";
 import { useConnectivity } from "../state/useConnectivity.ts";
@@ -520,7 +521,7 @@ function Comments({
 
   return (
     <div className="post-comments">
-      {error && <p className="form-error">{error}</p>}
+      {error && <FormError>{error}</FormError>}
       {thread?.more && (
         <button className="text-btn" onClick={showEarlier} disabled={loadingEarlier}>
           Show earlier comments
