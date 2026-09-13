@@ -227,6 +227,13 @@ def update_session(conn: db_pg.Conn, session: PracticeSession) -> None:
     )
 
 
+def get_session(conn: db_pg.Conn, user_id: int, session_id: str) -> PracticeSession | None:
+    row = conn.execute(
+        "SELECT payload FROM student_sessions WHERE id = ? AND user_id = ?", (session_id, user_id)
+    ).fetchone()
+    return PracticeSession.from_dict(json.loads(row["payload"])) if row else None
+
+
 def list_sessions(
     conn: db_pg.Conn, user_id: int, limit: int = 20, before: str | None = None
 ) -> list[PracticeSession]:

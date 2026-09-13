@@ -284,11 +284,17 @@ class StudentModelService:
             # traffic: finishing a graded take and leaving Studio fire two posts
             # within the same second, and the account permanently loses one take's
             # minutes and one take's worth of evidence.
-            #
-            # An xact lock rather than a version column: it needs no schema change
-            # and is released by the commit (or the rollback) below either way. The
-            # key is namespaced so it cannot collide with another subsystem's lock.
-            self.conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", (f"student:{user_id}",))
+            self._lock_projections(user_id)
+            already = self._folded_meanwhile(session)
+            if already is not None:
+                # The raw session was committed above BEFORE the lock, so a rebuild
+                # that held the lock at that moment may have swept it up in its
+                # own replay (its walk sees every committed row) and folded it,
+                # rebuilt model and all. Folding it again here would count the
+                # take twice — two history points, two sessions in the stats — so
+                # hand back what the replay derived and write nothing.
+                self.conn.rollback()
+                return already
             result = self._apply(session, snapshot=True)
             self._refresh_hypotheses(user_id)
         except Exception:  # noqa: BLE001 - the session is already safely stored
@@ -301,6 +307,43 @@ class StudentModelService:
             return IngestResult(session=session)
         self.conn.commit()
         return result
+
+    def _lock_projections(self, user_id: int) -> None:
+        """Take this user's projection lock for the rest of the transaction.
+
+        Every writer of the projections takes it — ingest, rebuild, and the
+        hypothesis refresh a recommendation status change provokes — because each
+        of them is a read-modify-write over the same rows, and the refresh in
+        particular is a DELETE of the whole hypothesis set followed by INSERTs on
+        fixed ids. Two of those interleaving under READ COMMITTED end in a unique
+        violation for whichever commits second: for an ingest that meant the
+        whole fold rolled back — minutes, streak day, skill evidence — behind a
+        201, and for a rebuild it meant a live take re-folded stale estimates over
+        the freshly rebuilt ones.
+
+        An xact lock rather than a version column: it needs no schema change and
+        is released by the commit (or the rollback) either way. The key is
+        namespaced so it cannot collide with another subsystem's lock.
+        """
+        self.conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", (f"student:{user_id}",))
+
+    def _folded_meanwhile(self, session: PracticeSession) -> IngestResult | None:
+        """What a rebuild that held the lock derived from this session, if one did.
+
+        Called under the lock, after the raw session was committed without it.
+        ``summary`` is service-derived only — the API never lets a client set it,
+        and ``_apply`` always writes one — so a stored copy that carries one has
+        been folded, and by someone other than this ingest."""
+        stored = store.get_session(self.conn, session.user_id, session.id)
+        if stored is None or not stored.summary:
+            return None
+        minted = [store.get_recommendation(self.conn, session.user_id, rec_id)
+                  for rec_id in stored.recommendation_ids]
+        return IngestResult(
+            session=stored,
+            updated_skills=sorted(stored.summary.get("updated_skills") or []),
+            new_recommendations=[r for r in minted if r is not None],
+        )
 
     def _analysis_record(self, raw: dict) -> AnalysisRecord:
         payload = raw.get("payload") or {}
@@ -384,7 +427,16 @@ class StudentModelService:
 
     def rebuild(self, user_id: int) -> int:
         """Clear projections and replay the session log through the current
-        engine set. Returns the number of sessions replayed."""
+        engine set. Returns the number of sessions replayed.
+
+        The whole replay is one transaction under the projection lock, so a
+        take that lands mid-replay waits for the rebuilt model rather than
+        folding into the one being torn down (see _lock_projections). A long
+        log makes that wait long — the student's post is fire-and-forget on
+        the client, so what it costs is a pooled connection for the duration —
+        which is the price of the replay being atomic: anything less and the
+        model a concurrent read sees is half old lineage, half new."""
+        self._lock_projections(user_id)
         store.clear_projections(self.conn, user_id)
         count = 0
         for session in store.iter_sessions_oldest_first(self.conn, user_id):
@@ -514,8 +566,14 @@ class StudentModelService:
         if status in ("done", "dismissed"):
             rec.closed_at = now_iso()
         store.put_recommendation(self.conn, user_id, rec)
+        # The status is committed on its own, before the refresh, so an engine
+        # failure in the recompute cannot undo the tap that caused it.
         self.conn.commit()
-        # A completion changes the evidence for rec-effect hypotheses.
+        # A completion changes the evidence for rec-effect hypotheses. The refresh
+        # is the same DELETE-and-INSERT of the hypothesis set an ingest ends with,
+        # so it runs under the same lock — unserialised, a take finishing as the
+        # card is tapped lost its whole fold (see _lock_projections).
+        self._lock_projections(user_id)
         self._refresh_hypotheses(user_id)
         self.conn.commit()
         return rec
