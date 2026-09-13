@@ -714,10 +714,15 @@ def _rollback_sandbox(tmp_path: Path, registry: dict[str, str]) -> Path:
     lines.append("esac")
     lines.append("exit 0")
     _stub(box / "bin" / "aws", "\n".join(lines) + "\n")
+    # The database probe after the sha match gets the healthy 4xx — the rolled-back
+    # image is the one that worked — so the rollback is judged on the re-tag alone.
     _stub(
         box / "bin" / "curl",
-        'if [ -f "$PWD/latest" ]; then '
-        'echo "{\\"status\\":\\"ok\\",\\"sha\\":\\"$(cat "$PWD/latest" | sed s/manifest-of-//)\\"}"; fi\n',
+        'case "$*" in\n'
+        '  *community/login*) printf 403 ;;\n'
+        '  *) if [ -f "$PWD/latest" ]; then '
+        'echo "{\\"status\\":\\"ok\\",\\"sha\\":\\"$(cat "$PWD/latest" | sed s/manifest-of-//)\\"}"; fi ;;\n'
+        "esac\n",
     )
     _stub(box / "bin" / "sleep", "exit 1\n")
     return box
