@@ -99,6 +99,7 @@ import { loadOverrides, saveOverrides, type BreakContext } from "./layout/breakO
 import { BreakEditor } from "./layout/BreakEditor.tsx";
 import { perPageSizes, type PageSize } from "./layout/perPageSizing.ts";
 import { runningForPrinted } from "./layout/printedNumber.ts";
+import { wrapBoxMoved, type WrapBox } from "./layout/wrapBox.ts";
 import {
   CANONICAL_SCALE,
   FROZEN_PAGE_ASPECT,
@@ -917,6 +918,8 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
      * already set and leaves it alone.
      */
     const rotateKeepPageRef = useRef<number | null>(null);
+    /** The wrap's box at the last SETTLED fit — what tells a rotation from a keyboard (wrapBox.ts). */
+    const fittedBoxRef = useRef<WrapBox | null>(null);
     /** The spread arrangement the pages are currently laid out in — the `axisAppliedRef` of the
      *  rotation, and the thing that tells the geometry pass a rotation is what woke it. */
     const spreadAppliedRef = useRef(spreadActive);
@@ -1537,8 +1540,19 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
         // publishes no new `pagePitch`, so that effect never re-runs — but the fit SCALE moved
         // underneath the same canonical origins, which is enough on its own to strand the reader
         // between two pages.
-        if (rotateKeepPageRef.current != null) parkOnPage(rotateKeepPageRef.current);
-        if (settled) rotateKeepPageRef.current = null;
+        //
+        // …but only if the wrap's box actually moved. The visualViewport backup fires for the
+        // software keyboard too, whose rise leaves this box alone; parking then threw the sheet
+        // to the nearest stop under the player's finger as they began a text note (wrapBox.ts).
+        // On a real rotation iOS can hand the rAF pass the OLD box; the settled pass sees the new
+        // one and parks then, which is the pass whose metrics were trustworthy all along.
+        const box = { width: wrap.clientWidth, height: wrap.clientHeight };
+        const rotated = wrapBoxMoved(fittedBoxRef.current, box);
+        if (rotated && rotateKeepPageRef.current != null) parkOnPage(rotateKeepPageRef.current);
+        if (settled) {
+          rotateKeepPageRef.current = null;
+          fittedBoxRef.current = box;
+        }
         reportPageInfo();
       };
       const schedule = (): void => {

@@ -107,6 +107,7 @@ import { decoratePageWithMarks } from "../library/reader/pageMarks.ts";
 import { useReaderPrefs } from "../state/useReaderPrefs.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { measuredIndexAt, measuredTopFor, pageTopFor } from "../library/layout/pageAlign.ts";
+import { wrapBoxMoved, type WrapBox } from "../library/layout/wrapBox.ts";
 import { isDrawnSnapshot, trimToBudget } from "./cacheBudget.ts";
 import { readSheetFacts } from "../library/layout/scoreMeasures.ts";
 import {
@@ -851,6 +852,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
    * `scrollTop` does not, so the snap cannot re-derive it afterwards. Null = no burst in flight.
    */
   const preRotatePageRef = useRef<number | null>(null);
+  /** The wrap's box at the last SETTLED fit — what tells a rotation from a keyboard (wrapBox.ts). */
+  const fittedBoxRef = useRef<WrapBox | null>(null);
 
   /**
    * The page-break editor, keyed by the score's own URL.
@@ -1867,15 +1870,24 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       // back only re-fits again). One update() per settled resize is cheap and pins it back.
       const osmd = osmdRef.current;
       if (osmd && cursorBeatRef.current != null) placeCursorAtBeat(osmd, cursorBeatRef.current, false);
+      if (!settled) return;
       // A correct fit SCALE still leaves the scroll where the OLD orientation had it, which after a
       // rotate is an arbitrary fraction of the NEW page height — so the viewport straddles a seam
       // and shows the bottom of one page and the top of the next (the "two pages" complaint). Snap
       // to the nearest page top, but only in the reading view (the live stage scrolls under the
       // cursor; a preview does not scroll) and only once settled, so the snap uses the real size.
-      if (settled && !autoFitRef.current && !previewOnly) setAlignTick((t) => t + 1);
-      // Nothing will consume the latch on the live stage or in a preview (neither snaps), so drop
-      // it rather than let a stale index from this burst be applied by some later rotation.
-      else if (settled) preRotatePageRef.current = null;
+      //
+      // …and only if the wrap's box actually changed. The visualViewport backup trigger fires for
+      // the software keyboard too, whose rise leaves this box alone — snapping then scrolled the
+      // sheet to a page top under the player's finger as they started a text note (wrapBox.ts).
+      const box = { width: wrap.clientWidth, height: wrap.clientHeight };
+      const rotated = wrapBoxMoved(fittedBoxRef.current, box);
+      fittedBoxRef.current = box;
+      if (rotated && !autoFitRef.current && !previewOnly) setAlignTick((t) => t + 1);
+      // Nothing will consume the latch on the live stage, in a preview (neither snaps) or after a
+      // resize that was not one, so drop it rather than let a stale index from this burst be
+      // applied by some later rotation.
+      else preRotatePageRef.current = null;
     };
     // Fit on the next frame for responsiveness, AND again once rotations have stopped. iOS reports
     // the settled viewport size LATE after an orientation change, so the immediate measurement
