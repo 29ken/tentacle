@@ -85,6 +85,7 @@ it can actually decide:
       `TENTACLE_MAX_SCAN_CONCURRENT_PER_ACCOUNT`, `TENTACLE_IMPORT_TIMELINE_MEMO`. Also
       `PUT /library/marks/doc` now stores `GREATEST(stored + 1, sent)` as the revision and
       the client guards on the revision the response carries (no migration: same column).
+      `/library/scans/{id}` now also admits a duplicate's `<hash>-copyN` id.
       **Verify:** `curl -sI -H 'Accept-Encoding: gzip' -H "Authorization: Bearer $T"
       $API/v1/library/scans/<id>` shows `content-length` and NO `content-encoding`;
       `curl -s "$API/v1/library/search?q=bach&page=100000000000000000000"` is a 422, not a 500.

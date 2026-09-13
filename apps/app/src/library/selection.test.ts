@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import type { LibraryDoc } from "./libraryDocs.ts";
 import {
   allSelected,
   canDuplicate,
   canExport,
   copyName,
+  STORABLE_SCAN_ID,
   copyScanId,
   folderSubtree,
   planSelection,
@@ -176,6 +178,21 @@ describe("copyScanId", () => {
   it("keeps going while the derived ids are taken", () => {
     const taken = new Set(["abc-copy", "abc-copy2"]);
     expect(copyScanId("abc", (id) => taken.has(id))).toBe("abc-copy3");
+  });
+
+  it("derives an id the account will store", () => {
+    // The server admits a content hash and exactly this derived shape; anything else is a
+    // 400 on every sweep and a copy that never reaches the account.
+    const hash = "a".repeat(64);
+    const taken = new Set([`${hash}-copy`, `${hash}-copy2`]);
+    for (const id of [copyScanId(hash, () => false), copyScanId(hash, (c) => taken.has(c))]) {
+      expect(id).toMatch(STORABLE_SCAN_ID);
+    }
+    // The mirror is the server's own pattern, verbatim.
+    const server = readFileSync(new URL("../../../server/app/library/api.py", import.meta.url), "utf8");
+    const m = /_SCAN_ID = re\.compile\(r"([^"]+)"\)/.exec(server);
+    expect(m).not.toBeNull();
+    expect(m![1].replace("(?:", "(?:")).toBe(STORABLE_SCAN_ID.source);
   });
 });
 

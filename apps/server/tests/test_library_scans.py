@@ -204,6 +204,22 @@ def test_bad_scan_ids_are_refused(client, bad):
     assert r.status_code in (400, 404, 405)
 
 
+def test_a_duplicates_derived_id_is_accepted(client, store):
+    """The library derives a duplicate's id from the original's hash with a -copy suffix
+    (a byte-identical copy under its own hash would dedup onto the original). The id check
+    admitted the bare hash only, so duplicates were refused on every sweep and never reached
+    the account — a tile on the other device that could not be opened, and a copy that a
+    sign-out destroyed with no backup."""
+    auth = register(client)
+    for sid in (f"{SCAN_A}-copy", f"{SCAN_A}-copy2", f"{SCAN_A}-copy12"):
+        assert _put(client, auth, sid).status_code == 200, sid
+        assert _get(client, auth, sid).status_code == 200, sid
+        assert client.delete(f"/library/scans/{sid}", headers=auth).status_code == 200
+    # …and only that shape: the suffix is not a licence for arbitrary text in the key.
+    for bad in (f"{SCAN_A}-copy-copy", f"{SCAN_A}-copyx", f"{SCAN_A}-cop", f"{SCAN_A}-copy/..", "-copy"):
+        assert _put(client, auth, bad).status_code in (400, 404, 405), bad
+
+
 def test_requires_an_account(client):
     assert client.get("/library/scans").status_code in (401, 403)
     assert client.get(f"/library/scans/{SCAN_A}").status_code in (401, 403)

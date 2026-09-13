@@ -953,7 +953,14 @@ class ScanIndex(BaseModel):
 # A scan id is a content hash — SHA-256 hex, or the 8-char FNV fallback on a device
 # without WebCrypto. Validated as strictly as that, because it is interpolated into the
 # storage key: anything with a slash or a dot in it could otherwise walk out of the prefix.
-_SCAN_ID = re.compile(r"^[0-9a-f]{8,64}$")
+# A content hash, or a DUPLICATE's id: the library derives a copy's id from the original's
+# hash with a `-copy` / `-copyN` suffix (library/selection.ts, copyScanId), because a
+# byte-identical copy under its own hash would dedup straight back onto the original. The
+# pattern used to admit the bare hash only, so every duplicate a player made was refused
+# with a 400 on every sweep, never reached the account, and showed on their other devices
+# as a tile that could not be opened. Still nothing but hex, a hyphen and letters: it is
+# interpolated into the storage key and must not be able to walk out of the prefix.
+_SCAN_ID = re.compile(r"^[0-9a-f]{8,64}(?:-copy[0-9]*)?$")
 
 
 def _clean_scan_id(scan_id: str) -> str:
