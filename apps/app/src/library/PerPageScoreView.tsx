@@ -868,6 +868,9 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
      * (or the mount's own re-seed) does not re-fire.
      */
     const appliedBreakKeyRef = useRef<string | null>(null);
+    /** Bumped when the first slice lands, so the re-slice effect looks again at edits made
+     *  while it was rendering (see the load effect). */
+    const [seededTick, setSeededTick] = useState(0);
 
     // Transform scale (the pinch), and the scale at which one page fits the reading viewport.
     const [view, setView] = useState(1);
@@ -1367,6 +1370,14 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
           await sliceIntoPages(seeded, () => cancelled);
           if (cancelled) return;
           appliedBreakKeyRef.current = breakKeyOf(seeded);
+          // The editor is live while that slice renders (the shell opens it at mount on the
+          // save-time review, and its ⚙ row is never gated on the cover), and an edit made then
+          // is saved but reaches the re-slice effect while its gate is still null — so it was
+          // dropped, and the pages stayed at the seeded turns until the NEXT edit applied both.
+          // Nothing re-runs that effect on its own once the gate is set (its inputs have not
+          // changed), so this does: it compares the applied key against the current one and
+          // slices only if they differ — a no-op for every load with no edit in it.
+          setSeededTick((t) => t + 1);
         } catch (err) {
           if (!cancelled) {
             setError(err instanceof Error ? err.message : String(err));
@@ -1399,6 +1410,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
      * compares KEYS not object identity because an edit hands a fresh overrides object. Reuses the
      * pinned OSMD/parse — only the per-page sizes and their slice-renders change; the natural base
      * is untouched. Its own cancel token supersedes an in-flight re-slice if the user edits again.
+     * `seededTick` re-runs it once the first slice has landed, for an edit made during that slice.
      */
     const breakKey = breakKeyOf(overrides);
     useEffect(() => {
@@ -1417,7 +1429,7 @@ export const PerPageScoreView = forwardRef<PerPageScoreHandle, PerPageScoreViewP
       return () => {
         cancelled = true;
       };
-    }, [breakKey, sliceIntoPages]);
+    }, [breakKey, sliceIntoPages, seededTick]);
 
     // Geometry pass: after the pages land OR the spread arrangement flips (the ⧉ toggle / a
     // rotation / going from one page to many) — rebuild the snap grid for the live arrangement,
