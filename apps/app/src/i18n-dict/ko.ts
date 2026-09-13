@@ -6,6 +6,19 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "{n} turned in · {m} practising": "제출 {n} · 연습 중 {m}",
+ "{n} turned in": "제출 {n}",
+ "Feedback ({n})": "피드백 ({n})",
+ "Turned in · marked {n}": "제출함 · 점수 {n}",
+ "Turned in {n} takes · best {best}": "{n}개 테이크 제출 · 최고 {best}",
+ "Turned in 1 take · best {best}": "1개 테이크 제출 · 최고 {best}",
+ "Practising — played {n}×, best {best}": "연습 중 — {n}회 연주, 최고 {best}",
+ "Practising — {time}": "연습 중 — {time}",
+ "✓ {n}/{total} pieces": "✓ {n}/{total} 곡",
+ "Turn in this take · {score}": "이 테이크 제출 · {score}",
+ "Sends this recording and its score to {title}.": "이 녹음과 점수를 {title}에 보냅니다.",
+ "{name} has no followers yet.": "{name}님에게는 아직 팔로워가 없습니다.",
+ "{name} isn't following anyone yet.": "{name}님은 아직 아무도 팔로우하지 않습니다.",
  "Join your teacher's class, follow other players, and share what you're practicing. Signing in backs up your practice history to your account and shows your practice time to your class and friends.": "선생님의 반에 참여하고, 다른 연주자를 팔로우하고, 연습 중인 곡을 공유하세요. 로그인하면 연습 기록이 계정에 백업되고 연습 시간이 반과 친구들에게 표시됩니다.",
  "Join your teacher's class, add friends by @handle, and see how everyone's practice week is going. Signing in backs up your practice history to your account and shows your practice time to your class and friends.": "선생님의 반에 참여하고, @핸들로 친구를 추가하고, 모두의 이번 주 연습이 어떻게 되어가는지 확인하세요. 로그인하면 연습 기록이 계정에 백업되고 연습 시간이 반과 친구들에게 표시됩니다.",
  "Show earlier comments": "이전 댓글 보기",

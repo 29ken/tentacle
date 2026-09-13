@@ -88,6 +88,10 @@ describe("user-stored text", () => {
         if (!tag) continue;
         if (/^<UserText[\s>]/.test(tag) || /translate="no"/.test(tag)) continue;
         if (APP_COPY.has(`${rel}: {${m[1]}}`)) continue;
+        // A `{title}` inside a tf("… {title} …") template is a placeholder in app
+        // copy, filled after translation — not a stored field rendered bare.
+        const expr = flat.slice(flat.lastIndexOf(">", m.index) + 1, m.index);
+        if (/\btf\(/.test(expr)) continue;
         bare.push(`${rel}: {${m[1]}} in ${tag.slice(0, 60)}`);
       }
     }

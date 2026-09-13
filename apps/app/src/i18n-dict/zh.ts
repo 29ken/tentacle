@@ -6,6 +6,19 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "{n} turned in · {m} practising": "已提交 {n} · 练习中 {m}",
+ "{n} turned in": "已提交 {n}",
+ "Feedback ({n})": "反馈 ({n})",
+ "Turned in · marked {n}": "已提交 · 评分 {n}",
+ "Turned in {n} takes · best {best}": "已提交 {n} 次录音 · 最佳 {best}",
+ "Turned in 1 take · best {best}": "已提交 1 次录音 · 最佳 {best}",
+ "Practising — played {n}×, best {best}": "练习中 — 已演奏 {n} 次，最佳 {best}",
+ "Practising — {time}": "练习中 — {time}",
+ "✓ {n}/{total} pieces": "✓ {n}/{total} 首",
+ "Turn in this take · {score}": "提交此次录音 · {score}",
+ "Sends this recording and its score to {title}.": "将此录音及其得分发送到 {title}。",
+ "{name} has no followers yet.": "{name} 还没有关注者。",
+ "{name} isn't following anyone yet.": "{name} 还没有关注任何人。",
  "Join your teacher's class, follow other players, and share what you're practicing. Signing in backs up your practice history to your account and shows your practice time to your class and friends.": "加入老师的班级，关注其他演奏者，分享你正在练习的内容。登录后，练习记录会备份到你的账户，练习时间会显示给你的班级和好友。",
  "Join your teacher's class, add friends by @handle, and see how everyone's practice week is going. Signing in backs up your practice history to your account and shows your practice time to your class and friends.": "加入老师的班级，通过 @用户名添加好友，看看大家这周的练习情况。登录后，练习记录会备份到你的账户，练习时间会显示给你的班级和好友。",
  "Show earlier comments": "显示更早的评论",

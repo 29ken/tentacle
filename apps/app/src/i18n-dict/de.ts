@@ -6,6 +6,19 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "{n} turned in · {m} practising": "{n} abgegeben · {m} üben",
+ "{n} turned in": "{n} abgegeben",
+ "Feedback ({n})": "Feedback ({n})",
+ "Turned in · marked {n}": "Abgegeben · Note {n}",
+ "Turned in {n} takes · best {best}": "{n} Aufnahmen abgegeben · beste {best}",
+ "Turned in 1 take · best {best}": "1 Aufnahme abgegeben · beste {best}",
+ "Practising — played {n}×, best {best}": "Übt — {n}× gespielt, beste {best}",
+ "Practising — {time}": "Übt — {time}",
+ "✓ {n}/{total} pieces": "✓ {n}/{total} Stücke",
+ "Turn in this take · {score}": "Diese Aufnahme abgeben · {score}",
+ "Sends this recording and its score to {title}.": "Sendet diese Aufnahme und ihre Bewertung an {title}.",
+ "{name} has no followers yet.": "{name} hat noch keine Follower.",
+ "{name} isn't following anyone yet.": "{name} folgt noch niemandem.",
  "Join your teacher's class, follow other players, and share what you're practicing. Signing in backs up your practice history to your account and shows your practice time to your class and friends.": "Tritt der Klasse deiner Lehrkraft bei, folge anderen Spielern und teile, was du übst. Mit der Anmeldung wird dein Übungsverlauf in deinem Konto gesichert und deine Übungszeit deiner Klasse und deinen Freunden angezeigt.",
  "Join your teacher's class, add friends by @handle, and see how everyone's practice week is going. Signing in backs up your practice history to your account and shows your practice time to your class and friends.": "Tritt der Klasse deiner Lehrkraft bei, füge Freunde per @Name hinzu und sieh, wie die Übungswoche aller läuft. Mit der Anmeldung wird dein Übungsverlauf in deinem Konto gesichert und deine Übungszeit deiner Klasse und deinen Freunden angezeigt.",
  "Show earlier comments": "Frühere Kommentare anzeigen",

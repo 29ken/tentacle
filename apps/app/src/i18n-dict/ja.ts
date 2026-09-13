@@ -6,6 +6,19 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "{n} turned in · {m} practising": "提出 {n} · 練習中 {m}",
+ "{n} turned in": "提出 {n}",
+ "Feedback ({n})": "フィードバック ({n})",
+ "Turned in · marked {n}": "提出済み · 評価 {n}",
+ "Turned in {n} takes · best {best}": "{n} テイク提出 · ベスト {best}",
+ "Turned in 1 take · best {best}": "1 テイク提出 · ベスト {best}",
+ "Practising — played {n}×, best {best}": "練習中 — {n}回演奏、ベスト {best}",
+ "Practising — {time}": "練習中 — {time}",
+ "✓ {n}/{total} pieces": "✓ {n}/{total} 曲",
+ "Turn in this take · {score}": "このテイクを提出 · {score}",
+ "Sends this recording and its score to {title}.": "この録音とスコアを {title} に送ります。",
+ "{name} has no followers yet.": "{name} にはまだフォロワーがいません。",
+ "{name} isn't following anyone yet.": "{name} はまだ誰もフォローしていません。",
  "Join your teacher's class, follow other players, and share what you're practicing. Signing in backs up your practice history to your account and shows your practice time to your class and friends.": "先生のクラスに参加し、他のプレイヤーをフォローして、練習していることを共有しましょう。サインインすると練習履歴がアカウントにバックアップされ、練習時間がクラスや友達に表示されます。",
  "Join your teacher's class, add friends by @handle, and see how everyone's practice week is going. Signing in backs up your practice history to your account and shows your practice time to your class and friends.": "先生のクラスに参加し、@ハンドルで友達を追加して、みんなの今週の練習状況を見ましょう。サインインすると練習履歴がアカウントにバックアップされ、練習時間がクラスや友達に表示されます。",
  "Show earlier comments": "以前のコメントを表示",

@@ -318,6 +318,7 @@ function FollowListView({
   onBack: () => void;
   onOpenUser: (username: string) => void;
 }) {
+  const tf = useTf();
   // Cached + keyed by handle so reopening the same list (or pulling back to it)
   // paints instantly, mirroring the rest of Community's resource caching.
   const { data, error, setData, refresh } = useCachedResource<Profile[]>(
@@ -367,8 +368,8 @@ function FollowListView({
         {users.length === 0 && !error && (
           <p className="hint" style={{ margin: 0 }}>
             {kind === "followers"
-              ? `${displayName} has no followers yet.`
-              : `${displayName} isn't following anyone yet.`}
+              ? tf("{name} has no followers yet.", { name: displayName })
+              : tf("{name} isn't following anyone yet.", { name: displayName })}
           </p>
         )}
       </div>

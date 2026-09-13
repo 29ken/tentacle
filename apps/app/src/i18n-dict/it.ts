@@ -6,6 +6,19 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "{n} turned in · {m} practising": "{n} consegnati · {m} in studio",
+ "{n} turned in": "{n} consegnati",
+ "Feedback ({n})": "Feedback ({n})",
+ "Turned in · marked {n}": "Consegnato · voto {n}",
+ "Turned in {n} takes · best {best}": "{n} registrazioni consegnate · migliore {best}",
+ "Turned in 1 take · best {best}": "1 registrazione consegnata · migliore {best}",
+ "Practising — played {n}×, best {best}": "In studio — suonato {n} volte, migliore {best}",
+ "Practising — {time}": "In studio — {time}",
+ "✓ {n}/{total} pieces": "✓ {n}/{total} brani",
+ "Turn in this take · {score}": "Consegna questa registrazione · {score}",
+ "Sends this recording and its score to {title}.": "Invia questa registrazione e il suo punteggio a {title}.",
+ "{name} has no followers yet.": "{name} non ha ancora follower.",
+ "{name} isn't following anyone yet.": "{name} non segue ancora nessuno.",
  "Join your teacher's class, follow other players, and share what you're practicing. Signing in backs up your practice history to your account and shows your practice time to your class and friends.": "Unisciti alla classe del tuo insegnante, segui altri musicisti e condividi ciò che stai studiando. Accedendo, la cronologia di studio viene salvata nel tuo account e il tuo tempo di studio è visibile alla tua classe e ai tuoi amici.",
  "Join your teacher's class, add friends by @handle, and see how everyone's practice week is going. Signing in backs up your practice history to your account and shows your practice time to your class and friends.": "Unisciti alla classe del tuo insegnante, aggiungi amici tramite @nome e guarda come procede la settimana di studio di tutti. Accedendo, la cronologia di studio viene salvata nel tuo account e il tuo tempo di studio è visibile alla tua classe e ai tuoi amici.",
  "Show earlier comments": "Mostra i commenti precedenti",

@@ -967,8 +967,11 @@ function AssignmentCard({
                 aria-expanded={showProgress}
               >
                 {byRecording
-                  ? `${assignment.submitted_count ?? 0} turned in · ${assignment.verified_count ?? 0} practising`
-                  : `${assignment.done_count} turned in`}{" "}
+                  ? tf("{n} turned in · {m} practising", {
+                      n: assignment.submitted_count ?? 0,
+                      m: assignment.verified_count ?? 0,
+                    })
+                  : tf("{n} turned in", { n: assignment.done_count })}{" "}
                 {showProgress ? "▴" : "▾"}
               </button>
             ) : (
@@ -982,7 +985,7 @@ function AssignmentCard({
                 aria-expanded={showFeedback}
               >
                 {assignment.comment_count
-                  ? `Feedback (${assignment.comment_count})`
+                  ? tf("Feedback ({n})", { n: assignment.comment_count })
                   : "Ask your teacher"}
                 {hasReply && " •"}
               </button>
@@ -1019,7 +1022,7 @@ function AssignmentCard({
               {assignment.submitted ? (
                 <span className="hint" style={{ display: "block", marginTop: 2 }}>
                   {assignment.submitted_best != null
-                    ? `Turned in · marked ${Math.round(assignment.submitted_best)}`
+                    ? tf("Turned in · marked {n}", { n: Math.round(assignment.submitted_best) })
                     : "Turned in — waiting for your teacher to mark it."}
                 </span>
               ) : (
@@ -1333,17 +1336,27 @@ function ProgressPanel({
                   {s.user.display_name}
                 </span>
                 <span className="post-handle mono">
-                  {takes.length > 0
-                    ? `Turned in ${takes.length} take${takes.length > 1 ? "s" : ""} · best ${Math.round(
-                        s.submitted_best ?? 0,
-                      )}`
+                  {takes.length > 1
+                    ? tf("Turned in {n} takes · best {best}", {
+                        n: takes.length,
+                        best: Math.round(s.submitted_best ?? 0),
+                      })
+                    : takes.length === 1
+                      ? tf("Turned in 1 take · best {best}", {
+                          best: Math.round(s.submitted_best ?? 0),
+                        })
                     : s.verified
-                      ? `Practising — played ${s.attempts}×, best ${Math.round(s.best_score ?? 0)}`
+                      ? tf("Practising — played {n}×, best {best}", {
+                          n: s.attempts,
+                          best: Math.round(s.best_score ?? 0),
+                        })
                       : s.practice_seconds
                         ? // A PDF part: nothing graded it, so time played IS the
                           // progress. Without this the row reads "Not started"
                           // for a student who has been working at it all week.
-                          `Practising — ${formatMinutes(Math.round(s.practice_seconds / 60))}`
+                          tf("Practising — {time}", {
+                            time: formatMinutes(Math.round(s.practice_seconds / 60)),
+                          })
                         : s.done
                           ? "Marked done"
                           : "Not started"}
@@ -1359,7 +1372,9 @@ function ProgressPanel({
                     borderColor: "transparent",
                   }}
                 >
-                  {total > 1 ? `✓ ${s.pieces_played ?? 0}/${total} pieces` : "✓ Turned in"}
+                  {total > 1
+                    ? tf("✓ {n}/{total} pieces", { n: s.pieces_played ?? 0, total })
+                    : "✓ Turned in"}
                 </span>
               ) : s.verified ? (
                 <span className="chip">Practising</span>
@@ -1374,7 +1389,7 @@ function ProgressPanel({
                 {/* Unanswered work is called out, so the roster says who's owed a
                     reply rather than making the teacher remember. */}
                 {s.comment_count
-                  ? `Feedback (${s.comment_count})`
+                  ? tf("Feedback ({n})", { n: s.comment_count })
                   : takes.length > 0
                     ? "Reply"
                     : "Feedback"}

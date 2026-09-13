@@ -6,6 +6,19 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "{n} turned in · {m} practising": "Сдали: {n} · занимаются: {m}",
+ "{n} turned in": "Сдали: {n}",
+ "Feedback ({n})": "Отзывы ({n})",
+ "Turned in · marked {n}": "Сдано · оценка {n}",
+ "Turned in {n} takes · best {best}": "Сдано записей: {n} · лучшая {best}",
+ "Turned in 1 take · best {best}": "Сдана 1 запись · лучшая {best}",
+ "Practising — played {n}×, best {best}": "Занимается — сыграно {n} раз, лучшая {best}",
+ "Practising — {time}": "Занимается — {time}",
+ "✓ {n}/{total} pieces": "✓ {n}/{total} пьес",
+ "Turn in this take · {score}": "Сдать эту запись · {score}",
+ "Sends this recording and its score to {title}.": "Отправляет эту запись и её результат в {title}.",
+ "{name} has no followers yet.": "У {name} пока нет подписчиков.",
+ "{name} isn't following anyone yet.": "{name} пока ни на кого не подписан(а).",
  "Join your teacher's class, follow other players, and share what you're practicing. Signing in backs up your practice history to your account and shows your practice time to your class and friends.": "Присоединяйтесь к классу учителя, подписывайтесь на других музыкантов и делитесь тем, что репетируете. При входе история занятий сохраняется в вашем аккаунте, а время занятий видно вашему классу и друзьям.",
  "Join your teacher's class, add friends by @handle, and see how everyone's practice week is going. Signing in backs up your practice history to your account and shows your practice time to your class and friends.": "Присоединяйтесь к классу учителя, добавляйте друзей по @имени и смотрите, как идёт неделя занятий у всех. При входе история занятий сохраняется в вашем аккаунте, а время занятий видно вашему классу и друзьям.",
  "Show earlier comments": "Показать более ранние комментарии",
