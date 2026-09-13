@@ -34,6 +34,7 @@ import { FeedbackThread } from "./Feedback.tsx";
 import { RecordTurnIn, type TurnedIn } from "./RecordTurnIn.tsx";
 import { applyTurnIn } from "./classCardStatus.ts";
 import { PartTurnIn } from "./PartTurnIn.tsx";
+import { deleteAssignmentWarning } from "./deleteAssignmentCopy.ts";
 import { partProblem, postAssignment } from "./postAssignment.ts";
 import type { LibraryScore } from "../api/client.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
@@ -763,6 +764,11 @@ function AssignmentCard({
   // The student's own feedback thread, and the teacher's edit form.
   const [showFeedback, setShowFeedback] = useState(false);
   const [editing, setEditing] = useState(false);
+  // Delete is two taps, like every other destructive control in the class: the
+  // server cascades every student's turned-in take, mark and feedback thread with
+  // the row, there is no undo, and the button sits beside Edit.
+  const [confirming, setConfirming] = useState(false);
+  const tf = useTf();
   // Ticking a box optimistically and then reverting it looks like the app undid
   // the student's own action; offline the box is simply not available.
   const online = useConnectivity((s) => s.online);
@@ -810,6 +816,7 @@ function AssignmentCard({
       onChanged(updated);
     } catch {
       setBusy(false);
+      setConfirming(false);
     }
   };
 
@@ -1056,21 +1063,39 @@ function AssignmentCard({
             />
           )}
         </div>
-        {isTeacher && (
-          <span className="row" style={{ gap: 4, alignItems: "flex-start" }}>
-            <button
-              className="text-btn"
-              onClick={() => setEditing((v) => !v)}
-              aria-expanded={editing}
-              aria-label="Edit this assignment"
-            >
-              Edit
-            </button>
-            <button className="text-btn danger" onClick={remove} disabled={busy} aria-label="Delete">
-              Delete
-            </button>
-          </span>
-        )}
+        {isTeacher &&
+          (confirming ? (
+            <span className="row" style={{ gap: 8, alignItems: "flex-start", flexWrap: "wrap" }}>
+              <span className="hint" style={{ margin: 0 }} role="alert">
+                {deleteAssignmentWarning(assignment.submitted_count, tf)}
+              </span>
+              <button className="text-btn" onClick={() => setConfirming(false)} disabled={busy}>
+                Cancel
+              </button>
+              <button className="text-btn danger" onClick={remove} disabled={busy}>
+                {busy ? "…" : "Delete"}
+              </button>
+            </span>
+          ) : (
+            <span className="row" style={{ gap: 4, alignItems: "flex-start" }}>
+              <button
+                className="text-btn"
+                onClick={() => setEditing((v) => !v)}
+                aria-expanded={editing}
+                aria-label="Edit this assignment"
+              >
+                Edit
+              </button>
+              <button
+                className="text-btn danger"
+                onClick={() => setConfirming(true)}
+                disabled={busy}
+                aria-label="Delete"
+              >
+                Delete
+              </button>
+            </span>
+          ))}
       </div>
     </div>
   );

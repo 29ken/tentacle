@@ -6,6 +6,9 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Delete for the class? Nothing has been turned in yet.": "要为全班删除吗？目前还没有任何提交。",
+ "Delete for the class? 1 turned-in take and its marks go with it.": "要为全班删除吗？1 条已提交的录音及其评分将一并删除。",
+ "Delete for the class? {n} turned-in takes and their marks go with it.": "要为全班删除吗？{n} 条已提交的录音及其评分将一并删除。",
  "New or returning": "新用户或老用户",
  "Skill check — 1 take left": "技能测评 — 还剩 1 次录音",
  "Skill check — {n} takes left": "技能测评 — 还剩 {n} 次录音",
