@@ -7,7 +7,9 @@
  * The device stays the source of truth for what it practised; the account is a
  * MAX-merged mirror. We pull it once per sign-in and fold it in (max per day,
  * never a sum — the mirror already contains this device's own pushes), then
- * push on every whole minute as before.
+ * push on every whole minute. Not before the pull, though: minutes absorbed
+ * from the anonymous pile on sign-in are NOT in the mirror, and pushing them
+ * ahead of it would have the server keep them as the day's whole.
  *
  * Runs while signed in. The signature is minute-resolution, so although the
  * clock accrues every second this only PUTs when a whole minute ticks over (or
@@ -23,7 +25,7 @@ import { registerRestoreChannel, useSyncStatus } from "./syncStatus.ts";
 import { dayMinutes } from "./studioTime.ts";
 import { useCommunityAuth } from "./useCommunityAuth.ts";
 import type { FlushResult } from "./usePracticeSync.ts";
-import { useStudioSession } from "./useStudioSession.ts";
+import { STUDIO_MINUTES_CHANNEL, useStudioSession } from "./useStudioSession.ts";
 
 /** Only the recent tail is worth syncing (the leaderboard window is a week). */
 const SYNC_DAYS = 60;
@@ -32,8 +34,14 @@ const RESTORE_RETRY_MS = 8000;
 /** This module's restore channel — practice time is what Inky's growth stage
  *  and the hours ladder are read from, so a once-ever decision must wait for
  *  it (see syncStatus). Registered at module load. */
-const CHANNEL = "studio-minutes";
+const CHANNEL = STUDIO_MINUTES_CHANNEL;
 registerRestoreChannel(CHANNEL);
+
+/** Has this sign-in's pull landed (or been found not to exist)? Pushes wait for
+ *  it — see the push effect. */
+function pullLanded(token: string | null): boolean {
+  return token !== null && useSyncStatus.getState().restored[CHANNEL] === token;
+}
 
 /** The recent per-day totals as whole minutes (dropping empty days). The
  *  rounding lives in `dayMinutes` because it is also what the app has to SHOW:
@@ -92,6 +100,12 @@ export function _setSyncedForTests(sig: string | null): void {
 export async function flushStudioMinutes(timeoutMs = 5000): Promise<FlushResult> {
   const token = useCommunityAuth.getState().token;
   if (!token) return "nothing";
+  // Before the pull has landed the device's buckets may carry absorbed anonymous
+  // minutes the account's mirror has not been folded under yet (see the push
+  // effect); pushing them now would have the server keep them as the day's whole
+  // and the restore then count them twice. "failed" holds them for the next
+  // sign-in instead — the same answer the snapshot flush gives before ITS pull.
+  if (!pullLanded(token)) return "failed";
   const minutes = recentMinutes(useStudioSession.getState().totals.daily);
   const sig = signature(minutes);
   if (sig === synced || Object.keys(minutes).length === 0) return "nothing";
@@ -120,12 +134,23 @@ export function useStudioStatsSync(): void {
   // second and `addMs` spreads a fresh object each time, so selecting the object gave a
   // new reference every tick — re-rendering the whole app (and the open tool) at 1 Hz.
   const minuteTick = useStudioSession((s) => mirroredMinutes(s.totals.daily));
+  // The pull for this token, once it has landed — the push waits for it, and
+  // fires the moment it does rather than on the next minute.
+  const restored = useSyncStatus((s) => s.restored[CHANNEL]);
 
   useEffect(() => {
     if (!token) {
       synced = null; // a fresh sign-in should push once
       return;
     }
+    // Not before the pull. The server keeps the MAX per day, which made pushing
+    // ahead of the restore look harmless — except when the device's buckets hold
+    // anonymous minutes just absorbed on sign-in. Those are a different device's
+    // afternoon as far as the account is concerned, so they have to be folded in
+    // AFTER the mirror (useStudioSession.restoreFromAccount adds them back on top
+    // of the max-merge); pushed first, the server keeps them as the day's whole
+    // and the restore then counts them twice.
+    if (restored !== token) return;
     // Read the buckets imperatively — we only need them when the minute actually ticked.
     const minutes = recentMinutes(useStudioSession.getState().totals.daily);
     const sig = signature(minutes);
@@ -155,7 +180,7 @@ export function useStudioStatsSync(): void {
     return () => {
       cancelled = true;
     };
-  }, [token, minuteTick, setUser]);
+  }, [token, minuteTick, setUser, restored]);
 
   // Restore: pull the account's mirrored minutes once per sign-in, MAX-merged
   // into the device's own buckets.

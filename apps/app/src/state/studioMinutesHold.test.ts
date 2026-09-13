@@ -72,9 +72,10 @@ const api = vi.hoisted(() => ({
 vi.mock("../api/community.ts", () => api);
 
 import { accountScope } from "./accountScope.ts";
-import { todayMs } from "./studioTime.ts";
+import { dayKey, todayMs } from "./studioTime.ts";
+import { useSyncStatus } from "./syncStatus.ts";
 import { useCommunityAuth } from "./useCommunityAuth.ts";
-import { useStudioSession } from "./useStudioSession.ts";
+import { STUDIO_MINUTES_CHANNEL, useStudioSession } from "./useStudioSession.ts";
 import { _setSyncedForTests, flushStudioMinutes } from "./useStudioStatsSync.ts";
 
 /** Let the fire-and-forget mirror write land. */
@@ -95,6 +96,9 @@ beforeEach(() => {
   accountScope.releasePractice("ken");
   useStudioSession.setState({ totals: { daily: {}, lifetimeMs: 0 }, breakTotals: { daily: {}, lifetimeMs: 0 } });
   useCommunityAuth.setState({ token: "t", user: { id: 1, username: "ken" } as never });
+  // The account's pull has landed for this token — the state a sign-out normally
+  // finds; the tests that need it pending say so themselves.
+  useSyncStatus.getState().markRestored(STUDIO_MINUTES_CHANNEL, "t");
 });
 
 afterEach(() => {
@@ -124,6 +128,17 @@ describe("flushStudioMinutes", () => {
     // Same minutes, second ask: the server has them.
     expect(await flushStudioMinutes()).toBe("nothing");
     expect(api.community.syncPracticeMinutes).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds rather than pushes while the account's pull is still in flight", async () => {
+    // Before the pull the buckets may carry absorbed anonymous minutes the mirror
+    // has not been folded under; pushed now, the server would keep them as the
+    // day's whole and the restore would count them twice.
+    useSyncStatus.getState().markRestored(STUDIO_MINUTES_CHANNEL, null);
+    accountScope.switchTo("ken");
+    practise(25);
+    expect(await flushStudioMinutes()).toBe("failed");
+    expect(api.community.syncPracticeMinutes).not.toHaveBeenCalled();
   });
 
   it("reports failure when offline, and when the request never answers", async () => {
@@ -167,5 +182,64 @@ describe("the practice hold and the studio mirror", () => {
     accountScope.switchTo(null);
     await settle();
     expect(files.size).toBe(0);
+  });
+});
+
+describe("anonymous minutes absorbed before the account's pull lands", () => {
+  const today = dayKey();
+  /** Twenty minutes practised signed out on this device, waiting under the bare key. */
+  function anonymousPile(): void {
+    storage.setItem(
+      "tentacle.studio.v1",
+      JSON.stringify({ totals: { daily: { [today]: 20 * 60_000 }, lifetimeMs: 20 * 60_000 } }),
+    );
+  }
+
+  it("survive a restore that already had the day from another device", () => {
+    // Home phone: 30 minutes today, on the server. School iPad, signed out: 20
+    // minutes, then sign in and "Keep". The tap lands before the GET returns.
+    useCommunityAuth.setState({ token: null });
+    useSyncStatus.getState().markRestored(STUDIO_MINUTES_CHANNEL, null);
+    anonymousPile();
+    accountScope.switchTo("ken"); // real practice in the pile → the claim question
+    accountScope.resolveClaim(true); // "Keep"
+    useCommunityAuth.setState({ token: "t" });
+    expect(todayMs(useStudioSession.getState().totals)).toBe(20 * 60_000);
+
+    // …and now the mirror arrives. A max on the day used to keep 30 and drop the 20.
+    useStudioSession.getState().restoreFromAccount({ [today]: 30 }, 3000);
+    useSyncStatus.getState().markRestored(STUDIO_MINUTES_CHANNEL, "t");
+    expect(todayMs(useStudioSession.getState().totals)).toBe(50 * 60_000);
+    expect(useStudioSession.getState().totals.lifetimeMs).toBe(3020 * 60_000);
+
+    // Owed once: a second pull (a fresh token) must not add the pile again.
+    useStudioSession.getState().restoreFromAccount({ [today]: 50 }, 3020);
+    expect(todayMs(useStudioSession.getState().totals)).toBe(50 * 60_000);
+  });
+
+  it("are simply summed when the pull had already landed", () => {
+    // The GET came back before the tap: the buckets are restored, the sum is right.
+    useCommunityAuth.setState({ token: null });
+    useSyncStatus.getState().markRestored(STUDIO_MINUTES_CHANNEL, null);
+    anonymousPile();
+    accountScope.switchTo("ken");
+    useCommunityAuth.setState({ token: "t" });
+    useStudioSession.getState().restoreFromAccount({ [today]: 30 }, 3000);
+    useSyncStatus.getState().markRestored(STUDIO_MINUTES_CHANNEL, "t");
+    accountScope.resolveClaim(true);
+    expect(todayMs(useStudioSession.getState().totals)).toBe(50 * 60_000);
+  });
+
+  it("are not owed to the next account after a sign-out", () => {
+    useCommunityAuth.setState({ token: null });
+    useSyncStatus.getState().markRestored(STUDIO_MINUTES_CHANNEL, null);
+    anonymousPile();
+    accountScope.switchTo("ken");
+    accountScope.resolveClaim(true);
+    accountScope.switchTo(null); // signed out before the pull ever landed
+    accountScope.switchTo("sam");
+    useCommunityAuth.setState({ token: "t2" });
+    useStudioSession.getState().restoreFromAccount({ [today]: 30 }, 30);
+    expect(todayMs(useStudioSession.getState().totals)).toBe(30 * 60_000);
   });
 });

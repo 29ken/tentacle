@@ -45,6 +45,8 @@ import {
   type StudioTotals,
   type StudioVisibility,
 } from "./studioTime.ts";
+import { useSyncStatus } from "./syncStatus.ts";
+import { useCommunityAuth } from "./useCommunityAuth.ts";
 import { useStudioPrefs } from "./useStudioPrefs.ts";
 
 const KEY = "tentacle.studio.v1";
@@ -742,8 +744,18 @@ export const useStudioSession = create<StudioState>((set, get) => {
     },
 
     restoreFromAccount: (minutes, lifetimeMinutes) => {
-      const totals = restoreTotals(get().totals, minutes, lifetimeMinutes);
-      if (totals === get().totals) return;
+      const cur = get().totals;
+      // Anonymous minutes absorbed before this pull landed (see absorbedAhead)
+      // are lifted out before the max-merge and added back after it: they are a
+      // different device's afternoon as far as the mirror is concerned, and a
+      // max on the day would have kept the phone's 30 and dropped the iPad's 20
+      // that "Keep" had just promised to keep.
+      const ahead = absorbedAhead;
+      absorbedAhead = null;
+      const base = ahead ? subtractTotals(cur, ahead) : cur;
+      const restored = restoreTotals(base, minutes, lifetimeMinutes);
+      const totals = ahead ? mergeTotals(restored, ahead) : restored;
+      if (totals === cur) return;
       persistTotals({ totals, breakTotals: get().breakTotals }, true);
       set({ totals });
     },
@@ -759,6 +771,55 @@ function mergeTotals(cur: StudioTotals, anon: StudioTotals): StudioTotals {
   return pruneDaily({ daily, lifetimeMs: cur.lifetimeMs + anon.lifetimeMs });
 }
 
+/** The inverse of mergeTotals, for lifting an absorbed pile back out before a
+ *  max-merge (never below zero: a bucket may have been pruned since). */
+function subtractTotals(cur: StudioTotals, anon: StudioTotals): StudioTotals {
+  const daily = { ...cur.daily };
+  for (const [day, ms] of Object.entries(anon.daily)) {
+    if (day in daily) daily[day] = Math.max(0, (daily[day] ?? 0) - ms);
+  }
+  return { daily, lifetimeMs: Math.max(0, cur.lifetimeMs - anon.lifetimeMs) };
+}
+
+/**
+ * Anonymous minutes absorbed into the account BEFORE its mirror was pulled.
+ *
+ * switchTo(username) absorbs the anonymous pile synchronously — or on the "Keep"
+ * tap — while the account's mirror arrives later and asynchronously, and the
+ * restore MAX-merges per day on the assumption that the mirror already holds
+ * this device's own pushes. Right after an absorb that is false: the pile was
+ * never pushed under this account, and on a day the account had practised
+ * elsewhere the max kept the mirror's number and dropped the pile — the twenty
+ * minutes "Keep" had just promised, gone from the bucket, the purse, the roster
+ * and the board. So an absorb that lands before the pull is remembered here,
+ * and restoreFromAccount lifts it out, merges, and adds it back. The push to
+ * the account waits for the pull for the same reason (useStudioStatsSync).
+ *
+ * In memory only: the absorbed minutes themselves are already persisted in the
+ * account's buckets, so a process death here costs nothing new — the restore
+ * then behaves as it did before this existed.
+ */
+let absorbedAhead: StudioTotals | null = null;
+
+/** The restore channel the Studio's practised minutes come down (the pull in
+ *  useStudioStatsSync). Named here rather than there because this store has to
+ *  ask whether it has landed, and the sync is what imports the store. */
+export const STUDIO_MINUTES_CHANNEL = "studio-minutes";
+
+/** Whether the studio-minutes pull has already landed for the signed-in token
+ *  — in which case an absorb sums onto restored buckets and nothing is owed. */
+function pullLanded(): boolean {
+  const token = useCommunityAuth.getState().token;
+  return token !== null && useSyncStatus.getState().restored[STUDIO_MINUTES_CHANNEL] === token;
+}
+
+// The channel can land WITHOUT a restore (a server that predates the endpoint
+// answers 404 and the sync marks the channel done); nothing will ever ask for
+// the pile then, and a later pull under a fresh token must not add it twice.
+useSyncStatus.subscribe((s) => {
+  if (s.restored[STUDIO_MINUTES_CHANNEL] !== null) absorbedAhead = null;
+});
+
 function isEmpty(t: StudioTotals): boolean {
   return t.lifetimeMs <= 0 && Object.keys(t.daily).length === 0;
 }
@@ -771,6 +832,9 @@ accountScope.register({
   reload: () => {
     const prev = mirrorOwner;
     mirrorOwner = accountScope.owner();
+    // Whatever was owed to the outgoing account's restore is not owed to the
+    // incoming one's.
+    absorbedAhead = null;
     // Walking away from an account (sign-out, or straight into another one)
     // drops its durable copy too — accountScope.clearAccount purges its
     // localStorage buckets for the same reason, so that a recycled username on a
@@ -821,6 +885,9 @@ accountScope.register({
       totals: mergeTotals(cur.totals, anon.totals),
       breakTotals: mergeTotals(cur.breakTotals, anon.breakTotals),
     };
+    // Owed to the restore if the account's mirror has not been pulled yet (see
+    // absorbedAhead); an absorb onto already-restored buckets is simply right.
+    if (!pullLanded()) absorbedAhead = absorbedAhead ? mergeTotals(absorbedAhead, anon.totals) : anon.totals;
     persistTotals(stored, true);
     useStudioSession.setState(stored);
   },
