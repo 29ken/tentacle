@@ -8,6 +8,7 @@ import {
   fetchPracticePlan,
   fetchSkillHistory,
   fetchStudentModel,
+  localDayOf,
   recordAnalyzedTake,
   recordBowTake,
   recordStudioSession,
@@ -122,6 +123,54 @@ describe("recordBowTake", () => {
     expect(await recordBowTake({ bow: 84, soundingSeconds: 20 })).toBe(false);
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
     expect(await recordBowTake({ bow: 84, soundingSeconds: 20 })).toBe(false);
+  });
+});
+
+/**
+ * The server normalises `started_at` to UTC and folds the streak on the day of
+ * the stamp — which is the wrong day for most of the world (Monday 08:50 in
+ * Seoul is Sunday in UTC) while Home counts the device's own days. Every
+ * session post carries the local day of its stamp so the two agree.
+ */
+describe("the local day rides with every session post", () => {
+  /** The device-clock day of an ISO stamp — what `state/studioTime.dayKey`
+   *  produces, spelled out here so the test does not lean on the code under test. */
+  const deviceDay = (iso: string) => {
+    const d = new Date(iso);
+    const p = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  };
+
+  const capture = () => {
+    mockedGetToken.mockResolvedValue("tok-123");
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    vi.stubGlobal("fetch", fetchMock);
+    return () => JSON.parse(fetchMock.mock.calls[0][1].body);
+  };
+
+  it("localDayOf is the device day of the stamp, and nothing for a stamp that does not parse", () => {
+    // 23:30Z: the day differs from UTC's anywhere east of Greenwich, so the
+    // assertion is against the local reading, whatever clock the runner has.
+    expect(localDayOf("2026-07-04T23:30:00.000Z")).toBe(deviceDay("2026-07-04T23:30:00.000Z"));
+    expect(localDayOf("2026-07-04T23:30:00.000Z")).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    // A bad string would be a 422 on the server and a lost session; send nothing instead.
+    expect(localDayOf("not a date")).toBeUndefined();
+  });
+
+  it("a studio session carries the day its START fell on, not the day it was posted", async () => {
+    const body = capture();
+    await recordStudioSession({ startedAt: "2026-07-04T23:30:00.000Z", durationMinutes: 30 });
+    expect(body().local_day).toBe(deviceDay("2026-07-04T23:30:00.000Z"));
+  });
+
+  it("a graded take and a bow take stamp the day of the same instant as started_at", async () => {
+    let body = capture();
+    await recordAnalyzedTake({ report: REPORT, source: "karaoke" });
+    expect(body().local_day).toBe(deviceDay(body().started_at));
+
+    body = capture();
+    await recordBowTake({ bow: 84, soundingSeconds: 20 });
+    expect(body().local_day).toBe(deviceDay(body().started_at));
   });
 });
 

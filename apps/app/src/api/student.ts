@@ -17,6 +17,7 @@ import { apiBaseUrl, authToken, guardCleartext } from "./client.ts";
 import type { PerformanceReport } from "./client.ts";
 import { askAgeGate, isAgeGateResponse } from "./community.ts";
 import { cacheStudentEvents } from "../state/useStudentEvents.ts";
+import { dayKey } from "../state/studioTime.ts";
 
 export interface StudentAnalysisIn {
   kind?: string; // defaults to "performance_report" server-side
@@ -27,6 +28,12 @@ export interface StudentAnalysisIn {
 export interface StudentSessionIn {
   started_at?: string;
   ended_at?: string;
+  /** The calendar day on THIS device's clock when the session started, as
+   *  YYYY-MM-DD. The server normalises `started_at` to UTC, so on its own it
+   *  puts a Monday-morning take in Seoul on Sunday and splits one Los Angeles
+   *  evening across two days — and the streak the Account tab shows is folded
+   *  on that. Home counts local days; this is what lets the server agree. */
+  local_day?: string;
   duration_minutes?: number;
   source?: string; // "karaoke" | "practice" | "scales" | "tuner" | "studio" | …
   piece?: Record<string, unknown>;
@@ -574,6 +581,17 @@ export async function fetchPracticePlan(minutes = 20): Promise<StudentPlanOut | 
 
 const SESSIONS_PATH = "/student/sessions";
 
+/**
+ * The local calendar day of a session stamp, for `StudentSessionIn.local_day`.
+ * Undefined rather than a bad string when the stamp does not parse: the server
+ * refuses a day it cannot place against the stamp, and that would drop the
+ * whole session — the streak is worth less than the take it is counted from.
+ */
+export function localDayOf(iso: string): string | undefined {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? undefined : dayKey(d);
+}
+
 /** Low-level POST /student/sessions. Throws on any non-2xx. */
 export async function postStudentSession(
   token: string,
@@ -677,6 +695,7 @@ export async function recordStudioSession(s: StudioSessionSummary): Promise<bool
     if (s.timeline?.length) metadata.timeline = s.timeline.slice(-500);
     await postStudentSession(token, {
       started_at: s.startedAt,
+      local_day: localDayOf(s.startedAt),
       ended_at: new Date().toISOString(),
       // Server validates 0–1440; a clock bug shouldn't turn into a lost session.
       duration_minutes: Math.min(s.durationMinutes, 24 * 60),
@@ -701,8 +720,11 @@ export async function recordAnalyzedTake(take: AnalyzedTake): Promise<boolean> {
   try {
     const token = await authToken();
     if (!token) return false; // signed-out practice stays local-only
+    // One instant for both fields, so the day is the stamp's day on this clock.
+    const now = new Date();
     await postStudentSession(token, {
-      started_at: new Date().toISOString(),
+      started_at: now.toISOString(),
+      local_day: dayKey(now),
       duration_minutes: take.durationMinutes,
       source: take.source,
       piece: take.piece,
@@ -751,8 +773,10 @@ export async function recordBowTake(t: BowTake): Promise<boolean> {
   try {
     const token = await authToken();
     if (!token) return false; // signed-out practice stays local-only
+    const now = new Date();
     await postStudentSession(token, {
-      started_at: new Date().toISOString(),
+      started_at: now.toISOString(),
+      local_day: dayKey(now),
       source: "practice",
       metadata: {
         exercise: "bowcheck",
