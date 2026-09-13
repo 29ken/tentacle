@@ -39,6 +39,7 @@ import { recommendations, weakestDrillableSkill, type Recommendation } from "./r
 import { scaleEngravingUnits } from "./scaleEngraving.ts";
 import {
   defaultSheetTitle,
+  settleDirection,
   sheetMeasures,
   sheetSummary,
   sheetToTimeline,
@@ -48,7 +49,7 @@ import {
 } from "./sheet.ts";
 import { ROOTS, playableStartOctaves, instrumentById, rootByName } from "./scales.ts";
 import type { ScaleDirection } from "./scales.ts";
-import type { DoubleStopInterval, ExerciseFamily, ShiftPattern } from "./exercises.ts";
+import { hasDirection, type DoubleStopInterval, type ExerciseFamily, type ShiftPattern } from "./exercises.ts";
 
 // OSMD is heavy — lazy, sharing the chunk every other notation surface pulls.
 const ScoreView = lazy(() =>
@@ -204,8 +205,11 @@ export function FundamentalsBuilder({
   // The exercise is the WHAT; the shaping rides on top of it. Keeping them apart in
   // state (and merging only here) is what lets a search hit stay a pure catalogue
   // entry while still being shapeable.
+  // Every way onto the sheet — a search hit, a recommendation, the dials — passes
+  // through here, so this is where a direction the drill ignores is settled before
+  // it can reach the id (see settleDirection).
   const shaped = useMemo<SheetExercise | null>(
-    () => (exercise ? { ...exercise, shaping } : null),
+    () => (exercise ? { ...settleDirection(exercise), shaping } : null),
     [exercise, shaping],
   );
 
@@ -881,17 +885,21 @@ function ExerciseComposer({
             options={[1, 2, 3, 4].map((o) => ({ value: String(o), label: String(o) }))}
           />
         </label>
-        <label className="a-ref">
-          Direction
-          <Select
-            value={direction}
-            onChange={(v) => setDirection(v as ScaleDirection)}
-            options={[
-              { value: "up", label: "Up" },
-              { value: "updown", label: "Up & down" },
-            ]}
-          />
-        </label>
+        {/* Not offered for a drill that is up-and-back by nature (the pulse, shift &
+            return): the control would change nothing but the sheet's id. */}
+        {hasDirection(family, shiftPattern) && (
+          <label className="a-ref">
+            Direction
+            <Select
+              value={direction}
+              onChange={(v) => setDirection(v as ScaleDirection)}
+              options={[
+                { value: "up", label: "Up" },
+                { value: "updown", label: "Up & down" },
+              ]}
+            />
+          </label>
+        )}
       </div>
     </>
   );

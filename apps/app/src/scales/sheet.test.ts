@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   defaultSheetTitle,
   exerciseTitle,
+  settleDirection,
   sheetId,
   sheetMeasures,
   sheetSlots,
@@ -121,5 +122,31 @@ describe("naming", () => {
   it("marks the octave count only when there is more than one", () => {
     expect(exerciseTitle(scale({ octaves: 2 }), "violin")).toContain("· 2 oct");
     expect(exerciseTitle(scale(), "violin")).not.toContain("oct");
+  });
+});
+
+describe("settleDirection", () => {
+  const shiftReturn = (direction: "up" | "updown"): SheetExercise =>
+    scale({ family: "shifting", shiftPattern: "shiftReturn", direction });
+
+  it("mints one sheet for a drill that ignores its direction, whichever the dial said", () => {
+    const up = sheet({ exercise: settleDirection(shiftReturn("up")) });
+    const updown = sheet({ exercise: settleDirection(shiftReturn("updown")) });
+    expect(sheetXml(up)).toBe(sheetXml(updown)); // the same music…
+    expect(sheetId(up)).toBe(sheetId(updown)); // …is the same document
+    expect(sheetId(sheet({ exercise: settleDirection(scale({ family: "pulse", direction: "updown" })) })))
+      .toBe(sheetId(sheet({ exercise: scale({ family: "pulse", direction: "up" }) })));
+  });
+
+  it("leaves a direction the drill uses alone", () => {
+    expect(settleDirection(scale({ direction: "updown" })).direction).toBe("updown");
+    const oneFinger = scale({ family: "shifting", shiftPattern: "oneFinger", direction: "updown" });
+    expect(settleDirection(oneFinger).direction).toBe("updown");
+  });
+
+  it("keeps the id of every sheet already minted with the settled value", () => {
+    const ex = shiftReturn("up");
+    expect(settleDirection(ex)).toBe(ex);
+    expect(sheetId(sheet({ exercise: settleDirection(ex) }))).toBe(sheetId(sheet({ exercise: ex })));
   });
 });

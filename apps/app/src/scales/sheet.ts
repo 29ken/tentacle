@@ -29,6 +29,7 @@ import { timedSlotsToTimeline, type PlayTimeline } from "../live/timeline.ts";
 import {
   buildExercise,
   exerciseLabel,
+  hasDirection,
   type DoubleStopInterval,
   type ExerciseFamily,
   type ExerciseParams,
@@ -85,6 +86,24 @@ export interface FundamentalsSheet {
   bpm: number;
   instrumentId: string;
   exercise: SheetExercise;
+}
+
+/**
+ * The exercise with a direction it does not use pinned to "up".
+ *
+ * The pulse, the foundation rungs and "Shift & return" are up-and-back by nature and
+ * ignore `direction` when they are built (see exercises.hasDirection) — but the id a
+ * sheet is filed under hashes every field of its exercise, so "up" and "up & down" of
+ * the same drill minted two library tiles of identical music, the duplicate the
+ * content-addressing exists to prevent. Settling the field at the point a sheet is
+ * composed, rather than inside the id, keeps every sheet already saved exactly where
+ * it is: an id that moved would orphan the annotations hanging off it. "Up" because it
+ * is what the composer, the recommendations and the diagnostic presets have always
+ * minted for these drills.
+ */
+export function settleDirection(ex: SheetExercise): SheetExercise {
+  if (ex.direction === "up" || hasDirection(ex.family, ex.shiftPattern)) return ex;
+  return { ...ex, direction: "up" };
 }
 
 /** A sheet exercise as the generator's parameter object. */
