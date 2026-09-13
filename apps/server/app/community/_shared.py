@@ -72,6 +72,9 @@ _REGISTER_WINDOW_S = int(os.environ.get("TENTACLE_REGISTER_WINDOW_S", "3600"))  
 # cap for the same reason _LOGIN_MAX_FAILS_ACCOUNT sits above _LOGIN_MAX_FAILS: the
 # tight cap is per stranger, this bounds code recycling across many of them.
 _RESEND_MAX_ACCOUNT = int(os.environ.get("TENTACLE_RESEND_MAX_ACCOUNT", "60"))
+# Anonymous /username-available checks per source IP per hour: a live sign-up check
+# types a few dozen; a walk of the handle space types thousands.
+_USERNAME_CHECK_MAX = int(os.environ.get("TENTACLE_USERNAME_CHECK_MAX", "120"))
 
 # Email verification: a new password sign-up must confirm an emailed numeric code
 # before the account can post/comment/follow. The pending code lives in

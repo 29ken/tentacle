@@ -4555,6 +4555,32 @@ def test_a_stranger_cannot_lock_the_owner_out_of_their_own_account(client):
     assert owner.json()["user"]["username"] == "victim"
 
 
+def test_walking_the_handle_space_anonymously_is_braked(client):
+    """/username-available was anonymous and unlimited on the premise that
+    existence was public anyway. Profiles and search are sign-in-only and
+    consent-filtered now, and follow() answers for a hidden child as for a missing
+    handle — so this was the one route that would confirm every account in the
+    table, children's included, at wire speed with no session to tie it to."""
+    from app.community import _shared as capi
+
+    seen = set()
+    for i in range(capi._USERNAME_CHECK_MAX + 5):
+        r = client.get(
+            "/community/username-available",
+            params={"username": f"kid{i:04d}"},
+            headers={"CF-Connecting-IP": "203.0.113.77"},
+        )
+        seen.add(r.status_code)
+    assert r.status_code == 429, r.text
+    assert 200 in seen  # the live check on a sign-up form still works
+    # Another source is untouched.
+    assert client.get(
+        "/community/username-available",
+        params={"username": "someone"},
+        headers={"CF-Connecting-IP": "198.51.100.4"},
+    ).status_code == 200
+
+
 def test_a_stranger_cannot_rotate_the_owners_code_or_block_their_resend(client):
     """The resend brake had the shape login's was cured of: keyed on the bare
     username and charged before the account was looked up. Worse than a lockout,

@@ -74,6 +74,10 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **`/username-available` is braked per IP (120/h) — IMAGE (branch `community`).**
+      The anonymous live check keeps working; a walk of the handle space 429s.
+      **Verify:** 125 anonymous `GET /v1/community/username-available?username=x…` from
+      one address → the tail answers 429.
 - [ ] **Account erase ends every session first — IMAGE (branch `community`).** `DELETE
       /community/me` deletes and commits the account's sessions before the side-store
       erase, so an analytics flush landing mid-erase is anonymous rather than

@@ -1154,13 +1154,24 @@ def _export_library_data(uid: int, truncated: list[str]) -> dict:
 
 @router.get("/username-available")
 def username_available(
+    request: Request,
     username: str = Query(default="", max_length=80),
     viewer_row: sqlite3.Row | None = Depends(viewer),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Is this username free to claim? Drives the live check in the sign-up and
-    change-username UIs. Username existence is already public (profiles, search),
-    so this exposes nothing new. Returns ``available`` plus a human ``reason``."""
+    change-username UIs. Returns ``available`` plus a human ``reason``.
+
+    Anonymous, because sign-up needs it — but not free. It used to be on the
+    premise that username existence was public anyway; since profiles and search
+    went sign-in-only and consent-filtered, and follow() learned to answer for a
+    hidden child exactly as for a missing handle, this was the one route left
+    that would confirm every account in the table, children's included, to an
+    unauthenticated script at wire speed with no session to tie it to. A live
+    check types a handful of candidates a minute; a walk of the handle space
+    types thousands, so a per-source budget separates the two.
+    """
+    _rate_reserve(f"uname:ip:{_client_ip(request)}", _USERNAME_CHECK_MAX, 3600.0)
     name = username.lower().strip()
     if not USERNAME_RE.match(name):
         return {
