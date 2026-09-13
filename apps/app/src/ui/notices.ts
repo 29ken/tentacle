@@ -16,11 +16,18 @@
  * dictionary entry is translated by the DOM translator, and a `tf()` result is
  * already in the right language. Keep it to one sentence; a notice is not a dialog.
  *
+ * A notice is also SPOKEN, through ui/announcer.ts, because the bar itself cannot
+ * be: it mounts with its text already inside, which is the live-region change a
+ * screen reader does not reliably announce. The bar is what a sighted player sees;
+ * the announcer is what a blind one hears, action label included, so they learn a
+ * Retry exists.
+ *
  * Plain module state with a subscribe(), like library/syncHold.ts, rather than a
  * zustand store: nothing here needs persistence or selectors, and a module that any
  * side-effect code can import must not pull React in.
  */
 import { useSyncExternalStore } from "react";
+import { announce } from "./announcer.ts";
 
 export interface NoticeAction {
   label: string;
@@ -61,6 +68,7 @@ export function notify(n: {
   const notice: Notice & { key?: string } = { id, text: n.text, action: n.action, ttlMs, key: n.key };
   notices = [...(n.key ? notices.filter((x) => (x as { key?: string }).key !== n.key) : notices), notice];
   emit();
+  announce(n.text, n.action?.label ?? "");
   return id;
 }
 

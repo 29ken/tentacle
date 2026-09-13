@@ -4,6 +4,7 @@ import { Capacitor } from "@capacitor/core";
 import { App } from "./App.tsx";
 import { QuestToaster } from "./quests/widgets.tsx";
 import { NoticeBar } from "./ui/NoticeBar.tsx";
+import { LiveAnnouncer } from "./ui/LiveAnnouncer.tsx";
 import { StreakRestorePrompt } from "./quests/StreakRestorePrompt.tsx";
 import { DiagnosticBanner } from "./onboarding/Diagnostic.tsx";
 import { SupportNote } from "./ui/SupportNote.tsx";
@@ -71,6 +72,10 @@ void skinStylesForFirstPaint().then(() => {
         <QuestToaster />
         {/* One-line notices any module can raise (ui/notices.ts) — same reason. */}
         <NoticeBar />
+        {/* The one live region a screen reader hears the notices, the offline bar
+            and the lock nudge through (ui/announcer.ts). Permanent by design: a
+            region that appears together with its text goes unspoken. */}
+        <LiveAnnouncer />
         {/* The freeze-spending moment: a broken streak offered back. Mounted here
             so it holds over any tab, and layered under the boot veil so a launch
             never opens on top of it. */}

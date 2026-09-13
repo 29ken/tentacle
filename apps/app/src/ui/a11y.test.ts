@@ -181,3 +181,38 @@ describe("a modal dialog owns the keyboard", () => {
     expect(untrappedDialogs().length).toBeLessThanOrEqual(23);
   });
 });
+
+/**
+ * Files carrying a live region of their own.
+ *
+ * A live region announces CHANGES to a node already in the tree. A banner that
+ * returns null until it has something to say and then mounts `role="status"`
+ * with its text inside — every banner in the app, until the announcer — is the
+ * case a screen reader skips, and iOS VoiceOver skips most reliably. The app has
+ * one permanent, visually hidden region (ui/LiveAnnouncer.tsx) that banners write
+ * into through ui/announcer.ts; a role on a banner as well is at best redundant
+ * and at worst spoken twice. Per file, like the dialog scan: a file may hold a
+ * region that never unmounts, so this is a floor on the work, not a verdict.
+ */
+function ownLiveRegions(): string[] {
+  return sources()
+    .filter((path) => /aria-live=|role=\{?["']status["']\}?/.test(readFileSync(path, "utf8")))
+    .map(rel);
+}
+
+describe("a banner is heard", () => {
+  it("through the one region this section keeps mounted", () => {
+    // The announcer must be in the tree from the first render to the last: main.tsx
+    // mounts it at the root, beside the notice bar it speaks for.
+    const main = readFileSync(join(SRC, "main.tsx"), "utf8");
+    expect(main).toMatch(/<LiveAnnouncer \/>/);
+    expect(under(ownLiveRegions(), "ui/")).toEqual(["ui/LiveAnnouncer.tsx"]);
+  });
+
+  it("and the rest of the app is not growing regions of its own", () => {
+    // The toaster, the studio away bar, the library's consent hold and the rest
+    // still mount theirs filled; each belongs to another section. Lower the
+    // ceiling as they move to announce().
+    expect(ownLiveRegions().filter((p) => !p.startsWith("ui/")).length).toBeLessThanOrEqual(24);
+  });
+});

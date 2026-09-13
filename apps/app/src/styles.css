@@ -4501,6 +4501,22 @@ html.dark .score-wrap {
   color: var(--accent);
 }
 
+/* Present for a screen reader, absent for everyone else — the app's one live
+   region (ui/LiveAnnouncer.tsx) wears this. Not display:none or visibility:hidden,
+   which take the node out of the accessibility tree along with the layout; the
+   1px clipped box is the shape every reader still speaks. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* Celebration toast (quest done / badge earned / streak extended) */
 /* ---- Notices (ui/notices.ts + ui/NoticeBar.tsx): one line the player needs to see,
    pinned under the top safe area, above the app but below a dialog. Tap to dismiss. */
