@@ -140,6 +140,33 @@ def test_pending_deploys_never_states_a_count_the_checkboxes_contradict():
         )
 
 
+def test_pending_deploys_keeps_every_open_item_above_the_shipped_header():
+    """The Shipped header says "nothing to do" and the deployer works top to bottom, so
+    it is where they stop reading. New entries are appended at PR time, and the natural
+    place to append is the end of the file — which is inside Shipped. Twenty dark
+    entries (a consent-authorization gate, the closed open reads, the erasure of the
+    identity provider's record) sat there for a week under a header that called them
+    live. An unticked box has no business below that header, and a ticked one has none
+    under Dark, where "ticked" cannot mean deployed."""
+    doc = read("apps/server/PENDING_DEPLOYS.md")
+    shipped_at = doc.index("### Shipped")
+    end = doc.index("\n## ", shipped_at)
+    shipped = doc[shipped_at:end]
+    stray = re.findall(r"^- \[ \] \*\*(.*?)\*\*", shipped, re.M)
+    assert not stray, (
+        "unticked entries filed under Shipped — move them under Dark: "
+        + "; ".join(stray)
+    )
+
+    dark_at = doc.index("### Dark")
+    dark = doc[dark_at:doc.index("\n### ", dark_at + 1)]
+    ticked = re.findall(r"^- \[x\] \*\*(.*?)\*\*", dark, re.M)
+    for title in ticked:
+        assert "NO DEPLOY NEEDED" in title, (
+            f"a ticked entry under Dark reads as deployed but nothing here can be: {title}"
+        )
+
+
 # ── Native state a fresh clone has to rebuild ─────────────────────────────────
 
 SPM_LOCKFILE = (

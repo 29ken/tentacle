@@ -1132,90 +1132,6 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
         **Verify:** nothing on the current catalog; if a folk/Humdrum source is ever
         ingested, its `/musicxml` body starts `<?xml` and contains `score-partwise`.
 
-### Can't tell from git — confirm, don't guess
-
-Stacks, migrations and task config leave no trace in the image's commit history.
-Each commit named here *is* an ancestor of `000fa470`, which only means the code
-that reads the resource shipped — not that the resource was ever created. The
-`aws` calls are read-only `describe`/`head` inspections; stacks are named
-`tentacle-*` (`aws cloudformation describe-stacks --query 'Stacks[].StackName'`
-lists them).
-
-- [ ] **CFN `storage.yaml` — private user-scans bucket** (`4d9f7815`, PR #764).
-      Creates `jointentacle-user-scans` (private, API-only — deliberately NOT on
-      the CDN). It was meant to land before the image roll, and that image is now
-      live — so if the bucket was never created, scan sync has been failing into a
-      missing bucket ever since.
-      *Confirm:* `aws s3api head-bucket --bucket jointentacle-user-scans` — exit 0
-      means it exists, 404 means this stack update never ran.
-- [ ] **CFN `ecs.yaml` — scans-bucket wiring + `LessonsAllowlist` / `LessonsEnabled`**
-      (`4d9f7815`, `70a57930`, + the `LessonsEnabled` param). Ken decided Lessons
-      goes on for **everyone**, not just an allowlist, so deploy with
-      `LessonsEnabled=1` and leave `LessonsAllowlist` empty — the global switch makes
-      the allowlist irrelevant. Then roll the service; env injects at task start, so
-      the stack update on its own changes nothing.
-      **Spend:** every run calls two PAID providers (transcription + AI summary), and
-      `TENTACLE_LESSON_DAILY_MAX` (12/day) + `TENTACLE_LESSON_MONTHLY_MINUTES`
-      (600/month) are enforced **per account** — nothing caps the total bill, so cost
-      now scales with the number of active accounts. Roll back by redeploying with
-      `LessonsEnabled=''` and rolling the service again.
-      *Confirm:* `GET /v1/lessons/enabled` returns `{"enabled":true}` for any signed-in
-      account (that reads the running task's env, so it settles it), and the Lessons
-      tile appears in Studio.
-- [ ] **DB migrations `0006_user_shelf.sql` + `0007_user_scan_files.sql`** —
-      `migrate status`, then `up` (advisory lock makes it safe alongside a roll).
-      *Confirm:* `DATABASE_URL=<prod, from SSM /tentacle/database-url> python -m app.migrate status`
-      lists them as applied. The image that needs them is live, so if they are still
-      pending, the shelf and scan endpoints are querying tables that don't exist.
-- [ ] **Migration file renamed: `0002_user_scores_dedup.sql` → `0008_`** (two
-      branches had both taken `0002`; the runner keys on the full stem, so the
-      number never collided — this just makes the numbering honest). If the DB
-      already ran it as `0002_…`, the next `migrate up` re-runs it under the new
-      stem — a no-op (`IF NOT EXISTS` throughout) — and the old `0002_user_scores_dedup`
-      row in `schema_migrations` simply stays behind as history. Nothing to do
-      beyond a normal `migrate up`; do NOT stamp by number.
-      *Confirm:* `migrate status` lists `0008_user_scores_dedup.sql` (as pending
-      until the next `up`).
-- [ ] **APNs push delivery — config, not code** (`TENTACLE_APNS_*`, see
-      DEPLOY.md § Push notifications). Until the key/ids are in SSM and on the
-      task, the notification *inbox* works but lock-screen push is a silent
-      no-op. Needs a paid Apple developer membership.
-      *Confirm:* `aws ssm get-parameters-by-path --path /tentacle --query 'Parameters[].Name'`
-      (names only, no values) shows the APNs entries, **and**
-      `aws ecs describe-task-definition --task-definition <the live one> --query 'taskDefinition.containerDefinitions[0].secrets'`
-      shows them injected — SSM alone is not enough, env binds at task start.
-- [ ] **CFN `db-analytics.yaml`** (`53d9176a`) — dedicated analytics Aurora,
-      explicitly "not yet deployed"; until then analytics rides the shared DSN
-      (a no-op fallback, not broken). Deploy when analytics volume warrants it,
-      then repoint `/tentacle/analytics-database-url` in `ecs.yaml`.
-      *Confirm:* the analytics stack is absent from
-      `aws cloudformation describe-stacks --query 'Stacks[].StackName'`.
-
-### Shipped — in the live image, nothing to do
-
-Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
-
-- [x] **API image batch through 2026-08-21** — library scan pages against the
-      account (`65b9afb7`, `8ad1d1bf`, PR #761), community owner adult flag
-      (`eef334b8`), analytics constant-time admin token compare (`e4348910`),
-      rate-limited class-code joins (`6a0ebc8e`), per-caller idempotency cache
-      (`0214886b`), library shelf sync (`c0953338`, PR #725), leaderboard Monday
-      reset (`78fcfccd`), library scoring fixes (`7a383bde`), calibration harness
-      (`a6975588`), First Songs (`9668bd31`).
-- [x] **/analyze DoS guards** (`8f103fe9`) — soundfile decode cap and
-      `MAX_SCORE_BEATS`.
-- [x] **Privacy/authz fixes from the 2026-08-25 audit** (`9bd80c20`, PR #796) —
-      account deletion commits the student/analytics erases, `/logout` disables the
-      caller's device-token row, deleting a class is owner-only.
-- [x] **Student-model timestamp validation** (`f86c8255`, PR #798).
-- [x] **Student-model request bound + erasure gap** (`a57c7ea2`) — 6 MB body
-      ceiling on `POST /student/sessions`, `student_rebuild_jobs` erased with the
-      account.
-- [x] **Request-body ceiling + ffmpeg demuxer guard** (`ce3b097d`, `c015f68f`) —
-      the pure-ASGI body ceiling and the playlist/concat/SDP refusal.
-- [x] **Lesson upload demuxer guard** (`35552345`) — `POST /lessons/process`
-      refuses an M3U/concat/SDP body before the paid providers run.
-
 - [ ] **Search: cap the words one query can spend** (branch `library`, commit
       "library: cap the words a search query can spend", 2026-09-04 audit N001) —
       API image only, no stack or migration. `GET /library/search` is
@@ -1536,6 +1452,90 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       answers 200 with that section empty, and logs one exception per call — the same
       behaviour account deletion already has.
 
+### Can't tell from git — confirm, don't guess
+
+Stacks, migrations and task config leave no trace in the image's commit history.
+Each commit named here *is* an ancestor of `000fa470`, which only means the code
+that reads the resource shipped — not that the resource was ever created. The
+`aws` calls are read-only `describe`/`head` inspections; stacks are named
+`tentacle-*` (`aws cloudformation describe-stacks --query 'Stacks[].StackName'`
+lists them).
+
+- [ ] **CFN `storage.yaml` — private user-scans bucket** (`4d9f7815`, PR #764).
+      Creates `jointentacle-user-scans` (private, API-only — deliberately NOT on
+      the CDN). It was meant to land before the image roll, and that image is now
+      live — so if the bucket was never created, scan sync has been failing into a
+      missing bucket ever since.
+      *Confirm:* `aws s3api head-bucket --bucket jointentacle-user-scans` — exit 0
+      means it exists, 404 means this stack update never ran.
+- [ ] **CFN `ecs.yaml` — scans-bucket wiring + `LessonsAllowlist` / `LessonsEnabled`**
+      (`4d9f7815`, `70a57930`, + the `LessonsEnabled` param). Ken decided Lessons
+      goes on for **everyone**, not just an allowlist, so deploy with
+      `LessonsEnabled=1` and leave `LessonsAllowlist` empty — the global switch makes
+      the allowlist irrelevant. Then roll the service; env injects at task start, so
+      the stack update on its own changes nothing.
+      **Spend:** every run calls two PAID providers (transcription + AI summary), and
+      `TENTACLE_LESSON_DAILY_MAX` (12/day) + `TENTACLE_LESSON_MONTHLY_MINUTES`
+      (600/month) are enforced **per account** — nothing caps the total bill, so cost
+      now scales with the number of active accounts. Roll back by redeploying with
+      `LessonsEnabled=''` and rolling the service again.
+      *Confirm:* `GET /v1/lessons/enabled` returns `{"enabled":true}` for any signed-in
+      account (that reads the running task's env, so it settles it), and the Lessons
+      tile appears in Studio.
+- [ ] **DB migrations `0006_user_shelf.sql` + `0007_user_scan_files.sql`** —
+      `migrate status`, then `up` (advisory lock makes it safe alongside a roll).
+      *Confirm:* `DATABASE_URL=<prod, from SSM /tentacle/database-url> python -m app.migrate status`
+      lists them as applied. The image that needs them is live, so if they are still
+      pending, the shelf and scan endpoints are querying tables that don't exist.
+- [ ] **Migration file renamed: `0002_user_scores_dedup.sql` → `0008_`** (two
+      branches had both taken `0002`; the runner keys on the full stem, so the
+      number never collided — this just makes the numbering honest). If the DB
+      already ran it as `0002_…`, the next `migrate up` re-runs it under the new
+      stem — a no-op (`IF NOT EXISTS` throughout) — and the old `0002_user_scores_dedup`
+      row in `schema_migrations` simply stays behind as history. Nothing to do
+      beyond a normal `migrate up`; do NOT stamp by number.
+      *Confirm:* `migrate status` lists `0008_user_scores_dedup.sql` (as pending
+      until the next `up`).
+- [ ] **APNs push delivery — config, not code** (`TENTACLE_APNS_*`, see
+      DEPLOY.md § Push notifications). Until the key/ids are in SSM and on the
+      task, the notification *inbox* works but lock-screen push is a silent
+      no-op. Needs a paid Apple developer membership.
+      *Confirm:* `aws ssm get-parameters-by-path --path /tentacle --query 'Parameters[].Name'`
+      (names only, no values) shows the APNs entries, **and**
+      `aws ecs describe-task-definition --task-definition <the live one> --query 'taskDefinition.containerDefinitions[0].secrets'`
+      shows them injected — SSM alone is not enough, env binds at task start.
+- [ ] **CFN `db-analytics.yaml`** (`53d9176a`) — dedicated analytics Aurora,
+      explicitly "not yet deployed"; until then analytics rides the shared DSN
+      (a no-op fallback, not broken). Deploy when analytics volume warrants it,
+      then repoint `/tentacle/analytics-database-url` in `ecs.yaml`.
+      *Confirm:* the analytics stack is absent from
+      `aws cloudformation describe-stacks --query 'Stacks[].StackName'`.
+
+### Shipped — in the live image, nothing to do
+
+Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
+
+- [x] **API image batch through 2026-08-21** — library scan pages against the
+      account (`65b9afb7`, `8ad1d1bf`, PR #761), community owner adult flag
+      (`eef334b8`), analytics constant-time admin token compare (`e4348910`),
+      rate-limited class-code joins (`6a0ebc8e`), per-caller idempotency cache
+      (`0214886b`), library shelf sync (`c0953338`, PR #725), leaderboard Monday
+      reset (`78fcfccd`), library scoring fixes (`7a383bde`), calibration harness
+      (`a6975588`), First Songs (`9668bd31`).
+- [x] **/analyze DoS guards** (`8f103fe9`) — soundfile decode cap and
+      `MAX_SCORE_BEATS`.
+- [x] **Privacy/authz fixes from the 2026-08-25 audit** (`9bd80c20`, PR #796) —
+      account deletion commits the student/analytics erases, `/logout` disables the
+      caller's device-token row, deleting a class is owner-only.
+- [x] **Student-model timestamp validation** (`f86c8255`, PR #798).
+- [x] **Student-model request bound + erasure gap** (`a57c7ea2`) — 6 MB body
+      ceiling on `POST /student/sessions`, `student_rebuild_jobs` erased with the
+      account.
+- [x] **Request-body ceiling + ffmpeg demuxer guard** (`ce3b097d`, `c015f68f`) —
+      the pure-ASGI body ceiling and the playlist/concat/SDP refusal.
+- [x] **Lesson upload demuxer guard** (`35552345`) — `POST /lessons/process`
+      refuses an M3U/concat/SDP body before the paid providers run.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **About to work the list?** Re-derive it first — `curl /v1/health` for the sha,
@@ -1550,9 +1550,13 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
   delete one because its commit looks live.
 - **Merging a PR that touches `apps/server/` or `infra/aws/`?** Add one line under
   "Dark": what it is, its commit/PR, and a one-line *Verify* probe. (Ken's side
-  does this at PR time — it's part of shipping the change.) Append the entry; do
-  **not** add a sentence summarising how many items are pending. Prose counts go
-  stale on the very next merge, and the deployer who believes one stops early.
+  does this at PR time — it's part of shipping the change.) Append the entry to the
+  Dark section itself — above `### Can't tell from git` — never to the end of the
+  file: the end of the file is inside "Shipped", whose header tells the deployer to
+  stop reading, and twenty dark entries once sat there under a header that called
+  them live. Do **not** add a sentence summarising how many items are pending.
+  Prose counts go stale on the very next merge, and the deployer who believes one
+  stops early.
 - **Just deployed?** Move what went live to "Shipped" with its sha, run its
   *Verify* line, and update the Queue heading with the `sha` from `/v1/health`. If
   you deployed only part of an item (e.g. image but not a stack), say so on the
