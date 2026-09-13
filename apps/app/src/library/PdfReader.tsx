@@ -800,6 +800,25 @@ export function PdfReader({
     setDecodeEpoch(decodeEpochRef.current);
   };
   /**
+   * Retire every job in flight over the document being taken down, WITHOUT starting a new
+   * decode: the ref moves, the state does not, so nothing re-runs — the load effect that
+   * calls this is already on its way to the next document (or to unmount).
+   *
+   * The load cleanup is the one place a document leaves without an epoch bump. A share-in
+   * while a scan is open switches `importId` in place (the reader is mounted without a key),
+   * and `useReaderSession.openReader` destroys the previous document synchronously; the render
+   * jobs still inside `doc.getPage` on it then reject with an ordinary error — "Transport
+   * destroyed", a TypeError off a nulled handler, the 20 s render deadline — not the cancel
+   * the task cancellation produces. Without this their epoch still matched, so the catch below
+   * filed each one as a failure of the NEW scan's page, put "Couldn't draw a page" over it, and
+   * `noteRenderFailure` bumped the epoch for real: a second full re-layout of a document that
+   * had done nothing wrong. Moving the ref here makes them what the epoch comment promises —
+   * simply over.
+   */
+  const retireRenderJobs = (): void => {
+    decodeEpochRef.current += 1;
+  };
+  /**
    * The import we are decoding WITHOUT pdf.js's ImageBitmap path, or null.
    *
    * Holding the id rather than a boolean is what makes it self-clearing: opening a different
@@ -1583,6 +1602,7 @@ export function PdfReader({
         // mount's DOM, so revoke now — a remount recreates them from the surviving blobs.
         tasksRef.current.forEach((t) => t.cancel());
         tasksRef.current.clear();
+        retireRenderJobs(); // …and the jobs not yet in `tasksRef` (still awaiting a page)
         // The background walk holds `docRef` through its awaits — stop it before the doc goes.
         stopPrerender();
         docRef.current = null;
@@ -1639,6 +1659,7 @@ export function PdfReader({
       // The display URLs are this mount's own and are revoked with it (see rasterUrlRef).
       tasksRef.current.forEach((t) => t.cancel());
       tasksRef.current.clear();
+      retireRenderJobs(); // …and the jobs not yet in `tasksRef` (still awaiting a page)
       // As on the fast path: the background walk holds `docRef` across its awaits, so stop it
       // before the doc is taken away rather than letting it discover the loss a poll later.
       stopPrerender();
