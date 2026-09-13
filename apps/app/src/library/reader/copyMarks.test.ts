@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { marksForCopy } from "./copyMarks.ts";
+import { readFileSync } from "node:fs";
+import { marksForCopy, marksForExistingCopy } from "./copyMarks.ts";
 import type { InkMark, Mark, MarkDoc, StampMark, TextMark } from "../annot/types.ts";
 
 const doc = (marks: Mark[]): MarkDoc => ({
@@ -153,5 +154,37 @@ describe("marksForCopy", () => {
     const before = JSON.stringify(original);
     marksForCopy(original, [{ src: 1, crop: { x: 0.25, y: 0.25, w: 0.5, h: 0.5 } }, { src: 1 }], "copy");
     expect(JSON.stringify(original)).toBe(before);
+  });
+});
+
+/**
+ * The composed PDF is deterministic, so the same arrangement saved twice IS the earlier copy.
+ * Writing the fresh copy document over it took every mark drawn on the copy since.
+ */
+describe("marksForExistingCopy", () => {
+  it("keeps what the copy already has and folds the new save's marks in", () => {
+    const lesson = { ...stamp(0, 0.3, 0.3, "lesson"), at: 99 };
+    const existing: MarkDoc = { scoreId: "copy", marks: [lesson], rev: 7 };
+    const copied = marksForCopy(doc([stamp(0, 0.5, 0.5)]), [{ src: 1 }], "copy");
+    const out = marksForExistingCopy(existing, copied);
+    expect(out.marks.map((m) => m.id).sort()).toEqual(["lesson", "s0@0"]);
+    expect(out.rev).toBeGreaterThan(7);
+  });
+
+  it("is a no-op when the copy already holds everything the save would give it", () => {
+    const copied = marksForCopy(doc([stamp(0, 0.5, 0.5)]), [{ src: 1 }], "copy");
+    const existing: MarkDoc = { ...copied, rev: 12 };
+    expect(marksForExistingCopy(existing, copied)).toBe(existing);
+  });
+
+  it("is what 'Save as a copy' reaches for when the copy exists", () => {
+    // The reader cannot be rendered here; hold the wiring by its source. The existence
+    // check has to come BEFORE the copy's document is written.
+    const src = readFileSync(new URL("../PdfReader.tsx", import.meta.url), "utf8");
+    const deliver = src.slice(src.indexOf("const deliverComposed"), src.indexOf("const resolveDisplay"));
+    const guard = deliver.indexOf("useImports.getState().has(id)");
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(deliver.indexOf("await saveDoc(copied"));
+    expect(deliver).toMatch(/marksForExistingCopy\(/);
   });
 });

@@ -6,7 +6,7 @@ import { discardCanvas, discardCanvasesIn } from "./canvasMemory.ts";
 import { askSheetName } from "./nameOnSave.ts";
 import { PageOrganizer, type PageOp } from "./reader/PageOrganizer.tsx";
 import { ExportSheet } from "./reader/ExportSheet.tsx";
-import { marksForCopy } from "./reader/copyMarks.ts";
+import { marksForCopy, marksForExistingCopy } from "./reader/copyMarks.ts";
 import {
   composePlans,
   cropFitScale,
@@ -29,6 +29,7 @@ import {
   addMark,
   canRedo,
   canUndo,
+  loadDoc,
   marksOnPage,
   removeMarks,
   saveDoc,
@@ -38,6 +39,7 @@ import {
   useAnnot,
   type MarkSplice,
 } from "./annot/markDoc.ts";
+import { notePending } from "./annot/markPending.ts";
 import { simplify, sweepDiscs, toPath } from "./annot/inkGeom.ts";
 import { PRECISE_ERASE_SCALE, isCuttable, precisionErase } from "./annot/erasePrecise.ts";
 import {
@@ -5865,6 +5867,28 @@ export function PdfReader({
       ih = vp.height * (first.crop?.h ?? 1);
     }
     const id = await hashBytes(bytes);
+    // THE SAME ARRANGEMENT SAVED TWICE IS THE SAME DOCUMENT. The composed PDF carries no date,
+    // producer or /ID, so its hash is the earlier copy's id, and `add` below would re-file
+    // that copy under a new name while the marks written after it replaced whatever the
+    // player had drawn on the copy since — a lesson's markings gone, for good when nothing
+    // had synced. The copy that exists keeps its place and its marks; what this save would
+    // have given it is folded in, and the player is told which it was.
+    if (useImports.getState().has(id)) {
+      const copied = marksForCopy(markDoc, plan, id);
+      if (copied.marks.length > 0) {
+        const owner = accountScope.owner();
+        const existing = await loadDoc(id, storageFor(owner));
+        const merged = marksForExistingCopy(existing, copied);
+        if (merged !== existing) {
+          await saveDoc(merged, storageFor(owner));
+          // The account is behind by these marks; the next open of the copy pulls, merges
+          // and pushes, and the marker keeps a sign-out purge off the only copy meanwhile.
+          notePending(owner, id);
+        }
+      }
+      setExportNote("This copy is already in your Library — its markings were kept");
+      return "This copy is already in your Library — its markings were kept";
+    }
     // A copy is a new document in the grid, so it is named like every other save — with
     // "<name> (edited)" preset, which is what it would otherwise be called for good.
     const title = askSheetName(`${docName} (edited)`);
