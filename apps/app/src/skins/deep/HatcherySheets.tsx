@@ -14,6 +14,7 @@
  */
 import { useRef, useState, type ReactNode } from "react";
 import { useModalDialog } from "../../ui/useFocusTrap.ts";
+import { useBackButton } from "../../ui/hardwareBack.ts";
 import { BANNERS, BANNER_IDS, tierOf, type BannerId } from "./banners.ts";
 import { BOOSTS, BOOST_SHARE, isBoost, potionsAt } from "./boosts.ts";
 import {
@@ -52,6 +53,10 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
   // ring is the innermost one, not the first or last to register (see
   // ui/focusTrap trapHolds), which is what keeps this one's boundary its own.
   useModalDialog(rootRef, closeRef);
+  // Android Back closes the sheet — and only the sheet. The Hatchery under it
+  // claims Back too, so without a claim of its own here (deeper, so it wins) a
+  // press on the rates would have shut the whole door.
+  useBackButton(onClose);
   return (
     <div ref={rootRef} className="hxs" role="dialog" aria-modal="true" aria-label={title}>
       <div className="hxs-paper">

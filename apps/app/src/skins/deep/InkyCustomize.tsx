@@ -45,6 +45,7 @@ import { ArrowLeftIcon } from "../../ui/icons.tsx";
 import { selectionChanged, tapLight } from "../../ui/haptics.ts";
 import { lockBodyScroll } from "../../ui/bodyScrollLock.ts";
 import { useModalDialog } from "../../ui/useFocusTrap.ts";
+import { useBackButton } from "../../ui/hardwareBack.ts";
 import { InkyImage, looksFor } from "./InkyHero.tsx";
 import { partKey, pickerOrder, priceOf, useGlimmers } from "./glimmers.ts";
 import { ownedSet, useGacha } from "./gacha.ts";
@@ -353,6 +354,10 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
   const backRef = useRef<HTMLButtonElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  // Android Back closes the sheet, like Escape and the ← in the corner. Without a
+  // claim the press was swallowed (ui/hardwareBack keeps the shell off it under
+  // any aria-modal surface) and did nothing at all.
+  useBackButton(onClose);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
