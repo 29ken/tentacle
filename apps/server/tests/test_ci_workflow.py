@@ -540,14 +540,141 @@ def test_the_npm_gate_lets_moderate_through_and_honours_the_ignore_list():
     assert bad == [] and stale == ["GHSA-gone"]
 
 
-def test_the_ignore_file_is_well_formed_and_every_entry_carries_a_reason():
+def _module(name: str):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, REPO / "infra" / "ci" / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_ignore_file_is_well_formed_and_every_entry_carries_a_reason_and_a_date():
+    """An ignore is a decision with a shelf life. The file used to ask for "a date to
+    look again" in prose and accept any string over 20 characters, so an entry written
+    "no fix yet" in September would go on waving the advisory through after the fix
+    shipped in October, with nothing to say the premise had lapsed. Every entry is now
+    {reason, until}, and the committed file must hold no malformed or expired one."""
     import json
 
     data = json.loads((REPO / "infra" / "ci" / "audit-ignore.json").read_text())
     assert set(data) >= {"npm", "pip"}
+    loader = _module("audit_ignore")
     for eco in ("npm", "pip"):
-        for k, reason in data[eco].items():
-            assert isinstance(reason, str) and len(reason) > 20, f"{eco}:{k} needs a real reason"
+        got = loader.load(str(REPO / "infra" / "ci" / "audit-ignore.json"), eco)
+        assert got.problems == [], got.problems
+        assert got.expired == [], f"expired {eco} ignores in the committed file: {got.expired}"
+
+
+def test_an_ignore_past_its_date_fails_and_a_shrug_is_not_a_reason(tmp_path):
+    import datetime
+    import json
+
+    loader = _module("audit_ignore")
+    path = tmp_path / "ignore.json"
+    path.write_text(json.dumps({
+        "npm": {
+            "GHSA-old": {"reason": "the vulnerable path is never reached from this app", "until": "2026-01-01"},
+            "GHSA-fresh": {"reason": "no fix has been published; the parser is not exposed", "until": "2099-01-01"},
+            "GHSA-shrug": {"reason": "meh", "until": "2099-01-01"},
+            "GHSA-legacy": "a bare string in the old shape, twenty-plus characters long",
+            "GHSA-nodate": {"reason": "a fine reason with no date attached to it at all"},
+        },
+        "pip": {},
+    }))
+    got = loader.load(str(path), "npm", today=datetime.date(2026, 9, 14))
+    assert got.ids == {"GHSA-old", "GHSA-fresh", "GHSA-shrug", "GHSA-legacy", "GHSA-nodate"}
+    assert len(got.expired) == 1 and got.expired[0].startswith("GHSA-old (until 2026-01-01)")
+    assert sorted(p.split(":")[0] for p in got.problems) == ["GHSA-legacy", "GHSA-nodate", "GHSA-shrug"]
+
+
+def test_the_npm_gate_says_when_an_ignored_advisory_has_grown_a_fix():
+    """The usual reason for an entry is "no fix yet". When npm starts reporting one the
+    entry is the only thing keeping the advisory out of the failure list, so the gate
+    has to say so rather than stay quiet."""
+    gate = _gate()
+    report = _report(
+        stuck=("high", ["GHSA-stuck"], False),
+        fixed=("high", ["GHSA-fixed"], True),
+        major=("critical", ["GHSA-major"], {"name": "big", "version": "9.0.0"}),
+    )
+    ignore = {"GHSA-stuck", "GHSA-fixed", "GHSA-major"}
+    bad, _, _ = gate.evaluate(report, ignore)
+    assert bad == []
+    assert gate.ignored_with_a_fix(report, ignore) == [
+        "GHSA-fixed (fixed): npm audit fix",
+        "GHSA-major (major): big@9.0.0",
+    ]
+
+
+def _pip_report(**deps) -> dict:
+    """A minimal `pip-audit --format json` shape: name → (version, [(id, aliases, fixes)])."""
+    return {
+        "dependencies": [
+            {"name": n, "version": v, "vulns": [
+                {"id": i, "aliases": a, "fix_versions": f, "description": "…"} for i, a, f in vulns
+            ]}
+            for n, (v, vulns) in deps.items()
+        ],
+        "fixes": [],
+    }
+
+
+def test_the_pip_gate_applies_the_ignore_list_itself_and_reports_stale_ids():
+    """pip-audit's own --ignore-vuln never says which ignores matched nothing, so an id
+    left in the file after the package was bumped stayed forever — contrary to what
+    audit.sh's header promised. The gate now reads pip-audit's JSON and applies the
+    list, matching an id or any alias, so the pip side gets the same stale report the
+    npm side had; and a dependency pip-audit could not audit fails rather than passes."""
+    gate = _module("pip_audit_gate")
+    report = _pip_report(
+        requests=("2.25.0", [("PYSEC-2023-74", ["CVE-2023-32681", "GHSA-j8r2-6x86-q33q"], ["2.31.0"])]),
+        other=("1.0", [("PYSEC-9999", [], [])]),
+    )
+    bad, stale, unaudited = gate.evaluate(report, set())
+    assert bad == ["other==1.0 PYSEC-9999 — no fix yet", "requests==2.25.0 PYSEC-2023-74 — fixed in 2.31.0"]
+    assert stale == [] and unaudited == []
+    # Ignoring by alias works, and an ignore nothing matches is named.
+    bad, stale, _ = gate.evaluate(report, {"GHSA-j8r2-6x86-q33q", "PYSEC-9999", "PYSEC-gone"})
+    assert bad == [] and stale == ["PYSEC-gone"]
+    # --strict's skipped dependency is an error, not a pass.
+    report["dependencies"].append({"name": "mystery", "skip_reason": "not found on PyPI"})
+    _, _, unaudited = gate.evaluate(report, set())
+    assert unaudited == ["mystery: not found on PyPI"]
+
+
+def _run_audit_pip(tmp_path: Path, canned: dict) -> subprocess.CompletedProcess:
+    """Run audit.sh's pip branch with a stub pip-audit that writes `canned` to --output."""
+    import json
+
+    stub = tmp_path / "pip-audit"
+    stub.write_text(
+        "#!/bin/bash\n"
+        "while [ $# -gt 0 ]; do if [ \"$1\" = --output ]; then out=$2; shift; fi; shift; done\n"
+        f"cp {json.dumps(str(tmp_path / 'canned.json'))} \"$out\"\n"
+        "exit 1\n"
+    )
+    stub.chmod(0o755)
+    (tmp_path / "canned.json").write_text(json.dumps(canned))
+    env = dict(os.environ, PIP_AUDIT=str(stub), RUNNER_TEMP=str(tmp_path))
+    return subprocess.run(
+        ["bash", str(REPO / "infra" / "ci" / "audit.sh"), "pip"],
+        cwd=REPO, env=env, capture_output=True, text=True,
+    )
+
+
+def test_audit_sh_runs_pip_audit_through_the_gate_without_its_own_ignores(tmp_path):
+    script = (REPO / "infra" / "ci" / "audit.sh").read_text()
+    code = "\n".join(ln for ln in script.splitlines() if not ln.lstrip().startswith("#"))
+    assert "--ignore-vuln" not in code, "pip-audit's ignores hide which entries are stale"
+    assert "pip_audit_gate.py" in script and "--format json" in script
+    clean = _run_audit_pip(tmp_path, _pip_report(fine=("1.0", [])))
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+    assert "no known advisories" in clean.stdout
+    vuln = _run_audit_pip(tmp_path, _pip_report(requests=("2.25.0", [("PYSEC-2023-74", [], ["2.31.0"])])))
+    assert vuln.returncode == 1
+    assert "requests==2.25.0 PYSEC-2023-74 — fixed in 2.31.0" in vuln.stdout, vuln.stdout
 
 
 def _run_install_deps(

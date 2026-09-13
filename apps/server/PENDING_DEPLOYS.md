@@ -89,6 +89,13 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **Advisory ignores carry an `until` date and pip gets stale detection — NO DEPLOY
+      NEEDED.** CI plumbing: `infra/ci/audit-ignore.json` entries are `{reason, until}`
+      and the gate fails once the date has passed; pip-audit now runs without
+      `--ignore-vuln` and `infra/ci/pip_audit_gate.py` applies the list, so an id left
+      behind after a bump is reported the way the npm side already did; an ignored npm
+      advisory that grows a fix is warned about. Both maps are empty, so nothing moves
+      today. **Verify:** nothing to run.
 - [x] **Runner doc inventories all seven CI jobs and records the fork-PR setting — NO
       DEPLOY NEEDED.** Prose: `image` and `advisories` were missing from the job list
       and from the GitHub-hosted revert recipe; the private-repo fork-PR control is
