@@ -454,6 +454,33 @@ COMPARE_CLAIM = re.compile(
 REMOVAL_MARKER = re.compile(r"(?i)\b(parked|removed|gone)\b")
 
 
+def test_architecture_describes_the_pitch_engine_and_analysis_bound_that_exist():
+    """ARCHITECTURE.md calls itself the source of truth "as it is today", and two of its
+    claims outlived the code: it named `pitchfinder` — the GPL dependency the client
+    replaced with its own YIN — as the octave veto, so a licence review done from the
+    doc lists a copyleft component the binary does not contain; and it said /analyze
+    concurrency is a semaphore sized to `cpu_count//2`, when main.py runs those routes
+    on a dedicated pool sized by _analysis_workers() from TENTACLE_ANALYZE_WORKERS or
+    the cgroup quota, deliberately not the host core count. Both are derived from the
+    tree: the doc may name pitchfinder only while the lockfile carries it, and must name
+    the env var while main.py reads it."""
+    doc = read("docs/ARCHITECTURE.md")
+    lock = read("package-lock.json")
+    if '"node_modules/pitchfinder"' not in lock:
+        assert "pitchfinder" not in doc, (
+            "ARCHITECTURE.md names pitchfinder, which is no longer in the lockfile"
+        )
+    main_py = read("apps/server/app/main.py")
+    if "TENTACLE_ANALYZE_WORKERS" in main_py:
+        assert "TENTACLE_ANALYZE_WORKERS" in doc, (
+            "main.py sizes the analysis pool from TENTACLE_ANALYZE_WORKERS; ARCHITECTURE.md "
+            "does not say so"
+        )
+        assert not re.search(r"semaphore sized to `cpu_count", doc), (
+            "ARCHITECTURE.md still describes the cpu_count//2 semaphore main.py replaced"
+        )
+
+
 def test_no_document_presents_compare_as_something_that_ships():
     """There is no /compare route and no compare/ code area on either side. ARCHITECTURE
     calls itself the source of truth for cross-cutting design, so its version of this was

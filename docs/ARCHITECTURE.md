@@ -19,8 +19,9 @@ the server.**
 
 Runs **on-device** (never touches the backend):
 
-- the **tuner** and raw **pitch detection** (`pitch/` — pitchy MPM + our own YIN
-  octave veto),
+- the **tuner** and raw **pitch detection** (`pitch/` — pitchy MPM + an owned YIN
+  octave veto in `pitch/yin.ts`; the GPL YIN package it replaced is out of the
+  lockfile, and `apps/server/tests/test_licenses.py` keeps copyleft out),
 - the **metronome** and **practice drills**,
 - the **real-time intonation/rhythm grading** during play-along (`live/`,
   `scoring/`) — the green/yellow/red the player sees moment-to-moment.
@@ -71,10 +72,14 @@ readable and markable, not playable.
 ## Commercial / Backend Architecture
 
 The backend is intentionally a thin, stateless-per-request FastAPI app in front of
-CPU-bound analysis (librosa). Concurrency for the blocking analyses is bounded by a
-semaphore sized to `cpu_count//2` to avoid BLAS oversubscription; `/analyze` is
-defined as a sync endpoint so FastAPI runs it in its threadpool rather than
-blocking the event loop. (That semaphore is per-process — see *Async work
+CPU-bound analysis (librosa). The blocking analyses (`/analyze`, `/score/notes`) run
+on their own bounded `ThreadPoolExecutor` rather than FastAPI's default 40-thread
+pool, so a burst of uploads queues instead of oversubscribing every core with BLAS
+threads. The pool is sized by `main._analysis_workers()`: `TENTACLE_ANALYZE_WORKERS`
+when set (the ECS task sets 2), else half the container's cgroup CPU quota, else
+half `os.cpu_count()` for a bare dev machine — deliberately not the host core count,
+which inside a 0.5 vCPU task would admit four analyses onto half a core. `/v1/health`
+reports the size as `analysis_workers`. (The pool is per-process — see *Async work
 & job records* for the multi-instance caveat.)
 
 Uploads are guarded before they reach any parser: size caps (env-tunable), XXE /
@@ -94,11 +99,11 @@ user and status. So a restart does **not** lose job *state* the way the in-memor
 store did.
 
 Known limitation (tracked, not yet closed): the **worker execution, per-user rate
-limits, and the analysis semaphore are still per-process**, so the system is
+limits, and the analysis pool are still per-process**, so the system is
 correct on a single instance but not yet safe to scale horizontally. The production
 successor is worker coroutines that lease jobs from the table + a shared store
-(Redis/PG) for rate limits and the semaphore, so multiple instances cooperate. Until
-then, run **one backend instance** for the async paths.
+(Redis/PG) for rate limits and the analysis bound, so multiple instances cooperate.
+Until then, run **one backend instance** for the async paths.
 
 ## OMR — parked (removed from `main`)
 
