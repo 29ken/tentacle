@@ -189,22 +189,53 @@ def test_delete_account_leaves_other_accounts_alone(client, store):
     assert len(store) == 1  # bob's scan is still in the bucket
 
 
-def test_delete_account_survives_an_unreachable_side_store(client, store, monkeypatch):
+def test_delete_account_survives_an_unreachable_side_store(client, store, monkeypatch, caplog):
     """A side store that cannot be reached must not block the deletion itself —
     the account still has to go, or a user can be locked out of erasure by an
-    unrelated outage."""
+    unrelated outage.
+
+    Nor may it block the OTHER stores. Each erase sits in its own try/except, and
+    that independence is the whole property: a tidy-up that folded the five into one
+    block would, with the student DB down, leave the transcripts, the annotations and
+    the scan PDFs resident while telling the user 200 — an erasure that silently did
+    not happen. So this asserts what the sibling test asserts, minus the store that
+    is down, and that the residue was at least written to the log, where the
+    operator can find it."""
+    import logging
+
+    from app.analytics import db as analytics_db
+    from app.lessons import db as lessons_db
+    from app.library import marksdb, scanstore as scans, shelfdb
     from app.student import store as student_store
 
     auth, user = register(client)
-    _seed_side_stores(_uid(user["username"]), store)
+    uid = _uid(user["username"])
+    _seed_side_stores(uid, store)
+    student_connect = student_store.connect
 
     def boom(*_a, **_k):
         raise RuntimeError("student DB is down")
 
     monkeypatch.setattr(student_store, "connect", boom)
 
-    assert client.delete("/community/me", headers=auth).status_code == 200
+    with caplog.at_level(logging.ERROR):
+        assert client.delete("/community/me", headers=auth).status_code == 200
     assert client.get("/community/me", headers=auth).status_code == 401
+
+    # The store that was down still holds its rows — that is the outage, not a bug —
+    # and the failure is on record rather than swallowed.
+    assert _count(student_connect, "student_sessions", uid) == 1
+    assert any(
+        "student-model erase failed" in r.getMessage() and r.exc_info for r in caplog.records
+    ), "the residue in the student store was not logged"
+
+    # Every store that WAS reachable is empty, exactly as in the happy path.
+    assert _count(analytics_db.connect, "events", uid) == 0
+    assert _count(lessons_db.connect, "lesson_jobs", uid) == 0, "lesson transcripts survived"
+    assert _count(marksdb.connect, "user_marks", uid) == 0
+    assert _count(shelfdb.connect, "user_shelf", uid) == 0
+    assert _count(scans.connect, "user_scan_files", uid) == 0
+    assert store == {}, "the scan PDFs are still in the bucket"
 
 
 # --- The identity provider ------------------------------------------------------
