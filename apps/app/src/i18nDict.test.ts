@@ -13,8 +13,16 @@
  * — only literals written directly in JSX, which is where the translator's
  * exact-match lookup is guaranteed to land. Strings assembled at runtime, and the
  * label tables in plain .ts modules, are not checked here; a dictionary entry for
- * one of those is welcome but not enforced, which is why this file never flags an
- * entry that no longer appears in the source.
+ * one of those is welcome but not enforced, which is why this file never fails on
+ * an entry that no longer appears in the JSX.
+ *
+ * It does keep count of entries that appear NOWHERE — not in the JSX, not in any
+ * .ts module, not in the server's Python — because those only ever grow: a string
+ * renamed at its call site gets a new entry and keeps the old one, and after a
+ * year the eight lazy chunks each carried a hundred dead lines a translator could
+ * not tell from live ones. Opt in with I18N_ORPHANS=1 to see the list as a failing
+ * diff and prune it; the default run stays quiet, since the cost is bytes and
+ * confusion, never a wrong screen.
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -328,6 +336,32 @@ describe("locale dictionaries cover the JSX", () => {
     // KEEP_ENGLISH is the opt-out, and it only means anything if the strings on
     // it are actually still rendered somewhere.
     expect([...KEEP_ENGLISH].filter((k) => !found.has(k))).toEqual([]);
+  });
+
+  it.runIf(process.env.I18N_ORPHANS)("carries no entry that nothing anywhere renders", () => {
+    // A key must be a whole rendered text: something in the client, or a message
+    // the server sends that the client shows verbatim, has to contain it. The
+    // corpora are normalised the way keys are — entities decoded, whitespace
+    // collapsed — so a sentence wrapped across JSX lines still counts as present.
+    // The JSX strings collected above are checked by construction; this is for
+    // the rest: label tables, tf() templates, server copy.
+    const corpus = (dir: string, ext: RegExp) => {
+      const out: string[] = [];
+      const walk = (d: string) => {
+        for (const name of readdirSync(d)) {
+          const path = join(d, name);
+          if (statSync(path).isDirectory()) {
+            if (name !== "i18n-dict" && name !== "node_modules") walk(path);
+          } else if (ext.test(name) && !name.includes(".test.")) out.push(readFileSync(path, "utf8"));
+        }
+      };
+      walk(dir);
+      return key(out.join("\n"));
+    };
+    const root = new URL(".", import.meta.url).pathname;
+    const text = corpus(root, /\.tsx?$/) + "\n" + corpus(join(root, "../../server/app"), /\.py$/);
+    const orphans = Object.keys(DICTS.ja).filter((k) => !found.has(k) && !text.includes(k));
+    expect(orphans).toEqual([]);
   });
 
   it("keeps every {placeholder} of a template in every translation", () => {
