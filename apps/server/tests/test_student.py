@@ -34,23 +34,13 @@ GOOD_PW = "violin-sunrise-meadow-7"
 
 
 @pytest.fixture()
-def client(monkeypatch):
-    # The student + community stores run on Postgres; point both at a throwaway
-    # schema (mirrors conftest's pg_db convention — skip when no DSN is set).
-    import os
-
-    from conftest import TEST_PG_SKIP, _wipe_public_schema
-
-    dsn = os.environ.get("TENTACLE_TEST_PG")
-    if not dsn:
-        pytest.skip(TEST_PG_SKIP)
-
-    from app import db_pg
-
-    _wipe_public_schema(dsn)  # refuses a DSN that isn't a scratch DB
-    db_pg.reset_init_cache()
-    monkeypatch.setenv("TENTACLE_COMMUNITY_DB", dsn)
-    monkeypatch.setenv("TENTACLE_STUDENT_DB", dsn)
+def client(pg_db, monkeypatch):
+    # On top of conftest's pg_db (the throwaway schema, wiped between tests, and
+    # the pooled connections given back before the wipe and after the test) —
+    # this fixture only adds the student store to the same schema. Re-doing the
+    # wipe here without conftest._close_pools dropped the schema under live pooled
+    # connections and held every pool the file had touched open for the run.
+    monkeypatch.setenv("TENTACLE_STUDENT_DB", pg_db)
     monkeypatch.setenv("TENTACLE_EMAIL_DEV_ECHO", "1")
     with TestClient(main.app) as c:
         yield c
