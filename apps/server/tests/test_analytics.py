@@ -344,6 +344,102 @@ def test_the_funnel_still_answers_without_the_refresh_index(client, monkeypatch)
     assert [s["count"] for s in r.json()["stages"]] == [1, 0, 0]
 
 
+def test_the_funnel_still_answers_when_the_app_does_not_own_the_view(client, monkeypatch):
+    """A view the API's role cannot refresh must answer from its snapshot, not 500.
+
+    After the restricted-role cut-over the API is `tentacle_app`, and REFRESH
+    MATERIALIZED VIEW on Postgres 16 is owner-only in both forms. A migration that
+    re-created the view as the master afterwards therefore left one the funnel could
+    read but never refresh: 42501 on every request, with nothing in `migrate status` or
+    the health probe to say why. The runner now hands over what it creates; this is the
+    other half — the dashboard degrades to stale rather than dark if the view is ever
+    orphaned again, with the repair named in the log.
+
+    Reproduced for real: the schema is built by the test's superuser, the tables the
+    boot script owns-and-indexes are handed to a plain role, the view is NOT, and the
+    analytics store is repointed to connect as that role.
+    """
+    import os
+
+    import psycopg
+    from psycopg import sql
+
+    from app import db_pg
+    from app.analytics import db as adb
+    from conftest import _close_pools
+
+    hdr = _admin(monkeypatch)
+    conn = adb.connect()  # builds the schema as the superuser, who owns all of it
+    conn.execute("INSERT INTO events (user_id, session_id, name) VALUES (?, ?, ?)", (3, "sf", "signup"))
+    conn.commit()
+    adb.refresh_event_firsts(conn)  # the snapshot the funnel will have to live on
+    conn.close()
+    _close_pools()
+
+    dsn = os.environ["TENTACLE_ANALYTICS_DB"]
+    dbname = psycopg.conninfo.conninfo_to_dict(dsn).get("dbname") or "t"
+    role = ("tentacle_app_" + dbname).replace("-", "_")[:63]
+    ident = sql.Identifier(role)
+    with psycopg.connect(dsn, autocommit=True) as c:
+        c.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(ident))
+        c.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(ident))
+        c.execute(sql.SQL("GRANT USAGE, CREATE ON SCHEMA public TO {}").format(ident))
+        c.execute(sql.SQL("ALTER TABLE events OWNER TO {}").format(ident))
+        c.execute(sql.SQL("GRANT SELECT ON event_firsts TO {}").format(ident))
+    monkeypatch.setenv(
+        "TENTACLE_ANALYTICS_DB", psycopg.conninfo.make_conninfo(dsn, options=f"-c role={role}")
+    )
+    db_pg.reset_init_cache()
+    try:
+        # A signup the orphaned view cannot pick up: what "stale" costs, made visible.
+        with psycopg.connect(dsn, autocommit=True) as c:
+            c.execute("INSERT INTO events (user_id, session_id, name) VALUES (4, 'g', 'signup')")
+        r = client.get("/analytics/funnels/onboarding", headers=hdr)
+        assert r.status_code == 200, r.text
+        assert [s["count"] for s in r.json()["stages"]] == [1, 0, 0]
+    finally:
+        _close_pools()
+        with psycopg.connect(dsn, autocommit=True) as c:
+            c.execute("DROP SCHEMA IF EXISTS public CASCADE")
+            c.execute("CREATE SCHEMA public")
+            c.execute(sql.SQL("DROP OWNED BY {}").format(ident))
+            c.execute(sql.SQL("DROP ROLE {}").format(ident))
+        db_pg.reset_init_cache()
+
+
+def test_erasing_a_user_takes_them_out_of_the_funnel_snapshot(pg_db):
+    """An erased account must vanish from event_firsts, not just from events.
+
+    The view is a stored snapshot; nothing in production refreshes it (the funnel is
+    behind an admin token the deployment does not set), so deleting the rows alone left
+    the account's first-seen timestamps in it under `u:<uid>` for good — after the
+    privacy page had promised the analytics store was cleared.
+    """
+    from app.analytics import db as adb
+
+    def actors(conn):
+        return {r["actor"] for r in conn.execute("SELECT actor FROM event_firsts").fetchall()}
+
+    conn = adb.connect()
+    for uid in (7, 8):
+        conn.execute(
+            "INSERT INTO events (user_id, session_id, name) VALUES (?, ?, ?)", (uid, "s", "signup")
+        )
+    conn.commit()
+    adb.refresh_event_firsts(conn)
+    assert actors(conn) == {"u:7", "u:8"}
+
+    adb.erase_user(conn, 7)
+    conn.close()
+
+    fresh = adb.connect()  # a different connection sees the same thing
+    try:
+        assert fresh.execute("SELECT COUNT(*) AS n FROM events WHERE user_id = 7").fetchone()["n"] == 0
+        assert actors(fresh) == {"u:8"}
+    finally:
+        fresh.close()
+
+
 def test_ingest_survives_an_index_the_boot_path_cannot_create(client, monkeypatch):
     """init_db must not be able to take ingest down over the refresh index.
 
