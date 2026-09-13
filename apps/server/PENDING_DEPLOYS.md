@@ -89,6 +89,11 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **CI's image tag and npm-audit report are per run — NO DEPLOY NEEDED.** Plumbing
+      for the shared runner host: the image job tags `tentacle-api:ci-<run>` (removed
+      afterwards) instead of one mutable name on the shared daemon, and `audit.sh`
+      writes its report with `mktemp` under `$RUNNER_TEMP` instead of a fixed name in
+      the one `$TMPDIR` every runner shares. **Verify:** nothing to run.
 - [x] **One script builds every CI venv (`infra/ci/venv.sh`) — NO DEPLOY NEEDED.** CI
       plumbing: the server venv's lock, readiness marker and weekly key now also cover
       the cfn-lint and pip-audit venvs, and a build lock is stale when its builder

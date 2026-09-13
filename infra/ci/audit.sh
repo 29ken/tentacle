@@ -39,8 +39,14 @@ for k in d.get(sys.argv[2], {}): print(k)
 if [ "$WHICH" = "both" ] || [ "$WHICH" = "npm" ]; then
   echo "==> npm audit (whole tree; fails on high/critical)"
   # `npm audit` exits non-zero when it finds anything at all; the JSON is the answer.
-  npm audit --json > "${TMPDIR:-/tmp}/npm-audit.json" 2>/dev/null || true
-  if ! python3 infra/ci/npm_audit_gate.py "${TMPDIR:-/tmp}/npm-audit.json" "$IGNORE_FILE"; then
+  # A per-run file, not a fixed name under $TMPDIR: the runners on this host are one
+  # user, so $TMPDIR is one directory, and two advisory jobs at once would read each
+  # other's report — a clean PR's file under a vulnerable PR's gate, or a truncated
+  # file mid-write. $RUNNER_TEMP is per job on the runner; mktemp covers a local run.
+  REPORT="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/npm-audit.XXXXXX")"
+  trap 'rm -f "$REPORT"' EXIT
+  npm audit --json > "$REPORT" 2>/dev/null || true
+  if ! python3 infra/ci/npm_audit_gate.py "$REPORT" "$IGNORE_FILE"; then
     FAILED=1
   fi
 fi

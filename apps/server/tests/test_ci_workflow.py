@@ -354,6 +354,27 @@ def test_the_advisory_gate_runs_on_every_pr_and_gates_the_merge():
     assert "--no-deps" in script and "--strict" in script
 
 
+def test_the_advisory_report_is_written_where_no_other_job_can_read_it():
+    """The npm report went to a fixed name under $TMPDIR, which the runners on this host
+    — one macOS user — share: two advisory jobs at once read each other's file, so a
+    PR adding a package with a high advisory could be gated on a clean PR's report.
+    The same trap the pytest step documents for its --basetemp."""
+    script = (REPO / "infra" / "ci" / "audit.sh").read_text()
+    assert "npm-audit.json" not in script, "a fixed report name is shared by every runner"
+    assert re.search(r'mktemp "\$\{RUNNER_TEMP', script), "the report must be per job (mktemp under RUNNER_TEMP)"
+
+
+def test_the_image_is_tagged_per_run_on_the_shared_daemon():
+    """One colima daemon serves every runner, and a tag is a mutable pointer: with a
+    fixed `tentacle-api:ci`, a second server PR's build re-pointed the tag between the
+    first PR's build and its `docker run … pip freeze`, so the freeze diff judged the
+    wrong image. The tag carries the run id, and the image is removed afterwards."""
+    run = _step_running("image", "docker build")["run"]
+    assert "tentacle-api:ci " not in run and "tentacle-api:ci\n" not in run, "a fixed tag is shared"
+    assert "GITHUB_RUN_ID" in run and "GITHUB_RUN_ATTEMPT" in run
+    assert "docker rmi" in run, "each run's image must be removed"
+
+
 def test_the_pitch_bench_runs_unconditionally():
     """The bench was guarded on its own file existing, for section branches cut before
     it landed. Every long-lived branch has carried it for two months, so the guard's

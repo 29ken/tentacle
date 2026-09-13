@@ -536,9 +536,16 @@ jobs:
           # empty catalog is what deploy.sh builds without one, and it is the build
           # being checked here, not the library.
           "$(command -v python3.11)" -c "import sys; sys.path.insert(0, '.'); from app.library import catalog; catalog.connect('seed_catalog.db').close()"
-          docker build --platform linux/arm64 --build-arg GIT_SHA="${GITHUB_SHA}" -t tentacle-api:ci .
+          # Tagged per run, not `tentacle-api:ci`: the three runners share one daemon
+          # and a tag is a mutable pointer, so a fixed name let one server PR's `docker
+          # run` read the image another PR had just built — a freeze diff naming a
+          # package the PR never touched, or a mismatch that passed. Removed at the end
+          # so the daemon does not keep one image per run.
+          IMAGE="tentacle-api:ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rmi -f "$IMAGE" >/dev/null 2>&1 || true' EXIT
+          docker build --platform linux/arm64 --build-arg GIT_SHA="${GITHUB_SHA}" -t "$IMAGE" .
           # And the lock is what got installed — the same 89 packages CI's venv tested.
-          docker run --rm --platform linux/arm64 --entrypoint pip tentacle-api:ci freeze \
+          docker run --rm --platform linux/arm64 --entrypoint pip "$IMAGE" freeze \
             | grep -v -E '^(pip|setuptools|wheel)==' | LC_ALL=C sort > "$RUNNER_TEMP/image-freeze.txt"
           grep -v '^#' requirements.lock.txt | grep -v '^$' | LC_ALL=C sort > "$RUNNER_TEMP/lock-sorted.txt"
           if ! diff -u "$RUNNER_TEMP/lock-sorted.txt" "$RUNNER_TEMP/image-freeze.txt"; then
