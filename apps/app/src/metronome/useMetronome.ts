@@ -33,6 +33,9 @@ const SCHEDULE_AHEAD = 0.12; // seconds of audio scheduled in advance
 // scheduler horizon is wider than the clicks' to never clamp that early start.
 const COUNT_SCHEDULE_AHEAD = 0.25;
 const LOOKAHEAD_MS = 25; // scheduler poll interval
+// How late a tick may run and still be played rather than skipped — see catchUp. A
+// click 80ms behind still marks its beat; a missing one does not.
+const LATE_TOLERANCE_S = 0.08;
 
 const PEND_ANGLE = 24; // pendulum swing, degrees each side
 // The arm winds up to its start side over the half-beat before the first click —
@@ -283,6 +286,17 @@ export interface Metronome {
  * clicks. Advancing in whole periods (rather than snapping to `now`) keeps the
  * sub/beat phase, so beat 1 is still beat 1 after the gap.
  *
+ * A tick that is only slightly behind is NOT missed. The scheduler keeps `nextTick`
+ * SCHEDULE_AHEAD (~120ms) in front of the clock, so a main-thread stall of 150–200ms
+ * — a GC pause, a React commit while the bow-check pitch pipeline is running — leaves
+ * it a few tens of ms behind. Web Audio plays a `start(when)` whose `when` has just
+ * passed immediately, so scheduling that tick anyway lands it a hair late but still
+ * on its beat, and everything after it is back inside the horizon. Skipping it
+ * instead punched a hole in the count-in exactly when the player was timing their
+ * entry, and dropped its beat light with it (the scheduler flushes the queue behind
+ * `now` whenever this returns an anchor). The tolerance shrinks to half a period for
+ * fine subdivisions, where the next sub-tick is closer than the late one would be.
+ *
  * Returns null when nothing was missed — the ordinary case, every scheduler tick.
  */
 export function catchUp(
@@ -293,7 +307,8 @@ export function catchUp(
   beat: number,
   subdivision: number,
 ): { nextTick: number; sub: number; beat: number } | null {
-  if (!(period > 0) || subdivision < 1 || nextTick >= now) return null;
+  if (!(period > 0) || subdivision < 1) return null;
+  if (nextTick >= now - Math.min(LATE_TOLERANCE_S, period / 2)) return null;
   const missed = Math.ceil((now - nextTick) / period);
   const subs = sub + missed;
   return {
