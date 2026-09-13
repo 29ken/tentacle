@@ -18,7 +18,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { community } from "../api/community.ts";
 import { usePerformanceRecorder } from "../library/usePerformanceRecorder.ts";
 import { useMetronome } from "../metronome/useMetronome.ts";
-import { dropStashedTake, stashTake, stashedTake } from "./pendingTakes.ts";
+import { dropStashedTake, stashedTake } from "./pendingTakes.ts";
+import { holdForReview, recordAgain } from "./takeReview.ts";
 
 type Stage = "idle" | "recording" | "review" | "sending" | "sent";
 
@@ -68,14 +69,18 @@ export function RecordTurnIn({
     setPreviewUrl(urlRef.current);
   }, []);
 
-  /** Put a captured take up for review — the student listens, then turns it in. */
+  /** Put a captured take up for review — the student listens, then turns it in.
+   *  Held in the stash for as long as it is under review: the class screen shows
+   *  one tab at a time, so a glance at Stream or "Your work" unmounts this panel
+   *  and its state, and a take that lived only here was gone when they came back. */
   const showTake = useCallback(
     (blob: Blob, durationS: number) => {
+      holdForReview(assignmentId, { blob, durationS });
       setTake({ blob, durationS });
       swapPreview(blob);
       setStage("review");
     },
-    [swapPreview],
+    [assignmentId, swapPreview],
   );
 
   // A take can end without anybody asking: an interrupted audio session (a call
@@ -86,10 +91,7 @@ export function RecordTurnIn({
   // tap of Stop then said nothing had been recorded at all. A performance cannot
   // be re-played, so it is held (pendingTakes) and offered straight back here.
   const recorder = usePerformanceRecorder({
-    onCaptured: (t) => {
-      stashTake(assignmentId, { blob: t.blob, durationS: t.durationS });
-      showTake(t.blob, t.durationS);
-    },
+    onCaptured: (t) => showTake(t.blob, t.durationS),
   });
 
   // …and on the unmount path that hand-over lands after this panel is gone, so
@@ -114,12 +116,16 @@ export function RecordTurnIn({
 
   const begin = async () => {
     setError(null);
+    // Recording over it is the student's answer to a take under review: let it
+    // go, or it would be offered back again the next time they open the
+    // assignment. But only once the mic has actually opened — letting go first
+    // meant a refused mic (permission revoked, another app holding the input)
+    // showed "● Recording 0:00" over a red error with the salvaged take already
+    // gone. When start() fails the review stays exactly as it was.
+    const opened = await recorder.start();
+    if (!recordAgain(assignmentId, opened)) return;
     swapPreview(null);
     setTake(null);
-    // Recording over it is the student's answer to a salvaged take: let it go,
-    // or it would be offered back again the next time they open the assignment.
-    dropStashedTake(assignmentId);
-    await recorder.start();
     if (clickOn) await metronome.start();
     setStage("recording");
   };
