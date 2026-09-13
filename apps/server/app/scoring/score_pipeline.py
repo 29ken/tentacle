@@ -61,7 +61,14 @@ def _parsed(path: str, _mtime: float):
     # likewise), and none of the pre-parse guards in scorefile.py — the `<note` count
     # above all — know how to bound anything but MusicXML. Everything this app ever
     # parses IS MusicXML (plain or .mxl; the subconverter tells them apart itself).
-    return converter.parse(path, format="musicxml")
+    #
+    # No pickle either. music21 otherwise freezes every parse to a gzipped pickle
+    # under its scratch dir and thaws it straight back, which costs about as much
+    # again in time and memory as the parse it was meant to save, and nothing here
+    # ever benefits: an upload's temp path is unique per request, so its pickle can
+    # never be found again, and it is never deleted — one orphan per upload for the
+    # life of the container. The memo on this function is the cache.
+    return converter.parse(path, format="musicxml", forceSource=True, storePickle=False)
 
 
 def _mtime(path: str) -> float:

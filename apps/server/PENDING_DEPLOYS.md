@@ -89,6 +89,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Score uploads: parser pinned to MusicXML, .mxl bounded by real inflated size, no
+      music21 pickle — IMAGE (branch `karaoke`).** An upload named `x.mid` went to the MIDI
+      parser past every guard, a member lying about its `file_size` inflated in full, and
+      every parse left an orphan `.p.gz` in `/tmp/music21`. No stack, no migration.
+      **Verify:** `curl -s -o /dev/null -w '%{http_code}' -F 'score=@any.mid'
+      https://api.jointentacle.com/v1/score/notes` answers `400` at once, not a 30 s parse.
 - [ ] **JSON bodies default to a 256 KB ingress ceiling — IMAGE (branch `karaoke`).** Every
       JSON route without a cap of its own rode the 100 MB ceiling and was json.loads'd
       in full before its model ran; now only the named upload routes get a large one.
