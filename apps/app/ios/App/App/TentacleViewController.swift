@@ -1540,8 +1540,23 @@ public class DocScanPlugin: CAPPlugin, CAPBridgedPlugin, VNDocumentCameraViewCon
                     // whole scan — the remaining pages are still worth delivering.
                 }
             }
+            // `captured` is the count the user actually shot, not the count that made it
+            // to the tmp dir. The two differ exactly when a page was dropped above (a
+            // full disk mid-scan, an image that would not encode), and the JS side can
+            // only tell the user "N of M could not be read" if M comes from here —
+            // counted from the paths, a natively dropped page is indistinguishable from
+            // one that was never scanned, and the gap is found later, on the stand.
             DispatchQueue.main.async {
-                self.finish(["status": paths.isEmpty ? "error" : "done", "pages": paths])
+                if paths.isEmpty {
+                    self.finish([
+                        "status": "error",
+                        "message": "None of the \(scan.pageCount) scanned pages could be saved.",
+                        "pages": paths,
+                        "captured": scan.pageCount,
+                    ])
+                } else {
+                    self.finish(["status": "done", "pages": paths, "captured": scan.pageCount])
+                }
             }
         }
     }
