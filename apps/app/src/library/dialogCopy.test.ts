@@ -80,6 +80,30 @@ describe("library confirmation copy", () => {
     expect(offenders, "library dialogs still holding untranslatable literals").toEqual([]);
   });
 
+  it("covers every native dialog in the app, not only the library's", () => {
+    // The same class lived outside this directory — the practice-history wipe, the lesson
+    // delete (recording and transcript), the post delete — each a native dialog with an
+    // English literal the DOM translator could never see, some with a translation already
+    // in every dictionary that nothing read. Those go through `tf` now; this keeps the whole
+    // tree that way. `dev/` is the harness tooling and never ships.
+    const src = new URL("../", import.meta.url).pathname;
+    const offenders: string[] = [];
+    const walk = (d: string) => {
+      for (const entry of readdirSync(d, { withFileTypes: true })) {
+        const p = `${d}${entry.name}`;
+        if (entry.isDirectory()) {
+          if (entry.name !== "dev") walk(`${p}/`);
+        } else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
+          for (const m of readFileSync(p, "utf8").matchAll(NATIVE_DIALOG_LITERAL)) {
+            offenders.push(`${p.slice(src.length)}: ${m[0].trim()}`);
+          }
+        }
+      }
+    };
+    walk(src);
+    expect(offenders, "native dialogs still holding untranslatable literals").toEqual([]);
+  });
+
   it("the guard sees a bare confirm, an alert and a prompt, not only window.confirm", () => {
     const hits = (src: string) => [...src.matchAll(NATIVE_DIALOG_LITERAL)].length;
     expect(hits('window.confirm("Delete?")')).toBe(1);
