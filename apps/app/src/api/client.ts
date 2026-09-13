@@ -247,18 +247,45 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     deadline?.cancel();
   }
   if (!res.ok) {
-    // Prefer the server's structured detail; never show a multi-KB traceback.
-    const body = await res.text().catch(() => "");
-    let detail = body;
-    try {
-      detail = (JSON.parse(body) as { detail?: string }).detail ?? body;
-    } catch {
-      /* not JSON */
-    }
-    if (detail.length > 300) detail = `${detail.slice(0, 300)}…`;
-    throw new Error(`API ${res.status} ${res.statusText}${detail ? `: ${detail}` : ""}`);
+    throw new Error(apiErrorMessage(res.status, res.statusText, await res.text().catch(() => "")));
   }
   return res.json() as Promise<T>;
+}
+
+/**
+ * The one line an API failure is reported as. Prefers the server's structured
+ * `detail`; never shows a multi-KB traceback. Pure, so the shapes are testable.
+ *
+ * `detail` is a string for a raised HTTPException, but FastAPI's own 422 for a
+ * request that failed validation carries an ARRAY of `{loc, msg}` — and reading
+ * it as a string rendered "API 422 Unprocessable Entity: [object Object]", which
+ * tells the player nothing about the field the server refused (a click tempo
+ * out of range, a tuning pitch it does not accept). Those are spelled out per
+ * field instead; any other non-string shape falls back to the raw body.
+ */
+export function apiErrorMessage(status: number, statusText: string, body: string): string {
+  let detail = body;
+  try {
+    const parsed = (JSON.parse(body) as { detail?: unknown }).detail;
+    if (typeof parsed === "string") detail = parsed;
+    else if (Array.isArray(parsed)) {
+      const fields = parsed
+        .map((e: unknown) => {
+          if (!e || typeof e !== "object") return null;
+          const { loc, msg } = e as { loc?: unknown; msg?: unknown };
+          if (typeof msg !== "string") return null;
+          // loc leads with where the value came from ("body", "query"); the field is the rest.
+          const field = Array.isArray(loc) ? loc.slice(1).filter((p) => typeof p === "string").join(".") : "";
+          return field ? `${field}: ${msg}` : msg;
+        })
+        .filter((s): s is string => s !== null);
+      if (fields.length) detail = fields.join("; ");
+    }
+  } catch {
+    /* not JSON */
+  }
+  if (detail.length > 300) detail = `${detail.slice(0, 300)}…`;
+  return `API ${status} ${statusText}${detail ? `: ${detail}` : ""}`;
 }
 
 /**
