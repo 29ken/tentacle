@@ -807,6 +807,7 @@ function SkinSpotlight({
   // this, so don't ask — an empty list hides the strip either way. The classic
   // home's copy of this tile has always had the guard; this one had not.
   const feedOn = useFeedEnabled((s) => s.enabled);
+  const tf = useTf();
   const [posts, setPosts] = useState<Post[] | null>(null);
   useEffect(() => {
     if (!feedOn) {
@@ -857,7 +858,9 @@ function SkinSpotlight({
             <span className="sk-spot-kicker">Continue</span>
             <span className="sk-spot-title">{top.title}</span>
             <span className="sk-spot-meta">
-              {top.totalRuns} run{top.totalRuns === 1 ? "" : "s"} · best {Math.round(top.best)}
+              {/* A plural "s" spliced on as its own text node is untranslatable — a
+                  template keeps the whole count as one phrase for every locale. */}
+              {top.totalRuns === 1 ? "1 run" : tf("{n} runs", { n: top.totalRuns })} · best {Math.round(top.best)}
             </span>
           </span>
           <span className="sk-spot-play" aria-hidden="true">

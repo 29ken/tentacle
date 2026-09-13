@@ -62,6 +62,7 @@ const KEEP_ENGLISH = new Set([
   "m",
   "min",
   "ms",
+  "s",
   "mm.",
   "p.",
   "dB over gate) ·",
@@ -169,6 +170,34 @@ function inSkippedSubtree(node: ts.Node, src: ts.SourceFile): boolean {
   return false;
 }
 
+/**
+ * The string literals an expression can evaluate to, whole.
+ *
+ * `{cond ? "Ask to join" : "Create"}` renders one of two complete text nodes, and
+ * `aria-label={open ? "Close" : "Open"}` one of two complete attribute values, so
+ * each arm is exactly what the translator looks up — but for a long time only a
+ * bare `{"literal"}` was collected, and two hundred strings that lived behind a
+ * ternary stayed English in every locale while this test stayed green. Descend
+ * through the operators that pass a value through unchanged (the conditional, the
+ * `||` / `??` fallbacks, parentheses); a `+`, a call, or a template with holes
+ * produces a string the translator will not find as a key, so those stop the walk.
+ */
+function literalLeaves(e: ts.Expression): (ts.StringLiteral | ts.NoSubstitutionTemplateLiteral)[] {
+  if (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) return [e];
+  if (ts.isParenthesizedExpression(e)) return literalLeaves(e.expression);
+  if (ts.isConditionalExpression(e)) return [...literalLeaves(e.whenTrue), ...literalLeaves(e.whenFalse)];
+  if (ts.isBinaryExpression(e)) {
+    const op = e.operatorToken.kind;
+    // `a || "fallback"` and `a ?? "fallback"` render either side whole; in
+    // `{ok && "Saved"}` only the right side is ever text — the left is the test.
+    if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) {
+      return [...literalLeaves(e.left), ...literalLeaves(e.right)];
+    }
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) return literalLeaves(e.right);
+  }
+  return [];
+}
+
 /** Every string the DOM translator is guaranteed to look up, with where it came from. */
 function rendered(): Map<string, string[]> {
   const root = new URL(".", import.meta.url).pathname;
@@ -195,22 +224,21 @@ function rendered(): Map<string, string[]> {
         if (!inSkippedSubtree(node, src)) add(node.text, file, node, src);
       } else if (ts.isJsxAttribute(node) && ATTRS.has(node.name.getText(src))) {
         const init = node.initializer;
-        const lit =
-          init && ts.isStringLiteral(init)
-            ? init
-            : init && ts.isJsxExpression(init) && init.expression && ts.isStringLiteral(init.expression)
-              ? init.expression
-              : undefined;
-        if (lit && !inSkippedSubtree(node, src)) add(lit.text, file, node, src);
+        if (init && !inSkippedSubtree(node, src)) {
+          if (ts.isStringLiteral(init)) add(init.text, file, node, src);
+          else if (ts.isJsxExpression(init) && init.expression) {
+            for (const lit of literalLeaves(init.expression)) add(lit.text, file, node, src);
+          }
+        }
       } else if (
         ts.isJsxExpression(node) &&
         node.parent &&
         (ts.isJsxElement(node.parent) || ts.isJsxFragment(node.parent))
       ) {
-        // {"a literal"} as a child renders as its own text node.
-        const e = node.expression;
-        if (e && (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e))) {
-          if (!inSkippedSubtree(node, src)) add(e.text, file, node, src);
+        // {"a literal"} as a child renders as its own text node — and so does each
+        // arm of {busy ? "Sending…" : "Turn in"}, which is what literalLeaves walks.
+        if (node.expression && !inSkippedSubtree(node, src)) {
+          for (const lit of literalLeaves(node.expression)) add(lit.text, file, node, src);
         }
       } else if (
         ts.isCallExpression(node) &&
@@ -231,6 +259,39 @@ function rendered(): Map<string, string[]> {
   }
   return found;
 }
+
+describe("literalLeaves", () => {
+  const leaves = (code: string) => {
+    const src = ts.createSourceFile("x.tsx", code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const out: string[] = [];
+    const visit = (n: ts.Node) => {
+      if (ts.isJsxExpression(n) && n.expression) out.push(...literalLeaves(n.expression).map((l) => l.text));
+      ts.forEachChild(n, visit);
+    };
+    visit(src);
+    return out;
+  };
+
+  it("sees every arm a conditional or fallback can render whole", () => {
+    // Each of these renders as one complete text node, so each is a key the
+    // translator will look up — and each was invisible to this scan for months.
+    expect(leaves(`<b>{busy ? "Sending…" : mode === "join" ? "Ask to join" : "Create"}</b>`)).toEqual([
+      "Sending…",
+      "Ask to join",
+      "Create",
+    ]);
+    expect(leaves(`<b>{name || "Someone"}</b>`)).toEqual(["Someone"]);
+    expect(leaves(`<b>{label ?? ("Untitled")}</b>`)).toEqual(["Untitled"]);
+    expect(leaves(`<b>{ok && "Saved"}</b>`)).toEqual(["Saved"]);
+    expect(leaves(`<i aria-label={open ? "Close" : "Open"} />`)).toEqual(["Close", "Open"]);
+  });
+
+  it("stops at anything that builds a string the translator will not find", () => {
+    expect(leaves("<b>{`${n} takes`}</b>")).toEqual([]);
+    expect(leaves(`<b>{"Delete " + name}</b>`)).toEqual([]);
+    expect(leaves(`<b>{label(kind)}</b>`)).toEqual([]);
+  });
+});
 
 describe("locale dictionaries cover the JSX", () => {
   const found = rendered();

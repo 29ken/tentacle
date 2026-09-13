@@ -22,6 +22,7 @@
  * fixed child.
  */
 import { track } from "../analytics/track.ts";
+import { useTf } from "../i18n.ts";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -169,6 +170,7 @@ function Letters({ text, from = 0 }: { text: string; from?: number }) {
 }
 
 export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
+  const tf = useTf();
   const reduce = useRef(prefersReducedMotion()).current;
   // This covers the whole app on first run, so the keyboard has to come with it:
   // focus opens inside, Tab stays inside (the screen behind is still tabbable
@@ -821,9 +823,12 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
               )}
               {mode === "join" && step === 2 && password.length > 0 && password.length < MIN_PASSWORD_LENGTH && (
                 <p className="hint-inline">
-                  {MIN_PASSWORD_LENGTH - password.length} more character
-                  {MIN_PASSWORD_LENGTH - password.length === 1 ? "" : "s"} — random words get
-                  there fastest.
+                  {/* One phrase, not a count + a spliced plural "s": the translator matches
+                      whole text nodes. */}
+                  {MIN_PASSWORD_LENGTH - password.length === 1
+                    ? "1 more character"
+                    : tf("{n} more characters", { n: MIN_PASSWORD_LENGTH - password.length })}{" "}
+                  — random words get there fastest.
                 </p>
               )}
               {mode === "join" && step === 2 && (
