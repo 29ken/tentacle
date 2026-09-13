@@ -74,7 +74,7 @@ it can actually decide:
 
 ### Dark — merged, not live
 
-- [ ] **Student-model hardening (branch `student-model`) — IMAGE.** Goal/event/note bodies capped (16 KB, 1000 rows per account, ingress ceilings), session `source` bounded, rebuild braked and serialised with ingest (and the recommendation status refresh with both), a rebuild keeps session fields this build does not declare, rebuild errors no longer echo the exception. No migration. **Verify:** `curl -s -X POST $API/v1/student/goals -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"title":"t","target":{"p":"'$(head -c 20000 /dev/zero | tr '\0' x)'"}}'` answers 422 "too large" (was 201).
+- [ ] **Student-model hardening (branch `student-model`) — IMAGE.** Goal/event/note bodies capped (16 KB, 1000 rows per account, ingress ceilings), session `source` bounded, rebuild braked and serialised with ingest (and the recommendation status refresh with both), a rebuild keeps session fields this build does not declare, rebuild errors no longer echo the exception, and the streak/cadence fold counts the device's `local_day` (new optional session field; the app sends it, stats gain `last_session_day`). No migration. **Verify:** `curl -s -X POST $API/v1/student/goals -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"title":"t","target":{"p":"'$(head -c 20000 /dev/zero | tr '\0' x)'"}}'` answers 422 "too large" (was 201).
 - [x] **Feed-gate note — NO DEPLOY NEEDED, but it does touch a shipped file (branch
       `community`).** A comment on `FEED_ENABLED` in `app/community/posts.py` recording
       that the client sends no Idempotency-Key and must before the feed turns on (audit

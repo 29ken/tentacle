@@ -152,6 +152,29 @@ def test_templates_fire_on_consistent_evidence():
     assert by_id["tool_affinity"].extras["tool"] == "metronome"
 
 
+def test_cadence_counts_the_students_days_not_utcs():
+    """"Practices about N days a week" is about the student's days. A Los Angeles
+    evening at 16:00 and 17:30 is 23:00Z and 00:30Z — two UTC days — so a student
+    practising every OTHER evening read as practising every day. Sessions carry
+    the day on the device's clock; the cadence counts that."""
+    sessions = []
+    for day in range(1, 14, 2):                       # every other evening, 7 of them
+        for stamp_day, hour in ((day, 23), (day + 1, 0)):
+            ses = PracticeSession(
+                id=f"ses_{next(_IDS)}", user_id=1, source="karaoke", duration_minutes=20.0,
+                started_at=f"2026-06-{stamp_day:02d}T{hour:02d}:30:00.000Z",
+                local_day=f"2026-06-{day:02d}",
+            )
+            ses.analyses = [AnalysisRecord(id=f"ana_{next(_IDS)}", kind="performance_report",
+                                           created_at=now_iso(), summary={"overall": 70.0})]
+            sessions.append(ses)
+    hyps = BaselineBehaviorAnalyzer().analyze(StudentModel(user_id=1), sessions)
+    cadence = next(h for h in hyps if h.id == "practice_cadence")
+    # 7 local days over a 13-day span; on UTC days it was 14 of 14.
+    assert cadence.extras["days_per_week"] == pytest.approx(7.0 * 7 / 13, abs=0.05)
+    assert cadence.extras["median_minutes"] == 40      # both takes of an evening, one day
+
+
 def test_quiet_below_evidence_bars():
     """Two lone sessions must produce no beliefs at all — quiet beats wrong."""
     sessions = [graded(1, "karaoke", 80.0), studio(1, 20.0)]

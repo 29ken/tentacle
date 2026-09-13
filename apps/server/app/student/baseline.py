@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from statistics import pstdev
 
 from . import diagnostic
@@ -663,12 +663,25 @@ class BaselineUpdater(StudentModelUpdater):
             source = OTHER_SOURCE
         stats.sources[source] = stats.sources.get(source, 0) + 1
 
-        today, last = _day(session.started_at), _day(prev.last_session_at or "")
+        # Days are the student's own, not UTC's. The stamp is normalised to UTC at
+        # the boundary and the client stamps the moment it posts, so folding on
+        # the stamp's day put a Monday-morning session in Seoul on Sunday (a gap
+        # of two → streak reset) and split one Los Angeles evening across two
+        # days (a streak of two from one sitting) — while Home, which counts
+        # local days on the device, showed the student a different number. The
+        # client now sends the day on its own clock; a session without one (an
+        # older client, an older row on replay) falls back to the stamp's day,
+        # which is all it ever had.
+        today = _day(session.day_key())
+        last = _day(prev.last_session_day or prev.last_session_at or "")
         # A watermark in the FUTURE is a device's clock, not practice: left standing
         # it never moves (nothing real is ever `>=` it), so every later session reads
         # a negative gap and resets the streak to 1 for ever. Drop it and let this
         # session re-seat it — the same self-healing as an unreadable day below.
-        if last > _day(now_iso()):
+        # Tomorrow is not the future here: a local day runs up to fourteen hours
+        # ahead of UTC, so a student east of the date line practising on their
+        # morning of the 15th is on UTC's 14th, and that day must stand.
+        if last > _day((datetime.now(timezone.utc) + timedelta(days=1)).isoformat()):
             last = ""
         # An unreadable day (a legacy row written before timestamps were validated)
         # contributes nothing rather than raising: the streak simply doesn't advance,
@@ -691,6 +704,7 @@ class BaselineUpdater(StudentModelUpdater):
             # the same guard for the count beside it.
         if today and (not last or today >= last):
             stats.last_session_at = session.started_at
+            stats.last_session_day = today
 
         for rec in session.analyses:
             # A take that taught the skill model nothing can't set a personal

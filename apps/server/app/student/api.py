@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import ClassVar, Iterator
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -259,9 +259,22 @@ def _iso_timestamp(value: str | None) -> str | None:
     return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
+# How far a session's local day may sit from the UTC day of its stamp. Clocks
+# run from UTC-12 to UTC+14, so the student's day is never more than one day
+# either side of UTC's; further than that the two fields describe different
+# moments, and a streak folded on either would be a guess.
+_LOCAL_DAY_SLACK_DAYS = 1
+
+
 class SessionIn(BaseModel):
     started_at: str | None = None                 # ISO-8601 UTC; default = now
     ended_at: str | None = None
+    # The calendar day on the device's clock when the session started. The stamp
+    # above is normalised to UTC, which is the wrong day for the streak and the
+    # cadence maths for most of the world (see model.PracticeSession.local_day);
+    # this is the day the student would name. Optional so an older client's post
+    # still lands — the fold then falls back to the stamp's day, as it always did.
+    local_day: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
 
     duration_minutes: float | None = Field(default=None, ge=0, le=24 * 60)
     # A short tag the app fixes (practice | karaoke | scales | studio | tuner). It
@@ -293,6 +306,26 @@ class SessionIn(BaseModel):
     @classmethod
     def _timestamps_are_iso(cls, value: str | None) -> str | None:
         return _iso_timestamp(value)
+
+    @model_validator(mode="after")
+    def _local_day_is_the_stamps_day_somewhere(self) -> "SessionIn":
+        # Stored verbatim and read by every later fold, like the stamp — so it has
+        # to parse (the pattern lets "2026-13-45" through) and it has to be a day
+        # the stamp could fall on somewhere on Earth. A day further off than that
+        # is a client bug, and folding the streak on it would write the bug into
+        # the account's record; a 422 naming the field is fixable, that is not.
+        if self.local_day is None:
+            return self
+        try:
+            local = date.fromisoformat(self.local_day)
+        except ValueError:
+            raise ValueError("local_day must be a calendar day, e.g. 2026-08-25") from None
+        # started_at has been through _iso_timestamp by now: aware, UTC, "Z"-suffixed.
+        stamp = (datetime.fromisoformat(self.started_at.replace("Z", "+00:00"))
+                 if self.started_at else datetime.now(timezone.utc))
+        if abs((local - stamp.date()).days) > _LOCAL_DAY_SLACK_DAYS:
+            raise ValueError("local_day is not the day of started_at on any clock")
+        return self
 
 
 # The learning profile is a short questionnaire — an instrument, a level, a few
@@ -592,6 +625,7 @@ def post_session(
         started_at=body.started_at,
         ended_at=body.ended_at,
         duration_minutes=body.duration_minutes,
+        local_day=body.local_day,
         source=body.source,
         piece=body.piece,
         metadata=body.metadata,

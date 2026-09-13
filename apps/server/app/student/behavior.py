@@ -251,7 +251,11 @@ def _conf(n: int, k: float = 8.0) -> float:
 def _day(iso: str) -> str:
     """The calendar day of a stored timestamp, or "" when it isn't one — same
     contract as baseline._day, and for the same reason: the cadence span below
-    parses this, so an unreadable stamp has to drop out rather than raise."""
+    parses this, so an unreadable stamp has to drop out rather than raise.
+    Every caller feeds it ``PracticeSession.day_key`` — the day on the student's
+    own clock when the client sent one — because "days practised a week" and
+    "what the day started with" are about the student's days, and one evening
+    in Los Angeles is two UTC days."""
     day = (iso or "")[:10]
     try:
         date.fromisoformat(day)
@@ -386,7 +390,7 @@ class BaselineBehaviorAnalyzer(BehaviorAnalyzer):
     @staticmethod
     def _practice_cadence(sessions: list[PracticeSession]) -> LearningHypothesis | None:
         """How often, and how long per day, this student actually practices."""
-        days = sorted({d for s in sessions if (d := _day(s.started_at))})
+        days = sorted({d for s in sessions if (d := _day(s.day_key()))})
         if len(days) < 3:
             return None
         span = (date.fromisoformat(days[-1]) - date.fromisoformat(days[0])).days + 1
@@ -396,7 +400,7 @@ class BaselineBehaviorAnalyzer(BehaviorAnalyzer):
         minutes_by_day: dict[str, float] = {}
         for s in sessions:
             if s.duration_minutes:
-                d = _day(s.started_at)
+                d = _day(s.day_key())
                 minutes_by_day[d] = minutes_by_day.get(d, 0.0) + s.duration_minutes
         median_min = round(statistics.median(minutes_by_day.values())) if minutes_by_day else None
         statement = f"Practices about {per_week:g} days a week"
@@ -450,7 +454,7 @@ class BaselineBehaviorAnalyzer(BehaviorAnalyzer):
         first: dict[str, PracticeSession] = {}
         for s in sessions:  # sessions arrive oldest-first
             if s.source in _GRADED_SOURCES and s.started_at:
-                first.setdefault(_day(s.started_at), s)
+                first.setdefault(_day(s.day_key()), s)
         return first
 
     def _warmup_style(self, sessions: list[PracticeSession]) -> LearningHypothesis | None:
@@ -483,7 +487,7 @@ class BaselineBehaviorAnalyzer(BehaviorAnalyzer):
         by_day: dict[str, list[PracticeSession]] = {}
         for s in sessions:
             if s.source in _GRADED_SOURCES and s.started_at:
-                by_day.setdefault(_day(s.started_at), []).append(s)
+                by_day.setdefault(_day(s.day_key()), []).append(s)
 
         warm_scores: list[float] = []
         cold_scores: list[float] = []
@@ -603,7 +607,7 @@ class BaselineBehaviorAnalyzer(BehaviorAnalyzer):
         for s in sessions:
             if s.source not in _GRADED_SOURCES:
                 continue
-            d = _day(s.started_at)
+            d = _day(s.day_key())
             for rec in s.analyses:
                 if (rec.payload or {}).get("warnings"):
                     continue
@@ -630,7 +634,7 @@ class BaselineBehaviorAnalyzer(BehaviorAnalyzer):
                 continue
             for t in tools:
                 if isinstance(t, str) and t:
-                    tool_days.setdefault(t.lower(), set()).add(_day(s.started_at))
+                    tool_days.setdefault(t.lower(), set()).add(_day(s.day_key()))
 
         outcomes = self._daily_outcomes(sessions, {key for _, key, _ in _INTERVENTION_PAIRS})
 

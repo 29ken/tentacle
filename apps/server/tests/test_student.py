@@ -705,6 +705,84 @@ def test_a_back_dated_session_does_not_reset_the_streak():
     assert stats.total_minutes == 70.0
 
 
+def test_the_streak_counts_the_students_days_not_utcs():
+    """The stamp is normalised to UTC and the client stamps the moment it posts,
+    so the fold's days were UTC's. Practising Monday 08:50 and Tuesday 09:10 in
+    Seoul (UTC+9) is Sunday 23:50Z and Tuesday 00:10Z — a UTC gap of two, and
+    the streak reset to 1 while Home showed two days. One evening in Los Angeles
+    (UTC-7) at 16:00 and 17:30 straddles 00:00Z and counted as two streak days.
+    The client sends the day on its own clock; the fold counts that."""
+    upd = BaselineUpdater()
+
+    # Seoul: two consecutive local days across a UTC gap of two.
+    model = StudentModel(user_id=1)
+    seoul = (("2026-07-05T23:50:00.000Z", "2026-07-06"),   # Mon 08:50 KST
+             ("2026-07-07T00:10:00.000Z", "2026-07-07"))   # Tue 09:10 KST
+    for i, (stamp, day) in enumerate(seoul):
+        ses = PracticeSession(id=f"kr{i}", user_id=1, duration_minutes=20.0,
+                              started_at=stamp, local_day=day)
+        model.stats = upd.update(model, ses).stats
+    assert model.stats.current_streak_days == 2, "a UTC day gap broke a real streak"
+    assert model.stats.last_session_day == "2026-07-07"
+
+    # Los Angeles: one local evening across UTC midnight is ONE day.
+    model = StudentModel(user_id=2)
+    la = (("2026-07-06T23:00:00.000Z", "2026-07-06"),      # 16:00 PDT
+          ("2026-07-07T00:30:00.000Z", "2026-07-06"))      # 17:30 PDT, same evening
+    for i, (stamp, day) in enumerate(la):
+        ses = PracticeSession(id=f"la{i}", user_id=2, duration_minutes=20.0,
+                              started_at=stamp, local_day=day)
+        model.stats = upd.update(model, ses).stats
+    assert model.stats.current_streak_days == 1, "one evening counted as two streak days"
+    # The next local day still advances it.
+    model.stats = upd.update(model, PracticeSession(
+        id="la2", user_id=2, duration_minutes=20.0,
+        started_at="2026-07-08T02:00:00.000Z", local_day="2026-07-07")).stats
+    assert model.stats.current_streak_days == 2
+
+
+def test_a_session_without_a_local_day_still_folds_on_the_stamps_day():
+    """Older clients and the rows already in the log have no local day; the fold
+    keeps the day it always had for them, and a mix of the two kinds joins up
+    where their days agree rather than restarting the count."""
+    upd = BaselineUpdater()
+    model = StudentModel(user_id=1)
+    old = PracticeSession(id="s1", user_id=1, duration_minutes=20.0,
+                          started_at="2026-07-01T10:00:00.000Z")
+    model.stats = upd.update(model, old).stats
+    assert model.stats.last_session_day == "2026-07-01"
+    new = PracticeSession(id="s2", user_id=1, duration_minutes=20.0,
+                          started_at="2026-07-01T23:30:00.000Z", local_day="2026-07-02")
+    model.stats = upd.update(model, new).stats
+    assert model.stats.current_streak_days == 2
+
+
+def test_a_local_day_ahead_of_utc_is_not_a_future_watermark():
+    """East of the date line the student's day is UTC's tomorrow every morning.
+    The guard that drops a wrong-clock watermark must not drop that — it used to
+    drop anything past UTC's today, which would reset the streak on every session
+    for anyone whose day starts fourteen hours before Greenwich's."""
+    upd = BaselineUpdater()
+    model = StudentModel(user_id=1)
+    now = datetime.now(timezone.utc)
+    # 10:30Z today is 00:30 tomorrow in Kiribati (UTC+14).
+    stamp = now.replace(hour=10, minute=30).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    tomorrow = (now + timedelta(days=1)).strftime("%Y-%m-%d")
+    yesterday_local = now.strftime("%Y-%m-%d")   # their yesterday is UTC's today
+    model.stats = upd.update(model, PracticeSession(
+        id="s1", user_id=1, duration_minutes=10.0,
+        started_at=(now - timedelta(days=1)).strftime("%Y-%m-%dT10:30:00.000Z"),
+        local_day=yesterday_local)).stats
+    model.stats = upd.update(model, PracticeSession(
+        id="s2", user_id=1, duration_minutes=10.0, started_at=stamp, local_day=tomorrow)).stats
+    assert model.stats.current_streak_days == 2
+    # A third session the same local day: the watermark (UTC's tomorrow) stands.
+    model.stats = upd.update(model, PracticeSession(
+        id="s3", user_id=1, duration_minutes=10.0, started_at=stamp, local_day=tomorrow)).stats
+    assert model.stats.current_streak_days == 2
+    assert model.stats.last_session_day == tomorrow
+
+
 def test_a_real_missed_day_still_breaks_the_streak():
     """The guard above must not swallow the genuine case."""
     upd = BaselineUpdater()
@@ -718,6 +796,51 @@ def test_a_real_missed_day_still_breaks_the_streak():
     gap = PracticeSession(id="s3", user_id=1, duration_minutes=20.0, source="karaoke",
                           started_at="2026-07-05T10:00:00.000Z")
     assert upd.update(model, gap).stats.current_streak_days == 1
+
+
+def test_the_local_day_rides_through_the_api(client):
+    """The whole path: the client's day is accepted at the boundary, stored on the
+    session, and the streak the Account tab reads is folded on it."""
+    from app.student import store
+
+    auth = register(client, "seoul")
+    for stamp, day in (("2026-07-05T23:50:00.000Z", "2026-07-06"),
+                       ("2026-07-07T00:10:00.000Z", "2026-07-07")):
+        r = client.post("/student/sessions", headers=auth, json={
+            "started_at": stamp, "local_day": day, "duration_minutes": 20, "source": "studio",
+        })
+        assert r.status_code == 201, r.text
+    stats = client.get("/student/model", headers=auth).json()["stats"]
+    assert stats["current_streak_days"] == 2
+    assert stats["last_session_day"] == "2026-07-07"
+    conn = store.connect()
+    try:
+        uid = conn.execute("SELECT user_id FROM student_sessions LIMIT 1").fetchone()[0]
+        days = sorted(s.local_day for s in store.list_sessions(conn, uid))
+    finally:
+        conn.close()
+    assert days == ["2026-07-06", "2026-07-07"]
+    # ...and a replay folds the same days again.
+    r = client.post("/student/rebuild", headers=auth)
+    assert r.status_code == 202, r.text
+    _poll_rebuild(client, r.json()["job_id"], auth)
+    assert client.get("/student/model", headers=auth).json()["stats"]["current_streak_days"] == 2
+
+
+def test_a_local_day_the_stamp_cannot_fall_on_is_refused(client):
+    """Stored verbatim and read by every later fold, like the stamp — so a day no
+    clock on Earth puts that stamp on is a client bug to refuse, not a streak to
+    write down. One day either side is honest (UTC-12 to UTC+14)."""
+    auth = register(client, "skewed")
+    body = {"started_at": "2026-07-05T23:50:00.000Z", "duration_minutes": 20}
+    for bad in ("2026-07-08", "2026-07-03", "2026-13-45", "yesterday"):
+        r = client.post("/student/sessions", headers=auth, json=body | {"local_day": bad})
+        assert r.status_code == 422, (bad, r.text)
+    for fine in ("2026-07-04", "2026-07-05", "2026-07-06"):
+        r = client.post("/student/sessions", headers=auth, json=body | {"local_day": fine})
+        assert r.status_code == 201, (fine, r.text)
+    # No day at all is an older client, and still lands.
+    assert client.post("/student/sessions", headers=auth, json=body).status_code == 201
 
 
 def test_a_future_started_at_is_refused_at_the_door():
