@@ -26,7 +26,7 @@ import { readFileBytes } from "../../state/fileBytes.ts";
 
 interface DocScanNative {
   isAvailable(): Promise<{ available?: boolean }>;
-  scan(): Promise<{ status?: string; pages?: string[]; message?: string }>;
+  scan(): Promise<{ status?: string; pages?: string[]; captured?: number; message?: string }>;
 }
 
 const DocScan = registerPlugin<DocScanNative>("DocScan");
@@ -45,10 +45,11 @@ export async function docScanAvailable(): Promise<boolean> {
 
 export type DocScanResult =
   /**
-   * `captured` is how many pages the native side handed over, which is NOT always
-   * `pages.length`: a page whose bytes cannot be read back is dropped here. The caller has
-   * to be told, because nothing else can tell — the scan is not persisted until Save and
-   * the user has usually put the book away by then. See the read loop below.
+   * `captured` is how many pages the user shot, which is NOT always `pages.length`: a
+   * page whose bytes cannot be read back is dropped here, and a page the native side
+   * could not encode or write never even reached us. The caller has to be told, because
+   * nothing else can tell — the scan is not persisted until Save and the user has usually
+   * put the book away by then. See the read loop below.
    */
   | { status: "done"; pages: Uint8Array<ArrayBuffer>[]; captured: number }
   | { status: "cancelled" }
@@ -83,7 +84,10 @@ export async function presentDocScan(): Promise<DocScanResult> {
       void Filesystem.deleteFile({ path }).catch(() => {});
     }
   }
-  return pages.length > 0
-    ? { status: "done", pages, captured: res.pages.length }
-    : { status: "error" };
+  // The native side counts what VisionKit handed it, before any page could be lost to a
+  // JPEG that would not encode or a tmp write on a full disk; the paths array is what
+  // survived that. Baselining on the paths would hide every native loss, so the shot count
+  // is preferred and the path count is only the fallback for a shell that predates it.
+  const captured = Math.max(res.captured ?? 0, res.pages.length);
+  return pages.length > 0 ? { status: "done", pages, captured } : { status: "error" };
 }

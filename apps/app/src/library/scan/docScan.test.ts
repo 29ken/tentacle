@@ -57,6 +57,21 @@ describe("a page whose bytes cannot be read back", () => {
     expect(fs.deleteFile.mock.calls.map(([opts]) => opts.path)).toEqual(["/tmp/1"]);
   });
 
+  it("counts a page the native side lost before it could be written", async () => {
+    // VisionKit shot three pages; one never reached the tmp dir (a JPEG that would not
+    // encode, or a full disk mid-scan). The two that did read back fine — so the path count
+    // alone would say "2 of 2" and the gap would surface later, on the stand.
+    native.scan.mockResolvedValue({ status: "done", pages: ["/tmp/1", "/tmp/2"], captured: 3 });
+    files.readFileBytes.mockImplementation(async () => jpeg(1));
+
+    const res = await presentDocScan();
+
+    expect(res.status).toBe("done");
+    if (res.status !== "done") return;
+    expect(res.pages).toHaveLength(2);
+    expect(res.captured).toBe(3);
+  });
+
   it("still reports every page of a scan that read back cleanly", async () => {
     native.scan.mockResolvedValue({ status: "done", pages: ["/tmp/1", "/tmp/2"] });
     files.readFileBytes.mockImplementation(async () => jpeg(1));
