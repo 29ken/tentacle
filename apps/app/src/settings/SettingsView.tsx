@@ -27,6 +27,7 @@ import {
 import { useStringAge } from "../state/useStringAge.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
 import { isoDay, stringStatus, STRING_INTERVAL_CHOICES } from "./stringAge.ts";
+import { GLIMMER_PRESETS } from "./glimmerPresets.ts";
 import { Select } from "../ui/Select.tsx";
 import { shareOrSaveFile } from "../ui/share.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
@@ -996,8 +997,9 @@ function TestingSection() {
               />
             </div>
             <div className="row" style={{ gap: 8 }}>
-              {/* nothing, one draw, a ten, the whole collection */}
-              {[0, 130, 650, 5070].map((n) => (
+              {/* nothing, one draw, the bundle of five, forty draws — read from
+                  the purse's own prices, so a repricing never strands the dial */}
+              {GLIMMER_PRESETS.map((n) => (
                 <button key={n} className="tonal" onClick={() => setPreview({ glimmers: n })} style={{ flex: 1 }}>
                   {n}
                 </button>
