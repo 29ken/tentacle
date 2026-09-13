@@ -421,8 +421,24 @@ it can actually decide:
         parameters, and `GET /v1/health` still 200 once the service takes the revision.
       - **STACK `tentacle-db`:** exports its security-group id as
         `tentacle-db-DbSecurityGroupId`. Deploy this BEFORE any ecs deploy that leaves
-        `DbSecurityGroupId` empty. Output-only; nothing about the database changes.
-        **Verify:** `aws cloudformation list-exports` includes that name.
+        `DbSecurityGroupId` empty. The export itself is output-only — but the same
+        template file also carries the `PubliclyAccessible` parameter (the
+        "needs a decision first" item below), whose default is **false**, and a
+        deploy with no override applies a new parameter's default. So this update is
+        NOT inert: run as written it flips the instance private and takes away the desk
+        `psql` that the migrations, the role cut-over and every verify probe in this
+        file rely on. Decide that item first, then deploy the two together, naming the
+        value either way:
+
+        ```bash
+        aws cloudformation deploy --template-file infra/aws/db.yaml --stack-name tentacle-db \
+          --parameter-overrides PubliclyAccessible=true    # or false, once a bastion/SSM path exists
+        ```
+
+        If desk access is going away, run the migrations (0009–0015) and the role
+        cut-over before this deploy, not after. **Verify:** `aws cloudformation
+        list-exports` includes that name, and `aws rds describe-db-instances` shows the
+        `PubliclyAccessible` you chose.
       - **STACK `tentacle-ecr`:** the lifecycle rule kept the last 2 images, which
         expired the commit-sha tag `deploy.sh` pushes after two further deploys —
         leaving the rollback it exists for good for about a day. Two rules now: untagged
@@ -512,6 +528,8 @@ it can actually decide:
         committed in the repo, so an ISP lease renewal hands a stranger a path to the
         production database. Deploy with `PubliclyAccessible=true` if desk access
         must continue for now; otherwise reach it via a bastion or SSM port-forward.
+        This is the same template as the `tentacle-db` export item above — one deploy
+        does both, so the choice has to be made before that one is run.
         **Verify:** `aws rds describe-db-instances` shows `PubliclyAccessible: false`,
         and the API still answers `/v1/health`.
 

@@ -140,6 +140,38 @@ def test_pending_deploys_never_states_a_count_the_checkboxes_contradict():
         )
 
 
+def _queue_bullets(doc: str) -> list[str]:
+    """Each `- ` bullet of PENDING_DEPLOYS.md with its continuation lines, at any indent."""
+    bullets: list[str] = []
+    for line in doc.splitlines():
+        if re.match(r"\s*- ", line):
+            bullets.append(line)
+        elif bullets and line.strip():
+            bullets[-1] += "\n" + line
+    return bullets
+
+
+def test_every_tentacle_db_stack_bullet_names_the_public_access_it_applies():
+    """One bullet called the tentacle-db update "output-only; nothing about the database
+    changes" while the same template had grown a PubliclyAccessible parameter defaulting
+    to false — and `aws cloudformation deploy` applies a new parameter's default. Run as
+    written, the "inert" step flipped the instance private and took away the desk psql
+    every other item in the queue is carried out with. As long as the template carries
+    that parameter, a bullet telling someone to deploy it has to name the value."""
+    param = re.search(r"PubliclyAccessible:\s*\n\s*Type: String\s*\n\s*Default: '(\w+)'",
+                      read("infra/aws/db.yaml"))
+    assert param, "db.yaml no longer parameterises PubliclyAccessible — retire this test"
+    bullets = [b for b in _queue_bullets(read("apps/server/PENDING_DEPLOYS.md"))
+               if "STACK `tentacle-db`" in b]
+    assert bullets, "no queue bullet deploys tentacle-db any more — retire this test"
+    for bullet in bullets:
+        assert "PubliclyAccessible=" in bullet, (
+            "a tentacle-db stack bullet does not say what PubliclyAccessible it applies:\n"
+            + bullet
+        )
+        assert "nothing about the database changes" not in bullet.lower()
+
+
 def test_pending_deploys_keeps_every_open_item_above_the_shipped_header():
     """The Shipped header says "nothing to do" and the deployer works top to bottom, so
     it is where they stop reading. New entries are appended at PR time, and the natural
