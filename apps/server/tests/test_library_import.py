@@ -366,3 +366,172 @@ def test_a_duplicate_import_does_not_pay_for_a_second_parse(client, monkeypatch)
     assert second.status_code == 200, second.text
     assert second.json()["ext_id"] == first.json()["ext_id"]
     assert parses["n"] == 1, "a duplicate import parsed the score again"
+
+
+def test_only_one_difficulty_parse_runs_at_a_time(monkeypatch):
+    """`_too_big_to_score` bounds what one import may cost; nothing bounded how many
+    were paying it at once. The route runs on the forty-wide request pool and the
+    parse is outside the bounded analysis pool, so twenty distinct uploads in parallel
+    were twenty music21 parses at up to 160 MB each on a task with 2 GB. The pass is
+    best-effort by design, so an import that cannot get the slot is filed unrated."""
+    import threading
+
+    from app.library import api, difficulty
+
+    monkeypatch.setattr(api, "DIFFICULTY_WAIT_S", 0.2)
+    entered = threading.Event()
+    release = threading.Event()
+    parses = {"n": 0}
+
+    def slow_parse(xml):
+        parses["n"] += 1
+        entered.set()
+        release.wait(5)
+        return None
+
+    monkeypatch.setattr(difficulty, "analyze_musicxml", slow_parse)
+
+    first = threading.Thread(target=api._score_import, args=(XML,))
+    first.start()
+    assert entered.wait(5)
+    # The slot is taken: a second import waits its turn, and past the wait gives up
+    # rather than starting a second parse beside the first.
+    assert api._score_import(XML) is None
+    assert parses["n"] == 1
+    release.set()
+    first.join(5)
+    # …and once the slot is free, the next import is scored again.
+    release.set()
+    api._score_import(XML)
+    assert parses["n"] == 2
+
+
+def test_two_imports_at_once_cannot_both_pass_the_same_quota_check(client, monkeypatch):
+    """The count is read before the row is written, and a concurrent import's row is
+    invisible until it commits — so with room for one more, two simultaneous imports
+    of different files both read the same pre-write count and both landed. The ids
+    are random, so nothing else makes them collide."""
+    import threading
+    import time
+
+    auth = register(client)
+    monkeypatch.setattr(userdb, "MAX_SCORES_PER_USER", 1)
+    real_usage = userdb.usage
+
+    def lingering_usage(conn, user_id):
+        out = real_usage(conn, user_id)
+        time.sleep(0.4)  # widen the window between reading the count and writing the row
+        return out
+
+    monkeypatch.setattr(userdb, "usage", lingering_usage)
+
+    codes: list[int] = []
+    lock = threading.Lock()
+
+    def upload(name: str) -> None:
+        r = _upload(client, auth, data=XML.replace("Sonata in G", name).encode())
+        with lock:
+            codes.append(r.status_code)
+
+    threads = [threading.Thread(target=upload, args=(n,)) for n in ("Piece A", "Piece B")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+    assert sorted(codes) == [200, 413], codes
+    assert len(client.get("/library/imports", headers=auth).json()) == 1
+
+
+def test_one_account_has_an_import_budget(client, monkeypatch):
+    """Imports are authenticated, so the per-IP brake on the anonymous reads does not
+    apply, and one account could keep the request pool busy on its own. Its own
+    budget, not the classroom's."""
+    from app import ratelimit
+    from app.library import api
+
+    monkeypatch.setattr(api, "IMPORT_BURST_PER_MIN", 2)
+    ratelimit.reset()
+    auth = register(client)
+    assert _upload(client, auth, data=XML.replace("Sonata in G", "One").encode()).status_code == 200
+    assert _upload(client, auth, data=XML.replace("Sonata in G", "Two").encode()).status_code == 200
+    third = _upload(client, auth, data=XML.replace("Sonata in G", "Three").encode())
+    assert third.status_code == 429, third.text
+    # Another account is unaffected: the budget is per person.
+    bob = register(client, "bob")
+    assert _upload(client, bob).status_code == 200
+    ratelimit.reset()
+
+
+def test_an_imported_scores_notes_are_parsed_once_not_once_per_open(client, monkeypatch):
+    """The pipeline memo is keyed on the path and the temp path is unique per request,
+    so every open of an imported piece was a full music21 parse under the global lock
+    — a class of thirty opening the piece their teacher assigned was thirty parses,
+    each also flushing the pipeline's memo for everyone."""
+    from app.library import api
+
+    auth = register(client)
+    ext_id = _upload(client, auth).json()["ext_id"]
+
+    parses = {"n": 0}
+    real = api._timeline
+
+    def counted(path, part, ornaments):
+        parses["n"] += 1
+        return real(path, part, ornaments)
+
+    monkeypatch.setattr(api, "_timeline", counted)
+    monkeypatch.setattr(api, "_import_timelines", type(api._import_timelines)())
+
+    first = client.get(f"/library/user/{ext_id}/notes")
+    assert first.status_code == 200, first.text
+    for _ in range(3):
+        again = client.get(f"/library/user/{ext_id}/notes")
+        assert again.status_code == 200
+        assert again.json() == first.json()
+    assert parses["n"] == 1, "an imported score was parsed again for the same document"
+    # A different reading of the same document is its own entry.
+    assert client.get(f"/library/user/{ext_id}/notes?ornaments=true").status_code == 200
+    assert parses["n"] == 2
+
+
+def test_an_account_awaiting_consent_can_still_delete_its_import(client):
+    """A DELETE collects nothing; gating it on consent-to-collect left an account that
+    had imported before the gate existed unable to remove the score short of erasing
+    the whole account. The row is put there directly, the way it got there then."""
+    r = client.post(
+        "/community/register",
+        json={
+            "username": "kiddo",
+            "email": "kiddo@example.com",
+            "password": GOOD_PW,
+            "birth_year": 2019,  # under-13 -> consent pending
+            "accepted_terms": True,
+        },
+    )
+    assert r.status_code == 200, r.text
+    v = client.post("/community/verify-email", json={"username": "kiddo", "code": r.json()["dev_code"]})
+    auth = {"Authorization": f"Bearer {v.json()['token']}"}
+    assert _upload(client, auth).status_code == 403  # collection stays gated
+
+    from contextlib import closing
+
+    from app.community import db as cdb
+
+    with closing(cdb.connect()) as cconn:
+        uid = int(cconn.execute("SELECT id FROM users WHERE username = 'kiddo'").fetchone()["id"])
+    ext_id = userdb.new_ext_id()
+    conn = userdb.connect()
+    try:
+        conn.execute(
+            "INSERT INTO user_scores (ext_id, user_id, title, xml, bytes, content_sha256) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (ext_id, uid, "Sonata in G", XML, len(XML), userdb.content_hash(XML)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    r = client.delete(f"/library/imports/{ext_id}", headers=auth)
+    assert r.status_code == 200, r.text
+    assert client.get(f"/library/user/{ext_id}").status_code == 404

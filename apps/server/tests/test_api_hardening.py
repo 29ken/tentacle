@@ -243,6 +243,20 @@ def test_library_reads_are_rate_limited(monkeypatch):
         # Every unauthenticated CPU-bound route in the router shares the budget.
         assert client.get("/library/pdmx/x/notes").status_code == 429
         assert client.get("/library/pdmx/x/musicxml").status_code == 429
+        # …including the two lookups on unindexed FTS columns, each a scan of the whole
+        # catalog per miss, which sat outside it.
+        assert client.get("/library/pdmx/x").status_code == 429
+        assert client.get("/library/work-movements", params={"work_uid": "x"}).status_code == 429
+
+
+def test_a_search_page_past_the_ceiling_is_a_422_not_a_500():
+    """The page becomes a SQLite OFFSET; past 2**63 the binding itself raised, and an
+    unauthenticated request was a 500 with a traceback every time. The community lists
+    cap the page; search did not."""
+    ratelimit.reset()
+    with _client() as client:
+        assert client.get("/library/search", params={"q": "b", "page": 10**20}).status_code == 422
+        assert client.get("/library/search", params={"q": "b", "page": lib_api.MAX_PAGE}).status_code == 200
 
 
 def test_library_budget_windows_are_independently_disabled(monkeypatch):

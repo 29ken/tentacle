@@ -10,13 +10,15 @@ import asyncio
 import os
 import re
 import tempfile
+import threading
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -31,13 +33,18 @@ from ..scoring.score_pipeline import (
     solo_part_index,
 )
 from .. import db_pg, ratelimit, scorefile
-# Reads stay on `current_user`; every WRITE below is on `classroom_user`. A library
-# is a child's own sheet music, scans and annotations — the medium their class
-# work arrives in and is done on — so it is gated the way the student model is:
-# a parent's consent OR a school's (COPPA 312.5(c)). Nothing here is published;
-# the social surfaces keep the stricter `consented_user`. Before this, these
-# writes had no consent gate at all and an under-13 awaiting a parent was
+# Reads stay on `current_user`; every write that STORES something is on
+# `classroom_user`. A library is a child's own sheet music, scans and annotations —
+# the medium their class work arrives in and is done on — so it is gated the way the
+# student model is: a parent's consent OR a school's (COPPA 312.5(c)). Nothing here
+# is published; the social surfaces keep the stricter `consented_user`. Before this,
+# these writes had no consent gate at all and an under-13 awaiting a parent was
 # uploading to the server on day one.
+#
+# The DELETEs stay on `current_user`, like every other withdrawal in the app. The
+# gate exists to stop COLLECTION, and a delete collects nothing — it is how an
+# account that uploaded before the gate existed (or a parent acting for one) takes
+# that data back out. Gated, the only way to remove it was to erase the account.
 from ..community.api import classroom_user, current_user  # community owns auth
 from . import catalog, difficulty, marksdb, scanstore, shelfdb, userdb
 from .convert import to_musicxml
@@ -54,6 +61,9 @@ _MUSICXML_MEDIA = "application/vnd.recordare.musicxml+xml"
 # stall OSMD rendering and aren't sensible play-along material. Direct get-by-id
 # still works. Override with TENTACLE_LIBRARY_MAX_NOTES.
 MAX_NOTES = int(os.environ.get("TENTACLE_LIBRARY_MAX_NOTES", "10000"))
+
+# Deepest page any list here will serve — the same figure the community lists use.
+MAX_PAGE = 10_000
 
 # --- Per-IP budget for the unauthenticated, CPU-bound routes --------------------
 # /search, /{source}/{id}/musicxml and /{source}/{id}/notes take no auth and do real
@@ -239,7 +249,11 @@ def search(
     q: str = Query(
         "", max_length=200, description="search text (title/composer/genre); empty = browse"
     ),
-    page: int = Query(1, ge=1),
+    # A ceiling, not just a floor: the page becomes a SQLite OFFSET, and past 2**63 the
+    # binding itself raises rather than the query answering empty — a 500 with a
+    # traceback per request on an unauthenticated route. The community lists cap at
+    # the same MAX_PAGE; nothing browses ten thousand pages deep.
+    page: int = Query(1, ge=1, le=MAX_PAGE),
     per_page: int = Query(20, ge=1, le=100),
     source: str | None = Query(None, description="restrict to one source; omit = all sources"),
     sort: str = Query(
@@ -328,12 +342,19 @@ class WorkMovementsResponse(BaseModel):
 
 
 @router.get("/work-movements", response_model=WorkMovementsResponse)
-def work_movements(work_uid: str = Query(..., description="uid shared by a work's movements")) -> WorkMovementsResponse:
+def work_movements(
+    request: Request,
+    work_uid: str = Query(..., max_length=200, description="uid shared by a work's movements"),
+) -> WorkMovementsResponse:
     """Every movement of a split multi-movement work, in performance order.
 
     The library list collapses a work's scattered movement rows into one card; the
     UI calls this to fill that card with the complete, ordered movement list.
+
+    Budgeted like the other anonymous reads: `work_uid` is looked up on an unindexed
+    FTS column, so every miss is a scan of the whole catalog.
     """
+    _check_library_budget(request)
     rows = catalog.movements_of_work(catalog.reader(), work_uid)
     return WorkMovementsResponse(work_uid=work_uid, movements=[_to_score(r) for r in rows])
 
@@ -369,6 +390,53 @@ def _too_big_to_score(xml: str) -> bool:
     return len(xml) > MAX_SCORE_XML_BYTES or xml.count("<note") > MAX_NOTES
 
 
+# --- One difficulty parse at a time --------------------------------------------------
+#
+# `_too_big_to_score` bounds what ONE import may cost, and nothing bounded how many were
+# paying it at once. The import route runs on the request threadpool — forty wide — and
+# the difficulty pass is a full music21 parse outside the bounded analysis pool, so
+# twenty distinct 4 MB uploads in parallel were twenty parses at up to 160 MB each on a
+# task with 2 GB: the API went down for everyone, from one consented account. The parse
+# is best-effort by design (difficulty is nullable; the score is already stored), so an
+# import that cannot get a slot within the wait is simply filed unrated, exactly as an
+# oversized one is, rather than queued or refused.
+DIFFICULTY_WORKERS = int(os.environ.get("TENTACLE_IMPORT_SCORE_WORKERS", "1"))
+DIFFICULTY_WAIT_S = float(os.environ.get("TENTACLE_IMPORT_SCORE_WAIT_S", "15"))
+_difficulty_slots = threading.BoundedSemaphore(max(1, DIFFICULTY_WORKERS))
+
+# And a per-ACCOUNT brake on the route itself. The per-IP budget guards the anonymous
+# reads; an import is authenticated, and one account's flood should cost that account,
+# not the classroom behind the same NAT. Sized for a person, not a script: nobody
+# imports a score a second.
+IMPORT_BURST_PER_MIN = int(os.environ.get("TENTACLE_IMPORT_BURST_PER_MIN", "20"))
+IMPORT_MAX_PER_HOUR = int(os.environ.get("TENTACLE_IMPORT_MAX_PER_HOUR", "200"))
+_IMPORT_BUSY = "Too many imports at once — try again in a moment."
+
+
+def _check_import_budget(user_id: int) -> None:
+    windows = (
+        (f"library-import-burst:{user_id}", IMPORT_BURST_PER_MIN, _BURST_WINDOW_S),
+        (f"library-import-hour:{user_id}", IMPORT_MAX_PER_HOUR, _HOUR_WINDOW_S),
+    )
+    live = [w for w in windows if w[1] > 0]
+    for key, max_hits, window_s in live:
+        ratelimit.check(key, max_hits, window_s, _IMPORT_BUSY)
+    for key, _max_hits, window_s in live:
+        ratelimit.record(key, window_s)
+
+
+def _score_import(xml: str) -> difficulty.DifficultyResult | None:
+    """The difficulty pass, if it is affordable right now — see _difficulty_slots."""
+    if _too_big_to_score(xml):
+        return None
+    if not _difficulty_slots.acquire(timeout=DIFFICULTY_WAIT_S):
+        return None
+    try:
+        return difficulty.analyze_musicxml(xml)
+    finally:
+        _difficulty_slots.release()
+
+
 def _title_from_xml(xml: str) -> str:
     """The score's own title, without paying for a full music21 parse.
 
@@ -397,6 +465,7 @@ def import_score(
     if not userdb.configured():
         raise HTTPException(503, "score import isn't available on this server")
 
+    _check_import_budget(int(user["id"]))
     data = scorefile.read_upload(score, scorefile.MAX_SCORE_MB, "score")
     if not data:
         raise HTTPException(400, "empty score upload")
@@ -406,6 +475,12 @@ def import_score(
 
     conn = userdb.connect()
     try:
+        # Order this account's imports against each other before reading the total —
+        # see _IMPORT_QUOTA_LOCK. The ids are random, so nothing else makes two
+        # simultaneous imports of different files collide.
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(?::int, ?::int)", (_IMPORT_QUOTA_LOCK, int(user["id"]))
+        )
         n, used = userdb.usage(conn, int(user["id"]))
         if userdb.MAX_SCORES_PER_USER and n >= userdb.MAX_SCORES_PER_USER:
             raise HTTPException(
@@ -467,7 +542,7 @@ def import_score(
     if already_had_it:
         return _to_score(user_provider_row(row))
     try:
-        res = None if _too_big_to_score(xml) else difficulty.analyze_musicxml(xml)
+        res = _score_import(xml)
         if res:
             dconn = catalog.connect()
             try:
@@ -498,7 +573,7 @@ def list_imports(user=Depends(current_user)) -> list[LibraryScore]:
 
 
 @router.delete("/imports/{ext_id}")
-def delete_import(ext_id: str, user=Depends(classroom_user)) -> dict:
+def delete_import(ext_id: str, user=Depends(current_user)) -> dict:
     """Delete one of your own imports. Scoped by user_id in the WHERE clause, so
     knowing someone else's id doesn't let you delete their score — only read it."""
     if not userdb.configured():
@@ -526,6 +601,11 @@ def delete_import(ext_id: str, user=Depends(classroom_user)) -> dict:
 # and by close() handing the connection back.
 _SCAN_QUOTA_LOCK = 0x5CA45CA4
 _MARK_QUOTA_LOCK = 0x4D41524B
+# The third quota of the same shape: user_scores has a unique index only on the content
+# hash, so DIFFERENT files never collide, and forty imports at once all read the same
+# pre-write count. Defined down here beside the other two so the family stays in one
+# place, though import_score above is the route that takes it.
+_IMPORT_QUOTA_LOCK = 0x494D5054
 
 
 # --- annotation sync -------------------------------------------------------------
@@ -729,7 +809,7 @@ def put_marks(body: MarkDocIn, user=Depends(classroom_user)) -> MarkDocOut:
 
 
 @router.delete("/marks/doc")
-def delete_marks(score_id: str = Query(...), user=Depends(classroom_user)) -> dict:
+def delete_marks(score_id: str = Query(...), user=Depends(current_user)) -> dict:
     """Drop this account's marks for one score. Scoped by user_id in the WHERE."""
     sid = _clean_score_id(score_id)
     if not marksdb.configured():
@@ -922,6 +1002,18 @@ MAX_CONCURRENT_SCANS = int(os.environ.get("TENTACLE_MAX_SCAN_CONCURRENT", "3"))
 SCAN_QUEUE_WAIT_S = float(os.environ.get("TENTACLE_SCAN_QUEUE_WAIT_S", "20"))
 _scan_slots = asyncio.Semaphore(max(1, MAX_CONCURRENT_SCANS))
 
+# A slot is held for as long as the body takes to arrive, and the sender decides that.
+# Three connections trickling a byte every half-minute would hold every slot for ever
+# and turn every other student's restore into a 429 — a whole-school outage of scan
+# sync from one phone, at no memory cost to the sender. So the read has a deadline,
+# sized for the largest scan on a slow uplink (100 MB at ~1 MB/s), and one account may
+# hold only so many slots at once — two, because a phone and an iPad on the same
+# account do restore together — so the honest burst (thirty devices, one upload each)
+# still drains while a single account cannot take the whole queue for itself.
+SCAN_READ_S = float(os.environ.get("TENTACLE_SCAN_READ_S", "180"))
+MAX_SCANS_IN_FLIGHT_PER_ACCOUNT = int(os.environ.get("TENTACLE_MAX_SCAN_CONCURRENT_PER_ACCOUNT", "2"))
+_scans_in_flight: dict[int, int] = {}
+
 
 async def _read_capped(request: Request, cap: int) -> bytearray:
     """Read the request body, refusing anything over `cap` WITHOUT buffering it all.
@@ -957,7 +1049,22 @@ async def put_scan(scan_id: str, request: Request, user=Depends(classroom_user))
     sid = _clean_scan_id(scan_id)
     if not scanstore.configured():
         raise HTTPException(503, "scan sync isn't available on this server")
+    uid = int(user["id"])
 
+    # One account's share of the slots, counted on the event loop (no lock needed) and
+    # given back in the same finally as the slot — see MAX_SCANS_IN_FLIGHT_PER_ACCOUNT.
+    if _scans_in_flight.get(uid, 0) >= max(1, MAX_SCANS_IN_FLIGHT_PER_ACCOUNT):
+        raise HTTPException(429, "too many scans uploading from this account at once — please try again shortly")
+    _scans_in_flight[uid] = _scans_in_flight.get(uid, 0) + 1
+    try:
+        return await _put_scan_body(request, uid, sid)
+    finally:
+        _scans_in_flight[uid] -= 1
+        if _scans_in_flight[uid] <= 0:
+            del _scans_in_flight[uid]
+
+
+async def _put_scan_body(request: Request, uid: int, sid: str) -> dict:
     # Claim a slot BEFORE the body is read — see _scan_slots. That ordering is the whole
     # point: a slot taken after the read would bound the uploads but not the memory.
     try:
@@ -965,7 +1072,11 @@ async def put_scan(scan_id: str, request: Request, user=Depends(classroom_user))
     except asyncio.TimeoutError:
         raise HTTPException(429, "too many scans uploading right now — please try again shortly")
     try:
-        data = await _read_capped(request, scanstore.MAX_SCAN_BYTES)
+        try:
+            async with asyncio.timeout(SCAN_READ_S):
+                data = await _read_capped(request, scanstore.MAX_SCAN_BYTES)
+        except TimeoutError:
+            raise HTTPException(408, "that scan took too long to upload — check the connection and try again")
         if not data:
             raise HTTPException(400, "no bytes")
         # A PDF and nothing else. The reader on the other device will try to parse whatever
@@ -973,7 +1084,6 @@ async def put_scan(scan_id: str, request: Request, user=Depends(classroom_user))
         if not data.startswith(b"%PDF"):
             raise HTTPException(400, "that file is not a PDF")
 
-        uid = int(user["id"])
         size = len(data)
 
         def _store() -> None:
@@ -1067,20 +1177,37 @@ def get_scan(scan_id: str, user=Depends(current_user)) -> Response:
     if row is None:
         raise HTTPException(404, "not stored")
     try:
-        data = scanstore.get_object(row["storage_key"])
+        body = scanstore.open_object(row["storage_key"])
     except Exception as exc:  # noqa: BLE001 - any storage failure is the same 502 here
         raise HTTPException(502, "the stored scan could not be read") from exc
+
+    # STREAMED, never buffered. The upload side is bounded to a few in flight because
+    # each holds its whole body; the download side needs no such bound as long as it
+    # holds one chunk at a time, and it used to hold the whole file — read into one
+    # bytes object, kept for as long as the client took to receive it — so a dozen
+    # slow readers of one legitimately stored 100 MB scan were enough to take the task
+    # past its memory and the whole API down with it. A sync iterator is stepped on the
+    # threadpool by Starlette, so a slow reader holds neither a thread nor the loop.
+    def _chunks():
+        try:
+            yield from body.iter_chunks(scanstore.STREAM_CHUNK_BYTES)
+        finally:
+            body.close()
+
     # Content-addressed: the id IS the hash of these bytes, so the file behind it can
     # never change and the client may cache it for ever.
-    return Response(
-        content=data,
+    return StreamingResponse(
+        _chunks(),
         media_type="application/pdf",
-        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+        headers={
+            "Cache-Control": "private, max-age=31536000, immutable",
+            "Content-Length": str(int(row["bytes"])),
+        },
     )
 
 
 @router.delete("/scans/{scan_id}")
-def delete_scan(scan_id: str, user=Depends(classroom_user)) -> dict:
+def delete_scan(scan_id: str, user=Depends(current_user)) -> dict:
     """Drop this account's stored copy. The file on whichever device holds it is
     untouched — this only withdraws it from the account."""
     sid = _clean_scan_id(scan_id)
@@ -1104,7 +1231,11 @@ def delete_scan(scan_id: str, user=Depends(classroom_user)) -> dict:
 
 
 @router.get("/{source}/{ext_id}", response_model=LibraryScore)
-def get_score(source: str, ext_id: str) -> LibraryScore:
+def get_score(source: str, ext_id: str, request: Request) -> LibraryScore:
+    # Budgeted with its siblings: a uid lookup is a scan of the whole FTS table, and a
+    # random id per request defeats the row cache, so an anonymous loop over made-up
+    # ids was a full catalog scan per request with none of the brakes /search has.
+    _check_library_budget(request)
     provider = _provider_or_404(source)
     row = provider.get(f"{source}:{ext_id}")
     if row is None:
@@ -1174,6 +1305,21 @@ def get_notes(
     # practice-this-bar drill all read, so the whole import feature was unplayable
     # while /musicxml served the notation fine. The pipeline helpers take a path, so
     # materialise the body first, exactly as POST /score/notes does with an upload.
+    #
+    # ONCE PER DOCUMENT, not once per request. The pipeline's own memo is keyed on the
+    # path, and the temp path is unique per request, so it could never hit: every open
+    # of an imported piece was a full music21 parse under the global lock — a class of
+    # thirty opening the one piece their teacher assigned was thirty parses, each
+    # stalling every other /notes and /analyze on the task, and each flushing the
+    # pipeline memo for everyone. The result is plain data, so it is memoised here by
+    # the document's content hash instead; the parse and the flush happen only on a
+    # miss.
+    digest = getattr(provider, "content_hash", lambda _uid: None)(uid)
+    memo_key = (digest, part, ornaments) if digest else None
+    if memo_key is not None:
+        hit = _import_timeline(memo_key)
+        if hit is not None:
+            return hit
     try:
         xml = provider.musicxml(uid)
     except FileNotFoundError:
@@ -1182,13 +1328,41 @@ def get_notes(
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(xml)
     try:
-        return _timeline(tmp, part, ornaments)
+        out = _timeline(tmp, part, ornaments)
     finally:
         # The temp path is unique per request, so the parse memo can never be reused —
         # drop it rather than pinning a whole Score per import for the process's life.
         clear_parsed_score_cache()
         if os.path.exists(tmp):
             os.remove(tmp)
+    if memo_key is not None:
+        _remember_import_timeline(memo_key, out)
+    return out
+
+
+# The note timelines of imported scores, by content hash — see get_notes. Bounded and
+# small: a timeline is a list of dicts, tens of kilobytes for a real piece and a few
+# megabytes for the largest import the caps admit, and the working set is the handful
+# of pieces a class is on this week.
+_IMPORT_TIMELINE_MAX = int(os.environ.get("TENTACLE_IMPORT_TIMELINE_MEMO", "16"))
+_import_timelines: OrderedDict[tuple, dict] = OrderedDict()
+_import_timelines_lock = threading.Lock()
+
+
+def _import_timeline(key: tuple) -> dict | None:
+    with _import_timelines_lock:
+        hit = _import_timelines.get(key)
+        if hit is not None:
+            _import_timelines.move_to_end(key)
+        return hit
+
+
+def _remember_import_timeline(key: tuple, value: dict) -> None:
+    with _import_timelines_lock:
+        _import_timelines[key] = value
+        _import_timelines.move_to_end(key)
+        while len(_import_timelines) > max(1, _IMPORT_TIMELINE_MAX):
+            _import_timelines.popitem(last=False)
 
 
 def _timeline(path: str, part: int | None, ornaments: bool) -> dict:

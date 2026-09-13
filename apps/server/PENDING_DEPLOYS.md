@@ -74,6 +74,18 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Library hardening — IMAGE (branch `library`).** One difficulty parse at a time on
+      `/library/import` plus a per-account import budget and the missing quota lock; scans
+      streamed on GET, a 180 s read deadline and a per-account share of the PUT slots;
+      the three library DELETEs back on `current_user`; `/search` page ceiling; budget on
+      `GET /library/{source}/{id}` and `/work-movements`; `/notes` on an import memoised
+      by content hash. Env knobs (all optional): `TENTACLE_IMPORT_SCORE_WORKERS`,
+      `TENTACLE_IMPORT_SCORE_WAIT_S`, `TENTACLE_IMPORT_BURST_PER_MIN`,
+      `TENTACLE_IMPORT_MAX_PER_HOUR`, `TENTACLE_SCAN_READ_S`,
+      `TENTACLE_MAX_SCAN_CONCURRENT_PER_ACCOUNT`, `TENTACLE_IMPORT_TIMELINE_MEMO`.
+      **Verify:** `curl -sI -H 'Accept-Encoding: gzip' -H "Authorization: Bearer $T"
+      $API/v1/library/scans/<id>` shows `content-length` and NO `content-encoding`;
+      `curl -s "$API/v1/library/search?q=bach&page=100000000000000000000"` is a 422, not a 500.
 - [ ] **Funnel survives a view it does not own — IMAGE (branch `analytics`).** `REFRESH
       MATERIALIZED VIEW` refused for want of ownership (42501) now logs the repair (re-run
       `ops/app_role.sql`) and answers from the snapshot instead of 500ing;

@@ -436,7 +436,10 @@ def get(conn: sqlite3.Connection, uid: str) -> dict | None:
     key: tuple | None
     try:
         version = conn.execute("PRAGMA data_version").fetchone()[0]
-        key = (id(conn), version, conn.total_changes, uid)
+        # The same key the count cache uses, for the same reason — see _db_file. This
+        # cache feeds every provider's get() and musicxml_path(), so a recycled id here
+        # hands one catalog another's rel_path, not just its total.
+        key = (_db_file(conn), id(conn), version, conn.total_changes, uid)
     except sqlite3.Error:
         key = None
     if key is not None and key in _get_cache:
