@@ -46,6 +46,15 @@ def client(pg_db, monkeypatch):
         yield c
 
 
+def test_the_client_fixture_rides_on_pg_db(request, client):
+    """conftest.pg_db is what gives the pooled connections back before the schema
+    wipe and after the test. A fixture that re-did the wipe on its own dropped the
+    schema under live pooled connections — the deadlock race the wipe's retry
+    loop absorbs at up to ten seconds a collision — and held every pool the file
+    had touched open for the rest of the run."""
+    assert "pg_db" in request.fixturenames
+
+
 def register(client, username="misha", birth_year=1995):
     r = client.post(
         "/community/register",
