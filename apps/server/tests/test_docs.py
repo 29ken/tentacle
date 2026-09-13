@@ -277,6 +277,28 @@ def test_deploy_md_only_claims_an_ssm_path_the_task_definition_reads():
             )
 
 
+def test_the_cut_over_runbook_never_puts_the_app_password_in_statement_text():
+    """Step 2 used to be `CREATE ROLE tentacle_app LOGIN PASSWORD '$APP_PW'`. Postgres
+    logs the full text of any statement that errors, db.yaml exports that log to
+    CloudWatch with no retention, and a bare CREATE ROLE errors on its second run —
+    which the runbook's "every step is reversible" framing invites. The password the
+    whole exercise exists to protect was one retry away from a log group. The role is
+    created guarded and given a SCRAM verifier instead; a verifier in a log is not a
+    password. The block also mixes two working directories unless every path is
+    root-relative, and the ecs update is rejected until the stack has been told the
+    parameters it never had."""
+    doc = read("apps/server/DEPLOY.md")
+    block = doc.split("### Restricted database role", 1)[1].split("\n## ", 1)[0]
+    assert not re.search(r"PASSWORD\s+'\$", block), "a shell variable is spliced into PASSWORD"
+    assert not re.search(r"CREATE ROLE \w+ LOGIN PASSWORD", block)
+    assert "scram-sha-256" in block and "pg_roles" in block
+    assert "-f apps/server/ops/app_role.sql" in block, "the psql path must be root-relative"
+    assert not re.search(r"-f ops/app_role\.sql", block)
+    step4 = block.split("# 4.", 1)[1].split("# 5.", 1)[0]
+    for param in ("DatabaseUrlParameter=", "DbStackName=", "AnalyticsDbSecurityGroupId="):
+        assert param in step4, f"step 4 must name {param}"
+
+
 # ── Credential material ───────────────────────────────────────────────────────
 
 # One representative name per shape a runbook can put on disk. Both DEPLOY.md steps hand

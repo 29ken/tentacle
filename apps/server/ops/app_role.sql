@@ -1,9 +1,12 @@
 -- The API's own database role, so a compromised API is not the cluster's master.
 --
 -- Run as the MASTER user (`tentacle`), connected to the `tentacle` database, AFTER
--- creating the role (that one statement carries the password, so it is not in git):
+-- creating the role. That step carries the password, so it is not in this file — and
+-- it is done the way DEPLOY.md step 2 shows (a pg_roles-guarded CREATE, then a SCRAM
+-- verifier), not as `CREATE ROLE ... PASSWORD '<plaintext>'`: an erroring statement
+-- is logged in full, and the cluster log is exported to CloudWatch.
 --
---     CREATE ROLE tentacle_app LOGIN PASSWORD '<the value you put in SSM>';
+--     (DEPLOY.md, "Restricted database role", step 2)
 --     \i apps/server/ops/app_role.sql
 --
 -- Idempotent: every statement here can be re-run. The full cut-over — SSM parameter,

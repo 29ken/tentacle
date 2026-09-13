@@ -89,6 +89,14 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **Cut-over runbook: the app password no longer goes into SQL text, step 2 is
+      re-runnable, and step 4 names the parameters the stack has never had — NO DEPLOY
+      NEEDED, but read it before doing the cut-over.** `CREATE ROLE … PASSWORD '$APP_PW'`
+      errored on a second run and Postgres logs an erroring statement in full into the
+      CloudWatch export; the role is now created guarded and given a SCRAM verifier.
+      The block is run from the repo root, and step 4 passes `DbStackName` and
+      `AnalyticsDbSecurityGroupId` as the 2026-09-07 ecs entry below already requires.
+      **Verify:** nothing to run.
 - [x] **`app.migrate` runs its DDL as `tentacle_app` once that role exists — NO DEPLOY
       NEEDED, but it changes the cut-over's ordering rule.** A migration run as the
       master after the restricted-role cut-over used to leave a master-owned table the

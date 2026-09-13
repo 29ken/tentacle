@@ -261,8 +261,10 @@ is already wired — `DatabaseUrlParameter` in `infra/aws/ecs.yaml` names which 
 parameter carries the API's DSN, and both candidates are in the execution role's
 policy, so the cut-over and the rollback are each one parameter flip.
 
-The whole thing, in order. Every step is reversible until step 4, and step 4 is
-reversed by step 6.
+The whole thing, in order, **from the repository root** (the paths below are relative
+to it). Every step is reversible until step 4, and step 4 is reversed by step 6; every
+step can also be re-run, which matters because a failure in step 3 sends you back to
+step 2.
 
 ```bash
 # 1. A password for the role, into SSM. Never in git, never in a shell history file:
@@ -271,11 +273,28 @@ aws ssm put-parameter --name /tentacle/db-app-password --type SecureString \
   --value "$(openssl rand -base64 30)" --overwrite
 
 # 2. The role, created BY THE MASTER USER (that is what gives master ADMIN on it,
-#    which app_role.sql needs to hand the tables over), then the grants.
+#    which app_role.sql needs to hand the tables over), then the grants. The password
+#    never appears in SQL text: Postgres logs the full statement of anything that
+#    errors, the cluster's log is exported to CloudWatch (db.yaml), and a bare
+#    CREATE ROLE errors on the second run — so the role is created without a password
+#    and given a SCRAM verifier computed client-side (libpq, via psycopg). A verifier
+#    in a log is not a password; a plaintext one is.
 MASTER_DSN="$(aws ssm get-parameter --name /tentacle/database-url --with-decryption --query Parameter.Value --output text)"
 APP_PW="$(aws ssm get-parameter --name /tentacle/db-app-password --with-decryption --query Parameter.Value --output text)"
-psql "$MASTER_DSN" -v ON_ERROR_STOP=1 -c "CREATE ROLE tentacle_app LOGIN PASSWORD '$APP_PW'"
-psql "$MASTER_DSN" -v ON_ERROR_STOP=1 -f ops/app_role.sql
+APP_VERIFIER="$(apps/server/.venv/bin/python -c "
+import sys, psycopg
+with psycopg.connect(sys.argv[1]) as c:
+    print(c.pgconn.encrypt_password(sys.argv[2].encode(), b'tentacle_app', b'scram-sha-256').decode())
+" "$MASTER_DSN" "$APP_PW")"
+psql "$MASTER_DSN" -v ON_ERROR_STOP=1 -v verifier="$APP_VERIFIER" <<'SQL'
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tentacle_app') THEN
+    CREATE ROLE tentacle_app LOGIN;
+  END IF;
+END $$;
+ALTER ROLE tentacle_app PASSWORD :'verifier';
+SQL
+psql "$MASTER_DSN" -v ON_ERROR_STOP=1 -f apps/server/ops/app_role.sql
 
 # 3. The app's DSN: the master DSN with the user and password swapped. Check it
 #    connects and can see the tables BEFORE anything points at it.
@@ -288,9 +307,17 @@ psql "$APP_DSN" -Atc "select count(*) from users"          # a number, not an er
 aws ssm put-parameter --name /tentacle/app-database-url --type SecureString --value "$APP_DSN" --overwrite
 
 # 4. The flip. Same stack update as any other ecs.yaml change, one parameter different;
-#    the service rolls to a task reading the new DSN (~3 min).
+#    the service rolls to a task reading the new DSN (~3 min). The other two overrides
+#    are the values the stack has (or should have) today: `aws cloudformation deploy`
+#    sends UsePreviousValue for every parameter it is not given, and a parameter the
+#    stack has never carried has no previous value, so the change set is rejected
+#    outright if this is the first update since those parameters were added. Naming
+#    them is harmless once the stack has them — just keep them at their current
+#    values (AnalyticsDbSecurityGroupId stays '' while analytics rides the shared DSN).
 aws cloudformation deploy --stack-name tentacle-ecs --template-file infra/aws/ecs.yaml \
-  --capabilities CAPABILITY_NAMED_IAM --parameter-overrides DatabaseUrlParameter=/tentacle/app-database-url
+  --capabilities CAPABILITY_NAMED_IAM \
+  --parameter-overrides DatabaseUrlParameter=/tentacle/app-database-url \
+    DbStackName=tentacle-db AnalyticsDbSecurityGroupId=''
 
 # 5. Verify — the API is up AND it is the app role that is connected.
 curl -fsS https://api.jointentacle.com/v1/health
