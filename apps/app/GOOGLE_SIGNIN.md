@@ -81,6 +81,23 @@ Two OAuth client IDs are involved:
 You now have **two** ids ending in `.apps.googleusercontent.com`: an **iOS** one and a
 **Web** one, plus the iOS **reversed** id.
 
+**C) Android client — only if you ship the Android build**
+- Application type: **Android**
+- Name: "Tentacle Android"
+- **Package name:** `com.tentacle.app`
+- **SHA-1 certificate fingerprint:** of the signing key the build uses. For a debug
+  build: `keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey
+  -storepass android | grep SHA1`; for release, the same against your release keystore
+  (and the Play App Signing key's SHA-1 from the Play Console, if you use it). Add one
+  Android client per fingerprint.
+- Create. Nothing from this client goes in `.env`: Google matches the app by package
+  name + fingerprint, and the plugin's Android side signs in with the **Web** client id
+  (`VITE_GOOGLE_WEB_CLIENT_ID`) as the token audience. **On Android the Web id is
+  required** — the plugin rejects `initialize` without it, so the app refuses the tap
+  with a set-up message rather than showing a button that fails. Without an Android
+  client for the build's fingerprint, the Google sheet opens and then fails with
+  `DEVELOPER_ERROR` / error 10.
+
 ## Step 3 — Install the native plugin + sync
 
 ```bash
@@ -129,7 +146,9 @@ VITE_GOOGLE_WEB_CLIENT_ID=0987654321-uvwxyz.apps.googleusercontent.com
 
 - iOS id → the plugin's `iOSClientId`. Web id → `webClientId` + `iOSServerClientId`
   (the token audience). Both are wired already in `googleSignIn.ts`.
-- Leaving `VITE_GOOGLE_IOS_CLIENT_ID` empty keeps the button inert (no crash).
+- Leaving `VITE_GOOGLE_IOS_CLIENT_ID` empty keeps the button inert (no crash). On
+  **Android** the Web id is what the plugin signs in with, so leaving
+  `VITE_GOOGLE_WEB_CLIENT_ID` empty keeps the button inert there too (Step 2C).
 
 ## Step 6 — Tell the server which token audiences to trust
 
