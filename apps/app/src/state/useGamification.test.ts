@@ -9,7 +9,13 @@ import { restoreOffer, runId, type PracticeRun } from "./history.ts";
 import { emptyTotals } from "./achievements.ts";
 import { QUEST_GLIMMERS, QUEST_POOL, dailyQuests } from "./quests.ts";
 import { ACHIEVEMENTS, TIER_GLIMMERS } from "./achievements.ts";
-import { mergePersisted, normalizePersisted, useGamification } from "./useGamification.ts";
+import {
+  absorbAnonGamify,
+  absorbPersisted,
+  mergePersisted,
+  normalizePersisted,
+  useGamification,
+} from "./useGamification.ts";
 
 function run(over: Partial<PracticeRun> = {}): PracticeRun {
   const date = over.date ?? new Date(2026, 5, 12, 10).toISOString();
@@ -119,6 +125,70 @@ describe("the freeze wallet across two devices", () => {
     const offer = restoreOffer(runs, new Set(), 2, NOW)!;
     useGamification.getState().restoreStreak(offer);
     expect(useGamification.getState().freezesSpentAt).not.toBe("");
+  });
+});
+
+describe("taking the anonymous bucket into the account", () => {
+  // An account restored from its backup, then a signed-out afternoon on the same
+  // device: 25 minutes, two quests. The bucket was written after the sign-out
+  // cleared the bare keys, so none of it can already be in the account.
+  const account = normalizePersisted({
+    xp: 900,
+    questsDone: 12,
+    awarded: ["2026-06-11:warmup", "2026-06-11:scale-day"],
+    totals: { ...emptyTotals(), runs: 40, greens: 300, perfects: 2, liveRuns: 30, greatRuns: 5 },
+    bestStreak: 9,
+    freezes: 2,
+    freezeMonth: "2026-06",
+    lastSync: "2026-06-11T20:00:00.000Z",
+  });
+  const anon = normalizePersisted({
+    xp: 80,
+    questsDone: 2,
+    awarded: ["2026-06-12:warmup", "2026-06-12:on-target"],
+    totals: { ...emptyTotals(), runs: 3, greens: 20, liveRuns: 3, greatRuns: 1 },
+    bestStreak: 1,
+    freezes: 1,
+    freezeMonth: "2026-06",
+    lastSync: "2026-06-12T15:00:00.000Z",
+  });
+
+  it("adds the XP, the cleared quests and the run counts — the claim prompt promised to keep them", () => {
+    const merged = absorbPersisted(account, anon);
+    expect(merged.xp).toBe(980);
+    expect(merged.questsDone).toBe(14); // what the purse pays on
+    expect(merged.totals.runs).toBe(43);
+    expect(merged.totals.greens).toBe(320);
+    expect(merged.totals.perfects).toBe(2);
+    expect(merged.totals.liveRuns).toBe(33);
+    expect(merged.totals.greatRuns).toBe(6);
+    expect(merged.awarded).toEqual([
+      "2026-06-11:scale-day",
+      "2026-06-11:warmup",
+      "2026-06-12:on-target",
+      "2026-06-12:warmup",
+    ]);
+  });
+
+  it("still treats high-water marks and the freeze wallet as a backup merge would", () => {
+    const merged = absorbPersisted(account, anon);
+    expect(merged.bestStreak).toBe(9);
+    // The month's freeze was granted to both copies; it was not earned twice.
+    expect(merged.freezes).toBe(2);
+    expect(merged.lastSync).toBe("2026-06-12T15:00:00.000Z");
+  });
+
+  it("is what the account-scope adapter runs, on the live store", () => {
+    useGamification.getState().hydrate(account);
+    absorbAnonGamify(JSON.stringify(anon));
+    expect(useGamification.getState().xp).toBe(980);
+    expect(useGamification.getState().questsDone).toBe(14);
+    absorbAnonGamify(null);
+    expect(useGamification.getState().xp).toBe(980);
+  });
+
+  it("does not sum the account backup: that is a picture of the same total", () => {
+    expect(mergePersisted(account, anon).xp).toBe(900);
   });
 });
 

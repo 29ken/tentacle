@@ -149,7 +149,13 @@ function mergeWallet(a: Persisted, b: Persisted): number {
  * sign-in. XP and the lifetime counters are monotonic, so the larger wins;
  * unlocked badges union keeping the earliest unlock date; the protected days
  * union and the freeze wallet follows whichever copy moved last (mergeWallet).
- * Nothing earned on either side is lost.
+ *
+ * "The larger wins" reads each copy as a picture of the same total, which holds
+ * whenever one side last synced from the other. Two copies that both accrued
+ * since they last met (a school iPad off the network and the phone at home)
+ * keep only the busier one's count — the same trade addXp documents for a
+ * potion. The one bucket known to be an addition rather than a picture, the
+ * anonymous one, is taken in by absorbPersisted instead, which sums.
  */
 export function mergePersisted(a: Persisted, b: Persisted): Persisted {
   const unlocked: Record<string, string> = { ...a.unlocked };
@@ -174,6 +180,52 @@ export function mergePersisted(a: Persisted, b: Persisted): Persisted {
     // answer, and an older anchor can only re-open a streak that's long gone.
     declinedRestore: a.declinedRestore > b.declinedRestore ? a.declinedRestore : b.declinedRestore,
   };
+}
+
+/**
+ * Take the anonymous bucket into the account on sign-in.
+ *
+ * mergePersisted reconciles two copies of the SAME player's progress — the device
+ * and the account backup — where the larger counter is the more complete picture
+ * of one thing. The anonymous bucket is not another copy: it is practice done
+ * signed out on this device, after the last sign-out cleared the bare keys, so
+ * nothing in it can be in the account already. Its XP, its cleared quests (which
+ * the purse is paid on) and its run counts are additions, and "the larger wins"
+ * threw the smaller side away: an account with 900 XP that took in a signed-out
+ * afternoon's 80 kept 900, and the two quests the claim prompt had just promised
+ * to keep never arrived. The Studio clock sums its minutes here for exactly this
+ * reason; the counters that grow with practice sum too. Everything that is a
+ * high-water mark, a union or a wallet still merges as it does for a backup —
+ * the monthly freeze in particular is granted per copy, not earned, and summing
+ * it would hand the player a second one.
+ */
+export function absorbPersisted(account: Persisted, anon: Persisted): Persisted {
+  const merged = mergePersisted(account, anon);
+  const at = account.totals;
+  const bt = anon.totals;
+  return {
+    ...merged,
+    xp: account.xp + anon.xp,
+    questsDone: account.questsDone + anon.questsDone,
+    totals: {
+      ...merged.totals,
+      runs: at.runs + bt.runs,
+      greens: at.greens + bt.greens,
+      perfects: at.perfects + bt.perfects,
+      liveRuns: at.liveRuns + bt.liveRuns,
+      reportRuns: at.reportRuns + bt.reportRuns,
+      greatRuns: at.greatRuns + bt.greatRuns,
+    },
+  };
+}
+
+/** The accountScope adapter's absorb, on the live store: `raw` is the anonymous
+ *  bucket's serialized snapshot (null when there is none). */
+export function absorbAnonGamify(raw: string | null): void {
+  if (!raw) return;
+  // hydrate() persists the result under the account's scoped key.
+  const merged = absorbPersisted(gamifySnapshot(useGamification.getState()), parsePersisted(raw));
+  useGamification.getState().hydrate(merged);
 }
 
 /** Coerce a partial/untrusted snapshot (e.g. the account backup) into a valid
@@ -433,14 +485,9 @@ export const useGamification = create<GamifyState>((set, get) => ({
 accountScope.register({
   // Pending toasts belong to the previous scope's play — drop them.
   reload: () => useGamification.setState({ ...load(), celebrations: [] }),
-  absorbAnon: (readAnon) => {
-    const raw = readAnon(KEY);
-    if (!raw) return;
-    // Same union semantics as the account-backup merge on sign-in (monotonic
-    // maxima — see mergePersisted); hydrate() persists under the scoped key.
-    const merged = mergePersisted(gamifySnapshot(useGamification.getState()), parsePersisted(raw));
-    useGamification.getState().hydrate(merged);
-  },
+  // Not the backup merge: the bucket is practice the account has never seen, and
+  // its counters ADD (see absorbPersisted).
+  absorbAnon: (readAnon) => absorbAnonGamify(readAnon(KEY)),
 });
 
 /**
