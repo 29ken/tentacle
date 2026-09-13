@@ -414,11 +414,26 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
         nodeRef.current = node;
         // Arm the watchdog: frames take a moment to start flowing, and judging the
         // pipeline before then would restart a mic that is merely warming up.
+        // Never SHORTEN a grace already in force, though: the watchdog's own
+        // restart backs off (graceAfter) once reopening has stopped helping, and
+        // it reopens through this very call — resetting to the short grace here
+        // meant a mic held by another app was torn down and reopened every
+        // second for as long as the view stayed up, indicator flickering, instead
+        // of settling to the one try every eight seconds the backoff promises.
         lastFrameRef.current = performance.now();
-        graceUntilRef.current = performance.now() + GRACE_MS;
+        graceUntilRef.current = Math.max(graceUntilRef.current, performance.now() + GRACE_MS);
         setStatus("running");
         return true;
       } catch (err) {
+        // A superseded attempt reports nothing: whoever bumped the generation
+        // (a stop(), or the return-to-foreground heal that abandons a start
+        // wedged across the background and issues a fresh one) has already torn
+        // this one down, and may have a NEWER start in flight. The stop() below
+        // would bump the generation again and discard that newer start's mic on
+        // arrival, and the "error" it painted would tell a player whose
+        // permission is granted to go and grant it — with nothing to retry
+        // until the app is backgrounded and brought back once more.
+        if (run !== runRef.current) return false;
         // Tear down FIRST: stop() ends on setStatus("idle"), so setting "error"
         // before it left the status permanently unreachable — and with it the
         // "allow microphone access" hint and the status-gated watchdog that is
@@ -473,11 +488,19 @@ export function usePitch(options: UsePitchOptions = {}): UsePitch {
     // stops the MediaRecorder, which would truncate the recording.
     if (recorderRef.current && recorderRef.current.state === "recording") return;
     stop();
+    const gen = runRef.current;
     // Reopening needs a session that can actually record, and the old capture has
     // to be gone first. Leaving the metronome screen restores `.playAndRecord`,
     // but if that never ran (or an interruption reset it) the session is still
     // `.ambient` and captures silence however healthy everything else looks.
     await restoreAudioSession();
+    // That round-trip is where the view can be left: its unmount stop() finds
+    // nothing to release (ours already ran) and clears the interval, so a start()
+    // issued now would open a mic into a dead component that nothing can ever
+    // stop — the orphan the generation counter exists to prevent, which start()
+    // cannot see because it mints a generation of its own. Anyone else's stop()
+    // in the gap means the same thing: the restart is no longer wanted.
+    if (runRef.current !== gen) return;
     await start();
   }, [start, stop]);
 
