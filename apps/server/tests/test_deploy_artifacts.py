@@ -233,6 +233,67 @@ def test_every_direct_pin_is_in_the_lock_at_the_same_version():
     )
 
 
+def test_the_lock_was_resolved_from_this_requirements_txt():
+    """The lock's header names the sha of the requirements.txt it was resolved from, and
+    the Dockerfile says that line "can be checked" — but nothing checked it. Dependabot's
+    pip updater treats requirements.lock.txt as one more requirements file and pin-edits
+    it line by line without running the resolver, so a bump landed in both files with the
+    header still naming the old sha, direct pins agreeing, and a transitive set no
+    resolver ever produced. Any edit to requirements.txt that did not go through
+    scripts/lock_requirements.sh is red here, with the command to run."""
+    import hashlib
+    import re
+
+    claimed = re.search(r"^# From requirements\.txt pins @ sha256 ([0-9a-f]{12})\.", LOCK, re.M)
+    assert claimed, "the lock lost its provenance header — regenerate it with the script"
+    # The same normalisation the script applies: the pins, with comments and blank lines
+    # stripped, so a prose edit to requirements.txt does not demand a re-resolve.
+    pins = [
+        ln.split("#", 1)[0].rstrip()
+        for ln in REQS.splitlines()
+        if ln.split("#", 1)[0].strip()
+    ]
+    actual = hashlib.sha256(("\n".join(pins) + "\n").encode()).hexdigest()[:12]
+    assert claimed.group(1) == actual, (
+        f"requirements.lock.txt was resolved from requirements.txt pins @ {claimed.group(1)}, "
+        f"but they are now @ {actual} — run scripts/lock_requirements.sh and commit both"
+    )
+
+
+def test_the_image_installs_the_lock_as_a_closed_set():
+    """The lock is the dependency closure, so the image must install it with --no-deps
+    and then `pip check`: a lock resolved on a Mac that lacks a Linux-only transitive is
+    otherwise quietly completed by an unpinned resolve at build time — a version nobody
+    tested, in production, with no message. With the flag the gap is a `pip check`
+    failure that names the package and stops the build before anything is pushed."""
+    install = next(
+        ln for ln in DOCKERFILE.splitlines() if "requirements.lock.txt" in ln and "pip install" in ln
+    )
+    assert "--no-deps" in install, f"the lock install resolves: {install.strip()}"
+    assert "pip check" in DOCKERFILE, "nothing verifies the closed set is complete"
+
+
+def test_no_file_claims_an_image_platform_the_task_does_not_run():
+    """requirements.txt described the image as manylinux x86_64 while deploy.sh builds
+    --platform linux/arm64 and ecs.yaml runs ARM64. The wheels-only install makes the
+    platform load-bearing — a pin with no wheel for the real one stops the build — so
+    the prose has to name the one the task runs."""
+    import re
+
+    ecs = (SERVER.parents[1] / "infra" / "aws" / "ecs.yaml").read_text()
+    arch = re.search(r"CpuArchitecture:\s*(\w+)", ecs)
+    assert arch, "ecs.yaml no longer states a CpuArchitecture"
+    deploy = (SERVER / "deploy.sh").read_text()
+    assert f"--platform linux/{arch.group(1).lower()}" in deploy, (
+        "deploy.sh builds for a platform other than the task's"
+    )
+    if arch.group(1) == "ARM64":
+        for rel in ("requirements.txt", "requirements.lock.txt", "Dockerfile"):
+            assert "x86_64" not in (SERVER / rel).read_text(), (
+                f"apps/server/{rel} still describes an x86_64 image; the task is ARM64"
+            )
+
+
 def test_the_lock_is_a_plain_pinned_list():
     """Nothing pip could interpret as anything but `name==version`: no editables, no
     URLs, no hashes-of-nothing, no index overrides — the image's install must not be

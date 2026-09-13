@@ -89,6 +89,19 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **IMAGE: the Dockerfile installs the lock with `--no-deps` and runs `pip check`;
+      regenerate the lock with Docker first (branch `infra`).** The committed
+      `requirements.lock.txt` was resolved in a macOS venv (its header says so) and
+      has never been installed on Linux — the image job that would prove it is held
+      until colima. The install used to let pip quietly fill any Linux-only gap with
+      an unpinned resolve; now a gap is a named `pip check` failure that stops the
+      build before anything is pushed. On a machine with Docker, before the next
+      `./deploy.sh`: `cd apps/server && ./scripts/lock_requirements.sh` (the docker
+      branch — the header will read `python:3.11-slim linux/arm64`), commit the lock
+      if it moved. The provenance line now hashes the pins only, so a comment edit to
+      requirements.txt no longer demands a re-resolve; Dependabot pip PRs must have the
+      script run on them before merge. **Verify:** `head -3 apps/server/requirements.lock.txt`
+      names linux/arm64; the deploy's `docker build` log shows `No broken requirements found`.
 - [ ] **STACK `tentacle-ecs`: the api health check's `StartPeriod` is 240 s, not 30
       (branch `infra`).** Rides on the 2026-09-07 ecs update below — same template,
       one more field. uvicorn opens no port until the lifespan has run two synchronous

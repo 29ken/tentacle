@@ -26,10 +26,18 @@ WORKDIR /app
 # package that has no wheel and stops.
 # The LOCK, not requirements.txt: every transitive version pinned, the same set CI
 # tested (see scripts/lock_requirements.sh). requirements.txt is copied only so the
-# lock's provenance line can be checked against it.
+# lock's provenance line can be checked against it (tests/test_deploy_artifacts.py
+# recomputes the sha the header names).
+#
+# --no-deps, then `pip check`: the lock IS the dependency closure, so pip has nothing
+# to resolve. Without the flag a lock resolved on a Mac that lacks some Linux-only
+# transitive would be quietly completed here by an unpinned resolve — a version
+# nobody tested, in the image, with no message. With it, the missing package is a
+# `pip check` failure that names itself and the build stops.
 COPY requirements.txt requirements.lock.txt ./
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir --only-binary=:all: -r requirements.lock.txt
+    && pip install --no-cache-dir --no-deps --only-binary=:all: -r requirements.lock.txt \
+    && pip check
 
 # Run as a non-root uid. ffmpeg decodes anonymous /analyze uploads in this container and
 # is a recurring source of memory-corruption bugs; as uid 0 on a writable image, code

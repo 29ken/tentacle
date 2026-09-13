@@ -13,9 +13,11 @@
 #
 # Bumping one: change the version here, run `scripts/lock_requirements.sh`, commit both
 # files, and say what moved in the commit. tests/test_deploy_artifacts.py fails when the
-# two disagree. The whole set was resolved as a wheels-only install for cp311 on both
-# targets that matter — the runner's macOS arm64 and the image's manylinux_2_28 x86_64 —
-# so a rebuild cannot fall back to a source build. See PENDING_DEPLOYS.md.
+# two disagree. Both installs are wheels-only for cp311, and the two targets that
+# matter are the runner's macOS arm64 and the image's linux/arm64 (manylinux aarch64;
+# deploy.sh builds --platform linux/arm64 and ecs.yaml is CpuArchitecture ARM64) — so
+# a rebuild cannot fall back to a source build, and a pin with no aarch64 wheel stops
+# the image build by name rather than compiling. See PENDING_DEPLOYS.md.
 
 # Core API
 fastapi==0.141.1

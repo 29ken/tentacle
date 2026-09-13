@@ -98,6 +98,11 @@ updates:
   # apps/server/requirements.txt is exact pins by policy (see its header): a bump is
   # meant to be one package at a time with the suite run against it. A grouped weekly
   # PR fits that — CI runs pytest on it, and the PR says what moved.
+  # Dependabot also sees requirements.lock.txt as a requirements file and pin-edits it
+  # line by line without re-resolving, so its PR leaves the lock's provenance header
+  # (`From requirements.txt @ sha256 …`) stale. tests/test_deploy_artifacts.py fails
+  # on that mismatch by design: a Dependabot pip PR is merged only after someone runs
+  # scripts/lock_requirements.sh on it and pushes the regenerated lock.
   # The cloudflared sidecar pin (infra/aws/pins/cloudflared.Dockerfile — see the
   # comment in that file; it is never built). One image, so no grouping needed.
   - package-ecosystem: docker
