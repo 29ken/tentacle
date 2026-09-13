@@ -13,10 +13,16 @@
  * write on it, so an unreachable server degrades to "no remote half this time" rather than
  * to an error the reader has to render. The push path is the exception — its 409 carries
  * the document that beat us and the caller has to act on it.
+ *
+ * EVERY CALL HAS A DEADLINE. These are raw fetches, not `request()`, so they got none of
+ * its — and a captive portal accepts the connection and answers nothing, ever. The store
+ * flushes the score being left before it reads the next, so a push that never returned
+ * held the next score in `loading` for good: no marks, no pen, until the app was killed.
+ * The document is the device's, so giving up costs nothing but the mirror this time.
  */
 
 import { noteLibraryPush } from "../library/syncHold.ts";
-import { apiBaseUrl, authToken } from "./client.ts";
+import { REQUEST_TIMEOUT_MS, UPLOAD_TIMEOUT_MS, apiBaseUrl, authToken, requestDeadline } from "./client.ts";
 
 /** One score's stored markings, as the server holds them. `doc` is opaque JSON text —
  *  the device owns the schema (see markDoc.ts's forward-compatibility rule). */
@@ -52,18 +58,21 @@ export class MarksConflict extends Error {
  * the caller does the same thing in all of them: carry on with the local document.
  */
 export async function fetchMarks(scoreId: string): Promise<RemoteMarkDoc | null> {
+  const deadline = requestDeadline(REQUEST_TIMEOUT_MS);
   try {
     const token = await authToken();
     if (!token) return null;
     const res = await fetch(
       `${apiBaseUrl()}/library/marks/doc?score_id=${encodeURIComponent(scoreId)}`,
-      { headers: { Authorization: `Bearer ${token}` } },
+      { headers: { Authorization: `Bearer ${token}` }, signal: deadline.signal },
     );
     if (!res.ok) return null;
     const body = (await res.json()) as RemoteMarkDoc | null;
     return body && typeof body.doc === "string" ? body : null;
   } catch {
     return null;
+  } finally {
+    deadline.cancel();
   }
 }
 
@@ -101,15 +110,21 @@ export async function pushMarks(
   // Present-and-null and absent mean opposite things to the server, so the key is only
   // written when this device actually knows what the account holds.
   if (baseRev !== undefined) body.base_rev = baseRev;
+  // The upload ceiling, not the plain one: a season of eraser samples is a document of
+  // some size, and this is the one call the store's open of the NEXT score waits on.
+  const deadline = requestDeadline(UPLOAD_TIMEOUT_MS);
   let res: Response;
   try {
     res = await fetch(`${apiBaseUrl()}/library/marks/doc`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify(body),
+      signal: deadline.signal,
     });
   } catch {
     return false; // offline — the device still holds the document; the next open retries
+  } finally {
+    deadline.cancel();
   }
   noteLibraryPush(res);
   if (res.status === 409) {
@@ -131,32 +146,39 @@ export async function pushMarks(
 
 /** Every annotated score on this account. [] when signed out, offline, or unsupported. */
 export async function fetchMarkIndex(): Promise<RemoteMarkIndexRow[]> {
+  const deadline = requestDeadline(REQUEST_TIMEOUT_MS);
   try {
     const token = await authToken();
     if (!token) return [];
     const res = await fetch(`${apiBaseUrl()}/library/marks`, {
       headers: { Authorization: `Bearer ${token}` },
+      signal: deadline.signal,
     });
     if (!res.ok) return [];
     const rows = (await res.json()) as RemoteMarkIndexRow[];
     return Array.isArray(rows) ? rows : [];
   } catch {
     return [];
+  } finally {
+    deadline.cancel();
   }
 }
 
 /** Drop this account's marks for one score. Best-effort. */
 export async function deleteMarks(scoreId: string): Promise<boolean> {
+  const deadline = requestDeadline(REQUEST_TIMEOUT_MS);
   try {
     const token = await authToken();
     if (!token) return false;
     const res = await fetch(
       `${apiBaseUrl()}/library/marks/doc?score_id=${encodeURIComponent(scoreId)}`,
-      { method: "DELETE", headers: { Authorization: `Bearer ${token}` } },
+      { method: "DELETE", headers: { Authorization: `Bearer ${token}` }, signal: deadline.signal },
     );
     noteLibraryPush(res);
     return res.ok;
   } catch {
     return false;
+  } finally {
+    deadline.cancel();
   }
 }
