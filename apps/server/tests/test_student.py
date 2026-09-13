@@ -1055,6 +1055,70 @@ def test_rebuild_replays_to_same_state(client):
     assert len(client.get("/student/sessions", headers=auth).json()["sessions"]) == 2
 
 
+def test_the_rebuild_has_a_per_account_brake(client, monkeypatch):
+    """The third door to the whole-log recompute, and the heaviest: a rebuild
+    re-folds every session in the log on a pooled connection held for the whole
+    replay. Coalescing only stops two from overlapping — a loop that polls to
+    done and posts again kept a connection and a core busy indefinitely."""
+    from app.student import api as student_api
+
+    auth = register(client, "rebuilder")
+    client.post("/student/sessions", json=session_body(), headers=auth)
+    monkeypatch.setattr(student_api, "REBUILD_BURST_PER_MIN", 2)
+
+    for _ in range(2):
+        r = client.post("/student/rebuild", headers=auth)
+        assert r.status_code == 202, r.text
+        _poll_rebuild(client, r.json()["job_id"], auth)
+    r = client.post("/student/rebuild", headers=auth)
+    assert r.status_code == 429, r.text
+    assert r.headers.get("Retry-After")
+
+    # Keyed on the account, on its own counter — another account is unaffected.
+    other = register(client, "bystander")
+    assert client.post("/student/rebuild", headers=other).status_code == 202
+
+
+def test_two_simultaneous_rebuild_posts_share_one_job(client, monkeypatch):
+    """Check-then-create across two connections left a gap between the SELECT
+    and the INSERT's commit; two posts inside it both started a replay, and the
+    two cleared and re-folded the same rows underneath each other. The window
+    is widened here so the race is a certainty rather than a coin toss."""
+    import threading
+    import time
+
+    from app.student import jobs
+
+    auth = register(client, "doubletap")
+    client.post("/student/sessions", json=session_body(), headers=auth)
+
+    real = jobs._active_row
+
+    def slow_check(conn, user_id):
+        found = real(conn, user_id)
+        time.sleep(0.4)           # the other post lands in here
+        return found
+
+    monkeypatch.setattr(jobs, "_active_row", slow_check)
+
+    job_ids: list[str] = []
+
+    def post() -> None:
+        r = client.post("/student/rebuild", headers=auth)
+        assert r.status_code == 202, r.text
+        job_ids.append(r.json()["job_id"])
+
+    threads = [threading.Thread(target=post) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+    assert len(job_ids) == 2
+    assert job_ids[0] == job_ids[1], "two replays were started for one account"
+    _poll_rebuild(client, job_ids[0], auth)
+
+
 def test_a_rebuild_that_cannot_write_its_status_does_not_kill_the_thread(monkeypatch):
     """Every jobs.update takes a pooled connection of its own, so any of them can
     fail on a pool timeout or a transient database error. The first one used to sit

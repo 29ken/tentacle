@@ -112,10 +112,23 @@ SESSION_MAX_PER_HOUR = int(os.environ.get("TENTACLE_STUDENT_SESSIONS_PER_HOUR", 
 REC_BURST_PER_MIN = int(os.environ.get("TENTACLE_STUDENT_REC_BURST_PER_MIN", "30"))
 REC_MAX_PER_HOUR = int(os.environ.get("TENTACLE_STUDENT_RECS_PER_HOUR", "300"))
 
+# The third door to the same recompute, and the heaviest: a rebuild clears the
+# projections and re-folds EVERY session in the log (~10 queries apiece, up to
+# MAX_SESSIONS_PER_USER of them) before running the same whole-log refresh, on a
+# pooled connection held for the whole replay. jobs.claim coalesces two that
+# overlap, but nothing stopped back-to-back ones — poll until done, post again —
+# and one account doing that keeps a connection and a core busy for as long as it
+# likes. The app never calls this route (it is an operator's tool for an engine
+# upgrade), so the windows can be tight: a second post within the minute is a
+# double-tap, and a handful an hour is more than any upgrade needs.
+REBUILD_BURST_PER_MIN = int(os.environ.get("TENTACLE_STUDENT_REBUILD_BURST_PER_MIN", "2"))
+REBUILD_MAX_PER_HOUR = int(os.environ.get("TENTACLE_STUDENT_REBUILDS_PER_HOUR", "6"))
+
 _BURST_WINDOW_S = 60.0
 _HOUR_WINDOW_S = 3600.0
 _INGEST_BUSY = "You're logging practice sessions faster than we can take them — try again shortly."
 _RECS_BUSY = "You're updating recommendations faster than we can keep up — try again shortly."
+_REBUILD_BUSY = "Your practice model was rebuilt very recently — try again later."
 
 
 def _spend(user_id: int, name: str, per_min: int, per_hour: int, detail: str) -> None:
@@ -153,6 +166,16 @@ def recommendation_budget(user=Depends(current_user)) -> None:
     """
     _spend(user["id"], "student-recs",
            REC_BURST_PER_MIN, REC_MAX_PER_HOUR, _RECS_BUSY)
+
+
+def rebuild_budget(user=Depends(current_user)) -> None:
+    """The brake on the heaviest door to the recompute (see REBUILD_BURST_PER_MIN).
+
+    In the route's ``dependencies`` like the other two, so a refused post costs
+    neither a job row nor a pooled connection.
+    """
+    _spend(user["id"], "student-rebuild",
+           REBUILD_BURST_PER_MIN, REBUILD_MAX_PER_HOUR, _REBUILD_BUSY)
 
 
 def bounded_body(request: Request) -> None:
@@ -798,7 +821,7 @@ def _run_rebuild(job_id: str, user_id: int) -> None:
             )
 
 
-@router.post("/rebuild", status_code=202)
+@router.post("/rebuild", status_code=202, dependencies=[Depends(rebuild_budget)])
 def post_rebuild(user=Depends(current_user)):
     """Kick off a replay of the caller's session log through the current engine
     set. Replaying is O(sessions) and can be slow for an active student, so it
@@ -806,15 +829,14 @@ def post_rebuild(user=Depends(current_user)):
     ``GET /student/rebuild/{job_id}`` for completion (and the replayed count).
     """
     # One rebuild per user at a time — a second would clear-and-replay the same
-    # rows underneath the first. Hand back the in-flight job instead.
-    existing = jobs.active_for(user["id"])
-    if existing is not None:
-        return existing.public()
-    job = jobs.create(user_id=user["id"])
-    threading.Thread(
-        target=_run_rebuild, args=(job.id, user["id"]),
-        name=f"student-rebuild-{job.id}", daemon=True,
-    ).start()
+    # rows underneath the first. jobs.claim hands back the in-flight job instead,
+    # and decides that under a lock so two posts cannot both be first.
+    job, created = jobs.claim(user["id"])
+    if created:
+        threading.Thread(
+            target=_run_rebuild, args=(job.id, user["id"]),
+            name=f"student-rebuild-{job.id}", daemon=True,
+        ).start()
     return job.public()
 
 
