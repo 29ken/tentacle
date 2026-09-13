@@ -5,6 +5,7 @@
  * account/BadgeCabinetView), so this file keeps only what Home mounts.
  */
 import { type CSSProperties } from "react";
+import { useTf } from "../i18n.ts";
 import { dailyQuests, questProgress } from "../state/quests.ts";
 import { usePieceBests } from "../state/usePieceBests.ts";
 import { useStudioSession } from "../state/useStudioSession.ts";
@@ -101,6 +102,7 @@ export function HomeWidgets({ onOpen, onSignIn }: { onOpen: () => void; onSignIn
 }
 
 function Mini({ runs, frozen }: { runs: PracticeRun[]; frozen: ReadonlySet<string> }) {
+  const tf = useTf();
   const streakOverride = useStreakOverride((s) => s.value);
   const streak = streakOverride != null ? streakOverride : streakDays(runs, new Date(), frozen);
   return (
@@ -108,8 +110,9 @@ function Mini({ runs, frozen }: { runs: PracticeRun[]; frozen: ReadonlySet<strin
       <StreakFlame streak={streak} />
       <span className="widget-figures" style={{ "--streak-hue": streakColor(streak) } as CSSProperties}>
         <span className="widget-big" style={{ color: "var(--streak-hue)" }}>
-          {streak}
-          <em> day{streak === 1 ? "" : "s"}</em>
+          {/* The count and its unit are one phrase: a plural "s" spliced on as its own
+              text node is untranslatable, and "3 日間s" is what it rendered as. */}
+          {streak === 1 ? <em>1 day</em> : <em>{tf("{n} days", { n: streak })}</em>}
         </span>
         <WeekDots runs={runs} compact frozen={frozen} />
       </span>

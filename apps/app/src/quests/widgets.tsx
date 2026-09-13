@@ -11,7 +11,7 @@ import { levelFromXp, type Glyph } from "../state/quests.ts";
 import { TIER_GLIMMERS, type AchievementDef, type AchievementProgress } from "../state/achievements.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useHistory } from "../state/useHistory.ts";
-import { appLocale } from "../i18n.ts";
+import { appLocale, useTf } from "../i18n.ts";
 
 /* ----------------------------------------------------------- glyphs ------ */
 
@@ -411,6 +411,7 @@ export function StreakFlame({ streak, size }: { streak: number; size?: number })
 
 /** The hero streak widget: mascot + day count + week dots + nudge. */
 export function StreakWidget() {
+  const tf = useTf();
   const runs = useHistory((s) => s.runs);
   const bestStreak = useGamification((s) => s.bestStreak);
   const freezes = useGamification((s) => s.freezes);
@@ -425,8 +426,9 @@ export function StreakWidget() {
       <Mascot happy={practicedToday} interactive />
       <div className="streak-figures">
         <span className="streak-count">
-          {streak}
-          <em>day{streak === 1 ? "" : "s"}</em>
+          {/* One phrase per count: a plural "s" spliced on as its own text node is
+              untranslatable, and "3 日間s" is what it rendered as. */}
+          {streak === 1 ? <em>1 day</em> : <em>{tf("{n} days", { n: streak })}</em>}
         </span>
         <WeekDots runs={runs} frozen={frozen} />
         <span className="hint" style={{ margin: 0 }}>
@@ -441,7 +443,7 @@ export function StreakWidget() {
         </span>
         {freezes > 0 && (
           <span className="streak-chip" title="Auto-spent to protect your streak on a missed day">
-            ❄ {freezes} freeze{freezes === 1 ? "" : "s"} banked
+            ❄ {freezes === 1 ? "1 freeze banked" : tf("{n} freezes banked", { n: freezes })}
           </span>
         )}
       </div>
