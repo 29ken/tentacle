@@ -62,12 +62,24 @@ function fakeOsmd(measures: number) {
  * so the fill pass can decide "the viewport is covered" the way it does on-device.
  * Height is read live from the fake OSMD's render count the two share. */
 function fakeViewport(renderCount: () => number, clientHeight: number, pxPerRender: number) {
+  const svg = () => ({ getBoundingClientRect: () => ({ height: renderCount() * pxPerRender }) });
   return {
     clientHeight,
-    querySelector: (sel: string) =>
-      sel === "svg"
-        ? { getBoundingClientRect: () => ({ height: renderCount() * pxPerRender }) }
-        : null,
+    querySelector: (sel: string) => (sel === "svg" ? svg() : null),
+    querySelectorAll: (sel: string) => (sel === "svg" ? [svg()] : []),
+  } as unknown as HTMLElement;
+}
+
+/** The paginated reader's scroll container: OSMD lays the frozen A4 pages out as ONE
+ * <svg> PER PAGE, each about a viewport tall at the reading fit, and every render() here
+ * closes one more page. The first svg alone never grows. */
+function fakePagedViewport(renderCount: () => number, clientHeight: number) {
+  const page = () => ({ getBoundingClientRect: () => ({ height: clientHeight }) });
+  return {
+    clientHeight,
+    querySelector: (sel: string) => (sel === "svg" ? page() : null),
+    querySelectorAll: (sel: string) =>
+      sel === "svg" ? Array.from({ length: renderCount() }, page) : [],
   } as unknown as HTMLElement;
 }
 
@@ -190,6 +202,23 @@ describe("renderProgressively", () => {
     expect(osmd.renderCount).toBe(3); // then one background pass finished the score
     expect(osmd.windows.slice(0, 2)).toEqual([8, 16]);
     expect(osmd.windows.at(-1)).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
+  it("counts every page of a paginated render toward the fill, not just the first", async () => {
+    // Under the readers' frozen pagination each page is its own <svg> and no taller than
+    // the viewport, so a measurement of the first svg alone could never reach 2.5
+    // screens: the fill pass walked 8→16→32→64→128 (five renders ≈ the whole score)
+    // before the cover lifted, then drew the whole score once more. Three pages of one
+    // screen each is 3 screens — past the 2.5 target — so the cover lifts after the
+    // third window.
+    const osmd = fakeOsmd(200);
+    const viewportEl = fakePagedViewport(() => osmd.renderCount, 100);
+    const prog = renderProgressively(osmd as never, { viewportEl });
+    await prog.done;
+    expect(osmd.renderCount).toBe(3);
+    expect(osmd.windows.slice(0, 3)).toEqual([8, 16, 32]);
+    await prog.complete;
+    expect(osmd.renderCount).toBe(4); // one background pass finishes the score
   });
 
   it("hands the bar a target + ETA for the blocking whole-score pass", async () => {

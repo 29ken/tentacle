@@ -490,13 +490,24 @@ export function renderProgressively(
       800;
     return vh * FILL_SCREENS;
   };
-  // Current drawn height: the OSMD SVG inside the scroll container. 0 when we can't
+  // Current drawn height: how much notation is laid out, in px, as if the pages were
+  // stacked. OSMD emits one <svg> PER PAGE under the frozen A4 pagination the readers
+  // use, and at the reading fit a page is at most about one viewport tall — so
+  // measuring the FIRST svg alone, as this once did, could never reach a target of
+  // 2.5 screens: `filled` stayed false, the window doubled 8→16→32→… until it passed
+  // the measure count, and the cover stayed up for roughly a whole-score render
+  // before the whole-score pass drew it all again. Summing every page's height is
+  // the measurement the fill target actually means (a single continuous svg sums to
+  // itself, so the preview and the inline surfaces are unchanged). 0 when we can't
   // measure (no viewportEl / headless) — then the fill loop just runs to the cap and
   // the background pass draws the rest, i.e. it degrades to "draw a window, then all".
   const drawnHeightPx = (): number => {
     try {
-      const svg = viewportEl?.querySelector?.("svg");
-      return svg ? svg.getBoundingClientRect().height : 0;
+      const svgs = viewportEl?.querySelectorAll?.("svg");
+      if (!svgs) return 0;
+      let total = 0;
+      for (const svg of Array.from(svgs)) total += svg.getBoundingClientRect().height;
+      return total;
     } catch {
       return 0;
     }
