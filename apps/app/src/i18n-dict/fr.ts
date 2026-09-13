@@ -6,6 +6,10 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "{note} — in tune": "{note} — juste",
+ "{note} — close": "{note} — presque juste",
+ "{note} — off": "{note} — fausse",
+ "{note} — not detected": "{note} — non détectée",
  "Taught by {name}": "Enseigné par {name}",
  "this class": "ce cours",
  "this gradebook": "ce carnet de notes",
