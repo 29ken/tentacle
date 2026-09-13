@@ -74,6 +74,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Push only to consented accounts — IMAGE (branch `community`).** `send_to_user`
+      joins users and requires `consent_status = 'granted'`, so a device token stored
+      before the register-side gate never rings a pending child's phone. No migration:
+      rows stay, they are simply never selected. **Verify:** `SELECT COUNT(*) FROM
+      device_tokens d JOIN users u ON u.id = d.user_id WHERE u.consent_status <> 'granted'
+      AND d.enabled = 1` — any such row is now inert.
 - [ ] **`/username-available` is braked per IP (120/h) — IMAGE (branch `community`).**
       The anonymous live check keeps working; a walk of the handle space 429s.
       **Verify:** 125 anonymous `GET /v1/community/username-available?username=x…` from

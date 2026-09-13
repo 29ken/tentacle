@@ -650,6 +650,40 @@ def test_the_apns_provider_token_is_a_valid_es256_jwt(monkeypatch):
     push.reset_token_cache()
 
 
+def test_a_stored_token_of_a_non_consented_account_is_never_pushed_to(client, monkeypatch):
+    """Registering a token needs the strict consent gate, but nothing revisited
+    rows that already existed — one registered before the gate, or by an account
+    whose consent is not 'granted' — and the send side selected on user_id and
+    enabled alone, so a stored token kept ringing a child's phone with every class
+    announcement. The send side now requires what the register side does."""
+    from app.community import db as cdb
+
+    a_auth, _ = register(client, "anna")
+    client.post("/community/push/register", json={"token": "a" * 64}, headers=a_auth)
+    # Forge the pre-gate state: the account's consent is pending, the token is enabled.
+    conn = cdb.connect()
+    conn.execute("UPDATE users SET consent_status = 'pending' WHERE username = 'anna'")
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(push, "is_configured", lambda: True)
+    sent: list[list[str]] = []
+    monkeypatch.setattr(push, "_dispatch", lambda tokens, payload: sent.append(tokens))
+    conn = cdb.connect()
+    uid = conn.execute("SELECT id FROM users WHERE username = 'anna'").fetchone()["id"]
+    push.send_to_user(conn, uid, "New homework", "Orchestra 6")
+    conn.close()
+    assert sent == []
+
+    # …and a consented account's token is pushed to exactly as before.
+    conn = cdb.connect()
+    conn.execute("UPDATE users SET consent_status = 'granted' WHERE username = 'anna'")
+    conn.commit()
+    push.send_to_user(conn, uid, "New homework", "Orchestra 6")
+    conn.close()
+    assert sent == [["a" * 64]]
+
+
 def test_push_is_off_until_apns_is_configured(client, monkeypatch):
     for var in (
         "TENTACLE_APNS_KEY",
