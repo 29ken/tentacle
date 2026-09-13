@@ -66,3 +66,21 @@ export function movedBy<T>(list: readonly T[], from: number, delta: number): T[]
   next.splice(to, 0, moved as T);
   return next;
 }
+
+/** What the hardware Back key asks the organizer for — see `organizerBack`. */
+export type OrganizerBack = "hold" | "keepEditing" | "askToSave" | "close";
+
+/**
+ * Android Back leaves the organizer the way Done does: through the Save / Save as a copy /
+ * Discard sheet when an arrangement is pending, never past it. The claim used to call the
+ * close handler outright — the Discard button's own — and minutes of reordering and
+ * cropping went with the platform's most common "go back", with none of the prompt Done and
+ * Escape both insist on. With that sheet already up, Back means "Keep editing", the gentler
+ * of its answers; while a copy is being written it means nothing, because unmounting the
+ * sheet mid-save is the one thing worse than discarding.
+ */
+export function organizerBack(busy: boolean, closing: boolean, changed: boolean): OrganizerBack {
+  if (busy) return "hold";
+  if (closing) return "keepEditing";
+  return changed ? "askToSave" : "close";
+}
