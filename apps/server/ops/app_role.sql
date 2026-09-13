@@ -53,8 +53,12 @@ BEGIN
   END LOOP;
 END $$;
 
--- 4. Anything a person later creates as master (a migration's new table) is usable by
---    the app without a second trip here.
+-- 4. Anything a person later creates as master BY HAND (an ad-hoc table in psql) is at
+--    least readable and writable by the app. Not owned: no default privilege can grant
+--    ownership, and ownership is what the app's own boot DDL needs (see the header) —
+--    which is why app/migrate.py issues a migration's DDL as this role via SET ROLE
+--    once it exists, and why a hand-run CREATE as master is followed by re-running
+--    this file. Both are covered by tests/test_migrate.py.
 ALTER DEFAULT PRIVILEGES FOR ROLE tentacle IN SCHEMA public
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO tentacle_app;
 ALTER DEFAULT PRIVILEGES FOR ROLE tentacle IN SCHEMA public

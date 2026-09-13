@@ -89,6 +89,17 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **`app.migrate` runs its DDL as `tentacle_app` once that role exists — NO DEPLOY
+      NEEDED, but it changes the cut-over's ordering rule.** A migration run as the
+      master after the restricted-role cut-over used to leave a master-owned table the
+      app could query but not index (its boot `CREATE INDEX IF NOT EXISTS` is
+      owner-checked), and 0015's recreated `event_firsts` a view it could not REFRESH.
+      The runner now `SET ROLE`s to the app role when it exists, so 0014/0015 and the
+      cut-over may land in either order — provided `migrate up` is run from a checkout
+      at or past this commit, not by pasting the SQL into psql. **Verify:** after any
+      post-cut-over `migrate up`, `psql "$MASTER_DSN" -Atc "select relname,
+      pg_get_userbyid(relowner) from pg_class where relname in ('event_firsts',
+      'provider_objects')"` shows `tentacle_app` for both.
 - [x] **DEPLOY.md no longer says the moderation token, the Firebase service account or
       the APNs key are wired from SSM — NO DEPLOY NEEDED, but it changes what you do
       when you set one.** None of the three has a `Secrets:` entry in `ecs.yaml`; the

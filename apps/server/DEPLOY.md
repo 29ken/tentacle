@@ -305,9 +305,17 @@ psql "$MASTER_DSN" -Atc "select rolsuper, rolcreaterole, rolcreatedb from pg_rol
 ```
 
 Afterwards, migrations keep running as the master (`migrate up` with the master DSN,
-as today): the script grants the master membership in `tentacle_app`, which is how
-Postgres lets it `ALTER` a table the app now owns. A table a migration creates is
-usable by the app without a second trip to `app_role.sql` (default privileges).
+as today) — but the runner issues the DDL **as `tentacle_app`** (`SET ROLE`, which the
+membership from step 2 is what permits), so whatever a migration creates is *owned* by
+the app. That is the property the app needs, not merely read/write: its boot-time
+`CREATE INDEX IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS` and the analytics
+`REFRESH MATERIALIZED VIEW` are owner-checked before Postgres notices there is nothing
+to do, and no default privilege can confer ownership. A migration run by hand in
+`psql` as the master (not through `app.migrate`) leaves a master-owned table the app
+can query but not maintain — the next task start then fails that store's init on every
+request until `ops/app_role.sql` is re-run, which is idempotent and is the repair.
+`tests/test_migrate.py` runs the cut-over against a scratch database and proves the
+post-cut-over migration shape end to end.
 
 Not done here, and worth its own ruling: the app still runs DDL at boot
 (`CREATE TABLE IF NOT EXISTS` in every `init_db`), which is why the role has to own

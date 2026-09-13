@@ -303,3 +303,96 @@ def test_the_partial_device_token_index_is_replaced_on_a_database_that_has_one(p
     db_pg.reset_init_cache()  # forget "already initialised" so connect() runs init_db again
     _build_schema_like_boot()
     assert _unindexed_user_fks(pg_db) == []
+
+
+# ── The restricted database role ──────────────────────────────────────────────
+
+
+def _app_role_script(conn, role: str) -> str:
+    """ops/app_role.sql with its three names bound to this scratch database: the app role
+    (unique per runner — roles are cluster-wide and three runners share one Postgres),
+    the master (whoever the test connects as) and the database. The script is otherwise
+    run verbatim, so this is also its only dry run."""
+    import re
+
+    master = conn.execute("SELECT current_user").fetchone()[0]
+    dbname = conn.execute("SELECT current_database()").fetchone()[0]
+    for name in (role, master, dbname):
+        # The script names the role inside string literals too (the DO block), so the
+        # names are spliced in bare; a name that would need quoting is not one this
+        # scratch setup produces.
+        assert re.fullmatch(r"[a-z_][a-z0-9_]*", name), f"{name!r} would need quoting"
+    text = pathlib.Path(migrate.__file__).parent.parent.joinpath("ops", "app_role.sql").read_text()
+    text = re.sub(r"\btentacle_app\b", role, text)
+    text = re.sub(r"DATABASE tentacle\b", f"DATABASE {dbname}", text)
+    text = re.sub(r"\btentacle\b(?=;| IN SCHEMA)", master, text)
+    assert not re.search(r"\btentacle(_app)?\b", re.sub(r"--[^\n]*", "", text)), (
+        "a role name in app_role.sql escaped the substitution — update _app_role_script"
+    )
+    return text
+
+
+def _may_create_roles(dsn) -> bool:
+    with psycopg.connect(dsn, autocommit=True) as c:
+        return c.execute(
+            "SELECT rolsuper OR rolcreaterole FROM pg_roles WHERE rolname = current_user"
+        ).fetchone()[0]
+
+
+def test_a_migration_run_after_the_cut_over_leaves_objects_the_app_owns(pg_db, monkeypatch, tmp_path):
+    """DEPLOY.md's cut-over hands the app's tables to `tentacle_app` and says migrations
+    keep running as the master. Default privileges make the next migration's table
+    readable and writable by the app — but not OWNED by it, and the app's own boot DDL
+    (CREATE INDEX IF NOT EXISTS, ADD COLUMN IF NOT EXISTS, REFRESH MATERIALIZED VIEW) is
+    owner-checked before IF NOT EXISTS gets a say. So the first migration after the
+    cut-over that created a table a store also indexes took that store down on every
+    request, and 0015's recreated event_firsts made the funnel refresh raise 42501.
+    The runner now issues its DDL as the app role. Proved end to end: cut over, run a
+    later migration as the master, then do what init_db does as the app.
+    """
+    import pytest
+    from psycopg import conninfo, errors, sql
+
+    if not _may_create_roles(pg_db):
+        pytest.skip("TENTACLE_TEST_PG's user may not CREATE ROLE")
+    monkeypatch.setenv("DATABASE_URL", pg_db)
+    migrate.main(["up"])  # the schema as production has it the day of the cut-over
+
+    role = f"{conninfo.conninfo_to_dict(pg_db)['dbname']}_app"
+    ident = sql.Identifier(role)
+    with psycopg.connect(pg_db, autocommit=True) as c:
+        if c.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone():
+            c.execute(sql.SQL("DROP OWNED BY {} CASCADE").format(ident))  # a previous run's
+            c.execute(sql.SQL("DROP ROLE {}").format(ident))
+        c.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD 'app'").format(ident))
+    try:
+        with psycopg.connect(pg_db, autocommit=True) as c:
+            c.execute(_app_role_script(c, role))
+
+        # A later migration, written the way every catch-up migration here is written:
+        # a table init_db will also index, and a view it will refresh.
+        later = tmp_path / "9999_later.sql"
+        later.write_text(
+            "CREATE TABLE IF NOT EXISTS public.later_rows (id integer PRIMARY KEY);\n"
+            "CREATE MATERIALIZED VIEW IF NOT EXISTS public.later_view AS SELECT 1 AS x;\n"
+        )
+        monkeypatch.setattr(migrate, "MIGRATIONS_DIR", tmp_path)
+        monkeypatch.setattr(migrate, "APP_ROLE", role, raising=False)
+        migrate.main(["up"])  # as the master, the way DEPLOY.md says to
+
+        app_dsn = conninfo.make_conninfo(pg_db, user=role, password="app")
+        with psycopg.connect(app_dsn, autocommit=True) as app:
+            owner = app.execute(
+                "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE relname = 'later_rows'"
+            ).fetchone()[0]
+            assert owner == role, f"later_rows is owned by {owner}, not the app"
+            try:
+                app.execute("CREATE INDEX IF NOT EXISTS later_rows_id ON public.later_rows (id)")
+                app.execute("ALTER TABLE public.later_rows ADD COLUMN IF NOT EXISTS note text")
+                app.execute("REFRESH MATERIALIZED VIEW public.later_view")
+            except errors.InsufficientPrivilege as exc:  # pragma: no cover - the failure
+                pytest.fail(f"the app cannot maintain what the migration created: {exc}")
+    finally:
+        with psycopg.connect(pg_db, autocommit=True) as c:
+            c.execute(sql.SQL("DROP OWNED BY {} CASCADE").format(ident))
+            c.execute(sql.SQL("DROP ROLE {}").format(ident))
