@@ -107,7 +107,7 @@ import { decoratePageWithMarks } from "../library/reader/pageMarks.ts";
 import { useReaderPrefs } from "../state/useReaderPrefs.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { measuredIndexAt, measuredTopFor, pageTopFor } from "../library/layout/pageAlign.ts";
-import { trimToBudget } from "./cacheBudget.ts";
+import { isDrawnSnapshot, trimToBudget } from "./cacheBudget.ts";
 import { readSheetFacts } from "../library/layout/scoreMeasures.ts";
 import {
   analysePublisherLayout,
@@ -621,7 +621,10 @@ const RENDER_CACHE_MAX = 20;
  * exists for is worth a few MB — while a browse through twenty parts evicts as it goes.
  */
 const RENDER_CACHE_MAX_CHARS = 16_000_000;
+/** Keep a render as the instant-reopen snapshot — only if it drew (see `isDrawnSnapshot`);
+ *  a blank one would be painted with the spinner skipped on the next open. */
 function cacheRender(key: string, snap: RenderSnapshot): void {
+  if (!isDrawnSnapshot(snap.html, snap.height)) return;
   renderCache.delete(key);
   renderCache.set(key, snap);
   trimToBudget(renderCache, RENDER_CACHE_MAX, RENDER_CACHE_MAX_CHARS, (s) => s.html.length);

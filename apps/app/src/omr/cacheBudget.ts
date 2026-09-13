@@ -49,3 +49,18 @@ export function trimToBudget<K, V>(
     total -= Math.max(0, charsOf(dropped) || 0);
   }
 }
+
+/**
+ * Is this render worth keeping as the instant-reopen snapshot — did it actually draw?
+ *
+ * The same question `ScoreView.hasRenderedContent` asks of the live host (a sized SVG), asked
+ * of the captured markup instead. It matters because the snapshot is painted on the NEXT open
+ * with the spinner skipped — "the user already sees the sheet" — so a blank render cached here
+ * is a blank sheet with no progress bar for the whole parse and layout next time. The write
+ * used to run after every load regardless: a render into a momentarily zero-sized container
+ * (the live stage taking over) drew nothing, scheduled its retry, and fell through to the cache
+ * anyway; the retry then healed the screen but never refreshed the entry.
+ */
+export function isDrawnSnapshot(html: string, height: number): boolean {
+  return height > 1 && /<svg[\s>]/i.test(html);
+}
