@@ -1,0 +1,179 @@
+/**
+ * The sign-out flush, driven for real: the transport is written against plain refs
+ * (SyncRefs) precisely so the flusher the hook installs — not a stand-in for it —
+ * can be run here without mounting React. What matters is the answer it gives the
+ * purge, because "nothing" or "synced" is what lets clearAccount erase the device's
+ * copy.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../api/community.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../api/community.ts")>();
+  return { ...actual, community: { ...actual.community, getState: vi.fn(), putState: vi.fn() } };
+});
+
+import { ApiError, community } from "../api/community.ts";
+import { runId, type PracticeRun } from "./history.ts";
+import { useCommunityAuth } from "./useCommunityAuth.ts";
+import { useHistory } from "./useHistory.ts";
+import {
+  localSnapshot,
+  makeFlusher,
+  newSyncRefs,
+  pushSnapshot,
+  restoreOnce,
+  snapshotSignature,
+  startUpload,
+  type SyncRefs,
+} from "./usePracticeSync.ts";
+
+const TOKEN = "t";
+
+function run(date: string): PracticeRun {
+  return {
+    id: runId(date, "builtin:minuet_g", 80),
+    key: "builtin:minuet_g",
+    title: "Minuet in G",
+    date,
+    kind: "live",
+    overall: 80,
+    grades: { green: 5, yellow: 2, red: 1, missing: 0 },
+  };
+}
+
+/** A promise whose fate the test decides — the request that is "still on the wire". */
+function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void } {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function apiError(status: number, headers: Record<string, string> = {}): ApiError {
+  return new ApiError(`API ${status}`, new Response(null, { status, headers }));
+}
+
+/** Refs as they stand after a restore for TOKEN: the device and the server agree. */
+function restoredRefs(): SyncRefs {
+  const refs = newSyncRefs();
+  refs.restoredFor.current = TOKEN;
+  refs.lastSig.current = snapshotSignature(localSnapshot());
+  refs.version.current = 1;
+  return refs;
+}
+
+const getState = vi.mocked(community.getState);
+const putState = vi.mocked(community.putState);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useHistory.getState().hydrate([], {});
+  useCommunityAuth.setState({ token: TOKEN, user: { username: "ken" } as never });
+});
+
+afterEach(() => {
+  useCommunityAuth.setState({ token: null, user: null });
+});
+
+describe("the sign-out flusher", () => {
+  it("refuses to push before the restore for its token has landed", async () => {
+    const refs = newSyncRefs();
+    expect(await makeFlusher(TOKEN, refs, () => {})()).toBe("failed");
+    expect(putState).not.toHaveBeenCalled();
+  });
+
+  it("waits for a push already on the wire, and answers for how it ended", async () => {
+    const refs = restoredRefs();
+    // A run lands; the debounce fires and its PUT hangs — exactly the moment the
+    // player taps Sign out.
+    useHistory.getState().record(run("2026-09-13T10:00:00.000Z"));
+    const wire = deferred<{ updated_at: string; version: number }>();
+    putState.mockReturnValueOnce(wire.promise);
+    const snap = localSnapshot();
+    refs.lastSig.current = snapshotSignature(snap);
+    void startUpload(TOKEN, snap, refs);
+    expect(refs.inflight.current).not.toBeNull();
+
+    // The signature matches what was pushed — the old flusher stopped here and said
+    // "nothing", and the purge ran while the request was still out.
+    const answer = makeFlusher(TOKEN, refs, () => {})();
+    wire.reject(new Error("Can't reach the practice server."));
+    expect(await answer).toBe("failed");
+    expect(refs.inflight.current).toBeNull();
+  });
+
+  it("lets the purge go once the pending push has actually landed", async () => {
+    const refs = restoredRefs();
+    useHistory.getState().record(run("2026-09-13T10:00:00.000Z"));
+    const wire = deferred<{ updated_at: string; version: number }>();
+    putState.mockReturnValueOnce(wire.promise);
+    const snap = localSnapshot();
+    refs.lastSig.current = snapshotSignature(snap);
+    void startUpload(TOKEN, snap, refs);
+    const answer = makeFlusher(TOKEN, refs, () => {})();
+    wire.resolve({ updated_at: "now", version: 2 });
+    expect(await answer).toBe("nothing");
+    expect(putState).toHaveBeenCalledTimes(1);
+  });
+
+  it("pushes what the debounce has not sent yet, and cancels that debounce", async () => {
+    const refs = restoredRefs();
+    useHistory.getState().record(run("2026-09-13T10:00:00.000Z"));
+    putState.mockResolvedValueOnce({ updated_at: "now", version: 2 });
+    const cancel = vi.fn();
+    expect(await makeFlusher(TOKEN, refs, cancel)()).toBe("synced");
+    expect(cancel).toHaveBeenCalled();
+    expect(putState).toHaveBeenCalledTimes(1);
+    expect(refs.version.current).toBe(2);
+  });
+
+  it("tells a consent refusal apart from a failure the next sign-in can fix", async () => {
+    const refs = restoredRefs();
+    useHistory.getState().record(run("2026-09-13T10:00:00.000Z"));
+    putState.mockRejectedValueOnce(apiError(403, { "X-Consent-Required": "parental_consent_required" }));
+    expect(await makeFlusher(TOKEN, refs, () => {})()).toBe("blocked");
+    putState.mockRejectedValueOnce(apiError(401));
+    expect(await makeFlusher(TOKEN, refs, () => {})()).toBe("failed");
+  });
+});
+
+describe("a push that outlives its session", () => {
+  it("does not merge the account's backup into whoever's stores are live now", async () => {
+    const refs = restoredRefs();
+    const snap = localSnapshot();
+    putState.mockRejectedValueOnce(apiError(409));
+    // Another device wrote first; the re-pull carries the account's whole history…
+    getState.mockResolvedValueOnce({
+      data: { runs: [run("2026-09-01T10:00:00.000Z")], sheets: {} },
+      updated_at: "then",
+      version: 7,
+    });
+    // …and by the time it arrives the sign-out has gone through: the stores are the
+    // anonymous device's.
+    useCommunityAuth.setState({ token: null, user: null });
+    await expect(pushSnapshot(TOKEN, snap, refs.version, refs.lastSig)).rejects.toThrow(/signed out/);
+    expect(useHistory.getState().runs).toEqual([]);
+    expect(putState).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("restoreOnce", () => {
+  it("opens the gate and seeds the server once the pull has landed", async () => {
+    const refs = newSyncRefs();
+    getState.mockResolvedValueOnce({ data: null, updated_at: null, version: 0 });
+    putState.mockResolvedValueOnce({ updated_at: "now", version: 1 });
+    expect(await restoreOnce(TOKEN, refs, () => false)).toBe("restored");
+    expect(refs.restoredFor.current).toBe(TOKEN);
+    expect(refs.version.current).toBe(1);
+  });
+
+  it("asks again when the server cannot be reached, without opening the gate", async () => {
+    const refs = newSyncRefs();
+    getState.mockRejectedValueOnce(new Error("Can't reach the practice server."));
+    expect(await restoreOnce(TOKEN, refs, () => false)).toBe("retry");
+    expect(refs.restoredFor.current).toBeNull();
+  });
+});
