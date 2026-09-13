@@ -319,8 +319,12 @@ it can actually decide:
       table in the lessons DB before it is used and struck only when its DELETE is
       confirmed; `reclaim_orphans()` at boot and every `jobs.create()` sweep whatever is
       left. Closes the one gap in "deleted after processing": a Spot reclaim mid-poll
-      used to leave a copy nothing could ever name. The table is created by
-      `lessons/db.init_db` on first connect — no migration to apply. **Verify:** after
+      used to leave a copy nothing could ever name. Run `migrate up`: 0014 is IF NOT
+      EXISTS and matches what `lessons/db.init_db` builds on first connect, so boot
+      alone would produce the table — but boot swallows a failure into a per-request
+      retry, and a skipped 0014 leaves `migrate status` listing it pending forever, the
+      exact "stamp reads green for DDL that never ran" trap the runner refuses to paper
+      over. **Verify:** after
       the roll, `SELECT count(*) FROM provider_objects` on the lessons DB exists and is
       0 (or drains to 0 on the next lesson); a `retracted N recording/transcript
       object(s)` warning in the task log on first boot is the sweep finding leftovers

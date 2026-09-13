@@ -172,6 +172,27 @@ def test_every_tentacle_db_stack_bullet_names_the_public_access_it_applies():
         assert "nothing about the database changes" not in bullet.lower()
 
 
+def test_a_migration_entry_never_tells_the_deployer_there_is_nothing_to_apply():
+    """The 0014 entry was headed "MIGRATION 0014_provider_objects.sql + IMAGE" and its
+    body said "no migration to apply" — the table is also built by init_db on first
+    connect, so the author saw nothing to do. The file itself says the opposite: boot
+    swallows a failed CREATE into a per-request retry, and a 0014 nobody ran leaves
+    `migrate status` listing it pending at every later deploy, where the next person
+    either re-investigates or stamps it. A bullet that names a migration in its title
+    has to send the deployer to `migrate up`, and may not say there is nothing to run."""
+    bullets = [b for b in _queue_bullets(read("apps/server/PENDING_DEPLOYS.md"))
+               if re.match(r"\s*- \[[ x]\] \*\*[^*]*MIGRATION `\d{4}_", b)]
+    assert bullets, "no queue bullet is headed MIGRATION any more — retire this test"
+    for bullet in bullets:
+        title = bullet.splitlines()[0]
+        assert "no migration to apply" not in bullet.lower(), (
+            f"headed MIGRATION but tells the deployer there is nothing to apply: {title}"
+        )
+        assert re.search(r"\b[Rr]un (it|`?migrate)", bullet), (
+            f"headed MIGRATION but never says to run it: {title}"
+        )
+
+
 def test_pending_deploys_keeps_every_open_item_above_the_shipped_header():
     """The Shipped header says "nothing to do" and the deployer works top to bottom, so
     it is where they stop reading. New entries are appended at PR time, and the natural
