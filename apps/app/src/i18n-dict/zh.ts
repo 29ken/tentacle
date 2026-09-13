@@ -6,6 +6,8 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Join your teacher's class, follow other players, and share what you're practicing. Signing in backs up your practice history to your account and shows your practice time to your class and friends.": "加入老师的班级，关注其他演奏者，分享你正在练习的内容。登录后，练习记录会备份到你的账户，练习时间会显示给你的班级和好友。",
+ "Join your teacher's class, add friends by @handle, and see how everyone's practice week is going. Signing in backs up your practice history to your account and shows your practice time to your class and friends.": "加入老师的班级，通过 @用户名添加好友，看看大家这周的练习情况。登录后，练习记录会备份到你的账户，练习时间会显示给你的班级和好友。",
  "Show earlier comments": "显示更早的评论",
  "Couldn't load the comments.": "无法加载评论。",
  "Delete for the class? Nothing has been turned in yet.": "要为全班删除吗？目前还没有任何提交。",
