@@ -139,3 +139,11 @@ updates:
       #   curl -s https://pypi.org/pypi/google-genai/json | jq '.info.requires_dist[]' | grep websockets
       - dependency-name: "websockets"
         versions: [">=17"]
+      # pydantic-core is never bumpable on its own. pydantic pins it EXACTLY
+      # (pydantic==2.13.5 → pydantic-core==2.46.5), so any version Dependabot proposes
+      # from the lock is a ResolutionImpossible against line `pydantic==` of the lock —
+      # #1032 and #1038 both went red on it. It moves when pydantic moves: bump pydantic
+      # in requirements.txt and regenerate the lock (scripts/lock_requirements.sh) in the
+      # same PR. No versions: key — every version is wrong alone, so this entry is
+      # permanent for as long as the lock is a file Dependabot can read.
+      - dependency-name: "pydantic-core"
