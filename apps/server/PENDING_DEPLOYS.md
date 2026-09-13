@@ -82,7 +82,9 @@ it can actually decide:
       by content hash. Env knobs (all optional): `TENTACLE_IMPORT_SCORE_WORKERS`,
       `TENTACLE_IMPORT_SCORE_WAIT_S`, `TENTACLE_IMPORT_BURST_PER_MIN`,
       `TENTACLE_IMPORT_MAX_PER_HOUR`, `TENTACLE_SCAN_READ_S`,
-      `TENTACLE_MAX_SCAN_CONCURRENT_PER_ACCOUNT`, `TENTACLE_IMPORT_TIMELINE_MEMO`.
+      `TENTACLE_MAX_SCAN_CONCURRENT_PER_ACCOUNT`, `TENTACLE_IMPORT_TIMELINE_MEMO`. Also
+      `PUT /library/marks/doc` now stores `GREATEST(stored + 1, sent)` as the revision and
+      the client guards on the revision the response carries (no migration: same column).
       **Verify:** `curl -sI -H 'Accept-Encoding: gzip' -H "Authorization: Bearer $T"
       $API/v1/library/scans/<id>` shows `content-length` and NO `content-encoding`;
       `curl -s "$API/v1/library/search?q=bach&page=100000000000000000000"` is a 422, not a 500.

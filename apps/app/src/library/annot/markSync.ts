@@ -209,11 +209,15 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
     try {
       const base = await guardFor(key, doc.scoreId, mine);
       if (owner() !== mine) return; // the account changed while the guard was being read
-      // Only a `true` here means the account HAS it. Offline, signed out, a 413 over the
-      // server's size cap and a 503 from an unconfigured marks db all come back false, and
-      // the document stays listed as unsynced so the sign-out purge leaves it alone.
-      if (await pushMarks(doc.scoreId, serializeDoc(doc), doc.rev, base)) {
-        serverRev.set(key, doc.rev); // the account holds this revision now
+      // Only a revision here means the account HAS it. Offline, signed out, a 413 over
+      // the server's size cap and a 503 from an unconfigured marks db all come back
+      // false, and the document stays listed as unsynced so the sign-out purge leaves it
+      // alone. The revision is the SERVER's, not `doc.rev`: the account moves its stored
+      // revision past whatever a write replaced, so guarding the next push on this
+      // device's own count could name a state another device's write already shares.
+      const stored = await pushMarks(doc.scoreId, serializeDoc(doc), doc.rev, base);
+      if (stored !== false) {
+        serverRev.set(key, stored); // the account holds this revision now
         acknowledged(mine, doc);
       }
     } catch (e) {
@@ -229,8 +233,9 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
       const merged = current();
       if (merged.scoreId !== doc.scoreId) return;
       try {
-        if (await pushMarks(merged.scoreId, serializeDoc(merged), merged.rev, e.rev)) {
-          serverRev.set(key, merged.rev);
+        const stored = await pushMarks(merged.scoreId, serializeDoc(merged), merged.rev, e.rev);
+        if (stored !== false) {
+          serverRev.set(key, stored);
           acknowledged(mine, merged);
         }
       } catch {

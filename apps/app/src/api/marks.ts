@@ -70,10 +70,16 @@ export async function fetchMarks(scoreId: string): Promise<RemoteMarkDoc | null>
 /**
  * Store this account's merged marks for one score.
  *
- * Returns false for the soft failures (signed out, offline, no library DB) and THROWS
- * `MarksConflict` for the one failure with a remedy — the caller merges the returned
- * document and pushes again. Distinguishing them matters: retrying a soft failure
- * achieves nothing, while not retrying a conflict loses a device's work.
+ * Returns the revision the account now holds, `false` for the soft failures (signed out,
+ * offline, no library DB), and THROWS `MarksConflict` for the one failure with a remedy —
+ * the caller merges the returned document and pushes again. Distinguishing them matters:
+ * retrying a soft failure achieves nothing, while not retrying a conflict loses a
+ * device's work.
+ *
+ * THE REVISION COMES BACK FROM THE SERVER, and it is not necessarily `rev`. The server
+ * moves its stored revision past whatever a write replaced, so two devices can never
+ * both hold a number that names the same state; the next push has to be guarded on what
+ * is actually stored, which only the server knows.
  *
  * `baseRev` is what the write is GUARDED on: the revision this device last received from
  * the account, or `null` when the account held nothing. `rev` counts this device's own
@@ -88,7 +94,7 @@ export async function pushMarks(
   doc: string,
   rev: number,
   baseRev?: number | null,
-): Promise<boolean> {
+): Promise<number | false> {
   const token = await authToken();
   if (!token) return false;
   const body: Record<string, unknown> = { score_id: scoreId, doc, rev };
@@ -113,7 +119,14 @@ export async function pushMarks(
       .catch(() => undefined);
     throw new MarksConflict(detail?.doc ?? null, detail?.rev ?? 0);
   }
-  return res.ok;
+  if (!res.ok) return false;
+  const stored = await res
+    .json()
+    .then((b: { rev?: unknown }) => b.rev)
+    .catch(() => undefined);
+  // A body without a revision is a server from before it sent one; its stored
+  // revision is then the one it was handed.
+  return typeof stored === "number" ? stored : rev;
 }
 
 /** Every annotated score on this account. [] when signed out, offline, or unsupported. */

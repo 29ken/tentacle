@@ -776,11 +776,22 @@ def put_marks(body: MarkDocIn, user=Depends(classroom_user)) -> MarkDocOut:
         # DEFAULT's expression because ON CONFLICT DO UPDATE does not re-apply defaults
         # — without it, an updated row would keep the timestamp of its original insert
         # and the index read would report every re-save as unchanged.
+        #
+        # THE STORED REVISION IS THIS SERVER'S, AND STRICTLY INCREASING. Storing the
+        # caller's `rev` unchanged made the guard an equality on a number two writes can
+        # share: a second device's first merge writes the first device's rev plus one, a
+        # no-op pull on the first device leaves its own counter one below that, and its
+        # very next edit lands exactly on the stored value — so the second device's next
+        # push, guarded on the same number, overwrote that edit with a 200. Every
+        # overwrite now moves the stored revision past whatever it replaced, and the
+        # response carries it, so the caller guards its next push on what is actually
+        # stored rather than on its own count.
         row = conn.execute(
             "INSERT INTO user_marks (user_id, score_id, doc, rev, bytes) "
             "VALUES (?, ?, ?, ?, ?) "
             "ON CONFLICT(user_id, score_id) DO UPDATE SET "
-            "doc = excluded.doc, rev = excluded.rev, bytes = excluded.bytes, "
+            "doc = excluded.doc, rev = GREATEST(user_marks.rev + 1, excluded.rev), "
+            "bytes = excluded.bytes, "
             "updated_at = to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') "
             f"WHERE {guard} "
             "RETURNING score_id, doc, rev, updated_at",

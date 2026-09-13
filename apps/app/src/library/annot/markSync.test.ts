@@ -11,8 +11,12 @@ vi.mock("../../api/marks.ts", () => ({
     }
   },
   fetchMarks: vi.fn(),
-  pushMarks: vi.fn(async () => true),
+  // The factory is hoisted above every top-level binding, so the default lives inline.
+  pushMarks: vi.fn(async (_scoreId: string, _doc: string, rev: number): Promise<number | false> => rev),
 }));
+
+/** What the server answers a push with when nothing was there: the revision it was handed. */
+const echoRev = async (_scoreId: string, _doc: string, rev: number): Promise<number | false> => rev;
 
 import { MarksConflict, fetchMarks, pushMarks } from "../../api/marks.ts";
 import { serializeDoc } from "./markDoc.ts";
@@ -248,12 +252,12 @@ describe("the unsynced marker across an in-flight push", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     pushed.mockReset();
-    pushed.mockImplementation(async () => true);
+    pushed.mockImplementation(echoRev);
   });
 
   it("keeps the score listed when a newer edit was queued mid-flight", async () => {
-    let release!: (ok: boolean) => void;
-    pushed.mockImplementation(() => new Promise<boolean>((res) => (release = res)));
+    let release!: (stored: number | false) => void;
+    pushed.mockImplementation(() => new Promise<number | false>((res) => (release = res)));
     const h = harness(doc("s1", [stamp("a", 100)], 4), "anna");
 
     h.sync.queue(doc("s1", [stamp("a", 100)], 4)); // the debounce fires: rev 4 goes up
@@ -263,14 +267,14 @@ describe("the unsynced marker across an in-flight push", () => {
     await vi.waitFor(() => expect(pushed).toHaveBeenCalledTimes(1));
     h.sync.queue(doc("s1", [stamp("a", 100), stamp("b", 200)], 5)); // a stroke, mid-flight
 
-    release(true);
+    release(1);
     await inFlight;
 
     expect(isPending("anna", "s1")).toBe(true);
   });
 
   it("clears it once the newest queued revision is acknowledged", async () => {
-    pushed.mockImplementation(async () => true);
+    pushed.mockImplementation(echoRev);
     const h = harness(doc("s1", [stamp("a", 100)], 4), "anna");
     h.sync.queue(doc("s1", [stamp("a", 100)], 4));
     await h.sync.flush();
@@ -296,7 +300,7 @@ describe("the unsynced marker across an in-flight push", () => {
    * strokes waited for the player to edit that same piece on that same device again.
    */
   it("pushes an unsynced document on open even when the pull brings nothing new", async () => {
-    pushed.mockImplementation(async () => true);
+    pushed.mockImplementation(echoRev);
     const stale = doc("s1", [stamp("a", 100)], 4); // what the account still holds
     mocked.mockResolvedValue(remoteBody(stale));
     const h = harness(doc("s1", [stamp("a", 100), stamp("b", 200)], 6), "anna");
@@ -331,7 +335,7 @@ describe("the unsynced marker across an in-flight push", () => {
 describe("the revision a push is guarded on", () => {
   beforeEach(() => {
     pushed.mockReset();
-    pushed.mockImplementation(async () => true);
+    pushed.mockImplementation(echoRev);
   });
 
   it("sends the revision the account showed us, not the local counter", async () => {
@@ -403,20 +407,22 @@ describe("the revision a push is guarded on", () => {
     expect(pushed.mock.calls[0][3]).not.toBeNull();
   });
 
-  it("moves the guard forward as the account takes each revision", async () => {
+  it("moves the guard forward to the revision the account SAYS it stored", async () => {
     mocked.mockResolvedValue(remoteBody(doc("s1", [stamp("remote", 200)], 4)));
     const h = harness(doc("s1", [stamp("local", 100)], 9), "anna");
     await h.sync.pull("s1");
+    // The account moves its revision past whatever the write replaced, so what it stored
+    // is not the number this device sent — and another device's write can share THAT.
+    pushed.mockImplementationOnce(async () => 77);
     await h.sync.flush();
     const firstBase = pushed.mock.calls[0][3];
-    const firstRev = pushed.mock.calls[0][2];
 
     h.sync.queue(doc("s1", [stamp("local", 100), stamp("later", 300)], 12));
     await h.sync.flush();
 
     expect(firstBase).toBe(4);
-    // The second push is guarded on what the first one put there, not on rev 4 again.
-    expect(pushed.mock.calls[1][3]).toBe(firstRev);
+    // The second push is guarded on what the account holds, not on this device's count.
+    expect(pushed.mock.calls[1][3]).toBe(77);
   });
 
   it("retries a conflict against the revision that beat it", async () => {
@@ -428,7 +434,7 @@ describe("the revision a push is guarded on", () => {
     pushed.mockImplementationOnce(async () => {
       throw new MarksConflict(serializeDoc(doc("s1", [stamp("theirs", 200)], 5)), 5);
     });
-    pushed.mockImplementation(async () => true);
+    pushed.mockImplementation(echoRev);
     h.sync.queue(h.current());
     await h.sync.flush();
 

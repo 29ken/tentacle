@@ -55,9 +55,12 @@ const stamp = (id: string, at = 1) => ({
   at,
 });
 
+/** What the server answers a push with when nothing was there: the revision it was handed. */
+const echoRev = async (_scoreId: string, _doc: string, rev: number): Promise<number | false> => rev;
+
 /** The network, as the store sees it. Each test decides what the account answers. */
 const fetchMarks = vi.fn();
-const pushMarks = vi.fn(async () => true);
+const pushMarks = vi.fn(echoRev);
 
 /** Fresh modules each time: accountScope binds its storage at module load, and the mocked
  *  api module has to be in place before markDoc's store is constructed. */
@@ -99,7 +102,7 @@ beforeEach(() => {
   fetchMarks.mockReset();
   fetchMarks.mockResolvedValue(null);
   pushMarks.mockReset();
-  pushMarks.mockImplementation(async () => true);
+  pushMarks.mockImplementation(echoRev);
 });
 
 describe("a merge from the account", () => {
@@ -130,13 +133,13 @@ describe("switching scores while the previous upload is still in the air", () =>
   it("reports the next score as open the moment it is asked for", async () => {
     const { markDoc, accountScope } = await freshModules();
     const { useAnnot, addMark } = markDoc as any;
-    let release!: (ok: boolean) => void;
+    let release!: (stored: number | false) => void;
 
     accountScope.switchTo("anna");
     await useAnnot.getState().open("s1");
     useAnnot.getState().apply((d: any) => addMark(d, stamp("on-a")));
     // The upload of piece A now takes as long as school wifi takes.
-    pushMarks.mockImplementation(() => new Promise<boolean>((res) => (release = res)));
+    pushMarks.mockImplementation(() => new Promise<number | false>((res) => (release = res)));
 
     const switching = useAnnot.getState().open("s2");
     // The readers gate drawing on these two, so they have to flip NOW, not after the round
@@ -149,7 +152,7 @@ describe("switching scores while the previous upload is still in the air", () =>
     expect(useAnnot.getState().history.present.marks).toHaveLength(0);
 
     await vi.waitFor(() => expect(pushMarks).toHaveBeenCalled());
-    release(true);
+    release(1);
     await switching;
     expect(useAnnot.getState().loading).toBe(false);
 
