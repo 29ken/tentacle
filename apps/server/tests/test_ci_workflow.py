@@ -467,7 +467,9 @@ def test_the_ignore_file_is_well_formed_and_every_entry_carries_a_reason():
 
 
 def _run_install_deps(
-    tmp_path: Path, venv_age_days: float, *, ready: bool = True
+    tmp_path: Path, venv_age_days: float, *, ready: bool = True,
+    lock_age_s: float | None = None, pip_body: str | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess:
     """Run the server job's `Install deps` step against a cached venv of that age.
 
@@ -478,6 +480,8 @@ def _run_install_deps(
     step spends the staleness window in the key rather than on an mtime test — see the
     comment above the step. `ready=False` plants the half-built venv a concurrent job
     would see: `bin/pytest` present, the completion marker not yet written.
+    `lock_age_s` plants another job's build lock, last touched that long ago;
+    `pip_body` replaces the stub venv's pip with a script of your own.
     """
     home = tmp_path / "home"
     bindir = tmp_path / "bin"
@@ -493,8 +497,11 @@ def _run_install_deps(
         '  printf "#!/bin/sh\\nexit 0\\n" > "$venv/bin/$f"\n'
         '  chmod +x "$venv/bin/$f"\n'
         "done\n"
+        'if [ -f "$HOME/pip.stub" ]; then cp "$HOME/pip.stub" "$venv/bin/pip"; chmod +x "$venv/bin/pip"; fi\n'
     )
     stub.chmod(0o755)
+    if pip_body is not None:
+        (home / "pip.stub").write_text("#!/bin/sh\n" + pip_body)
 
     server = REPO / "apps" / "server"
     # The key is `cat requirements.txt requirements.lock.txt | shasum`: both files, in
@@ -515,6 +522,10 @@ def _run_install_deps(
     if ready:
         (venv / ".ready").write_text("")
     os.utime(venv, (built, built))
+    if lock_age_s is not None:
+        lock = venv.parent / f".build-server-{digest}-{week}.lock"
+        lock.mkdir()
+        os.utime(lock, (time.time() - lock_age_s, time.time() - lock_age_s))
 
     return subprocess.run(
         ["bash", "-c", _step_running("server", "requirements.lock.txt | shasum")["run"]],
@@ -525,6 +536,7 @@ def _run_install_deps(
             "PATH": f"{bindir}:{os.environ['PATH']}",
             "HOME": str(home),
             "GITHUB_ENV": str(tmp_path / "github_env"),
+            **(env or {}),
         },
     )
 
@@ -536,7 +548,7 @@ def test_a_stale_venv_is_rebuilt_rather_than_reused_forever(tmp_path):
     both — it does not close either, see docs/self-hosted-runner.md."""
     result = _run_install_deps(tmp_path, venv_age_days=30)
     assert result.returncode == 0, result.stderr
-    assert "Building a fresh venv" in result.stdout, result.stdout
+    assert "Building a fresh venv" in result.stderr, result.stderr
 
     home = tmp_path / "home"
     planted = next(home.glob("actions-runner/_venvs/server-*/planted.py"), None)
@@ -552,7 +564,7 @@ def test_a_fresh_venv_is_reused(tmp_path):
     Monday and the test would go red there and nowhere else."""
     result = _run_install_deps(tmp_path, venv_age_days=0)
     assert result.returncode == 0, result.stderr
-    assert "Reusing venv" in result.stdout, result.stdout
+    assert "Reusing venv" in result.stderr, result.stderr
 
 
 def test_a_half_built_venv_is_not_mistaken_for_a_finished_one(tmp_path):
@@ -563,5 +575,70 @@ def test_a_half_built_venv_is_not_mistaken_for_a_finished_one(tmp_path):
     nothing related. Readiness is the marker, written only after pip returns 0."""
     result = _run_install_deps(tmp_path, venv_age_days=0, ready=False)
     assert result.returncode == 0, result.stderr
-    assert "Reusing venv" not in result.stdout, result.stdout
-    assert "Building a fresh venv" in result.stdout, result.stdout
+    assert "Reusing venv" not in result.stderr, result.stderr
+    assert "Building a fresh venv" in result.stderr, result.stderr
+
+
+def _no_sleep(tmp_path: Path) -> None:
+    """A `sleep` that fails: the wait loop runs once and the test sees the decision it
+    made rather than waiting it out."""
+    stub = tmp_path / "bin" / "sleep"
+    stub.parent.mkdir(parents=True, exist_ok=True)
+    stub.write_text("#!/bin/sh\nexit 1\n")
+    stub.chmod(0o755)
+
+
+def test_a_dead_builder_s_lock_is_reclaimed_but_a_live_one_s_is_honoured(tmp_path):
+    """The lock used to be reclaimed at 40 minutes of AGE, inside the 60 the same job
+    is given for a legitimate rebuild on home broadband — so a waiter could delete a
+    live builder's tree from under its pip and then mark its own half-installed tree
+    ready. Staleness now means the builder stopped heartbeating: a lock touched two
+    minutes ago is someone's build and is waited on, however old the directory is; a
+    lock silent for longer than the stale window belongs to a job that died and is
+    taken over at once rather than after a 40-minute wait every later job repeats."""
+    _no_sleep(tmp_path)
+    live = _run_install_deps(tmp_path, venv_age_days=0, ready=False, lock_age_s=120)
+    assert live.returncode != 0, "a live builder's lock was not waited on"
+    assert "Another job is building" in live.stderr, live.stderr
+    assert "Building a fresh venv" not in live.stderr
+
+    dead = _run_install_deps(tmp_path / "second", venv_age_days=0, ready=False, lock_age_s=30 * 60)
+    assert dead.returncode == 0, dead.stderr
+    assert "reclaiming" in dead.stderr and "Building a fresh venv" in dead.stderr, dead.stderr
+
+
+def test_the_builder_keeps_its_lock_alive_while_pip_runs(tmp_path):
+    """What makes the rule above safe to lean on: a build that legitimately outlasts the
+    stale window must keep refreshing its lock, or it is reclaimed mid-install exactly
+    as before. The stub pip reads the lock's mtime, waits, and reads it again."""
+    body = (
+        'lock="$(ls -d "$HOME"/actions-runner/_venvs/.build-*.lock)"\n'
+        'stat -f %m "$lock" > "$HOME/hb.start"\n'
+        "sleep 3\n"
+        'stat -f %m "$lock" > "$HOME/hb.end"\n'
+        "exit 0\n"
+    )
+    result = _run_install_deps(
+        tmp_path, venv_age_days=0, ready=False, pip_body=body, env={"VENV_HEARTBEAT_S": "1"}
+    )
+    assert result.returncode == 0, result.stderr
+    home = tmp_path / "home"
+    start, end = int((home / "hb.start").read_text()), int((home / "hb.end").read_text())
+    assert end > start, "the lock's mtime never moved while pip was running"
+
+
+def test_every_ci_venv_goes_through_the_one_script():
+    """The lock and the readiness marker were written for the server venv and copied by
+    hand to the tool venvs without either — so two first-runs after a version bump
+    deleted each other's tree, and the pip-audit venv, never re-keyed, was a permanent
+    write target for whatever a PR's tests left in it: the interpreter that says "no
+    known advisories", importable by every later run. One script, three callers, and
+    no `rm -rf "$VENV"` outside it."""
+    for job, needle in (("server", "requirements.lock.txt"), ("infra", "cfn-lint"), ("advisories", "pip-audit")):
+        run = _step_running(job, needle)["run"]
+        assert "infra/ci/venv.sh" in run, f"the {job} job builds its venv by hand"
+        assert 'rm -rf "$VENV"' not in run, f"the {job} job still deletes a venv in place"
+        assert "python3.11 -m venv" not in run, f"the {job} job still creates a venv by hand"
+    script = (REPO / "infra" / "ci" / "venv.sh").read_text()
+    assert 'touch "$READY"' in script and "mkdir \"$LOCK\"" in script
+    assert "%GW%V" in script, "the weekly key is what retires a venv without deleting it in place"

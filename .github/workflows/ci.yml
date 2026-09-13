@@ -419,34 +419,13 @@ jobs:
       # one. Simpler than actions/cache — one host, so there is no cache to
       # upload or restore, just a directory.
       #
-      # Keyed on the hash alone, a venv lived forever. Two things rot in it. The
-      # pins in requirements.txt are exact but their own dependencies still float
-      # inside their parents' ranges, so a months-old venv can be executing a
-      # transitive set no production image has ever contained — the split those
-      # exact pins exist to prevent, reintroduced by the cache. And every branch's
-      # tests import this one interpreter, so a run that writes into it is running
-      # code in every later run on every other branch. Rebuilding on a clock does
-      # not close either — only an isolated runner does, see
-      # docs/self-hosted-runner.md § Trust boundary — but it bounds both to a week
-      # instead of "until someone edits requirements.txt".
-      #
-      # That week is spent in the KEY rather than as an mtime test plus `rm -rf`,
-      # because this host now runs several runners. Deleting in place raced two
-      # ways: the sweep could unlink a venv another job was importing from
-      # mid-suite, and two jobs could rebuild the same path at once. Rolling the
-      # key means a rebuild is always a NEW directory that nobody is reading, and
-      # the retired one is swept only once no live job could still hold it.
-      #
-      # Concurrency, for the same reason:
-      #   - Readiness is a MARKER FILE, not `bin/pytest`. pip drops pytest in
-      #     partway through the install, so a second job testing for the binary
-      #     would find it, call the venv ready, and run the suite against a tree
-      #     still missing numpy — a wall of ImportErrors on a PR that touched
-      #     nothing related. The marker is written only after pip returns 0.
-      #   - The build takes a lock, so the loser waits for the winner instead of
-      #     starting a second install over the top of it.
-      # Reusing a finished venv takes no lock; the marker test is the only cost
-      # on the common path.
+      # The cache rules — a weekly key so nothing is rebuilt in place and a PR's
+      # leavings expire, a marker file for readiness, a build lock whose staleness
+      # is the builder's heartbeat and not its age, a sweep of what no key reaches —
+      # live in infra/ci/venv.sh, shared with the cfn-lint and pip-audit venvs.
+      # They were written here first and copied to the tool venvs by hand without
+      # the lock or the marker, which is how the advisory gate's own interpreter
+      # became a permanent write target; one script, three callers.
       - name: Install deps
         run: |
           set -euo pipefail
@@ -454,62 +433,7 @@ jobs:
           # along so a direct-pin edit without a regenerated lock still forces a fresh
           # build (and the drift test then says which line disagrees).
           HASH="$(cat requirements.txt requirements.lock.txt | shasum -a 256 | cut -c1-12)"
-          VENVS="$HOME/actions-runner/_venvs"
-          WEEK="$(date -u +%GW%V)"
-          VENV="$VENVS/server-$HASH-$WEEK"
-          READY="$VENV/.ready"
-          LOCK="$VENVS/.build-$HASH-$WEEK.lock"
-          mkdir -p "$VENVS"
-
-          if [ -e "$READY" ]; then
-            echo "Reusing venv for requirements $HASH ($WEEK)"
-          else
-            waited=0
-            # mkdir is the atomic test-and-set here; `[ -e ]` then mkdir is not.
-            until mkdir "$LOCK" 2>/dev/null; do
-              # A lock older than any plausible build belongs to a job that died
-              # mid-install (cancelled run, runner restart). Reclaim it rather
-              # than making every later job wait out the full timeout.
-              if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +40 2>/dev/null)" ]; then
-                echo "Build lock for $HASH is >40m old — reclaiming it."
-                rm -rf "$LOCK"
-                continue
-              fi
-              if [ "$waited" -ge 2400 ]; then
-                echo "::error::waited 40m for another job to build venv $HASH."
-                exit 1
-              fi
-              if [ "$((waited % 60))" -eq 0 ]; then
-                echo "Another job is building venv $HASH — waiting (${waited}s)"
-              fi
-              sleep 10
-              waited=$((waited + 10))
-            done
-            trap 'rm -rf "$LOCK"' EXIT
-
-            # Re-test under the lock: the job we queued behind may have just
-            # finished the very build we were about to start.
-            if [ -e "$READY" ]; then
-              echo "Another job built venv $HASH while we waited — reusing it."
-            else
-              echo "Building a fresh venv for requirements $HASH ($WEEK)"
-              rm -rf "$VENV"
-              python3.11 -m venv "$VENV"
-              "$VENV/bin/python" -m pip install --quiet --upgrade pip
-              "$VENV/bin/pip" install --quiet --only-binary=:all: -r requirements.lock.txt
-              # Last, and only on success — this is what makes the venv readable.
-              touch "$READY"
-            fi
-          fi
-
-          # Sweep venvs no key can reach any more. A job is capped at 60 minutes
-          # (timeout-minutes below), so a directory untouched for 8 days cannot be
-          # open in a running job — which is what makes this safe to do while
-          # other runners are mid-suite. Left unswept these accumulate at ~700MB
-          # each; the host disk is the binding constraint on runner count.
-          find "$VENVS" -maxdepth 1 -type d -name 'server-*' -mtime +8 \
-            -exec rm -rf {} + 2>/dev/null || true
-
+          VENV="$(../../infra/ci/venv.sh "server-$HASH" --only-binary=:all: -r requirements.lock.txt)"
           echo "VENV=$VENV" >> "$GITHUB_ENV"
       # Suite is otherwise hermetic (conftest blocks outbound network/API calls);
       # the optional native engines (verovio/resvg, swift_f0, crepe) aren't
@@ -560,19 +484,13 @@ jobs:
           # matters here — infra changes in this repo go through the templates, never
           # through the console, and CI is not allowed near the account.
           #
-          # Same venv arrangement as the server job, for the same reason: checkout wipes
-          # the workspace, this runner is on home broadband, and re-downloading the tool
-          # every run would cost more than the check. Keyed on the pinned version so a
-          # new release of cfn-lint cannot turn an unrelated PR red on its own.
+          # Same venv arrangement as the server job (infra/ci/venv.sh), for the same
+          # reason: checkout wipes the workspace, this runner is on home broadband, and
+          # re-downloading the tool every run would cost more than the check. Keyed on
+          # the pinned version so a new release of cfn-lint cannot turn an unrelated PR
+          # red on its own.
           CFN_LINT_VERSION=1.56.0
-          VENV="$HOME/actions-runner/_venvs/cfn-lint-$CFN_LINT_VERSION"
-          if [ ! -x "$VENV/bin/cfn-lint" ]; then
-            echo "Building a fresh venv for cfn-lint $CFN_LINT_VERSION"
-            rm -rf "$VENV"
-            python3.11 -m venv "$VENV"
-            "$VENV/bin/python" -m pip install --quiet --upgrade pip
-            "$VENV/bin/pip" install --quiet "cfn-lint==$CFN_LINT_VERSION"
-          fi
+          VENV="$(infra/ci/venv.sh "cfn-lint-$CFN_LINT_VERSION" "cfn-lint==$CFN_LINT_VERSION")"
           # Errors only. Errors are the class CloudFormation itself refuses at change-set
           # creation — an undeclared Ref, a property that does not exist on the resource,
           # a malformed intrinsic — so failing on them here just moves the refusal onto
@@ -651,16 +569,12 @@ jobs:
             exit 1
           fi
           # pip-audit in its own small venv, keyed on its pinned version — same
-          # arrangement as cfn-lint, for the same home-broadband reason.
+          # arrangement as cfn-lint (infra/ci/venv.sh), for the same home-broadband
+          # reason, and with the same lock and readiness marker: this is the
+          # interpreter that decides "no known advisories", so it is the last one that
+          # should be rebuildable under a running job or writable by a PR for ever.
           PIP_AUDIT_VERSION=2.10.1
-          VENV="$HOME/actions-runner/_venvs/pip-audit-$PIP_AUDIT_VERSION"
-          if [ ! -x "$VENV/bin/pip-audit" ]; then
-            echo "Building a fresh venv for pip-audit $PIP_AUDIT_VERSION"
-            rm -rf "$VENV"
-            python3.11 -m venv "$VENV"
-            "$VENV/bin/python" -m pip install --quiet --upgrade pip
-            "$VENV/bin/pip" install --quiet "pip-audit==$PIP_AUDIT_VERSION"
-          fi
+          VENV="$(infra/ci/venv.sh "pip-audit-$PIP_AUDIT_VERSION" "pip-audit==$PIP_AUDIT_VERSION")"
           # npm audit reads package-lock.json; it needs no node_modules and no install.
           PIP_AUDIT="$VENV/bin/pip-audit" infra/ci/audit.sh
 

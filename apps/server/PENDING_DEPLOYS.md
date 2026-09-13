@@ -89,6 +89,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **One script builds every CI venv (`infra/ci/venv.sh`) — NO DEPLOY NEEDED.** CI
+      plumbing: the server venv's lock, readiness marker and weekly key now also cover
+      the cfn-lint and pip-audit venvs, and a build lock is stale when its builder
+      stops heartbeating rather than at 40 minutes of age (inside the 60 a slow
+      rebuild is allowed). The old un-keyed `cfn-lint-*`/`pip-audit-*` directories are
+      swept once they are 8 days old. **Verify:** nothing to run.
 - [x] **The pitch bench runs unconditionally in the client job — NO DEPLOY NEEDED.** CI
       plumbing: the `-f` guard that skipped the bench on branches cut before it landed
       had nothing left to guard and would have turned a deleted or moved bench into a
