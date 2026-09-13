@@ -17,7 +17,7 @@ import { chainGrid, chainState } from "../studio/studioChain.ts";
 import { dayOf } from "../state/history.ts";
 import { levelFromXp } from "../state/quests.ts";
 import { ChevronRightIcon } from "../ui/icons.tsx";
-import { appLocale } from "../i18n.ts";
+import { appLocale, useTf } from "../i18n.ts";
 import { YourSkillsCard } from "./YourSkillsCard.tsx";
 import { Columns, Heatmap, ScoreLine, Sparkline } from "./charts.tsx";
 import {
@@ -65,6 +65,7 @@ export function StatsPanel({
   const bestStreak = useGamification((s) => s.bestStreak);
   const xp = useGamification((s) => s.xp);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const tf = useTf();
 
   const now = new Date();
   const daily = totals.daily;
@@ -229,7 +230,10 @@ export function StatsPanel({
                     <span className="acct-piece-main">
                       <span className="acct-piece-title">{p.title}</span>
                       <span className="acct-piece-meta">
-                        {p.runs} take{p.runs === 1 ? "" : "s"} · best {Math.round(p.best)} · {agoLabel(p.lastAt, now)}
+                        {/* A plural "s" spliced on as its own text node is untranslatable — a
+                            template keeps the whole count as one phrase for every locale. */}
+                        {p.runs === 1 ? "1 take" : tf("{n} takes", { n: p.runs })} · best {Math.round(p.best)} ·{" "}
+                        {agoLabel(p.lastAt, now)}
                       </span>
                     </span>
                     <Sparkline values={p.trend} />

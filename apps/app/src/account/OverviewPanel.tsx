@@ -203,7 +203,9 @@ function ClassicRewards({ xp, bestStreak }: { xp: number; bestStreak: number }) 
         <span className="acct-tile-label">Best streak</span>
         <span className="acct-tile-big">
           {bestStreak}
-          <em className="acct-unit"> day{bestStreak === 1 ? "" : "s"}</em>
+          {/* Whole words, not a spliced plural "s": the translator matches each text node
+              exactly, and "day" / "days" are entries in every dictionary while "s" is not. */}
+          <em className="acct-unit">{bestStreak === 1 ? " day" : " days"}</em>
         </span>
         <span className="acct-tile-sub">{bestStreak > 0 ? "Your longest run of graded days" : "Play a take today to start one"}</span>
       </div>
