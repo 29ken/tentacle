@@ -123,6 +123,17 @@ export interface StageOpts {
   snow?: boolean;
   /** The one post pass — chromatic aberration + grade. See PostUniforms. */
   post?: boolean;
+  /**
+   * The GL context went away AFTER the stage came up. iOS reclaims WebGL
+   * contexts under memory pressure, and a full-viewport reveal at dpr 3 next to
+   * a cache of large PDFs is exactly when. three's own listener then marks the
+   * renderer lost and turns render() into a no-op, so the loop would keep
+   * running against a canvas that stays black while the caller — told once
+   * that the scene was up — keeps its DOM fallback hidden. The caller should
+   * dispose() and show the fallback. The loss dispose() itself forces to free
+   * the context is not reported.
+   */
+  onLost?: () => void;
 }
 
 export interface Stage {
@@ -137,6 +148,25 @@ export interface Stage {
   dispose(): void;
   /** Live-mutable post-pass uniforms — set only when `opts.post` was true. */
   post?: PostUniforms;
+}
+
+/**
+ * Report a context lost after creation, but not the one dispose() forces.
+ *
+ * Returns the disarm: it both stops listening and marks any loss from here on
+ * as ours, since `forceContextLoss()` fires the very same event synchronously
+ * and a fallback that appeared during teardown would flash over the next scene.
+ */
+export function watchContextLoss(canvas: EventTarget, onLost: () => void): () => void {
+  let ours = false;
+  const handler = () => {
+    if (!ours) onLost();
+  };
+  canvas.addEventListener("webglcontextlost", handler);
+  return () => {
+    ours = true;
+    canvas.removeEventListener("webglcontextlost", handler);
+  };
 }
 
 export function prefersReducedMotion(): boolean {
@@ -346,6 +376,13 @@ export function createStage(host: HTMLElement, opts: StageOpts = {}): Stage | nu
     onscreen ? play() : pause();
   });
   io.observe(host);
+  const unwatchLoss = watchContextLoss(canvas, () => {
+    // Nothing more will ever be drawn here; stop asking for frames and let the
+    // owner swap in the DOM gate.
+    running = false;
+    pause();
+    opts.onLost?.();
+  });
 
   const renderOnce = () => {
     const t = (performance.now() - t0) / 1000;
@@ -405,6 +442,7 @@ export function createStage(host: HTMLElement, opts: StageOpts = {}): Stage | nu
         else if (m) kill(m);
       });
       renderer.dispose();
+      unwatchLoss(); // before the forced loss below, which is ours
       // dispose() releases three's own caches but NOT the GL context: without
       // this the context lives until the browser collects the detached canvas,
       // which WKWebView does lazily. One Draw x5 builds six of these (one
