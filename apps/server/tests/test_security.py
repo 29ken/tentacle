@@ -11,7 +11,10 @@ re-open the hole:
 
 import io
 import logging
+import struct
+import tracemalloc
 import zipfile
+import zlib
 
 import pytest
 from fastapi import HTTPException
@@ -194,6 +197,98 @@ def test_notations_are_not_counted_as_notes():
     # that carry slurs and articulations on every note.
     payload = b"<score-partwise>" + b"<notations><slur/></notations>" * 100_000 + b"</score-partwise>"
     scorefile.check_score_payload(payload)  # must not raise
+
+
+# --- Lying zip headers ----------------------------------------------------------
+#
+# The decompression bound used to be `sum(info.file_size)`, and file_size is whatever
+# the uploader wrote in the central directory. CPython's ZipFile.read inflates the
+# WHOLE member and only then truncates to the declared size, so a 1 MB member that
+# claims ten bytes still costs its full gigabyte before the claim is applied — a
+# one-request OOM on the 2 GB task, with the "bound" reading a cheerful 10.
+
+
+def _lying_mxl(inflated: bytes, declared: int) -> bytes:
+    """A one-member .mxl whose headers claim ``declared`` bytes and whose deflate
+    stream really inflates to ``inflated``, with the CRC matching the claim so the
+    archive is well-formed as far as any header check can tell."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("s.xml", inflated)
+    raw = bytearray(buf.getvalue())
+    crc = zlib.crc32(inflated[:declared])
+    # Local header: crc @14, compress_size @18, file_size @22.
+    assert raw[:4] == b"PK\x03\x04"
+    struct.pack_into("<L", raw, 14, crc)
+    struct.pack_into("<L", raw, 22, declared)
+    # Central directory: crc @16, compress_size @20, file_size @24.
+    cd = raw.find(b"PK\x01\x02")
+    assert cd > 0
+    struct.pack_into("<L", raw, cd + 16, crc)
+    struct.pack_into("<L", raw, cd + 24, declared)
+    out = bytes(raw)
+    with zipfile.ZipFile(io.BytesIO(out)) as zf:
+        assert zf.infolist()[0].file_size == declared  # the lie is in place
+    return out
+
+
+def test_a_member_that_lies_about_its_size_is_refused_by_what_it_really_inflates_to(monkeypatch):
+    monkeypatch.setattr(scorefile, "MAX_SCORE_MB", 1)
+    monkeypatch.setattr(scorefile, "MAX_SCORE_UNZIP_RATIO", 4)  # cap: 4 MB inflated
+    payload = _lying_mxl(b"\0" * (64 * 1024 * 1024), declared=10)
+    assert len(payload) < 128 * 1024  # a small upload, well under the body ceiling
+    tracemalloc.start()
+    try:
+        with pytest.raises(HTTPException) as exc:
+            scorefile.check_score_payload(payload)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert exc.value.status_code == 413
+    assert "decompresses" in exc.value.detail
+    # The refusal cost about one cap's worth of memory, not the member's 64 MB.
+    assert peak < 16 * 1024 * 1024, peak
+
+
+def test_an_honest_mxl_still_passes_the_streamed_walk():
+    # The walk must agree with ZipFile on a real archive: same bytes, same notes.
+    payload = _note_mxl(5_000)
+    scorefile.check_score_payload(payload)  # must not raise
+    with zipfile.ZipFile(io.BytesIO(payload)) as zf:
+        info = zf.infolist()[0]
+        expected = zf.read(info.filename)
+    walked = b"".join(scorefile._inflate_member(io.BytesIO(payload), info, HTTPException(400)))
+    assert walked == expected
+
+
+def test_a_note_tag_split_across_inflate_pieces_is_still_counted(monkeypatch):
+    # Shrinking the piece to a few bytes puts a `<note` boundary inside most
+    # chunks; each must be counted exactly once or the bound is porous.
+    monkeypatch.setattr(scorefile, "_INFLATE_CHUNK", 13)
+    payload = _note_mxl(300)
+    with monkeypatch.context() as m:
+        m.setattr(scorefile, "MAX_SCORE_NOTES", 299)
+        with pytest.raises(HTTPException) as exc:
+            scorefile.check_score_payload(payload)
+        assert exc.value.status_code == 413
+        assert "notes" in exc.value.detail
+    with monkeypatch.context() as m:
+        m.setattr(scorefile, "MAX_SCORE_NOTES", 300)
+        scorefile.check_score_payload(payload)  # exactly 300, must not raise
+
+
+def test_a_corrupt_deflate_stream_is_a_400_not_a_500():
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("s.xml", b"<score-partwise/>" * 200)
+    raw = bytearray(buf.getvalue())
+    # Scribble over the compressed bytes right after the local header + name.
+    start = 30 + len("s.xml")
+    for i in range(start, start + 12):
+        raw[i] = 0xFF
+    with pytest.raises(HTTPException) as exc:
+        scorefile.check_score_payload(bytes(raw))
+    assert exc.value.status_code == 400
 
 
 # --- Auth rate limiting -------------------------------------------------------
