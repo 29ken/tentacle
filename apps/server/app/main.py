@@ -482,33 +482,52 @@ async def lifespan(_app: FastAPI):
     # the client polls it forever. Reconcile them into an honest "interrupted"
     # so the app can say so and offer a retry. A nonzero count here is paid
     # provider work that a restart threw away, so it's worth seeing in the log.
+    # Same for background rebuild jobs: a rebuild interrupted by a restart is
+    # otherwise stuck "running", and the per-user coalescing would then block that
+    # user from starting a fresh one.
     #
-    # Runs BEFORE the warmup thread starts, and imports nothing: warmup JIT-
-    # compiles through numba, which holds the import machinery while it does, so
-    # a deferred `import` here would block the main thread on the import lock
-    # until numba finished — a startup deadlock. lesson_jobs is imported at the
-    # top of this module (via the lessons router), so there is nothing to defer.
-    try:
-        reclaimed = lesson_jobs.reclaim_orphans()
-        if reclaimed:
-            logging.getLogger("tentacle").warning(
-                "reclaimed %d lesson job(s) interrupted by a restart", reclaimed
-            )
-    except Exception:  # noqa: BLE001 - a cold DB must not stop the app booting
-        logging.getLogger("tentacle").exception("lesson job reclaim failed")
+    # On a thread, NOT inline — and that is load-bearing. Each reclaim opens a pooled
+    # connection, and the pool waits the full POOL_TIMEOUT (90 s, sized for an Aurora
+    # wake) for one that is not coming; the two stores are two pools, so a DB that
+    # cannot be reached at boot — a mistyped password on a rotated role, a security
+    # group change, a failover longer than a wake — cost ~180 s here, before `yield`,
+    # i.e. before uvicorn bound the socket. The ECS health check gives up at ~120 s,
+    # kills the task, and the circuit breaker rolls back to an image that boots the
+    # same way: a total outage, including /health, /analyze on built-in pieces and
+    # library search, none of which need Postgres and all of which /health was made
+    # DB-free precisely so they would survive. Off the boot thread, a cold or broken
+    # DB delays job reconciliation instead of the bind.
+    #
+    # The ordering the inline version had for free — reconcile before any NEW job
+    # can be created, since reclaim marks every queued/running row as dead — is kept
+    # by each store's own `_reconcile` lock: create() waits out a reconcile in
+    # progress, so a job submitted in the first seconds after a boot is never swept
+    # up with the orphans and told the server restarted.
+    #
+    # Started BEFORE the warmup thread and importing nothing: warmup JIT-compiles
+    # through numba, which holds the import machinery while it does, so a deferred
+    # `import` on this path would block on the import lock until numba finished.
+    # lesson_jobs and student_jobs are imported at the top of this module (via their
+    # routers), so there is nothing to defer.
+    def _reclaim_orphans() -> None:
+        try:
+            reclaimed = lesson_jobs.reclaim_orphans()
+            if reclaimed:
+                logging.getLogger("tentacle").warning(
+                    "reclaimed %d lesson job(s) interrupted by a restart", reclaimed
+                )
+        except Exception:  # noqa: BLE001 - a cold DB must not stop the app booting
+            logging.getLogger("tentacle").exception("lesson job reclaim failed")
+        try:
+            reclaimed = student_jobs.reclaim_orphans()
+            if reclaimed:
+                logging.getLogger("tentacle").warning(
+                    "reclaimed %d rebuild job(s) interrupted by a restart", reclaimed
+                )
+        except Exception:  # noqa: BLE001 - a cold DB must not stop the app booting
+            logging.getLogger("tentacle").exception("rebuild job reclaim failed")
 
-    # Same reconcile for background rebuild jobs: a rebuild interrupted by a
-    # restart is otherwise stuck "running", and the per-user coalescing would
-    # then block that user from starting a fresh one. student_jobs is imported
-    # at the top (via the student router), so there is nothing to defer here.
-    try:
-        reclaimed = student_jobs.reclaim_orphans()
-        if reclaimed:
-            logging.getLogger("tentacle").warning(
-                "reclaimed %d rebuild job(s) interrupted by a restart", reclaimed
-            )
-    except Exception:  # noqa: BLE001 - a cold DB must not stop the app booting
-        logging.getLogger("tentacle").exception("rebuild job reclaim failed")
+    threading.Thread(target=_reclaim_orphans, name="job-reclaim", daemon=True).start()
 
     # Materialise + ingest the built-in First Songs (beginner repertoire) if the
     # catalog doesn't have the current set. Background + best-effort: a boot must

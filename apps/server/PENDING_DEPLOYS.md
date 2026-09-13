@@ -89,6 +89,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Boot no longer waits on the job reconcile — IMAGE (branch `karaoke`, with the
+      `studio` + `student-model` create() barriers).** The two orphan-job reclaims ran inline
+      before the socket bound, so a DB unreachable at boot cost ~180 s and the ECS health
+      check killed the task: a total outage over a bad DSN. They run on a thread now. No
+      stack, no migration. **Verify:** after a deploy, `GET /v1/health` answers within
+      seconds of the task starting; the log still shows any `reclaimed N … job(s)` line.
 - [ ] **CORS exposes `X-Consent-Required`, `Retry-After`, `Deprecation` — IMAGE (branch
       `karaoke`).** A cross-origin fetch hides every non-safelisted response header unless
       the server names it, so the app read null for the consent signal on a device while
