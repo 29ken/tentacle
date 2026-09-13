@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as R
 import { createPortal } from "react-dom";
 import { isFullPage, type PageCrop } from "../annot/exportPdf.ts";
 import { useBackButton } from "../../ui/hardwareBack.ts";
+import { useModalDialog } from "../../ui/useFocusTrap.ts";
 
 /** A normalised crop rectangle, all in 0..1 of the page. The plan's own `PageCrop`. */
 export type CropRect = PageCrop;
@@ -45,6 +46,13 @@ export function CropEditor({
   onClose: () => void;
 }) {
   useBackButton(onClose); // Android Back closes the editor, like its Cancel
+  // A modal of its own over the organizer's: portalled to the body, this editor is a SIBLING
+  // of the organizer's aria-modal root, and WebKit treats everything outside the current
+  // modal as absent — with no role here, Cancel, Reset and Apply were unreachable to
+  // VoiceOver. The last visible aria-modal wins, so declaring one is the whole fix.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useModalDialog(rootRef, cancelRef);
   const [url, setUrl] = useState<string | null>(null);
   const [aspect, setAspect] = useState(3 / 4); // w/h, updated from the loaded image
   const [rect, setRect] = useState<CropRect>(() => (initial && !isFullPage(initial) ? { ...initial } : FULL));
@@ -173,9 +181,9 @@ export function CropEditor({
   const title = count > 1 ? `Crop ${count} pages` : `Crop page ${page}`;
 
   return createPortal(
-    <div style={sheetStyle}>
+    <div ref={rootRef} style={sheetStyle} role="dialog" aria-modal="true" aria-label={title}>
       <div style={headerStyle}>
-        <button style={ghostBtnStyle} onClick={onClose} aria-label="Cancel crop">
+        <button ref={cancelRef} style={ghostBtnStyle} onClick={onClose} aria-label="Cancel crop">
           Cancel
         </button>
         <span style={headerTitleStyle}>{title}</span>

@@ -1,9 +1,10 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { useMarksFullscreenReader } from "../state/useFullscreenReader.ts";
 import { SheetToolButtons, SheetToolWindows, useSheetTools } from "./reader/sheetTools.tsx";
 import { Capacitor } from "@capacitor/core";
 import { useBackButton } from "../ui/hardwareBack.ts";
+import { useModalDialog } from "../ui/useFocusTrap.ts";
 import { WEBVIEW_UPDATE_URL, canFrameThirdParty } from "./frameSafety.ts";
 import { useTf } from "../i18n.ts";
 
@@ -68,6 +69,13 @@ export function ExternalScoreView({ url, title, source, onClose }: ExternalScore
   // Android Back closes it, like Escape and the ✕ (ui/hardwareBack).
   useBackButton(onClose);
 
+  // Announced as a modal dialog, like every other full-screen surface portalled to the body:
+  // without it the library detail underneath stays in the accessibility tree, and a
+  // VoiceOver swipe past the last control here lands on a covered control and activates it.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useModalDialog(rootRef, closeRef);
+
   // Escape closes it, like every other full-screen surface in the app.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -78,9 +86,9 @@ export function ExternalScoreView({ url, title, source, onClose }: ExternalScore
   }, [onClose]);
 
   return createPortal(
-    <div style={overlayStyle}>
+    <div ref={rootRef} style={overlayStyle} role="dialog" aria-modal="true" aria-label={title}>
       <div style={barStyle}>
-        <button className="text-btn" onClick={onClose} aria-label="Close">
+        <button ref={closeRef} className="text-btn" onClick={onClose} aria-label="Close">
           ✕
         </button>
         <span style={titleStyle}>{title}</span>
