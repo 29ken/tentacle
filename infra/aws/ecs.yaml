@@ -352,11 +352,16 @@ Resources:
       Cluster: !Ref Cluster
       TaskDefinition: !Ref TaskDefinition
       DesiredCount: 1
-      # A bad roll currently stays up: the task definition points at :latest, so
-      # there is nothing to roll back TO by hand, and nothing watching. The circuit
-      # breaker makes ECS itself notice a deployment whose tasks never reach a
-      # steady state and put the previous one back, which is the only rollback this
-      # stack has.
+      # This task definition points at :latest and is the only revision the stack
+      # ever registers, so there is no per-sha revision to point the service at. Two
+      # rollbacks exist, for two different failures. The circuit breaker makes ECS
+      # notice a deployment whose tasks never reach a steady state and put the
+      # previous deployment back — a task that will not start. A build that starts,
+      # answers the DB-free /v1/health and then misbehaves is rolled back by hand:
+      # `apps/server/deploy.sh --rollback <sha>` re-points :latest at that sha's
+      # manifest in ECR and rolls again (DEPLOY.md, "Rolling back"). The breaker
+      # cannot do that one: the previous deployment's task definition says :latest
+      # too, and :latest is by then the bad image.
       DeploymentConfiguration:
         DeploymentCircuitBreaker:
           Enable: true

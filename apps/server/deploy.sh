@@ -8,9 +8,11 @@
 # The task definition pins ':latest' and the roll is a force-new-deployment —
 # the simplest thing that works for one environment. Every build is ALSO pushed
 # under its commit sha (see the push step) and infra/aws/ecr.yaml keeps the last
-# few, so rolling back is pointing the service at the task definition for that
-# sha rather than rebuilding. A real staging/prod split would still be a second
-# stack.
+# few, so rolling back is re-pointing ':latest' at one of those in the registry
+# and rolling again — `./deploy.sh --rollback <sha>`, below — rather than
+# rebuilding. Nothing in the stack changes: the task definition keeps saying
+# ':latest', which is the only revision CloudFormation registers. A real
+# staging/prod split would still be a second stack.
 set -euo pipefail
 cd "$(dirname "$0")"                       # -> apps/server
 
@@ -19,6 +21,119 @@ REGION=us-east-1
 ACCOUNT=354354997235
 REGISTRY="$ACCOUNT.dkr.ecr.$REGION.amazonaws.com"
 REPO="$REGISTRY/tentacle-api"
+REPO_NAME=tentacle-api
+API=https://api.jointentacle.com
+
+ROLLBACK_TO=""
+case "${1:-}" in
+  --rollback)
+    ROLLBACK_TO="${2:-}"
+    if [ -z "$ROLLBACK_TO" ]; then
+      echo "usage: ./deploy.sh --rollback <sha>   (a sha a previous deploy pushed to ECR)" >&2
+      exit 2
+    fi
+    ;;
+  "") ;;
+  *) echo "usage: ./deploy.sh [--rollback <sha>]" >&2; exit 2 ;;
+esac
+
+live_sha() {   # what /v1/health says is running; empty when it cannot be reached
+  curl -s -m 8 "$API/v1/health" | sed -n 's/.*"sha":"\([^"]*\)".*/\1/p'
+}
+
+# Roll the service to whatever ':latest' now points at and refuse to report
+# success until /v1/health says it is running $1. Shared by a deploy and a
+# rollback: both end the same way and both used to be able to lie about it.
+roll_and_confirm() {
+  local want="$1"
+  # What is live right now, captured before the roll replaces it. If the roll does
+  # not take, this is the sha to point the service back at — and it is only knowable
+  # now, because after `update-service` the old task drains and /v1/health answers for
+  # whichever task the load balancer reaches.
+  PREVIOUS_SHA="$(live_sha)"
+  echo "==> live before this roll: sha ${PREVIOUS_SHA:-unknown}"
+
+  echo "==> rolling the live service to the new image…"
+  aws ecs update-service --cluster tentacle --service tentacle-api \
+    --force-new-deployment --region "$REGION" >/dev/null
+
+  echo "==> waiting for the new task to become healthy (old one drains after)…"
+  aws ecs wait services-stable --cluster tentacle --services tentacle-api --region "$REGION"
+
+  echo "==> live:"
+  curl -s -o /dev/null -w "    $API/health -> HTTP %{http_code}\n" "$API/health"
+
+  # Poll until the live sha is the one we rolled to, and FAIL if it never becomes so.
+  #
+  # This used to be one curl joined with `||`, which `set -e` cannot trip: a deploy
+  # that never went live printed a warning and then "done", and exited 0. That is the
+  # worst possible outcome for the one check that tells you whether the roll took —
+  # and the failure it is meant to catch is quiet by nature.
+  echo "==> confirming the live sha is this roll…"
+  local deadline live
+  deadline=$(( $(date +%s) + 120 ))
+  while :; do
+    # Capture whatever is between the quotes, not just hex: a build off a dirty tree
+    # stamps "<sha>-dirty", and a hex-only pattern would truncate that and then never
+    # match its own GIT_SHA — a deploy that worked, failing its own check.
+    live="$(live_sha)"
+    if [ "$live" = "$want" ]; then
+      echo "    running sha $want — matches this roll"
+      break
+    fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "    FAILED: /v1/health reports sha '${live:-unknown}', not $want." >&2
+      echo "    The roll did not take. Before it, the service ran ${PREVIOUS_SHA:-unknown}," >&2
+      echo "    and that image is still tagged ${REPO}:${PREVIOUS_SHA:-<its sha>} — put it" >&2
+      echo "    back with  ./deploy.sh --rollback ${PREVIOUS_SHA:-<its sha>}  (DEPLOY.md" >&2
+      echo "    § Rolling back) rather than debugging live." >&2
+      exit 1
+    fi
+    sleep 5
+  done
+}
+
+# --- preflight: make sure the AWS SSO session is valid (auto re-login if expired) ---
+if ! aws sts get-caller-identity >/dev/null 2>&1; then
+  echo "==> AWS session expired — opening browser to log in (click Allow)…"
+  aws sso login --profile "$AWS_PROFILE"
+fi
+
+# --- rollback: re-point ':latest' at an image the registry already holds, and roll ---
+# No build, no Docker, no git: the image was built and pushed by the deploy that is
+# being undone, and it is still in ECR under its sha (ecr.yaml keeps the last few).
+# The ONLY name the task definition knows is ':latest', so a rollback is moving that
+# name — `put-image` with the sha tag's manifest — and rolling the service, exactly
+# the way a deploy rolls it. The circuit breaker cannot do this: it only re-launches
+# the previous deployment's task definition, which says ':latest' too and therefore
+# pulls the same bad image again.
+if [ -n "$ROLLBACK_TO" ]; then
+  echo "==> rolling back to ${REPO}:${ROLLBACK_TO}…"
+  MANIFEST="$(aws ecr batch-get-image --repository-name "$REPO_NAME" --region "$REGION" \
+    --image-ids imageTag="$ROLLBACK_TO" --query 'images[0].imageManifest' --output text 2>/dev/null || true)"
+  if [ -z "$MANIFEST" ] || [ "$MANIFEST" = "None" ]; then
+    echo "FATAL: no image tagged $ROLLBACK_TO in $REPO." >&2
+    echo "       The tags still there:  aws ecr list-images --repository-name $REPO_NAME --region $REGION" >&2
+    echo "       (ecr.yaml keeps the last few sha tags; older ones are gone and need a rebuild:" >&2
+    echo "        git checkout <sha> && ./deploy.sh, with TENTACLE_DEPLOY_ANY_COMMIT=1 if it is off main)" >&2
+    exit 1
+  fi
+  # put-image refuses a tag that already carries this exact manifest, which is not a
+  # failure here — it means ':latest' never moved off the target, and the roll below
+  # is still worth doing (a Spot reclaim may have restarted a task on something else).
+  if ! PUT_OUT="$(aws ecr put-image --repository-name "$REPO_NAME" --region "$REGION" \
+      --image-tag latest --image-manifest "$MANIFEST" 2>&1)"; then
+    case "$PUT_OUT" in
+      *ImageAlreadyExistsException*) echo "    :latest already points at $ROLLBACK_TO" ;;
+      *) echo "$PUT_OUT" >&2; exit 1 ;;
+    esac
+  else
+    echo "    :latest now points at $ROLLBACK_TO"
+  fi
+  roll_and_confirm "$ROLLBACK_TO"
+  echo "==> done. Note in PENDING_DEPLOYS.md that ${PREVIOUS_SHA:-the previous image} was rolled back to $ROLLBACK_TO."
+  exit 0
+fi
 
 # --- preflight: make sure Docker is up (auto-launch Docker Desktop, wait for it) ---
 if ! docker info >/dev/null 2>&1; then
@@ -27,12 +142,6 @@ if ! docker info >/dev/null 2>&1; then
   for _ in $(seq 1 90); do docker info >/dev/null 2>&1 && break; sleep 2; done
   docker info >/dev/null 2>&1 || { echo "FATAL: Docker didn't come up in ~3 min. Open it manually and retry."; exit 1; }
   echo "    Docker is up."
-fi
-
-# --- preflight: make sure the AWS SSO session is valid (auto re-login if expired) ---
-if ! aws sts get-caller-identity >/dev/null 2>&1; then
-  echo "==> AWS session expired — opening browser to log in (click Allow)…"
-  aws sso login --profile "$AWS_PROFILE"
 fi
 
 # --- bake the curated library catalog into the build context ---
@@ -246,57 +355,12 @@ echo "==> pushing image…"
 # and the task definition pins `:latest` too — so the task definition body is
 # byte-identical from one deploy to the next and there is nothing to roll BACK to.
 # When a roll goes wrong the previous image has already been overwritten at the only
-# name that ever referred to it. A sha tag costs nothing and makes the way back
-# `aws ecs update-service --task-definition <revision pinned to that sha>`.
+# name that ever referred to it. A sha tag costs nothing and is what
+# `./deploy.sh --rollback <sha>` re-points `:latest` at.
 docker tag tentacle-api:latest "${REPO}:${GIT_SHA}"
 docker tag tentacle-api:latest "${REPO}:latest"
 docker push "${REPO}:${GIT_SHA}"
 docker push "${REPO}:latest"
 
-# What is live right now, captured before the roll replaces it. If the roll does
-# not take, this is the sha to point the service back at — and it is only knowable
-# now, because after `update-service` the old task drains and /v1/health answers for
-# whichever task the load balancer reaches.
-PREVIOUS_SHA="$(curl -s -m 8 https://api.jointentacle.com/v1/health | sed -n 's/.*"sha":"\([^"]*\)".*/\1/p')"
-echo "==> live before this roll: sha ${PREVIOUS_SHA:-unknown}"
-
-echo "==> rolling the live service to the new image…"
-aws ecs update-service --cluster tentacle --service tentacle-api \
-  --force-new-deployment --region "$REGION" >/dev/null
-
-echo "==> waiting for the new task to become healthy (old one drains after)…"
-aws ecs wait services-stable --cluster tentacle --services tentacle-api --region "$REGION"
-
-echo "==> live:"
-curl -s -o /dev/null -w "    https://api.jointentacle.com/health -> HTTP %{http_code}\n" https://api.jointentacle.com/health
-
-# Poll until the live sha is THIS deploy's, and FAIL if it never becomes so.
-#
-# This used to be one curl joined with `||`, which `set -e` cannot trip: a deploy
-# that never went live printed a warning and then "done", and exited 0. That is the
-# worst possible outcome for the one check that tells you whether the roll took —
-# and the failure it is meant to catch is quiet by nature. A task whose DSN is
-# stale starts perfectly happily (the connection string is only used per request),
-# ECS calls the service stable, the old good task is drained, and every request
-# after that 500s while the deploy reports success.
-echo "==> confirming the live sha is this deploy…"
-deadline=$(( $(date +%s) + 120 ))
-while :; do
-  # Capture whatever is between the quotes, not just hex: a build off a dirty tree
-  # stamps "<sha>-dirty", and a hex-only pattern would truncate that and then never
-  # match its own GIT_SHA — a deploy that worked, failing its own check.
-  live_sha="$(curl -s -m 8 https://api.jointentacle.com/v1/health | sed -n 's/.*"sha":"\([^"]*\)".*/\1/p')"
-  if [ "$live_sha" = "$GIT_SHA" ]; then
-    echo "    running sha $GIT_SHA — matches this deploy"
-    break
-  fi
-  if [ "$(date +%s)" -ge "$deadline" ]; then
-    echo "    FAILED: /v1/health reports sha '${live_sha:-unknown}', not $GIT_SHA." >&2
-    echo "    The roll did not take. Before it, the service ran ${PREVIOUS_SHA:-unknown}," >&2
-    echo "    and that image is still tagged ${REPO}:${PREVIOUS_SHA:-<its sha>} — point the" >&2
-    echo "    service back at it (DEPLOY.md § Rolling back) rather than debugging live." >&2
-    exit 1
-  fi
-  sleep 5
-done
+roll_and_confirm "$GIT_SHA"
 echo "==> done. Now tick off what this shipped in PENDING_DEPLOYS.md (and run any pending migrations listed there)."

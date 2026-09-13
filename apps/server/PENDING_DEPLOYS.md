@@ -89,6 +89,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **`./deploy.sh --rollback <sha>` — TOOLING, no image, stack or migration (branch
+      `infra`).** The sha tag every deploy pushes finally has a consumer: the rollback
+      re-points `:latest` at that sha's manifest in ECR and rolls the service, and the
+      failure text of a roll that did not take now prints that exact command with the
+      sha that was live. `ecs.yaml` only gains a comment. **Verify:** `bash -n
+      apps/server/deploy.sh`; the section is DEPLOY.md → "Rolling back".
 - [x] **Cut-over runbook: the app password no longer goes into SQL text, step 2 is
       re-runnable, and step 4 names the parameters the stack has never had — NO DEPLOY
       NEEDED, but read it before doing the cut-over.** `CREATE ROLE … PASSWORD '$APP_PW'`

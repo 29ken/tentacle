@@ -664,3 +664,84 @@ def test_the_cloudflared_pin_and_the_stack_agree():
         f"{default.group(1)} — move the ecs.yaml default to match, then update the stack"
     )
     assert not pin.group(1).endswith(":latest")
+
+
+# --- rolling back --------------------------------------------------------------------
+# The task definition only ever names ':latest', so "the previous image" is reachable
+# only by moving that tag inside the registry. Nothing else in the account can do it:
+# the circuit breaker re-launches the previous task definition, which says ':latest'
+# too, and every hand-registered revision would drift the stack.
+
+
+def _rollback_sandbox(tmp_path: Path, registry: dict[str, str]) -> Path:
+    """A deploy sandbox whose stub aws answers batch-get-image from `registry`
+    (tag → manifest), logs every call, and whose stub curl reports the sha ':latest'
+    was last pointed at — the way /v1/health would once the roll took."""
+    box = _deploy_sandbox(tmp_path)
+    lines = ['echo "aws $*" >> "$PWD/aws.log"', 'case "$*" in']
+    for tag, manifest in registry.items():
+        lines.append(f'  *batch-get-image*imageTag={tag}*) echo "{manifest}" ;;')
+    lines.append('  *batch-get-image*) echo "None" ;;')
+    lines.append('  *put-image*) echo "$*" | sed -n "s/.*--image-manifest //p" > "$PWD/latest" ;;')
+    lines.append("esac")
+    lines.append("exit 0")
+    _stub(box / "bin" / "aws", "\n".join(lines) + "\n")
+    _stub(
+        box / "bin" / "curl",
+        'if [ -f "$PWD/latest" ]; then '
+        'echo "{\\"status\\":\\"ok\\",\\"sha\\":\\"$(cat "$PWD/latest" | sed s/manifest-of-//)\\"}"; fi\n',
+    )
+    _stub(box / "bin" / "sleep", "exit 1\n")
+    return box
+
+
+def test_rollback_moves_latest_to_the_named_sha_and_rolls_without_a_build(tmp_path):
+    """A failed deploy used to end with "point the service back at it" and no way to:
+    the sha tag was pushed by every deploy, but the only task definition says ':latest'
+    and no runbook turned a sha into anything the service could run. The way back is
+    re-pointing ':latest' at the sha's manifest in ECR and rolling — no Docker, no git,
+    no rebuild on a machine that has the corpus and SSO."""
+    box = _rollback_sandbox(tmp_path, {"good0001": "manifest-of-good0001"})
+    out = subprocess.run(
+        ["bash", str(box / "deploy.sh"), "--rollback", "good0001"],
+        capture_output=True, text=True, cwd=box,
+        env={"PATH": f"{box / 'bin'}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(box)},
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+    log = (box / "aws.log").read_text()
+    assert "ecr put-image" in log and "--image-tag latest" in log, log
+    assert "--image-manifest manifest-of-good0001" in log, log
+    assert "ecs update-service" in log and "--force-new-deployment" in log, log
+    assert log.index("put-image") < log.index("update-service"), "rolled before re-tagging"
+    assert not _built(box), "a rollback must not rebuild"
+    assert "running sha good0001" in out.stdout, out.stdout
+
+
+def test_rollback_refuses_a_sha_the_registry_no_longer_holds(tmp_path):
+    """ecr.yaml keeps the last few sha tags only. Rolling the service after failing to
+    move ':latest' would re-pull whatever ':latest' is — the bad image — and report a
+    rollback that never happened."""
+    box = _rollback_sandbox(tmp_path, {})
+    out = subprocess.run(
+        ["bash", str(box / "deploy.sh"), "--rollback", "gone0000"],
+        capture_output=True, text=True, cwd=box,
+        env={"PATH": f"{box / 'bin'}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(box)},
+    )
+    assert out.returncode != 0
+    assert "FATAL" in out.stderr and "gone0000" in out.stderr, out.stderr
+    log = (box / "aws.log").read_text()
+    assert "update-service" not in log, "rolled the service with :latest unmoved"
+    assert "put-image" not in log
+
+
+def test_the_failure_text_hands_the_deployer_the_rollback_command(tmp_path):
+    """The sha live before the roll is captured for one reason: so the person staring
+    at a red deploy can type one command. That command has to exist and be named."""
+    box = _repo_sandbox(tmp_path)
+    _stub(box / "bin" / "curl", 'echo \'{"status":"ok","sha":"cafe0000-was-live"}\'\n')
+    _stub(box / "bin" / "date",
+          'if [ -f "$PWD/date.tick" ]; then echo 9999999; else touch "$PWD/date.tick"; echo 1000; fi\n')
+    out = _deploy_from_repo(box, {"TENTACLE_DEPLOY_ANY_COMMIT": "1"})
+    assert out.returncode != 0
+    assert "./deploy.sh --rollback cafe0000-was-live" in out.stderr, out.stderr
+    assert "Rolling back" in (SERVER / "DEPLOY.md").read_text(), "the section the text cites"

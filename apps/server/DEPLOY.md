@@ -54,6 +54,37 @@ cd apps/server && ./deploy.sh
 Builds the arm64 image → pushes to ECR → rolls the Fargate service (zero-downtime).
 It auto-starts Docker and runs `aws sso login` if the session has expired.
 
+### Rolling back
+
+```bash
+cd apps/server && ./deploy.sh --rollback <sha>
+```
+
+`<sha>` is the commit a previous deploy was built from — `deploy.sh` prints the one
+that was live just before each roll (`live before this roll: sha …`), and it is the
+`sha` `GET /v1/health` reported until the bad roll. Every deploy pushes the image
+under its sha as well as `:latest`, and `infra/aws/ecr.yaml` keeps the last few.
+
+What it does, and why it is the *only* way back: the task definition CloudFormation
+registers names `tentacle-api:latest` and nothing else, so "the previous image" is
+reachable only by moving that tag. The rollback re-points `:latest` at the sha's
+manifest inside ECR (`aws ecr put-image`), rolls the service exactly as a deploy does,
+and refuses to report success until `/v1/health` says the sha is running. No Docker,
+no git, no rebuild on a machine that has the corpus. Two things it is not:
+
+- **Not the circuit breaker.** That re-launches the previous *deployment* when the
+  new tasks never reach a steady state — and the previous deployment's task
+  definition also says `:latest`, which `deploy.sh` has already overwritten, so on its
+  own it pulls the bad image again. It covers a task that will not start; this covers
+  a build that starts, passes the DB-free `/v1/health`, and then misbehaves.
+- **Not a hand-registered task-definition revision.** That would drift the stack and
+  be reverted by the next `cloudformation deploy`.
+
+A sha the lifecycle rule has already expired needs a rebuild instead:
+`git checkout <sha> && ./deploy.sh` (with `TENTACLE_DEPLOY_ANY_COMMIT=1` if that commit
+is no longer on `main`). Afterwards, note the rollback in `PENDING_DEPLOYS.md`: the
+entries between the two shas are dark again.
+
 ### The one input that is not in git: the library catalog
 
 The image bakes `seed_catalog.db`, the curated sheet-music index `/library` search
