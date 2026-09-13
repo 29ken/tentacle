@@ -63,6 +63,21 @@ export const sharesSpread = (a: number, b: number, spread: boolean): boolean =>
   spread ? rowOfPage(a) === rowOfPage(b) : a === b;
 
 /**
+ * The page whose origin is the STOP a jump to page `i` should land on: `i` itself, or, with the
+ * spread on, the left leaf of its opening.
+ *
+ * Every deliberate jump — a filmstrip tile, a bookmark, a restore after rotation, the cursor
+ * follow — has to go through this, because the snap grid is built from row starts only. Laid out
+ * across the screen the right leaf has an `x` of its own, and scrolling to it parks the book half
+ * off the screen: page 4 at the left edge with the NEXT opening's left leaf beside it, an opening
+ * that does not exist, until the next flick settles back to a real stop. Stacked, the two leaves
+ * share a `y` and the mapping is a no-op — it is applied on both axes anyway so no jump can ever
+ * disagree with the stop list.
+ */
+export const turnStopPage = (pageIndex: number, spread: boolean): number =>
+  spread ? leftPageOfRow(rowOfPage(pageIndex)) : Math.max(0, pageIndex);
+
+/**
  * The canonical (pre-view-scale) top of every ROW — the flick snap grid in a spread. One entry per
  * row (NOT per page): the two pages of a row share this top, which is what makes a single flick turn
  * a whole open-book row rather than one leaf. `rowPitch` is the page-box height plus the inter-row

@@ -10,6 +10,7 @@ import {
   sharesSpread,
   spreadRowCount,
   spreadRowTops,
+  turnStopPage,
 } from "./spreadRows.ts";
 
 describe("spreadRowCount", () => {
@@ -57,6 +58,28 @@ describe("leftPageOfRow", () => {
 
   it("agrees with PAGES_PER_ROW", () => {
     expect(leftPageOfRow(3)).toBe(3 * PAGES_PER_ROW);
+  });
+});
+
+describe("turnStopPage", () => {
+  it("sends a jump to a right leaf to its opening's left leaf when the spread is on", () => {
+    // Sideways, the right leaf has an x of its own that is NOT in the stop list; a filmstrip
+    // tap, a bookmark or a rotation snap that scrolled there parked the book half off the
+    // screen — page 4 at the left edge with the next opening's leaf beside it.
+    expect(turnStopPage(3, true)).toBe(2);
+    expect(turnStopPage(2, true)).toBe(2);
+    expect(turnStopPage(0, true)).toBe(0);
+  });
+
+  it("is every stop in the stop list, and only those", () => {
+    const stops = pageTurnStops(7, true, 700, 20, 1000, "horizontal");
+    const origins = pageBoxOrigins(7, true, 700, 20, 1000, "horizontal");
+    for (let i = 0; i < 7; i++) expect(stops).toContain(origins[turnStopPage(i, true)].x);
+  });
+
+  it("leaves a page alone with the spread off — a page is its own stop", () => {
+    expect(turnStopPage(3, false)).toBe(3);
+    expect(turnStopPage(-1, false)).toBe(0);
   });
 });
 

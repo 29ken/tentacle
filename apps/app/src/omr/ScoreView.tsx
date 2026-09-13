@@ -98,7 +98,7 @@ import { buildSnapshot, type FrozenSnapshot } from "../library/layout/snapshot.t
 import { sectionRectsForBeats, type SectionRect } from "../library/layout/perPageCursor.ts";
 import { SectionBracket } from "../library/layout/SectionBracket.tsx";
 import { naturalPageBreaks } from "../library/layout/naturalBreaks.ts";
-import { leftPageOfRow, PAGES_PER_ROW, rowOfPage } from "../library/layout/spreadRows.ts";
+import { PAGES_PER_ROW, turnStopPage } from "../library/layout/spreadRows.ts";
 import { pageAtBeat, pageStartBeats } from "../library/layout/cursorPaging.ts";
 import { pageHeightFromRect } from "../library/layout/readerGeometry.ts";
 import { createPageTurn, flipLayerStyle, type PageTurn } from "../library/reader/pageFlip.ts";
@@ -1440,7 +1440,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       const wrap = wrapRef.current;
       const origins = frozenRef.current?.pageOrigins ?? [];
       if (!wrap || origins.length === 0) return;
-      const o = origins[Math.max(0, Math.min(origins.length - 1, Math.round(index)))];
+      // A spread parks on the OPENING, not the leaf — see `turnStopPage`.
+      const stop = turnStopPage(Math.round(index), spreadRef.current);
+      const o = origins[Math.max(0, Math.min(origins.length - 1, stop))];
       if (!o) return; // a page that never measured: staying put beats an invented offset
       const to = Math.max(0, (horizontalRef.current ? o.x : o.y) - slotLeadIn()) * viewRef.current;
       if (horizontalRef.current) wrap.scrollLeft = to;
@@ -1457,7 +1459,12 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         const wrap = wrapRef.current;
         const origins = frozenRef.current?.pageOrigins;
         if (!wrap || !origins || origins.length === 0) return;
-        const i = Math.max(0, Math.min(origins.length - 1, Math.round(index)));
+        // A spread jumps to the OPENING that holds the page, not the leaf: the filmstrip and the
+        // bookmarks ask for right leaves too, and a right leaf is not a stop — see `turnStopPage`.
+        const i = Math.max(
+          0,
+          Math.min(origins.length - 1, turnStopPage(Math.round(index), spreadRef.current)),
+        );
         // The real measured page top (origins carry inter-page gaps), scaled by the transform —
         // the uniform-height estimate is only the fallback for a page that never measured.
         const o = origins[i];
@@ -1949,7 +1956,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       preRotatePageRef.current ??
       measuredIndexAt(origins, horiz ? wrap.scrollLeft : wrap.scrollTop, viewRef.current);
     preRotatePageRef.current = null;
-    const to = measuredTopFor(origins, idx, viewRef.current, slotLeadIn());
+    // The latched page was a stop in the orientation it was latched in; in the new one the spread
+    // may be on, and then only an opening's left leaf is — see `turnStopPage`.
+    const to = measuredTopFor(
+      origins,
+      turnStopPage(idx, spreadRef.current),
+      viewRef.current,
+      slotLeadIn(),
+    );
     if (to === null) return;
     if (horiz) wrap.scrollLeft = to;
     else wrap.scrollTop = to;
@@ -2090,7 +2104,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     // has an `x` of its own, and scrolling to it would park the book half off the screen. Stacked,
     // the two leaves share a `y` and the correction is a no-op — but it is applied on both axes so
     // the follow can never disagree with the flick's stop list, which is built from row starts too.
-    const stop = spreadRef.current ? leftPageOfRow(rowOfPage(cursorPage)) : cursorPage;
+    const stop = turnStopPage(cursorPage, spreadRef.current);
     const o = origins[Math.max(0, Math.min(origins.length - 1, stop))];
     if (!o) return;
     followPageRef.current = cursorPage; // commit only now that a real turn follows
