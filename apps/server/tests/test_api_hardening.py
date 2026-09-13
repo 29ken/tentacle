@@ -425,6 +425,99 @@ def test_the_budget_middleware_never_calls_the_app_once_the_budget_is_gone(monke
     assert int(headers["retry-after"]) > 0, headers
 
 
+def test_concurrent_uploads_from_one_address_cannot_all_pass_the_check(monkeypatch):
+    """The check runs before the body streams; the record runs in the handler after the
+    whole upload has been read. Between the two lies the upload itself — seconds, or as
+    long as a slow sender likes — and the recorded hits knew nothing about it: N
+    simultaneous POSTs from one address all saw the same pre-record count and were all
+    admitted, so the hourly budget bound only sequential traffic. The middleware has to
+    count what it has admitted and not yet seen finish.
+    """
+    monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 2)
+    ratelimit.reset()
+    release = asyncio.Event()
+    entered: list[str] = []
+
+    async def slow_upload(scope, receive, send):
+        # The handler's shape: the whole body first, the record only at the end.
+        entered.append(scope["path"])
+        await release.wait()
+        main._spend_analysis_budget(Request(scope))
+
+    sent: list[dict] = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        return {"type": "http.request", "body": b""}
+
+    mw = main.AnalysisBudgetMiddleware(slow_upload)
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/analyze",
+        "headers": [(b"cf-connecting-ip", b"203.0.113.9")],
+        "client": ("127.0.0.1", 1234),
+    }
+
+    async def burst():
+        # Two admitted and still uploading; the third arrives while nothing has been
+        # recorded yet and must be refused on the strength of the two in flight.
+        first = asyncio.create_task(mw(scope, receive, send))
+        second = asyncio.create_task(mw(scope, receive, send))
+        await asyncio.sleep(0)
+        assert entered == ["/v1/analyze", "/v1/analyze"]
+        # Bounded: an over-admitted third would join the two on the upload and wait.
+        third = asyncio.create_task(mw(scope, receive, send))
+        done, _ = await asyncio.wait({third}, timeout=1.0)
+        assert done, "the third upload was admitted on the strength of nothing recorded"
+        statuses = [m["status"] for m in sent if m["type"] == "http.response.start"]
+        assert statuses == [429], statuses
+        headers = {k.decode(): v.decode() for k, v in sent[0]["headers"]}
+        assert int(headers["retry-after"]) > 0, headers
+        release.set()
+        await asyncio.gather(first, second, third)
+        # Both in-flight admissions were released and both slots recorded: still full.
+        assert main._inflight == {}
+        await mw(scope, receive, send)
+        assert [m["status"] for m in sent if m["type"] == "http.response.start"] == [429, 429]
+
+    asyncio.run(burst())
+
+
+def test_an_admission_that_ends_without_a_record_is_released(monkeypatch):
+    """A 413 or a 422 never reaches the handler's record; its in-flight admission must
+    not linger either, or a burst of refused uploads would hold slots for ever."""
+    monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 1)
+    ratelimit.reset()
+
+    async def refuses(scope, receive, send):
+        raise RuntimeError("413 out of the body ceiling")
+
+    async def send(message):
+        pass
+
+    async def receive():
+        return {"type": "http.request", "body": b""}
+
+    mw = main.AnalysisBudgetMiddleware(refuses)
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/score/notes",
+        "headers": [(b"cf-connecting-ip", b"203.0.113.10")],
+        "client": ("127.0.0.1", 1234),
+    }
+    with pytest.raises(RuntimeError):
+        asyncio.run(mw(scope, receive, send))
+    assert main._inflight == {}
+    # …so the next request from that address is admitted (and refused by the app
+    # again, not by the budget).
+    with pytest.raises(RuntimeError):
+        asyncio.run(mw(scope, receive, send))
+
+
 def test_a_request_that_never_analyses_anything_costs_no_budget(monkeypatch):
     """The check moved out of the handler; the RECORD had to stay in it.
 

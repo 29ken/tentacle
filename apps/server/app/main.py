@@ -360,7 +360,7 @@ def _analysis_budget_key(request: Request) -> str:
     return f"analyze:{ratelimit.client_ip(request)}"
 
 
-def _check_analysis_budget(request: Request) -> None:
+def _check_analysis_budget(request: Request, *, pending: int = 0) -> None:
     """429 when one client IP is already past the hourly analysis budget.
 
     Checks only. Spending a slot is ``_spend_analysis_budget``, and the two live in
@@ -370,6 +370,9 @@ def _check_analysis_budget(request: Request) -> None:
     anything — a body FastAPI rejects as invalid, or one the ceiling below refuses as
     too large — so one stale client posting the wrong field name could burn a whole
     school's hourly allowance without the task doing a single note of work.
+
+    ``pending`` closes the gap that split opened: the requests from this address that
+    the middleware has admitted and that have not yet reached their handler's record.
     """
     if ANALYZE_MAX_PER_HOUR <= 0:
         return
@@ -378,6 +381,7 @@ def _check_analysis_budget(request: Request) -> None:
         ANALYZE_MAX_PER_HOUR,
         _RATE_WINDOW_S,
         "Too many analyses from this address — try again later.",
+        pending=pending,
     )
 
 
@@ -416,32 +420,73 @@ class AnalysisBudgetMiddleware:
     It only CHECKS. The slot is spent by the handler (``_spend_analysis_budget``), for
     the reason given there: out here it would also be spent by requests that get no
     further than validation or the body ceiling.
+
+    But it does COUNT what it has admitted. Between this check and the handler's record
+    lies the whole upload — up to 31 MB and its multipart spool, seconds on a phone and
+    as long as the sender likes with a slow-streamed body — and the recorded hits alone
+    know nothing about it. Five hundred simultaneous POSTs from one address all read
+    the same pre-record count, all pass, are all spooled to /tmp and all enter the
+    two-worker heavy pool's queue; the hourly budget is exceeded eightfold in one burst
+    and only afterwards is the address refused. So the check adds the address's
+    in-flight admissions to its recorded hits, and the bound holds for concurrent
+    traffic as it does for sequential. An in-flight admission is released when the
+    request ends however it ends, so a 413 or a 422 still costs nothing lasting.
     """
 
     def __init__(self, app) -> None:
         self.app = app
 
     async def __call__(self, scope, receive, send) -> None:
-        if (
+        if not (
             scope["type"] == "http"
             and scope.get("method") == "POST"
             and _route_of(scope.get("path", "")) in _ANALYSIS_ROUTES
         ):
-            try:
-                _check_analysis_budget(Request(scope))
-            except HTTPException as exc:
-                # headers, not just the body: ratelimit.check raises with Retry-After,
-                # and answering the refusal here bypasses the exception handler that
-                # would otherwise have copied it onto the response. A limiter with a
-                # one-hour window is the one a client most needs it from.
-                response = JSONResponse(
-                    {"detail": exc.detail},
-                    status_code=exc.status_code,
-                    headers=exc.headers,
-                )
-                await response(scope, receive, send)
-                return
-        await self.app(scope, receive, send)
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope)
+        key = _analysis_budget_key(request)
+        try:
+            _admit_analysis(request, key)
+        except HTTPException as exc:
+            # headers, not just the body: ratelimit.check raises with Retry-After,
+            # and answering the refusal here bypasses the exception handler that
+            # would otherwise have copied it onto the response. A limiter with a
+            # one-hour window is the one a client most needs it from.
+            response = JSONResponse(
+                {"detail": exc.detail},
+                status_code=exc.status_code,
+                headers=exc.headers,
+            )
+            await response(scope, receive, send)
+            return
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _release_analysis(key)
+
+
+# Admissions per address that have passed the middleware's check and not yet finished.
+# Guarded by its own lock, taken OUTSIDE the limiter's: the check and the increment
+# have to be one step, or two requests arriving together both see the count before
+# either has been added to it.
+_inflight: dict[str, int] = {}
+_inflight_lock = threading.Lock()
+
+
+def _admit_analysis(request: Request, key: str) -> None:
+    with _inflight_lock:
+        _check_analysis_budget(request, pending=_inflight.get(key, 0))
+        _inflight[key] = _inflight.get(key, 0) + 1
+
+
+def _release_analysis(key: str) -> None:
+    with _inflight_lock:
+        left = _inflight.get(key, 0) - 1
+        if left > 0:
+            _inflight[key] = left
+        else:
+            _inflight.pop(key, None)
 
 
 def _setup_logging() -> None:

@@ -89,6 +89,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Analysis budget counts in-flight uploads — IMAGE (branch `karaoke`).** The check ran
+      before the body and the record after it, so N simultaneous POSTs from one address
+      all passed; the middleware now adds its own admitted-and-unfinished count. No stack,
+      no migration. **Verify:** 61 concurrent `curl -F audio=@take.m4a -F score_id=twinkle
+      https://api.jointentacle.com/v1/analyze` from one address: at least one `429` lands
+      before any of them has finished uploading.
 - [ ] **Boot no longer waits on the job reconcile — IMAGE (branch `karaoke`, with the
       `studio` + `student-model` create() barriers).** The two orphan-job reclaims ran inline
       before the socket bound, so a DB unreachable at boot cost ~180 s and the ECS health
