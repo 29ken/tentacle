@@ -89,6 +89,11 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **Node floor `>=22.12` in package.json; the advisories job stops naming the node@20
+      keg — NO DEPLOY NEEDED.** Client tooling and CI plumbing only: vitest 5 and the
+      Capacitor CLI declare Node 22 floors, so the promised floor now matches, and the
+      advisory gate takes npm from the runner's PATH like the client job. The client
+      job's Node 20 tolerance is unchanged. **Verify:** nothing to run.
 - [x] **CI's image tag and npm-audit report are per run — NO DEPLOY NEEDED.** Plumbing
       for the shared runner host: the image job tags `tentacle-api:ci-<run>` (removed
       afterwards) instead of one mutable name on the shared daemon, and `audit.sh`

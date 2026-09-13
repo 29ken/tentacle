@@ -570,11 +570,17 @@ jobs:
       - name: Advisory gate (npm + pip)
         run: |
           set -euo pipefail
-          export PATH="/opt/homebrew/opt/node@20/bin:$PATH"
-          if ! command -v python3.11 >/dev/null 2>&1; then
-            echo "::error::python3.11 is not on the runner's PATH."
-            exit 1
-          fi
+          # npm comes from the runner's own PATH, the way the client job takes it — not
+          # from a keg named here. This step used to prepend the Node 20 keg's bin, a
+          # formula infra/runner/setup.sh had already replaced and Homebrew will delete;
+          # once the directory is gone such an export is a no-op that falls through to
+          # whatever Node the host uses day to day, silently.
+          for tool in npm python3.11; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              echo "::error::$tool is not on the runner's PATH — see infra/runner/setup.sh."
+              exit 1
+            fi
+          done
           # pip-audit in its own small venv, keyed on its pinned version — same
           # arrangement as cfn-lint (infra/ci/venv.sh), for the same home-broadband
           # reason, and with the same lock and readiness marker: this is the

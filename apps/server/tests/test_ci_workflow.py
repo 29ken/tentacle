@@ -275,6 +275,38 @@ def test_the_node_check_accepts_the_version_the_runner_is_told_to_install(tmp_pa
     assert _run_node_check("v26.3.0", tmp_path).returncode == 1
 
 
+def test_the_declared_node_floor_is_one_the_toolchain_actually_supports():
+    """package.json said `>=20` while the lock's vitest and @capacitor/cli declare Node
+    22 floors: the number a newcomer reads is the one the test runner refuses. npm
+    does not enforce engines, so nothing but this notices. The floor is derived from
+    the lock — a devDependency raising its own moves this without an edit here."""
+    import json
+
+    root = json.loads((REPO / "package.json").read_text())
+    declared = re.fullmatch(r">=(\d+)(?:\.(\d+))?", root["engines"]["node"])
+    assert declared, f"engines.node should be a plain floor, got {root['engines']['node']!r}"
+    floor = (int(declared.group(1)), int(declared.group(2) or 0))
+
+    lock = json.loads((REPO / "package-lock.json").read_text())
+    for name in ("node_modules/vitest", "node_modules/@capacitor/cli"):
+        engines = lock["packages"][name].get("engines", {}).get("node", "")
+        lowest = min(
+            (int(a), int(b or 0))
+            for a, b in re.findall(r"(\d+)(?:\.(\d+)(?:\.\d+)?)?", engines)
+        )
+        assert floor >= lowest, f"{name} needs Node {engines}; package.json promises {floor}"
+
+
+def test_the_advisory_job_takes_node_from_the_runner_not_a_named_keg():
+    """The gate prepended /opt/homebrew/opt/node@20/bin — the formula setup.sh had
+    already replaced and Homebrew deletes once it is dead. When that directory goes
+    the export is a no-op and npm is whatever the host has, the "inherited, not
+    chosen" version the client job refuses on purpose."""
+    run = _step_running("advisories", "audit.sh")["run"]
+    assert "/opt/homebrew/opt/node@" not in run, "a keg path is a version nobody chose"
+    assert "command -v" in run and "npm" in run, "the job must check npm is present"
+
+
 def test_the_runner_installs_a_node_that_ci_accepts(tmp_path):
     """The pin lives in two files that no one edits together — the brew formula the
     runner installs and the version check here. Drift between them is a green tick on
