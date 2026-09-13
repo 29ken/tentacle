@@ -16,7 +16,7 @@ import logging
 import os
 import threading
 from datetime import datetime, timedelta, timezone
-from typing import Iterator
+from typing import ClassVar, Iterator
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -268,16 +268,33 @@ class SessionIn(BaseModel):
 
 # The learning profile is a short questionnaire — an instrument, a level, a few
 # weekdays, a free-text note — but `extras` is an open extension point for future
-# engines, which is how this ended up the one write on the router with no ceiling
-# at all. It is not one oversized request: the whole thing is json.dumps'd into a
-# single `learning_profile` column and read back and parsed by store.get_meta on
-# the model-load path, so /student/model, /skills, /diagnosis, /plan and /progress
-# ALL re-pay it, on every request, for as long as the row stands, on a 2 GB task.
+# engines, so per-field limits leave it with no ceiling at all. It is not one
+# oversized request: the whole thing is json.dumps'd into a single
+# `learning_profile` column and read back and parsed by store.get_meta on the
+# model-load path, so /student/model, /skills, /diagnosis, /plan and /progress ALL
+# re-pay it, on every request, for as long as the row stands, on a 2 GB task.
 # (put_meta replaces the column wholesale, so a second, small PUT does clear one —
 # but nothing tells the student their model pages are slow, or that this is why.)
 # 64 KB is far more than the form can produce and still nothing next to a request
 # budget.
 MAX_PROFILE_BYTES = 64_000
+
+# Goals, events and notes have the same shape as the profile, multiplied by row
+# count. Each carries an open dict (`target`) or list (`tags`) beside its bounded
+# text, each is json.dumps'd whole into its own row, and store.list_goals /
+# list_events are on the model-load path too — read and parsed on every
+# /student/* read and twice per ingest. So one row's ceiling is only half of it:
+# these are POSTs, not PUTs, and a new row per request grows the set the model
+# load has to parse. Two bounds, then. The body: a goal is a title, a kind, a
+# short description and a target skill, an event a title and some dates, a note
+# a paragraph and a few tags — 16 KB is many times what any of them can hold.
+# The count: MAX_DOCUMENTS_PER_USER is a runaway/abuse backstop in the spirit of
+# MAX_SESSIONS_PER_USER, not a product limit (a thousand goals is nobody's plan),
+# and DELETE /student/data is the way back under it. The read side is clamped in
+# store as well, so the model load is bounded whatever the table holds.
+MAX_DOCUMENT_BYTES = 16_000
+MAX_DOCUMENTS_PER_USER = 1000
+_DOCUMENTS_FULL = "you have too many {kind} — erase your practice data to add more"
 
 
 class LearningProfileIn(BaseModel):
@@ -302,20 +319,41 @@ class LearningProfileIn(BaseModel):
         return self
 
 
-class GoalIn(BaseModel):
+class _BoundedDocument(BaseModel):
+    """A body that is stored whole and re-read on the model-load path, capped as
+    ONE thing (see MAX_DOCUMENT_BYTES): the open dict or list every subclass
+    carries is the part no per-field limit reaches."""
+
+    _what: ClassVar[str] = "document"
+
+    @model_validator(mode="after")
+    def _cap_total_size(self) -> "_BoundedDocument":
+        size = len(self.model_dump_json().encode("utf-8"))
+        if size > MAX_DOCUMENT_BYTES:
+            raise ValueError(
+                f"that {self._what} is too large ({size} bytes; max {MAX_DOCUMENT_BYTES})"
+            )
+        return self
+
+
+class GoalIn(_BoundedDocument):
+    _what: ClassVar[str] = "goal"
+
     title: str = Field(min_length=1, max_length=200)
-    kind: str = "piece"
+    kind: str = Field(default="piece", max_length=40)
     description: str = Field(default="", max_length=2000)
     target: dict = Field(default_factory=dict)
-    target_date: str | None = None
+    target_date: str | None = Field(default=None, max_length=40)
 
 
 class GoalStatusIn(BaseModel):
     status: str  # "active" | "done" | "abandoned"
 
 
-class EventIn(BaseModel):
+class EventIn(_BoundedDocument):
     """A dated fact that reshapes the plan. See model.StudentEvent."""
+
+    _what: ClassVar[str] = "event"
 
     kind: str = "commitment"                       # commitment | milestone | blackout
     title: str = Field(min_length=1, max_length=200)
@@ -329,9 +367,12 @@ class EventStatusIn(BaseModel):
     status: str  # "active" | "done" | "abandoned"
 
 
-class NoteIn(BaseModel):
+class NoteIn(_BoundedDocument):
+    _what: ClassVar[str] = "note"
+
     text: str = Field(min_length=1, max_length=4000)
-    tags: list[str] = Field(default_factory=list)
+    # A handful of labels, each a word or two; the whole-body cap bounds the items.
+    tags: list[str] = Field(default_factory=list, max_length=20)
     pinned: bool = False
 
 
@@ -546,12 +587,25 @@ def put_learning_profile(
     return profile.to_dict()
 
 
+def _refuse_when_full(conn: db_pg.Conn, user_id: int, table: str, kind: str) -> None:
+    """409 once an account holds MAX_DOCUMENTS_PER_USER rows of one document kind.
+
+    Checked here rather than as a route dependency because it needs the request's
+    own connection (the count and the insert should see the same table), and a
+    document POST is cheap enough that the pooled connection is not the resource
+    being defended — the table's size is.
+    """
+    if store.document_count(conn, table, user_id) >= MAX_DOCUMENTS_PER_USER:
+        raise HTTPException(status_code=409, detail=_DOCUMENTS_FULL.format(kind=kind))
+
+
 @router.post("/goals", status_code=201)
 def post_goal(
     body: GoalIn,
     user=Depends(classroom_user),
     svc: StudentModelService = Depends(get_service),
 ):
+    _refuse_when_full(svc.conn, user["id"], "student_goals", "goals")
     goal = Goal(id="", title=body.title, kind=body.kind, description=body.description,
                 target=body.target, target_date=body.target_date)
     return svc.add_goal(user["id"], goal).to_dict()
@@ -586,6 +640,7 @@ def post_event(
         raise HTTPException(status_code=422, detail=f"kind must be one of {_EVENT_KINDS}")
     if body.ends_on and body.ends_on < body.starts_on:
         raise HTTPException(status_code=422, detail="ends_on precedes starts_on")
+    _refuse_when_full(svc.conn, user["id"], "student_events", "events")
     event = StudentEvent(
         id="", kind=body.kind, title=body.title, starts_on=body.starts_on,
         ends_on=body.ends_on, weekday=body.weekday, target=body.target,
@@ -642,6 +697,7 @@ def post_note(
 ):
     """A note on the caller's own model (self-notes today; teachers post via a
     future classroom-permission path — author fields already carry identity)."""
+    _refuse_when_full(svc.conn, user["id"], "student_teacher_notes", "notes")
     note = TeacherNote(id="", author_id=user["id"], author_name=user["username"],
                        text=body.text, created_at="", tags=body.tags, pinned=body.pinned)
     return svc.add_teacher_note(user["id"], note).to_dict()

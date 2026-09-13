@@ -525,6 +525,28 @@ def list_snapshots(conn: db_pg.Conn, user_id: int, limit: int = 60) -> list[Prog
 # ---------------------------------------------------------------------------
 
 
+# Ceiling on one document read. Goals and events are on the model-load path
+# (service.get_model), so without a LIMIT the cost of every /student/* read and
+# every ingest was proportional to how many an account had ever posted — and a
+# POST is a new row each time. Same clamp the recommendation and note reads
+# already had; the count cap (api.MAX_DOCUMENTS_PER_USER) bounds the table, this
+# bounds what one request materialises from it whatever the table holds.
+_MAX_DOCUMENTS = 200
+
+# The tables a per-user document count may be asked of — a closed set, because
+# the name is interpolated into SQL.
+_DOCUMENT_TABLES = frozenset({"student_goals", "student_events", "student_teacher_notes"})
+
+
+def document_count(conn: db_pg.Conn, table: str, user_id: int) -> int:
+    """How many rows of one document kind this account holds (the count cap's input)."""
+    if table not in _DOCUMENT_TABLES:
+        raise ValueError(f"not a document table: {table!r}")
+    return conn.execute(
+        f"SELECT COUNT(*) FROM {table} WHERE user_id = ?", (user_id,)  # noqa: S608
+    ).fetchone()[0]
+
+
 def put_goal(conn: db_pg.Conn, user_id: int, goal: Goal) -> None:
     conn.execute(
         "INSERT INTO student_goals (id, user_id, status, payload, updated_at) VALUES (?, ?, ?, ?, ?)"
@@ -541,12 +563,16 @@ def get_goal(conn: db_pg.Conn, user_id: int, goal_id: str) -> Goal | None:
     return Goal.from_dict(json.loads(row["payload"])) if row else None
 
 
-def list_goals(conn: db_pg.Conn, user_id: int, status: str | None = None) -> list[Goal]:
+def list_goals(
+    conn: db_pg.Conn, user_id: int, status: str | None = None, limit: int = _MAX_DOCUMENTS
+) -> list[Goal]:
+    """Most recently touched first; the clamp keeps those (see _MAX_DOCUMENTS)."""
     q, args = "SELECT payload FROM student_goals WHERE user_id = ?", [user_id]
     if status:
         q += " AND status = ?"
         args.append(status)
-    q += " ORDER BY updated_at DESC"
+    q += " ORDER BY updated_at DESC LIMIT ?"
+    args.append(max(1, min(int(limit), _MAX_DOCUMENTS)))
     return [Goal.from_dict(json.loads(r["payload"])) for r in conn.execute(q, args)]
 
 
@@ -572,10 +598,12 @@ def get_event(conn: db_pg.Conn, user_id: int, event_id: str) -> StudentEvent | N
 
 
 def list_events(
-    conn: db_pg.Conn, user_id: int, status: str | None = None, kind: str | None = None
+    conn: db_pg.Conn, user_id: int, status: str | None = None, kind: str | None = None,
+    limit: int = _MAX_DOCUMENTS,
 ) -> list[StudentEvent]:
     """Events soonest-first. Recurring ones sort by their first occurrence, which
-    is fine — the planner resolves the *next* occurrence from ``weekday``."""
+    is fine — the planner resolves the *next* occurrence from ``weekday``. The
+    clamp keeps the soonest (see _MAX_DOCUMENTS), which is what the plan reads."""
     q, args = "SELECT payload FROM student_events WHERE user_id = ?", [user_id]
     if status:
         q += " AND status = ?"
@@ -583,7 +611,8 @@ def list_events(
     if kind:
         q += " AND kind = ?"
         args.append(kind)
-    q += " ORDER BY starts_on ASC"
+    q += " ORDER BY starts_on ASC LIMIT ?"
+    args.append(max(1, min(int(limit), _MAX_DOCUMENTS)))
     return [StudentEvent.from_dict(json.loads(r["payload"])) for r in conn.execute(q, args)]
 
 

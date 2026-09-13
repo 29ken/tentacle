@@ -1623,6 +1623,52 @@ def test_the_session_log_is_capped_per_account(client, monkeypatch):
                        json=session_body()).status_code == 201
 
 
+@pytest.mark.parametrize("route, body, kind", [
+    ("/student/goals", {"title": "Learn Meditation"}, "goals"),
+    ("/student/events", {"title": "Lesson", "starts_on": "2026-09-14"}, "events"),
+    ("/student/notes", {"text": "Watch the bow arm."}, "notes"),
+])
+def test_documents_are_capped_per_account(client, monkeypatch, route, body, kind):
+    """MAX_DOCUMENT_BYTES bounds ONE goal/event/note; nothing bounded how many an
+    account could post, and goals and events are read on every model load."""
+    from app.student import api as student_api
+
+    auth = register(client, "hoarder")
+    monkeypatch.setattr(student_api, "MAX_DOCUMENTS_PER_USER", 2)
+    for _ in range(2):
+        assert client.post(route, headers=auth, json=body).status_code == 201
+    r = client.post(route, headers=auth, json=body)
+    assert r.status_code == 409
+    assert kind in r.json()["detail"]
+    # Erasing the practice data is the way back under it — the account isn't bricked.
+    assert client.delete("/student/data", headers=auth).status_code == 200
+    assert client.post(route, headers=auth, json=body).status_code == 201
+
+
+def test_goal_and_event_reads_are_clamped(client):
+    """The model load parses every active goal and event an account holds, so the
+    read has a ceiling of its own — whatever the count cap lets the table reach."""
+    from app.student import store
+
+    auth = register(client, "listy")
+    for i in range(3):
+        assert client.post("/student/goals", headers=auth,
+                           json={"title": f"goal {i}"}).status_code == 201
+        assert client.post("/student/events", headers=auth,
+                           json={"title": f"event {i}", "starts_on": f"2026-09-1{i}"}
+                           ).status_code == 201
+    conn = store.connect()
+    try:
+        uid = conn.execute("SELECT user_id FROM student_goals LIMIT 1").fetchone()[0]
+        assert len(store.list_goals(conn, uid, limit=2)) == 2
+        assert len(store.list_events(conn, uid, limit=2)) == 2
+        # Asking for more than the ceiling gets the ceiling, not the table.
+        assert len(store.list_goals(conn, uid, limit=10_000)) == 3
+        assert store._MAX_DOCUMENTS < 10_000
+    finally:
+        conn.close()
+
+
 def test_diagnostic_completion_survives_ordinary_practice(client):
     """Completion is a fact about the whole log, not about recent sessions.
 

@@ -12,10 +12,14 @@ from pydantic import ValidationError
 
 from app.student.api import (
     MAX_ANALYSES,
+    MAX_DOCUMENT_BYTES,
     MAX_PROFILE_BYTES,
     MAX_SESSION_BYTES,
     AnalysisIn,
+    EventIn,
+    GoalIn,
     LearningProfileIn,
+    NoteIn,
     SessionIn,
     bounded_body,
 )
@@ -116,3 +120,42 @@ def test_the_free_text_and_list_fields_are_bounded_too():
     with pytest.raises(ValidationError) as e:
         LearningProfileIn(interests=["i" * (MAX_PROFILE_BYTES // 10)] * 50)
     assert "too large" in str(e.value)     # short list, unbounded items
+
+
+# --- goals, events, notes ------------------------------------------------------
+# The profile's shape multiplied by row count: each carries an open `target` dict
+# or `tags` list beside its bounded text, each is stored whole in its own row, and
+# goals and events are read and parsed on every model load. A POST is a new row,
+# so per-field limits on the text left the one open field — and the number of
+# rows — as the whole exposure.
+
+
+def test_ordinary_documents_are_accepted():
+    g = GoalIn(title="Focus: shifting", kind="skill", target={"skill_id": "shifting"})
+    assert g.target == {"skill_id": "shifting"}
+    e = EventIn(kind="commitment", title="Lesson", starts_on="2026-09-14", weekday=0,
+                target={"teacher": "Ms. Park"})
+    assert e.weekday == 0
+    n = NoteIn(text="Watch the bow arm.", tags=["bowing", "posture"], pinned=True)
+    assert n.tags == ["bowing", "posture"]
+
+
+@pytest.mark.parametrize("make", [
+    lambda: GoalIn(title="t", target=_blob(MAX_DOCUMENT_BYTES + 1)),
+    lambda: EventIn(title="t", starts_on="2026-09-14", target=_blob(MAX_DOCUMENT_BYTES + 1)),
+    lambda: NoteIn(text="t", tags=["x" * (MAX_DOCUMENT_BYTES + 1)]),
+])
+def test_the_open_field_on_each_document_is_bounded(make):
+    with pytest.raises(ValidationError) as e:
+        make()
+    assert "too large" in str(e.value)
+
+
+def test_a_note_cannot_carry_unbounded_tags():
+    # The list is short AND the whole body is capped, so neither many tags nor a
+    # few enormous ones get through.
+    with pytest.raises(ValidationError):
+        NoteIn(text="t", tags=["x"] * 21)
+    with pytest.raises(ValidationError) as e:
+        NoteIn(text="t", tags=["y" * (MAX_DOCUMENT_BYTES // 10)] * 20)
+    assert "too large" in str(e.value)
