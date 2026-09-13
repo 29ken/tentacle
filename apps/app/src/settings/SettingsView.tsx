@@ -79,6 +79,7 @@ function LanguageRow() {
         onChange={(v) => setLocale(v as (typeof LOCALES)[number]["code"])}
         options={LOCALES.map((l) => ({ value: l.code, label: l.name }))}
         title={t("language.title")}
+        aria-label={t("language.title")}
       />
     </div>
   );
@@ -118,6 +119,7 @@ function InstrumentRow() {
         onChange={(v) => setInstrument(v as InstrumentId)}
         options={STRING_INSTRUMENTS.map((i) => ({ value: i.id, label: i.name }))}
         title="Your instrument"
+        aria-label="Your instrument"
       />
     </div>
   );
@@ -145,6 +147,7 @@ function TuningReferenceRow() {
         onChange={(v) => setA4(Number(v))}
         options={A4_OPTIONS.map((hz) => ({ value: String(hz), label: `${hz} Hz` }))}
         title="A4 tuning reference"
+        aria-label="A4 tuning reference"
       />
     </div>
   );
@@ -211,6 +214,7 @@ function StringChangeRow() {
             label: c.label,
           }))}
           title="How long a set of strings lasts"
+          aria-label="How long a set of strings lasts"
         />
       </div>
     </div>
@@ -237,6 +241,7 @@ function SheetSizeRow() {
           { value: "2", label: "Large" },
         ]}
         title="Default sheet-music size"
+        aria-label="Default sheet-music size"
       />
     </div>
   );
@@ -260,6 +265,7 @@ function PageDirectionRow() {
           { value: "vertical", label: "Swipe ↑ ↓" },
         ]}
         title="Page-turn direction"
+        aria-label="Page-turn direction"
       />
     </div>
   );
@@ -318,6 +324,7 @@ function LevelRow() {
           { value: "advanced", label: "Advanced · ±6 / 18¢" },
         ]}
         title="Grading strictness"
+        aria-label="Grading strictness"
       />
     </div>
   );
