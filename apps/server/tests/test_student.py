@@ -1174,10 +1174,10 @@ def test_a_replay_that_outruns_the_staleness_window_still_coalesces(client):
     assert jobs.active_for(uid) is None
 
 
-def test_a_failing_close_does_not_replace_the_rebuild_error(monkeypatch):
-    """The job row is the only place a background replay's failure is written
-    down. close() runs in a finally around the replay, so a raise there would
-    REPLACE the exception on its way out and the row would record the close error
+def test_a_failing_close_does_not_replace_the_rebuild_error(monkeypatch, caplog):
+    """The log is the only place a background replay's failure is written down.
+    close() runs in a finally around the replay, so a raise there would REPLACE
+    the exception on its way out and the record would name the close error
     instead of the cause."""
     from app.student import api as student_api
     from app.student import jobs, store
@@ -1194,9 +1194,37 @@ def test_a_failing_close_does_not_replace_the_rebuild_error(monkeypatch):
     monkeypatch.setattr(student_api.StudentModelService, "rebuild", blow_up)
     monkeypatch.setattr(jobs, "update", lambda job_id, **f: writes.append(f))
 
-    student_api._run_rebuild("job_masked", 7)
+    with caplog.at_level("ERROR", logger="tentacle"):
+        student_api._run_rebuild("job_masked", 7)
     assert writes[-1]["status"] == jobs.ERROR
-    assert "engine blew up mid-replay" in writes[-1]["error"], writes[-1]
+    failures = [r for r in caplog.records if "job_masked" in r.getMessage() and "failed" in r.getMessage()]
+    assert failures and failures[-1].exc_info is not None
+    assert "engine blew up mid-replay" in str(failures[-1].exc_info[1]), failures[-1]
+
+
+def test_a_rebuild_failure_does_not_hand_the_exception_text_to_the_poller(monkeypatch):
+    """Job.public() returns `error` verbatim to whoever polls the job, and the
+    likeliest failure here is a psycopg one whose message names the database host,
+    its private IP and its port. The cause belongs in the log, not on a phone."""
+    from app.student import api as student_api
+    from app.student import jobs, store
+
+    def refuse_connect():
+        raise RuntimeError(
+            'connection to server at "tentacle-db.cluster-abc.rds.amazonaws.com" '
+            '(10.0.3.7), port 5432 failed'
+        )
+
+    writes: list[dict] = []
+    monkeypatch.setattr(store, "connect", refuse_connect)
+    monkeypatch.setattr(jobs, "update", lambda job_id, **f: writes.append(f))
+
+    student_api._run_rebuild("job_leaky", 7)
+    last = writes[-1]
+    assert last["status"] == jobs.ERROR and last["error_kind"] == "failed"
+    for secret in ("10.0.3.7", "rds.amazonaws.com", "5432"):
+        assert secret not in last["error"], last
+    assert last["error"]     # still tells the poller something went wrong
 
 
 def test_history_paging_is_a_page_of_one_series(client):

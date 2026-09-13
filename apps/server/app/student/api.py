@@ -735,6 +735,9 @@ def post_exercise(
     return svc.generate_exercise(user["id"], spec).to_dict()
 
 
+_REBUILD_FAILED = "the rebuild could not finish — please try again"
+
+
 def _run_rebuild(job_id: str, user_id: int) -> None:
     """Replay in the background on its own connection — the request's is long
     closed by the time this runs. Never leave a job stuck 'running'."""
@@ -771,9 +774,19 @@ def _run_rebuild(job_id: str, user_id: int) -> None:
                     "student rebuild %s could not release its connection", job_id
                 )
         jobs.update(job_id, status=jobs.DONE, result={"replayed_sessions": count})
-    except Exception as e:  # noqa: BLE001 - report failure to the poller, don't hang it
+    except Exception:  # noqa: BLE001 - report failure to the poller, don't hang it
+        # The exception's text is NOT safe to hand back: Job.public() returns
+        # `error` verbatim to whoever polls the job, and the likeliest thing to
+        # land here is a psycopg failure on the connect above while Aurora is
+        # paused or the pool is saturated — whose message names the database
+        # host, its private IP and its port. The cause goes to the log, where the
+        # operator who needs it is; the client gets a fixed sentence and the kind
+        # (the same split the lesson pipeline makes).
+        logging.getLogger("tentacle").exception(
+            "student rebuild %s for user %s failed", job_id, user_id
+        )
         try:
-            jobs.update(job_id, status=jobs.ERROR, error=str(e), error_kind="failed")
+            jobs.update(job_id, status=jobs.ERROR, error=_REBUILD_FAILED, error_kind="failed")
         except Exception:  # noqa: BLE001 - the database is what failed
             # Nowhere to record the failure, so the row stays queued or running. It
             # ages out of jobs.active_for on its own (jobs.STALE_AFTER_MINUTES)
