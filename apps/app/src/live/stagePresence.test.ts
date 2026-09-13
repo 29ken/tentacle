@@ -22,7 +22,15 @@ describe("stagePresence", () => {
   });
 
   it("hands the screen to the report once the take is over", () => {
-    expect(at({ hasReport: true, stageOpen: true })).toEqual({ mounted: false, open: false });
+    expect(at({ hasReport: true })).toEqual({ mounted: false, open: false });
+  });
+
+  it("comes back when asked for, report or not", () => {
+    // After "Get full report" on a partial take or a full-tempo clear there is no Play
+    // anywhere on a stageOnly screen and no tempo-coach button either; "Back to the
+    // sheet" is the only way into another go, and it used to be gated on there being no
+    // report — so the player had to leave the piece and open it again.
+    expect(at({ hasReport: true, stageOpen: true })).toEqual({ mounted: true, open: true });
   });
 
   it("keeps the stage through a run even when a report arrives", () => {

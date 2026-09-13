@@ -16,6 +16,14 @@
  * a whole-take analysis takes many seconds, and the player is free to press Play again
  * meanwhile — would arrive mid-take and unmount the stage under a run still going, with
  * no way left on screen to stop it or analyze it.
+ *
+ * And so does asking for it. Once the report has the screen, a `stageOnly` piece has no
+ * setup screen behind it with a Play button: the report's tempo-coach button is the only
+ * way into another go, and it does not exist for a partial take or a full-tempo clear.
+ * "Back to the sheet" is the way back, and it has to work AFTER the report too — which
+ * means the stage mounts again when asked for, cold, and leaves again when closed. The
+ * memory argument above is about holding two engravings for no reason; a sheet the
+ * player asked for is not that.
  */
 export interface StagePresence {
   /** Is the stage in the tree at all (laid out, possibly hidden)? */
@@ -34,6 +42,6 @@ export function stagePresence(args: {
   /** Has a server deep report landed for the take on screen? */
   hasReport: boolean;
 }): StagePresence {
-  const mounted = args.hasSheet && (args.running || !args.hasReport);
+  const mounted = args.hasSheet && (args.running || args.stageOpen || !args.hasReport);
   return { mounted, open: mounted && (args.stageOpen || args.running) };
 }

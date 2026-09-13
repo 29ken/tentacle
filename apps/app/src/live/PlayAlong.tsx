@@ -963,7 +963,7 @@ export function PlayAlong({
               <div className="row" style={{ gap: 8 }}>
                 {/* Read the piece full screen without grading anything — the same sheet the
                     take is played on, just with nothing running on it yet. */}
-                {(musicXmlUrl || musicXml) && !fullReport && (
+                {(musicXmlUrl || musicXml) && (
                   <button className="tonal" onClick={() => setStageOpen(true)}>
                     Open the sheet
                   </button>
@@ -979,8 +979,10 @@ export function PlayAlong({
               sheet). Hidden during a run; shown inline once it's done. */}
           <div className="play-results">
           {/* The take is over and the sheet has stepped aside for the report — this is the way
-              back onto it for another go (there is no setup screen behind it to press Play on). */}
-          {stageOnly && live.phase === "done" && !fullReport && (
+              back onto it for another go (there is no setup screen behind it to press Play on).
+              After the deep report as well: the tempo coach's "Go again" is withheld for a
+              partial take and a full-tempo clear, and then this is the only Play there is. */}
+          {stageOnly && live.phase === "done" && (
             <div className="row" style={{ gap: 8, marginBottom: 8, justifyContent: "flex-end" }}>
               <button className="tonal" onClick={() => setStageOpen(true)}>
                 Back to the sheet
