@@ -21,11 +21,24 @@ const SHARE_PRIVACY = read("../ios/App/ShareExtension/PrivacyInfo.xcprivacy");
 const EXTERNAL_SCORE_VIEW = read("./library/ExternalScoreView.tsx");
 
 /** Every android.permission.* the app itself declares. A permission that is only
- *  requested — never declared — can never come back granted. */
+ *  requested — never declared — can never come back granted. An element carrying
+ *  tools:node="remove" is the opposite of a declaration — it strikes the permission
+ *  out of the merged manifest — so it is not counted here. */
 function declaredPermissions(): Set<string> {
   const out = new Set<string>();
   for (const m of MANIFEST.matchAll(
-    /<uses-permission\s+android:name="android\.permission\.([A-Z_]+)"/g,
+    /<uses-permission\s+android:name="android\.permission\.([A-Z_]+)"([^>]*)>/g,
+  )) {
+    if (!m[2].includes('tools:node="remove"')) out.add(m[1]);
+  }
+  return out;
+}
+
+/** The android.permission.* names the app strikes out of the merged manifest. */
+function removedPermissions(): Set<string> {
+  const out = new Set<string>();
+  for (const m of MANIFEST.matchAll(
+    /<uses-permission\s+android:name="android\.permission\.([A-Z_]+)"[^>]*tools:node="remove"/g,
   )) {
     out.add(m[1]);
   }
@@ -62,6 +75,18 @@ describe("Android permissions", () => {
     // justify in the Play Console. Re-adding it is only meaningful together with the
     // in-app prompt that would let a user actually grant it.
     expect(declaredPermissions()).not.toContain("SCHEDULE_EXACT_ALARM");
+    // Not declaring it is not the same as not shipping it. The local-notifications
+    // plugin declares it in its own manifest and the Gradle manifest merger unions
+    // library permissions into the app's, so for months the source manifest said
+    // "no" while the built APK said "yes". The only thing this file can prove is that
+    // the merge is told to strike it out — and that the plugin still makes that
+    // necessary, so the directive is not mistaken for dead weight and dropped.
+    expect(removedPermissions()).toContain("SCHEDULE_EXACT_ALARM");
+    expect(MANIFEST).toMatch(/<manifest[^>]*xmlns:tools="http:\/\/schemas\.android\.com\/tools"/);
+    const plugin = read(
+      "../../../node_modules/@capacitor/local-notifications/android/src/main/AndroidManifest.xml",
+    );
+    expect(plugin).toContain("android.permission.SCHEDULE_EXACT_ALARM");
   });
 });
 
