@@ -11,7 +11,8 @@
  * palette is what fails — the same shape as deep.test.ts reading its own z-index
  * ladder out of deep.css.
  */
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const CSS = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
@@ -137,4 +138,38 @@ describe("the text-size setting", () => {
       expect(text.map((m) => m[0])).toEqual([]);
     });
   }
+});
+
+/**
+ * A token that nothing declares.
+ *
+ * `var(--x)` with no fallback and no declaration anywhere is not an error the
+ * build, the linter or the browser will raise: the property simply computes to
+ * nothing, and the element paints as if the line were missing. That is how the
+ * library's drag pill shipped with a transparent background and inherited
+ * colour — it asked for Material's inverse pair, which this app had never
+ * defined. Declarations are gathered from all three sheets and from the
+ * components, which set the per-item tokens (`--i`, `--hx-color`, …) inline.
+ */
+describe("every token a stylesheet asks for", () => {
+  const sheets = [CSS, SKINS, DEEP].join("\n");
+  const declared = new Set([...sheets.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
+  const walk = (dir: string, out: string[]): string[] => {
+    for (const name of readdirSync(dir)) {
+      const full = join(dir, name);
+      if (statSync(full).isDirectory()) walk(full, out);
+      else if (/\.tsx?$/.test(name)) out.push(readFileSync(full, "utf8"));
+    }
+    return out;
+  };
+  const components = walk(new URL(".", import.meta.url).pathname, []).join("\n");
+  for (const m of components.matchAll(/["'`](--[\w-]+)["'`:]/g)) declared.add(m[1]);
+
+  it("is declared somewhere", () => {
+    const orphans = new Set<string>();
+    for (const m of sheets.matchAll(/var\(\s*(--[\w-]+)\s*\)/g)) {
+      if (!declared.has(m[1])) orphans.add(m[1]);
+    }
+    expect([...orphans]).toEqual([]);
+  });
 });

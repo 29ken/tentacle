@@ -47,6 +47,15 @@
   --md-surface-container-highest: #f7f1e4;
   --md-on-surface: #241b12;
   --md-on-surface-variant: #6e5f47;
+  /* Material's inverse pair — a chip of the theme's ink with its paper on top,
+     for the few things that must read over ANY tile (the library's drag pill).
+     Declared once, as indirections: every theme and skin sets the surface pair
+     on <html>, and a var() in a custom property resolves against the element it
+     is declared on, so the flip follows them all. For a long time nothing
+     declared these at all, and the pill that follows the finger painted with no
+     background and inherited colour — unreadable over the board. */
+  --md-inverse-surface: var(--md-on-surface);
+  --md-inverse-on-surface: var(--md-surface);
   --md-outline: #9c8b6e;
   --md-outline-variant: #cdbf9f;
   --md-error: #d6324c;

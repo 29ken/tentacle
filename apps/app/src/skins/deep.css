@@ -3744,10 +3744,6 @@ html[data-skin="deep"] .hx-snow-near > .hx-flake > i { filter: blur(0.8px); }
 @keyframes hx-flake-fall { from { transform: translateY(0); }    to { transform: translateY(132vh); } }
 @keyframes hx-flake-sway { from { transform: translateX(-7px); } to { transform: translateX(7px); } }
 
-@keyframes hx-silt-drift { from { transform: translateX(0); }  to { transform: translateX(var(--s-x)); } }
-
-@keyframes hx-silt-fade  { from { opacity: var(--s-op); } to { opacity: 0; } }
-
 @keyframes hx-halo-out {
   0%   { opacity: 0.88; transform: scale(1.55); }
   14%  { opacity: 0.95; transform: scale(1.78); }
