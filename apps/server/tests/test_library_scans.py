@@ -394,6 +394,19 @@ def test_a_scan_is_streamed_to_the_client_rather_than_read_whole(client, monkeyp
     assert bodies and bodies[0].closed, "the object body was not closed after streaming"
 
 
+def test_a_scan_is_not_gzipped_on_the_way_out(client):
+    """A PDF is already compressed, so gzip buys nothing and costs a second pass over
+    every byte on half a vCPU — and, buffered, a second full-size copy. The middleware's
+    default exclusions do not know about PDFs."""
+    auth = register(client)
+    big = PDF + b"%" * 4096  # past the middleware's minimum size
+    assert _put(client, auth, SCAN_B, big).status_code == 200
+    r = client.get(f"/library/scans/{SCAN_B}", headers={**auth, "Accept-Encoding": "gzip"})
+    assert r.status_code == 200
+    assert r.headers.get("content-encoding") is None, r.headers
+    assert r.content == big
+
+
 def test_an_upload_that_trickles_in_loses_its_slot(client, monkeypatch):
     """A slot is held for as long as the body takes to arrive, and the sender decides
     that: three connections sending a byte every half-minute held every slot for ever,

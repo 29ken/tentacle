@@ -27,6 +27,7 @@ from pathlib import Path
 from fastapi import APIRouter, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES as _GZIP_DEFAULT_EXCLUDED
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from pydantic import BaseModel
@@ -538,7 +539,17 @@ app.add_middleware(IdempotencyMiddleware)
 # survive is a class opening the same piece at once (thirty devices x musicxml+notes
 # inside a few seconds, which is what the library limiter is sized for), so spending
 # that CPU for a rounding error in bytes makes the burst slower to serve, not faster.
-app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=GZIP_LEVEL)
+#
+# PDFs are excluded on top of Starlette's own list, which knows about images and
+# archives but not about them: a scan is already compressed, so gzip buys nothing and
+# costs a full pass over every byte of a file that can be 100 MB — and the download
+# route streams that file precisely so no whole copy of it is ever held.
+app.add_middleware(
+    GZipMiddleware,
+    minimum_size=1024,
+    compresslevel=GZIP_LEVEL,
+    exclude_content_types=(*_GZIP_DEFAULT_EXCLUDED, "application/pdf"),
+)
 
 # CORS. Default to a SAFE allow-list, not '*': an unset/misconfigured env var must
 # not silently open the API to every origin on the internet (fail closed). The
