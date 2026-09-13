@@ -6,7 +6,13 @@
  * session (kept by state/useCommunityAuth).
  */
 
-import { apiBaseUrl, guardCleartext, requestDeadline, REQUEST_TIMEOUT_MS } from "./client.ts";
+import {
+  apiBaseUrl,
+  guardCleartext,
+  requestDeadline,
+  REQUEST_TIMEOUT_MS,
+  UPLOAD_TIMEOUT_MS,
+} from "./client.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 
 /** Consecutive fetch rejections — see the two-strike debounce in requestOnce. */
@@ -922,6 +928,37 @@ async function requestOnce<T>(
   return res.json() as Promise<T>;
 }
 
+/**
+ * The bare fetch the multipart uploads and the blob downloads use, with the same
+ * deadline and offline accounting as requestOnce.
+ *
+ * Four classroom calls bypass requestOnce because their bodies are not JSON (a
+ * part or a take goes up as multipart, and comes back down as a blob), and they
+ * were left with a bare fetch: no deadline, so on a captive portal — which
+ * accepts the connection and never answers — "Turn in" sat on its spinner until
+ * the WebView's own idle timeout, and no strike against the connectivity
+ * store, so the OfflineBar never came up to explain it. `ms` is the upload
+ * ceiling for a body going up and the ordinary one for a read.
+ */
+export async function fetchWithDeadline(
+  url: string,
+  init: RequestInit,
+  ms: number,
+): Promise<Response> {
+  const deadline = requestDeadline(ms);
+  try {
+    const res = await fetch(url, { ...init, signal: deadline.signal });
+    consecutiveFailures = 0;
+    useConnectivity.getState().setOnline(true);
+    return res;
+  } catch (err) {
+    if (++consecutiveFailures >= 2) useConnectivity.getState().setOnline(false);
+    throw err;
+  } finally {
+    deadline.cancel();
+  }
+}
+
 /** What the server wants before it will accept this account's data.
  *  `age_unknown`               — nobody ever asked this account's age; ask and retry.
  *  `parental_consent_required` — under-13, waiting on verifiable parental consent. */
@@ -1650,9 +1687,10 @@ export const community = {
     let res: Response;
     try {
       // No Content-Type header: the browser sets the multipart boundary.
-      res = await fetch(
+      res = await fetchWithDeadline(
         `${apiBaseUrl()}/community/classrooms/${id}/assignments/${assignmentId}/attachment`,
         { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form },
+        UPLOAD_TIMEOUT_MS,
       );
     } catch {
       throw new Error("Can't reach the practice server — the part wasn't sent.");
@@ -1677,9 +1715,10 @@ export const community = {
     guardCleartext();
     let res: Response;
     try {
-      res = await fetch(
+      res = await fetchWithDeadline(
         `${apiBaseUrl()}/community/classrooms/${id}/assignments/${assignmentId}/attachment`,
         { headers: { Authorization: `Bearer ${token}` } },
+        REQUEST_TIMEOUT_MS,
       );
     } catch {
       throw new Error("Can't reach the practice server — the part didn't load.");
@@ -1773,9 +1812,10 @@ export const community = {
     let res: Response;
     try {
       // No Content-Type header: the browser has to set the multipart boundary.
-      res = await fetch(
+      res = await fetchWithDeadline(
         `${apiBaseUrl()}/community/classrooms/${id}/assignments/${assignmentId}/submissions`,
         { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form },
+        UPLOAD_TIMEOUT_MS,
       );
     } catch {
       throw new Error("Can't reach the practice server — your take wasn't sent.");
@@ -1813,10 +1853,11 @@ export const community = {
     submissionId: number,
   ): Promise<string> {
     guardCleartext();
-    const res = await fetch(
+    const res = await fetchWithDeadline(
       `${apiBaseUrl()}/community/classrooms/${id}/assignments/${assignmentId}` +
         `/submissions/${submissionId}/audio`,
       { headers: { Authorization: `Bearer ${token}` } },
+      REQUEST_TIMEOUT_MS,
     ).catch(() => {
       throw new Error("Can't reach the practice server.");
     });
