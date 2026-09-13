@@ -59,12 +59,22 @@ const AUTH_USER_KEY = "tentacle.community.v1";
 
 /**
  * Set (per account) when a sign-out could not upload the practice the server had not
- * received — offline, or a token already dead. While it is set, clearAccount() leaves
- * the PRACTICE_BASES and the durable practice stores in place under that account's own
- * scope, where nothing but that account signing back in can read them; the sync then
- * merges and uploads them and releases the hold. The alternative was what used to
- * happen: an offline session purged before it was ever uploaded (audit b3#48; Ken:
- * sync first, keep it if that fails, never attach it to another account).
+ * received — offline, a token already dead, or a server refusing it until a parent
+ * consents. While it is set, clearAccount() leaves the PRACTICE_BASES and the durable
+ * practice stores in place under that account's own scope, where nothing but that
+ * account signing back in can read them; the sync then merges and uploads them and
+ * releases the hold. The alternative was what used to happen: an offline session
+ * purged before it was ever uploaded (audit b3#48; Ken: sync first, keep it if that
+ * fails, never attach it to another account).
+ *
+ * The VALUE is the holder's registration stamp (the profile's created_at), not a flag.
+ * Scopes are keyed by username and usernames are recyclable: the child who deleted
+ * her account at the end of term, or whose sign-out could never upload, leaves buckets
+ * under ::u:<name>, and a new student registering the same handle on that iPad would
+ * otherwise sign straight into them and upload her history as his. settleHold()
+ * compares the stamp on sign-in and purges a hold that belongs to someone else. "1"
+ * is what a build before the stamp wrote — an unknown holder, kept on the benefit of
+ * the doubt.
  */
 export const PRACTICE_HOLD_KEY = "tentacle.practice.hold.v1";
 
@@ -305,11 +315,16 @@ export interface ScopeManager {
    *  did not land stay, under that account's own scope. */
   clearAccount(username: string | null): void;
   /** The sign-out could not upload this account's practice: keep it for the next
-   *  sign-in as this account. */
-  holdPractice(username: string): void;
+   *  sign-in as this account. `owner` is the registration the hold is for (see
+   *  PRACTICE_HOLD_KEY). */
+  holdPractice(username: string, owner: string): void;
   /** The practice has reached the server; the next sign-out may purge. */
   releasePractice(username: string | null): void;
   practiceHeld(username: string | null): boolean;
+  /** About to sign in as `username`, registered at `owner`: buckets held under this
+   *  name for a DIFFERENT registration are a stranger's, and are purged before the
+   *  scope switches rather than adopted. Call before switchTo(). */
+  settleHold(username: string, owner: string): void;
 }
 
 /** The suffix that turns a base key into one account's key. Exported for the stores
@@ -355,6 +370,8 @@ export function createScopeManager(storage: ScopedStorage | null): ScopeManager 
     if (v !== null && get(to) === null) set(to, v);
     if (v !== null) del(from);
   };
+  /** Whose practice is held under `username`, or null when nothing is (see PRACTICE_HOLD_KEY). */
+  const heldBy = (username: string): string | null => get(PRACTICE_HOLD_KEY + suffixFor(username)) || null;
 
   const peekUsername = (): string | null => {
     try {
@@ -469,6 +486,9 @@ export function createScopeManager(storage: ScopedStorage | null): ScopeManager 
     rename: (from, to) => {
       if (!from || !to || from === to) return;
       for (const base of SCOPED_BASES) move(base + suffixFor(from), base + suffixFor(to));
+      // The hold goes with the buckets it protects; stranded under the old name it
+      // would let the very next sign-out purge what it was set to keep.
+      move(PRACTICE_HOLD_KEY + suffixFor(from), PRACTICE_HOLD_KEY + suffixFor(to));
       // Durable stores key their rows by the owner NAME, not by a localStorage key,
       // so moving the keys above is only half the move. A store that skips this
       // strands its rows under the old name: the practice archive past the display
@@ -482,7 +502,7 @@ export function createScopeManager(storage: ScopedStorage | null): ScopeManager 
     },
     clearAccount: (username) => {
       if (!username) return;
-      const keep = get(PRACTICE_HOLD_KEY + suffixFor(username)) === "1";
+      const keep = heldBy(username) !== null;
       for (const base of SCOPED_BASES) {
         if (keep && PRACTICE_BASES.has(base)) continue;
         del(base + suffixFor(username));
@@ -494,13 +514,20 @@ export function createScopeManager(storage: ScopedStorage | null): ScopeManager 
       // the point: the takes wait, under this name only, for this name to return.
       for (const s of stores) s.clearAccount?.(username, keep);
     },
-    holdPractice: (username) => {
-      if (username) set(PRACTICE_HOLD_KEY + suffixFor(username), "1");
+    holdPractice: (username, owner) => {
+      if (username) set(PRACTICE_HOLD_KEY + suffixFor(username), owner || "1");
     },
     releasePractice: (username) => {
       if (username) del(PRACTICE_HOLD_KEY + suffixFor(username));
     },
-    practiceHeld: (username) => !!username && get(PRACTICE_HOLD_KEY + suffixFor(username)) === "1",
+    practiceHeld: (username) => !!username && heldBy(username) !== null,
+    settleHold: (username, owner) => {
+      const holder = heldBy(username);
+      if (holder === null || holder === "1" || holder === owner) return;
+      del(PRACTICE_HOLD_KEY + suffixFor(username));
+      for (const base of SCOPED_BASES) del(base + suffixFor(username));
+      for (const s of stores) s.clearAccount?.(username, false);
+    },
     pendingClaim: () => claim,
     refreshClaim: () => {
       if (!unresolved) return;

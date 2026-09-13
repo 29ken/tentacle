@@ -48,10 +48,13 @@ import { _setFlusherForTests, flushPracticeSync } from "./usePracticeSync.ts";
 
 const HISTORY = "tentacle.history.v1" + scopeSuffix("ken");
 
+const KEN_PROFILE = { username: "ken", created_at: "2026-01-01T00:00:00Z", consent_status: "granted" as const };
+const KEN = KEN_PROFILE as never;
+
 beforeEach(() => {
   storage.clear();
   vi.clearAllMocks();
-  useCommunityAuth.setState({ token: "t", user: { id: 1, username: "ken" } as never });
+  useCommunityAuth.setState({ token: "t", user: KEN });
   accountScope.switchTo("ken");
   storage.setItem(HISTORY, "[1]");
   accountScope.releasePractice("ken");
@@ -92,5 +95,84 @@ describe("signOut", () => {
     );
     // The next person is anonymous and sees none of it: the active scope moved on.
     expect(storage.getItem("tentacle.history.v1")).toBeNull();
+  });
+
+  it("tells a blocked account the truth: the copy waits for the approval, not the sign-in", async () => {
+    useCommunityAuth.setState({ user: { ...KEN_PROFILE, consent_status: "pending" } as never });
+    _setFlusherForTests(async () => "blocked");
+    await useCommunityAuth.getState().signOut();
+    expect(accountScope.practiceHeld("ken")).toBe(true);
+    expect(storage.dump()[HISTORY]).toBe("[1]");
+    expect(notices.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ text: expect.stringContaining("until a parent approves") }),
+    );
+  });
+
+  it("uploads BEFORE the caller's revoke runs, so the session is alive for it", async () => {
+    const order: string[] = [];
+    _setFlusherForTests(async () => {
+      order.push("flush");
+      return "synced";
+    });
+    await useCommunityAuth.getState().signOut({
+      revoke: async () => {
+        order.push("revoke");
+        throw new Error("offline"); // swallowed: the local session goes regardless
+      },
+    });
+    expect(order).toEqual(["flush", "revoke"]);
+    expect(useCommunityAuth.getState().token).toBeNull();
+    expect(storage.dump()[HISTORY]).toBeUndefined();
+  });
+
+  it("purges outright for a deleted account, hold or no hold", async () => {
+    accountScope.holdPractice("ken", "2026-01-01T00:00:00Z"); // an earlier sign-out could not upload
+    const flusher = vi.fn(async (): Promise<"failed"> => "failed");
+    _setFlusherForTests(flusher);
+    await useCommunityAuth.getState().signOut({ purge: true });
+    expect(flusher).not.toHaveBeenCalled(); // nothing to upload to
+    expect(accountScope.practiceHeld("ken")).toBe(false);
+    expect(storage.dump()[HISTORY]).toBeUndefined();
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+
+  it("stands down when a sign-in lands while its upload is out", async () => {
+    let release!: () => void;
+    const flushing = new Promise<void>((started) => {
+      _setFlusherForTests(() => {
+        started();
+        return new Promise((resolve) => (release = () => resolve("synced")));
+      });
+    });
+    const out = useCommunityAuth.getState().signOut();
+    await flushing;
+    useCommunityAuth.getState().signIn("t2", { username: "gus", created_at: "2026-02-02T00:00:00Z" } as never);
+    release();
+    await out;
+    // gus's session is intact: the stale sign-out did not clear the token or purge under his name.
+    expect(useCommunityAuth.getState().token).toBe("t2");
+    expect(accountScope.owner()).toBe("gus");
+  });
+});
+
+describe("signIn", () => {
+  it("does not adopt practice held for a previous registration of the same name", async () => {
+    // The first ken could not upload at sign-out; the buckets wait under ::u:ken.
+    _setFlusherForTests(async () => "failed");
+    await useCommunityAuth.getState().signOut();
+    expect(storage.dump()[HISTORY]).toBe("[1]");
+    // Someone else registers "ken" later on the same device.
+    useCommunityAuth.getState().signIn("t2", { username: "ken", created_at: "2026-09-01T00:00:00Z" } as never);
+    expect(storage.dump()[HISTORY]).toBeUndefined();
+    expect(accountScope.practiceHeld("ken")).toBe(false);
+    expect(accountScope.owner()).toBe("ken");
+  });
+
+  it("hands the same account its held practice back", async () => {
+    _setFlusherForTests(async () => "failed");
+    await useCommunityAuth.getState().signOut();
+    useCommunityAuth.getState().signIn("t2", KEN);
+    expect(storage.dump()[HISTORY]).toBe("[1]");
+    expect(accountScope.practiceHeld("ken")).toBe(true);
   });
 });

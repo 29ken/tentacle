@@ -462,7 +462,7 @@ describe("a practice hold survives the sign-out purge", () => {
       clearAccount: (username: string, keep: boolean) => void cleared.push([username, keep]),
     } as never);
 
-    scope.holdPractice("ken");
+    scope.holdPractice("ken", "2026-01-01T00:00:00Z");
     expect(scope.practiceHeld("ken")).toBe(true);
     scope.clearAccount("ken");
     const left = storage.dump();
@@ -490,9 +490,57 @@ describe("a practice hold survives the sign-out purge", () => {
       [`tentacle.history.v1${scopeSuffix("gus")}`]: "[2]",
     });
     const scope = createScopeManager(storage);
-    scope.holdPractice("ken");
+    scope.holdPractice("ken", "2026-01-01T00:00:00Z");
     scope.clearAccount("gus");
     expect(storage.dump()[`tentacle.history.v1${scopeSuffix("gus")}`]).toBeUndefined();
     expect(storage.dump()[u("tentacle.history.v1")]).toBe("[1]");
+  });
+
+  it("is for one REGISTRATION of the name: a recycled handle does not inherit it", () => {
+    const storage = memStorage({ [u("tentacle.history.v1")]: "[1]", [u("tentacle.studio.v1")]: "{}" });
+    const scope = createScopeManager(storage);
+    const cleared: Array<[string, boolean]> = [];
+    scope.register({
+      keys: [],
+      reload: () => {},
+      absorbAnon: () => {},
+      clearAccount: (username: string, keep: boolean) => void cleared.push([username, keep]),
+    } as never);
+    scope.holdPractice("ken", "2026-01-01T00:00:00Z");
+
+    // The same account signing back in finds its practice waiting.
+    scope.settleHold("ken", "2026-01-01T00:00:00Z");
+    expect(scope.practiceHeld("ken")).toBe(true);
+    expect(storage.dump()[u("tentacle.history.v1")]).toBe("[1]");
+    expect(cleared).toEqual([]);
+
+    // Someone who registered the handle later is not that account.
+    scope.settleHold("ken", "2026-09-01T00:00:00Z");
+    expect(scope.practiceHeld("ken")).toBe(false);
+    expect(storage.dump()[u("tentacle.history.v1")]).toBeUndefined();
+    expect(storage.dump()[u("tentacle.studio.v1")]).toBeUndefined();
+    expect(cleared).toEqual([["ken", false]]);
+  });
+
+  it("gives a hold written before the stamp existed the benefit of the doubt", () => {
+    const storage = memStorage({
+      [u("tentacle.history.v1")]: "[1]",
+      [`tentacle.practice.hold.v1${scopeSuffix("ken")}`]: "1",
+    });
+    const scope = createScopeManager(storage);
+    scope.settleHold("ken", "2026-09-01T00:00:00Z");
+    expect(scope.practiceHeld("ken")).toBe(true);
+    expect(storage.dump()[u("tentacle.history.v1")]).toBe("[1]");
+  });
+
+  it("follows a rename, so the next sign-out still keeps what it protects", () => {
+    const storage = memStorage({ [u("tentacle.history.v1")]: "[1]" });
+    const scope = createScopeManager(storage);
+    scope.holdPractice("ken", "2026-01-01T00:00:00Z");
+    scope.rename("ken", "kenji");
+    expect(scope.practiceHeld("ken")).toBe(false);
+    expect(scope.practiceHeld("kenji")).toBe(true);
+    scope.clearAccount("kenji");
+    expect(storage.dump()[`tentacle.history.v1${scopeSuffix("kenji")}`]).toBe("[1]");
   });
 });

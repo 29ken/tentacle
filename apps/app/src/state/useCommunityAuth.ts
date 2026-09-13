@@ -14,6 +14,7 @@ import type { Profile } from "../api/community.ts";
 import { setApiBaseUrl } from "../api/client.ts";
 import { accountScope } from "./accountScope.ts";
 import { renamePersisted } from "./offlineCache.ts";
+import { flushHeld, type FlushResult } from "./syncFlush.ts";
 import { clearCache } from "./resourceCache.ts";
 import { canStore } from "./canStore.ts";
 import {
@@ -114,7 +115,28 @@ interface CommunityAuthState {
   /** Refresh the cached profile (e.g. after an edit) without touching the token. */
   setUser: (user: Profile) => void;
   /** Uploads what the server has not received first; resolves once the purge is done. */
-  signOut: () => Promise<void>;
+  signOut: (opts?: SignOutOptions) => Promise<void>;
+}
+
+export interface SignOutOptions {
+  /**
+   * Revoke the session on the server (POST /logout, taking the push registration
+   * with it). Passed in rather than called by the caller first, because the order
+   * matters: the flush below needs a live token, and a caller that revoked and THEN
+   * signed out made every unsynced run 401 on its way up — held on the device under
+   * a notice about the next sign-in, when it could simply have been uploaded. Errors
+   * are swallowed; the local session goes regardless.
+   */
+  revoke?: () => Promise<unknown>;
+  /**
+   * The account no longer exists (DELETE /me succeeded). There is nothing to upload
+   * to and nothing to hold FOR: the flush is skipped, any hold is released, and the
+   * device's copy is erased outright. Without this, deletion ran the ordinary flush
+   * against a session the cascade had just killed, the 401 set a hold, and the
+   * account the person had just permanently deleted stayed on the device — waiting,
+   * said the notice, to sync into it.
+   */
+  purge?: boolean;
 }
 
 /**
@@ -126,6 +148,22 @@ interface CommunityAuthState {
  * dead account. Same for a sign-in racing a slow hydrate: the fresh token wins.
  */
 let authEpoch = 0;
+
+/**
+ * The one line the player is told when their practice stayed on the device. It has to
+ * be TRUE for the account in question: "it will sync the next time you sign in" is so
+ * for a dead network or a revoked token, and a promise nobody can keep for an under-13
+ * whose every upload the server refuses until a parent (or a birth year) settles the
+ * account — that copy waits for the approval, not for the sign-in. Fixed English
+ * strings on purpose: the DOM translator matches exact source text, so each has a
+ * dictionary entry in every locale.
+ */
+export function heldNotice(held: FlushResult, consent: Profile["consent_status"]): string {
+  if (held !== "blocked") return "Your practice hasn't uploaded yet — it will sync the next time you sign in.";
+  return consent === "pending"
+    ? "Your practice stays on this device until a parent approves your account."
+    : "Tell us your birth year in Settings to back up your practice.";
+}
 
 export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
   // Seed the token synchronously from localStorage on every platform (native now
@@ -201,6 +239,10 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     // Show this account's on-device practice data (absorbing anything played
     // signed out) BEFORE effects see the token, so the account-backup sync
     // merges the right local state (see accountScope.ts / usePracticeSync).
+    // …but not if what is waiting under this name was held for a different
+    // registration of it (see PRACTICE_HOLD_KEY): that is the previous holder's
+    // practice, and adopting it would upload theirs as this account's.
+    accountScope.settleHold(user.username, user.created_at);
     accountScope.switchTo(user.username);
     set({ token, user, hydrated: true });
   },
@@ -219,24 +261,32 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     saveUser(user);
     set({ user });
   },
-  signOut: async () => {
+  signOut: async (opts = {}) => {
     // The epoch bump is synchronous and first: a hydrate() racing this sign-out must
     // see it before the first await below, or it re-saves the dead session.
-    authEpoch++;
-    const username = get().user?.username ?? null;
+    const epoch = ++authEpoch;
+    const user = get().user;
+    const username = user?.username ?? null;
     // Sync FIRST, while the token and the scope are still this account's. What the
     // server has not received is uploaded now; what cannot be uploaded (offline, a
     // token already dead, a restore that never finished) is HELD: clearAccount below
     // leaves the practice buckets under this account's own scope, where only this
     // account signing back in can reach them, and the sync then merges and uploads
     // them. Nothing is ever attached to whoever signs in next (audit b3#48).
-    let held = false;
-    if (username && get().token) {
+    let held: FlushResult | null = null;
+    if (username && get().token && !opts.purge) {
       const { flushPracticeSync } = await import("./usePracticeSync.ts");
-      if ((await flushPracticeSync()) === "failed") {
-        accountScope.holdPractice(username);
-        held = true;
-      }
+      const result = await flushPracticeSync();
+      if (flushHeld(result)) held = result;
+    }
+    if (opts.revoke) await opts.revoke().catch(() => undefined);
+    // Signed in (or out again) while the uploads were out: that call owns the store
+    // now — the token and scope here are someone else's, and tearing them down would
+    // sign THAT session out and purge under the wrong name.
+    if (authEpoch !== epoch) return;
+    if (username && user) {
+      if (held) accountScope.holdPractice(username, user.created_at);
+      else if (opts.purge) accountScope.releasePractice(username);
     }
     void clearToken();
     saveUser(null);
@@ -271,10 +321,7 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     accountScope.clearAccount(username);
     if (held) {
       const { notify } = await import("../ui/notices.ts");
-      notify({
-        text: "Your practice hasn't uploaded yet — it will sync the next time you sign in.",
-        key: "practice-held",
-      });
+      notify({ text: heldNotice(held, user?.consent_status), key: "practice-held" });
     }
     // The in-memory resource cache is NOT account-scoped ("community:classrooms",
     // "community:leaderboard:friends", …), and useCachedResource paints from it before
