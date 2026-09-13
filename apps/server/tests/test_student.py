@@ -955,6 +955,26 @@ def test_plan_fills_requested_minutes(client):
     assert all(s["why"] for s in plan["segments"])
 
 
+def test_stats_sources_keeps_a_bounded_key_set():
+    """`sources` is keyed on the client's `source` tag and lives in the one stats
+    row every model load parses. The tag is short now, but a never-seen tag per
+    session would still add a key per ingest for the life of the log."""
+    from app.student.baseline import MAX_SOURCE_KEYS, OTHER_SOURCE
+    from app.student.model import PerformanceStatistics
+
+    stats = PerformanceStatistics()
+    for i in range(MAX_SOURCE_KEYS * 3):
+        session = PracticeSession(id=f"ses_{i}", user_id=1, started_at=now_iso(),
+                                  duration_minutes=5.0, source=f"tool-{i}")
+        stats = BaselineUpdater._fold_stats(stats, session)
+    assert len(stats.sources) == MAX_SOURCE_KEYS + 1          # the ceiling, plus the bucket
+    assert stats.sources[OTHER_SOURCE] == MAX_SOURCE_KEYS * 2
+    # A tag that already has a key keeps counting under its own name.
+    stats = BaselineUpdater._fold_stats(stats, PracticeSession(
+        id="ses_again", user_id=1, started_at=now_iso(), duration_minutes=5.0, source="tool-0"))
+    assert stats.sources["tool-0"] == 2
+
+
 def test_goals_notes_and_rec_status(client):
     auth = register(client, "goals")
 

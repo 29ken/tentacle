@@ -68,6 +68,16 @@ def test_the_other_free_form_dicts_count_too(field):
         SessionIn(**{field: _blob(MAX_SESSION_BYTES + 1)})
 
 
+def test_the_source_tag_is_bounded_on_its_own():
+    # The whole-body cap does not bound `source` in effect: the fold keys the
+    # per-account stats row on it verbatim, so a unique multi-MB tag per session
+    # (each body under the cap) grew that one row by as much per ingest — and
+    # every /student/* read parses it.
+    assert SessionIn(source="karaoke").source == "karaoke"
+    with pytest.raises(ValidationError):
+        SessionIn(source="s" * 41)
+
+
 def test_content_length_is_refused_before_the_body_is_parsed():
     # The model-level cap runs only after FastAPI has parsed the JSON, which is
     # itself the expensive part. This is the guard that stops the read.

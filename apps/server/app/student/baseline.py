@@ -244,6 +244,13 @@ def _piece_difficulty(session: PracticeSession) -> float | None:
     return None
 
 
+# How many distinct `source` tags stats.sources keeps before folding the rest
+# into OTHER_SOURCE. The app sends five; this is room for future tools, not for
+# a per-session key.
+MAX_SOURCE_KEYS = 16
+OTHER_SOURCE = "other"
+
+
 def _day(iso: str) -> str:
     """The calendar day of a stored timestamp — or "" when it isn't one.
 
@@ -647,7 +654,14 @@ class BaselineUpdater(StudentModelUpdater):
         stats = replace(prev, sources=dict(prev.sources))
         stats.sessions_count += 1
         stats.total_minutes = round(stats.total_minutes + (session.duration_minutes or 0.0), 1)
-        stats.sources[session.source] = stats.sources.get(session.source, 0) + 1
+        # The key set is bounded, not just the key: `sources` lives in the one
+        # stats row every model load parses, and the app sends a fixed handful of
+        # tags, so a stream of never-seen ones is not a new kind of practice but a
+        # row growing with the log. Past the ceiling they share one bucket.
+        source = session.source
+        if source not in stats.sources and len(stats.sources) >= MAX_SOURCE_KEYS:
+            source = OTHER_SOURCE
+        stats.sources[source] = stats.sources.get(source, 0) + 1
 
         today, last = _day(session.started_at), _day(prev.last_session_at or "")
         # A watermark in the FUTURE is a device's clock, not practice: left standing

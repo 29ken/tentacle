@@ -241,7 +241,13 @@ class SessionIn(BaseModel):
     ended_at: str | None = None
 
     duration_minutes: float | None = Field(default=None, ge=0, le=24 * 60)
-    source: str = "practice"
+    # A short tag the app fixes (practice | karaoke | scales | studio | tuner). It
+    # is the one field the whole-body cap below does NOT bound in effect: the fold
+    # keys stats.sources on it verbatim, and that dict is json.dumps'd into the
+    # single student_meta.stats row every /student/* read parses — so a unique
+    # multi-MB source per session grew that row by as much per ingest. The number
+    # matches the profile's `level`; the fold bounds the key set as well.
+    source: str = Field(default="practice", max_length=40)
     piece: dict = Field(default_factory=dict)
     metadata: dict = Field(default_factory=dict)
     # Bounded: an unbounded list of unbounded `payload` dicts (each one a whole /analyze
