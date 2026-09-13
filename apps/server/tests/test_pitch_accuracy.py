@@ -139,3 +139,45 @@ def test_double_stops_measured_accurately():
         finally:
             os.unlink(path)
     assert worst <= 20.0, f"double-stop intonation error too large: {worst:.1f}¢"
+
+
+def test_an_unplayed_upper_voice_is_not_masked_when_the_shared_partial_is_silent():
+    """MaskedVoice means the energy IS there at the coincident partial and one mic
+    cannot say whose it is (contract.py). When the lower stop's coincident harmonic is
+    itself under the presence floor there is no energy at the only place the upper
+    voice could hide, so it was not played — and it must come back None (missing),
+    not as an in-tune mask. The activation gate upstream does not catch this case: it
+    sums the lower voice's other even partials, any one of which clears it."""
+    import os
+    import tempfile
+
+    import numpy as np
+    import soundfile as sf
+
+    from app.scoring.audio_pipeline import ChordAnalyzer, clear_decoded_audio_cache
+    from app.scoring.contract import MaskedVoice
+    from tests.synth import note_hz
+
+    sr = 44100
+    g3, g4 = note_hz("G3"), note_hz("G4")
+    t = np.arange(int(1.2 * sr)) / sr
+    # G3 alone, with its 2nd partial — the one G4 would hide under — silenced while the
+    # 4th, 6th and 8th stay strong (a clarinet-ish tone; the activation bands at G4's
+    # harmonics all still light up). Nothing is played at G4.
+    gains = 1.0 / np.arange(1, 13)
+    gains[1] = 0.0
+    y = sum(g * np.sin(2 * np.pi * (i + 1) * g3 * t) for i, g in enumerate(gains))
+    rng = np.random.default_rng(3)
+    y = y + 0.002 * rng.standard_normal(len(t))
+    y = (y / np.max(np.abs(y)) * 0.5).astype(np.float32)
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+        sf.write(f.name, y, sr)
+        path = f.name
+    try:
+        clear_decoded_audio_cache()
+        lower, upper = ChordAnalyzer(path).measure(0.0, 1000.0 * len(y) / sr, [g3, g4])
+    finally:
+        os.unlink(path)
+    assert lower is not None and not isinstance(lower, MaskedVoice)
+    assert not isinstance(upper, MaskedVoice), "an unplayed octave graded as an in-tune mask"
+    assert upper is None

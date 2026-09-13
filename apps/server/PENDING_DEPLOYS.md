@@ -89,6 +89,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Double stops: a masked voice needs energy at the shared partial — IMAGE (branch
+      `karaoke`).** The benefit-of-the-doubt mask for an in-tune octave/twelfth fired even
+      when the coincident harmonic sat under the presence floor, grading an unplayed upper
+      voice "in tune"; it now abstains there. No stack, no migration. **Verify:** the
+      double-stop bench (`tests/test_pitch_accuracy.py -k "double_stops or unplayed"`) is
+      green on the built image.
 - [ ] **Media guard: XML manifests refused by signature, no audioread retry when ffmpeg
       refused — IMAGE (branch `karaoke`).** A DASH `.mpd` reached ffprobe (which opens the
       segments it names), and a failed decode fell through to audioread's un-pinned ffmpeg.

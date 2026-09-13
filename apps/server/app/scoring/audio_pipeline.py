@@ -965,6 +965,20 @@ class ChordAnalyzer:
         # violin study, graded WORSE than one played 15 cents out (which the guard
         # band could resolve). Ken ruled the pair one event: hand back the partial it
         # hides under, flagged, and let the grader give the benefit of the doubt.
+        #
+        # The doubt has to have something to be about. MaskedVoice means "the energy
+        # IS there, at shared_hz; one microphone just cannot say whose it is" (see
+        # contract.py) — so the coincident partial itself must clear the presence
+        # floor. When it does not, there is no energy at the only place this voice
+        # could be hiding, and the one explanation left is that it was not played:
+        # a twelfth or an octave with only the lower string bowed, on a muted tone
+        # whose 3rd or 2nd harmonic sits under the floor, would otherwise have graded
+        # its unplayed upper voice "in tune". The activation gate upstream cannot
+        # catch this — it sums the lower voice's OTHER even partials, any one of which
+        # clears it — so the partial is checked here, where it is measured.
+        floor = max(noise, self._local_floor(spectrum, shared_hz)) * CHORD_PRESENCE_RATIO
+        if shared_mag < floor:
+            return None
         return MaskedVoice(shared_hz)
 
     def _local_floor(self, spectrum, f_hz, half_cents: float = 200.0) -> float:
