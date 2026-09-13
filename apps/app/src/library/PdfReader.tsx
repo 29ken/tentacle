@@ -5126,6 +5126,18 @@ export function PdfReader({
       syncPromotion();
     });
   };
+  /**
+   * The recovery the watchdog below actually calls. The interval is created once and would
+   * otherwise keep the FIRST render's `recoverWedgedGesture` — a closure over `horizontal`,
+   * `drawing`, `scrollLocked` and `handTurn` as they were at open. A recovery after the player
+   * had switched to sideways turns wrote `y mandatory` onto an x-scrolling host, and one after a
+   * tool was armed wrote `touch-action: auto` from the first render's `drawing === false`,
+   * handing the native scroller back under a live pen — the very regression `restingTouchAction`
+   * exists to prevent. Every other interval and frame in this reader reads refs; this one now
+   * reads the closure the latest render wrote.
+   */
+  const recoverWedgedGestureRef = useRef(recoverWedgedGesture);
+  recoverWedgedGestureRef.current = recoverWedgedGesture;
 
   /**
    * THE GESTURE WATCHDOG — the sibling `scrollingRef` already has (see `deadPointers` for why a
@@ -5151,7 +5163,7 @@ export function PdfReader({
       }
       // Only a gesture with NO pointers left is over. A pinch that lost one finger legitimately
       // continues on the other, and the surviving handlers will end it.
-      if (dead.length > 0 && pts.size === 0) recoverWedgedGesture();
+      if (dead.length > 0 && pts.size === 0) recoverWedgedGestureRef.current();
     }, GESTURE_WATCHDOG_MS);
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
