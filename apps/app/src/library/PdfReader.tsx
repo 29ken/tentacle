@@ -1220,7 +1220,12 @@ export function PdfReader({
   const [exportNote, setExportNote] = useState<string | null>(null);
 
   const history = useAnnot((s) => s.history);
-  const annotLoading = useAnnot((s) => s.loading);
+  const annotScoreId = useAnnot((s) => s.scoreId);
+  // Not "loading" alone: the store may still hold the PREVIOUS import's document for the
+  // render before the open effect below runs (and for as long as that open's flush of the
+  // previous upload takes, the store reports it as loading). A stroke committed then is
+  // filed under the other piece, on every device. FullscreenScore gates the same way.
+  const annotLoading = useAnnot((s) => s.loading) || annotScoreId !== importId;
   const saveFailed = useAnnot((s) => s.saveFailed);
   const markDoc = history.present;
   /** The last grouping handed out, so `marksByPage` can return untouched pages' arrays by

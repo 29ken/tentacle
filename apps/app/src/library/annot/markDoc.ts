@@ -324,6 +324,31 @@ export function amend(h: History, doc: MarkDoc): History {
 }
 
 /**
+ * Fold a document that arrived from the ACCOUNT into the present — and into every
+ * snapshot on both sides of it — without adding a history step.
+ *
+ * WHY A MERGE CANNOT BE AN UNDO STEP. Undo means "take back what I did", and the other
+ * device's marks are not something this player did. Committed as a step, a pull lights the
+ * Undo button on a document nobody has touched, and one extra tap of a habitual double-tap
+ * restores the pre-merge snapshot: the other device's marks are gone from the screen, and
+ * — because that snapshot predates the merge — so are its tombstones. The store records
+ * the restored document like any edit and pushes it under the revision the merge push had
+ * just acknowledged, so the account accepts it, and a lesson's markings that existed only
+ * on the account now exist nowhere.
+ *
+ * Folding the same document into every snapshot is what makes undo mean the same thing
+ * before and after a pull: stepping back removes only this device's edit and keeps
+ * everything the account contributed, erases included. A snapshot the fold leaves
+ * unchanged keeps its reference, so `mergeDocs`'s no-op convention still holds and a
+ * merge that brought nothing new costs neither a render nor a write.
+ */
+export function absorb(h: History, fn: (doc: MarkDoc) => MarkDoc): History {
+  const present = fn(h.present);
+  if (present === h.present) return h;
+  return { past: h.past.map(fn), present, future: h.future.map(fn) };
+}
+
+/**
  * Step back one edit.
  *
  * The restored document gets a FRESH rev rather than the rev it had when it was current.
@@ -819,6 +844,9 @@ export interface Saver<T = MarkDoc> {
   /** Forget the queued item WITHOUT writing it. For the change of account: what the
    *  leaving account queued must not go out as the arriving one's (see `rescope`). */
   drop(): void;
+  /** `drop`, handing the queued item back so the caller can re-queue a reworked one — the
+   *  adoption fold, which must not let a write it did not see land over it. */
+  take(): T | null;
 }
 
 /**
@@ -875,6 +903,7 @@ export function createSaver<T = MarkDoc>(
     flush: () => writeNow(),
     pending: () => queued !== null,
     drop: () => void drop(),
+    take: drop,
   };
 }
 
@@ -900,6 +929,12 @@ interface AnnotState {
    * pointerup went missing cannot latch the history open.
    */
   apply: (fn: (doc: MarkDoc) => MarkDoc, gesture?: string) => void;
+  /**
+   * Fold a document from the ACCOUNT into the open one, saving it like an edit but adding
+   * no undo step — see `absorb`. The account lane's merge hook; nothing on the drawing path
+   * should call it.
+   */
+  absorb: (fn: (doc: MarkDoc) => MarkDoc) => void;
   undo: () => void;
   redo: () => void;
   /** Write pending changes now. Call on unmount and on backgrounding. */
@@ -938,6 +973,12 @@ interface AnnotState {
    */
   renameOwner: (from: string, to: string) => void;
   /**
+   * The player claimed the signed-out pile as theirs: move it under `owner`, fold it with
+   * whatever the store was about to write, and re-open. The store's half of the accountScope
+   * `absorbAnon` hook below; nothing else should need to call it.
+   */
+  adoptAnon: (owner: string | null) => void;
+  /**
    * True once a save has failed outright — no storage tier accepted the document.
    *
    * Sticky for the session on purpose: the condition that caused it (a full disk, a full
@@ -973,9 +1014,14 @@ export const useAnnot = create<AnnotState>((set, get) => {
    * are, on this device; a server that cannot be reached is not data loss.
    */
   const sync = createMarkSync({
-    merge: (fn) => get().apply(fn),
+    merge: (fn) => get().absorb(fn),
     current: () => get().history.present,
-    openScoreId: () => get().scoreId,
+    // Nothing is open while the document is still being read: the store holds a placeholder
+    // then, and a merge landing on it would be saved as the score's document and then thrown
+    // away when the read completes — or, on the conflict path, pushed to the account AS the
+    // score. Answering null makes every late response drop, the way it does for a score the
+    // reader has moved on from; `open` pulls again once the document is in.
+    openScoreId: () => (get().loading ? null : get().scoreId),
     owner: () => accountScope.owner(),
     delayMs: PUSH_DEBOUNCE_MS,
   });
@@ -1005,6 +1051,39 @@ export const useAnnot = create<AnnotState>((set, get) => {
     record(h.present);
   };
 
+  /**
+   * Open `scoreId` as `owner`'s document.
+   *
+   * THE PLACEHOLDER GOES IN BEFORE THE FLUSHES, not after. The flush of the score being left
+   * waits on its upload — a network round trip with no deadline, seconds on school wifi —
+   * and for as long as it took, the store used to keep reporting the PREVIOUS score as open
+   * and not loading. A reader that had already switched pieces drew the old marks over the
+   * new pages, and a stroke made in that window was committed to the old document, saved
+   * under its key and pushed as its own: a fingering written on piece B turned up on the
+   * same page of piece A on every device, and was never on B at all. Now the switch is
+   * visible the moment it is asked for, and the readers' `loading` gate holds until the
+   * document is in. The queued writes carry their own document and owner, so flushing
+   * them after the switch changes nothing about where they land.
+   */
+  const openAs = async (scoreId: string, owner: string | null): Promise<void> => {
+    openGesture = null; // a new document shares no gesture with the one being left
+    openOwner = owner;
+    set({ scoreId, loading: true, history: emptyHistory(emptyDoc(scoreId)) });
+    await saver.flush();
+    await sync.flush(); // the score being left must reach the account before the next
+    // A second `open` — or a change of account — may have won while this waited; the
+    // one that did is loading its own document, so leave the store to it.
+    if (get().scoreId !== scoreId || openOwner !== owner) return;
+    const doc = await loadDoc(scoreId, storageFor(owner));
+    if (get().scoreId !== scoreId || openOwner !== owner) return;
+    set({ history: emptyHistory(doc), loading: false });
+    // Deliberately NOT awaited: the reader opens on the device's copy immediately and
+    // the account's half folds in when it arrives. Blocking the open on a network round
+    // trip would make every score wait on the slowest connection, and offline it would
+    // wait for the timeout — for a feature whose whole promise is local-first.
+    void sync.pull(scoreId);
+  };
+
   return {
     scoreId: null,
     history: emptyHistory(emptyDoc("")),
@@ -1013,25 +1092,15 @@ export const useAnnot = create<AnnotState>((set, get) => {
 
     open: async (scoreId) => {
       if (get().scoreId === scoreId) return;
-      openGesture = null; // a new document shares no gesture with the one being left
-      await saver.flush();
-      await sync.flush(); // the score being left must reach the account before the next
-      const owner = accountScope.owner();
-      openOwner = owner;
-      set({ scoreId, loading: true, history: emptyHistory(emptyDoc(scoreId)) });
-      const doc = await loadDoc(scoreId, storageFor(owner));
-      // A second `open` — or a change of account — may have won while this read was in
-      // flight; don't clobber it.
-      if (get().scoreId !== scoreId || openOwner !== owner) return;
-      set({ history: emptyHistory(doc), loading: false });
-      // Deliberately NOT awaited: the reader opens on the device's copy immediately and
-      // the account's half folds in when it arrives. Blocking the open on a network round
-      // trip would make every score wait on the slowest connection, and offline it would
-      // wait for the timeout — for a feature whose whole promise is local-first.
-      void sync.pull(scoreId);
+      await openAs(scoreId, accountScope.owner());
     },
 
     apply: (fn, gesture) => {
+      // The placeholder is not the document (see `openAs`): a mutation landing on it would
+      // be saved as the score's marks and then replaced by the real read. The readers gate on
+      // `loading` and never get here; a surface that forgot to loses the stroke rather than
+      // filing it under a document it was not drawn on.
+      if (get().loading) return;
       const h = get().history;
       const doc = fn(h.present);
       if (doc === h.present) return;
@@ -1044,6 +1113,18 @@ export const useAnnot = create<AnnotState>((set, get) => {
       record(nextH.present);
     },
 
+    absorb: (fn) => {
+      if (get().loading) return; // see `apply`; the lane's own guard drops these first
+      const h = get().history;
+      const nextH = absorb(h, fn);
+      if (nextH === h) return;
+      // The present changed under any gesture in progress; its next sample would amend the
+      // step on the stack with a document that now carries the account's marks, which is
+      // right, but the step's snapshot has been folded too, so the pair stay consistent.
+      set({ history: nextH });
+      record(nextH.present);
+    },
+
     undo: () => track(undo(get().history)),
     redo: () => track(redo(get().history)),
     flush: async () => {
@@ -1052,20 +1133,58 @@ export const useAnnot = create<AnnotState>((set, get) => {
     },
 
     refresh: async () => {
-      const scoreId = get().scoreId;
-      if (!scoreId) return;
+      const { scoreId, loading } = get();
+      // `openAs` pulls once the document is in; a pull now would land on the placeholder.
+      if (!scoreId || loading) return;
       await sync.pull(scoreId);
     },
 
     renameOwner: (from, to) => {
+      // The lane keys what the account last showed it by owner name; the entries have to
+      // follow the person or the first push after a rename goes out unguarded.
+      sync.rename(from, to);
       if (openOwner !== from) return;
+      const { scoreId, history, loading } = get();
+      if (scoreId && loading) {
+        // The document is still being read under the OLD name — from a key adoption has just
+        // emptied, so what arrives is at best stale and at worst blank — and the in-flight open
+        // would find its owner gone and leave `loading` up for good. Re-filing what is in memory
+        // would write the empty placeholder over the document adoption just moved. Start over
+        // under the new name instead: the first read returns early on the owner change, and
+        // this one reads the moved key.
+        void openAs(scoreId, to);
+        return;
+      }
       openOwner = to;
       // A write queued (or in flight) from before the rename carries the OLD owner with it and
       // lands on the key adoption has just emptied. Re-filing what is in memory under the new
       // name means the version that matters is written where the next open looks; a stale write
       // that beats us there can only leave an older copy behind, never take one away.
-      const { scoreId, history } = get();
       if (scoreId) saver.queue({ doc: history.present, owner: to });
+    },
+
+    adoptAnon: (owner) => {
+      // THE QUEUED WRITE MUST NOT LAND OVER THE FOLD. Signing in re-opened this score under the
+      // account and pulled its copy; the merge that brought it queued a save of the merged
+      // document with the account's own key as its target, and the debounce may still be
+      // running when the player answers the claim. `adoptMarks` folds the signed-out pile
+      // into that key synchronously — and the queued write, unaware of it, then rewrites the
+      // key with the pre-fold document. The pile had already been moved, so the marks the
+      // player had just called theirs were gone from both tiers. Taking the write first and
+      // re-queueing it folded with what adoption filed means whichever lands last carries
+      // everything; a write that was not ours goes back as it was.
+      const held = saver.take();
+      adoptMarks(null, owner);
+      if (held !== null) {
+        if (held.owner !== owner) saver.queue(held);
+        else {
+          const store = liveKeyStore();
+          const raw = store?.getItem(markKeyFor(owner, held.doc.scoreId)) ?? null;
+          const doc = raw === null ? held.doc : mergeDocs(held.doc, parseDoc(held.doc.scoreId, raw));
+          saver.queue({ doc, owner });
+        }
+      }
+      get().rescope();
     },
 
     rescope: () => {
@@ -1108,11 +1227,11 @@ accountScope.register({
    * Re-scoping is the whole fix: it re-reads the document that adoption just put in
    * place. It is safe to run twice — `rescope` flushes the saver first, and the saver
    * only writes when an edit is actually queued, so this cannot push the empty
-   * document it is here to replace.
+   * document it is here to replace. What it CAN have queued is the pull that the
+   * re-open fired — see `adoptAnon` for why that write is folded before it lands.
    */
   absorbAnon: () => {
-    adoptMarks(null, accountScope.owner());
-    useAnnot.getState().rescope();
+    useAnnot.getState().adoptAnon(accountScope.owner());
   },
   /**
    * Marks are part of the anonymous pile too, and they used to ride the claim UNNAMED.

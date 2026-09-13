@@ -16,7 +16,7 @@ vi.mock("../../api/marks.ts", () => ({
 
 import { MarksConflict, fetchMarks, pushMarks } from "../../api/marks.ts";
 import { serializeDoc } from "./markDoc.ts";
-import { isPending } from "./markPending.ts";
+import { isPending, notePending } from "./markPending.ts";
 import { createMarkSync } from "./markSync.ts";
 import type { Mark, MarkDoc, StampMark } from "./types.ts";
 
@@ -288,6 +288,36 @@ describe("the unsynced marker across an in-flight push", () => {
 
     expect(isPending("anna", "s1")).toBe(true);
   });
+
+  /**
+   * The marker is also what gets an offline document up on the NEXT open. A relaunch has
+   * emptied the in-memory queue, and the pull that open fires finds the account's copy a
+   * subset of this device's — so the merge is a no-op and, before, nothing was pushed: the
+   * strokes waited for the player to edit that same piece on that same device again.
+   */
+  it("pushes an unsynced document on open even when the pull brings nothing new", async () => {
+    pushed.mockImplementation(async () => true);
+    const stale = doc("s1", [stamp("a", 100)], 4); // what the account still holds
+    mocked.mockResolvedValue(remoteBody(stale));
+    const h = harness(doc("s1", [stamp("a", 100), stamp("b", 200)], 6), "anna");
+    notePending("anna", "s1"); // the offline push never landed; the relaunch forgot the queue
+
+    await h.sync.pull("s1");
+    await h.sync.flush();
+
+    expect(pushed).toHaveBeenCalledTimes(1);
+    expect(pushed.mock.calls[0][1]).toBe(serializeDoc(h.current())); // the whole local document
+    expect(isPending("anna", "s1")).toBe(false);
+  });
+
+  it("still sends nothing on a no-op pull for a document the account has taken", async () => {
+    mocked.mockResolvedValue(remoteBody(doc("s1", [stamp("a", 100)], 4)));
+    const h = harness(doc("s1", [stamp("a", 100)], 4), "anna");
+    await h.sync.pull("s1");
+    await h.sync.flush();
+
+    expect(pushed).not.toHaveBeenCalled();
+  });
 });
 
 /**
@@ -324,13 +354,53 @@ describe("the revision a push is guarded on", () => {
     expect(pushed.mock.calls[0][3]).toBeNull();
   });
 
-  it("sends no guard at all for a score it has never heard back about", async () => {
+  /**
+   * A push for a score no pull has answered for used to go out with NO guard, which put it
+   * on the server's compatibility path — the ordering by `doc.rev` the guard exists to
+   * replace. The open's pull is not awaited and a flush on backgrounding skips the debounce,
+   * so "open, stamp, switch apps" on slow wifi overwrote the other device's marks with none
+   * of the machinery above in play.
+   */
+  it("claims the account holds nothing for a score it has never heard back about", async () => {
     const h = harness(doc("s1", [stamp("a", 100)], 3), "anna");
     h.sync.queue(h.current()); // an edit before any pull ever resolved
     await h.sync.flush();
 
     expect(pushed).toHaveBeenCalledTimes(1);
-    expect(pushed.mock.calls[0][3]).toBeUndefined();
+    // `null`, not `undefined`: only an insert may apply, and if the account does hold
+    // something the 409 brings it back to merge — the path the next test covers.
+    expect(pushed.mock.calls[0][3]).toBeNull();
+  });
+
+  it("waits for the pull already in the air rather than guessing", async () => {
+    let release!: (v: Remote) => void;
+    mocked.mockImplementation(() => new Promise<Remote>((res) => (release = res)));
+    const h = harness(doc("s1", [stamp("a", 100)], 3), "anna");
+    const pull = h.sync.pull("s1");
+    h.sync.queue(h.current()); // stamped while the open's fetch is still out
+    const flushed = h.sync.flush();
+    await Promise.resolve();
+    expect(pushed).not.toHaveBeenCalled(); // held until the account answers
+
+    release(remoteBody(doc("s1", [stamp("remote", 200)], 42)));
+    await pull;
+    await flushed;
+    expect(pushed).toHaveBeenCalled();
+    expect(pushed.mock.calls[0][3]).toBe(42);
+  });
+
+  it("keeps the guard across a rename of the account", async () => {
+    mocked.mockResolvedValue(remoteBody(doc("s1", [stamp("remote", 200)], 17)));
+    const h = harness(doc("s1", [stamp("local", 100)], 3), "anna");
+    await h.sync.pull("s1");
+
+    h.sync.rename("anna", "anna-smith");
+    h.signIn("anna-smith");
+    h.sync.queue(h.current());
+    await h.sync.flush();
+
+    expect(pushed).toHaveBeenCalledTimes(1);
+    expect(pushed.mock.calls[0][3]).not.toBeNull();
   });
 
   it("moves the guard forward as the account takes each revision", async () => {

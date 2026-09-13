@@ -36,7 +36,7 @@
 import { MarksConflict, fetchMarks, pushMarks } from "../../api/marks.ts";
 import { createSaver, parseDoc, serializeDoc, type Saver } from "./markDoc.ts";
 import { mergeDocs } from "./markMerge.ts";
-import { clearPending, notePending } from "./markPending.ts";
+import { clearPending, isPending, notePending } from "./markPending.ts";
 import type { MarkDoc } from "./types.ts";
 
 export interface MarkSync {
@@ -50,11 +50,17 @@ export interface MarkSync {
   flush(): Promise<void>;
   /** Forget a queued upload without sending it — the change of account (`useAnnot.rescope`). */
   drop(): void;
+  /** The account was renamed: what it last showed this device, and what is queued for it,
+   *  are the same person's — re-key them, or the first push after the rename goes out with no
+   *  guard at all (see `serverRev`). */
+  rename(from: string, to: string): void;
 }
 
 export interface MarkSyncDeps {
   /** Merge a document arriving from the account into the live one. Must be the store's
-   *  `apply`, so the result is committed, undoable, and saved locally like any edit. */
+   *  `absorb`, so the result is saved locally like any edit but is NOT an undo step: what
+   *  the account contributed is not the player's to take back, and an undo that stepped
+   *  over a merge pushed the pre-merge document up as the account's truth. */
   merge(fn: (doc: MarkDoc) => MarkDoc): void;
   /** The document the store currently holds — read fresh after a merge, never captured. */
   current(): MarkDoc;
@@ -146,6 +152,48 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
   };
 
   /**
+   * The pull already running, if any, with the score it is for.
+   *
+   * COMING BACK TO THE APP IS NOT ONE EVENT. iOS can deliver `visibilitychange` more than once
+   * as the WKWebView is restored, and the reader may re-open the same score in the same tick, so
+   * a refresh on foreground arrives in bursts. Each would otherwise be its own request merging
+   * the identical document. Handing every caller in a burst the SAME in-flight promise makes the
+   * burst cost one round trip; the merge being a union is what makes that safe rather than merely
+   * cheaper — a repeat could never have corrupted anything, it was just waste.
+   *
+   * Cleared only by the pull that set it, so a pull for a DIFFERENT score (the reader moved on
+   * mid-flight) starts its own and the older one's completion cannot clear it. The owner is
+   * part of the key for the same reason: the re-open that follows a change of account must
+   * not be handed the previous account's in-flight fetch.
+   */
+  let running: { scoreId: string; owner: string | null; done: Promise<void> } | null = null;
+
+  /**
+   * What to guard a push on when this device has never heard from the account.
+   *
+   * A push for a score no pull had answered for used to go out with no guard at all, and
+   * the server's fallback for that is the ordering by `doc.rev` that `serverRev` exists to
+   * replace — so the hole was exactly the one the guard was built to close. It is not a
+   * rare hole: the open's pull is not awaited, and a flush on backgrounding skips the
+   * debounce, so "open, stamp, switch apps" on slow wifi pushed unguarded and overwrote
+   * whatever the other device had put there. If the open's pull is still in the air, its
+   * answer is the guard, so wait for it. Otherwise the honest claim is `null`: this device
+   * has merged NOTHING from the account, so only an insert may apply, and if the account
+   * does hold something the 409 brings it back with the document to merge — one extra round
+   * trip in the safe direction, where the old path had none.
+   */
+  const guardFor = async (key: string, scoreId: string, mine: string | null): Promise<number | null> => {
+    const known = serverRev.get(key);
+    if (known !== undefined) return known;
+    if (running && running.scoreId === scoreId && running.owner === mine) {
+      await running.done.catch(() => {});
+      const learned = serverRev.get(key);
+      if (learned !== undefined) return learned;
+    }
+    return null;
+  };
+
+  /**
    * Upload one document, resolving a conflict by merging rather than by choosing.
    *
    * A 409 means another device wrote since we last read. Its document comes back in the
@@ -159,10 +207,12 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
     if (owner() !== mine) return; // queued by an account that is no longer the one signed in
     const key = revKey(mine, doc.scoreId);
     try {
+      const base = await guardFor(key, doc.scoreId, mine);
+      if (owner() !== mine) return; // the account changed while the guard was being read
       // Only a `true` here means the account HAS it. Offline, signed out, a 413 over the
       // server's size cap and a 503 from an unconfigured marks db all come back false, and
       // the document stays listed as unsynced so the sign-out purge leaves it alone.
-      if (await pushMarks(doc.scoreId, serializeDoc(doc), doc.rev, serverRev.get(key))) {
+      if (await pushMarks(doc.scoreId, serializeDoc(doc), doc.rev, base)) {
         serverRev.set(key, doc.rev); // the account holds this revision now
         acknowledged(mine, doc);
       }
@@ -202,23 +252,6 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
   };
 
   /**
-   * The pull already running, if any, with the score it is for.
-   *
-   * COMING BACK TO THE APP IS NOT ONE EVENT. iOS can deliver `visibilitychange` more than once
-   * as the WKWebView is restored, and the reader may re-open the same score in the same tick, so
-   * a refresh on foreground arrives in bursts. Each would otherwise be its own request merging
-   * the identical document. Handing every caller in a burst the SAME in-flight promise makes the
-   * burst cost one round trip; the merge being a union is what makes that safe rather than merely
-   * cheaper — a repeat could never have corrupted anything, it was just waste.
-   *
-   * Cleared only by the pull that set it, so a pull for a DIFFERENT score (the reader moved on
-   * mid-flight) starts its own and the older one's completion cannot clear it. The owner is
-   * part of the key for the same reason: the re-open that follows a change of account must
-   * not be handed the previous account's in-flight fetch.
-   */
-  let running: { scoreId: string; owner: string | null; done: Promise<void> } | null = null;
-
-  /**
    * The account holds nothing for this score, so the device's copy is the ONLY copy.
    *
    * This used to be the early return — which meant the one case where the local document
@@ -248,7 +281,15 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
     // The merge is a no-op when the account had nothing this device lacks. When it
     // DID change things, the union may also contain marks the account has never seen
     // (drawn here while offline), so push it back rather than waiting for an edit.
-    if (after !== before) pushQueue({ doc: after, owner: mine });
+    //
+    // AND A NO-OP MERGE IS NOT PROOF THE ACCOUNT IS CURRENT. The account's copy being a
+    // subset of this device's is exactly what strokes and erases made offline look like
+    // once the app is back on a network — the merge brings nothing, and nothing was
+    // pushed. The queue that would have re-sent them is in memory and gone with the
+    // relaunch; the unsynced marker (markPending.ts) is the durable record, and it was
+    // read only by the purges. A lesson's markings stayed on the iPad that drew them
+    // until the player happened to edit that same piece there again.
+    if (after !== before || isPending(mine, scoreId)) pushQueue({ doc: after, owner: mine });
   };
 
   return {
@@ -264,5 +305,18 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
     queue: (doc) => pushQueue({ doc, owner: owner() }),
     flush: () => pusher.flush(),
     drop: () => pusher.drop(),
+    rename: (from, to) => {
+      if (from === to) return;
+      const rekey = <V,>(map: Map<string, V>): void => {
+        for (const [key, value] of [...map]) {
+          const split = key.indexOf(" ");
+          if (key.slice(0, split) !== from) continue;
+          map.delete(key);
+          map.set(revKey(to, key.slice(split + 1)), value);
+        }
+      };
+      rekey(serverRev);
+      rekey(queuedRev);
+    },
   };
 }
