@@ -160,6 +160,21 @@ jobs:
           server=false
           infra=false
 
+          # …except that the server suite READS some of that prose and metadata and
+          # holds it to a claim: PENDING_DEPLOYS.md's counts against its checkboxes,
+          # the credential names .gitignore must refuse, the licence of every package
+          # in the npm lockfile, the advisory gate's own source. A PR that broke one of
+          # those used to classify as nothing-to-run and merge green; the next unrelated
+          # server PR then went red on it. The list of such paths lives next to the
+          # tests that read them, and tests/test_ci_workflow.py derives it from the
+          # test sources, so the two cannot drift. It runs over $changed, not $relevant:
+          # the prose exclusion is exactly what hid these.
+          reads="$(mktemp)"
+          grep -vE '^(#|$)' infra/ci/server-suite-reads > "$reads"
+          if echo "$changed" | grep -qE -f "$reads"; then
+            server=true
+          fi
+
           if [ -n "$relevant" ]; then
             # Anything outside apps/server counts as client-relevant: the root
             # package.json, lockfile and tsconfig all feed the client build, and
@@ -169,8 +184,10 @@ jobs:
             # CloudFormation templates are read by no build in this repo, so an
             # infra-only PR used to spend ~15 minutes running the JavaScript suite
             # over files it never opens and then report green on a template nothing
-            # had checked. They get their own job below instead.
-            if echo "$relevant" | grep -qvE '^(apps/server/|\.github/|infra/aws/|infra/runner/)'; then
+            # had checked. They get their own job below instead. infra/ci/ is the
+            # advisory gate, which the advisories job runs and the server suite
+            # unit-tests; the client build never opens it either.
+            if echo "$relevant" | grep -qvE '^(apps/server/|\.github/|infra/aws/|infra/runner/|infra/ci/)'; then
               client=true
             fi
             # infra/runner/ provisions the machine the server job runs on, and the

@@ -89,6 +89,13 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **Change filter routes the files the server suite reads to the server job — NO
+      DEPLOY NEEDED.** CI plumbing only: `.github/workflows/ci.yml` now consults
+      `infra/ci/server-suite-reads` (runbooks, `.gitignore`, `dependabot.yml`, the npm
+      lockfile the licence gate reads, `infra/ci/`) so a PR that changes only one of
+      them runs the tests that assert on it instead of merging green and failing the
+      next server PR. Tests in `apps/server/tests/test_ci_workflow.py`; nothing in the
+      API image. **Verify:** nothing to run.
 - [ ] **deploy.sh refuses a non-canonical or unreachable origin, and names the sha it
       replaces — TOOLING, no image, stack or migration (branch `infra`).** The ancestry
       check used to skip itself when `origin/main` did not resolve, which is how an

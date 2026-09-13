@@ -54,6 +54,7 @@ def _classify(changed: list[str], tmp_path: Path) -> dict[str, str]:
         check=True,
         capture_output=True,
         text=True,
+        cwd=REPO,   # the step runs at the checkout root and reads infra/ci/ from there
         env={
             "PATH": os.environ["PATH"],
             "HOME": str(tmp_path),
@@ -88,8 +89,9 @@ def test_the_change_filter_still_routes_everything_else(tmp_path):
         "server": "true",
         "infra": "false",
     }
-    # Prose can't break a build; the workflow is what's under test when it changes.
-    assert _classify(["docs/self-hosted-runner.md", "README.md"], tmp_path) == {
+    # Prose nothing reads can't break a build; the workflow is what's under test when
+    # it changes.
+    assert _classify(["docs/self-hosted-runner.md", "LICENSE"], tmp_path) == {
         "client": "false",
         "server": "false",
         "infra": "false",
@@ -105,6 +107,98 @@ def test_the_change_filter_still_routes_everything_else(tmp_path):
         "server": "false",
         "infra": "true",
     }
+
+
+def test_a_pr_to_prose_the_server_suite_asserts_on_runs_the_server_suite(tmp_path):
+    """"Prose can't break a build" is true of the build and false of the suite: tests
+    hold PENDING_DEPLOYS.md's counts to its checkboxes, README.md to the server it
+    documents, .gitignore to the credential names it must refuse, the npm lockfile to a
+    copyleft gate, and the advisory gate to its own unit tests. A PR touching only one
+    of those used to run no job at all and merge green (dependabot.yml alone did, in
+    #986); the failure then surfaced on the next unrelated server PR, whose author
+    debugged the wrong change. The lockfile is the sharpest case: the only PR shape
+    that can add a GPL package is one that touches apps/app/package.json and the
+    lockfile — client=true, server=false, licence gate skipped."""
+    for only in (
+        "apps/server/PENDING_DEPLOYS.md",
+        "README.md",
+        ".gitignore",
+        ".github/dependabot.yml",
+        "infra/ci/npm_audit_gate.py",
+        "docs/ARCHITECTURE.md",
+    ):
+        got = _classify([only], tmp_path)
+        assert got["server"] == "true", (only, got)
+    # The lockfile feeds the client build too, so that PR runs both.
+    assert _classify(["apps/app/package.json", "package-lock.json"], tmp_path) == {
+        "client": "true",
+        "server": "true",
+        "infra": "false",
+    }
+    # And the advisory gate is not the client's business.
+    assert _classify(["infra/ci/audit.sh"], tmp_path)["client"] == "false"
+
+
+# Literal repo paths in the test sources: `read("README.md")`, `REPO / "infra" / "ci" /
+# "audit.sh"`, `SERVER / "deploy.sh"`, or a bare "docs/ARCHITECTURE.md" string.
+_PATH_LITERAL = re.compile(
+    r'read\("([^"]+)"\)'
+    r'|(REPO|ROOT|SERVER)((?: / "[^"]+")+)'
+    r'|"((?:apps|docs|infra|\.github)/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+)"'
+    r'|"((?:README|CLAUDE)\.md|\.gitignore|package(?:-lock)?\.json)"'
+)
+
+
+# Named by a test without ever being opened, so a change to the file cannot fail the
+# test that names it: the paths test_docs.py hands to `git check-ignore` to prove they
+# are tracked on purpose. The change filter's own sample inputs (`_classify([...])`) are
+# the other such shape, and are cut out of the source before the scan.
+_NAMED_NOT_OPENED = {
+    "apps/app/.env.example",
+    "apps/app/.env.production",
+    "apps/app/ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved",
+}
+_CLASSIFY_CALL = re.compile(r"_classify\(\[[^\]]*\]", re.S)
+
+
+def _paths_the_suite_reads() -> set[str]:
+    found: set[str] = set()
+    for src in (REPO / "apps" / "server" / "tests").glob("*.py"):
+        for m in _PATH_LITERAL.finditer(_CLASSIFY_CALL.sub("", src.read_text())):
+            if m.group(1):
+                found.add(m.group(1))
+            elif m.group(2):
+                base = "apps/server/" if m.group(2) == "SERVER" else ""
+                found.add(base + "/".join(re.findall(r'"([^"]+)"', m.group(3))))
+            else:
+                found.add(m.group(4) or m.group(5))
+    return {
+        p for p in found
+        if (REPO / p).is_file()
+        and p not in _NAMED_NOT_OPENED
+        and not p.startswith("apps/server/")          # routed by the server rule already
+        and not p.startswith(".github/workflows/")    # a CI edit re-runs everything
+        and not (p.startswith("infra/aws/") and p.endswith(".yaml"))  # the infra job's
+    }
+
+
+def test_every_file_the_server_suite_reads_routes_to_the_server_job(tmp_path):
+    """The list in infra/ci/server-suite-reads is derived from these tests, and this is
+    the derivation: every literal repo path a test opens must route a PR to the job
+    that runs the test. Add the path to the list before adding the assertion, or the
+    assertion is one a PR can break without ever running it.
+
+    infra/aws/*.yaml is the deliberate exception: the templates get their own job, and
+    the pin file the server suite checks them against is routed separately."""
+    paths = _paths_the_suite_reads()
+    assert {"README.md", ".gitignore", "package-lock.json", "infra/ci/audit.sh"} <= paths, (
+        "the path scan lost the readers it exists for: " + ", ".join(sorted(paths))
+    )
+    unrouted = sorted(p for p in paths if _classify([p], tmp_path)["server"] != "true")
+    assert not unrouted, (
+        "the server suite reads these but a PR touching only them skips it — add them to "
+        "infra/ci/server-suite-reads: " + ", ".join(unrouted)
+    )
 
 
 def test_a_runner_provisioning_pr_runs_the_job_that_checks_the_provisioner(tmp_path):

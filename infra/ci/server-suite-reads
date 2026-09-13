@@ -1,0 +1,26 @@
+# Paths the server test suite asserts on that live OUTSIDE apps/server/.
+#
+# The change filter in .github/workflows/ci.yml routes a PR to the server job when a
+# changed file matches a line here (grep -E -f, anchored at the start of the path).
+# Every one of these is a file some test under apps/server/tests opens and holds to a
+# claim: the runbooks (a count the checkboxes contradict, a redeploy recipe that must
+# match deploy.sh), the credential-shaped names .gitignore has to refuse, the licence
+# of every package in the npm lockfile, the advisory gate's own source. Without this
+# list those files classified as "prose, cannot break a build" or as client-only, so
+# the PR that broke one merged green and the NEXT, unrelated server PR went red.
+#
+# tests/test_ci_workflow.py derives the set of such paths from the test sources and
+# fails when one is missing here — add the line before adding the assertion.
+^README\.md$
+^CLAUDE\.md$
+^\.gitignore$
+^apps/server/[^/]+\.md$
+^docs/ARCHITECTURE\.md$
+^apps/app/ios/App/ShareExtension/SETUP\.md$
+^\.github/dependabot\.yml$
+^infra/ci/
+^package\.json$
+^package-lock\.json$
+^apps/app/package\.json$
+^apps/app/src/api/client\.ts$
+^apps/app/eval/mic/
