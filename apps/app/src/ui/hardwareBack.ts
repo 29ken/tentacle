@@ -13,14 +13,15 @@
  * stack — and when nothing is left to close, Back leaves the app, which is what
  * every other Android app does at its start destination.
  *
- * Today the app shell (App.tsx) is the only screen that registers. Every
- * full-screen surface that other sections portal over it — the library readers,
- * the break screen, the age gate, the studio summary — registers nothing, and a
- * press under one of those must NOT be answered by the shell underneath: popping
- * or switching tabs there moves a screen the player cannot see, and at the tab
- * root it would quit the app outright. Until those surfaces claim the press for
- * themselves, `overlayOnScreen()` is what keeps the shell's hands off it, and a
- * press under one does what it did before any of this existed: nothing.
+ * The app shell (App.tsx) registers, and so does every full-screen surface the
+ * sections portal over it — the library readers, the break screen, the stage,
+ * the Hatchery and its sheets (hardwareBack.test.ts scans for any aria-modal
+ * surface that forgot). A press under a surface that registers nothing must
+ * NOT be answered by the shell underneath: popping or switching tabs there
+ * moves a screen the player cannot see, and at the tab root it would quit the
+ * app outright. For the few prompts that still claim nothing,
+ * `overlayOnScreen()` is what keeps the shell's hands off it, and a press under
+ * one does what it did before any of this existed: nothing.
  *
  * The app frame is deliberately not modelled as history: there is no router here
  * (App.tsx keeps its own stack of pushed screens), so pushState/popstate would be
