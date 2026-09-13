@@ -155,8 +155,14 @@ export async function uploadShelf(doc: ShelfDoc): Promise<boolean> {
     // dragged something else while this request was in flight, and re-applying a stale
     // snapshot over it would undo that in front of them.
     const merged = mergeShelf(localShelf(), winner ?? { ...next, rev: e.rev });
-    const retry = pruneShelf({ ...merged, rev: Math.max(merged.rev, e.rev) + 1 }, Date.now());
-    applyShelf(retry);
+    // The server's rev is authoritative about how far the conversation has got, so the
+    // union is filed at THAT rev — the one the account is known to hold, as the restore
+    // does — and the retry goes out one past it. The stored rev used to be set to the
+    // retry's own number here, before the retry was sent: a rev the server had not taken,
+    // which is the drift the paragraph above forbids, one revision per unresolved conflict.
+    const agreed = pruneShelf({ ...merged, rev: Math.max(merged.rev, e.rev) }, Date.now());
+    applyShelf(agreed);
+    const retry = { ...agreed, rev: agreed.rev + 1 };
     try {
       if (!(await pushShelf(serializeShelf(retry), retry.rev))) return false;
       setShelfRev(retry.rev);

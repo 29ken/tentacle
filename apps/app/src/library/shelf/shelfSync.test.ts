@@ -74,6 +74,20 @@ describe("uploadShelf", () => {
     expect(await uploadShelf(at(3))).toBe(false);
   });
 
+  it("files the merge at the rev the server holds, and moves past it only on the ack", async () => {
+    // A conflict says the account is at rev 9. The union is filed locally AT 9 — what the
+    // server is known to hold — and the retry goes out as 10. The stored rev used to be
+    // set to 10 before that retry was sent, one unearned revision per unresolved conflict.
+    push.mockRejectedValueOnce(new ShelfConflict(null, 9)).mockResolvedValueOnce(false);
+    expect(await uploadShelf(at(3))).toBe(false);
+    expect(push).toHaveBeenLastCalledWith(expect.any(String), 10);
+    expect(shelfRev(), "the retry never landed").toBe(9);
+
+    push.mockReset();
+    push.mockRejectedValueOnce(new ShelfConflict(null, 20)).mockResolvedValueOnce(true);
+    expect(await uploadShelf(at(shelfRev()))).toBe(true);
+    expect(shelfRev(), "the retry landed").toBe(21);
+  });
 });
 
 describe("answerAgeHold", () => {
