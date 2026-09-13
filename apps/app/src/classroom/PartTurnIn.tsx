@@ -17,6 +17,7 @@
  */
 import { Suspense, lazy, useEffect, useState } from "react";
 import { community } from "../api/community.ts";
+import { useImports } from "../state/useImports.ts";
 import { releaseReaderDoc } from "../state/useReaderSession.ts";
 import { rememberImport, savedImport, type PartAttachment } from "./classParts.ts";
 import { RecordTurnIn, type TurnedIn } from "./RecordTurnIn.tsx";
@@ -65,8 +66,12 @@ export function PartTurnIn({
   // any annotations the student made are still on it. A part the teacher has
   // REPLACED since answers null here, so the next open downloads the new bytes
   // instead of re-opening a scan the class has moved on from.
+  // A part the student has since deleted from Library answers null too — the
+  // id was still remembered, and the reader has no bytes to show for it.
   useEffect(() => {
-    setImportId(savedImport(assignmentId, { filename, size_bytes: size }));
+    setImportId(
+      savedImport(assignmentId, { filename, size_bytes: size }, useImports.getState().has),
+    );
   }, [assignmentId, filename, size]);
 
   const openPart = async () => {
