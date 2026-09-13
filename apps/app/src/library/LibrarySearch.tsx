@@ -17,7 +17,7 @@ import { readPersistedXml, writePersistedXml } from "../omr/xmlStore.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 import { useDownloads, type DownloadedPiece } from "../state/useDownloads.ts";
 import { track } from "../analytics/track.ts";
-import { appLocale } from "../i18n.ts";
+import { appLocale, useTf } from "../i18n.ts";
 
 const PER_PAGE = 20;
 
@@ -82,6 +82,7 @@ interface LibrarySearchProps {
  * browses the catalog. Selecting a result shows LibraryDetail.
  */
 export function LibrarySearch({ onPractice, onDetailChange }: LibrarySearchProps) {
+  const tf = useTf();
   // Restore the last session (if any) so a reopen shows results immediately.
   const snap = readCache<LibrarySnapshot>(SNAPSHOT_KEY)?.data;
   const [q, setQ] = useState(snap?.q ?? "");
@@ -287,8 +288,11 @@ export function LibrarySearch({ onPractice, onDetailChange }: LibrarySearchProps
         ) : (
           <>
             <p className="hint" style={{ marginTop: 8 }}>
-              You&apos;re offline — showing the {downloads.length} piece
-              {downloads.length === 1 ? "" : "s"} you saved.
+              {/* One sentence per count: a plural "s" spliced on as its own text node is
+                  untranslatable, and the sentence around it has no fixed word order abroad. */}
+              {downloads.length === 1
+                ? "You're offline — showing the 1 piece you saved."
+                : tf("You're offline — showing the {n} pieces you saved.", { n: downloads.length })}
             </p>
             <ul className="library-list">
               {downloads.map((d) => (

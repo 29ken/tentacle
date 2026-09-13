@@ -1728,7 +1728,9 @@ export function FullscreenScore({
           indistinguishable from one the app lost). */}
       {skipped > 0 && (
         <div style={skippedNoticeStyle}>
-          {skipped} mark{skipped === 1 ? "" : "s"} could not be placed on this layout
+          {skipped === 1
+            ? "1 mark could not be placed on this layout"
+            : tf("{n} marks could not be placed on this layout", { n: skipped })}
         </div>
       )}
 

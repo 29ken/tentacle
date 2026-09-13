@@ -779,9 +779,14 @@ export function PageOrganizer({
             <div style={sheetHeadStyle}>
               <span style={sheetTitleStyle}>Duplicate {plural(selCount, "page")}</span>
             </div>
+            {/* One whole sentence per arm: the translator matches a text node exactly, and
+                a sentence spliced from "This page has" + "your annotations on" + "it" has no
+                word order a translation can follow. */}
             <p style={optionHintStyle}>
-              {selCount === 1 ? "This page has" : "These pages have"} your annotations on{" "}
-              {selCount === 1 ? "it" : "them"}. Keep them on the copy, or start the copy clean?
+              {selCount === 1
+                ? "This page has your annotations on it."
+                : "These pages have your annotations on them."}{" "}
+              Keep them on the copy, or start the copy clean?
             </p>
             <button style={sheetPrimaryStyle} onClick={() => duplicate(true)}>
               With annotations
