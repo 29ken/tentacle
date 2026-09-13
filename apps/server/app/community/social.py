@@ -37,12 +37,16 @@ def search_users(
     # not be. `_` is the same trick one character at a time.
     escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     like = f"%{escaped}%"
+    # A block hides the two accounts from each other here too — a lookup by handle
+    # was the one place the blocked could still pull up the blocker's card.
+    blocked, blocked_args = _block_exclude("u.id", user["id"])
     rows = conn.execute(
         f"SELECT u.*{_USER_STATS_COLS} FROM users u "  # noqa: S608
         "WHERE (u.username LIKE ? ESCAPE '\\' OR lower(u.display_name) LIKE ? ESCAPE '\\') "
-        "AND u.consent_status = 'granted' "
-        "ORDER BY u.username LIMIT ?",
-        (like, like, limit),
+        "AND u.consent_status = 'granted'"
+        + blocked
+        + " ORDER BY u.username LIMIT ?",
+        (like, like, *blocked_args, limit),
     ).fetchall()
     return {"users": _profiles_payload(conn, rows, user)}
 
@@ -54,8 +58,12 @@ def get_profile(
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """A player's public profile — for signed-in players. Nothing here was ever
-    meant for the open web, and profiles include children's."""
-    return _profile(conn, _user_or_404(conn, username), user)
+    meant for the open web, and profiles include children's.
+
+    Resolved through _visible_user_or_404: a child awaiting consent is 404 to
+    anyone outside their classes, and a blocker's profile is 404 to the person they
+    blocked — each byte-identical to an unknown handle. See the helper for why."""
+    return _profile(conn, _visible_user_or_404(conn, username, user), user)
 
 
 @router.put("/users/{username}/follow")
@@ -64,7 +72,7 @@ def follow(
     user: sqlite3.Row = Depends(consented_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    target = _user_or_404(conn, username)
+    target = _visible_user_or_404(conn, username, user)
     # The age gate has to hold at the TARGET too, not just the actor. Search and the
     # boards already filter to consent_status = 'granted' precisely so an under-13
     # awaiting parental consent is not a discoverable, followable public profile —
@@ -118,7 +126,9 @@ def unfollow(
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    target = _user_or_404(conn, username)
+    # The response is the target's profile, so the target has to be visible to the
+    # caller — the same 404 as get_profile, or unfollow answers what follow refuses.
+    target = _visible_user_or_404(conn, username, user)
     conn.execute(
         "DELETE FROM follows WHERE follower_id = ? AND followee_id = ?",
         (user["id"], target["id"]),
@@ -133,8 +143,12 @@ def block_user(
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Block a user: hide each other's posts/comments everywhere and sever any
-    follow in both directions (Instagram-style mutual block). Apple 1.2."""
-    target = _user_or_404(conn, username)
+    follow in both directions (Instagram-style mutual block). Apple 1.2.
+
+    Only a visible account can be blocked: a 200 here for a hidden child's handle
+    (and 404 for a missing one) would be the existence oracle every other route
+    refuses to be."""
+    target = _visible_user_or_404(conn, username, user)
     if target["id"] == user["id"]:
         raise HTTPException(status_code=400, detail="you can't block yourself")
     conn.execute(
@@ -155,7 +169,9 @@ def unblock_user(
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    target = _user_or_404(conn, username)
+    # A block the caller placed keeps its target visible to them (see the helper),
+    # so this resolves for exactly the accounts they can have blocked.
+    target = _visible_user_or_404(conn, username, user)
     conn.execute(
         "DELETE FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?",
         (user["id"], target["id"]),
@@ -335,7 +351,10 @@ def followers(
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    target = _user_or_404(conn, username)
+    # Whose list it is has to be visible to the caller too: the rows below are
+    # filtered, but a 200 for a hidden handle and a 404 for a missing one would still
+    # answer whether the account exists.
+    target = _visible_user_or_404(conn, username, user)
     # Same two filters search_users and the boards apply, for the same reason: these
     # lists are walkable (seed a handle from the leaderboard, then follow the graph
     # breadth-first), so without them they are a directory of every account —
@@ -360,7 +379,7 @@ def following(
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    target = _user_or_404(conn, username)
+    target = _visible_user_or_404(conn, username, user)
     # See followers() above — the same two filters, for the same reason.
     blocked, blocked_args = _block_exclude("u.id", user["id"] if user is not None else None)
     rows = conn.execute(

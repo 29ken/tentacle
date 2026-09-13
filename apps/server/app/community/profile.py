@@ -212,6 +212,14 @@ def leaderboard(
     their class's own board (``class_leaderboard``), never a public ranking."""
     where = ["pm.minutes > 0", "u.consent_status = 'granted'"]
     params: list = []
+    # Neither side of a block is ranked in front of the other: the global board
+    # otherwise showed a blocked viewer the blocker's name, face and minutes every
+    # week (the friends scope is follow-based, and a block severs the follows).
+    where.append(
+        "u.id NOT IN (SELECT blocked_id FROM user_blocks WHERE blocker_id = ? "
+        "UNION SELECT blocker_id FROM user_blocks WHERE blocked_id = ?)"
+    )
+    params.extend([user["id"], user["id"]])
     if window == "week":
         where.append("pm.day >= ?")
         params.append(cdb.week_start(start))  # Monday → today, not a rolling 7 days

@@ -1042,6 +1042,59 @@ def _user_or_404(conn: sqlite3.Connection, username: str) -> sqlite3.Row:
     return row
 
 
+def _shares_active_class(conn: sqlite3.Connection, a: int, b: int) -> bool:
+    """Are these two accounts both ACTIVE members of at least one class — as
+    classmates, or as a teacher and their student? The class owner is a member row
+    like everyone else, so this covers the teacher too."""
+    return conn.execute(
+        "SELECT 1 FROM classroom_members x JOIN classroom_members y "
+        "ON y.classroom_id = x.classroom_id "
+        "WHERE x.user_id = ? AND x.status = 'active' "
+        "AND y.user_id = ? AND y.status = 'active' LIMIT 1",
+        (a, b),
+    ).fetchone() is not None
+
+
+def _visible_user_or_404(
+    conn: sqlite3.Connection, username: str, viewer: sqlite3.Row | None
+) -> sqlite3.Row:
+    """Resolve a handle the way every per-user read must: as if accounts the viewer
+    may not see did not exist.
+
+    Search, the boards and the follow lists all filter to consent_status =
+    'granted', so an under-13 whose parent has not consented is not a discoverable
+    profile — and follow() refuses such a target with a 404 byte-identical to an
+    unknown handle, so the route is not an oracle for which children exist. Every
+    OTHER route that takes a handle went through the bare lookup above and answered
+    200 with the child's name, face, bio and lifetime minutes to any signed-in
+    stranger, which undid both halves of that at once. The exception is the people
+    who legitimately open a child's profile from a class: the child themself, and an
+    active member of one of their classes (teacher or classmate) — the same
+    school-consent line that admits the child to classwork in the first place.
+
+    A block is treated the same way, in one direction: to the person who was
+    blocked, the blocker's profile, posts, repertoire and follow lists read as an
+    ordinary absence, because a distinguishable refusal would announce the block.
+    The blocker still sees the account they blocked — they need it to unblock — and
+    a block they placed is proof they could already see the handle, so it also keeps
+    a child visible to a teacher after the class is over.
+
+    The message must stay byte-identical to _user_or_404's, whatever the reason.
+    """
+    row = _user_or_404(conn, username)
+    viewer_id = viewer["id"] if viewer is not None else None
+    if viewer_id == row["id"]:
+        return row
+    if viewer_id is not None and _blocked_by_me(conn, viewer_id, row["id"]):
+        return row
+    if viewer_id is not None and _is_blocked(conn, viewer_id, row["id"]):
+        raise HTTPException(status_code=404, detail=f"no user '{username}'")
+    if row["consent_status"] != "granted":
+        if viewer_id is None or not _shares_active_class(conn, viewer_id, row["id"]):
+            raise HTTPException(status_code=404, detail=f"no user '{username}'")
+    return row
+
+
 def _page(page: int, per_page: int) -> tuple[int, int]:
     per = max(1, min(MAX_PER_PAGE, per_page))
     return per, (max(1, page) - 1) * per
@@ -1316,11 +1369,16 @@ def _room_state(conn: sqlite3.Connection, studio: sqlite3.Row, viewer_row: sqlit
         }
         for r in occ
     ]
+    # A visitor's comments outlive their welcome: the room refuses a blocked visitor
+    # at the door (_can_view_studio), but lines they left before the block stayed on
+    # the owner's wall, and the owner's lines stayed readable to them in any room the
+    # two still share. Filter both directions like every other comment list.
+    frag, fp = _block_exclude("c.user_id", viewer_row["id"] if viewer_row is not None else None)
     com = conn.execute(
         "SELECT c.id, c.text, c.created_at, u.username, u.display_name, u.instrument, u.avatar "
         "FROM studio_comments c JOIN users u ON u.id = c.user_id "
-        "WHERE c.studio_id = ? ORDER BY c.id DESC LIMIT 40",
-        (studio["id"],),
+        "WHERE c.studio_id = ?" + frag + " ORDER BY c.id DESC LIMIT 40",
+        (studio["id"], *fp),
     ).fetchall()
     comments = [
         {"id": r["id"], "text": r["text"], "created_at": r["created_at"], "author": _mini_user(r)}
