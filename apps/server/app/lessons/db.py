@@ -81,9 +81,19 @@ def init_db(conn: db_pg.Conn) -> None:
         -- deleted only when the provider confirms the DELETE; whatever is still
         -- here after a crash is what the sweep goes back for.
         CREATE TABLE IF NOT EXISTS provider_objects (
-            url        TEXT PRIMARY KEY,
-            job_id     TEXT,
-            created_at TEXT NOT NULL
+            url         TEXT PRIMARY KEY,
+            job_id      TEXT,
+            created_at  TEXT NOT NULL,
+            -- A refused DELETE backs off rather than being retried on every sweep:
+            -- how many times it has been refused, and when it is next due (NULL =
+            -- due now). See retention.defer.
+            attempts    INTEGER NOT NULL DEFAULT 0,
+            next_try_at TEXT
         );
+        -- Migration 0016 adds the two columns to a ledger built before them; the
+        -- ALTERs are here as well so a database the auto-init created from 0014's
+        -- shape, and never migrated, still gets them on the next boot.
+        ALTER TABLE provider_objects ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE provider_objects ADD COLUMN IF NOT EXISTS next_try_at TEXT;
         """
     )

@@ -74,6 +74,18 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Provider sweep takes only orphans, off the request thread — MIGRATION
+      `0016_provider_objects_backoff.sql` + IMAGE (branch `studio`).** The ledger sweep
+      that runs on every `POST /lessons/process` used to DELETE every `provider_objects`
+      row, a lesson still mid-poll included, and ran inline on the request thread; it now
+      takes only rows older than a live transcription can be (~14 min), at most 25 a
+      sweep, on a daemon thread, and a refused DELETE backs off (10 min doubling to a
+      day) via two new columns. `lessons/db.init_db` adds the columns on boot too, so run
+      `0016` on the lessons DB (today: the shared `tentacle` DB) before or with the roll
+      so `migrate status` stays truthful. **Verify:** `migrate status` lists `0016`;
+      `SELECT attempts, next_try_at FROM provider_objects LIMIT 1` on the lessons DB
+      answers (no "column does not exist"); two lessons submitted within a minute of each
+      other both reach `done`.
 - [x] **Bow-harness README states the Node >= 22.18 floor — NO DEPLOY NEEDED (branch `tuner`).**
       `recording_protocol/bow/README.md` is `.dockerignore`d and never in the image; it now says
       both bow harnesses import the app's TypeScript and so need Node 22.18. **Verify:** nothing to run.
