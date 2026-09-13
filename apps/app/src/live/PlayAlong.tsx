@@ -25,6 +25,7 @@ import { tempoAdvice } from "./tempoCoach.ts";
 import { LivePlayView } from "./LivePlayView.tsx";
 import { PerformStage } from "./PerformStage.tsx";
 import { stagePresence } from "./stagePresence.ts";
+import { reportLanding } from "./reportLanding.ts";
 import { seededBpm } from "./tempoSeed.ts";
 import { TuneCheckOverlay } from "./TuneCheckOverlay.tsx";
 import { useTuneGate } from "./useTuneGate.ts";
@@ -523,8 +524,11 @@ export function PlayAlong({
   // (tendency, vibrato, weakest bars, annotated sheet) — one take, two engines.
   const getFullReport = useCallback(async () => {
     if (!live.recordingUrl || (!target && !analyzeScoreFile)) return;
-    // Which take this report is about (see the guard after the await).
+    // Which take this report is about, and which history row that take was logged
+    // as — both captured NOW. The next count-in bumps the one and clears the other,
+    // and the answer lands many seconds from here (see reportLanding).
     const take = takeSeqRef.current;
+    const refineTarget = refineTargetRef.current;
     setReportBusy(true);
     setReportError(null);
     try {
@@ -565,26 +569,25 @@ export function PlayAlong({
             click,
           );
       // Has the player started another go while the server was working? Then this
-      // report is about a take that is no longer on screen, and every use of it below
-      // would be a lie: it would print take 1's score as take 2's "refined" number,
-      // hang take 1's annotated sheet under it, and — once take 2 had been logged —
-      // rewrite TAKE 2's history row with take 1's grades. It belongs to a take that
-      // is gone, so let it go.
-      if (takeSeqRef.current === take) {
-        setFullReport(r);
-        // The deep report graded the SAME take — offline, from the recording, with
-        // the whole take in hand — so its score supersedes the on-device one
-        // everywhere the take is read back: practice history, the uncapped run
-        // archive behind it, and the class homework take on offer (which follows
-        // the history store — see classroom/homeworkReporter). Showing the refined
-        // number while filing the quick one would be worse than showing both.
-        if (refineTargetRef.current) {
-          refineRun(refineTargetRef.current, {
-            overall: r.overall_score,
-            pitch: r.pitch_score,
-            rhythm: r.rhythm_score,
-          });
-        }
+      // report is about a take that is no longer on screen, and showing it would be
+      // a lie: take 1's score as take 2's "refined" number, take 1's annotated sheet
+      // hung under it. But the row it refines is take 1's own — captured above,
+      // before the request — so that part goes ahead either way (reportLanding).
+      const landing = reportLanding({ take, current: takeSeqRef.current, refineTarget });
+      if (landing.show) setFullReport(r);
+      // The deep report graded the SAME take — offline, from the recording, with
+      // the whole take in hand — so its score supersedes the on-device one
+      // everywhere the take is read back: practice history, the uncapped run
+      // archive behind it, and the class homework take on offer (which follows
+      // the history store — see classroom/homeworkReporter). Showing the refined
+      // number while filing the quick one would be worse than showing both — and
+      // so would filing the quick one while the student model gets the refined.
+      if (landing.refine) {
+        refineRun(landing.refine, {
+          overall: r.overall_score,
+          pitch: r.pitch_score,
+          rhythm: r.rhythm_score,
+        });
       }
       // Fold the graded take into the server-side student model. Best-effort —
       // signed-out / offline are silent no-ops. Capture cheap context with the
