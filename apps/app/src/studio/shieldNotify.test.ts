@@ -19,8 +19,8 @@ afterEach(() => {
 
 function nativeMocks() {
   const calls = {
-    schedule: vi.fn(() => Promise.resolve()),
-    cancel: vi.fn(() => Promise.resolve()),
+    schedule: vi.fn((_opts: unknown) => Promise.resolve()),
+    cancel: vi.fn((_opts: unknown) => Promise.resolve()),
   };
   const proxy = new Proxy(
     {},

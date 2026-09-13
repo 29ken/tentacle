@@ -776,8 +776,18 @@ accountScope.register({
     // localStorage buckets for the same reason, so that a recycled username on a
     // shared device inherits nothing. Nothing real is lost: the next sign-in
     // restores from the account mirror.
+    //
+    // UNLESS the account's practice is held (accountScope.practiceHeld): the
+    // sign-out could not upload these minutes — offline, a dead token — so
+    // clearAccount is about to leave the localStorage buckets in place under this
+    // account's own scope for its next sign-in to push. The durable copy exists
+    // to outlive exactly the WebView storage those buckets live in; deleting it
+    // here made the hold only as good as localStorage, which iOS evicts, so the
+    // minutes the hold promised to keep could still vanish before the account
+    // came back. Kept under the same scope, where nothing but this account can
+    // read it, and dropped on the next sign-out once the push has landed.
     if (prev !== null && prev !== mirrorOwner) {
-      clearStudioMirror(prev);
+      if (!accountScope.practiceHeld(prev)) clearStudioMirror(prev);
       // …and the LIVE session goes with its owner. It used to survive, because
       // it is runtime state that only reload() touches and nothing auto-closes
       // an ambient one (BreakScreen excludes those from the countdown), so the
