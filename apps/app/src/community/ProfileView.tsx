@@ -83,7 +83,7 @@ export function ProfileView({
     const posts = useFeedEnabled.getState().enabled
       ? await community.userPosts(username, token).then((r) => r.posts, () => [])
       : [];
-    const repertoire = await community.repertoire(username).then((r) => r.repertoire, () => []);
+    const repertoire = await community.repertoire(username, token).then((r) => r.repertoire, () => []);
     return { profile, posts, repertoire };
   });
 

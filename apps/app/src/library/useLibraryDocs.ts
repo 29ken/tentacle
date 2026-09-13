@@ -114,7 +114,7 @@ export function useLibraryDocs(): UseLibraryDocs {
     }
     let live = true;
     setLoading(true);
-    void Promise.allSettled([listImports(), community.repertoire(username)])
+    void Promise.allSettled([listImports(), community.repertoire(username, token)])
       .then(([imp, rep]) => {
         if (!live) return;
         const nextImports = imp.status === "fulfilled" ? imp.value : null;

@@ -1848,11 +1848,13 @@ export const community = {
     });
   },
 
-  /** A player's saved repertoire (public read). */
-  repertoire(username: string): Promise<{ repertoire: RepertoireItem[] }> {
+  /** A player's saved repertoire. Sign-in-only on the server, like the profile
+   *  it belongs to — the list names the pieces a child is practising — so the
+   *  token is required here too. Every caller already has one in scope. */
+  repertoire(username: string, token: string): Promise<{ repertoire: RepertoireItem[] }> {
     return request<{ repertoire: RepertoireItem[] }>(
       `/community/users/${encodeURIComponent(username)}/repertoire`,
-      null,
+      token,
     );
   },
 
