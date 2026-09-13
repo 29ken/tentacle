@@ -4,10 +4,11 @@
  * The app runs a global `.playAndRecord` audio session (ios/App/App/AppDelegate.swift)
  * so the tuner mic and playback can coexist — but that category plays THROUGH the
  * ring/silent switch, so the standalone metronome clicks even when the phone is set
- * to silent. The standalone Metronome screen has no mic, so while it's open we drop
- * the session to `.ambient`, which iOS silences natively on the side switch (and at
- * zero volume); on the way out we restore `.playAndRecord` so recording works
- * everywhere else. The native side is the AudioSession plugin
+ * to silent. The standalone Metronome screen holds no mic of its own, so while it's
+ * open — outside a Studio session, see {@link mayRespectSilentSwitch} — we drop the
+ * session to `.ambient`, which iOS silences natively on the side switch (and at zero
+ * volume); on the way out we restore `.playAndRecord` so recording works everywhere
+ * else. The native side is the AudioSession plugin
  * (ios/App/App/TentacleViewController.swift).
  *
  * Both calls are no-ops off iOS / in the browser / on any error, so nothing changes
@@ -37,6 +38,24 @@ async function resolvePlugin(): Promise<AudioSessionPlugin | null> {
     }
   }
   return plugin;
+}
+
+/**
+ * Whether the metronome screen may drop the session to `.ambient` right now.
+ *
+ * `.ambient` cannot record. The screen holds no mic of its own, but inside a Studio
+ * session it is a practice screen the loudness monitor listens on (studioScreens.ts),
+ * and there that monitor is the only thing that can tell the practice clock a player
+ * is present: the click is Web Audio and marks no presence of its own. Arriving from
+ * Home or the lobby, the monitor's capture is already open, and dropping the category
+ * underneath it does not stop the capture — it captures silence. So the clock stopped
+ * 30s after the last touch, and the break takeover landed on someone audibly playing
+ * scales to the click. While a session is open the record-capable session therefore
+ * stays put, and the silent switch is honoured by the software gate alone
+ * (audio/silentGate.ts), which mutes the click either way.
+ */
+export function mayRespectSilentSwitch(studioSessionActive: boolean): boolean {
+  return !studioSessionActive;
 }
 
 /** Make audio obey the ring/silent switch while the metronome screen is open. */
