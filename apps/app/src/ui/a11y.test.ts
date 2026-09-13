@@ -165,6 +165,34 @@ function untrappedDialogs(): string[] {
     .filter((p) => p !== "ui/PreviewPanel.tsx");
 }
 
+/**
+ * Files that portal a surface into the body without declaring what it is.
+ *
+ * A portalled overlay covers the screen visually and nothing else: to a screen
+ * reader it is more content at the end of the document, and the covered screen is
+ * still there to swipe into. Every other guard here starts from `role="dialog"`, so
+ * a surface that declares no role at all is invisible to them — four full-screen
+ * overlays sat in exactly that gap. Per file, like `untrappedDialogs`: a file that
+ * portals anything must declare a role somewhere.
+ */
+function undeclaredPortals(): string[] {
+  return sources()
+    .filter((path) => {
+      const src = readFileSync(path, "utf8");
+      return (
+        /createPortal\(/.test(src) &&
+        !/role=\{?["'](dialog|alertdialog|status|listbox|menu|tooltip)["']\}?/.test(src)
+      );
+    })
+    .map(rel);
+}
+
+describe("a portalled surface says what it is", () => {
+  it("everywhere in the app", () => {
+    expect(undeclaredPortals()).toEqual([]);
+  });
+});
+
 describe("a modal dialog owns the keyboard", () => {
   /**
    * `aria-modal` tells a screen reader the rest of the page is inert; it does
