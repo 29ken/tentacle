@@ -151,6 +151,21 @@ interface RecordingsState {
   clearPages: (storage?: RecordingStorage) => void;
 }
 
+/**
+ * The identity of an engraved score's pagination — what a take's remembered page is
+ * measured against, and what has to CHANGE before `clearPages` is the right call.
+ *
+ * The note-size preset, which reader is showing the piece, and the page-turn edits are
+ * the inputs the pagination is a function of; the page COUNT is its output, and it is
+ * deliberately not in here. The count is reported more than once while a single open
+ * settles — the engraver draws a window of measures first and the rest after, and a
+ * reflow reports again — so a key that carried it changed inside every open of a
+ * multi-page piece, and the effect built to forget pages only when the layout moved
+ * forgot them on every open instead. Same inputs, same pagination, same pages.
+ */
+export const layoutKey = (size: string, perPage: boolean, turns: string): string =>
+  `${size}:${perPage ? "pp" : "one"}:${turns}`;
+
 export const useRecordings = create<RecordingsState>((set, get) => ({
   scoreId: null,
   list: [],

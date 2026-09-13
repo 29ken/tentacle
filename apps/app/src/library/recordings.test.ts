@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import {
+  layoutKey,
   parseRecordings,
   recordingsKey,
   serializeRecordings,
@@ -184,4 +186,32 @@ const meta = (title: string): Omit<Recording, "id" | "createdAt"> => ({
   mime: "audio/mp4",
   page: 1,
   imported: false,
+});
+
+/**
+ * A take's page is forgotten when the PAGINATION changes, and the pagination is a function of
+ * the size preset, the reader and the page-turn edits. The page count is its output, and it
+ * is reported more than once while one open settles: the engraver draws a window of measures
+ * first and the rest after. Keyed on the count, the reader forgot every take's page on every
+ * open of a multi-page piece.
+ */
+describe("layoutKey (what a remembered page is measured against)", () => {
+  it("changes with the inputs of the pagination", () => {
+    expect(layoutKey("m", false, "")).not.toBe(layoutKey("l", false, ""));
+    expect(layoutKey("m", false, "")).not.toBe(layoutKey("m", true, ""));
+    expect(layoutKey("m", false, "")).not.toBe(layoutKey("m", false, "3,7"));
+  });
+
+  it("is the same key however many pages the engraver has drawn so far", () => {
+    // A partial render (3 pages), then the full one (6): one open, one key.
+    const partial = layoutKey("m", false, "");
+    const full = layoutKey("m", false, "");
+    expect(partial).toBe(full);
+    // The reader must build its key from this and nothing else — held by its source, since
+    // a React component cannot be rendered here.
+    const src = readFileSync(new URL("./FullscreenScore.tsx", import.meta.url), "utf8");
+    const effect = src.slice(src.indexOf("const layoutKeyRef"), src.indexOf("layoutKeyRef.current = key"));
+    expect(effect).toMatch(/const key = layoutKey\(/);
+    expect(effect).not.toMatch(/pageInfo\.count[^;]*\$\{|\$\{pageInfo\.count\}/);
+  });
 });
