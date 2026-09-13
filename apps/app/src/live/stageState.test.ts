@@ -1,5 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { MIC_UNAVAILABLE, idleMicNotice } from "./stageState.ts";
+import { MIC_UNAVAILABLE, idleMicNotice, stageDialogAttrs } from "./stageState.ts";
+
+describe("stageDialogAttrs", () => {
+  it("is a modal dialog only while the stage is showing", () => {
+    expect(stageDialogAttrs(true)).toEqual({ role: "dialog", "aria-modal": "true", "aria-hidden": false });
+  });
+
+  it("claims no modal while mounted hidden, so Back is not held by an invisible surface", () => {
+    // ui/hardwareBack asks the document for `[aria-modal="true"]` at press time, with no
+    // visibility check. A hidden stage that still carried it made the shell hold every
+    // press on the setup screen and ScalePractice for as long as notation was loaded.
+    const hidden = stageDialogAttrs(false);
+    expect(hidden["aria-modal"]).toBeUndefined();
+    expect(hidden.role).toBeUndefined();
+    expect(hidden["aria-hidden"]).toBe(true);
+  });
+});
 
 describe("idleMicNotice", () => {
   it("names a mic that would not open, once the run has fallen back to idle", () => {

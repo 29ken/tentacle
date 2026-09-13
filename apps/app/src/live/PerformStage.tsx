@@ -21,7 +21,7 @@ import { PlayIcon } from "../ui/icons.tsx";
 import { LiveMetronome, NoteStrip, centreActiveChip } from "./liveChrome.tsx";
 import { useChromeOverlap } from "./stageInsets.ts";
 import { stageReaderMode } from "./stageReader.ts";
-import { idleMicNotice } from "./stageState.ts";
+import { idleMicNotice, stageDialogAttrs } from "./stageState.ts";
 import type { UseLiveScore } from "./useLiveScore.ts";
 import type { AnnotationProps } from "../omr/ScoreView.tsx";
 import { useBackButton } from "../ui/hardwareBack.ts";
@@ -370,7 +370,9 @@ export function PerformStage({
   // on close.
   // Android Back means what Escape means: close the stage, but never under a
   // running take — then it does nothing, and the stage's aria-modal keeps the
-  // shell from answering the press underneath (ui/hardwareBack).
+  // shell from answering the press underneath (ui/hardwareBack). That flag is
+  // only set while the stage is showing (`stageDialogAttrs`): mounted-but-hidden,
+  // it must not hold the press, or Back dies on the whole screen beneath.
   useBackButton(open && !running ? onClose : null);
   useEffect(() => {
     if (!open) return;
@@ -400,9 +402,7 @@ export function PerformStage({
     <div
       ref={overlayRef}
       style={overlayStyle(open)}
-      aria-hidden={!open}
-      role="dialog"
-      aria-modal="true"
+      {...stageDialogAttrs(open)}
       aria-label={title}
       tabIndex={-1}
     >

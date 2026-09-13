@@ -25,3 +25,29 @@ export function idleMicNotice(live: { phase: LivePhase; error: string | null }):
   return MIC_UNAVAILABLE;
 }
 
+/**
+ * The dialog semantics of the stage's root, following whether it is SHOWING.
+ *
+ * The stage is mounted early and shown late, and while hidden it is `visibility: hidden`
+ * and `aria-hidden` — but a modal role does not know about visibility. Android Back
+ * (ui/hardwareBack) decides whether the shell may answer a press by asking the document
+ * for any `[aria-modal="true"]`, at press time, with no visibility check: it is the one
+ * honest answer to "is something covering the screen", because the surfaces that carry
+ * it are portalled and never tell the shell they went up. A hidden stage that still
+ * claimed to be a modal therefore held every Back press on the play-along setup screen
+ * and on ScalePractice for as long as the notation was loaded — the press found no
+ * claim of its own, the shell saw a "modal" and did nothing, and Back was simply dead
+ * on the two most-used practice screens. So the role and the modal flag exist only
+ * while the stage is actually on screen; hidden, it is an ordinary inert box.
+ */
+export function stageDialogAttrs(open: boolean): {
+  role: "dialog" | undefined;
+  "aria-modal": "true" | undefined;
+  "aria-hidden": boolean;
+} {
+  return {
+    role: open ? "dialog" : undefined,
+    "aria-modal": open ? "true" : undefined,
+    "aria-hidden": !open,
+  };
+}
