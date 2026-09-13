@@ -170,6 +170,7 @@ xcrun devicectl list devices   # the coredevice "Identifier" used for install/la
 npm run build
 npx cap sync ios               # copies dist/ AND wires up native plugins (camera/haptics/…)
 node scripts/ios-alternate-icons.mjs   # put back what the sync just dropped (see notes)
+node scripts/ios-localized-plist.mjs   # …and the translated permission prompts
 
 # 3. Build + sign for the device (Debug)
 xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
@@ -191,6 +192,9 @@ Notes:
   never moves the home-screen icon (`src/skins/appIcon.ts` swallows that so the skin still
   changes). `npm run ios` / `npm run sync` / `scripts/deploy-device.sh` all run it for you — only
   a hand-rolled sequence like this one has to.
+- The same regenerated project also loses the `<lang>.lproj/InfoPlist.strings` entries that
+  translate the permission alerts; `scripts/ios-localized-plist.mjs` puts those back, and the
+  same three commands run it. Skip it and the alerts come up in English on every device.
 - A Debug build runs standalone once installed; re-sign/reinstall when the dev profile expires.
 - After adding a Capacitor plugin (e.g. `@capacitor/camera`), `cap sync` registers it and you
   must add the matching `NS…UsageDescription` keys to `ios/App/App/Info.plist`.

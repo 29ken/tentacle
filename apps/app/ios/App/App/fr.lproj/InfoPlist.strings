@@ -1,0 +1,11 @@
+/* The system permission alerts, in the device's language. iOS builds each alert from
+   the matching key in Info.plist and takes the text from here when the device is set to
+   this language; without this file every locale is asked in English. The microphone
+   text is the disclosure the app relies on for consent — the third-party transcription
+   and the practice time reported to a teacher — so every translation keeps both. */
+
+"NSCameraUsageDescription" = "Tentacle utilise l’appareil photo pour que tu puisses photographier des partitions imprimées, les garder et les lire dans ta bibliothèque, et prendre une photo de profil.";
+"NSLocalNetworkUsageDescription" = "Tentacle se connecte à ton serveur de pratique sur le réseau local pour récupérer des partitions et évaluer des enregistrements.";
+"NSMicrophoneUsageDescription" = "Tentacle utilise le micro pour accorder ton instrument, remarquer quand tu travailles, et enregistrer des prises et des leçons. L’accordage reste sur cet appareil. Les prises que tu envoies pour évaluation sont transmises à ton serveur de pratique ; les devoirs que tu rends peuvent être écoutés par ton professeur ; une leçon que tu enregistres est transmise et transcrite par un service tiers ; et dans une classe, le temps où l’on t’entend travailler est signalé à ton professeur.";
+"NSPhotoLibraryAddUsageDescription" = "Tentacle enregistre les photos que tu prends pour ta photo de profil.";
+"NSPhotoLibraryUsageDescription" = "Tentacle accède à tes photos pour que tu puisses importer une image de partition ou choisir une photo de profil.";

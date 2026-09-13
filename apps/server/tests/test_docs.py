@@ -283,20 +283,31 @@ def test_the_paths_claude_md_calls_git_ignored_really_are():
         assert _is_ignored(f"apps/app/{rel}"), f"CLAUDE.md calls {rel} git-ignored; it is not"
 
 
-def test_every_documented_cap_sync_reapplies_the_alternate_icon_settings():
+def test_every_documented_cap_sync_reapplies_what_the_sync_drops():
     """cap sync regenerates project.pbxproj and drops the two build settings that compile
-    the Deep skin's alternate icon in. Missing the re-apply fails silently — the build
-    succeeds and setAlternateIconName just never moves the home-screen icon — so a recipe
-    that omits it is indistinguishable from one that works."""
+    the Deep skin's alternate icon in, and the Resources entry that puts the translated
+    permission prompts in the bundle. Missing either re-apply fails silently — the build
+    succeeds, setAlternateIconName just never moves the home-screen icon, the microphone
+    alert just comes up in English — so a recipe that omits one is indistinguishable from
+    one that works. A recipe that spells the scripts by hand has to spell both; the npm
+    scripts run both."""
     fences = re.compile(r"```(?:bash|sh)?\n(.*?)```", re.S)
     for rel in ("README.md", "CLAUDE.md", "apps/app/ios/App/ShareExtension/SETUP.md"):
         for block in fences.findall(read(rel)):
             if "cap sync ios" not in block:
                 continue
-            assert any(
-                token in block
-                for token in ("ios-alternate-icons", "npm run ios", "npm run sync")
-            ), f"{rel} has a cap-sync recipe that never re-applies the alternate icons:\n{block}"
+            if "npm run ios" in block or "npm run sync" in block:
+                continue
+            for script in ("ios-alternate-icons", "ios-localized-plist"):
+                assert script in block, (
+                    f"{rel} has a cap-sync recipe that never re-applies {script}:\n{block}"
+                )
+    scripts = read("apps/app/package.json")
+    for name in ("\"sync\":", "\"ios\":"):
+        line = next(l for l in scripts.splitlines() if l.strip().startswith(name))
+        assert "ios-alternate-icons" in line and "ios-localized-plist" in line, (
+            f"package.json's {name} script no longer runs both post-sync patches: {line.strip()}"
+        )
 
 
 def test_the_fresh_clone_docs_point_at_the_per_clone_xcode_targets():

@@ -300,3 +300,69 @@ describe("the iOS privacy manifests", () => {
     expect(checked).toBe(2);
   });
 });
+
+describe("the localized permission prompts", () => {
+  // iOS composes the microphone / camera / photo alert from the NS*UsageDescription key
+  // in Info.plist, in the device's language, from <lang>.lproj/InfoPlist.strings — and in
+  // English for every language that has no such file. The microphone text is the
+  // disclosure the app relies on for consent: a lesson goes to a third-party transcriber,
+  // and in a class the time a student is heard practising is reported to the teacher. A
+  // Japanese student answering that alert in English has not been told. Every locale the
+  // app itself speaks must therefore have the file, with every key the plist has and
+  // nothing the plist does not, translated rather than copied.
+  const INFO_PLIST = read("../ios/App/App/Info.plist");
+  const usageKeys = [...INFO_PLIST.matchAll(/<key>(NS\w+UsageDescription)<\/key>\s*<string>([^<]*)<\/string>/g)]
+    .map((m) => [m[1], m[2]] as const);
+  const english = new Map(usageKeys);
+  // Apple names the Simplified Chinese localization by script; the app's dictionary
+  // does not.
+  const lprojOf = (locale: string) => (locale === "zh" ? "zh-Hans" : locale);
+  const locales = readdirSync(new URL("./i18n-dict/", import.meta.url))
+    .filter((n) => n.endsWith(".ts"))
+    .map((n) => n.slice(0, -3));
+
+  function stringsOf(text: string): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const m of text.matchAll(/^"([^"]+)"\s*=\s*"((?:[^"\\]|\\.)*)";$/gm)) out.set(m[1], m[2]);
+    return out;
+  }
+
+  it("covers every usage description the plist declares, in every language the app speaks", () => {
+    expect(usageKeys.length).toBeGreaterThanOrEqual(5);
+    expect(locales.length).toBe(8);
+    for (const locale of locales) {
+      const rel = `../ios/App/App/${lprojOf(locale)}.lproj/InfoPlist.strings`;
+      expect(existsSync(new URL(rel, import.meta.url)), `${rel} is missing`).toBe(true);
+      const strings = stringsOf(read(rel));
+      expect([...strings.keys()].sort(), `${rel} keys`).toEqual([...english.keys()].sort());
+      for (const [key, value] of strings) {
+        expect(value.trim(), `${rel} ${key} is empty`).not.toBe("");
+        expect(value, `${rel} ${key} is still the English text`).not.toBe(english.get(key));
+      }
+    }
+  });
+
+  it("keeps the two disclosures the consent rests on in every microphone text", () => {
+    // Each translation must still say a lesson is transcribed by a third party and that
+    // practice time reaches the teacher. The words differ per language, so the check is
+    // that the microphone text is the longest — the disclosure is what makes it so — and
+    // carries the local words for "teacher" and "third party" that the dictionaries use.
+    const teacher: Record<string, RegExp> = {
+      de: /Lehrer/, es: /profesor/, fr: /professeur/, it: /insegnante/,
+      ja: /先生/, ko: /선생님/, ru: /учител/, zh: /教师/,
+    };
+    const thirdParty: Record<string, RegExp> = {
+      de: /Drittanbieter/, es: /terceros/, fr: /tiers/, it: /terze parti/,
+      ja: /第三者/, ko: /제3자/, ru: /сторонн/, zh: /第三方/,
+    };
+    for (const locale of locales) {
+      const strings = stringsOf(read(`../ios/App/App/${lprojOf(locale)}.lproj/InfoPlist.strings`));
+      const mic = strings.get("NSMicrophoneUsageDescription") ?? "";
+      expect(mic, `${locale}: teacher`).toMatch(teacher[locale]);
+      expect(mic, `${locale}: third party`).toMatch(thirdParty[locale]);
+      for (const [key, value] of strings) {
+        if (key !== "NSMicrophoneUsageDescription") expect(mic.length).toBeGreaterThan(value.length);
+      }
+    }
+  });
+});

@@ -9,13 +9,14 @@
     "preview": "vite preview",
     "typecheck": "tsc -b --noEmit",
     "test": "vitest run",
-    "sync": "npm run build && cap sync && node scripts/ios-alternate-icons.mjs",
+    "sync": "npm run build && cap sync && node scripts/ios-alternate-icons.mjs && node scripts/ios-localized-plist.mjs",
     "ios:live": "concurrently -k -n vite,ios -c green,blue \"vite\" \"cap run ios --live-reload --host $(ipconfig getifaddr en0) --port 5173\"",
-    "ios": "npm run build && cap sync ios && node scripts/ios-alternate-icons.mjs && cap open ios",
+    "ios": "npm run build && cap sync ios && node scripts/ios-alternate-icons.mjs && node scripts/ios-localized-plist.mjs && cap open ios",
     "android": "npm run build && cap sync android && cap open android",
     "prebuild": "node scripts/copy-pdfjs-wasm.mjs",
     "predev": "node scripts/copy-pdfjs-wasm.mjs",
-    "ios:alt-icons": "node scripts/ios-alternate-icons.mjs"
+    "ios:alt-icons": "node scripts/ios-alternate-icons.mjs",
+    "ios:localized-plist": "node scripts/ios-localized-plist.mjs"
   },
   "dependencies": {
     "@aparajita/capacitor-secure-storage": "^8.0.0",
