@@ -61,9 +61,6 @@ export function BreakScreen() {
   const today = useStudioSession((s) => todayMs(s.totals));
   const breaksToday = useStudioSession((s) => todayMs(s.breakTotals));
   const resume = useStudioSession((s) => s.resume);
-  // Android Back on the break takeover means "I'm back": the same as the resume
-  // button, never a hidden pop of the screen underneath (ui/hardwareBack).
-  useBackButton(resume);
   const leave = useStudioSession((s) => s.leave);
 
   // Whether the takeover is up is worked out here rather than by returning early,
@@ -89,6 +86,16 @@ export function BreakScreen() {
   // Passing a null `since` while hidden is what keeps the countdown off in those
   // cases: no clock, and nothing that can expire.
   const visible = !!session && onBreak && session.origin !== "ambient" && (manual || absent);
+
+  // Android Back on the break takeover means "I'm back": the same as the resume
+  // button, never a hidden pop of the screen underneath (ui/hardwareBack). The
+  // claim is made only while the takeover is UP. This component is mounted at
+  // the app root for the life of the app, rendering null nearly all of the time,
+  // and pressBack() hands the press to the deepest claim with an action — so an
+  // unconditional claim here out-ranked the shell's on every screen and turned
+  // Back into a silent no-op app-wide. Null is "nothing here to close": the press
+  // falls through to whatever is really on screen.
+  useBackButton(visible ? resume : null);
 
   const expire = useCallback(() => {
     // Guarded because React runs effects twice in StrictMode: a second leave()
