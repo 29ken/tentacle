@@ -74,6 +74,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Practice days on the viewer's clock — IMAGE (branch `community`).** The boards
+      accept a local Monday one day ahead of UTC (east-of-UTC Monday mornings summed
+      last week), `/me/practice-minutes` skips keys that are not calendar days or lie
+      beyond UTC+1 day, both boards stop at that ceiling, and the roster takes
+      `?today=`. **Verify:** `PUT /v1/community/me/practice-minutes` with
+      `{"minutes": {"2099-12-31": 60}}` leaves `total_minutes` unchanged.
 - [ ] **Profile visibility follows consent and blocks — IMAGE (branch `community`).**
       `GET /community/users/{u}` (and repertoire, follow lists, unfollow, block) 404s a
       pending under-13 to anyone outside their classes, and a blocker to whom they

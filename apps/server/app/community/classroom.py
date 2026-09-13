@@ -1942,10 +1942,6 @@ def delete_assignment_attachment(
 PRACTICE_WINDOW_DAYS = 14
 
 
-def _today_iso() -> str:
-    return cdb.utcnow_iso()[:10]
-
-
 def _day_offset(day: str, back: int) -> str:
     """`day` ("YYYY-MM-DD") minus `back` days."""
     d = _dt.date.fromisoformat(day) - _dt.timedelta(days=back)
@@ -1994,10 +1990,10 @@ def class_leaderboard(
         "JOIN users u ON u.id = m.user_id "
         "JOIN practice_minutes pm ON pm.user_id = u.id "
         "WHERE m.classroom_id = ? AND m.role <> 'teacher' AND m.status = 'active' "
-        "AND pm.day >= ? AND pm.minutes > 0 "
+        "AND pm.day >= ? AND pm.day <= ? AND pm.minutes > 0 "
         "GROUP BY u.id HAVING SUM(pm.minutes) > 0 "
         "ORDER BY total DESC, u.username ASC LIMIT ?",
-        (class_id, since, MAX_PER_PAGE),
+        (class_id, since, cdb.day_ceiling(), MAX_PER_PAGE),
     ).fetchall()
     entries = [
         {**_mini_user(r), "minutes": int(r["total"]), "is_me": r["id"] == user["id"]}
@@ -2009,6 +2005,7 @@ def class_leaderboard(
 @router.get("/classrooms/{class_id}/students")
 def class_students(
     class_id: int,
+    today: str | None = Query(default=None, max_length=10),
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
@@ -2023,9 +2020,15 @@ def class_students(
     aggregate: how many minutes and on which days, when they last played, and
     their turn-in counts — never WHAT they practised, never a recording, and
     nothing at all about a student outside a class this teacher owns.
+
+    ``today`` is the viewer's own calendar day, as the boards take ``start``:
+    the day keys are the devices' LOCAL days, and windowed from the UTC date a
+    teacher in Seoul opening the roster on Monday morning saw a pupil's 07:30
+    practice — keyed to a day the server had not reached — missing from the
+    sparkline and the 7-day sum until the afternoon.
     """
     _require_teacher(conn, class_id, user)
-    today = _today_iso()
+    today = cdb.local_today(today)
     students = conn.execute(
         "SELECT m.user_id, u.username, u.display_name, u.instrument, u.avatar "
         "FROM classroom_members m JOIN users u ON u.id = m.user_id "

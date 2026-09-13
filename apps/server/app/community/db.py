@@ -16,7 +16,7 @@ import hashlib
 import hmac
 import os
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from .. import db_pg
 
@@ -634,6 +634,33 @@ def utc_week_start() -> str:
     return (today - timedelta(days=today.weekday())).isoformat()
 
 
+# The earliest day key worth keeping: the app did not exist before this, so a key
+# further back is a wrong clock, not history.
+DAY_FLOOR = "2020-01-01"
+
+
+def day_ceiling() -> str:
+    """The latest day key a device may honestly hold right now: the UTC date plus
+    one, because a device east of UTC is already on tomorrow for part of every
+    day. Beyond it a key is a skewed clock or a forged write."""
+    return (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
+
+
+def local_today(client_day: str | None) -> str:
+    """The viewer's own calendar day, for a read that windows device-local day
+    keys — validated to within a day either side of the UTC date, which is as far
+    as any real clock is from it; anything else is the UTC date."""
+    today = datetime.now(timezone.utc).date()
+    if client_day:
+        try:
+            day = date.fromisoformat(client_day)
+        except ValueError:
+            day = None
+        if day is not None and abs((day - today).days) <= 1:
+            return day.isoformat()
+    return today.isoformat()
+
+
 def week_start(client_day: str | None) -> str:
     """The inclusive first day of "this week" for the practice-time leaderboard.
 
@@ -645,9 +672,14 @@ def week_start(client_day: str | None) -> str:
     Day keys are the *device's* local days, so the client sends its own local
     Monday; the server can only know a UTC one, which is a day out for players
     far from UTC (a Monday morning in Tokyo is still Sunday in UTC, so the whole
-    of last week would have counted). Anything absent, malformed, in the future
-    or further than a week back falls back to the UTC Monday. Stored keys are
-    fixed-width, so ``day >= start`` compares correctly as text.
+    of last week would have counted). That very case is why the bound is one day
+    AHEAD of the UTC date, not the UTC date itself: from local midnight until UTC
+    catches up — nine hours in Seoul, fourteen in Auckland — the viewer's Monday
+    is "tomorrow" here, and refusing it fell back to the UTC Monday of the week
+    that contains UTC-Sunday, i.e. the PREVIOUS Monday, so every Monday morning
+    the board summed the whole of last week. Anything absent, malformed, further
+    ahead than that or further than a week back falls back to the UTC Monday.
+    Stored keys are fixed-width, so ``day >= start`` compares correctly as text.
     """
     if client_day:
         try:
@@ -656,7 +688,7 @@ def week_start(client_day: str | None) -> str:
             day = None
         if day is not None:
             today = datetime.now(timezone.utc).date()
-            if today - timedelta(days=7) <= day <= today:
+            if today - timedelta(days=7) <= day <= today + timedelta(days=1):
                 return day.isoformat()
     return utc_week_start()
 

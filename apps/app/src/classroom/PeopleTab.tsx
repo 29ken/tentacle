@@ -14,6 +14,7 @@ import {
   type PendingRequest,
 } from "../api/community.ts";
 import { dropCacheDeep, useCachedResource } from "../state/resourceCache.ts";
+import { dayKey } from "../state/studioTime.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 import { ClassAvatar, classKey, classStudentsKey } from "./shared.tsx";
 import { StudentDetail } from "./StudentDetail.tsx";
@@ -51,7 +52,7 @@ export function PeopleTab({
   // the last time this loaded.
   const stats = useCachedResource<ClassStudents>(
     classStudentsKey(cls.id),
-    () => community.classStudents(token, cls.id),
+    () => community.classStudents(token, cls.id, dayKey()),
     { persist: true, enabled: isTeacher },
   );
   const practice: Record<string, ClassStudent> = stats.data

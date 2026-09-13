@@ -137,8 +137,19 @@ def update_practice_minutes(
     """Upsert the device's recent per-day practised minutes (keep the MAX per day).
     Returns the fresh lifetime total so the client can update the profile."""
     now = cdb.utcnow_iso()
+    # A key has to be a real calendar day inside the span a device can honestly
+    # hold: the regex alone let "2026-13-45" and "2099-12-31" through, and a row
+    # dated ahead sat inside EVERY week's window until its date passed — a
+    # pupil's iPad set a year ahead for an afternoon topped the class board for a
+    # year, and because the upsert keeps the MAX nothing the device later sent
+    # could lower it. Skipped rather than refused, like a malformed key.
+    ceiling = cdb.day_ceiling()
     for day, mins in list(update.minutes.items())[:MAX_SYNC_DAYS]:
-        if not _DAY_RE.match(day):
+        if not _DAY_RE.match(day) or not cdb.DAY_FLOOR <= day <= ceiling:
+            continue
+        try:
+            date.fromisoformat(day)
+        except ValueError:
             continue
         try:
             m = max(0, min(int(mins), MAX_DAY_MINUTES))
@@ -223,6 +234,10 @@ def leaderboard(
     if window == "week":
         where.append("pm.day >= ?")
         params.append(cdb.week_start(start))  # Monday → today, not a rolling 7 days
+        # …and no further ahead than any device can be: rows written before the
+        # write path refused future days would otherwise count in every week.
+        where.append("pm.day <= ?")
+        params.append(cdb.day_ceiling())
     if scope == "friends":
         where.append(
             "pm.user_id IN "

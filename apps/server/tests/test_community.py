@@ -2028,6 +2028,90 @@ def test_leaderboard_honours_the_viewers_local_week_start(client):
     assert week("not-a-day") == week("")  # malformed → same fallback
 
 
+def test_leaderboard_honours_a_local_monday_the_server_has_not_reached(client):
+    """Monday 08:30 in Seoul is Sunday 23:30 UTC. The viewer's local Monday is a
+    day AHEAD of the server's date, and refusing it as "in the future" fell back
+    to the UTC Monday of the week containing UTC-Sunday — the PREVIOUS Monday —
+    so for the first nine hours of every week the board summed all of last week
+    while the app's own "This week" showed the morning's minutes."""
+    auth, _ = register(client, "anna")
+    tomorrow = _days_ago(-1)
+    client.put("/community/me/practice-minutes", json={"minutes": {_days_ago(3): 25}}, headers=auth)
+    client.put("/community/me/practice-minutes", json={"minutes": {tomorrow: 7}}, headers=auth)
+
+    r = client.get(f"/community/leaderboard?window=week&start={tomorrow}", headers=auth)
+    assert r.status_code == 200, r.text
+    assert r.json()["entries"][0]["minutes"] == 7  # the viewer's week opens on THEIR Monday
+    # Two days ahead is no real clock: the server's Monday.
+    r = client.get(f"/community/leaderboard?window=week&start={_days_ago(-2)}", headers=auth)
+    assert r.json()["entries"][0]["minutes"] == client.get(
+        "/community/leaderboard?window=week", headers=auth
+    ).json()["entries"][0]["minutes"]
+
+
+def test_practice_minutes_refuses_days_no_device_can_be_on(client):
+    """The regex let "2026-13-45" and "2099-12-31" through, and a row dated ahead
+    sat inside EVERY week's window until its date passed: an iPad set a year
+    ahead for an afternoon topped the class board for a year, and the MAX-merge
+    meant nothing the device sent later could lower it. A day ahead is allowed —
+    a device east of UTC is on tomorrow for part of every day."""
+    auth, _ = register(client, "anna")
+    r = client.put(
+        "/community/me/practice-minutes",
+        json={"minutes": {
+            "2026-13-45": 10,  # not a calendar day
+            "2099-12-31": 1440,  # a clock a lifetime ahead
+            _days_ago(-2): 30,  # two days ahead: further than any real clock
+            "1999-12-31": 30,  # before the app existed
+            _days_ago(-1): 5,  # tomorrow east of UTC: honest
+            _today(): 12,
+        }},
+        headers=auth,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["total_minutes"] == 17
+
+
+def test_the_boards_stop_counting_a_day_already_written_ahead(client):
+    """Rows written before the write path refused future days are still there,
+    and the boards used to carry one in every week's total until its date
+    passed. Both boards now stop at the latest day a device can honestly hold."""
+    from app.community import db as cdb
+
+    auth, _ = register(client, "anna", birth_year=1990, role="teacher")
+    client.put("/community/me/practice-minutes", json={"minutes": {_today(): 12}}, headers=auth)
+    conn = cdb.connect()  # forge a row written before the write path refused it
+    conn.execute(
+        "INSERT INTO practice_minutes (user_id, day, minutes, updated_at) "
+        "SELECT id, ?, 600, ? FROM users WHERE username = ?",
+        ("2099-12-31", cdb.utcnow_iso(), "anna"),
+    )
+    conn.commit()
+    conn.close()
+    week = client.get("/community/leaderboard?window=week", headers=auth).json()["entries"]
+    assert week[0]["minutes"] == 12
+    # Lifetime still sums everything the row holds — that is what "all" means.
+    allt = client.get("/community/leaderboard?window=all", headers=auth).json()["entries"]
+    assert allt[0]["minutes"] == 612
+
+    # The class board too.
+    cls = client.post("/community/classrooms", json={"name": "Orch"}, headers=auth).json()
+    kid, _ = register(client, "kid", birth_year=1995)
+    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=kid)
+    client.post(f"/community/classrooms/{cls['id']}/members/kid/approve", headers=auth)
+    client.put("/community/me/practice-minutes", json={"minutes": {_today(): 9}}, headers=kid)
+    conn = cdb.connect()
+    conn.execute(
+        "INSERT INTO practice_minutes (user_id, day, minutes, updated_at) "
+        "SELECT id, ?, 600, ? FROM users WHERE username = ?",
+        ("2099-12-31", cdb.utcnow_iso(), "kid"),
+    )
+    conn.commit()
+    conn.close()
+    board = client.get(f"/community/classrooms/{cls['id']}/leaderboard", headers=auth).json()
+    assert [(e["username"], e["minutes"]) for e in board["entries"]] == [("kid", 9)]
+
+
 def test_leaderboard_friends_scope(client):
     auth_a, _ = register(client, "anna")
     auth_b, _ = register(client, "ben")

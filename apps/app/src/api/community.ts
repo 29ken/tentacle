@@ -1371,9 +1371,13 @@ export const community = {
   },
 
   /** The teacher's roster with practice attached — who is actually playing.
-   *  Teacher-only; 403s for a student, so callers must gate on the role. */
-  classStudents(token: string, id: number): Promise<ClassStudents> {
-    return request<ClassStudents>(`/community/classrooms/${id}/students`, token);
+   *  Teacher-only; 403s for a student, so callers must gate on the role.
+   *  `today` is the viewer's own day key: practice days are device-local, so
+   *  windowed from the server's UTC date a Seoul teacher's Monday-morning roster
+   *  was missing every pupil's 07:30 practice until the afternoon. */
+  classStudents(token: string, id: number, today?: string): Promise<ClassStudents> {
+    const q = today ? `?today=${encodeURIComponent(today)}` : "";
+    return request<ClassStudents>(`/community/classrooms/${id}/students${q}`, token);
   },
 
   /** Mint a fresh join code (teacher only) — the old code stops working, so a

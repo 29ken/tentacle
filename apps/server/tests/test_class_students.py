@@ -18,7 +18,7 @@ from test_community import GOOD_PW, client, register  # noqa: F401 - fixtures
 
 def _today() -> _dt.date:
     """Today in UTC, which is the clock the SERVER dates practice days by
-    (community.classroom._today_iso). Building day keys from the machine's local date
+    (community.db.local_today, absent a `today` param). Building day keys from the machine's local date
     instead makes this file fail for the whole window where the two disagree — on a
     UTC+9 runner that is 00:00-09:00, every day: the roster then reports days_since
     = -1 for practice logged "today"."""
@@ -183,6 +183,36 @@ def test_the_roster_carries_no_recording_or_repertoire(client):
     blob = repr(body)
     for leak in ("audio", "recording", "musicxml", "piece_ext_id", "piece_source"):
         assert leak not in blob
+
+
+def test_the_roster_windows_on_the_viewers_own_day(client):
+    """Practice days are the DEVICES' local days. Windowed from the UTC date, a
+    teacher in Seoul opening the roster on Monday morning saw a pupil's 07:30
+    practice — keyed to a Monday the server had not reached — missing from the
+    sparkline and the 7-day sum until the afternoon, and last_practised a day in
+    the future. The viewer's own day, within a day of UTC, is the window's end."""
+    teacher, cls, amy, ben = _setup(client)
+    tomorrow = (_today() + _dt.timedelta(days=1)).isoformat()
+    _log_minutes(client, amy, {tomorrow: 25})
+
+    def roster(today):
+        r = client.get(
+            f"/community/classrooms/{cls['id']}/students", params={"today": today}, headers=teacher
+        )
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    body = roster(tomorrow)
+    row = next(s for s in body["students"] if s["user"]["username"] == "amy")
+    assert body["today"] == tomorrow
+    assert row["minutes_7d"] == 25
+    assert row["minutes_by_day"][-1] == 25
+    assert row["days_since"] == 0
+
+    # Two days out is no real clock: back to the server's own date.
+    far = (_today() + _dt.timedelta(days=2)).isoformat()
+    assert roster(far)["today"] == _today().isoformat()
+    assert roster("junk")["today"] == _today().isoformat()
 
 
 def test_an_empty_class_answers_cleanly(client):
