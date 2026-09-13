@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from ..scoring.score_pipeline import (
-    clear_parsed_score_cache,
+    forget_parsed_score,
     get_meter,
     get_repeat_segments,
     get_tempo_bpm,
@@ -1349,8 +1349,9 @@ def get_notes(
         out = _timeline(tmp, part, ornaments)
     finally:
         # The temp path is unique per request, so the parse memo can never be reused —
-        # drop it rather than pinning a whole Score per import for the process's life.
-        clear_parsed_score_cache()
+        # drop its entries rather than pinning a whole Score per import for the
+        # process's life; only its entries, so a class's warm library scores stay warm.
+        forget_parsed_score(tmp)
         if os.path.exists(tmp):
             os.remove(tmp)
     if memo_key is not None:
