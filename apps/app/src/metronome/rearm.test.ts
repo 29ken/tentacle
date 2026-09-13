@@ -7,7 +7,13 @@
  */
 import { describe, expect, it, vi } from "vitest";
 
-import { leadIn, rearmAfterInterruption, type ParkableClock } from "./useMetronome.ts";
+import {
+  leadIn,
+  rearmAfterInterruption,
+  rearmOnce,
+  type ParkableClock,
+  type RearmLatch,
+} from "./useMetronome.ts";
 
 /**
  * A context whose clock stops while it is parked, the way the real one does — the
@@ -84,6 +90,81 @@ describe("rearmAfterInterruption", () => {
       }),
     };
     expect(await rearmAfterInterruption(ctx, 120, "click")).toBeNull();
+  });
+});
+
+/**
+ * A parked context whose resume settles only when the test says so — the window in
+ * which a second arrival signal lands on device.
+ */
+function slowlyParked() {
+  let current = "suspended";
+  let settle: { ok: () => void; refuse: () => void } | null = null;
+  const ctx = {
+    get state() {
+      return current as AudioContextState;
+    },
+    currentTime: 12.5,
+    resume: vi.fn(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          settle = {
+            ok: () => {
+              current = "running";
+              resolve();
+            },
+            refuse: () => reject(new Error("cannot resume")),
+          };
+        }),
+    ),
+  } satisfies ParkableClock & { resume: ReturnType<typeof vi.fn> };
+  return { ctx, settle: () => settle! };
+}
+
+describe("rearmOnce", () => {
+  const recover = (ctx: ParkableClock) => () => rearmAfterInterruption(ctx, 140, "count");
+
+  it("lets only the first of two overlapping arrivals re-arm", async () => {
+    // visibilitychange and didBecomeActive within the same resume: one recovery,
+    // one anchor, one opening "one".
+    const latch: RearmLatch = { current: null };
+    const { ctx, settle } = slowlyParked();
+    const first = rearmOnce(latch, recover(ctx));
+    const second = rearmOnce(latch, recover(ctx));
+    expect(ctx.resume).toHaveBeenCalledTimes(1);
+    settle().ok();
+    expect(await first).not.toBeNull();
+    expect(await second).toBeNull();
+    expect(ctx.resume).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets the second arrival try for itself when the first resume was refused", async () => {
+    // The visible-first resume is refused before iOS hands the session back; the
+    // didBecomeActive arrival that queued up behind it is the one that must succeed.
+    const latch: RearmLatch = { current: null };
+    const { ctx, settle } = slowlyParked();
+    const first = rearmOnce(latch, recover(ctx));
+    const second = rearmOnce(latch, recover(ctx));
+    expect(ctx.resume).toHaveBeenCalledTimes(1);
+    settle().refuse();
+    expect(await first).toBeNull();
+    await Promise.resolve(); // the retry's own resume is now pending
+    settle().ok();
+    expect(await second).not.toBeNull();
+    expect(ctx.resume).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears the latch once a recovery settles, so the next interruption is recovered too", async () => {
+    const latch: RearmLatch = { current: null };
+    const { ctx, settle } = slowlyParked();
+    const first = rearmOnce(latch, recover(ctx));
+    settle().ok();
+    await first;
+    expect(latch.current).toBeNull();
+    // Parked again later; a fresh arrival must not be mistaken for a duplicate.
+    const again = parked("suspended");
+    expect(await rearmOnce(latch, recover(again))).not.toBeNull();
+    expect(again.resume).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -383,6 +383,44 @@ export async function rearmAfterInterruption(
   return leadIn(ctx.currentTime, bpm, sound);
 }
 
+/** The one recovery in flight, shared by every arrival signal — see {@link rearmOnce}. */
+export interface RearmLatch {
+  current: Promise<TickAnchor | null> | null;
+}
+
+/**
+ * Run one recovery at a time, however many arrival signals fire.
+ *
+ * Coming back to the foreground on device is two events — the webview turning
+ * "visible" and Capacitor's appStateChange (didBecomeActive) — that can land within
+ * the same few tens of ms. Each calls rearmAfterInterruption, whose "already running"
+ * exit is checked BEFORE its `await ctx.resume()`; while the first resume is still
+ * pending the context still reads suspended, so the second passes too, and both then
+ * re-arm. Re-arming cancels the timer and rAF chains, but cannot recall the nodes the
+ * first pass had already `start()`ed on the AudioContext — with the count voice the
+ * opening word is queued straight away, so the player heard "one" twice a few ms
+ * apart and the bar restarting under it.
+ *
+ * A second arrival therefore waits on the first instead of racing it. If the first
+ * comes back with an anchor the second yields null — the transport is already
+ * re-armed. If the first came back empty (the visible-first resume is often refused
+ * on device, before iOS hands the audio session back) the second tries for itself:
+ * by the time didBecomeActive fires there is a session to resume into, and that
+ * retry is the recovery the second signal was registered for.
+ */
+export function rearmOnce(
+  latch: RearmLatch,
+  run: () => Promise<TickAnchor | null>,
+): Promise<TickAnchor | null> {
+  const pending = latch.current;
+  if (pending) return pending.then((anchor) => (anchor ? null : rearmOnce(latch, run)));
+  const attempt = run().finally(() => {
+    if (latch.current === attempt) latch.current = null;
+  });
+  latch.current = attempt;
+  return attempt;
+}
+
 export function useMetronome(settings: MetronomeSettings): Metronome {
   const [running, setRunning] = useState(false);
   const [beat, setBeat] = useState(-1);
@@ -419,6 +457,8 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
   const pendSideRef = useRef(-1); // side the arm starts the current beat's swing from
   const pendFirstBeatRef = useRef(0); // audio time of the first beat (end of the wind-up)
   const pendWindupRef = useRef(0); // wind-up duration (half a beat), set at start
+  // The return-to-foreground recovery in flight, if any — see rearmOnce.
+  const rearmRef = useRef<RearmLatch>({ current: null });
   // Decoded count words + syllables, keyed by name; null until the voice is used.
   const countSamplesRef = useRef<CountBank | null>(null);
   const countLoadingRef = useRef<Promise<void> | null>(null);
@@ -648,10 +688,10 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
       // A stop or restart while the resume is in flight owns the transport now — the
       // same generation guard start() uses across its own async warm-up.
       const gen = startGenRef.current;
-      void rearmAfterInterruption(
-        ctx,
-        settingsRef.current.bpm,
-        settingsRef.current.sound,
+      // Both signals below fire on device, often within the same resume — only one
+      // of them may re-arm (rearmOnce).
+      void rearmOnce(rearmRef.current, () =>
+        rearmAfterInterruption(ctx, settingsRef.current.bpm, settingsRef.current.sound),
       ).then((anchor) => {
         if (!anchor || !runningRef.current || startGenRef.current !== gen) return;
         armFrom(anchor);
