@@ -13,6 +13,7 @@ import { community, type LiveStudio, type StudioRoomState } from "../api/communi
 import { type CachedResource, useCachedResource } from "../state/resourceCache.ts";
 import { StudioRoom } from "../studio/StudioRoom.tsx";
 import { Avatar } from "./Avatar.tsx";
+import { UserText } from "./UserText.tsx";
 
 export const LIVE_STUDIOS_ENABLED = false;
 
@@ -61,7 +62,7 @@ export function LiveStudiosPanel({
           <Avatar name={s.owner.display_name} size={40} url={s.owner.avatar} />
           <span className="post-names">
             <span className="post-display">
-              {s.owner.display_name}
+              <UserText>{s.owner.display_name}</UserText>
               {s.visibility === "friends" ? " · friends" : ""}
             </span>
             <span className="post-handle mono">

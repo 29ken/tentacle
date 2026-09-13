@@ -94,7 +94,9 @@ export function MyGradesTab({ token, classId }: { token: string; classId: number
               style={{ gap: 8, alignItems: "center", padding: "6px 0" }}
             >
               <span className="post-names" style={{ flex: 1, minWidth: 0 }}>
-                <span className="post-display">{r.title}</span>
+                <span className="post-display" translate="no">
+                  {r.title}
+                </span>
                 <span className="post-handle mono">
                   {[
                     r.due_at ? `Due ${r.due_at}` : null,

@@ -118,8 +118,15 @@ export function GradesTab({
                 Student
               </th>
               {book.assignments.map((a) => (
-                <th key={a.id} scope="col" title={a.due_at ? `${a.title} · due ${a.due_at}` : a.title}>
-                  <span className="gradebook-assignment">{a.title}</span>
+                <th
+                  key={a.id}
+                  scope="col"
+                  translate="no"
+                  title={a.due_at ? `${a.title} · due ${a.due_at}` : a.title}
+                >
+                  <span className="gradebook-assignment" translate="no">
+                    {a.title}
+                  </span>
                   {a.due_at && <span className="hint gradebook-due">Due {shortDue(a.due_at)}</span>}
                 </th>
               ))}
@@ -138,14 +145,21 @@ export function GradesTab({
           <tbody>
             {book.students.map((s) => (
               <tr key={s.user.username}>
-                <th className="gradebook-student" scope="row" title={s.user.display_name}>
+                <th
+                  className="gradebook-student"
+                  scope="row"
+                  translate="no"
+                  title={s.user.display_name}
+                >
                   <span className="gradebook-name">
                     <ClassAvatar name={s.user.display_name} size={24} url={s.user.avatar} />
                     <span className="gradebook-name-text">
                       {/* Held inside the pinned column — a long name used to run
                           straight across the grades beside it, and floated on
                           top of them once the matrix was scrolled. */}
-                      <span className="post-display gradebook-name-line">{s.user.display_name}</span>
+                      <span className="post-display gradebook-name-line" translate="no">
+                        {s.user.display_name}
+                      </span>
                       {s.average != null && (
                         <span className="hint gradebook-due">avg {Math.round(s.average)}</span>
                       )}

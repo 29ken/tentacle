@@ -25,10 +25,22 @@ const GUARDED = [
   "classroom/ClassScreen.tsx",
   "classroom/ClassroomsView.tsx",
   "classroom/ClassworkTab.tsx",
+  "classroom/Feedback.tsx",
+  "classroom/GradesTab.tsx",
+  "classroom/HomeworkTurnIn.tsx",
+  "classroom/MyGradesTab.tsx",
   "classroom/PartTurnIn.tsx",
+  "classroom/PeopleTab.tsx",
+  "classroom/PiecePicker.tsx",
   "classroom/RecordTurnIn.tsx",
+  "classroom/StreamTab.tsx",
+  "classroom/StudentDetail.tsx",
+  "classroom/shared.tsx",
   "community/CommunityView.tsx",
+  "community/FeedView.tsx",
   "community/FriendsTab.tsx",
+  "community/LiveStudios.tsx",
+  "community/ProfileView.tsx",
 ];
 
 /**
@@ -39,6 +51,21 @@ const GUARDED = [
  */
 const STORED =
   /(?<!\$)\{\s*((?:[A-Za-z_$][\w$]*\.)*(?:name|title|display_name|filename|piece_title|username))\s*\}/g;
+
+/**
+ * Children the regex matches that are the APP's copy, not the player's, and so
+ * must keep translating: the note names and scale types of the scale picker, the
+ * "Followers"/"Following" heading, the instrument chips a picker filled, and the
+ * titles of achievement badges. Each is named with its file so a new stored field
+ * that happens to share the name is still caught elsewhere.
+ */
+const APP_COPY = new Set([
+  "classroom/PiecePicker.tsx: {r.name}",
+  "classroom/PiecePicker.tsx: {t.name}",
+  "community/ProfileView.tsx: {title}",
+  "community/ProfileView.tsx: {name}",
+  "community/ProfileView.tsx: {a.title}",
+]);
 
 /** The element a child sits in, with newlines flattened out of the way. */
 function enclosingTag(before: string): string {
@@ -60,6 +87,7 @@ describe("user-stored text", () => {
         const tag = enclosingTag(flat.slice(0, m.index));
         if (!tag) continue;
         if (/^<UserText[\s>]/.test(tag) || /translate="no"/.test(tag)) continue;
+        if (APP_COPY.has(`${rel}: {${m[1]}}`)) continue;
         bare.push(`${rel}: {${m[1]}} in ${tag.slice(0, 60)}`);
       }
     }

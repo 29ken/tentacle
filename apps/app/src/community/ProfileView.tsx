@@ -183,8 +183,12 @@ export function ProfileView({
         <div className="profile-head">
           <Avatar name={profile.display_name} size={56} url={profile.avatar} />
           <div className="post-names">
-            <span className="profile-name">{profile.display_name}</span>
-            <span className="post-handle mono">@{profile.username}</span>
+            <span className="profile-name" translate="no">
+              {profile.display_name}
+            </span>
+            <span className="post-handle mono" translate="no">
+              @{profile.username}
+            </span>
             {profile.instrument && (
               <span className="profile-instruments">
                 {splitInstruments(profile.instrument).map((name) => (
@@ -339,7 +343,7 @@ function FollowListView({
         </button>
         <div className="row">
           <strong>{title}</strong>
-          <span className="hint mono" style={{ margin: 0 }}>
+          <span className="hint mono" style={{ margin: 0 }} translate="no">
             @{username}
           </span>
         </div>
@@ -349,8 +353,12 @@ function FollowListView({
             <button className="post-author" onClick={() => onOpenUser(u.username)}>
               <Avatar name={u.display_name} size={36} url={u.avatar} />
               <span className="post-names">
-                <span className="post-display">{u.display_name}</span>
-                <span className="post-handle mono">@{u.username}</span>
+                <span className="post-display" translate="no">
+                  {u.display_name}
+                </span>
+                <span className="post-handle mono" translate="no">
+                  @{u.username}
+                </span>
               </span>
             </button>
             {!u.is_me && <FollowButton token={token} profile={u} onChanged={patch} />}
@@ -983,7 +991,9 @@ function ProfileRepertoire({
                 onClick={() => onOpen(item)}
                 aria-label={tf("Open sheet music for {title}", { title: item.title })}
               >
-                <span className="repertoire-title">{item.title}</span>
+                <span className="repertoire-title" translate="no">
+                  {item.title}
+                </span>
                 {(item.composer || item.instrument) && (
                   <span className="repertoire-sub">
                     {[item.composer, item.instrument].filter(Boolean).join(" · ")}

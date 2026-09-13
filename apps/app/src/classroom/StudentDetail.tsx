@@ -61,8 +61,10 @@ export function StudentDetail({
         <div className="row" style={{ gap: 10, alignItems: "center" }}>
           <ClassAvatar name={student.user.display_name} size={40} url={student.user.avatar} />
           <span className="post-names" style={{ flex: 1 }}>
-            <span className="post-display">{student.user.display_name}</span>
-            <span className="post-handle mono">
+            <span className="post-display" translate="no">
+              {student.user.display_name}
+            </span>
+            <span className="post-handle mono" translate="no">
               @{student.user.username}
               {student.user.instrument ? ` · ${student.user.instrument}` : ""}
             </span>

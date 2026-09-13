@@ -241,7 +241,9 @@ function PersonRow({
       >
         <ClassAvatar name={user.display_name} size={32} url={user.avatar} />
         <span className="post-names" style={{ flex: 1, textAlign: "left" }}>
-          <span className="post-display">{user.display_name}</span>
+          <span className="post-display" translate="no">
+            {user.display_name}
+          </span>
           {practice ? (
             <span
               className="post-handle"
@@ -253,7 +255,9 @@ function PersonRow({
               {practice.minutes_7d > 0 ? ` · ${formatMinutes(practice.minutes_7d)} this week` : ""}
             </span>
           ) : (
-            <span className="post-handle mono">@{user.username}</span>
+            <span className="post-handle mono" translate="no">
+              @{user.username}
+            </span>
           )}
         </span>
       </button>
@@ -409,8 +413,12 @@ function JoinRequests({
           >
             <ClassAvatar name={p.user.display_name} size={32} url={p.user.avatar} />
             <span className="post-names" style={{ flex: 1, minWidth: 0 }}>
-              <span className="post-display">{p.user.display_name}</span>
-              <span className="post-handle mono">@{p.user.username}</span>
+              <span className="post-display" translate="no">
+                {p.user.display_name}
+              </span>
+              <span className="post-handle mono" translate="no">
+                @{p.user.username}
+              </span>
             </span>
             <button
               className="text-btn danger"

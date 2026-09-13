@@ -205,7 +205,9 @@ export function PiecePicker({ attached, onToggle, onClose, max }: PiecePickerPro
                     onClick={() => onToggle(s)}
                   >
                     <span className="picker-row-text">
-                      <span className="picker-row-title">{s.title}</span>
+                      <span className="picker-row-title" translate="no">
+                        {s.title}
+                      </span>
                       <span className="picker-row-sub">
                         {[s.composer, s.instrument, s.genre, s.source]
                           .filter(Boolean)
@@ -290,7 +292,9 @@ function ScaleChooser({
         style={{ marginTop: 8, width: "100%" }}
       >
         <span className="picker-row-text">
-          <span className="picker-row-title">{score.title}</span>
+          <span className="picker-row-title" translate="no">
+            {score.title}
+          </span>
           <span className="picker-row-sub">Played and graded in the Scales tool</span>
         </span>
         <span className="picker-row-go">

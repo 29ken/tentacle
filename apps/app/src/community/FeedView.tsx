@@ -20,6 +20,7 @@ import { progressLabel, runLabel, runToAttachment, scoreBand } from "./share.ts"
 import { PROGRESS_ON_BY_DEFAULT, takeProgress } from "./progress.ts";
 import { timeAgo } from "./timeago.ts";
 import { Avatar } from "./Avatar.tsx";
+import { UserText } from "./UserText.tsx";
 
 // --- Feed ----------------------------------------------------------------------
 
@@ -300,9 +301,11 @@ export function PostCard({
         >
           <Avatar name={post.author.display_name} size={36} url={post.author.avatar} />
           <span className="post-names">
-            <span className="post-display">{post.author.display_name}</span>
+            <span className="post-display" translate="no">
+              {post.author.display_name}
+            </span>
             <span className="post-handle mono">
-              @{post.author.username} · {timeAgo(post.created_at)}
+              <UserText>@{post.author.username}</UserText> · {timeAgo(post.created_at)}
             </span>
           </span>
         </button>
@@ -355,7 +358,7 @@ export function PostCard({
                   style={{ textAlign: "left", padding: "9px 12px", color: "var(--md-sys-color-error)" }}
                   onClick={blockAuthor}
                 >
-                  Block @{post.author.username}
+                  Block @<UserText>{post.author.username}</UserText>
                 </button>
               </div>
             )}
@@ -367,7 +370,9 @@ export function PostCard({
 
       {post.piece_title && (
         <div className="post-run">
-          <span className="post-piece">{post.piece_title}</span>
+          <span className="post-piece" translate="no">
+            {post.piece_title}
+          </span>
           {post.kind && (
             <span className={`grade-tag ${post.kind === "live" ? "grade-green" : "grade-yellow"}`}>
               {post.kind}
@@ -523,7 +528,11 @@ function Comments({
       )}
       {(thread?.comments ?? []).map((c) => (
         <p key={c.id} className="post-comment">
-          <button className="comment-author mono" onClick={() => onOpenUser?.(c.author.username)}>
+          <button
+            className="comment-author mono"
+            translate="no"
+            onClick={() => onOpenUser?.(c.author.username)}
+          >
             @{c.author.username}
           </button>{" "}
           {c.text}
