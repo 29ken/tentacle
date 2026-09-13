@@ -6,6 +6,8 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Show earlier comments": "Показать более ранние комментарии",
+ "Couldn't load the comments.": "Не удалось загрузить комментарии.",
  "Delete for the class? Nothing has been turned in yet.": "Удалить для класса? Пока ничего не сдано.",
  "Delete for the class? 1 turned-in take and its marks go with it.": "Удалить для класса? Вместе с заданием пропадёт 1 сданная запись и её оценка.",
  "Delete for the class? {n} turned-in takes and their marks go with it.": "Удалить для класса? Вместе с заданием пропадут сданные записи ({n}) и их оценки.",

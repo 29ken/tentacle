@@ -8,7 +8,8 @@
 import { tf } from "../i18n.ts";
 import { track } from "../analytics/track.ts";
 import { useEffect, useState } from "react";
-import { community, type Post, type PostComment } from "../api/community.ts";
+import { COMMENT_PAGE, community, type Post } from "../api/community.ts";
+import { earliestId, prependEarlier, threadFromPage, type Thread } from "./commentThread.ts";
 import { useCachedResource } from "../state/resourceCache.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { PullToRefresh } from "../ui/PullToRefresh.tsx";
@@ -430,7 +431,7 @@ export function PostCard({
         <Comments
           postId={post.id}
           token={token}
-          onCountChanged={(n) => onChanged?.({ ...post, comment_count: n })}
+          onAdded={() => onChanged?.({ ...post, comment_count: post.comment_count + 1 })}
           onOpenUser={onOpenUser}
         />
       )}
@@ -441,33 +442,69 @@ export function PostCard({
 function Comments({
   postId,
   token,
-  onCountChanged,
+  onAdded,
   onOpenUser,
 }: {
   postId: number;
   token: string;
-  onCountChanged: (count: number) => void;
+  onAdded: () => void;
   onOpenUser?: (username: string) => void;
 }) {
-  const [comments, setComments] = useState<PostComment[] | null>(null);
+  const [thread, setThread] = useState<Thread | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
 
+  // Read with the token, always: the thread used to be fetched anonymously, and
+  // the server's answer to an anonymous read is the global feed verdict (a 503 for
+  // an allowlisted tester while the feed is off) with no block filter — so a
+  // blocked author's lines came back on every read the app made, and a failure
+  // rendered as an empty thread under a card that said "3 comments". The error is
+  // shown now, and a stale response is dropped if the post changed underneath.
   useEffect(() => {
+    let cancelled = false;
+    setThread(null);
+    setError(null);
     community
-      .comments(postId)
-      .then((r) => setComments(r.comments))
-      .catch(() => setComments([]));
-  }, [postId]);
+      .comments(postId, token, { limit: COMMENT_PAGE })
+      .then((r) => {
+        if (!cancelled) setThread(threadFromPage(r.comments, COMMENT_PAGE));
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setThread({ comments: [], more: false });
+        setError((err as Error).message || "Couldn't load the comments.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [postId, token]);
+
+  const showEarlier = async () => {
+    if (!thread || loadingEarlier) return;
+    const beforeId = earliestId(thread);
+    if (beforeId === undefined) return;
+    setLoadingEarlier(true);
+    try {
+      const r = await community.comments(postId, token, { limit: COMMENT_PAGE, beforeId });
+      setThread((t) => (t ? prependEarlier(t, r.comments, COMMENT_PAGE) : t));
+    } catch (err) {
+      setError((err as Error).message || "Couldn't load the comments.");
+    } finally {
+      setLoadingEarlier(false);
+    }
+  };
 
   const add = async () => {
     if (!text.trim()) return;
     setBusy(true);
     try {
       const c = await community.addComment(token, postId, text.trim());
-      const next = [...(comments ?? []), c];
-      setComments(next);
-      onCountChanged(next.length);
+      setThread((t) => ({ comments: [...(t?.comments ?? []), c], more: t?.more ?? false }));
+      // One more than the card said, not the page length: the page is the newest
+      // fifty of a thread that may be far longer.
+      onAdded();
       setText("");
     } catch {
       /* ignore */
@@ -478,7 +515,13 @@ function Comments({
 
   return (
     <div className="post-comments">
-      {(comments ?? []).map((c) => (
+      {error && <p className="form-error">{error}</p>}
+      {thread?.more && (
+        <button className="text-btn" onClick={showEarlier} disabled={loadingEarlier}>
+          Show earlier comments
+        </button>
+      )}
+      {(thread?.comments ?? []).map((c) => (
         <p key={c.id} className="post-comment">
           <button className="comment-author mono" onClick={() => onOpenUser?.(c.author.username)}>
             @{c.author.username}

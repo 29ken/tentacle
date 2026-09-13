@@ -728,6 +728,10 @@ export interface PostComment {
   created_at: string;
 }
 
+/** How many comments one page of a thread holds — the server's cap, asked for
+ *  explicitly so a full page is a reliable sign that older ones exist. */
+export const COMMENT_PAGE = 50;
+
 /** The optional practice-run fields of a new post (see community/share.ts). */
 export interface PostAttachment {
   piece_title: string;
@@ -1966,8 +1970,24 @@ export const community = {
     return request<Post>(`/community/posts/${id}/like`, token, { method: "DELETE" });
   },
 
-  comments(postId: number): Promise<{ comments: PostComment[] }> {
-    return request<{ comments: PostComment[] }>(`/community/posts/${postId}/comments`, null);
+  /** A post's thread, oldest first, the newest COMMENT_PAGE of it. The token is
+   *  not optional in practice: without it the server answers with the global
+   *  feed verdict (503 for an allowlisted tester while the feed is off) and skips
+   *  the block filter, so a blocked author's lines came back on every read the
+   *  app made. `beforeId` walks further back from the smallest id you have. */
+  comments(
+    postId: number,
+    token: string | null,
+    opts?: { limit?: number; beforeId?: number },
+  ): Promise<{ comments: PostComment[] }> {
+    const q = new URLSearchParams();
+    if (opts?.limit) q.set("limit", String(opts.limit));
+    if (opts?.beforeId) q.set("before_id", String(opts.beforeId));
+    const qs = q.toString();
+    return request<{ comments: PostComment[] }>(
+      `/community/posts/${postId}/comments${qs ? `?${qs}` : ""}`,
+      token,
+    );
   },
 
   addComment(token: string, postId: number, text: string): Promise<PostComment> {
