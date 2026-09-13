@@ -68,9 +68,11 @@ export function BreakScreen() {
   //
   //   • an ambient session (auto-started by a graded run — see ensureAmbient)
   //     pauses silently. The player never opted into the studio chrome, so a
-  //     full-screen takeover would be an ambush, and closing their session on a
-  //     timer they were never shown doubly so. The mini-bar shows "On a break"
+  //     full-screen takeover would be an ambush. The mini-bar shows "On a break"
   //     instead; walking into the room adopts the session and restores this.
+  //     It still ends when the room stays empty — on the same five-minute clock,
+  //     from the ticker, with no screen and no summary (expireAmbient) — so a
+  //     scale played on Monday is not still an open session on Wednesday.
   //   • a clock stopped by the SCREEN — browsing for something to play, or a trip
   //     to Settings — belongs to the slim bar (StudioBrowseBar). Nobody has gone
   //     anywhere; the app just isn't calling it practice. A break the player

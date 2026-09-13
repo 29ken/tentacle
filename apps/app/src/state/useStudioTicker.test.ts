@@ -8,7 +8,8 @@ import {
   studioTick,
   type StudioTickInput,
 } from "./useStudioTicker.ts";
-import { BILL_GRACE_MS } from "./studioTime.ts";
+import { recordStudioSession } from "../api/student.ts";
+import { BILL_GRACE_MS, BREAK_LIMIT_MS } from "./studioTime.ts";
 import { useStudioSession } from "./useStudioSession.ts";
 
 /** A second of a session on the screen you practise on, with something heard. */
@@ -16,6 +17,8 @@ const tick = (extra: Partial<StudioTickInput> = {}) =>
   studioTick({
     screenKind: "practice",
     absent: false,
+    absentMs: 0,
+    ambient: false,
     onBreak: false,
     breakManual: false,
     activityMs: 0,
@@ -179,5 +182,74 @@ describe("applyStudioTick — what the store is told", () => {
     applyStudioTick(store(), { kind: "manual" });
     expect(store().breakManual).toBe(true);
     expect(store().holding).toBe(false); // the break screen is the explanation
+  });
+});
+
+describe("studioTick — an ambient session in an empty room", () => {
+  const empty = { activityMs: AWAY_AFTER_MS + 1, soundMs: Infinity, absent: true };
+
+  it("expires once the room has been empty for the whole break limit", () => {
+    // The countdown that closes a deliberate session lives on the takeover, which
+    // an ambient session never shows — so nothing closed one, and a scale played
+    // on Monday was still an open session on Wednesday. Same clock, no screen.
+    expect(tick({ ...empty, ambient: true, absentMs: BREAK_LIMIT_MS }).kind).toBe("expired");
+  });
+
+  it("is only away, not expired, while the countdown would still be running", () => {
+    expect(tick({ ...empty, ambient: true, absentMs: BREAK_LIMIT_MS - 1 }).kind).toBe("away");
+    // …and before the detector has called the room empty at all.
+    expect(tick({ ...empty, ambient: true, absent: false, absentMs: 0 }).kind).toBe("away");
+  });
+
+  it("leaves a deliberate session to its own countdown", () => {
+    expect(tick({ ...empty, ambient: false, absentMs: BREAK_LIMIT_MS * 3 }).kind).toBe("away");
+  });
+});
+
+describe("applyStudioTick — closing an ambient session", () => {
+  const store = () => useStudioSession.getState();
+
+  beforeEach(() => {
+    useStudioSession.setState({
+      session: null,
+      onBreak: false,
+      breakManual: false,
+      browsing: false,
+      screenKind: "practice",
+      absent: false,
+      absentSince: null,
+      breakSince: null,
+      holding: false,
+      sessionMs: 0,
+      sessionIdleMs: 0,
+      sessionEvents: [],
+      sessionBreakMs: 0,
+      breakTotals: { daily: {}, lifetimeMs: 0 },
+      summary: null,
+    });
+    vi.mocked(recordStudioSession).mockClear();
+  });
+
+  it("ends the session quietly — posted, no summary", () => {
+    store().ensureAmbient();
+    store().accrue(90_000);
+    applyStudioTick(store(), { kind: "away" });
+    expect(store().absent).toBe(true);
+    applyStudioTick(store(), { kind: "expired" });
+    expect(store().session).toBeNull();
+    // No report: the player never opted into the studio and saw no countdown.
+    expect(store().summary).toBeNull();
+    // But the student model hears about one visit that ended when they left,
+    // not one that spans until they next open the room.
+    expect(recordStudioSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("never closes a deliberate session, whose countdown is on screen", () => {
+    store().enter();
+    store().accrue(90_000);
+    applyStudioTick(store(), { kind: "away" });
+    applyStudioTick(store(), { kind: "expired" });
+    expect(store().session).not.toBeNull();
+    expect(recordStudioSession).not.toHaveBeenCalled();
   });
 });

@@ -354,6 +354,16 @@ interface StudioState {
   /** Close the studio; flushes totals to disk and raises the summary. Pass
    *  "break-limit" when the studio closed itself on an expired break. */
   leave: (reason?: StudioLeaveReason) => void;
+  /**
+   * The room has stayed empty for the whole break limit with an AMBIENT session
+   * open (useStudioTicker): close it the way the countdown closes a deliberate
+   * one, but quietly — no summary. The player never opted into the studio chrome,
+   * so there is no takeover to count down on and no report to hand them; there
+   * is just a session that ended when they walked away, which is what the student
+   * model should be told rather than one visit spanning until they next open the
+   * room. No-op for a deliberate session, whose countdown is on screen.
+   */
+  expireAmbient: () => void;
   /** Dismiss the summary screen (its "Done"). */
   dismissSummary: () => void;
   setVisibility: (v: StudioVisibility) => void;
@@ -500,6 +510,44 @@ export const useStudioSession = create<StudioState>((set, get) => {
     });
   };
 
+  /**
+   * End the open session: bank the running break, flush the totals, post the
+   * visit to the student model and reset to idle. `quiet` skips the summary — an
+   * ambient session the ticker closes on an empty room (expireAmbient) was never
+   * shown a countdown, and should not be handed a report on a visit it did not
+   * know it was making.
+   */
+  const close = (endedBy: StudioLeaveReason, quiet: boolean): void => {
+    const state = get();
+    const { session, sessionMs, sessionTools, sessionEvents, totals } = state;
+    // A break still running at the door still happened: bank it before the
+    // reset, so it reaches both the summary and today's break bucket — at the
+    // limit, never past it (see bankBreak), so a phone that slept through the
+    // break does not book the whole night as break time.
+    const { sessionBreakMs, breakTotals } = bankBreak(state);
+    persistTotals({ totals, breakTotals }, true);
+    // Always collect (and thereby stop) the passive listener, even for
+    // sessions too short to post — it must not keep observing after leave.
+    const observation = takeStudioObservation();
+    // Fold the finished session into the server-side student model. Best-effort
+    // (signed-out / offline are silent no-ops). If the app is killed instead of
+    // leaving, this session is not posted — the local buckets still have it.
+    if (session && sessionMs >= MIN_RECORD_MS) {
+      void recordStudioSession({
+        startedAt: session.startedAt,
+        durationMinutes: Math.round(sessionMs / 6_000) / 10,
+        tools: sessionTools,
+        timeline: sessionEvents,
+        ...(observation != null ? { observation } : {}),
+      });
+    }
+    set({
+      ...idleSession(),
+      breakTotals,
+      summary: session && !quiet ? buildSummary(state, session, sessionBreakMs, endedBy) : null,
+    });
+  };
+
   return {
     ...idleSession(),
     ...loadStored(),
@@ -535,38 +583,15 @@ export const useStudioSession = create<StudioState>((set, get) => {
         return { activeTool, sessionTools, sessionEvents };
       }),
 
-    leave: (reason) => {
-      const state = get();
-      const { session, sessionMs, sessionTools, sessionEvents, totals } = state;
+    leave: (reason) =>
       // Anything but the explicit reason is a plain walk-out — leave() is also
       // wired straight to buttons, so treat an unexpected argument as "left".
-      const endedBy: StudioLeaveReason = reason === "break-limit" ? "break-limit" : "left";
-      // A break still running at the door still happened: bank it before the
-      // reset, so it reaches both the summary and today's break bucket — at the
-      // limit, never past it (see bankBreak), so a phone that slept through the
-      // break does not book the whole night as break time.
-      const { sessionBreakMs, breakTotals } = bankBreak(state);
-      persistTotals({ totals, breakTotals }, true);
-      // Always collect (and thereby stop) the passive listener, even for
-      // sessions too short to post — it must not keep observing after leave.
-      const observation = takeStudioObservation();
-      // Fold the finished session into the server-side student model. Best-effort
-      // (signed-out / offline are silent no-ops). If the app is killed instead of
-      // leaving, this session is not posted — the local buckets still have it.
-      if (session && sessionMs >= MIN_RECORD_MS) {
-        void recordStudioSession({
-          startedAt: session.startedAt,
-          durationMinutes: Math.round(sessionMs / 6_000) / 10,
-          tools: sessionTools,
-          timeline: sessionEvents,
-          ...(observation != null ? { observation } : {}),
-        });
-      }
-      set({
-        ...idleSession(),
-        breakTotals,
-        summary: session ? buildSummary(state, session, sessionBreakMs, endedBy) : null,
-      });
+      close(reason === "break-limit" ? "break-limit" : "left", false),
+
+    expireAmbient: () => {
+      const s = get().session;
+      if (!s || s.origin !== "ambient") return;
+      close("break-limit", true);
     },
 
     dismissSummary: () => set({ summary: null }),
@@ -853,8 +878,9 @@ accountScope.register({
     if (prev !== null && prev !== mirrorOwner) {
       if (!accountScope.practiceHeld(prev)) clearStudioMirror(prev);
       // …and the LIVE session goes with its owner. It used to survive, because
-      // it is runtime state that only reload() touches and nothing auto-closes
-      // an ambient one (BreakScreen excludes those from the countdown), so the
+      // it is runtime state that only reload() touches and, at the time, nothing
+      // auto-closed an ambient one (BreakScreen excludes those from the
+      // countdown; the ticker's quiet expiry came later), so the
       // next account's leave() posted THIS account's session, timeline and
       // passive observation to the student model — recordStudioSession re-reads
       // the token at post time — and a public/friends session re-opened its

@@ -43,7 +43,7 @@ import { useEffect } from "react";
 import { markPlaying, msSincePlaying } from "../audio/playingSignal.ts";
 import { markPresence, msSinceActivity } from "../studio/activitySignal.ts";
 import type { StudioScreenKind } from "../studio/studioScreens.ts";
-import { billableMs } from "./studioTime.ts";
+import { billableMs, BREAK_LIMIT_MS } from "./studioTime.ts";
 import { useStudioSession } from "./useStudioSession.ts";
 
 const TICK_MS = 1000;
@@ -68,6 +68,10 @@ const MAX_TICK_MS = 2_000;
 export type StudioTick =
   /** Nobody is here — raise (or keep) the full-screen break and its countdown. */
   | { kind: "away" }
+  /** Nobody has been here for the whole break limit and the session is AMBIENT
+   *  — one a graded run started, with no takeover to count down on. Close it,
+   *  quietly (useStudioSession.expireAmbient). */
+  | { kind: "expired" }
   /** A break the player chose: held until they tap Resume, whatever is heard. */
   | { kind: "manual" }
   /** The clock is stopped and nothing has changed that — no time to bank. */
@@ -81,6 +85,10 @@ export interface StudioTickInput {
   screenKind: StudioScreenKind;
   /** The detector has already decided nobody is here (the takeover is up). */
   absent: boolean;
+  /** Ms since the detector decided that (0 while it has not). */
+  absentMs: number;
+  /** An ambient session — started by a graded run, never shown the studio chrome. */
+  ambient: boolean;
   onBreak: boolean;
   breakManual: boolean;
   /** Ms since ANY sign of the player: a tone, a touch, or the app playing back. */
@@ -100,6 +108,8 @@ export interface StudioTickInput {
 export function studioTick({
   screenKind,
   absent,
+  absentMs,
+  ambient,
   onBreak,
   breakManual,
   activityMs,
@@ -107,7 +117,19 @@ export function studioTick({
   dtMs,
 }: StudioTickInput): StudioTick {
   // 1. Is anyone here? Sound, touch or playback — any one of them will do.
-  if (activityMs > AWAY_AFTER_MS) return { kind: "away" };
+  //
+  //    A deliberate session that stays empty is closed by the takeover's
+  //    countdown, five minutes after the room was called empty. An ambient one
+  //    has no takeover — the player never opted into the chrome, and a
+  //    full-screen countdown they were not shown would be an ambush — so
+  //    nothing closed it at all: it sat open across the night and the next day's
+  //    practice, and was posted to the student model as one visit when the
+  //    player finally opened the room and left. Same clock, same limit, no
+  //    screen: once the room has been empty for the whole break limit the
+  //    session ends where a deliberate one would have, just without the report.
+  if (activityMs > AWAY_AFTER_MS) {
+    return ambient && absent && absentMs >= BREAK_LIMIT_MS ? { kind: "expired" } : { kind: "away" };
+  }
   if (breakManual) return { kind: "manual" };
 
   // 2. Is this second practice? A practice screen counts any sign of the player;
@@ -139,6 +161,7 @@ export function studioTick({
  */
 export interface StudioTickStore {
   setAbsent: (absent: boolean) => void;
+  expireAmbient: () => void;
   beginAutoBreak: () => void;
   endAutoBreak: () => void;
   accrue: (ms: number, idleMs?: number) => void;
@@ -152,6 +175,10 @@ export function applyStudioTick(store: StudioTickStore, verdict: StudioTick): vo
   if (verdict.kind === "manual") return;
   if (verdict.kind === "away") {
     store.setAbsent(true);
+    return;
+  }
+  if (verdict.kind === "expired") {
+    store.expireAmbient();
     return;
   }
   if (verdict.kind === "paused") {
@@ -215,6 +242,8 @@ export function useStudioTicker(): void {
       const verdict = studioTick({
         screenKind: store.screenKind,
         absent: store.absent,
+        absentMs: store.absentSince == null ? 0 : Math.max(0, Date.now() - store.absentSince),
+        ambient: store.session.origin === "ambient",
         onBreak: store.onBreak,
         breakManual: store.breakManual,
         activityMs: msSinceActivity(now),
