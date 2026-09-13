@@ -5,7 +5,7 @@ import { SheetToolButtons, SheetToolWindows, useSheetTools } from "./reader/shee
 import { Capacitor } from "@capacitor/core";
 import { useBackButton } from "../ui/hardwareBack.ts";
 import { useModalDialog } from "../ui/useFocusTrap.ts";
-import { WEBVIEW_UPDATE_URL, canFrameThirdParty } from "./frameSafety.ts";
+import { WEBVIEW_UPDATE_URL, canFrameThirdParty, frameShowsPdf } from "./frameSafety.ts";
 import { useTf } from "../i18n.ts";
 
 /**
@@ -24,9 +24,12 @@ import { useTf } from "../i18n.ts";
  * There is deliberately no "open in browser" link anywhere on this screen. On Android a link
  * to imslp.org does not open a browser: Capacitor's allowNavigation list (capacitor.config.ts)
  * grants that host main-frame rights, so the anchor loads the wiki page in the app's own
- * WebView with the native bridge attached. The one branch that has to hand the player off
- * (a WebView too old to frame anything safely, library/frameSafety.ts) copies the address
- * instead and links only to the Play Store — a host off that list.
+ * WebView with the native bridge attached. Every hand-off to a browser here is therefore a
+ * COPY of the address, never an anchor to it (library/frameSafety.ts): the branch for a
+ * WebView too old to frame anything safely, which links only to the Play Store — a host off
+ * that list — and, on every Android, the framed reader itself, because the frame there can
+ * show the work page and the disclaimer but not the PDF at the end of them
+ * (`frameShowsPdf`). WKWebView renders the PDF inline, so iOS needs neither.
  */
 interface ExternalScoreViewProps {
   url: string;
@@ -56,6 +59,9 @@ export function ExternalScoreView({ url, title, source, onClose }: ExternalScore
   // page's address to copy into a browser (which has no bridge to hand over), and a
   // link to the WebView update.
   const safe = canFrameThirdParty(Capacitor.getPlatform(), navigator.userAgent);
+  // …and even a frame that is safe to show cannot show the scan on Android (frameSafety.ts):
+  // the disclaimer → file flow dead-ends there unless the address can leave the app.
+  const pdfInFrame = frameShowsPdf(Capacitor.getPlatform());
   const [copied, setCopied] = useState(false);
   const copyLink = () => {
     // The address is printed underneath as well, so a WebView with no clipboard API still
@@ -126,6 +132,19 @@ export function ExternalScoreView({ url, title, source, onClose }: ExternalScore
         </div>
       ) : (
         <>
+          {!pdfInFrame && (
+            // The way out for Android, where the frame stops at the disclaimer: the address,
+            // copied for a browser. A button and not a link, for the reason the header gives.
+            <div style={handOffStyle}>
+              <span style={handOffTextStyle}>
+                The scan itself won’t open here on Android — copy the link and open it in your browser.
+              </span>
+              <button className="text-btn" onClick={copyLink} style={handOffBtnStyle}>
+                {copied ? "Link copied" : "Copy the link"}
+              </button>
+            </div>
+          )}
+
           {loading && (
             <div className="omr-status" style={statusStyle}>
               <span className="spinner" /> Loading {label}…
@@ -141,7 +160,8 @@ export function ExternalScoreView({ url, title, source, onClose }: ExternalScore
             // A third-party page, given no more of the app than it needs to render itself.
             // Note what is NOT here: `allow-popups`. A popup is a new window, and on iOS a new
             // window is Safari — which is the one thing this screen exists to avoid. Downloads
-            // stay allowed so the scan itself can open in the frame.
+            // stay allowed so the scan itself can open in the frame — on iOS; Android's frame
+            // cannot show it at all (`frameShowsPdf`), hence the strip above.
             sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
             referrerPolicy="no-referrer-when-downgrade"
           />
@@ -208,6 +228,30 @@ const statusStyle: CSSProperties = {
   top: "50%",
   left: "50%",
   transform: "translate(-50%, -50%)",
+};
+
+/** The Android hand-off strip under the bar: a sentence and the copy button, on the bar's
+ *  white so it reads as part of the chrome rather than of the page framed below it. */
+const handOffStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 8,
+  padding: "6px 10px",
+  borderBottom: "1px solid #0002",
+  background: "#fff",
+  color: "#111",
+};
+
+const handOffTextStyle: CSSProperties = {
+  flex: 1,
+  minWidth: 0,
+  fontSize: "0.8rem",
+  opacity: 0.8,
+};
+
+const handOffBtnStyle: CSSProperties = {
+  flex: "0 0 auto",
+  whiteSpace: "nowrap",
 };
 
 /** The page's address, printed rather than linked, so it can be selected by hand. */

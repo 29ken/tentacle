@@ -87,3 +87,21 @@ export function leavesTheApp(href: string, allowNavigation: readonly string[] = 
 /** Where the legacy-bridge notice sends the player to update the WebView: a host off the
  *  allowlist, so Capacitor opens it outside the app. */
 export const WEBVIEW_UPDATE_URL = "https://play.google.com/store/apps/details?id=com.google.android.webview";
+
+/**
+ * Whether the frame can show the scan ITSELF, once the player has clicked through IMSLP's
+ * disclaimer to the file.
+ *
+ * WKWebView renders a PDF inline, so on iOS the disclaimer → file flow ends with the score
+ * on screen. Android's WebView has no PDF viewer at all — a navigation to a PDF goes to a
+ * DownloadListener, and Capacitor registers none — and it never even gets that far: every
+ * allow-listed host is served through Capacitor's WebViewLocalServer, whose proxy fetches
+ * any GET whose Accept header names text/html (every frame navigation does) and hands the
+ * bytes back labelled text/html with the bridge script injected. The PDF arrives in the
+ * frame as a page of binary text. So on Android the frame is good for the work page and the
+ * disclaimer only, and the reader has to offer a way to carry the address out to a browser
+ * — copied, never linked (see `IN_WEBVIEW_HOSTS`).
+ */
+export function frameShowsPdf(platform: string): boolean {
+  return platform !== "android";
+}

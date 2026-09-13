@@ -5,6 +5,7 @@ import {
   WEBVIEW_UPDATE_URL,
   androidWebViewMajor,
   canFrameThirdParty,
+  frameShowsPdf,
   leavesTheApp,
 } from "./frameSafety.ts";
 
@@ -77,5 +78,24 @@ describe("the legacy-bridge notice", () => {
 
   it("links only to hosts Capacitor opens outside the app", () => {
     expect(leavesTheApp(WEBVIEW_UPDATE_URL)).toBe(true);
+  });
+});
+
+describe("frameShowsPdf", () => {
+  it("knows the Android frame stops at the disclaimer", () => {
+    // No PDF viewer in the WebView, and Capacitor's proxy relabels the file text/html anyway.
+    expect(frameShowsPdf("android")).toBe(false);
+    expect(frameShowsPdf("ios")).toBe(true);
+    expect(frameShowsPdf("web")).toBe(true);
+  });
+
+  it("so the framed reader carries the address out by copy on Android", () => {
+    // The disclaimer → file flow dead-ends in the Android frame; without a way to take the
+    // address to a browser the player can never reach the score. Copied, never linked (above).
+    const src = read("./ExternalScoreView.tsx");
+    expect(src).toMatch(/frameShowsPdf\(/);
+    // The hand-off renders inside the SAFE branch (the frame's), not only the legacy notice's.
+    const framed = src.slice(src.indexOf("<iframe") - 1200, src.indexOf("<iframe"));
+    expect(framed).toMatch(/onClick=\{copyLink\}/);
   });
 });

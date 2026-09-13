@@ -6,6 +6,7 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "The scan itself won’t open here on Android — copy the link and open it in your browser.": "在 Android 上无法在此打开扫描件本身——请复制链接并在浏览器中打开。",
  "Tell us your birth year to back up your library.": "填写出生年份，即可备份你的乐谱库。",
  "Enter your birth year": "填写出生年份",
  "Update Android System WebView from the Play Store, or copy the link and paste it into your browser.": "请在 Play 商店更新 Android System WebView，或复制链接并粘贴到浏览器中。",
