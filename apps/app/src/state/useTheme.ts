@@ -122,6 +122,25 @@ export function ensureSkinStyles(skin: Skin): Promise<void> {
   return skinStyles;
 }
 
+/**
+ * What the first render waits for: the persisted skin's stylesheets.
+ *
+ * initTheme() starts the Deep's chunk loading but does not wait for it, and
+ * React's first commit does not either — so on a Deep launch the boot veil
+ * painted in classic's parchment (or its near-black) for however many frames
+ * the chunk took, then snapped to the Deep's white or black with the intro
+ * already running, on every launch. Before the sheets became a chunk this could
+ * not happen: they were part of the render-blocking entry stylesheet, and the
+ * first paint was already the Deep. Waiting here restores that ordering for the
+ * one moment it is visible; the chunk is local and small, so the wait is a few
+ * milliseconds, and classic resolves at once. A load that fails — a broken
+ * bundle, nothing the player can fix — must not blank the app: the wait
+ * swallows it and the app boots in classic, which is where apply() leaves it.
+ */
+export function skinStylesForFirstPaint(): Promise<void> {
+  return ensureSkinStyles(useTheme.getState().skin).catch(() => undefined);
+}
+
 /** Test seam: forget the loaded sheets. */
 export function _resetSkinStylesForTests(): void {
   skinStyles = null;
