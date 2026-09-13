@@ -4,7 +4,7 @@ import { useMarksFullscreenReader } from "../state/useFullscreenReader.ts";
 import { SheetToolButtons, SheetToolWindows, useSheetTools } from "./reader/sheetTools.tsx";
 import { Capacitor } from "@capacitor/core";
 import { useBackButton } from "../ui/hardwareBack.ts";
-import { canFrameThirdParty } from "./frameSafety.ts";
+import { WEBVIEW_UPDATE_URL, canFrameThirdParty } from "./frameSafety.ts";
 import { useTf } from "../i18n.ts";
 
 /**
@@ -20,8 +20,12 @@ import { useTf } from "../i18n.ts";
  * a gate they put up on purpose and serving their bandwidth as our own — so we don't. You get
  * the score in the app; they get the visit they asked for.
  *
- * The "open in browser" escape hatch stays, because a scan is still just a picture: if the
- * frame won't show it, nothing here should trap you.
+ * There is deliberately no "open in browser" link anywhere on this screen. On Android a link
+ * to imslp.org does not open a browser: Capacitor's allowNavigation list (capacitor.config.ts)
+ * grants that host main-frame rights, so the anchor loads the wiki page in the app's own
+ * WebView with the native bridge attached. The one branch that has to hand the player off
+ * (a WebView too old to frame anything safely, library/frameSafety.ts) copies the address
+ * instead and links only to the Play Store — a host off that list.
  */
 interface ExternalScoreViewProps {
   url: string;
@@ -47,9 +51,19 @@ export function ExternalScoreView({ url, title, source, onClose }: ExternalScore
   const [visit, setVisit] = useState(0);
   const label = source.toUpperCase();
   // An Android WebView old enough to use the legacy bridge would hand this frame the
-  // app's native plugins (library/frameSafety.ts). Then there is no frame: a note and
-  // the page's address for the system browser, which has no bridge to hand over.
+  // app's native plugins (library/frameSafety.ts). Then there is no frame: a note, the
+  // page's address to copy into a browser (which has no bridge to hand over), and a
+  // link to the WebView update.
   const safe = canFrameThirdParty(Capacitor.getPlatform(), navigator.userAgent);
+  const [copied, setCopied] = useState(false);
+  const copyLink = () => {
+    // The address is printed underneath as well, so a WebView with no clipboard API still
+    // leaves the player something to long-press and select.
+    void navigator.clipboard?.writeText(url).then(
+      () => setCopied(true),
+      () => setCopied(false),
+    );
+  };
 
   // Android Back closes it, like Escape and the ✕ (ui/hardwareBack).
   useBackButton(onClose);
@@ -86,11 +100,21 @@ export function ExternalScoreView({ url, title, source, onClose }: ExternalScore
       {!safe ? (
         <div className="omr-status" style={statusStyle}>
           <p>{tf("This version of Android System WebView is too old to open {source} safely inside Tentacle.", { source: label })}</p>
-          <p>Update Android System WebView from the Play Store, or open the page in your browser:</p>
-          {/* An external host: Capacitor hands the navigation to the system browser. */}
-          <a className="primary" href={url} target="_blank" rel="noopener noreferrer">
-            Open in your browser
+          <p>Update Android System WebView from the Play Store, or copy the link and paste it into your browser.</p>
+          {/* The Play Store is off Capacitor's allowNavigation list, so this one link really
+              does leave the app. The IMSLP address is deliberately NOT a link: imslp.org IS on
+              that list, so an anchor to it would load the wiki page in the app's own main
+              frame with the native bridge attached — the exact thing this branch exists to
+              refuse (library/frameSafety.ts, IN_WEBVIEW_HOSTS). Copying is the only safe hand-off. */}
+          <a className="primary" href={WEBVIEW_UPDATE_URL} target="_blank" rel="noopener noreferrer">
+            Update Android System WebView
           </a>
+          <p>
+            <button className="text-btn" onClick={copyLink}>
+              {copied ? "Link copied" : "Copy the link"}
+            </button>
+          </p>
+          <p style={addressStyle}>{url}</p>
         </div>
       ) : (
         <>
@@ -176,6 +200,15 @@ const statusStyle: CSSProperties = {
   top: "50%",
   left: "50%",
   transform: "translate(-50%, -50%)",
+};
+
+/** The page's address, printed rather than linked, so it can be selected by hand. */
+const addressStyle: CSSProperties = {
+  fontSize: "0.8rem",
+  wordBreak: "break-all",
+  userSelect: "text",
+  WebkitUserSelect: "text",
+  opacity: 0.7,
 };
 
 const frameStyle: CSSProperties = {

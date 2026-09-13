@@ -6,6 +6,10 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Update Android System WebView from the Play Store, or copy the link and paste it into your browser.": "Play ストアで Android System WebView を更新するか、リンクをコピーしてブラウザに貼り付けてください。",
+ "Update Android System WebView": "Android System WebView を更新",
+ "Link copied": "リンクをコピーしました",
+ "Copy the link": "リンクをコピー",
  "Next page ({n} of {total})": "次のページ（{total}枚中{n}枚目）",
  "Tune the {string} string": "{string}弦を調弦",
  "Your {instrument}: the pegs at the top, the fine tuners on the tailpiece below": "あなたの{instrument}：上がペグ、下のテールピースにアジャスター",
