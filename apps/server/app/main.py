@@ -652,11 +652,24 @@ class _ErrorsAsJson(BaseHTTPMiddleware):
 
 app.add_middleware(_ErrorsAsJson)
 
+# The response headers the app is allowed to READ. The app is always cross-origin to
+# the API (capacitor://localhost against api.jointentacle.com, with no native HTTP
+# plugin in between), and a browser hides every non-safelisted response header from a
+# cross-origin fetch unless the server names it here — `res.headers.get(...)` simply
+# returns null, with no error and nothing in the console. Every consumer of
+# X-Consent-Required keys on that header alone (library/syncHold, api/community's
+# age-gate detection, api/imports), so without this line the consent hold and the
+# birth-year prompt never fired on a device while every TestClient test, which is
+# not subject to CORS filtering, passed. Retry-After and Deprecation are exposed for
+# the same reason: a header nobody can read is not a signal.
+_EXPOSED_HEADERS = ["X-Consent-Required", "Retry-After", "Deprecation"]
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=_EXPOSED_HEADERS,
 )
 
 

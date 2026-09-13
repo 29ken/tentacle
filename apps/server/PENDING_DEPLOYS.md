@@ -89,6 +89,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **CORS exposes `X-Consent-Required`, `Retry-After`, `Deprecation` — IMAGE (branch
+      `karaoke`).** A cross-origin fetch hides every non-safelisted response header unless
+      the server names it, so the app read null for the consent signal on a device while
+      every TestClient test passed. No stack, no migration. **Verify:** `curl -s -D - -o
+      /dev/null -H 'Origin: capacitor://localhost' https://api.jointentacle.com/v1/health |
+      grep -i access-control-expose-headers` lists all three.
 - [ ] **Score uploads: parser pinned to MusicXML, .mxl bounded by real inflated size, no
       music21 pickle — IMAGE (branch `karaoke`).** An upload named `x.mid` went to the MIDI
       parser past every guard, a member lying about its `file_size` inflated in full, and
