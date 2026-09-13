@@ -89,6 +89,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **Runner doc inventories all seven CI jobs and records the fork-PR setting — NO
+      DEPLOY NEEDED.** Prose: `image` and `advisories` were missing from the job list
+      and from the GitHub-hosted revert recipe; the private-repo fork-PR control is
+      named correctly and its value recorded as read on 2026-09-14; and the doc now says
+      the `ci` check is advisory on the Free plan. `tests/test_docs.py` derives the
+      inventory from `ci.yml`. **Verify:** nothing to run.
 - [ ] **IMAGE: the Dockerfile installs the lock with `--no-deps` and runs `pip check`;
       regenerate the lock with Docker first (branch `infra`).** The committed
       `requirements.lock.txt` was resolved in a macOS venv (its header says so) and

@@ -481,6 +481,30 @@ def test_architecture_describes_the_pitch_engine_and_analysis_bound_that_exist()
         )
 
 
+def test_the_runner_doc_inventories_every_ci_job():
+    """docs/self-hosted-runner.md said "Five jobs" and told whoever reverts to
+    GitHub-hosted runners to swap `runs-on` "in all five" — two jobs after the
+    workflow grew `image` and `advisories`. A reverter following it leaves two jobs
+    pointed at a self-hosted label that no longer exists, so they queue forever and
+    `ci` never reports. The count and the list are derived from the workflow."""
+    import yaml
+
+    jobs = list(yaml.safe_load(read(".github/workflows/ci.yml"))["jobs"])
+    doc = read("docs/self-hosted-runner.md")
+    words = {2: "Two", 3: "Three", 4: "Four", 5: "Five", 6: "Six", 7: "Seven", 8: "Eight",
+             9: "Nine", 10: "Ten"}
+    n = len(jobs)
+    assert f"{words[n]} jobs (`.github/workflows/ci.yml`)" in doc, (
+        f"ci.yml has {n} jobs; the doc's inventory heading says otherwise"
+    )
+    assert f"in all {words[n].lower()} jobs" in doc, (
+        f"the GitHub-hosted revert must name all {n} jobs"
+    )
+    section = doc[doc.index(f"{words[n]} jobs"):doc.index("\n## ", doc.index(f"{words[n]} jobs"))]
+    for job in jobs:
+        assert f"**`{job}`**" in section, f"job {job!r} is missing from the inventory"
+
+
 def test_no_document_presents_compare_as_something_that_ships():
     """There is no /compare route and no compare/ code area on either side. ARCHITECTURE
     calls itself the source of truth for cross-cutting design, so its version of this was

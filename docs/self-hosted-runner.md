@@ -91,7 +91,7 @@ difference in the lock, fixed by regenerating it inside the image
 
 ## What the workflow does
 
-Five jobs (`.github/workflows/ci.yml`):
+Seven jobs (`.github/workflows/ci.yml`):
 
 - **`changes`** — diffs the PR against its base and decides which parts are
   affected. ~10s.
@@ -103,6 +103,13 @@ Five jobs (`.github/workflows/ci.yml`):
   without this the first thing to read a template after a merge was
   `aws cloudformation deploy` days later, on someone else's machine. Offline
   parse: no credentials, nothing that can see the account.
+- **`image`** — builds the API container on server PRs and diffs its `pip freeze`
+  against `requirements.lock.txt`, so the lock is proven on linux/arm64 before a
+  deploy installs it. Needs a container runtime on the host (§ A container
+  runtime); held by `vars.CI_CONTAINER_RUNTIME` until that is installed.
+- **`advisories`** — `npm audit` and `pip-audit` over the two lockfiles through
+  `infra/ci/audit.sh`, on every PR; fails on a high/critical npm advisory or any
+  pip one not waved through in `infra/ci/audit-ignore.json`.
 - **`ci`** — always runs; fails if anything upstream failed.
 
 Two deliberate choices:
@@ -114,7 +121,13 @@ the second run only ever reconfirmed the first.
 **Point branch protection at `ci`, not at `client`/`server`.** A skipped job does
 *not* satisfy a required status check — it sits pending forever, and a
 server-only PR would never become mergeable. The `ci` job exists precisely to be
-the one stable required check.
+the one stable required check. Know what that is worth today, though: the repo
+is private on the GitHub Free plan, which offers neither branch protection nor
+rulesets on private repositories (`gh api repos/29ken/tentacle/branches/main/protection`
+answers 403 "Upgrade to GitHub Pro or make this repository public"). Until one of
+those happens the check is advisory — `gh pr merge` on a red PR succeeds and a
+direct push to `main` is refused by nothing but the local `git-guardrails` hook —
+and "only merge green" is a rule people keep, not one GitHub enforces.
 
 ## Trust boundary
 
@@ -160,6 +173,12 @@ in this job's HOME" line on an isolated runner cannot be read as "nothing carrie
    braces, so the boundary survives the repository ever going public or the default
    ever changing. This is a click in GitHub settings, invisible from the tree; when
    it has been done, record the date here: _set on: ________ by: ________._
+   Note the name: on a **private** repository the setting that applies is "Run
+   workflows from fork pull requests" (off by default); "Require approval for all
+   outside collaborators" is the public-repository control, and the ruling's
+   wording names that one. _Verified 2026-09-14 by read-only
+   `gh api repos/29ken/tentacle/actions/permissions/fork-pr-workflows-private-repos`:
+   `run_workflows_from_fork_pull_requests: false` — control 1 holds today._
 2. **CI refuses fork PRs itself** — the first step of the first job, before anything is
    checked out, failing rather than skipping (a skipped job reports success, and a
    green tick on code nobody ran is worse than a red one). Keep it, but know what it
@@ -350,7 +369,9 @@ trying to. If a device deploy is slow, `./svc.sh stop` the runner, deploy, then
 
 If the free minutes ever stop mattering (a paid plan, or the repo goes public),
 revert to GitHub's fleet by swapping `runs-on: [self-hosted, macOS]` for
-`runs-on: ubuntu-latest` in all five jobs, and restoring the `services: postgres`
+`runs-on: ubuntu-latest` in all seven jobs (`grep -n runs-on .github/workflows/ci.yml`
+— a job left on the self-hosted label queues forever and `ci` never reports), and
+restoring the `services: postgres`
 block on the `server` job — service containers work again on Linux. The
 `changes`/`ci` job structure is worth keeping either way; it isn't specific to
 self-hosting.
