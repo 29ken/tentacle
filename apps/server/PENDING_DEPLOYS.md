@@ -89,6 +89,10 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **The pitch bench runs unconditionally in the client job — NO DEPLOY NEEDED.** CI
+      plumbing: the `-f` guard that skipped the bench on branches cut before it landed
+      had nothing left to guard and would have turned a deleted or moved bench into a
+      green job. **Verify:** nothing to run.
 - [x] **`deploy.sh` ends with one database-backed request — TOOLING, no image, stack or
       migration (branch `infra`).** The sha match proved the roll took, not that the
       build works: `/v1/health` is DB-free, so a task with a stale DSN reported the new

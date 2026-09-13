@@ -354,6 +354,22 @@ def test_the_advisory_gate_runs_on_every_pr_and_gates_the_merge():
     assert "--no-deps" in script and "--strict" in script
 
 
+def test_the_pitch_bench_runs_unconditionally():
+    """The bench was guarded on its own file existing, for section branches cut before
+    it landed. Every long-lived branch has carried it for two months, so the guard's
+    only remaining effect was to turn a rename or deletion of apps/app/eval/pitch/
+    into a client job that printed a skip line and went green — the detector's accuracy
+    floors unchecked until someone noticed the bench had not run in weeks. (The mic
+    probe keeps its guard for now: two section branches still predate it.)"""
+    step = _step_running("client", "eval/pitch/run.mjs")
+    assert not step.get("continue-on-error")
+    run = step["run"]
+    assert "node apps/app/eval/pitch/run.mjs" in run
+    assert "-f apps/app/eval/pitch/run.mjs" not in run, "the existence guard is back"
+    assert "skipping" not in run.lower()
+    assert (REPO / "apps" / "app" / "eval" / "pitch" / "run.mjs").is_file()
+
+
 def test_the_mic_hooks_are_probed_in_a_real_browser_with_a_retry():
     """usePitch and useLiveScore are where the device-only mic defects lived; the probe
     renders them in Chromium with a fake microphone. It must run in the client job,

@@ -274,20 +274,17 @@ jobs:
       # The eval benches ride the test jobs. This one runs the production pitch
       # detector in a real browser (system Chrome, installed by
       # infra/runner/setup.sh; a playwright chromium cache also works) and fails
-      # on its accuracy floors. Guarded so a PR opened from a branch that
-      # doesn't carry the bench yet still reports — skipped loudly, not
-      # silently. The server-side eval benches need no step here: they are
-      # pytest tests (test_grading_golden.py, test_pitch_accuracy.py, …) and run
-      # in the server job below, which already exports TENTACLE_TEST_PG for the
-      # DB-backed suites (those skip silently when it is unset).
+      # on its accuracy floors. Unconditional: it used to be guarded on the file
+      # existing, for branches cut before the bench landed, and two months on every
+      # section branch carries it — so the only thing the guard could still do was
+      # turn a rename or a deletion of the bench into a green job with no accuracy
+      # floor checked. A missing file is a failure now, which is what it means. The
+      # server-side eval benches need no step here: they are pytest tests
+      # (test_grading_golden.py, test_pitch_accuracy.py, …) and run in the server
+      # job below, which already exports TENTACLE_TEST_PG for the DB-backed suites
+      # (those skip silently when it is unset).
       - name: Pitch bench (in-browser)
-        run: |
-          set -euo pipefail
-          if [ -f apps/app/eval/pitch/run.mjs ]; then
-            node apps/app/eval/pitch/run.mjs
-          else
-            echo "apps/app/eval/pitch/run.mjs is not on this branch yet — skipping the pitch bench."
-          fi
+        run: node apps/app/eval/pitch/run.mjs
       # The mic hooks — usePitch and, through it, useLiveScore — rendered for real in
       # Chromium with a fake microphone and walked through the ways the mic has died on
       # a phone (eval/mic/probe.tsx). This is the coverage the two device-only defects
