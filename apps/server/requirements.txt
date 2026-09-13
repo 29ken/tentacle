@@ -28,9 +28,9 @@ psycopg-pool==3.3.1           # the `pool` extra above resolves this separately 
 
 # MusicXML + library
 music21==10.5.0              # MusicXML parse/normalize (scoring + library timelines)
-google-auth==2.57.1          # verify Google Sign-In ID tokens (/community/oauth/google); lazily imported, only needed when Google sign-in is configured
+google-auth==2.58.0          # verify Google Sign-In ID tokens (/community/oauth/google); lazily imported, only needed when Google sign-in is configured
                              # Floor is set by google-genai below (google-auth[requests]>=2.56), so the two move together.
-boto3==1.43.89               # S3 for imported PDF scans (app/library/scanstore.py); lazily imported, only needed when TENTACLE_SCAN_BUCKET is set
+boto3==1.43.91               # S3 for imported PDF scans (app/library/scanstore.py); lazily imported, only needed when TENTACLE_SCAN_BUCKET is set
 
 # Score-based intonation scoring (adapted from 29ken/main-tentacles)
 librosa==0.11.0              # pYIN pitch detection + onset detection; chroma + DTW (compare)
