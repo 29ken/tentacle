@@ -115,15 +115,20 @@ corrupt. `no such module: fts5` in that error means the interpreter, not the fil
 | Var | Purpose | Where set |
 |-----|---------|-----------|
 | `DATABASE_URL` | Postgres connection; the fallback for all five stores (community, analytics, student-model, lessons, library user data) | SSM `/tentacle/database-url` |
-| `TENTACLE_COMMUNITY_DB` / `_ANALYTICS_DB` / `_STUDENT_DB` / `_LESSONS_DB` / `_LIBRARY_USER_DB` | optional per-store overrides | — (`_ANALYTICS_DB` is set, to the same parameter) |
+| `TENTACLE_COMMUNITY_DB` / `TENTACLE_ANALYTICS_DB` / `TENTACLE_STUDENT_DB` / `TENTACLE_LESSONS_DB` / `TENTACLE_LIBRARY_USER_DB` | optional per-store overrides | — (`TENTACLE_ANALYTICS_DB` is set, to the same parameter) |
 | `TENTACLE_CORS_ORIGINS` | allowed app origins (`capacitor://localhost`, `https://localhost`) | ecs.yaml param |
 | `TENTACLE_FIREBASE_PROJECT_ID` | Firebase token audience (empty ⇒ classic auth) | ecs.yaml param |
 | `TENTACLE_ANALYZE_MAX_PER_HOUR` | per-IP budget for the CPU-heavy `/analyze` (default 60) | ecs.yaml |
+| `TENTACLE_ANALYZE_WORKERS` | how many `/analyze` runs may execute at once — the size of the pool those routes run on. `0` (the code default) sizes it from the cgroup CPU quota, which nothing here has confirmed Fargate exposes; the stack sets it explicitly, matched to the task's `Cpu` | ecs.yaml (`2`) |
+| `TENTACLE_LESSONS_ENABLED` / `TENTACLE_LESSONS_ALLOWLIST` | the Lessons cost gate (`LESSONS_SETUP.md`): the feature spends paid transcription and summary calls, so it is off for everyone until `TENTACLE_LESSONS_ENABLED` is truthy, or per account for the user ids in the allowlist | ecs.yaml params `LessonsEnabled` / `LessonsAllowlist` |
+| `TENTACLE_FEED_ENABLED` / `TENTACLE_FEED_ALLOWLIST` | the same gate for the community feed, which is deferred — off for everyone unless enabled globally or per allowlisted account | — (not set: the feed stays closed) |
+| `TENTACLE_SMTP_HOST` + `TENTACLE_SMTP_PORT` / `TENTACLE_SMTP_USER` / `TENTACLE_SMTP_PASSWORD` / `TENTACLE_SMTP_FROM` / `TENTACLE_SMTP_STARTTLS` / `TENTACLE_SMTP_SSL` | the relay that delivers sign-up verification codes. Without `TENTACLE_SMTP_HOST` nothing is ever sent: a classic (email + password) sign-up answers `email_verification_required` and can never finish. Port defaults `587`, STARTTLS on, SSL off; `_FROM` falls back to `_USER` | **not wired** — an open decision in `PENDING_DEPLOYS.md` (which relay, or fail closed) |
 | `GLADIA_API_KEY` / `GEMINI_API_KEY` | the lesson transcriber and summariser (see `LESSONS_SETUP.md`) | SSM `/tentacle/gladia-api-key`, `/tentacle/gemini-api-key` |
+| `ANTHROPIC_API_KEY` | the alternative summariser; with both keys present Gemini is primary and Claude the fallback (`TENTACLE_LESSON_SUMMARIZER` below forces one) | **not wired** — see below |
 | `TENTACLE_MODERATION_TOKEN` | opens the abuse-report queue (`GET/PATCH /community/reports`); empty ⇒ 404 | **not wired** — see below |
 | `TENTACLE_FIREBASE_SERVICE_ACCOUNT` | service-account key JSON; lets account deletion erase the Firebase identity | **not wired** — see below |
 | `TENTACLE_FIREBASE_SERVICE_ACCOUNT_FILE` | …or a path to read that JSON from | — |
-| `TENTACLE_APNS_KEY` + `_KEY_ID` / `_TEAM_ID` / `_TOPIC` | push delivery to a closed app (§ Push notifications); any missing ⇒ silent no-op | **not wired** — see below |
+| `TENTACLE_APNS_KEY` (or `TENTACLE_APNS_KEY_FILE`) + `TENTACLE_APNS_KEY_ID` / `TENTACLE_APNS_TEAM_ID` / `TENTACLE_APNS_TOPIC` | push delivery to a closed app (§ Push notifications); any missing ⇒ silent no-op. `TENTACLE_APNS_ENV=sandbox` targets Apple's sandbox gateway for a development build | **not wired** — see below |
 | `TENTACLE_DISABLE_DOCS` | set ⇒ no `/docs`, `/redoc`, `/openapi.json` (they publish the whole route map). Unset in local dev | ecs.yaml |
 | `TUNNEL_TOKEN` | Cloudflare tunnel credential (cloudflared sidecar) | SSM `/tentacle/cloudflared-token` |
 
@@ -134,18 +139,21 @@ reaches the container only through a `Secrets:` entry on the `api` container in
 `infra/aws/ecs.yaml` *and* that parameter's ARN in the ExecutionRole's
 `read-tentacle-secrets` policy in the same file — then a stack update and an image
 roll. Writing the parameter alone changes nothing: the server keeps seeing the variable
-unset, and each of the three above fails quietly in that state (the report queue answers
-404, deletion logs "identity left behind", push sends nothing). The rows that name an
+unset, and each row marked that way fails quietly in that state (the report queue
+answers 404, deletion logs "identity left behind", push sends nothing, a sign-up's code
+is never sent, the summariser never falls back to Claude). The rows that name an
 SSM path are the ones ecs.yaml already reads; a test holds the two in agreement, so a
 row cannot claim a path the stack does not inject.
 
 ### Everything else the server reads
 
-The table above is what a deployment *must* decide. The server reads 73 environment
-variables in total, and the rest are limits and tuning knobs that ship with working
-defaults — none of them need setting to run. They are listed here because an operator
-tuning a limit, or debugging why a request was refused, otherwise has to grep the source
-to discover the knob exists. Defaults are the values in code today.
+The table above is what a deployment *must* decide. Everything else the server reads is
+a limit or a tuning knob that ships with a working default — none of it needs setting to
+run. It is listed here because an operator tuning a limit, or debugging why a request was
+refused, otherwise has to grep the source to discover the knob exists. Defaults are the
+values in code today: `tests/test_docs.py` derives every variable name and literal
+default from `app/` and holds the two tables to them, so a knob cannot be added, renamed
+or re-defaulted without this page moving with it.
 
 | Var | Purpose | Default |
 |-----|---------|---------|
@@ -153,19 +161,22 @@ to discover the knob exists. Defaults are the values in code today.
 | `TENTACLE_MAX_BODY_MB` | global request-body ceiling (`BodyLimitMiddleware`) | `100` |
 | `TENTACLE_MAX_AUDIO_MB` | per-recording ceiling for `/analyze` uploads | `30` |
 | `TENTACLE_MAX_SCORE_MB` | ceiling for an uploaded MusicXML/`.mxl` score | `5` |
+| `TENTACLE_MAX_SCORE_UNZIP_RATIO` | how many times its compressed size an `.mxl` may inflate to before it is refused as a zip bomb | `4` |
+| `TENTACLE_MAX_SCORE_NOTES` | notes a parsed score may hold before it is refused | `60000` |
 | `TENTACLE_ANALYZE_TIMEOUT_S` | wall-clock cap on one `/analyze` run | `90` |
 | `TENTACLE_MAX_DECODE_SECONDS` | longest audio the decoder will accept, in seconds | `600` |
 | `TENTACLE_FFMPEG_DECODE_TIMEOUT_S` | wall-clock cap on one ffmpeg decode | `60` |
-| `TENTACLE_PITCH_ENGINE` | force a pitch detector (`swiftf0`, `crepe`); unset ⇒ pYIN | — |
+| `TENTACLE_PITCH_ENGINE` | the pitch detector `/analyze` grades with: `yin` (the default), `swiftf0` (SwiftF0 if its package is installed, else YIN with a warning) or `auto` (the same, silently). Anything else falls back to `yin` — there is no other engine; pYIN and CREPE were dropped and survive only as bench baselines | `yin` |
 | `TENTACLE_ANALYTICS_MAX_PER_HOUR` | per-IP budget for `/analytics/events` | `600` |
 | `TENTACLE_ANALYTICS_BODY_BYTES` | ingress ceiling for the unauthenticated `/analytics/events` body. Its batch cap and per-IP budget both run *after* the body is parsed, so this is what actually bounds the work | 1 MB |
 | `TENTACLE_IDEMPOTENCY_MAX_BYTES` | ceiling on the total response bytes the idempotency cache holds. The entry-count cap is not a memory bound: 10,000 × 1 MiB is a 10 GiB ceiling on a 2 GB task | 64 MB |
 | `TENTACLE_ANALYTICS_ADMIN_TOKEN` | opens the analytics read endpoints; empty ⇒ they stay shut | — |
 | `TENTACLE_RL_MAX_KEYS` | size at which the in-memory rate-limit table sweeps expired keys | `10000` |
-| `TENTACLE_LOGIN_MAX_FAILS` | failed sign-ins tolerated per account within the window | `10` |
+| `TENTACLE_LOGIN_MAX_FAILS` | failed sign-ins tolerated per (account, source IP) pair within the window | `8` |
 | `TENTACLE_LOGIN_MAX_FAILS_IP` | failed sign-ins tolerated per source IP within the window | `40` |
+| `TENTACLE_LOGIN_MAX_FAILS_ACCOUNT` | failed sign-ins tolerated per account across all sources within the window | `60` |
 | `TENTACLE_LOGIN_WINDOW_S` | the window those two counts apply over, in seconds | `900` |
-| `TENTACLE_REGISTER_MAX` / `_WINDOW_S` | sign-ups tolerated per IP, and the window | `10` / `3600` |
+| `TENTACLE_REGISTER_MAX` / `TENTACLE_REGISTER_WINDOW_S` | sign-ups tolerated per IP, and the window | `20` / `3600` |
 | `TENTACLE_EMAIL_CODE_TTL_MIN` | how long a verification code stays valid, in minutes | `15` |
 | `TENTACLE_EMAIL_CODE_MAX_ATTEMPTS` | wrong-code guesses before the code is burned | `5` |
 | `TENTACLE_PASSWORD_MIN_LENGTH` | NIST 800-63B memorized-secret minimum | `10` |
@@ -180,19 +191,27 @@ to discover the knob exists. Defaults are the values in code today.
 | `TENTACLE_MAX_MARK_TOTAL_BYTES` | ceiling on one account's annotations in total | 100 MB |
 | `TENTACLE_MAX_SCAN_BYTES` | ceiling on one uploaded scan | 100 MB |
 | `TENTACLE_MAX_SCAN_TOTAL_BYTES` | ceiling on one account's scans in total | 2 GB |
+| `TENTACLE_MAX_SCAN_CONCURRENT` / `TENTACLE_SCAN_QUEUE_WAIT_S` | scan uploads processed at once, and how long an excess upload waits for a slot before it is refused | `3` / `20` |
+| `TENTACLE_GZIP_LEVEL` | zlib level for response compression | `6` |
 | `TENTACLE_SCAN_PREFIX` | key prefix for scans in `TENTACLE_SCAN_BUCKET` | `user-scans` |
 | `AWS_REGION` | region for the S3 scan store | `us-east-1` |
 | `TENTACLE_LIBRARY_DB` | path to the local library catalog database (the image sets it to `/srv/tentacle/seed_catalog.db` — outside `/app`, because the api container runs as a non-root user that owns nothing in the source tree and SQLite writes the catalog's WAL sidecars beside it) | Dockerfile |
 | `TENTACLE_PDMX_ROOT` / `TENTACLE_THESESSION_ROOT` | local corpus roots for those two providers | — |
+| `TENTACLE_LIB_<SOURCE>_ROOT` | root of a folder-backed library source (`TENTACLE_LIB_FIRSTSONGS_ROOT`, …); unset ⇒ `_library/<source>` | — |
 | `TENTACLE_SCORES_CDN` | CDN origin to serve score files from | — |
-| `TENTACLE_LIBRARY_MAX_PER_HOUR` / `_BURST_PER_MIN` | budget for unauthenticated library reads | see `app/ratelimit.py` |
-| `TENTACLE_LIBRARY_MAX_NOTES` | cap on notes returned by a timeline request | see `app/library` |
+| `TENTACLE_LIBRARY_MAX_PER_HOUR` / `TENTACLE_LIBRARY_BURST_PER_MIN` | budget for unauthenticated library reads | `1800` / `240` |
+| `TENTACLE_LIBRARY_MAX_NOTES` | cap on notes the curator and the CDN uploader keep per score | `10000` |
 | `TENTACLE_LESSON_POLL_TIMEOUT_S` | how long a transcription job is polled before giving up | `600` |
 | `TENTACLE_LESSON_STALE_MIN` | minutes after which an unfinished lesson job is considered dead | `60` |
-| `TENTACLE_MAX_LESSON_MB` / `_CONCURRENT` | per-lesson upload ceiling / concurrent lesson slots | see `app/lessons` |
-| `TENTACLE_LESSON_DAILY_MAX` / `_MONTHLY_MINUTES` | per-account lesson cost gates | see `app/lessons` |
+| `TENTACLE_MAX_LESSON_MB` / `TENTACLE_MAX_LESSON_CONCURRENT` | per-lesson upload ceiling / concurrent lesson slots | `80` / `3` |
+| `TENTACLE_LESSON_DAILY_MAX` / `TENTACLE_LESSON_MONTHLY_MINUTES` | per-account lesson cost gates | `12` / `600` |
+| `TENTACLE_LESSON_TRANSCRIBER` | the speech-to-text provider; `gladia` is the only one, any other value refuses every lesson | `gladia` |
+| `TENTACLE_LESSON_SUMMARIZER` | force `gemini` or `claude`; unset ⇒ whichever has a key, Gemini first | — |
+| `TENTACLE_LESSON_MODEL` / `TENTACLE_LESSON_MODEL_GEMINI` / `TENTACLE_LESSON_MODEL_CLAUDE` | the summary model — one id for whichever provider it names, or one per provider; unset ⇒ `gemini-flash-latest` / `claude-sonnet-5` | — |
 | `GOOGLE_API_KEY` | accepted as an alias for `GEMINI_API_KEY` by the summarizer | — |
 | `TENTACLE_STUDENT_ENGINES` | which student-model engines to run, comma-separated | `baseline` |
+| `TENTACLE_STUDENT_BURST_PER_MIN` / `TENTACLE_STUDENT_SESSIONS_PER_HOUR` | per-account brake on practice-session ingest, which recomputes the whole skill model; `0` disables a window | `120` / `600` |
+| `TENTACLE_STUDENT_REC_BURST_PER_MIN` / `TENTACLE_STUDENT_RECS_PER_HOUR` | the same brake on recommendation status changes, which run the same recompute | `30` / `300` |
 | `TENTACLE_GOOGLE_CLIENT_IDS` | accepted audiences for Google Sign-In tokens | — |
 | `TENTACLE_EMAIL_DEV_ECHO` | dev only — returns the verification code in the API response. **Never set in production** | off |
 

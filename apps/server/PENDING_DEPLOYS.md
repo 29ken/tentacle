@@ -89,6 +89,13 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **DEPLOY.md's environment tables name every variable the server reads, with the
+      defaults the code has — NO DEPLOY NEEDED.** Prose: the SMTP relay (without which a
+      classic sign-up never completes), the Lessons and feed cost gates, `ANTHROPIC_API_KEY`
+      and `TENTACLE_ANALYZE_WORKERS` were absent from the must-decide table; the sign-in
+      and sign-up brakes and `TENTACLE_PITCH_ENGINE` carried defaults the code does not
+      have. `tests/test_docs.py` now derives the names and literal defaults from `app/`.
+      **Verify:** nothing to run.
 - [x] **Advisory ignores carry an `until` date and pip gets stale detection — NO DEPLOY
       NEEDED.** CI plumbing: `infra/ci/audit-ignore.json` entries are `{reason, until}`
       and the gate fails once the date has passed; pip-audit now runs without

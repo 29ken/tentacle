@@ -342,6 +342,80 @@ def test_deploy_md_only_claims_an_ssm_path_the_task_definition_reads():
             )
 
 
+_ENV_NAME = r"(?:TENTACLE_[A-Z0-9_]+|[A-Z]+_API_KEY|DATABASE_URL|AWS_REGION)"
+
+
+def _env_reads() -> dict[str, str | None]:
+    """Every environment variable app/ reads, with its literal default when the read
+    spells one — ``os.environ.get("NAME", "8")`` gives ``"8"``, a computed default such
+    as ``str(64 << 20)`` gives None, so does a bare read. Derived from the source rather
+    than from a list here, because a list here would be the same claim DEPLOY.md makes
+    and drift the same way."""
+    reads: dict[str, str | None] = {}
+    for src in sorted((ROOT / "apps/server/app").rglob("*.py")):
+        if "test" in src.name:
+            continue
+        text = src.read_text(encoding="utf-8")
+        for name in re.findall(rf'"({_ENV_NAME})"', text):
+            reads.setdefault(name, None)
+        for name, default in re.findall(
+            rf'os\.environ\.get\(\s*"({_ENV_NAME})",\s*"([^"]+)"\s*\)', text
+        ):
+            reads[name] = default
+    return reads
+
+
+def _tuning_table_defaults(doc: str) -> dict[str, str]:
+    """Variable → the Default cell of its row in DEPLOY.md's second environment table.
+    A row may name several variables (``A / B``) and give their defaults in the same
+    order (``20 / 3600``); the cell is kept whole and the test asks whether the literal
+    appears in it, which is the honest check for a cell like ``2 GB``."""
+    section = doc.split("### Everything else the server reads", 1)[1].split("\n## ", 1)[0]
+    out: dict[str, str] = {}
+    for line in section.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) == 3 and cells[0].startswith("`"):
+            for var in re.findall(r"`([A-Z][A-Z0-9_]+)`", cells[0]):
+                out[var] = cells[2]
+    return out
+
+
+def test_deploy_md_names_every_variable_the_server_reads_with_the_default_the_code_has():
+    """The environment section calls itself what a deployment must decide plus every knob
+    the server reads. It was neither: the SMTP relay without which a classic sign-up can
+    never finish, the Lessons and feed cost gates, the Claude key and the analysis pool
+    size were absent, and three defaults were wrong — sign-in lockout at 10 where the
+    code says 8, sign-ups at 10 where the code says 20, and a pitch engine offered as
+    `crepe`/pYIN two dropped engines after the code mapped every unknown value to YIN. An
+    operator standing up a second environment from this page, its stated purpose, got
+    sign-ups that never completed and a detector setting that silently did nothing.
+    Every name app/ reads must appear in full — no `_SUFFIX` shorthand, which is what let
+    a row look complete while naming nothing greppable — and where the read spells a
+    literal default, the tuning table's Default cell must carry that literal."""
+    doc = read("apps/server/DEPLOY.md")
+    reads = _env_reads()
+    assert len(reads) > 80, "the env-read scan found too few names — its regex broke"
+    # Folder-backed library sources are read through one templated name.
+    documented = set(re.findall(r"`([A-Z][A-Z0-9_]+)`", doc))
+    missing = sorted(
+        name for name in reads
+        if name not in documented and not name.startswith("TENTACLE_LIB_")
+    )
+    assert not missing, (
+        f"app/ reads {missing} but DEPLOY.md never names them — add a row to the "
+        f"must-decide table if a deployment has to choose, else to the tuning table"
+    )
+    defaults = _tuning_table_defaults(doc)
+    wrong = []
+    for name, default in reads.items():
+        if not default or name not in defaults:
+            continue
+        cell = defaults[name]
+        if not re.search(rf"(?<![0-9A-Za-z.]){re.escape(default)}(?![0-9A-Za-z.])", cell):
+            wrong.append(f"{name}: code default {default!r}, DEPLOY.md says {cell!r}")
+    assert not wrong, "\n".join(wrong)
+
+
 def test_the_cut_over_runbook_never_puts_the_app_password_in_statement_text():
     """Step 2 used to be `CREATE ROLE tentacle_app LOGIN PASSWORD '$APP_PW'`. Postgres
     logs the full text of any statement that errors, db.yaml exports that log to
