@@ -89,6 +89,13 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **DEPLOY.md no longer says the moderation token, the Firebase service account or
+      the APNs key are wired from SSM — NO DEPLOY NEEDED, but it changes what you do
+      when you set one.** None of the three has a `Secrets:` entry in `ecs.yaml`; the
+      runbook now says so and spells out the wiring (Secrets entry + ARN in
+      `read-tentacle-secrets` + stack update + roll). Writing the parameter alone still
+      changes nothing. **Verify:** `grep -c 'Name: TENTACLE_MODERATION_TOKEN'
+      infra/aws/ecs.yaml` is 0 until someone wires it.
 - [x] **Credential ignore rules cover `.env.production`, the GCP-console key name,
       `credentials.json` and `.envrc` — NO DEPLOY NEEDED, but `.dockerignore` moves.**
       The root `.gitignore`'s `!.env.production` was unanchored and re-admitted

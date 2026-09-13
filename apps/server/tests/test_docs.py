@@ -238,6 +238,45 @@ def test_readme_names_the_server_prerequisites_that_are_not_optional():
     assert "ffmpeg" in readme, "README never names ffmpeg, which the decode path requires"
 
 
+def _env_table_rows(doc: str) -> list[tuple[str, str]]:
+    """(vars cell, where-set cell) for every row of DEPLOY.md's first environment table
+    — the one headed "Where set", which is the column that makes a claim about the stack."""
+    section = doc.split("## Environment", 1)[1].split("\n## ", 1)[0]
+    rows = []
+    for line in section.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) == 3 and cells[0].startswith("`"):
+            rows.append((cells[0], cells[2]))
+    return rows
+
+
+def test_deploy_md_only_claims_an_ssm_path_the_task_definition_reads():
+    """The table's "Where set" column named an SSM path for the moderation token and the
+    Firebase service account in exactly the form it uses for DATABASE_URL, which the
+    stack does inject. Neither was in ecs.yaml's Secrets. An operator following the
+    Firebase section wrote the key to SSM, rolled the image, and deletion kept logging
+    the identity it left behind — the runbook read as done. A variable reaches the
+    container only through a Secrets entry, so every row that names a path must have one."""
+    ecs = read("infra/aws/ecs.yaml")
+    rows = _env_table_rows(read("apps/server/DEPLOY.md"))
+    assert rows, "DEPLOY.md's environment table moved — update _env_table_rows"
+    claimed = [(v, w) for v, w in rows if "SSM" in w]
+    assert claimed, "no row claims an SSM path any more — update this test"
+    for vars_cell, where in claimed:
+        for path in re.findall(r"`(/tentacle/[a-z0-9-]+)`", where):
+            assert f"parameter{path}'" in ecs or f"Default: {path}" in ecs, (
+                f"DEPLOY.md says a variable is set from SSM {path}, but ecs.yaml never "
+                f"reads that parameter — mark the row 'not wired' or add the Secrets entry "
+                f"and the ARN to read-tentacle-secrets"
+            )
+        for var in re.findall(r"`([A-Z][A-Z0-9_]+)`", vars_cell):
+            assert f"- Name: {var}\n" in ecs, (
+                f"DEPLOY.md's environment table says {var} is injected from SSM, but the "
+                f"task definition in ecs.yaml has no `Name: {var}` entry — the container "
+                f"never sees it, however carefully the parameter was written"
+            )
+
+
 # ── Credential material ───────────────────────────────────────────────────────
 
 # One representative name per shape a runbook can put on disk. Both DEPLOY.md steps hand

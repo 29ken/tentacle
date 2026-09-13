@@ -88,13 +88,25 @@ corrupt. `no such module: fts5` in that error means the interpreter, not the fil
 | `TENTACLE_CORS_ORIGINS` | allowed app origins (`capacitor://localhost`, `https://localhost`) | ecs.yaml param |
 | `TENTACLE_FIREBASE_PROJECT_ID` | Firebase token audience (empty ⇒ classic auth) | ecs.yaml param |
 | `TENTACLE_ANALYZE_MAX_PER_HOUR` | per-IP budget for the CPU-heavy `/analyze` (default 60) | ecs.yaml |
-| `TENTACLE_MODERATION_TOKEN` | opens the abuse-report queue (`GET/PATCH /community/reports`); empty ⇒ 404 | SSM `/tentacle/moderation-token` |
-| `TENTACLE_FIREBASE_SERVICE_ACCOUNT` | service-account key JSON; lets account deletion erase the Firebase identity | SSM `/tentacle/firebase-service-account` |
+| `GLADIA_API_KEY` / `GEMINI_API_KEY` | the lesson transcriber and summariser (see `LESSONS_SETUP.md`) | SSM `/tentacle/gladia-api-key`, `/tentacle/gemini-api-key` |
+| `TENTACLE_MODERATION_TOKEN` | opens the abuse-report queue (`GET/PATCH /community/reports`); empty ⇒ 404 | **not wired** — see below |
+| `TENTACLE_FIREBASE_SERVICE_ACCOUNT` | service-account key JSON; lets account deletion erase the Firebase identity | **not wired** — see below |
 | `TENTACLE_FIREBASE_SERVICE_ACCOUNT_FILE` | …or a path to read that JSON from | — |
+| `TENTACLE_APNS_KEY` + `_KEY_ID` / `_TEAM_ID` / `_TOPIC` | push delivery to a closed app (§ Push notifications); any missing ⇒ silent no-op | **not wired** — see below |
 | `TENTACLE_DISABLE_DOCS` | set ⇒ no `/docs`, `/redoc`, `/openapi.json` (they publish the whole route map). Unset in local dev | ecs.yaml |
 | `TUNNEL_TOKEN` | Cloudflare tunnel credential (cloudflared sidecar) | SSM `/tentacle/cloudflared-token` |
 
 Secrets live in **SSM Parameter Store** (SecureString), never in git.
+
+**"Not wired" means the task definition does not read it yet.** A SecureString in SSM
+reaches the container only through a `Secrets:` entry on the `api` container in
+`infra/aws/ecs.yaml` *and* that parameter's ARN in the ExecutionRole's
+`read-tentacle-secrets` policy in the same file — then a stack update and an image
+roll. Writing the parameter alone changes nothing: the server keeps seeing the variable
+unset, and each of the three above fails quietly in that state (the report queue answers
+404, deletion logs "identity left behind", push sends nothing). The rows that name an
+SSM path are the ones ecs.yaml already reads; a test holds the two in agreement, so a
+row cannot claim a path the stack does not inject.
 
 ### Everything else the server reads
 
@@ -166,7 +178,12 @@ makes the call, and both are already in `requirements.txt`.
 Firebase console → Project settings → **Service accounts** → Generate new private
 key, then give that service account the **Firebase Authentication Admin** role in
 the Google Cloud IAM console (`firebaseauth.users.delete` is the permission that
-matters). Put the JSON in SSM as a SecureString — and nowhere else. That role can
+matters). Put the JSON in SSM as a SecureString — and nowhere else — then wire it: a
+`Secrets:` entry for `TENTACLE_FIREBASE_SERVICE_ACCOUNT` on the `api` container in
+`infra/aws/ecs.yaml` plus the parameter's ARN in `read-tentacle-secrets`, a stack
+update, an image roll (the parameter must exist before the update, or the new task
+fails at start with the old one already draining). Until that is done the deletion
+warning keeps appearing however carefully the parameter was written. That role can
 list and delete **every** user of the Firebase project, so the downloaded
 `*-adminsdk-*.json` is the single most dangerous file in this system; the same
 "keep it outside the checkout" rule as the APNs key applies, and for the same
@@ -190,7 +207,11 @@ screen. With any of them missing, `app/community/push.py` reports
 | `TENTACLE_APNS_TOPIC` | the app's bundle id (APNs calls this the "topic") |
 | `TENTACLE_APNS_ENV` | `production` (default) or `sandbox` |
 
-The key is a secret → SSM SecureString, like the others. Prefer `TENTACLE_APNS_KEY`
+The key is a secret → SSM SecureString, like the others — and, like the Firebase
+service account above, **none of these variables is on the task yet**: each needs a
+`Secrets:` (or, for the non-secret id/team/topic, `Environment:`) entry in
+`infra/aws/ecs.yaml`, the ARN in `read-tentacle-secrets`, a stack update and a roll.
+`is_configured()` stays false until the container can see all of them. Prefer `TENTACLE_APNS_KEY`
 (the PEM text) over `TENTACLE_APNS_KEY_FILE`: a path means the `.p8` is sitting in a
 filesystem somewhere, and the tempting place to put it while testing is the working
 tree. **Never leave a credential inside the repo**, even briefly. The root
