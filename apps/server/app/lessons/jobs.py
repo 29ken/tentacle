@@ -53,6 +53,17 @@ _UPDATABLE = {
     "audio_seconds",
 }
 
+# Boot reconciliation (reclaim_orphans) runs on a thread — main.lifespan starts it
+# and does not wait, so a DB that is cold or unreachable delays the reconcile and
+# not the socket bind. That costs the ordering the inline version had for free:
+# reclaim marks EVERY queued/running row as interrupted, on the reasoning that
+# nothing can still be running because nothing is, and a job created while the
+# reconcile is still deciding would be swept up with the dead ones and its owner
+# told the server restarted. So create() waits for a reconcile in progress before
+# it inserts. Held only around the row update, never around the provider sweep,
+# and free when no reconcile is running (tests create jobs without ever booting).
+_reconcile = threading.Lock()
+
 
 
 def _utcnow_iso() -> str:
@@ -122,6 +133,8 @@ def purge_expired_results(conn) -> int:
 
 def create(user_id: int | None = None) -> Job:
     job = Job(id=uuid.uuid4().hex, user_id=user_id, created_at=_utcnow_iso())
+    with _reconcile:  # never insert under a boot reconcile — see _reconcile
+        pass
     conn = ldb.connect()
     try:
         conn.execute(
@@ -323,27 +336,28 @@ def reclaim_orphans() -> int:
     """
     if not ldb.configured():
         return 0
-    conn = ldb.connect()
-    try:
-        rows = conn.execute(
-            "UPDATE lesson_jobs SET status = ?, error = ?, error_kind = ?, updated_at = ? "
-            "WHERE status IN (?, ?) RETURNING id",
-            (
-                ERROR,
-                "the server restarted while this lesson was processing — please try again",
-                "interrupted",
-                _utcnow_iso(),
-                QUEUED,
-                RUNNING,
-            ),
-        ).fetchall()
-        # Old result blobs are whole transcripts; the row stays (it's the cost
-        # record), the payload doesn't need to. Also enforced per new job — see
-        # purge_expired_results — because boot is far too rare on its own.
-        purge_expired_results(conn)
-        conn.commit()
-    finally:
-        conn.close()
+    with _reconcile:
+        conn = ldb.connect()
+        try:
+            rows = conn.execute(
+                "UPDATE lesson_jobs SET status = ?, error = ?, error_kind = ?, updated_at = ? "
+                "WHERE status IN (?, ?) RETURNING id",
+                (
+                    ERROR,
+                    "the server restarted while this lesson was processing — please try again",
+                    "interrupted",
+                    _utcnow_iso(),
+                    QUEUED,
+                    RUNNING,
+                ),
+            ).fetchall()
+            # Old result blobs are whole transcripts; the row stays (it's the cost
+            # record), the payload doesn't need to. Also enforced per new job — see
+            # purge_expired_results — because boot is far too rare on its own.
+            purge_expired_results(conn)
+            conn.commit()
+        finally:
+            conn.close()
     # Whatever those interrupted jobs left at the provider is in the ledger; go back
     # for it now. Not everything in it, though: on a rolling deploy the task being
     # replaced may still be mid-poll, and the sweep's age cut is what keeps that
