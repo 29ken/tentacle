@@ -89,6 +89,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Upload parse memo evicted per path — IMAGE (branch `karaoke`, + the `library`
+      call-site swap).** Serving an uploaded score dropped EVERY parsed-score memo, so one
+      pupil's upload sent the class's warm Bach back through music21 under the global lock;
+      now only the temp path's entries go. No stack, no migration. **Verify:** two quick
+      `GET /v1/scores/twinkle/notes`, a `POST /v1/score/notes` upload between them — the
+      second GET is as fast as the first (no `converter.parse` in the log for twinkle).
 - [ ] **Analysis budget counts in-flight uploads — IMAGE (branch `karaoke`).** The check ran
       before the body and the record after it, so N simultaneous POSTs from one address
       all passed; the middleware now adds its own admitted-and-unfinished count. No stack,

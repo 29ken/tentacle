@@ -16,7 +16,8 @@ import math
 import os
 import re
 import threading
-from functools import lru_cache
+from collections import OrderedDict
+from functools import update_wrapper
 
 from music21 import (
     articulations,
@@ -53,7 +54,62 @@ MAX_SCORE_BEATS = 10_000.0
 _M21_LOCK = threading.Lock()
 
 
-@lru_cache(maxsize=24)
+class _PathMemo:
+    """An LRU memo over a function whose first argument is a score path, with
+    eviction PER PATH — the one thing functools.lru_cache cannot do.
+
+    The memos below pay off for library and built-in scores, which a class of thirty
+    asks for again within seconds; an UPLOADED score lands at a unique temp path that
+    is never asked for again, and its parse (tens of MB of music21 objects) has to be
+    let go when the request ends. With lru_cache the only way to let one entry go was
+    cache_clear(), which dropped every entry — so one pupil's "Get full report" on an
+    imported piece sent the other twenty-nine back through converter.parse under the
+    global lock, on every upload, for the whole lesson. `forget(path)` drops just the
+    temp path's entries and leaves the warm class alone.
+    """
+
+    def __init__(self, fn, maxsize: int) -> None:
+        self._fn = fn
+        self._max = maxsize
+        self._data: OrderedDict[tuple, object] = OrderedDict()
+        self._lock = threading.Lock()
+        update_wrapper(self, fn)
+
+    def __call__(self, *args):
+        with self._lock:
+            if args in self._data:
+                self._data.move_to_end(args)
+                return self._data[args]
+        # Computed outside the memo's lock: the callers serialise music21 themselves
+        # (_M21_LOCK), and holding this lock across a parse would block warm hits on
+        # OTHER scores behind a cold one.
+        value = self._fn(*args)
+        with self._lock:
+            self._data[args] = value
+            self._data.move_to_end(args)
+            while len(self._data) > self._max:
+                self._data.popitem(last=False)
+        return value
+
+    def forget(self, path: str) -> None:
+        with self._lock:
+            for key in [k for k in self._data if k[0] == path]:
+                del self._data[key]
+
+    def cache_clear(self) -> None:
+        with self._lock:
+            self._data.clear()
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._data)
+
+
+def _path_memo(maxsize: int):
+    return lambda fn: _PathMemo(fn, maxsize)
+
+
+@_path_memo(maxsize=24)
 def _parsed(path: str, _mtime: float):
     # `format` is pinned, not inferred: left to itself music21 picks the parser from
     # the file extension, and an uploaded score's extension is the client's own
@@ -144,7 +200,7 @@ def _select_solo_part(score):
     return _select_part(score, None)
 
 
-@lru_cache(maxsize=48)
+@_path_memo(maxsize=48)
 def _list_parts_cached(musicxml_path: str, _file_mtime: float) -> tuple[tuple[int, str], ...]:
     with _M21_LOCK:
         score = _parsed(musicxml_path, _file_mtime)
@@ -197,7 +253,7 @@ def parse_score(
     return [dataclasses.replace(n) for n in cached]
 
 
-@lru_cache(maxsize=48)
+@_path_memo(maxsize=48)
 def _parse_score_cached(
     musicxml_path: str,
     _file_mtime: float,
@@ -762,7 +818,7 @@ def get_tempo_bpm(musicxml_path: str, default_bpm: float = 120.0) -> float:
     return found if found is not None else default_bpm
 
 
-@lru_cache(maxsize=64)
+@_path_memo(maxsize=64)
 def _tempo_cached(musicxml_path: str, file_mtime: float) -> float | None:
     with _M21_LOCK:
         score = _parsed(musicxml_path, file_mtime)
@@ -793,7 +849,7 @@ def get_tempo_map(musicxml_path: str) -> list[list[float]]:
     return [list(pair) for pair in _tempo_map_cached(path, _mtime(path))]
 
 
-@lru_cache(maxsize=64)
+@_path_memo(maxsize=64)
 def _tempo_map_cached(
     musicxml_path: str, file_mtime: float
 ) -> tuple[tuple[float, float], ...]:
@@ -854,7 +910,7 @@ def get_title(musicxml_path: str) -> str | None:
     return _title_cached(path, _mtime(path))
 
 
-@lru_cache(maxsize=64)
+@_path_memo(maxsize=64)
 def _title_cached(musicxml_path: str, file_mtime: float) -> str | None:
     with _M21_LOCK:
         score = _parsed(musicxml_path, file_mtime)
@@ -880,7 +936,7 @@ def get_meter(musicxml_path: str) -> tuple[float, float]:
     return _meter_cached(path, _mtime(path))
 
 
-@lru_cache(maxsize=64)
+@_path_memo(maxsize=64)
 def _meter_cached(musicxml_path: str, file_mtime: float) -> tuple[float, float]:
     with _M21_LOCK:
         return _get_meter_uncached(musicxml_path, file_mtime)
@@ -924,7 +980,7 @@ def get_repeat_segments(musicxml_path: str) -> list[list[float]]:
     return [list(span) for span in _repeat_segments_cached(path, _mtime(path))]
 
 
-@lru_cache(maxsize=64)
+@_path_memo(maxsize=64)
 def _repeat_segments_cached(
     musicxml_path: str, file_mtime: float
 ) -> tuple[tuple[float, float], ...]:
@@ -1100,23 +1156,38 @@ if __name__ == "__main__":
             )
 
 
-def clear_parsed_score_cache() -> None:
-    """Free the parsed-score memos (a music21 Score is tens of MB of Python objects).
+_SCORE_MEMOS = (
+    _parsed,
+    _list_parts_cached,
+    _parse_score_cached,
+    _tempo_cached,
+    _tempo_map_cached,
+    _title_cached,
+    _meter_cached,
+    _repeat_segments_cached,
+)
+
+
+def forget_parsed_score(path) -> None:
+    """Drop ONE score's memos (a music21 Score is tens of MB of Python objects).
 
     Same reasoning as audio_pipeline.clear_decoded_audio_cache: the caches exist so one
     request's stages share a single parse, and they pay off for LIBRARY/built-in scores,
     which are requested again. An UPLOADED score lands at a unique tempfile path that will
     never be asked for again — but the parse stayed pinned in `_parsed` (maxsize=24) long
-    after the temp file was deleted. Call this after serving an uploaded score.
+    after the temp file was deleted. Call this with the temp path after serving it.
+
+    Only that path. Evicting the whole memo instead (clear_parsed_score_cache) sent every
+    warm library score back through converter.parse the next time a class asked for it —
+    one re-parse plus a lock convoy of twenty-nine, on every upload during the lesson.
     """
-    for fn in (
-        _parsed,
-        _list_parts_cached,
-        _parse_score_cached,
-        _tempo_cached,
-        _tempo_map_cached,
-        _title_cached,
-        _meter_cached,
-        _repeat_segments_cached,
-    ):
+    path = str(path)
+    for fn in _SCORE_MEMOS:
+        fn.forget(path)
+
+
+def clear_parsed_score_cache() -> None:
+    """Free EVERY parsed-score memo. A test hook; a request that served one uploaded
+    score wants forget_parsed_score(path), which leaves the warm library alone."""
+    for fn in _SCORE_MEMOS:
         fn.cache_clear()
