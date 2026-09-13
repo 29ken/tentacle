@@ -38,7 +38,7 @@ import { FocusSetup } from "./FocusSetup.tsx";
 import { useStudioPrefs } from "../state/useStudioPrefs.ts";
 import { useDiagnostic } from "../state/useDiagnostic.ts";
 import { DiagnosticRunner } from "../onboarding/Diagnostic.tsx";
-import { LOCALES, useLocale, useT, type MsgKey } from "../i18n.ts";
+import { LOCALES, useLocale, useT, useTf, type MsgKey } from "../i18n.ts";
 import { LegalLinks } from "../ui/legalLinks.tsx";
 
 const MODES: { id: ThemeMode; key: MsgKey }[] = [
@@ -486,6 +486,7 @@ function ServerRow() {
  *  the copy below reads it). On success the server revokes this account's other
  *  sessions. */
 function ChangePassword({ token }: { token: string }) {
+  const tf = useTf();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [busy, setBusy] = useState(false);
@@ -535,7 +536,9 @@ function ChangePassword({ token }: { token: string }) {
       </label>
       {next.length > 0 && remaining > 0 && (
         <p className="hint-inline">
-          {remaining} more character{remaining === 1 ? "" : "s"} — random words get there fastest.
+          {/* One phrase, not a count + a spliced plural "s": the translator matches whole text nodes. */}
+          {remaining === 1 ? "1 more character" : tf("{n} more characters", { n: remaining })} — random words get there
+          fastest.
         </p>
       )}
       {error && <p className="form-error">{error}</p>}
