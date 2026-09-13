@@ -9,7 +9,7 @@
  * than asserted as constants, the same shape as csp.test.ts reading the policy out of
  * index.html: editing the file is what fails here, not restating it.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import capacitorConfig from "../capacitor.config.ts";
 
@@ -41,6 +41,42 @@ function removedPermissions(): Set<string> {
     /<uses-permission\s+android:name="android\.permission\.([A-Z_]+)"[^>]*tools:node="remove"/g,
   )) {
     out.add(m[1]);
+  }
+  return out;
+}
+
+type SemVer = [number, number, number];
+type Range = "major" | "minor";
+
+const semver = (v: string): SemVer => {
+  const [a, b, c] = v.split(".").map((n) => Number.parseInt(n, 10));
+  return [a, b || 0, c || 0];
+};
+const atLeast = (v: SemVer, floor: SemVer) =>
+  v[0] !== floor[0] ? v[0] > floor[0] : v[1] !== floor[1] ? v[1] > floor[1] : v[2] >= floor[2];
+
+/**
+ * The remote Swift packages every installed Capacitor plugin asks for, with the range each
+ * declares. Plugins are the packages in apps/app's dependencies that ship a Package.swift;
+ * `cap sync` lists exactly those in the generated CapApp-SPM manifest, which is why the
+ * plugin list and not that manifest (ignored, regenerated per machine) is read here.
+ */
+function pluginRequirements(): { identity: string; floor: SemVer; range: Range }[] {
+  const pkg = JSON.parse(read("../package.json")) as { dependencies: Record<string, string> };
+  const out: { identity: string; floor: SemVer; range: Range }[] = [];
+  for (const name of Object.keys(pkg.dependencies)) {
+    const manifest = new URL(`../../../node_modules/${name}/Package.swift`, import.meta.url);
+    if (!existsSync(manifest)) continue;
+    for (const m of readFileSync(manifest, "utf8").matchAll(
+      /\.package\(url:\s*"([^"]+)",\s*(?:\.upToNext(Major|Minor)\(from:\s*"([^"]+)"\)|from:\s*"([^"]+)"|exact:\s*"([^"]+)")/g,
+    )) {
+      const identity = m[1].split("/").pop()!.replace(/\.git$/, "").toLowerCase();
+      const version = m[3] ?? m[4] ?? m[5];
+      // A bare `from:` is SPM's up-to-next-major; `exact:` pins one version, which the
+      // same-major check plus the floor already expresses closely enough for a lockfile.
+      const range: Range = m[2] === "Minor" ? "minor" : "major";
+      out.push({ identity, floor: semver(version), range });
+    }
   }
   return out;
 }
@@ -113,6 +149,38 @@ describe("the Capacitor navigation allowlist", () => {
     expect(tokens).not.toContain("allow-popups-to-escape-sandbox");
     expect(tokens).not.toContain("allow-top-navigation");
     expect(tokens).not.toContain("allow-top-navigation-by-user-activation");
+  });
+});
+
+describe("the Swift package lockfile", () => {
+  it("pins every remote package the installed plugins pull, inside the range they ask for", () => {
+    // Package.resolved is tracked on purpose: it is the only record of which revision of
+    // Alamofire, the Google sign-in stack or the Facebook SDK a build linked, and the
+    // device-deploy script restores it around every `cap sync` so a machine's own
+    // re-resolution never leaks into a commit. That protection cuts both ways — when the
+    // plugin set moves and nobody re-commits the file, the pins stop satisfying the
+    // manifests, SPM discards them and re-resolves from floating ranges on every clone,
+    // and the "lockfile" records a build that no longer exists. Held here against the
+    // plugins actually installed, so a plugin bump that changes the resolution fails
+    // until the resolved file is committed with it.
+    const resolved = JSON.parse(
+      read("../ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"),
+    ) as { pins: { identity: string; state: { version?: string; revision: string } }[] };
+    const pinned = new Map(resolved.pins.map((p) => [p.identity, p.state]));
+    const requirements = pluginRequirements();
+    expect(requirements.length).toBeGreaterThan(0);
+    for (const { identity, floor, range } of requirements) {
+      const pin = pinned.get(identity);
+      expect(pin, `${identity} is required by a plugin but not pinned`).toBeDefined();
+      expect(pin!.version, `${identity} is pinned to a branch, not a version`).toBeDefined();
+      const v = semver(pin!.version!);
+      const want = floor.join(".");
+      expect(atLeast(v, floor), `${identity} ${pin!.version} is below ${want}`).toBe(true);
+      expect(v[0], `${identity} ${pin!.version} crosses the major of ${want}`).toBe(floor[0]);
+      if (range === "minor") {
+        expect(v[1], `${identity} ${pin!.version} crosses the minor of ${want}`).toBe(floor[1]);
+      }
+    }
   });
 });
 
