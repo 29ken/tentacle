@@ -25,6 +25,7 @@ import { tempoAdvice } from "./tempoCoach.ts";
 import { LivePlayView } from "./LivePlayView.tsx";
 import { PerformStage } from "./PerformStage.tsx";
 import { stagePresence } from "./stagePresence.ts";
+import { seededBpm } from "./tempoSeed.ts";
 import { TuneCheckOverlay } from "./TuneCheckOverlay.tsx";
 import { useTuneGate } from "./useTuneGate.ts";
 import { markScoreId } from "../library/layout/readerGeometry.ts";
@@ -668,8 +669,9 @@ export function PlayAlong({
           setTimeline(
             timelineFromNotes(title, tl.tempo_bpm, tl.notes, tl.beats_per_measure, tl.pickup_beats),
           );
-          // Seed the tempo control with the score's own marking.
-          setBpm(Math.round(tl.tempo_bpm));
+          // Seed the tempo control with the score's own marking — where nothing holds it
+          // already: an assignment's tempo was here first and must win (tempoSeed.ts).
+          setBpm((b) => seededBpm(b, tl.tempo_bpm));
         })
         .catch((e) => {
           if (cancelled) return;
@@ -678,7 +680,7 @@ export function PlayAlong({
           // accompaniment extras) rather than erroring out.
           if (suppliedTimeline && playPart == null) {
             setTimeline(suppliedTimeline);
-            setBpm(Math.round(suppliedTimeline.bpm));
+            setBpm((b) => seededBpm(b, suppliedTimeline.bpm));
           } else {
             setLoadError(e instanceof Error ? e.message : String(e));
           }
@@ -694,7 +696,7 @@ export function PlayAlong({
       setLoading(false);
       setLoadError(null);
       setTimeline(suppliedTimeline);
-      setBpm(Math.round(suppliedTimeline.bpm));
+      setBpm((b) => seededBpm(b, suppliedTimeline.bpm));
       return;
     }
     setTimeline(null);
