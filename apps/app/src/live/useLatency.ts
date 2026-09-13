@@ -131,3 +131,24 @@ export const useLatency = create<LatencyState>((set) => ({
     });
   },
 }));
+
+/**
+ * The input latency a run should grade with: the ACTIVE route's profile, resolved now.
+ *
+ * `syncRoute` used to run only where the settings bar mounts, and every piece with
+ * notation is played from the stage, which never mounts it. So a player who calibrated
+ * on the speaker (45 ms) and then paired AirPods (profile: 190 ms) opened a library
+ * piece and was graded with the speaker's number: every note window ~145 ms early,
+ * legato notes bleeding into the wrong window, a take on the click reading as
+ * "dragging". The run is the one place the route is guaranteed to be asked, so it asks
+ * here, at start, and grades with the answer. Detection failing (or off iOS, where it
+ * resolves null) keeps the active value rather than costing the run.
+ */
+export async function latencyForRun(): Promise<number> {
+  try {
+    await useLatency.getState().syncRoute();
+  } catch {
+    /* the active value stands */
+  }
+  return useLatency.getState().inputMs;
+}

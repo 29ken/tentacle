@@ -29,7 +29,7 @@ import {
   type AccompanimentHandle,
   type AccompanimentOptions,
 } from "./accompaniment.ts";
-import { useLatency } from "./useLatency.ts";
+import { latencyForRun, useLatency } from "./useLatency.ts";
 import {
   CARRYOVER_LAG_MS,
   MIN_RHYTHM_COVERAGE,
@@ -941,6 +941,13 @@ export function useLiveScore(): UseLiveScore {
         // The mic did not come up (denied, failed): a run that counts in over a dead mic
         // hears silence, grades every note missing and logs a 0 into history. Abort.
         if (!micLive) throw new Error("microphone did not start");
+
+        // The grading clock subtracts the mic's capture latency, and that number is
+        // PER ROUTE (AirPods and the speaker differ by 100+ ms). Resolve the active
+        // route's profile now rather than trusting whatever was persisted last — the
+        // stage never mounts the settings bar that used to do this, so a route switch
+        // between calibrating and playing shifted every note window (see useLatency).
+        latencyMsRef.current = await latencyForRun();
 
       // Defense-in-depth headphone gate. The settings UI already blocks the guide
       // when it knows we're on the speaker, but re-check the live route here, at the
