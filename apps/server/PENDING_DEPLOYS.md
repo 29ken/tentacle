@@ -58,6 +58,21 @@ The live image also holds whatever that build's working tree carried on top, and
 only record of what that was is the list `deploy.sh` printed — so whoever deploys dirty
 writes it into the entry they tick off here.
 
+If `git log` answers **`fatal: bad revision`** for a sha that is not `unknown`, the
+commit exists on no branch of github.com/29ken/tentacle: the image was built from a
+clone whose `origin` was a fork or a local mirror (that is how `ddc7b4d6-dirty` came to
+be live on 2026-09-13 — a merge made locally that GitHub never saw). Nothing in this
+file can be derived from such a sha; treat **every** unticked entry below as dark, and
+rebuild from a clone of the canonical repository:
+
+```bash
+git remote get-url origin          # must be github.com/29ken/tentacle
+git switch main && git pull --ff-only
+cd apps/server && ./deploy.sh      # refuses any other origin, or one it cannot fetch
+```
+
+Then re-derive the Queue heading against the new sha and tick what it carries.
+
 ## Queue (re-derived 2026-09-05 against live sha `000fa470`)
 
 `GET /v1/health` reports `000fa470`, and every line below was checked against it
@@ -74,6 +89,14 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **deploy.sh refuses a non-canonical or unreachable origin, and names the sha it
+      replaces — TOOLING, no image, stack or migration (branch `infra`).** The ancestry
+      check used to skip itself when `origin/main` did not resolve, which is how an
+      off-GitHub commit reached production; a failed fetch, a fork named origin, or an
+      unresolvable `origin/main` is now FATAL (`TENTACLE_DEPLOY_ANY_COMMIT=1` downgrades
+      it), and the sha live before the roll is printed before `update-service` and in the
+      failure text. **Verify:** `cd apps/server && git remote get-url origin` prints the
+      canonical repo, and the next `./deploy.sh` logs `live before this roll: sha …`.
 - [x] **Bow-harness README states the Node >= 22.18 floor — NO DEPLOY NEEDED (branch `tuner`).**
       `recording_protocol/bow/README.md` is `.dockerignore`d and never in the image; it now says
       both bow harnesses import the app's TypeScript and so need Node 22.18. **Verify:** nothing to run.

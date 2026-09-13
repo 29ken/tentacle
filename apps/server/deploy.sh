@@ -166,9 +166,47 @@ else
 fi
 GIT_SHA="$(git rev-parse HEAD)$DIRTY"
 
-# And the commit has to be ON origin/main, or the pending list computed from it omits
+# And the commit has to be ON origin/main — the main of github.com/29ken/tentacle, not
+# whatever a clone happens to call origin — or the pending list computed from it omits
 # whatever this build carries. Override for a deliberate off-main build.
-git fetch -q origin main 2>/dev/null || echo "==> (couldn't reach origin — ancestry unchecked)"
+#
+# This block used to skip itself: a fetch that failed only echoed, and when origin/main
+# then did not resolve the whole ancestry check was quietly bypassed. Production ended
+# up running a sha that exists on no branch anywhere, and every recipe in
+# PENDING_DEPLOYS.md — all of which start from `git log <live sha>..origin/main` —
+# died with "bad revision". A deploy pushes to ECR and rolls ECS, so it has the
+# network; the one reason the fetch fails is that origin is not the repository the
+# queue is written against, and that is a stop, not a note.
+CANONICAL_REPO="29ken/tentacle"
+ORIGIN_URL="$(git remote get-url origin 2>/dev/null || true)"
+case "$ORIGIN_URL" in
+  *github.com[:/]"$CANONICAL_REPO" | *github.com[:/]"$CANONICAL_REPO".git) ;;
+  *)
+    if [ "${TENTACLE_DEPLOY_ANY_COMMIT:-0}" = "1" ]; then
+      echo "==> WARNING: origin is '${ORIGIN_URL:-unset}', not github.com/$CANONICAL_REPO —"
+      echo "    'on origin/main' proves nothing about the main the queue is written against."
+    else
+      echo "FATAL: origin is '${ORIGIN_URL:-unset}', not github.com/$CANONICAL_REPO."
+      echo "       PENDING_DEPLOYS.md works out what is live from \`git log <sha>..origin/main\`"
+      echo "       on THAT repository. A fork or a local mirror named origin passes the"
+      echo "       ancestry check below with commits GitHub has never seen."
+      echo "       Deploy from a clone of github.com/$CANONICAL_REPO, or for a deliberate"
+      echo "       off-repo build re-run with TENTACLE_DEPLOY_ANY_COMMIT=1."
+      exit 1
+    fi
+    ;;
+esac
+if ! git fetch -q origin main 2>/dev/null; then
+  if [ "${TENTACLE_DEPLOY_ANY_COMMIT:-0}" = "1" ]; then
+    echo "==> WARNING: couldn't fetch origin main — ancestry is checked against a stale ref, if any."
+  else
+    echo "FATAL: couldn't fetch origin main, so there is nothing to check this commit against."
+    echo "       The deploy needs the network anyway (ECR, ECS); a fetch that fails means"
+    echo "       origin is not reachable or not a repository. Fix that, or for a deliberate"
+    echo "       unchecked build re-run with TENTACLE_DEPLOY_ANY_COMMIT=1."
+    exit 1
+  fi
+fi
 if git rev-parse -q --verify origin/main >/dev/null; then
   AHEAD="$(git rev-list --count origin/main..HEAD)"
   BEHIND="$(git rev-list --count HEAD..origin/main)"
@@ -185,6 +223,10 @@ if git rev-parse -q --verify origin/main >/dev/null; then
       exit 1
     fi
   fi
+elif [ "${TENTACLE_DEPLOY_ANY_COMMIT:-0}" != "1" ]; then
+  echo "FATAL: origin/main does not resolve here, so this commit's ancestry cannot be checked."
+  echo "       (deliberate unchecked build: re-run with TENTACLE_DEPLOY_ANY_COMMIT=1)"
+  exit 1
 fi
 
 echo "==> building image (linux/arm64, matches the Fargate task)…"
@@ -210,6 +252,13 @@ docker tag tentacle-api:latest "${REPO}:${GIT_SHA}"
 docker tag tentacle-api:latest "${REPO}:latest"
 docker push "${REPO}:${GIT_SHA}"
 docker push "${REPO}:latest"
+
+# What is live right now, captured before the roll replaces it. If the roll does
+# not take, this is the sha to point the service back at — and it is only knowable
+# now, because after `update-service` the old task drains and /v1/health answers for
+# whichever task the load balancer reaches.
+PREVIOUS_SHA="$(curl -s -m 8 https://api.jointentacle.com/v1/health | sed -n 's/.*"sha":"\([^"]*\)".*/\1/p')"
+echo "==> live before this roll: sha ${PREVIOUS_SHA:-unknown}"
 
 echo "==> rolling the live service to the new image…"
 aws ecs update-service --cluster tentacle --service tentacle-api \
@@ -243,8 +292,9 @@ while :; do
   fi
   if [ "$(date +%s)" -ge "$deadline" ]; then
     echo "    FAILED: /v1/health reports sha '${live_sha:-unknown}', not $GIT_SHA." >&2
-    echo "    The roll did not take. The previous image is still tagged ${REPO}:<its sha>," >&2
-    echo "    so you can point the service back at it rather than debugging live." >&2
+    echo "    The roll did not take. Before it, the service ran ${PREVIOUS_SHA:-unknown}," >&2
+    echo "    and that image is still tagged ${REPO}:${PREVIOUS_SHA:-<its sha>} — point the" >&2
+    echo "    service back at it (DEPLOY.md § Rolling back) rather than debugging live." >&2
     exit 1
   fi
   sleep 5

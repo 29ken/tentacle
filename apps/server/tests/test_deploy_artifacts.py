@@ -485,6 +485,107 @@ def test_the_dirty_stamp_deploy_can_emit_is_documented(tmp_path):
     assert "-dirty" in queue and "%-dirty" in queue, "the consumer document does not handle it"
 
 
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=cwd, capture_output=True, text=True, check=True,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(cwd),
+             "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+             "GIT_COMMITTER_EMAIL": "t@t"},
+    ).stdout.strip()
+
+
+def _repo_sandbox(tmp_path: Path) -> Path:
+    """A deploy sandbox that is also a git repository with one clean commit, so the
+    script gets past the catalog gate and into the provenance block. docker and aws
+    are stubs; curl is stubbed too, because the roll's confirmation loop otherwise
+    polls the real production host for two minutes."""
+    box = _deploy_sandbox(tmp_path)
+    _catalog(box / "curated.db", rows=1)
+    _stub(box / "bin" / "curl", "exit 0\n")
+    _stub(box / "bin" / "sleep", "exit 1\n")   # ends the confirmation loop at once
+    _git(box, "init", "-q", "-b", "main")
+    (box / ".gitignore").write_text("*\n!.gitignore\n!deploy.sh\n")
+    _git(box, "add", ".gitignore", "deploy.sh")
+    _git(box, "commit", "-q", "-m", "init")
+    return box
+
+
+def _deploy_from_repo(box: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
+    return _run(box, "deploy.sh", {"TENTACLE_SEED_CATALOG": str(box / "curated.db"), **env})
+
+
+def _built(box: Path) -> bool:
+    log = box / "docker.log"
+    return log.exists() and "build" in log.read_text()
+
+
+def test_deploy_stops_when_origin_main_cannot_be_checked(tmp_path):
+    """An origin that cannot be fetched used to be an echo, and origin/main not
+    resolving then skipped the ancestry check entirely — production came to run a sha
+    that exists on no branch on GitHub, and every `git log <live sha>..origin/main`
+    recipe in PENDING_DEPLOYS.md died on it. The deploy has the network (it pushes to
+    ECR two steps later), so a failed fetch means origin is not the repository the
+    queue is written against, and that stops the build."""
+    box = _repo_sandbox(tmp_path)          # no remote at all
+    out = _deploy_from_repo(box, {})
+    assert out.returncode != 0
+    assert "FATAL" in out.stdout and "origin" in out.stdout, out.stdout
+    assert not _built(box), "built an image whose ancestry nobody checked"
+    assert "TENTACLE_DEPLOY_ANY_COMMIT=1" in out.stdout, "no deliberate way through"
+
+    # The override still exists for a deliberate off-repo build, and says so.
+    out = _deploy_from_repo(box, {"TENTACLE_DEPLOY_ANY_COMMIT": "1"})
+    assert "WARNING" in out.stdout, out.stdout
+    assert _built(box)
+
+
+def test_deploy_refuses_an_origin_that_is_not_the_canonical_repository(tmp_path):
+    """`on origin/main` proves nothing when origin is a fork or a local mirror: a merge
+    commit made there passes --is-ancestor cleanly and GitHub has never seen it. The
+    queue is derived against github.com/29ken/tentacle, so that is the only origin a
+    deploy may check against."""
+    box = _repo_sandbox(tmp_path)
+    mirror = tmp_path / "mirror.git"
+    _git(tmp_path, "clone", "-q", "--bare", str(box), str(mirror))
+    _git(box, "remote", "add", "origin", str(mirror))
+    out = _deploy_from_repo(box, {})
+    assert out.returncode != 0
+    assert "FATAL" in out.stdout and "29ken/tentacle" in out.stdout, out.stdout
+    assert not _built(box)
+
+    # Canonical URLs pass the name check (the fetch then runs against the mirror, which
+    # is fine here — it holds this very commit).
+    for url in ("git@github.com:29ken/tentacle.git", "https://github.com/29ken/tentacle"):
+        _git(box, "remote", "set-url", "origin", url)
+        _git(box, "remote", "set-url", "--push", "origin", url)
+        _git(box, "config", f"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        _git(box, "fetch", "-q", str(mirror), "main:refs/remotes/origin/main")
+        # The fetch in the script would hit GitHub; point it at the mirror via a stub.
+        _stub(box / "bin" / "git",
+              'if [ "$1" = "fetch" ]; then exit 0; fi\nexec /usr/bin/git "$@"\n')
+        out = _deploy_from_repo(box, {})
+        assert "FATAL" not in out.stdout, (url, out.stdout)
+        assert _built(box), (url, out.stdout)
+        (box / "docker.log").unlink()
+
+
+def test_deploy_names_the_sha_it_replaced_when_the_roll_does_not_take(tmp_path):
+    """The way back from a bad roll is the image that was live before it — and that
+    sha is only knowable BEFORE update-service, because afterwards /v1/health answers
+    for whichever task the balancer reaches. Capture it first, and put it in the
+    failure text, so the person staring at a red deploy is not sent to guess."""
+    box = _repo_sandbox(tmp_path)
+    _stub(box / "bin" / "curl", 'echo \'{"status":"ok","sha":"cafe0000-was-live"}\'\n')
+    # A clock that jumps past the deadline on its second reading, so the confirmation
+    # loop gives up (the stub curl keeps answering with the OLD sha) without waiting.
+    _stub(box / "bin" / "date",
+          'if [ -f "$PWD/date.tick" ]; then echo 9999999; else touch "$PWD/date.tick"; echo 1000; fi\n')
+    out = _deploy_from_repo(box, {"TENTACLE_DEPLOY_ANY_COMMIT": "1"})
+    assert out.returncode != 0
+    assert "live before this roll: sha cafe0000-was-live" in out.stdout, out.stdout
+    assert "cafe0000-was-live" in out.stderr, out.stderr
+
+
 def test_deploy_fetches_the_published_catalog_when_there_is_no_local_one(tmp_path):
     """The catalog's canonical home is the scores bucket, not somebody's laptop.
 
