@@ -248,9 +248,22 @@ CREDENTIAL_SHAPES = (
     "apps/server/AuthKey_ABC1234567.p8",
     "apps/server/tentacle-fb1c4-firebase-adminsdk-x1y2z.json",
     "apps/server/my-service-account.json",
+    # The same key generated from the Google Cloud IAM console instead — where the
+    # runbook sends you to grant the role — downloads as `<project-id>-<12 hex>.json`.
+    "apps/server/tentacle-fb1c4-0123456789ab.json",
+    "apps/server/service_account.json",
+    "apps/server/serviceAccount.json",
+    "apps/server/credentials.json",
+    "apps/server/tunnel-credentials.json",
     "apps/server/apns.pem",
     "apps/server/apns.key",
     "apps/server/.env.prod",
+    # The name Vite teaches two directories over (apps/app/.env.production is tracked
+    # public config); an unanchored negation for that file re-admitted this one.
+    "apps/server/.env.production",
+    "infra/.env.production",
+    "apps/server/.envrc",
+    "apps/app/.envrc",
     "apps/app/dev.mobileprovision",
     "release.keystore",
     "release.jks",
@@ -288,7 +301,19 @@ def test_the_image_build_context_refuses_the_same_shapes():
     those semantics over real paths; this list is the shapes that must be in there.
     """
     patterns = {line.strip() for line in read("apps/server/.dockerignore").splitlines()}
-    for pattern in ("*.pem", "*.p8", "*.key", "AuthKey_*", "*-adminsdk-*.json", ".env.*"):
+    for pattern in (
+        "*.pem",
+        "*.p8",
+        "*.key",
+        "AuthKey_*",
+        "*-adminsdk-*.json",
+        "*service_account*.json",
+        "*serviceAccount*.json",
+        "credentials.json",
+        "*-credentials.json",
+        ".env.*",
+        ".envrc",
+    ):
         assert f"**/{pattern}" in patterns, f".dockerignore does not exclude **/{pattern}"
 
 

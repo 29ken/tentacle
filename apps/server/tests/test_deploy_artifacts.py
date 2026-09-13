@@ -80,6 +80,13 @@ def test_nested_credentials_and_local_stores_never_reach_the_image():
         "app/library/providers/pdmx.pyc",
         "app/community/tentacle-firebase-adminsdk-9f2.json",
         "app/community/my-service-account.json",
+        "app/community/tentacle-fb1c4-0123456789ab.json",  # the GCP IAM console's name
+        "app/community/service_account.json",
+        "app/community/serviceAccount.json",
+        "app/community/credentials.json",
+        "app/community/tunnel-credentials.json",
+        "app/community/.envrc",
+        "app/library/.env.production",
         "keys/AuthKey_ABC123.p8",
         "app/community/apns.pem",
         "app/library/local.env",

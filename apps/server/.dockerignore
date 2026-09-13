@@ -59,6 +59,12 @@ samples
 **/AuthKey_*
 **/*-adminsdk-*.json
 **/*service-account*.json
+**/*service_account*.json
+**/*serviceAccount*.json
+**/credentials.json
+**/*-credentials.json
+**/*-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].json
+**/.envrc
 
 # Dev-only trees. `COPY . .` takes the whole context, so without these the runtime
 # image carries the test suite, its fixtures, the recording-protocol corpus (12 MB)

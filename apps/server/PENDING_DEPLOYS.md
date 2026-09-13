@@ -89,6 +89,13 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **Credential ignore rules cover `.env.production`, the GCP-console key name,
+      `credentials.json` and `.envrc` — NO DEPLOY NEEDED, but `.dockerignore` moves.**
+      The root `.gitignore`'s `!.env.production` was unanchored and re-admitted
+      `apps/server/.env.production`; it is now `!/apps/app/.env.production` only, and
+      the same new shapes are in `apps/server/.dockerignore` so the next image cannot
+      bake one either. Nothing in the running code. **Verify:** `git check-ignore -v
+      apps/server/.env.production` names `.gitignore:30`.
 - [x] **Change filter routes the files the server suite reads to the server job — NO
       DEPLOY NEEDED.** CI plumbing only: `.github/workflows/ci.yml` now consults
       `infra/ci/server-suite-reads` (runbooks, `.gitignore`, `dependabot.yml`, the npm
