@@ -123,6 +123,31 @@ def test_extract_json_tolerates_fenced_or_noisy_output():
     assert _extract_json("no json here") is None
 
 
+def test_extract_json_accepts_only_an_object():
+    """json.loads is happy to return a list, a string or a number, and each of those
+    is a non-None value the attempt used to count as a success — so the lesson died
+    in _to_summary's .get(), outside the per-attempt try, with the other provider
+    never asked. Valid JSON that is not an object is not a summary."""
+    assert _extract_json('"just a string"') is None
+    assert _extract_json("42") is None
+    assert _extract_json("[1, 2, 3]") is None
+    # A one-element array of the right object is the one shape worth rescuing.
+    assert _extract_json('[{"headline": "h"}]') == {"headline": "h"}
+
+
+def test_a_non_object_answer_falls_through_to_the_other_provider(monkeypatch):
+    """Gemini with response_mime_type=application/json and no schema does answer
+    with a top-level array now and then. That has to be the other provider's turn,
+    not a generic 'something went wrong' after both providers were billed."""
+    _both_keys(monkeypatch)
+    monkeypatch.setattr(summ, "_gemini_summarize", lambda *a, **k: summ.Result(value="[1, 2]"))
+    monkeypatch.setattr(summ, "_claude_summarize", lambda *a, **k: summ.Result(value=_GOOD_JSON))
+
+    s = summ.correct_and_summarize(Transcript(text="a lesson"))
+    assert s.headline == "bow distribution"
+    assert ":claude:" in s.engine
+
+
 def test_to_summary_coerces_lists():
     s = _to_summary({"headline": "Bow distribution",
                      "topics": ["détaché", 123, "  "],
@@ -720,17 +745,118 @@ def test_claude_answering_with_no_text_block_is_a_failure_not_a_summary(monkeypa
         content = []                                    # refusal: no text block at all
         usage = None
 
+    class _Stream:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        @staticmethod
+        def get_final_message():
+            return _Msg()
+
     class _Client:
         class messages:
             @staticmethod
-            def create(**k):
-                return _Msg()
+            def stream(**k):
+                return _Stream()
 
     import anthropic
     monkeypatch.setattr(anthropic, "Anthropic", lambda **k: _Client())
     with pytest.raises(summ.SummaryError) as ei:
         summ.correct_and_summarize(Transcript(text="a lesson"))
     assert "empty response" in str(ei.value)
+
+
+def _sse(events: list[dict]) -> bytes:
+    """A Messages stream body, the way the API sends one."""
+    import json as _json
+
+    return "".join(
+        f"event: {e['type']}\ndata: {_json.dumps(e)}\n\n" for e in events
+    ).encode()
+
+
+def _claude_stream_transport(seen: list[dict], text: str):
+    """A transport standing in for api.anthropic.com: records the request body and
+    answers it with a complete streamed message carrying ``text``."""
+    import httpx2
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        import json as _json
+
+        seen.append(_json.loads(request.content))
+        body = _sse([
+            {"type": "message_start", "message": {
+                "id": "msg_1", "type": "message", "role": "assistant",
+                "model": "claude-sonnet-5", "content": [], "stop_reason": None,
+                "stop_sequence": None, "usage": {"input_tokens": 10, "output_tokens": 1},
+            }},
+            {"type": "content_block_start", "index": 0,
+             "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0,
+             "delta": {"type": "text_delta", "text": text}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+             "usage": {"output_tokens": 7}},
+            {"type": "message_stop"},
+        ])
+        return httpx2.Response(200, content=body, headers={"content-type": "text/event-stream"})
+
+    return httpx2.MockTransport(handle)
+
+
+def test_the_claude_leg_can_ask_for_a_long_lessons_output_budget(monkeypatch):
+    """Through the REAL anthropic client, against a fake wire. A non-streaming
+    create() with max_tokens past ~21k never left the process: the SDK worked out
+    such a reply could take over ten minutes and raised ValueError('Streaming is
+    required…') before sending — caught below as 'summarization failed', so the
+    Claude leg was dead for any lesson past forty minutes, primary or fallback.
+    The other tests stub the client, which is how that guard never fired in CI."""
+    import anthropic
+    import httpx2
+
+    seen: list[dict] = []
+    real = anthropic.Anthropic
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")  # the real client refuses an empty key
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **k: real(
+        **k, http_client=httpx2.Client(transport=_claude_stream_transport(seen, _GOOD_JSON))))
+
+    res = summ._claude_summarize("user prompt", "claude-sonnet-5", summ._MAX_OUTPUT_TOKENS)
+    assert _extract_json(res.value)["headline"] == "bow distribution"
+    assert res.tokens_out == 7
+    assert seen and seen[0]["max_tokens"] == summ._MAX_OUTPUT_TOKENS
+    assert seen[0].get("stream") is True, "a reply this long is a long request"
+
+
+def test_the_gemini_call_is_bounded_in_time(monkeypatch):
+    """google-genai's default is NO timeout: its httpx client is built with
+    timeout=None and every request goes out with no connect or read limit, so a
+    request that stalls after the handshake pins the worker thread, its 80 MB of
+    audio and a concurrency permit until the task is restarted."""
+    from google import genai
+    from google.genai import types
+
+    built: list[dict] = []
+
+    class _Models:
+        @staticmethod
+        def generate_content(**k):
+            return "resp"
+
+    class _Client:
+        def __init__(self, **k):
+            built.append(k)
+            self.models = _Models()
+
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setattr(genai, "Client", _Client)
+    assert summ._gemini_call("u", "m", 100) == "resp"
+    opts = built[0].get("http_options")
+    assert isinstance(opts, types.HttpOptions)
+    assert opts.timeout == summ._PROVIDER_TIMEOUT_MS
+    assert opts.timeout == 600_000, "milliseconds — the unit HttpOptions.timeout is in"
 
 
 # --- Durability, cost, and the per-user spend ceiling -------------------------

@@ -36,6 +36,9 @@ _ECHO_FACTOR = 2.0            # corrected_transcript re-emits the transcript: co
 _CHARS_PER_TOKEN = 4          # rough for Latin scripts; conservative (undercounts) for CJK
 _MIN_OUTPUT_TOKENS = 4096     # never ask for less than the old flat cap
 _MAX_OUTPUT_TOKENS = 32000    # well inside both providers' limits (Gemini 65k, Claude 64k)
+# One wall-clock bound for a provider round-trip, in the unit google-genai wants.
+# The Anthropic client defaults to ten minutes; Gemini's defaults to nothing at all.
+_PROVIDER_TIMEOUT_MS = 600_000
 # Input bound. A lesson may be up to MAX_LESSON_MB (80) of audio — hours of speech, and
 # a transcript far longer than the model can echo back inside _MAX_OUTPUT_TOKENS. Such a
 # lesson always came back as `_truncated`; say so BEFORE the call rather than after, so
@@ -315,7 +318,16 @@ def _gemini_call(user: str, model: str, max_tokens: int):
         from google.genai import types
     except ImportError as e:  # pragma: no cover
         raise SummaryUnavailable("google-genai SDK not installed") from e
-    client = genai.Client(api_key=key)
+    # Bounded, because the SDK's default is NOT: with no HttpOptions.timeout it
+    # builds its httpx client with timeout=None and sends every request with no
+    # connect or read limit. A request that stalls after the handshake — a silent
+    # upstream drop, with TCP keepalive off — then blocks this worker thread for
+    # ever, and with it the concurrency permit it holds (released only in
+    # _run_pipeline's finally) and the lesson audio still referenced by the frame.
+    # Three such stalls over the weeks a task runs and every submit answers 429
+    # while the job table says nothing is running. The budget matches the
+    # transcription poll's and the Anthropic client's default.
+    client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=_PROVIDER_TIMEOUT_MS))
     return client.models.generate_content(
         model=model,
         contents=user,
@@ -365,11 +377,23 @@ def _claude_summarize(user: str, model: str, max_tokens: int) -> Result:
     except ImportError as e:  # pragma: no cover
         raise SummaryUnavailable("anthropic SDK not installed") from e
     try:
-        client = anthropic.Anthropic(api_key=key)
-        msg = client.messages.create(
+        client = anthropic.Anthropic(api_key=key, timeout=_PROVIDER_TIMEOUT_MS / 1000.0)
+        # Streamed, and the whole answer collected before anything is read. A
+        # non-streaming create() with a large max_tokens never leaves the process:
+        # the SDK works out how long such a reply could take (max_tokens / 128k
+        # tokens per hour) and raises ValueError("Streaming is required...") before
+        # sending when that passes ten minutes — which max_tokens crosses at about
+        # 21k, i.e. any lesson past roughly forty minutes. That error was caught
+        # below as "summarization failed", so the Claude leg was dead for exactly
+        # the long lessons where Gemini is likeliest to have hit its cap. The SDK
+        # also skips that guard when a timeout is given, but the guard is right in
+        # spirit: a reply this long IS a long request, and streaming is the shape
+        # the SDK asks for it in.
+        with client.messages.stream(
             model=model, max_tokens=max_tokens, system=_SYSTEM,
             messages=[{"role": "user", "content": user}],
-        )
+        ) as stream:
+            msg = stream.get_final_message()
     except Exception as e:  # noqa: BLE001 - SDK/network/timeout → call_llm falls through
         raise SummaryError(f"summarization failed: {describe_cause(e)}") from e
     if getattr(msg, "stop_reason", None) == "max_tokens":
@@ -386,17 +410,31 @@ def _claude_summarize(user: str, model: str, max_tokens: int) -> Result:
 
 
 def _extract_json(text: str) -> dict | None:
-    """Parse the model's JSON, tolerating stray prose or a ```json fence."""
+    """Parse the model's JSON, tolerating stray prose or a ```json fence.
+
+    Only an OBJECT counts. json.loads happily returns a list, a string or a
+    number, and any of those is a non-None value the attempt used to hand back as
+    a success — so _to_summary's .get() blew up outside call_llm's try, the second
+    provider was never asked, and the lesson died with the generic "something went
+    wrong" after both providers had been billed. Gemini with
+    response_mime_type=application/json and no schema does answer with a
+    top-level array now and then; that is "no parseable JSON" for our purposes,
+    which is the failure the fallback exists for.
+    """
     try:
-        return json.loads(text)
+        obj = json.loads(text)
     except json.JSONDecodeError:
-        pass
+        obj = None
+    if isinstance(obj, dict):
+        return obj
     start, end = text.find("{"), text.rfind("}")
     if 0 <= start < end:
         try:
-            return json.loads(text[start:end + 1])
+            obj = json.loads(text[start:end + 1])
         except json.JSONDecodeError:
             return None
+        if isinstance(obj, dict):
+            return obj
     return None
 
 

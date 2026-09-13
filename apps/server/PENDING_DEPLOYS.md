@@ -74,6 +74,15 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Summariser legs bounded and fallback-safe — IMAGE (branch `studio`).** The Gemini
+      client now carries a 600 s HTTP timeout (google-genai's default is none, so a
+      stalled request pinned a worker thread and a concurrency slot until restart); the
+      Claude leg streams its reply (the pinned SDK refuses a non-streaming create() past
+      ~21k max_tokens, i.e. any lesson over ~40 min, so that leg was dead as primary or
+      fallback); a JSON answer that is not an object now fails the attempt so the other
+      provider is tried. Rides the next image roll. **Verify:** one lesson over 40 min
+      with `ANTHROPIC_API_KEY` set as the only summariser reaches `done`; the task log
+      never carries `Streaming is required`.
 - [ ] **Provider sweep takes only orphans, off the request thread — MIGRATION
       `0016_provider_objects_backoff.sql` + IMAGE (branch `studio`).** The ledger sweep
       that runs on every `POST /lessons/process` used to DELETE every `provider_objects`
