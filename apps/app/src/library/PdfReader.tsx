@@ -2142,6 +2142,11 @@ export function PdfReader({
     const cache = thumbCacheRef.current;
     if (cache.has(n) || thumbPendingRef.current.has(n)) return;
     thumbPendingRef.current.add(n);
+    // `n` is a DISPLAY page under the arrangement in force now. `forgetPages` (a re-arrangement)
+    // and the unmount both clear the cache while a job can still be past its awaits; the result
+    // then lands through `settle`, which refuses it if the arrangement has moved — otherwise the
+    // old arrangement's picture would sit under the new page number for the rest of the session.
+    const gen = cache.generation;
     try {
       const cached = rasterRef.current.get(n);
       // DECODE STRAIGHT TO THUMBNAIL SIZE. The raster is a FULL-resolution page JPEG — decoding it
@@ -2170,8 +2175,7 @@ export function PdfReader({
       // arrives later than the jetsam killer (see `discardCanvas`).
       discardCanvas(canvas);
       if (!blob) return;
-      cache.set(n, URL.createObjectURL(blob));
-      setThumbTick((t) => t + 1);
+      if (cache.settle(gen, n, URL.createObjectURL(blob))) setThumbTick((t) => t + 1);
     } catch {
       /* a page that will not rasterise simply has no thumbnail; the tile shows its number */
     } finally {

@@ -145,6 +145,21 @@ describe("ThumbCache", () => {
     expect(c.size).toBe(0);
   });
 
+  it("refuses a result from before the clear, and releases it", () => {
+    // A job past its awaits when the pages were re-arranged (or the reader closed) would file
+    // the OLD arrangement's picture under the NEW display number — where the render diff sees
+    // it as had and never regenerates it — or, on unmount, leak an object URL nothing revokes.
+    const evicted: string[] = [];
+    const c = new ThumbCache<string>(4, (v) => evicted.push(v));
+    const gen = c.generation;
+    c.clear();
+    expect(c.settle(gen, 3, "stale")).toBe(false);
+    expect(c.has(3)).toBe(false);
+    expect(evicted).toEqual(["stale"]);
+    expect(c.settle(c.generation, 3, "fresh")).toBe(true);
+    expect(c.peek(3)).toBe("fresh");
+  });
+
   it("peek does NOT count as use, so a render pass cannot reorder the cache", () => {
     const evicted: string[] = [];
     const c = new ThumbCache<string>(2, (v) => evicted.push(v));
