@@ -6,6 +6,22 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "{who} started following you": "{who} 开始关注你",
+ "{who} liked your post": "{who} 赞了你的帖子",
+ "{who} commented": "{who} 发表了评论",
+ "New homework in {cls}": "{cls} 有新作业",
+ "New homework": "新作业",
+ "{who} posted to {cls}": "{who} 在 {cls} 发帖",
+ "{who} posted an announcement": "{who} 发布了公告",
+ "{who} turned in homework": "{who} 提交了作业",
+ "scored {score}": "得分 {score}",
+ "{who} wants to join": "{who} 想要加入",
+ "You've joined {cls}": "你已加入 {cls}",
+ "Your join request was approved": "你的加入申请已通过",
+ "{who}'s post": "{who} 的帖子",
+ "{who}'s comment": "{who} 的评论",
+ "{what} was reported": "{what} 被举报了",
+ "Someone": "有人",
  "This page has": "此页有",
  "These pages have": "这些页有",
  "it": "它",

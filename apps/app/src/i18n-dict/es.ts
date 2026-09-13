@@ -6,6 +6,22 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "{who} started following you": "{who} empezó a seguirte",
+ "{who} liked your post": "A {who} le gustó tu publicación",
+ "{who} commented": "{who} comentó",
+ "New homework in {cls}": "Nueva tarea en {cls}",
+ "New homework": "Nueva tarea",
+ "{who} posted to {cls}": "{who} publicó en {cls}",
+ "{who} posted an announcement": "{who} publicó un anuncio",
+ "{who} turned in homework": "{who} entregó la tarea",
+ "scored {score}": "puntuación {score}",
+ "{who} wants to join": "{who} quiere unirse",
+ "You've joined {cls}": "Te has unido a {cls}",
+ "Your join request was approved": "Tu solicitud para unirte fue aprobada",
+ "{who}'s post": "La publicación de {who}",
+ "{who}'s comment": "El comentario de {who}",
+ "{what} was reported": "{what} fue reportado",
+ "Someone": "Alguien",
  "This page has": "Esta página tiene",
  "These pages have": "Estas páginas tienen",
  "it": "ella",

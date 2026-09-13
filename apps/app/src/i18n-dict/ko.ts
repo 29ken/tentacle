@@ -6,6 +6,22 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "{who} started following you": "{who}님이 회원님을 팔로우하기 시작했습니다",
+ "{who} liked your post": "{who}님이 회원님의 게시물을 좋아합니다",
+ "{who} commented": "{who}님이 댓글을 남겼습니다",
+ "New homework in {cls}": "{cls}에 새 숙제",
+ "New homework": "새 숙제",
+ "{who} posted to {cls}": "{who}님이 {cls}에 게시했습니다",
+ "{who} posted an announcement": "{who}님이 공지를 올렸습니다",
+ "{who} turned in homework": "{who}님이 숙제를 제출했습니다",
+ "scored {score}": "점수 {score}",
+ "{who} wants to join": "{who}님이 참여를 원합니다",
+ "You've joined {cls}": "{cls}에 참여했습니다",
+ "Your join request was approved": "참여 요청이 승인되었습니다",
+ "{who}'s post": "{who}님의 게시물",
+ "{who}'s comment": "{who}님의 댓글",
+ "{what} was reported": "{what}이(가) 신고되었습니다",
+ "Someone": "누군가",
  "This page has": "이 페이지에는",
  "These pages have": "이 페이지들에는",
  "it": "그것",
