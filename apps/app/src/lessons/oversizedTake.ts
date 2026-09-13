@@ -1,0 +1,51 @@
+/**
+ * What becomes of a lesson recording that is too big to process.
+ *
+ * The upload refuses anything over MAX_UPLOAD_MB (api/lessons) and so does the
+ * server, so an oversized file can never become a transcript. What to do with it
+ * turns on where it came from, which is why the rule lives here, out of the view.
+ *
+ * An IMPORT is still where it came from — Files, Voice Memos, the camera roll — so
+ * refusing it costs nothing, and refusing it BEFORE it is saved keeps the one
+ * pending slot free: a saved-and-pending file that cannot be processed offers a
+ * "Finish" that never works and blocks every later lesson behind it.
+ *
+ * A CAPTURE — the recorder's own take — exists nowhere else. A lesson cannot be
+ * re-recorded, so the take is kept whatever its size: saved and marked pending
+ * like any other, with the unfinished-lesson card saying plainly that it is over
+ * the limit and offering only Discard. It holds the slot until the player lets it
+ * go, which is their call and not this code's. The view used to run the import's
+ * refusal on captures too, and a ninety-minute lesson that came out over the cap
+ * was dropped on the floor at Stop — and, on the interruption and unmount paths,
+ * with no message at all, since the screen it would have gone to was gone. The
+ * recorder cannot know the size while it runs (one Blob at stop, no timeslice),
+ * so the cap is only ever met at the end, when the only thing left to decide is
+ * whether the bytes survive.
+ */
+import { MAX_UPLOAD_MB } from "../api/lessons.ts";
+
+/** Where a take came from: the recorder in the room, or a file the player already had. */
+export type TakeSource = "capture" | "import";
+
+export type TakePlan =
+  /** Under the cap: save it, then send it. */
+  | "process"
+  /** Over the cap and the only copy there is: save it and mark it pending, never send it. */
+  | "keep"
+  /** Over the cap and still where it came from: refuse it, save nothing. */
+  | "refuse";
+
+/** Past the cap the upload can never succeed (api/lessons.tooLargeToProcess, by size). */
+export function overCap(sizeBytes: number): boolean {
+  return sizeBytes > MAX_UPLOAD_MB * 1024 * 1024;
+}
+
+export function planTake(sizeBytes: number, source: TakeSource): TakePlan {
+  if (!overCap(sizeBytes)) return "process";
+  return source === "capture" ? "keep" : "refuse";
+}
+
+/** Whole megabytes, the unit the limit is quoted in. */
+export function wholeMb(sizeBytes: number): number {
+  return Math.round(sizeBytes / (1024 * 1024));
+}

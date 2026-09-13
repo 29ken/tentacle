@@ -7,13 +7,7 @@
  * a live recording, a processing spinner, and a selected lesson's detail.
  */
 import { useEffect, useRef, useState } from "react";
-import {
-  MAX_UPLOAD_MB,
-  processLesson,
-  tooLargeToProcess,
-  type LessonError,
-  type LessonProgress,
-} from "../api/lessons.ts";
+import { MAX_UPLOAD_MB, processLesson, type LessonError, type LessonProgress } from "../api/lessons.ts";
 import {
   lessonFromResult,
   MAX_LESSON_LANGS,
@@ -29,7 +23,8 @@ import { LessonDetail } from "./LessonDetail.tsx";
 import { usePendingShare } from "../state/usePendingShare.ts";
 import { pickVideoAudio, videoImportAvailable } from "./videoImport.ts";
 import { runSharedLesson } from "./sharedLesson.ts";
-import { LOCALES, appLocale, useLocale } from "../i18n.ts";
+import { overCap, planTake, wholeMb, type TakeSource } from "./oversizedTake.ts";
+import { LOCALES, appLocale, tf, useLocale } from "../i18n.ts";
 
 function fmtClock(s: number): string {
   const m = Math.floor(s / 60);
@@ -47,6 +42,15 @@ const ERROR_MESSAGE: Record<LessonError, string> = {
   busy: "The server can't take this lesson right now — your recording is kept on this device, so you can finish it later.",
   failed: "Couldn't process that lesson. Check your connection and try again.",
 };
+
+/** The recorder's own take came out over the upload cap: kept, not sent. Said the
+ *  same way on the Stop banner and on the unfinished-lesson card. */
+function oversizedKeptMessage(sizeBytes: number): string {
+  return tf(
+    "This recording is {mb} MB, over the {max} MB limit, so it can't be sent for a transcript. It's kept on this device until you discard it.",
+    { mb: wholeMb(sizeBytes), max: MAX_UPLOAD_MB },
+  );
+}
 
 /** Languages a lesson can be declared in — native names so each teacher spots
  *  theirs instantly. ISO-639-1 codes matching Gladia's language set. */
@@ -216,9 +220,10 @@ export function LessonsView() {
   // session, or this view being unmounted mid-recording by Back / the edge swipe. It
   // is saved rather than transcribed on the spot: the screen may already be gone, and
   // the unfinished-lesson card below picks it up here or on the next launch. Losing a
-  // lesson is the one failure this feature cannot recover from.
+  // lesson is the one failure this feature cannot recover from — which is also why
+  // it is a "capture" to preserve(): over the upload cap it is kept, never refused.
   const recorder = useLessonRecorder({
-    onCaptured: (audio, ext) => void preserve(audio, ext),
+    onCaptured: (audio, ext) => void preserve(audio, ext, "capture"),
   });
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -239,6 +244,12 @@ export function LessonsView() {
   const nativeVideo = videoImportAvailable();
 
   const selected = lessons.find((l) => l.id === selectedId) ?? null;
+
+  // A pending recording the upload can never take: the recorder's own take that
+  // came out over the cap (lessons/oversizedTake). The card says so and offers only
+  // Discard — "Finish processing" would fail every time it was tapped. An older
+  // marker with no size reads as sendable; the upload's own check catches it.
+  const pendingOverCap = pending !== null && overCap(pending.sizeBytes);
 
   // "3 Aug, 16:20" — undefined for an older marker with no timestamp.
   const pendingWhen = pending?.createdAt
@@ -294,16 +305,21 @@ export function LessonsView() {
    * The pending marker is what the "You have an unfinished lesson" card below reads,
    * so a take that reaches here is offered back on this screen and on every later
    * launch — nothing is left resting in memory.
+   *
+   * Resolves to the id to transcribe, or null when there is nothing to send: an
+   * oversized IMPORT, refused before it is saved, or an oversized CAPTURE, which is
+   * saved and marked pending but can never be uploaded (see lessons/oversizedTake
+   * for why the two differ — one has another copy, the other is the only one).
    */
-  async function preserve(audio: Blob, ext: string): Promise<string | null> {
+  async function preserve(audio: Blob, ext: string, source: TakeSource): Promise<string | null> {
     // Size first. An oversized file is refused by the upload (api/lessons) and by
-    // the server, so saving it here would park an unprocessable recording in the
-    // one pending slot: its "Try again" could never work, and Record/Import stay
-    // blocked until it is discarded. Refuse it now instead — an import's file is
-    // still where it came from.
-    if (tooLargeToProcess(audio)) {
-      const mb = Math.round(audio.size / (1024 * 1024));
-      setError(`${ERROR_MESSAGE["too-large"]} (this file is ${mb} MB; the limit is ${MAX_UPLOAD_MB} MB)`);
+    // the server, so saving an import here would park an unprocessable file in the
+    // one pending slot: its "Finish" could never work, and Record/Import stay
+    // blocked until it is discarded. Refuse it now instead — the file is still
+    // where it came from. A capture goes on to be saved regardless.
+    const plan = planTake(audio.size, source);
+    if (plan === "refuse") {
+      setError(`${ERROR_MESSAGE["too-large"]} (this file is ${wholeMb(audio.size)} MB; the limit is ${MAX_UPLOAD_MB} MB)`);
       return null;
     }
     const id = newLessonId();
@@ -329,16 +345,24 @@ export function LessonsView() {
       /* storage unavailable (private mode, quota) — still try to transcribe,
          we just can't offer a retry afterwards. */
     }
+    if (plan === "keep") {
+      // Saved, and that is as far as it goes. The card below says why and offers
+      // Discard; this banner is for the Stop tap, which expects an answer now. On
+      // the interruption and unmount paths the screen may already be gone and this
+      // is a no-op — the card is the message there.
+      setError(oversizedKeptMessage(audio.size));
+      return null;
+    }
     return id;
   }
 
-  async function ingest(audio: Blob, ext: string) {
+  async function ingest(audio: Blob, ext: string, source: TakeSource) {
     // Save the recording BEFORE anything that can fail. A lesson cannot be
     // re-recorded, so the bytes must survive a dropped connection, a quota 429,
     // an expired key, or iOS killing the app mid-upload. Awaited on purpose:
     // starting the upload before the write lands would reintroduce the race.
-    const id = await preserve(audio, ext);
-    if (id === null) return; // too big to process — nothing was saved
+    const id = await preserve(audio, ext, source);
+    if (id === null) return; // too big to send — refused, or kept unsent
     await transcribeSaved(id, audio, ext);
   }
 
@@ -385,7 +409,7 @@ export function LessonsView() {
     try {
       const blob = await recorder.stop();
       if (blob) {
-        await ingest(blob, recorder.ext);
+        await ingest(blob, recorder.ext, "capture");
         return;
       }
       // Nothing came back — but that is two different situations. If the take was
@@ -426,7 +450,7 @@ export function LessonsView() {
         setProcessing(false);
         return;
       }
-      await ingest(audio, "m4a");
+      await ingest(audio, "m4a", "import");
     } catch (e) {
       setProcessing(false);
       setError(
@@ -468,8 +492,8 @@ export function LessonsView() {
       },
       {
         consume: () => clearShare(null),
-        save: (file, ext) => void preserve(file, ext),
-        process: (file, ext) => void ingest(file, ext),
+        save: (file, ext) => void preserve(file, ext, "import"),
+        process: (file, ext) => void ingest(file, ext, "import"),
         hold: setError,
       },
     );
@@ -682,7 +706,7 @@ export function LessonsView() {
           onChange={(e) => {
             const f = e.target.files?.[0];
             e.target.value = "";
-            if (f) void ingest(f, (f.name.split(".").pop() || "m4a").toLowerCase());
+            if (f) void ingest(f, (f.name.split(".").pop() || "m4a").toLowerCase(), "import");
           }}
         />
         {recorder.error && (
@@ -711,12 +735,19 @@ export function LessonsView() {
             }}
           >
             <strong style={{ fontSize: 14 }}>You have an unfinished lesson</strong>
-            <span className="hint" style={{ margin: 0 }}>
-              The recording is saved on this device{pendingWhen ? ` from ${pendingWhen}` : ""}
-              {pending.sizeBytes > 0 ? ` (${(pending.sizeBytes / 1e6).toFixed(1)} MB)` : ""} — it
-              just never got a transcript.
-            </span>
-            {processingAcceptedAt === null && (
+            {pendingOverCap ? (
+              <span className="hint" style={{ margin: 0 }}>
+                {pendingWhen ? `${tf("Recorded {when}.", { when: pendingWhen })} ` : ""}
+                {oversizedKeptMessage(pending.sizeBytes)}
+              </span>
+            ) : (
+              <span className="hint" style={{ margin: 0 }}>
+                The recording is saved on this device{pendingWhen ? ` from ${pendingWhen}` : ""}
+                {pending.sizeBytes > 0 ? ` (${(pending.sizeBytes / 1e6).toFixed(1)} MB)` : ""} — it
+                just never got a transcript.
+              </span>
+            )}
+            {processingAcceptedAt === null && !pendingOverCap && (
               // "Finish processing" uploads, and it does not pass the setup screen — so a
               // recording captured BEFORE any of this shipped would otherwise be sent with the
               // question never asked. The recording is already on the device either way; what
@@ -738,14 +769,16 @@ export function LessonsView() {
               </>
             )}
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <button
-                type="button"
-                className="primary"
-                disabled={blockedUntilAgreed}
-                onClick={() => proceed(() => void retryPending())}
-              >
-                Finish processing
-              </button>
+              {!pendingOverCap && (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={blockedUntilAgreed}
+                  onClick={() => proceed(() => void retryPending())}
+                >
+                  Finish processing
+                </button>
+              )}
               <button type="button" onClick={() => void discardPending()}>
                 Discard recording
               </button>

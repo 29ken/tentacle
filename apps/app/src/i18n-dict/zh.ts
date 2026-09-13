@@ -6,6 +6,8 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "This recording is {mb} MB, over the {max} MB limit, so it can't be sent for a transcript. It's kept on this device until you discard it.": "这段录音为 {mb} MB，超过了 {max} MB 的上限，因此无法发送转写。它会保留在此设备上，直到你将其丢弃。",
+ "Recorded {when}.": "录制于 {when}。",
  "New or returning": "新用户或老用户",
  "Skill check — 1 take left": "技能测评 — 还剩 1 次录音",
  "Skill check — {n} takes left": "技能测评 — 还剩 {n} 次录音",
