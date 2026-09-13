@@ -141,6 +141,16 @@ describe("flushStudioMinutes", () => {
     expect(api.community.syncPracticeMinutes).not.toHaveBeenCalled();
   });
 
+  it("has nothing to hold when nothing was practised, even before the pull", async () => {
+    // A sign-in on dead Wi-Fi never gets its pull. Signing out again with no
+    // minutes on the device must not set a hold with nothing under it — the
+    // player would be told their practice had not uploaded when there was none.
+    useSyncStatus.getState().markRestored(STUDIO_MINUTES_CHANNEL, null);
+    accountScope.switchTo("ken");
+    expect(await flushStudioMinutes()).toBe("nothing");
+    expect(api.community.syncPracticeMinutes).not.toHaveBeenCalled();
+  });
+
   it("reports failure when offline, and when the request never answers", async () => {
     accountScope.switchTo("ken");
     practise(25);

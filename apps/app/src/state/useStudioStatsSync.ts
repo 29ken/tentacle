@@ -100,15 +100,21 @@ export function _setSyncedForTests(sig: string | null): void {
 export async function flushStudioMinutes(timeoutMs = 5000): Promise<FlushResult> {
   const token = useCommunityAuth.getState().token;
   if (!token) return "nothing";
+  const minutes = recentMinutes(useStudioSession.getState().totals.daily);
+  // Nothing on the device is nothing to hold, whatever the pull is doing — this
+  // is asked before the pull check on purpose. A sign-in on dead Wi-Fi never gets
+  // its pull, and a sign-out with no minutes practised since would otherwise
+  // answer "failed", set a hold with nothing under it, and tell the player their
+  // practice had not uploaded when there was none.
+  if (Object.keys(minutes).length === 0) return "nothing";
   // Before the pull has landed the device's buckets may carry absorbed anonymous
   // minutes the account's mirror has not been folded under yet (see the push
   // effect); pushing them now would have the server keep them as the day's whole
   // and the restore then count them twice. "failed" holds them for the next
   // sign-in instead — the same answer the snapshot flush gives before ITS pull.
   if (!pullLanded(token)) return "failed";
-  const minutes = recentMinutes(useStudioSession.getState().totals.daily);
   const sig = signature(minutes);
-  if (sig === synced || Object.keys(minutes).length === 0) return "nothing";
+  if (sig === synced) return "nothing";
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<FlushResult>((resolve) => {
     timer = setTimeout(() => resolve("failed"), timeoutMs);
