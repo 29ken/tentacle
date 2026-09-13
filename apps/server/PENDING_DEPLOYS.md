@@ -74,6 +74,11 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Account erase ends every session first — IMAGE (branch `community`).** `DELETE
+      /community/me` deletes and commits the account's sessions before the side-store
+      erase, so an analytics flush landing mid-erase is anonymous rather than
+      re-attributed to the deleted id. **Verify:** after a deletion, the same bearer
+      token on `GET /v1/community/me` → 401.
 - [ ] **Content filter on handles, instrument and piece titles; reports notify once —
       IMAGE (branch `community`).** /register, /oauth/firebase and /username run the
       handle through the blocklist; PATCH /me filters `instrument`; posts filter

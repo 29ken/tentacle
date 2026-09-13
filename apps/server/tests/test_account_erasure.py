@@ -171,6 +171,37 @@ def test_delete_account_empties_every_side_store(client, store):
     assert store == {}, "the scan PDFs are still in the bucket"
 
 
+def test_a_flush_that_lands_mid_erase_is_not_attributed_to_the_deleted_id(client, store, monkeypatch):
+    """The analytics erase ran second, and the users row — whose cascade is what kills
+    the sessions — last, committed after the handler returned. For the whole multi-
+    store erase in between the bearer token still resolved, so the app's timed
+    analytics flush landing then was stored attributed to the id, after the erase
+    that was supposed to clear it, with nothing ever erasing it again."""
+    from app.analytics import db as analytics_db
+    from app.community import auth as auth_api
+
+    auth, user = register(client)
+    uid = _uid(user["username"])
+    _seed_side_stores(uid, store)
+
+    real_erase = auth_api._erase_library_data
+
+    def flush_then_erase(the_uid: int) -> None:
+        # A batch arriving while the S3 deletes are in progress, with the token the
+        # app still holds.
+        r = client.post(
+            "/analytics/events",
+            json={"events": [{"name": "feature_opened", "session_id": "s1"}]},
+            headers=auth,
+        )
+        assert r.status_code == 200, r.text
+        real_erase(the_uid)
+
+    monkeypatch.setattr(auth_api, "_erase_library_data", flush_then_erase)
+    assert client.delete("/community/me", headers=auth).status_code == 200
+    assert _count(analytics_db.connect, "events", uid) == 0
+
+
 def test_delete_account_leaves_other_accounts_alone(client, store):
     """The erase is per-user, not per-table — someone else's practice must survive."""
     from app.lessons import db as lessons_db

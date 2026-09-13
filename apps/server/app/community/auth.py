@@ -684,6 +684,16 @@ def delete_account(
             ),
         )
 
+    # Every session ends FIRST, and is committed before any store is touched. The
+    # users row — whose cascade is what finally kills the sessions — is deleted last
+    # and committed after this handler returns, so for the whole multi-store erase
+    # (S3 deletes, the identity-provider call) the bearer token still resolved. The
+    # app's analytics flush has a timer and fires on its own; a batch landing after
+    # the analytics erase below was stored attributed to this id, which nothing
+    # ever erased again. With the sessions gone the same batch lands anonymous.
+    conn.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
+    conn.commit()
+
     try:
         from ..student import store as student_store
 
