@@ -20,6 +20,7 @@ import {
   localSnapshot,
   makeFlusher,
   newSyncRefs,
+  nextRestoreStep,
   pushSnapshot,
   restoreOnce,
   snapshotSignature,
@@ -175,5 +176,38 @@ describe("restoreOnce", () => {
     getState.mockRejectedValueOnce(new Error("Can't reach the practice server."));
     expect(await restoreOnce(TOKEN, refs, () => false)).toBe("retry");
     expect(refs.restoredFor.current).toBeNull();
+  });
+
+  it("tells a rejected token apart from an unreachable server", async () => {
+    // A 401 is the server answering, and saying the session is dead; retrying it every
+    // eight seconds for as long as the app is open restores nothing.
+    const refs = newSyncRefs();
+    getState.mockRejectedValueOnce(apiError(401));
+    expect(await restoreOnce(TOKEN, refs, () => false)).toBe("rejected");
+    expect(refs.restoredFor.current).toBeNull();
+    // Any other refusal is still just "try later".
+    getState.mockRejectedValueOnce(apiError(503));
+    expect(await restoreOnce(TOKEN, refs, () => false)).toBe("retry");
+  });
+});
+
+describe("nextRestoreStep", () => {
+  it("backs off an unreachable server rather than polling at a fixed rate", () => {
+    const waits = [0, 1, 2, 3, 4, 5, 6].map((n) => nextRestoreStep("retry", n, () => 0));
+    expect(waits).toEqual([8000, 16000, 32000, 64000, 120000, 120000, 120000]);
+  });
+
+  it("signs a dead token out once the server has rejected it enough times, not before", () => {
+    // The first strike is not conclusive (a cold start, a replica without the session);
+    // the loop asks once more, and the second rejection retires the session.
+    let strikes = 0;
+    const strike = () => ++strikes;
+    expect(nextRestoreStep("rejected", 0, strike)).toBe(8000);
+    expect(nextRestoreStep("rejected", 1, strike)).toBe("signOut");
+  });
+
+  it("does nothing after a restore that landed or a sign-in that is over", () => {
+    expect(nextRestoreStep("restored", 0, () => 9)).toBeNull();
+    expect(nextRestoreStep("stale", 0, () => 9)).toBeNull();
   });
 });

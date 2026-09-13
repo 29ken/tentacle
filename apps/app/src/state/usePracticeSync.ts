@@ -29,7 +29,7 @@ import { useDeepState } from "../skins/deep/deepState.ts";
 import { lookSnapshot, useInkyLook } from "../skins/deep/useInkyLook.ts";
 import { boundedFlush, type Flusher, type FlushResult } from "./syncFlush.ts";
 import { registerRestoreChannel, useSyncStatus } from "./syncStatus.ts";
-import { useCommunityAuth } from "./useCommunityAuth.ts";
+import { MAX_AUTH_STRIKES, noteAuthStrike, useCommunityAuth } from "./useCommunityAuth.ts";
 import {
   mergeRuns,
   mergeSheets,
@@ -280,8 +280,38 @@ export function startUpload(token: string, snap: PracticeSnapshot, refs: SyncRef
 }
 
 /** How one restore attempt ended. "retry": the server could not be reached, try again
- *  later. "stale": the sign-in this was for is over. */
-export type RestoreOutcome = "restored" | "retry" | "stale";
+ *  later. "rejected": it could, and it refused the token — this session may be dead.
+ *  "stale": the sign-in this was for is over. */
+export type RestoreOutcome = "restored" | "retry" | "rejected" | "stale";
+
+/** The longest the pull waits between attempts once it has been failing a while. */
+const RESTORE_RETRY_MAX_MS = 2 * 60 * 1000;
+
+/**
+ * What to do after a restore attempt that did not land: wait this many ms and try
+ * again, "signOut" because the server has now rejected the token often enough, or
+ * null because there is nothing to do.
+ *
+ * Two kinds of failure, treated differently on purpose. An unreachable server is
+ * retried with a doubling wait (the fixed eight seconds meant a phone left open on
+ * a dead network polled forever at that rate). A 401 is not a network blip: the
+ * server answered, and said the token is dead — a password changed on the other
+ * device, a session past its TTL — and retrying it every eight seconds for as long
+ * as the app was open was a few hundred rejected requests an hour that never
+ * restored or pushed anything, with the app still saying "signed in". It used to
+ * be retired only when the Community tab mounted and counted its own strikes. The
+ * same strike counter is used here (a lone 401 must still not sign anyone out —
+ * see MAX_AUTH_STRIKES), and the same sign-out follows once it is reached.
+ */
+export function nextRestoreStep(
+  outcome: RestoreOutcome,
+  attempt: number,
+  strikes: () => number = noteAuthStrike,
+): number | "signOut" | null {
+  if (outcome === "retry") return Math.min(RESTORE_RETRY_MS * 2 ** attempt, RESTORE_RETRY_MAX_MS);
+  if (outcome === "rejected") return strikes() >= MAX_AUTH_STRIKES ? "signOut" : RESTORE_RETRY_MS;
+  return null;
+}
 
 /**
  * One attempt at the restore: pull the account's backup, merge it with the device,
@@ -296,8 +326,8 @@ export async function restoreOnce(
   let res: { data: unknown; version: number };
   try {
     res = await community.getState(token);
-  } catch {
-    return "retry";
+  } catch (e) {
+    return e instanceof ApiError && e.status === 401 ? "rejected" : "retry";
   }
   if (isCancelled() || useCommunityAuth.getState().token !== token) return "stale";
   // Read the device AFTER the pull. There is no request timeout on getState, so
@@ -374,10 +404,13 @@ export function usePracticeSync(): void {
     if (refs.restoredFor.current === token) return;
     let cancelled = false;
     let retry: number | undefined;
+    let attempts = 0;
     const attempt = async (): Promise<void> => {
       const outcome = await restoreOnce(token, refs, () => cancelled);
       if (cancelled) return;
-      if (outcome === "retry") retry = window.setTimeout(() => void attempt(), RESTORE_RETRY_MS);
+      const next = nextRestoreStep(outcome, attempts++);
+      if (next === "signOut") void useCommunityAuth.getState().signOut();
+      else if (next !== null) retry = window.setTimeout(() => void attempt(), next);
     };
     void attempt();
     return () => {
