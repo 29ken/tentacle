@@ -16,6 +16,7 @@
 ^\.gitignore$
 ^apps/server/[^/]+\.md$
 ^docs/ARCHITECTURE\.md$
+^docs/self-hosted-runner\.md$
 ^apps/app/ios/App/ShareExtension/SETUP\.md$
 ^\.github/dependabot\.yml$
 ^infra/ci/

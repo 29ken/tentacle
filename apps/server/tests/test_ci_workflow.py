@@ -90,8 +90,9 @@ def test_the_change_filter_still_routes_everything_else(tmp_path):
         "infra": "false",
     }
     # Prose nothing reads can't break a build; the workflow is what's under test when
-    # it changes.
-    assert _classify(["docs/self-hosted-runner.md", "LICENSE"], tmp_path) == {
+    # it changes. (docs/self-hosted-runner.md used to be the example here — until a test
+    # started holding its job inventory to ci.yml, which is what moved it to the list.)
+    assert _classify(["docs/PROJECT-NOTES.md", "LICENSE"], tmp_path) == {
         "client": "false",
         "server": "false",
         "infra": "false",
