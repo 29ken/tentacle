@@ -19,6 +19,8 @@ import { createPortal } from "react-dom";
 import { usePitch } from "../pitch/usePitch.ts";
 import { useInstrument } from "../state/useInstrument.ts";
 import { useTunerLayout } from "../tuner/useTunerLayout.ts";
+import { useBackButton } from "../ui/hardwareBack.ts";
+import { useModalDialog } from "../ui/useFocusTrap.ts";
 import { guidance, IN_TUNE_CENTS } from "../tuner/guide.ts";
 import {
   openStringLabel,
@@ -91,6 +93,18 @@ export function TuneCheckOverlay({ gate }: { gate: TuneGate }) {
     decide();
   };
 
+  // Android Back is a skip — the same answer as the Skip button, and never a punishment.
+  // Unclaimed, the press fell through to whatever was under the veil: the stage's claim
+  // closed the sheet behind it, or the practice screen popped with the check pending.
+  useBackButton(leave(gate.skip));
+
+  // Announced as a modal dialog, like every other full-screen surface portalled to the body:
+  // without it the setup screen underneath stays in the accessibility tree, and a VoiceOver
+  // swipe past "Start" lands on a covered control and activates it.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const skipRef = useRef<HTMLButtonElement>(null);
+  useModalDialog(rootRef, skipRef);
+
   const hasFineTuners = fineTuners && instrument.id !== "bass";
   const advice =
     reading == null
@@ -101,7 +115,7 @@ export function TuneCheckOverlay({ gate }: { gate: TuneGate }) {
   // Portalled to the body: a fixed overlay rendered inside a tab is trapped by
   // that tab's stacking context and would sit UNDER the bottom nav.
   return createPortal(
-    <div style={veil}>
+    <div ref={rootRef} style={veil} role="dialog" aria-modal="true" aria-label="Quick tune check">
       <div className="panel" style={card}>
         <h2 style={{ margin: "0 0 4px" }}>Quick tune check</h2>
         <p className="hint" style={{ marginTop: 0 }}>
@@ -144,7 +158,7 @@ export function TuneCheckOverlay({ gate }: { gate: TuneGate }) {
         <div className="row" style={{ gap: 8 }}>
           {/* Skip is never punished: it starts the run, and quiets the check for
               a while rather than asking again on the very next take. */}
-          <button className="text-btn" onClick={leave(gate.skip)}>
+          <button ref={skipRef} className="text-btn" onClick={leave(gate.skip)}>
             Skip
           </button>
           {/* Starting out of tune is a skip, not a pass: the memory records that
