@@ -238,12 +238,18 @@ def create_report(
     target = conn.execute(f"SELECT * FROM {table} WHERE id = ?", (body.target_id,)).fetchone()
     if target is None:
         raise HTTPException(status_code=404, detail="that content no longer exists")
-    conn.execute(
+    cur = conn.execute(
         "INSERT INTO reports (reporter_id, target_type, target_id, reason, note, "
-        "created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+        "created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id",
         (user["id"], body.target_type, body.target_id, body.reason.strip(),
          body.note.strip(), cdb.utcnow_iso()),
     )
+    # Only a report that actually landed is news, as with follows and likes: the
+    # row is unique per (reporter, target), but notify() re-flags the inbox line
+    # unread and re-pushes on every call, so replaying the same report was a way
+    # to ring the teacher's phone thirty times an hour from one account.
+    if cur.fetchone() is None:
+        return {"ok": True}
     # Who was reported: the account itself, or whoever wrote the post/comment.
     author_id = target["id"] if body.target_type == "user" else target["user_id"]
     notifications.notify_many(

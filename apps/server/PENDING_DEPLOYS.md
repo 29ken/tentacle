@@ -74,6 +74,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Content filter on handles, instrument and piece titles; reports notify once —
+      IMAGE (branch `community`).** /register, /oauth/firebase and /username run the
+      handle through the blocklist; PATCH /me filters `instrument`; posts filter
+      `piece_title` and bound greens/yellows/reds (422, not 500); a replayed report no
+      longer re-rings the teacher; the mail-failure log masks the address.
+      **Verify:** `PATCH /v1/community/me {"instrument": "shit"}` → 400.
 - [ ] **Brakes refund on a 429 and resend is keyed per source — IMAGE (branch `community`).**
       login / verify-email / class-join reserve all their keys or none (a capped pupil no
       longer drains the school NAT's budget); /resend-verification is per (account, IP)

@@ -196,6 +196,52 @@ def test_content_filter_covers_the_profile_too(client):
     ).status_code == 400
 
 
+def test_content_filter_covers_the_handle_and_the_instrument(client):
+    """The handle is public everywhere the display name is, and it BECOMES the
+    display name when none is sent — so a handle that skipped the filter was the
+    display name filter's bypass. The instrument sits in the same byline on every
+    roster and board, and the app's picker is client-side only."""
+    signup = {
+        "email": "x@example.com", "password": GOOD_PW, "birth_year": 1995, "accepted_terms": True,
+    }
+    r = client.post("/community/register", json={**signup, "username": "shit.head"})
+    assert r.status_code == 400, r.text
+    assert "username" in r.json()["detail"]
+    auth, _ = register(client, "anna")
+    assert client.patch("/community/me", json={"instrument": "shit"}, headers=auth).status_code == 400
+    assert client.patch("/community/me", json={"instrument": "viola"}, headers=auth).status_code == 200
+    r = client.post("/community/username", json={"username": "shit.head"}, headers=auth)
+    assert r.status_code == 400, r.text
+    assert client.get("/community/me", headers=auth).json()["username"] == "anna"
+
+
+def test_content_filter_covers_the_piece_title(client, monkeypatch):
+    """The piece title is the player's own text — on the feed card, in the like
+    notification a stranger receives, in the moderation queue — and it was stored
+    unfiltered next to a caption that was."""
+    monkeypatch.setattr(posts_api, "FEED_ENABLED", True)
+    auth, _ = register(client, "anna")
+    r = client.post(
+        "/community/posts", json={"caption": "a take", "piece_title": "shit sonata"}, headers=auth
+    )
+    assert r.status_code == 400, r.text
+    assert "piece" in r.json()["detail"]
+
+
+def test_a_post_with_an_impossible_note_count_is_refused_not_a_500(client, monkeypatch):
+    """The note counts land in INTEGER columns and had no ceiling, so a value past
+    2^31 was a NumericValueOutOfRange from Postgres — not an IntegrityError, so
+    the idempotency fallback did not catch it — and the request 500'd instead of
+    the API naming the field."""
+    monkeypatch.setattr(posts_api, "FEED_ENABLED", True)
+    auth, _ = register(client, "anna")
+    r = client.post(
+        "/community/posts", json={"caption": "x", "greens": 9_999_999_999}, headers=auth
+    )
+    assert r.status_code == 422, r.text
+    assert "greens" in r.text
+
+
 def test_block_hides_posts_both_ways_and_prevents_follow(client):
     a, _ = register(client, "anna")
     b, _ = register(client, "bob")

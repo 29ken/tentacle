@@ -76,6 +76,10 @@ def create_post(
     if not post.caption.strip() and not post.piece_title:
         raise HTTPException(status_code=400, detail="say something, or attach a practice run")
     content_filter.assert_clean(post.caption, field="post")
+    # The piece title is the player's own text too — it is on the feed card, in
+    # the like/comment notification a stranger receives, and in the moderation
+    # queue — and it went in unfiltered next to a caption that was.
+    content_filter.assert_clean(post.piece_title or "", field="piece")
     _require_verified_email(user)
     idem = request.headers.get("idempotency-key")
     # Progress only means something next to the take it improves on, so a caption-only
@@ -109,12 +113,22 @@ def create_post(
         new_id = cur.fetchone()["id"]
     except db_pg.IntegrityError:
         # Double-submit with the same Idempotency-Key: return the post the first
-        # request already created instead of a second row.
+        # request already created instead of a second row. Only a key can explain
+        # the collision, though — with none sent, an integrity failure is something
+        # else (the account deleted under the request, say) and the lookup below
+        # would find no row and dereference None into a 500.
         conn.rollback()
-        new_id = conn.execute(
-            "SELECT id FROM posts WHERE user_id = ? AND idempotency_key = ?",
-            (user["id"], idem),
-        ).fetchone()["id"]
+        prior = (
+            conn.execute(
+                "SELECT id FROM posts WHERE user_id = ? AND idempotency_key = ?",
+                (user["id"], idem),
+            ).fetchone()
+            if idem
+            else None
+        )
+        if prior is None:
+            raise HTTPException(status_code=409, detail="that post couldn't be saved — try again")
+        new_id = prior["id"]
     row = conn.execute(f"{_POST_SELECT} WHERE p.id = ?", (new_id,)).fetchone()
     return _post_payload(conn, row, user["id"])
 

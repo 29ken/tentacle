@@ -81,6 +81,11 @@ def edit_me(
         content_filter.assert_clean(fields["display_name"], field="display name")
     if "bio" in fields:
         content_filter.assert_clean(fields["bio"], field="bio")
+    # The instrument sits in the same byline as the name — every roster, board,
+    # comment author and studio occupant carries it — and the app's picker is
+    # client-side only: a direct PATCH can put anything in a 40-character string.
+    if "instrument" in fields:
+        content_filter.assert_clean(fields["instrument"], field="instrument")
     if "avatar" in fields and fields["avatar"] and not fields["avatar"].startswith("data:image/"):
         raise HTTPException(status_code=400, detail="avatar must be an image data URL")
     # Featured badges are a JSON list, not a plain text column, and must be a subset

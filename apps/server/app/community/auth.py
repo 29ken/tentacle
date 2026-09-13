@@ -26,6 +26,12 @@ def register(
             status_code=400,
             detail="usernames are 3-20 characters: lowercase letters, digits, '_' or '.'",
         )
+    # The handle is public everywhere the display name is — the directory, the
+    # boards, every class roster — and it BECOMES the display name when none is
+    # sent, so a handle that skipped the filter was the display name filter's
+    # bypass: leave the name field empty and the roster shows whatever the regex
+    # let through.
+    content_filter.assert_clean(username, field="username")
     # NIST 800-63B-4 memorized-secret policy (length + breach/common blocklist).
     validate_new_password(creds.password, username=username, display_name=creds.display_name)
     email = _normalize_email(creds.email)
@@ -479,6 +485,7 @@ def oauth_firebase(
                     status_code=400,
                     detail="usernames are 3-20 characters: lowercase letters, digits, '_' or '.'",
                 )
+            content_filter.assert_clean(username, field="username")  # as /register does
             if conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
                 raise HTTPException(status_code=409, detail="that username is taken")
         else:
@@ -1172,6 +1179,7 @@ def change_username(
             status_code=400,
             detail="usernames are 3-20 characters: lowercase letters, digits, '_' or '.'",
         )
+    content_filter.assert_clean(name, field="username")  # as /register does
     if name != user["username"]:
         try:
             conn.execute("UPDATE users SET username = ? WHERE id = ?", (name, user["id"]))

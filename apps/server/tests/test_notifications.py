@@ -371,6 +371,29 @@ def test_a_report_reaches_the_reported_students_teacher(client):
     assert "report" not in kinds(client, s_auth)
 
 
+def test_replaying_a_report_does_not_ring_the_teacher_again(client):
+    """The reports row is unique per (reporter, target), but notify() re-flags the
+    inbox line unread and re-pushes on every call — so replaying the same report
+    was a way to ring the teacher's phone thirty times an hour from one account.
+    Only a report that actually landed is news, as with follows and likes."""
+    t_auth, _ = register(client, "teacher", role="teacher")
+    s_auth, _ = register(client, "student")
+    r_auth, _ = register(client, "reporter")
+    cls = make_class(client, t_auth)
+    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=s_auth)
+    client.post(f"/community/classrooms/{cls['id']}/members/student/approve", headers=t_auth)
+    pid = make_post(client, s_auth, "something unkind")
+    body = {"target_type": "post", "target_id": pid, "reason": "bullying"}
+
+    assert client.post("/community/reports", json=body, headers=r_auth).status_code == 200
+    # The teacher reads it…
+    client.post("/community/notifications/read", json={}, headers=t_auth)
+    assert inbox(client, t_auth)["unread"] == 0
+    # …and a replay of the very same report leaves it read.
+    assert client.post("/community/reports", json=body, headers=r_auth).status_code == 200
+    assert inbox(client, t_auth)["unread"] == 0
+
+
 def test_a_report_about_a_stranger_notifies_nobody(client):
     """Nobody is responsible for an account that isn't in a class — the operator
     queue is the only reader, which is what it is there for."""

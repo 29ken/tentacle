@@ -505,9 +505,13 @@ class NewPost(BaseModel):
     piece_title: str | None = Field(default=None, max_length=120)
     score: float | None = Field(default=None, ge=0, le=100)
     kind: str | None = Field(default=None, pattern="^(live|upload)$")
-    greens: int | None = Field(default=None, ge=0)
-    yellows: int | None = Field(default=None, ge=0)
-    reds: int | None = Field(default=None, ge=0)
+    # Note counts land in INTEGER columns: a value past 2^31 is a NumericValueOutOfRange
+    # from Postgres — a DataError, which the idempotency fallback's IntegrityError
+    # branch does not catch — so without a ceiling one field turned into a 500. No
+    # piece has more notes than this.
+    greens: int | None = Field(default=None, ge=0, le=100_000)
+    yellows: int | None = Field(default=None, ge=0, le=100_000)
+    reds: int | None = Field(default=None, ge=0, le=100_000)
     # Metronome tempo the take was played at, when there was one.
     bpm: int | None = Field(default=None, ge=1, le=400)
     # Same-passage progress vs an earlier take. Only meaningful alongside a take —
@@ -1315,8 +1319,15 @@ def _issue_email_verification(conn: sqlite3.Connection, user_id: int, email: str
     )
     try:
         email_send.send_verification_email(email, code)
-    except Exception:  # pragma: no cover - depends on a live SMTP server
-        log.exception("failed to send verification email to %s", email)
+    except Exception as e:  # pragma: no cover - depends on a live SMTP server
+        # Masked, as email_send's own lines are: this fires for every sign-up during
+        # an SMTP outage and awslogs ships it to CloudWatch. The exception's type
+        # rather than a traceback, because smtplib repeats the recipient in its args.
+        log.error(
+            "failed to send verification email to %s: %s",
+            email_send.masked(email),
+            type(e).__name__,
+        )
     return code
 
 
