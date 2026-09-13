@@ -89,6 +89,14 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **`deploy.sh` ends with one database-backed request — TOOLING, no image, stack or
+      migration (branch `infra`).** The sha match proved the roll took, not that the
+      build works: `/v1/health` is DB-free, so a task with a stale DSN reported the new
+      sha and the deploy said done while every database route 500'd. After the sha
+      match the script now POSTs a bogus login (`/v1/community/login`) and fails the
+      deploy on anything but a 2xx/3xx/4xx, naming the rollback command. Costs one
+      Aurora wake per deploy. **Verify:** the next `./deploy.sh` logs `the task
+      reaches Postgres`.
 - [x] **`./deploy.sh --rollback <sha>` — TOOLING, no image, stack or migration (branch
       `infra`).** The sha tag every deploy pushes finally has a consumer: the rollback
       re-points `:latest` at that sha's manifest in ECR and rolls the service, and the

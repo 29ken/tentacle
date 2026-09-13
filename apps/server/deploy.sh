@@ -64,6 +64,8 @@ roll_and_confirm() {
   curl -s -o /dev/null -w "    $API/health -> HTTP %{http_code}\n" "$API/health"
 
   # Poll until the live sha is the one we rolled to, and FAIL if it never becomes so.
+  # This proves the roll TOOK — the new task is the one answering — and nothing more;
+  # what the task can do is the probe after the loop.
   #
   # This used to be one curl joined with `||`, which `set -e` cannot trip: a deploy
   # that never went live printed a warning and then "done", and exited 0. That is the
@@ -91,6 +93,29 @@ roll_and_confirm() {
     fi
     sleep 5
   done
+
+  # The sha proves the roll took. It does not prove the build works: /v1/health is
+  # DB-free by design (ecs.yaml's container health check must not wake a paused
+  # Aurora every 30 s), so a task whose DSN is stale or wrong starts happily, reports
+  # the new sha, ECS calls it stable, the old good task drains — and every request
+  # that touches Postgres 500s while this script says done. One request that has to
+  # reach the database, then. A login for an account that does not exist opens a
+  # pooled connection before the handler runs and then answers 401/403/429; only a
+  # task that cannot reach Postgres turns that into a 5xx. One Aurora wake per deploy.
+  echo "==> confirming the new task can reach the database…"
+  local probe
+  probe="$(curl -s -o /dev/null -m 100 -w '%{http_code}' -X POST "$API/v1/community/login" \
+    -H 'Content-Type: application/json' -d '{"username":"deploy-probe","password":"deploy-probe"}' || true)"
+  case "$probe" in
+    2??|3??|4??) echo "    HTTP $probe from a database-backed route — the task reaches Postgres" ;;
+    *)
+      echo "    FAILED: POST /v1/community/login answered HTTP '${probe:-none}' — the new task is" >&2
+      echo "    serving $want but cannot reach the database (a stale or wrong DSN, or the" >&2
+      echo "    security-group path). It is live and every database route is failing. Put the" >&2
+      echo "    previous image back:  ./deploy.sh --rollback ${PREVIOUS_SHA:-<its sha>}" >&2
+      exit 1
+      ;;
+  esac
 }
 
 # --- preflight: make sure the AWS SSO session is valid (auto re-login if expired) ---

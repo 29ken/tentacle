@@ -745,3 +745,37 @@ def test_the_failure_text_hands_the_deployer_the_rollback_command(tmp_path):
     assert out.returncode != 0
     assert "./deploy.sh --rollback cafe0000-was-live" in out.stderr, out.stderr
     assert "Rolling back" in (SERVER / "DEPLOY.md").read_text(), "the section the text cites"
+
+
+def _curl_answering(box: Path, login_status: str) -> None:
+    """A curl that reports the sandbox's own HEAD as the live sha (the roll took) and
+    answers the database-backed probe with `login_status`."""
+    _stub(
+        box / "bin" / "curl",
+        'case "$*" in\n'
+        f'  *community/login*) printf "{login_status}" ;;\n'
+        '  *v1/health*) echo "{\\"status\\":\\"ok\\",\\"sha\\":\\"$(/usr/bin/git -C "$PWD" rev-parse HEAD)\\"}" ;;\n'
+        '  *) printf 200 ;;\n'
+        "esac\n",
+    )
+
+
+def test_a_task_that_reports_the_new_sha_but_cannot_reach_the_database_fails_the_deploy(tmp_path):
+    """/v1/health is DB-free on purpose, so the sha match proves only that the roll
+    took. A task with a stale DSN starts happily, reports the new sha, is called
+    stable, drains the old good task, and 500s on every database route while the
+    deploy prints done — the exact failure the confirm step's own comment described
+    and could not see. One database-backed request after the sha match sees it."""
+    box = _repo_sandbox(tmp_path)
+    _curl_answering(box, "500")
+    out = _deploy_from_repo(box, {"TENTACLE_DEPLOY_ANY_COMMIT": "1"})
+    assert out.returncode != 0, out.stdout
+    assert "cannot reach the database" in out.stderr, out.stderr
+    assert "--rollback" in out.stderr, out.stderr
+
+    # A 4xx is the healthy answer: the account does not exist, or classic sign-in is
+    # closed — either way a pooled connection was opened before the handler ran.
+    _curl_answering(box, "403")
+    out = _deploy_from_repo(box, {"TENTACLE_DEPLOY_ANY_COMMIT": "1"})
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "reaches Postgres" in out.stdout, out.stdout
