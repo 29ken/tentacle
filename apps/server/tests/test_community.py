@@ -4471,6 +4471,50 @@ def test_a_used_account_is_never_reclaimed_by_re_registering_its_username(client
     ).status_code == 401
 
 
+def test_signing_out_does_not_make_a_used_account_reclaimable(client):
+    """The "used" test must survive Sign out. Judged on live session rows alone, an
+    unverified teacher who signed in, built a class and then tapped Sign out was
+    reclaimable again — POST /logout deletes the very row the check read. The stamp
+    taken on first login is what the reclaim reads now, and nothing clears it."""
+    r = client.post(
+        "/community/register",
+        json={
+            "username": "mrs.kim",
+            "email": "mrs.kim@school.example",
+            "password": GOOD_PW,
+            "birth_year": 1985,
+            "accepted_terms": True,
+        },
+    )
+    assert r.status_code == 200, r.text
+    signed_in = client.post(
+        "/community/login", json={"username": "mrs.kim", "password": GOOD_PW}
+    )
+    assert signed_in.status_code == 200, signed_in.text
+    token = signed_in.json()["token"]
+    out = client.post("/community/logout", headers={"Authorization": f"Bearer {token}"})
+    assert out.status_code == 200, out.text
+
+    stolen = client.post(
+        "/community/register",
+        json={
+            "username": "mrs.kim",
+            "email": "attacker@evil.example",
+            "password": "attacker-chosen-passphrase-9",
+            "birth_year": 1995,
+            "accepted_terms": True,
+        },
+    )
+    assert stolen.status_code == 409, stolen.text
+    assert client.post(
+        "/community/login", json={"username": "mrs.kim", "password": GOOD_PW}
+    ).status_code == 200
+    assert client.post(
+        "/community/login",
+        json={"username": "mrs.kim", "password": "attacker-chosen-passphrase-9"},
+    ).status_code == 401
+
+
 def test_an_untouched_signup_can_still_be_reclaimed(client):
     """The flow the reclaim exists for is unchanged: a sign-up that mistyped its email
     and never signed in can be redone."""

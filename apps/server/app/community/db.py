@@ -81,7 +81,13 @@ def init_db(conn: db_pg.Conn) -> None:
             -- classes; 'student' accounts can only join one by code (and then wait
             -- for the teacher to approve them). Legacy rows default to 'student';
             -- the backfill below promotes anyone who already owns a class.
-            role            TEXT NOT NULL DEFAULT 'student'
+            role            TEXT NOT NULL DEFAULT 'student',
+            -- When this account first signed in, ever. Only /register reads it: an
+            -- unverified username can be reclaimed by a fresh sign-up (the "wrong
+            -- email?" resubmit flow), but only while the row has NEVER been used —
+            -- and "used" cannot be judged on live sessions, because Sign out deletes
+            -- them. This stamp is written once and never cleared.
+            first_login_at  TEXT
         );
         -- One account per Google identity. Postgres treats NULLs as distinct in a
         -- unique index, so the many password-only accounts (google_sub IS NULL)
@@ -105,6 +111,9 @@ def init_db(conn: db_pg.Conn) -> None:
         ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'student';
         -- Databases created before school consent existed get the column in place.
         ALTER TABLE users ADD COLUMN IF NOT EXISTS school_consent_at TEXT;
+        -- Databases created before the first-login stamp existed get the column in
+        -- place (migration 0016 does the same for the migration-built path).
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS first_login_at TEXT;
         CREATE TABLE IF NOT EXISTS sessions (
             token_hash TEXT PRIMARY KEY,
             user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

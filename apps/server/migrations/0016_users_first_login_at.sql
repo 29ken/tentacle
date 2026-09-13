@@ -1,0 +1,17 @@
+-- A username reclaim must be judged on something Sign out cannot erase.
+--
+-- POST /register lets a fresh sign-up take over an UNVERIFIED username in place — the
+-- "wrong email?" resubmit flow — as long as the row has never been used. "Used" was
+-- read off live rows in `sessions`, and POST /logout deletes exactly that row. So an
+-- unverified account that had signed in, built classes and collected students' work
+-- became reclaimable again the moment its owner signed out: anyone who knew the
+-- handle could register it with their own password and inherit everything on it.
+--
+-- This column is stamped once, on the account's first successful /login, and never
+-- cleared. /register refuses the reclaim while it is set. Existing rows are left NULL:
+-- a row with a live session is still caught by the sessions check, and a row that has
+-- logged in and then out before this deploy cannot be told apart from an untouched one
+-- without a stamp that was never taken.
+--
+-- Schema-qualified for the runner's empty search_path (see 0010).
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS first_login_at TEXT;

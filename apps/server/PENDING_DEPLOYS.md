@@ -74,6 +74,11 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **`users.first_login_at` — MIGRATION `0016_users_first_login_at.sql` + IMAGE (branch `community`).**
+      /login stamps the account's first sign-in once; /register refuses to reclaim an
+      unverified username while the stamp is set, so Sign out no longer makes a used
+      account reclaimable. **Verify:** `python -m app.migrate status` lists 0016 as
+      `[x]`, and `GET /v1/health` reports a `sha` at or after this commit.
 - [x] **Bow-harness README states the Node >= 22.18 floor — NO DEPLOY NEEDED (branch `tuner`).**
       `recording_protocol/bow/README.md` is `.dockerignore`d and never in the image; it now says
       both bow harnesses import the app's TypeScript and so need Node 22.18. **Verify:** nothing to run.

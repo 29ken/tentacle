@@ -73,12 +73,24 @@ def register(
         # nothing more than knowing the username is then an unauthenticated takeover:
         # the attacker sets their own password on a live teacher account and inherits
         # every class, grade, recording and transcript on it, and the owner is locked
-        # out. A row that has ever held a session has been used by somebody, which is
+        # out. A row that has ever signed in has been used by somebody, which is
         # exactly the line the original premise was drawing.
+        #
+        # "Ever signed in" is read off first_login_at, which /login stamps once and
+        # nothing clears — NOT off live rows in `sessions`, because Sign out deletes
+        # those. Judged on sessions alone, the teacher above became reclaimable the
+        # moment she signed out (or the app signed her out after a run of 401s), and
+        # her sign-out was the one thing she did that looked like tidying up. The
+        # sessions check stays as a backstop for rows that signed in before the stamp
+        # existed and still hold a token.
         existing = conn.execute(
-            "SELECT id, email_verified, google_sub FROM users WHERE username = ?", (username,)
+            "SELECT id, email_verified, google_sub, first_login_at FROM users "
+            "WHERE username = ?",
+            (username,),
         ).fetchone()
         if existing is None or existing["email_verified"] or existing["google_sub"] is not None:
+            raise HTTPException(status_code=409, detail="that username is taken")
+        if existing["first_login_at"] is not None:
             raise HTTPException(status_code=409, detail="that username is taken")
         used = conn.execute(
             "SELECT 1 FROM sessions WHERE user_id = ? LIMIT 1", (existing["id"],)
@@ -148,9 +160,17 @@ def login(
     _rate_clear(user_key)  # ...and it clears this account's failure streak outright
     _rate_clear(account_key)  # (the same, for the account-wide backstop)
     token = cdb.new_token()
+    now = cdb.utcnow_iso()
     conn.execute(
         "INSERT INTO sessions (token_hash, user_id, created_at) VALUES (?, ?, ?)",
-        (cdb.token_digest(token), user["id"], cdb.utcnow_iso()),
+        (cdb.token_digest(token), user["id"], now),
+    )
+    # The once-only "this account has been used" stamp that /register's username
+    # reclaim reads. It has to survive Sign out, which is why the session row above
+    # is not enough on its own.
+    conn.execute(
+        "UPDATE users SET first_login_at = COALESCE(first_login_at, ?) WHERE id = ?",
+        (now, user["id"]),
     )
     return {"token": token, "user": _profile(conn, user, user)}
 
