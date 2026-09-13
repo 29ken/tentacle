@@ -269,6 +269,18 @@ def test_readme_names_the_server_prerequisites_that_are_not_optional():
     assert 'shutil.which("ffmpeg")' in read("apps/server/app/scoring/audio_pipeline.py")
     assert "ffmpeg" in readme, "README never names ffmpeg, which the decode path requires"
 
+    # Node: the version CI accepts without a warning is the one the README asks for.
+    # It said Node 20 for months after CI began warning on it and setup.sh moved on.
+    node = re.search(r'^NODE_FORMULA="node@(\d+)"', read("infra/runner/setup.sh"), re.M)
+    assert node, "infra/runner/setup.sh no longer pins a node@ formula — update this test"
+    assert f"Node {node.group(1)}" in readme, f"README never asks for Node {node.group(1)}"
+
+    # Postgres: every DB-backed route resolves its DSN through db_pg and waits out the
+    # pool timeout when nothing answers, and the word did not appear in the README.
+    assert "resolve_dsn" in read("apps/server/app/db_pg.py")
+    assert re.search(r"PostgreSQL", readme), "README never names PostgreSQL as a prerequisite"
+    assert "DATABASE_URL" in readme, "README never says where the database URL goes"
+
 
 def _env_table_rows(doc: str) -> list[tuple[str, str]]:
     """(vars cell, where-set cell) for every row of DEPLOY.md's first environment table

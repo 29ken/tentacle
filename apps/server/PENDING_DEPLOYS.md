@@ -89,6 +89,8 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **README prerequisites name Node 22 and a local PostgreSQL — NO DEPLOY NEEDED.**
+      Prose plus its guard test in `tests/test_docs.py`. **Verify:** nothing to run.
 - [x] **Node floor `>=22.12` in package.json; the advisories job stops naming the node@20
       keg — NO DEPLOY NEEDED.** Client tooling and CI plumbing only: vitest 5 and the
       Capacitor CLI declare Node 22 floors, so the promised floor now matches, and the
