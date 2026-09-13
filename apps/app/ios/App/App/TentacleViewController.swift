@@ -244,9 +244,12 @@ public class AudioSessionPlugin: CAPPlugin, CAPBridgedPlugin {
     ]
 
     /// `.ambient` is silenced by the hardware silent switch and at zero volume, and
-    /// mixes with other audio (a backing track keeps playing). There's no mic on this
-    /// screen, so we don't need `.playAndRecord`. The category is changed in place on
-    /// the already-active session, so the WebView's running AudioContext isn't
+    /// mixes with other audio (a backing track keeps playing). It cannot record: the
+    /// metronome screen holds no mic of its own, and the JS side only asks for this
+    /// outside a Studio session — inside one the loudness monitor is capturing on
+    /// that screen, and `.ambient` laid over its capture would leave it hearing
+    /// silence (metronome/audioSession.ts). The category is changed in place on the
+    /// already-active session, so the WebView's running AudioContext isn't
     /// interrupted — the next click simply obeys the switch.
     @objc func respectSilentSwitch(_ call: CAPPluginCall) {
         do {
