@@ -19,8 +19,8 @@ the server.**
 
 Runs **on-device** (never touches the backend):
 
-- the **tuner** and raw **pitch detection** (`pitch/` — pitchy MPM + a pitchfinder
-  YIN octave veto),
+- the **tuner** and raw **pitch detection** (`pitch/` — pitchy MPM + our own YIN
+  octave veto),
 - the **metronome** and **practice drills**,
 - the **real-time intonation/rhythm grading** during play-along (`live/`,
   `scoring/`) — the green/yellow/red the player sees moment-to-moment.

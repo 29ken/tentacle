@@ -4,9 +4,10 @@
  * Runs on the dedicated audio thread. It maintains a sliding window of the most
  * recent samples and, every HOP samples, posts a copy of that window (plus its
  * RMS) to the main thread, which runs the actual pitch detection (pitchy MPM +
- * pitchfinder YIN). Keeping detection on the main thread lets us use the npm
- * detectors directly (bundled by Vite) instead of vendoring them into the
- * worklet, while the worklet stays cheap and never blocks the audio render.
+ * our own YIN, src/pitch/yin.ts). Keeping detection on the main thread lets the
+ * detectors stay ordinary modules (bundled by Vite) instead of being vendored
+ * into the worklet, while the worklet stays cheap and never blocks the audio
+ * render.
  *
  * WINDOW must match the size passed to PitchDetector.forFloat32Array on the main
  * thread. 4096 samples (~85 ms @ 48 kHz) covers several periods even for the

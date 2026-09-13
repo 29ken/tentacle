@@ -2,7 +2,7 @@
 /**
  * Offline bow-control analysis harness.
  *
- * Runs the EXACT on-device pitch pipeline (worklet framing + pitchy-MPM/pitchfinder-YIN,
+ * Runs the EXACT on-device pitch pipeline (worklet framing + pitchy-MPM with our own YIN,
  * see public/worklets/pitch-processor.js and src/pitch/detector.ts) over a recorded take,
  * so the clarity/rms/hz per-frame stream the offline scorer sees matches what the phone
  * sees in src/practice/BowCheck.tsx — then scores it with the same four-strand engine as
