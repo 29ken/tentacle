@@ -254,9 +254,10 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
       {/* Which tuner: the meter, or the drawn instrument. Sub-tabs rather than
           a text link buried under each view — the switch is a first-class
           choice, and picking one is what makes it stick (useTunerLayout). */}
-      <div className="segmented" style={{ margin: "10px 0 12px" }}>
+      <div className="segmented" role="group" aria-label="Tuner layout" style={{ margin: "10px 0 12px" }}>
         <button
           type="button"
+          aria-pressed={layout === "meter"}
           className={["segment", layout === "meter" ? "segment-active" : ""].join(" ")}
           onClick={() => chooseLayout("meter")}
         >
@@ -264,6 +265,7 @@ function TuneView({ onStarted }: { onStarted?: () => void }) {
         </button>
         <button
           type="button"
+          aria-pressed={layout === "guided"}
           className={["segment", layout === "guided" ? "segment-active" : ""].join(" ")}
           onClick={() => chooseLayout("guided")}
         >
@@ -704,9 +706,13 @@ export function Tuner({ onStarted }: { onStarted?: () => void }) {
   const [mode, setMode] = useState<"tune" | "tone" | "drone">("tune");
   return (
     <>
-      <div className="segmented" style={{ marginBottom: 14 }}>
+      {/* The chosen segment is told to the reader as well as drawn: the class is
+          purely visual, and a switch whose state cannot be heard cannot be
+          confirmed except by the content changing underneath. */}
+      <div className="segmented" role="group" aria-label="Tuner mode" style={{ marginBottom: 14 }}>
         <button
           type="button"
+          aria-pressed={mode === "tune"}
           className={["segment", mode === "tune" ? "segment-active" : ""].join(" ")}
           onClick={() => setMode("tune")}
         >
@@ -714,6 +720,7 @@ export function Tuner({ onStarted }: { onStarted?: () => void }) {
         </button>
         <button
           type="button"
+          aria-pressed={mode === "tone"}
           className={["segment", mode === "tone" ? "segment-active" : ""].join(" ")}
           onClick={() => setMode("tone")}
         >
@@ -721,6 +728,7 @@ export function Tuner({ onStarted }: { onStarted?: () => void }) {
         </button>
         <button
           type="button"
+          aria-pressed={mode === "drone"}
           className={["segment", mode === "drone" ? "segment-active" : ""].join(" ")}
           onClick={() => setMode("drone")}
         >

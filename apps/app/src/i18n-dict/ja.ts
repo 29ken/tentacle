@@ -6,6 +6,8 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Tuner mode": "チューナーのモード",
+ "Tuner layout": "チューナーの表示",
  "Next page ({n} of {total})": "次のページ（{total}枚中{n}枚目）",
  "Tune the {string} string": "{string}弦を調弦",
  "Your {instrument}: the pegs at the top, the fine tuners on the tailpiece below": "あなたの{instrument}：上がペグ、下のテールピースにアジャスター",
