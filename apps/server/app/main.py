@@ -187,6 +187,7 @@ MAX_SCORE_MB = scorefile.MAX_SCORE_MB
 _read_upload = scorefile.read_upload
 _check_score_payload = scorefile.check_score_payload
 _score_temp_suffix = scorefile.score_temp_suffix
+_public_reason = scorefile.public_reason
 
 # Ingress ceiling on the whole request body — see bodylimit.py. The per-route caps
 # above are applied to an upload Starlette has ALREADY spooled to disk in full; this
@@ -944,7 +945,10 @@ async def score_notes_from_upload(
         except HTTPException:
             raise
         except Exception as e:  # noqa: BLE001 - surface parse failures to the client
-            raise HTTPException(status_code=400, detail=f"could not parse MusicXML: {e}")
+            raise HTTPException(
+                status_code=400,
+                detail=f"could not parse MusicXML: {_public_reason(e, 'score/notes: parse failed')}",
+            )
         finally:
             # This route ONLY ever serves uploads (unique temp path), so the parse memo
             # can never be reused — drop THIS path's rather than pinning tens of MB per
@@ -1119,7 +1123,10 @@ def _analyze_impl(
             bpm = get_tempo_bpm(score_path)
             expected = parse_score(score_path, annotate_expressive=expressive)
         except Exception as e:  # noqa: BLE001
-            raise HTTPException(status_code=400, detail=f"couldn't read that score: {e}")
+            raise HTTPException(
+                status_code=400,
+                detail=f"couldn't read that score: {_public_reason(e, 'analyze: score parse failed')}",
+            )
         # A score with nothing in it reached the pitch warp's max() over an empty
         # list — an opaque 500 for what is a user-input problem. /score/notes already
         # refuses it; grading must too.
@@ -1156,7 +1163,7 @@ def _analyze_impl(
                 problems = audio_quality(graded_path)
             except Exception:  # noqa: BLE001
                 problems = []
-            hint = problems[0] if problems else f"{type(e).__name__}: {e}"
+            hint = problems[0] if problems else f"{type(e).__name__}: {_public_reason(e)}"
             raise HTTPException(status_code=400, detail=f"couldn't read that recording — {hint}")
         # Auto-detect the tempo the player actually used by fitting the score's note
         # grid to the detected onsets, so rhythm/alignment follow their pace (robust

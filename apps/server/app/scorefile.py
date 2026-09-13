@@ -15,6 +15,7 @@ are not hardened against malicious input.
 from __future__ import annotations
 
 import io
+import logging
 import os
 import re
 import struct
@@ -66,6 +67,31 @@ _SCAN_TAIL = 7
 # the lengths of the name and extra field that sit between the header and the data.
 _LOCAL_HEADER = struct.Struct("<4s2B4HL2L2H")
 _LOCAL_MAGIC = b"PK\x03\x04"
+
+
+# An absolute filesystem path as it appears inside a third-party error message —
+# quoted or bare, with the extension the temp file was written under.
+_PATH_TOKEN = re.compile(r"'?(?:/[\w.\-]+){2,}'?")
+
+
+def public_reason(exc: BaseException, log: str | None = None) -> str:
+    """A third-party exception's message, fit to show an anonymous caller.
+
+    The 400s on the upload routes are DELIBERATELY specific — "syntax error: line 1,
+    column 0", "Root tag was 'foo'" — because a musician fixing an export needs to know
+    what was wrong, where the generic 500 says only that something was. But music21,
+    soundfile and ffmpeg put the file they were given into the message ("Error
+    opening '/tmp/tmpab12cd.musicxml'"), and that file is the server's own temp path:
+    its layout and naming, offered to whoever cares to send a broken upload. Keep the
+    reason, drop the paths, cap the length; the whole message goes to the log when a
+    ``log`` line is given, so nothing is lost to whoever has to debug it.
+    """
+    if log:
+        logging.getLogger("tentacle").info("%s: %s: %s", log, type(exc).__name__, exc)
+    text = _PATH_TOKEN.sub("the file", str(exc)).strip()
+    if len(text) > 200:
+        text = text[:197] + "…"
+    return text or type(exc).__name__
 
 
 def score_temp_suffix(data: bytes) -> str:
@@ -242,7 +268,10 @@ def to_musicxml_text(data: bytes, what: str = "score") -> str:
 
             text = read_mxl(io.BytesIO(data))
         except (zipfile.BadZipFile, ValueError, KeyError, UnicodeDecodeError) as e:
-            raise HTTPException(status_code=400, detail=f"couldn't read {what} — corrupt .mxl? ({e})")
+            raise HTTPException(
+                status_code=400,
+                detail=f"couldn't read {what} — corrupt .mxl? ({public_reason(e, 'read_mxl')})",
+            )
     else:
         try:
             text = data.decode("utf-8")

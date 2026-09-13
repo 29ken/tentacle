@@ -89,6 +89,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Upload 400s keep their reason, drop the server's temp path — IMAGE (branch
+      `karaoke`).** music21/soundfile/ffmpeg name the file they were handed, and that was
+      the API's own `/tmp/tmp….musicxml` path echoed to an anonymous caller; the message
+      is redacted and the raw one logged. No stack, no migration. **Verify:** `curl -s -F
+      'score=@truncated.musicxml' https://api.jointentacle.com/v1/score/notes` answers a
+      `400` whose `detail` contains no `/tmp` or `/var` path.
 - [ ] **Double stops: a masked voice needs energy at the shared partial — IMAGE (branch
       `karaoke`).** The benefit-of-the-doubt mask for an in-tune octave/twelfth fired even
       when the coincident harmonic sat under the presence floor, grading an unplayed upper

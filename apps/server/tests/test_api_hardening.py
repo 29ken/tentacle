@@ -123,6 +123,43 @@ def test_the_temp_suffix_follows_the_bytes_not_the_name():
     assert scorefile.score_temp_suffix(b"") == ".musicxml"
 
 
+def test_a_400_keeps_its_reason_but_not_the_servers_temp_path(monkeypatch, caplog):
+    """The upload routes' 400s are deliberately specific so a musician can fix the
+    export — but music21/soundfile/ffmpeg name the file they were handed, and that is
+    the server's own temp path. The reason stays, the path goes, the whole thing is
+    logged."""
+    import logging
+
+    from app import scorefile
+
+    def names_the_path(path, *a, **k):
+        raise RuntimeError(f"Error opening '{path}': File contains data in an unknown format.")
+
+    # main imports the scoring helpers by name, so the patch has to land on main's
+    # binding; list_parts is the first one the route calls.
+    monkeypatch.setattr(main, "list_parts", names_the_path)
+    with caplog.at_level(logging.INFO, logger="tentacle"), _client() as client:
+        resp = client.post(
+            "/score/notes", files={"score": ("s.musicxml", io.BytesIO(b"<score-partwise/>"))}
+        )
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert "unknown format" in detail  # the reason survives…
+    assert "/tmp" not in detail and "/var" not in detail and ".musicxml'" not in detail
+    assert "the file" in detail
+    # …and the raw message, path and all, went to the log.
+    assert any(".musicxml" in r.getMessage() and "unknown format" in r.getMessage() for r in caplog.records)
+
+    # The helper on its own: paths anywhere in the message, quoted or bare, and a cap.
+    assert scorefile.public_reason(ValueError("syntax error: line 1, column 0")) == "syntax error: line 1, column 0"
+    assert scorefile.public_reason(RuntimeError("rc=1: /var/folders/ab/T/tmpk9.m4a: Invalid data")) == (
+        "rc=1: the file: Invalid data"
+    )
+    capped = scorefile.public_reason(ValueError("x" * 1000))
+    assert len(capped) <= 200 and capped.endswith("…")
+    assert scorefile.public_reason(ValueError("")) == "ValueError"
+
+
 def test_analysis_rate_limit_429_after_budget(monkeypatch):
     # Budget of 1: first request is admitted (fails later as a 400 for the missing
     # score — that's fine, it still consumed the slot), second gets a 429.
