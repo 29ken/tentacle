@@ -24,3 +24,4 @@
 ^apps/app/package\.json$
 ^apps/app/src/api/client\.ts$
 ^apps/app/eval/mic/
+^apps/app/eval/pitch/
