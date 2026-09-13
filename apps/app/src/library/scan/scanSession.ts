@@ -61,25 +61,47 @@ export interface ScanSession {
   readonly draft: ScanPageDraft | null;
   /** Where `draft` lands when committed: null appends, a number replaces that page. */
   readonly draftIndex: number | null;
+  /**
+   * Pages that arrived in one batch behind the draft and have not had their turn in the
+   * finishing stage yet — the system scanner hands over a whole book at once, and the
+   * stage takes them one at a time. They are pages of the document already: they count,
+   * they save, and Cancel asks about them. They used to sit in a ref beside the session,
+   * where a Retake replaced them, a discarded first page stranded them behind a disabled
+   * button, and Cancel with nothing yet committed did not know they existed.
+   */
+  readonly queued: readonly ScanPageDraft[];
 }
 
 export function emptySession(): ScanSession {
-  return { committed: [], draft: null, draftIndex: null };
+  return { committed: [], draft: null, draftIndex: null, queued: [] };
 }
 
 /** Total pages the session would save right now — what the heading and Save button count. */
 export function pageCount(s: ScanSession): number {
-  return s.committed.length + (s.draft !== null && s.draftIndex === null ? 1 : 0);
+  return s.committed.length + (s.draft !== null && s.draftIndex === null ? 1 : 0) + s.queued.length;
 }
 
-/** Every page in document order, with the draft folded into its place. This is the
- *  single definition of "what Save saves"; nothing else should assemble that list. */
+/** Every page in document order, with the draft folded into its place and the pages still
+ *  waiting for the stage after it. This is the single definition of "what Save saves";
+ *  nothing else should assemble that list. A queued page saves as it arrived — the
+ *  stage it never reached would have detected its fold, and Save still does. */
 export function collectPages(s: ScanSession): ScanPageDraft[] {
-  if (s.draft === null) return [...s.committed];
-  if (s.draftIndex === null) return [...s.committed, s.draft];
+  if (s.draft === null) return [...s.committed, ...s.queued];
+  if (s.draftIndex === null) return [...s.committed, s.draft, ...s.queued];
   const out = [...s.committed];
   out[s.draftIndex] = s.draft;
-  return out;
+  return [...out, ...s.queued];
+}
+
+/**
+ * Nothing under the handles and pages still waiting: the next one takes the stage. Every
+ * transition that leaves the draft empty ends here, so the queue can never be stranded
+ * behind a button that needs a draft to be enabled.
+ */
+function advanceQueue(s: ScanSession): ScanSession {
+  if (s.draft !== null || s.queued.length === 0) return s;
+  const [next, ...queued] = s.queued;
+  return { ...s, draft: next, draftIndex: null, queued };
 }
 
 /** Update the draft in place — the corner drag. Ignored when there is no draft, so a
@@ -91,8 +113,17 @@ export function setDraftQuad(s: ScanSession, quad: NormQuad): ScanSession {
 
 /** Fold the draft back into the page list, leaving nothing under the handles. */
 export function commitDraft(s: ScanSession): ScanSession {
-  if (s.draft === null) return s;
-  return { committed: collectPages(s), draft: null, draftIndex: null };
+  const { draft, draftIndex } = s;
+  if (draft === null) return s;
+  const committed = [...s.committed];
+  if (draftIndex === null) committed.push(draft);
+  else committed[draftIndex] = draft;
+  return { ...s, committed, draft: null, draftIndex: null };
+}
+
+/** "Next page": the draft is finished with, and the next waiting page takes the stage. */
+export function nextPage(s: ScanSession): ScanSession {
+  return advanceQueue(commitDraft(s));
 }
 
 /**
@@ -107,12 +138,27 @@ export function beginPage(s: ScanSession, page: ScanPageDraft, replaceDraft = fa
   return { ...base, draft: page, draftIndex: null };
 }
 
+/**
+ * A whole batch arrived at once (the system scanner). The first page takes the stage
+ * exactly as `beginPage` would; the rest wait their turn. Where they wait depends on the
+ * same distinction: a Retake's batch continues from the page it replaced, so its
+ * remainder goes AHEAD of whatever was already waiting; an added batch goes behind.
+ * Either way nothing already waiting is lost — the batch used to replace it outright.
+ */
+export function beginPages(s: ScanSession, pages: readonly ScanPageDraft[], replaceDraft = false): ScanSession {
+  if (pages.length === 0) return s;
+  const [first, ...rest] = pages;
+  const replacing = replaceDraft && s.draft !== null;
+  const base = beginPage(s, first, replaceDraft);
+  return { ...base, queued: replacing ? [...rest, ...s.queued] : [...s.queued, ...rest] };
+}
+
 /** Pull a committed page back under the corner handles, keeping its position in the
  *  document. The current draft is committed first rather than dropped. */
 export function editPage(s: ScanSession, index: number): ScanSession {
   const base = commitDraft(s);
   if (index < 0 || index >= base.committed.length) return base;
-  return { committed: base.committed, draft: base.committed[index], draftIndex: index };
+  return { ...base, draft: base.committed[index], draftIndex: index };
 }
 
 /** Remove one committed page. If the draft was that page it goes too; if the draft sat
@@ -121,10 +167,10 @@ export function removePage(s: ScanSession, index: number): ScanSession {
   if (index < 0 || index >= s.committed.length) return s;
   const committed = s.committed.filter((_, i) => i !== index);
   if (s.draftIndex === null) return { ...s, committed };
-  if (s.draftIndex === index) return { committed, draft: null, draftIndex: null };
+  if (s.draftIndex === index) return advanceQueue({ ...s, committed, draft: null, draftIndex: null });
   return {
+    ...s,
     committed,
-    draft: s.draft,
     draftIndex: s.draftIndex > index ? s.draftIndex - 1 : s.draftIndex,
   };
 }
@@ -141,10 +187,38 @@ export function decideDraft(s: ScanSession, gutterFrac: number | null | undefine
   return { ...s, draft: { ...s.draft, gutterFrac } };
 }
 
+/** What the finishing stage has on screen for a photo: the fold it found, and which photo
+ *  it was warped from. */
+export interface SplitPreview {
+  gutterFrac: number | null;
+  srcUrl: string;
+}
+
+/**
+ * The split the draft on screen was SHOWN: the fold the preview drew (when the toggle
+ * says to split), `null` for "keep as one page", and `undefined` when the stage has not
+ * rendered this photo yet — then Save detects, as it always did.
+ *
+ * "This photo" is the whole point of the third argument. Between one queued page and the
+ * next the stage never leaves the editing phase, so the previous page's preview — and the
+ * fold it found — stays on screen until the new page's full-resolution decode and warp
+ * finish. A quick "Next page" inside that window stamped a single page with the spread's
+ * fold, and Save cut it in two: the very disagreement between preview and Save that
+ * stamping exists to prevent, arriving through a stale preview instead.
+ */
+export function splitShown(
+  preview: SplitPreview | null,
+  shotUrl: string | null,
+  splitSpreads: boolean,
+): number | null | undefined {
+  if (preview === null || shotUrl === null || preview.srcUrl !== shotUrl) return undefined;
+  return splitSpreads && preview.gutterFrac !== null ? preview.gutterFrac : null;
+}
+
 export function discardDraft(s: ScanSession): ScanSession {
   if (s.draft === null) return s;
-  if (s.draftIndex === null) return { ...s, draft: null };
-  return removePage({ ...s, draft: null, draftIndex: null }, s.draftIndex);
+  if (s.draftIndex === null) return advanceQueue({ ...s, draft: null });
+  return advanceQueue(removePage({ ...s, draft: null, draftIndex: null }, s.draftIndex));
 }
 
 /**
@@ -155,4 +229,26 @@ export function discardDraft(s: ScanSession): ScanSession {
  */
 export function hasUnsavedWork(s: ScanSession): boolean {
   return pageCount(s) > 0 || s.draft !== null;
+}
+
+/**
+ * What a "back" means, from wherever it is pressed — the ✕, the viewfinder's own
+ * button, or the hardware key. ONE decision, because the destruction it guards is the
+ * same from each: nothing is written until Save, and `cancel` throws away every page.
+ *
+ * From the viewfinder with pages in hand it returns to them (the button there is even
+ * labelled "Back"); anywhere else, with something to lose, the first press arms the
+ * confirmation and only the second cancels. The hardware key used to cancel outright,
+ * with no confirmation and no way back — the one surface where Back was destructive was
+ * the one that skipped the state machine.
+ */
+export type BackDecision =
+  | { kind: "cancel" }
+  | { kind: "arm" }
+  | { kind: "pages"; phase: "editing" | "review" };
+
+export function backDecision(atCamera: boolean, s: ScanSession, armed: boolean): BackDecision {
+  if (!hasUnsavedWork(s)) return { kind: "cancel" };
+  if (atCamera) return { kind: "pages", phase: s.draft ? "editing" : "review" };
+  return armed ? { kind: "cancel" } : { kind: "arm" };
 }

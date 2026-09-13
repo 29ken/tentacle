@@ -9,18 +9,23 @@
  * unfixable except by discarding all six.
  */
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import {
+  backDecision,
   decideDraft,
   beginPage,
+  beginPages,
   collectPages,
   commitDraft,
   discardDraft,
   editPage,
   emptySession,
   hasUnsavedWork,
+  nextPage,
   pageCount,
   removePage,
   setDraftQuad,
+  splitShown,
   type NormQuad,
   type ScanPageDraft,
   type ScanSession,
@@ -267,5 +272,133 @@ describe("the split a page was shown travels with it", () => {
     const s = decideDraft(beginPage(emptySession(), { shot, quad: q }), undefined);
     expect(s.draft?.gutterFrac).toBeUndefined();
     expect(decideDraft(emptySession(), 0.5).draft).toBeNull();
+  });
+});
+
+/**
+ * The system scanner hands over a whole book at once and the finishing stage takes the
+ * pages one at a time, so all but the first wait. They used to wait in a ref beside the
+ * session, where nothing but the "Next page" button knew about them: a Retake's batch
+ * replaced them, discarding the first page stranded them behind a button disabled without
+ * a draft, and Cancel with nothing yet committed exited on one tap over a dozen pages.
+ */
+describe("pages waiting for the finishing stage", () => {
+  const batch = (...names: string[]) => names.map(page);
+
+  it("counts, saves and protects the pages still waiting", () => {
+    const s = beginPages(emptySession(), batch("p1", "p2", "p3"));
+    expect(s.draft?.shot.dataUrl).toContain("p1");
+    expect(s.queued).toHaveLength(2);
+    expect(pageCount(s)).toBe(3);
+    expect(ids(s)).toEqual(["p1", "p2", "p3"]);
+    expect(hasUnsavedWork(s)).toBe(true);
+  });
+
+  it("brings the next page up as each one is finished with", () => {
+    let s = beginPages(emptySession(), batch("p1", "p2", "p3"));
+    s = nextPage(decideDraft(s, 0.5));
+    expect(s.committed[0].gutterFrac).toBe(0.5);
+    expect(s.draft?.shot.dataUrl).toContain("p2");
+    s = nextPage(s);
+    expect(s.draft?.shot.dataUrl).toContain("p3");
+    expect(s.queued).toHaveLength(0);
+    s = nextPage(s);
+    expect(s.draft).toBeNull();
+    expect(ids(s)).toEqual(["p1", "p2", "p3"]);
+  });
+
+  it("does not strand the rest when the first page is discarded", () => {
+    const s = discardDraft(beginPages(emptySession(), batch("p1", "p2", "p3")));
+    expect(s.draft?.shot.dataUrl).toContain("p2");
+    expect(ids(s)).toEqual(["p2", "p3"]);
+  });
+
+  it("keeps the waiting pages when a Retake brings a new batch", () => {
+    let s = beginPages(emptySession(), batch("p1", "p2", "p3"));
+    s = beginPages(s, batch("r1", "r2"), true);
+    // The retake continues from the page it replaced; the older pages follow.
+    expect(ids(s)).toEqual(["r1", "r2", "p2", "p3"]);
+  });
+
+  it("puts an added batch behind the pages already waiting", () => {
+    let s = beginPages(emptySession(), batch("p1", "p2"));
+    s = beginPages(s, batch("a1", "a2"));
+    expect(ids(s)).toEqual(["p1", "a1", "p2", "a2"]);
+  });
+
+  it("brings the next page up when the page being re-cropped is deleted", () => {
+    let s = beginPages(emptySession(), batch("p1", "p2"));
+    s = nextPage(s); // p1 committed, p2 on stage
+    s = beginPages(s, batch("p3", "p4")); // p2 committed, p3 on stage, p4 waiting
+    s = editPage(s, 0); // p3 committed; p1 back under the handles
+    s = removePage(s, 0); // p1 deleted — p4 takes the stage rather than waiting for ever
+    expect(s.draft?.shot.dataUrl).toContain("p4");
+    expect(ids(s)).toEqual(["p2", "p3", "p4"]);
+  });
+
+  it("survives the transitions that used to forget the queue", () => {
+    let s = beginPages(emptySession(), batch("p1", "p2", "p3"));
+    s = editPage(s, 0); // nothing committed yet: a no-op that must keep the queue
+    expect(pageCount(s)).toBe(3);
+    s = commitDraft(s);
+    expect(pageCount(s)).toBe(3);
+    s = setDraftQuad(s, QUAD);
+    expect(pageCount(s)).toBe(3);
+  });
+});
+
+/**
+ * One decision for every way of backing out: the ✕, the viewfinder's own button and the
+ * hardware key. The hardware key used to cancel outright from a viewfinder whose button
+ * read "Back", and five pages went with it, unconfirmed.
+ */
+describe("backDecision", () => {
+  it("cancels outright only when there is nothing to lose", () => {
+    expect(backDecision(true, emptySession(), false)).toEqual({ kind: "cancel" });
+    expect(backDecision(false, emptySession(), false)).toEqual({ kind: "cancel" });
+  });
+
+  it("returns from the viewfinder to the pages in hand", () => {
+    expect(backDecision(true, shootPages(2), false)).toEqual({ kind: "pages", phase: "editing" });
+    expect(backDecision(true, commitDraft(shootPages(2)), false)).toEqual({ kind: "pages", phase: "review" });
+  });
+
+  it("arms the confirmation first and cancels only on the second press", () => {
+    expect(backDecision(false, shootPages(2), false)).toEqual({ kind: "arm" });
+    expect(backDecision(false, shootPages(2), true)).toEqual({ kind: "cancel" });
+  });
+
+  it("counts pages still waiting for the stage as something to lose", () => {
+    const s = discardDraft(beginPages(emptySession(), [page("p1"), page("p2")]));
+    expect(backDecision(false, s, false)).toEqual({ kind: "arm" });
+  });
+
+  it("is what the scanner's hardware Back claim goes through", () => {
+    // A React component cannot be rendered here, so hold the wiring by its source: the
+    // claim must not hand `onCancel` straight to the key — that is the one-press loss.
+    const src = readFileSync(new URL("./ScanCapture.tsx", import.meta.url), "utf8");
+    expect(src).not.toMatch(/useBackButton\(onCancel\)/);
+    expect(src).toMatch(/useBackButton\(\(\) => \{[\s\S]*?backDecision\(/);
+  });
+});
+
+/**
+ * The stage never leaves the editing phase between one queued page and the next, so the
+ * previous page's preview — and the fold it found — is still on screen until the next
+ * page's warp finishes. A decision read off it belongs to the wrong photo.
+ */
+describe("splitShown", () => {
+  const preview = { gutterFrac: 0.5, srcUrl: "data:,spread" };
+
+  it("reads the fold off a preview of THIS photo", () => {
+    expect(splitShown(preview, "data:,spread", true)).toBe(0.5);
+    expect(splitShown(preview, "data:,spread", false)).toBeNull();
+    expect(splitShown({ ...preview, gutterFrac: null }, "data:,spread", true)).toBeNull();
+  });
+
+  it("leaves the page undecided while the preview on screen is the previous page's", () => {
+    expect(splitShown(preview, "data:,single", true)).toBeUndefined();
+    expect(splitShown(null, "data:,single", true)).toBeUndefined();
+    expect(splitShown(preview, null, true)).toBeUndefined();
   });
 });

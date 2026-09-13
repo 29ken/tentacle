@@ -113,7 +113,9 @@ import {
   type ScanProcessing,
 } from "./pipeline.ts";
 import {
+  backDecision,
   beginPage,
+  beginPages,
   collectPages,
   commitDraft,
   decideDraft,
@@ -121,9 +123,11 @@ import {
   editPage,
   emptySession,
   hasUnsavedWork,
+  nextPage,
   pageCount,
   removePage,
   setDraftQuad,
+  splitShown,
   type CapturedShot,
   type NormQuad,
   type ScanSession,
@@ -311,6 +315,10 @@ interface FlatPreview {
   /** Fraction of the width where a book fold was found, or null — drives the
    *  split chip and the dashed fold line drawn into the preview. */
   gutterFrac: number | null;
+  /** The photo this preview was warped FROM. The stage stays in the editing phase from
+   *  one queued page to the next, so a preview can outlive its photo by the length of a
+   *  full-resolution decode; the fold it found belongs to that photo and no other. */
+  srcUrl: string;
 }
 
 /** Draw the dashed fold indicator into preview pixels — drawn INTO the bitmap
@@ -362,7 +370,6 @@ export function ScanCapture({
   onSaved: (saved: SavedImport) => void;
 }) {
   const tf = useTf();
-  useBackButton(onCancel); // Android Back cancels the scan, like the ✕
   // Start in the live viewfinder. Tapping "Scan" IS the intent to shoot, and the live
   // stage shows the page outline BEFORE the shutter — which is the whole point of it.
   const [phase, setPhase] = useState<Phase>("camera");
@@ -392,6 +399,17 @@ export function ScanCapture({
   // window.confirm: a native dialog on iOS steals the WKWebView focus and the "are you
   // sure" is exactly as clear inline.
   const [confirmCancel, setConfirmCancel] = useState(false);
+  /**
+   * Android Back means what the ✕ and the viewfinder's own button mean — see `backDecision`.
+   * It used to call `onCancel` outright, which unmounts the scanner and every page in it,
+   * from a viewfinder whose on-screen button reads "Back" once there are pages in hand.
+   */
+  useBackButton(() => {
+    const d = backDecision(phase === "camera", session, confirmCancel);
+    if (d.kind === "cancel") onCancel();
+    else if (d.kind === "arm") setConfirmCancel(true);
+    else setPhase(d.phase);
+  });
 
   const stageRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -519,10 +537,6 @@ export function ScanCapture({
    * anywhere the plugin doesn't answer.
    */
   const [nativeScan, setNativeScan] = useState<boolean | null>(null);
-  /** VisionKit pages still waiting for their turn in the finishing stage. */
-  const nativeQueue = useRef<CapturedShot[]>([]);
-  /** How many the scanner handed over, for "Next page (2 of 5)". */
-  const [nativeTotal, setNativeTotal] = useState(0);
   useEffect(() => {
     let cancelled = false;
     void docScanAvailable()
@@ -565,7 +579,6 @@ export function ScanCapture({
             setPhase("camera");
             return;
           }
-          if (replaceDraft) setSession((s) => discardDraft(s));
           // A page whose bytes could not be read back is dropped by the bridge, and dropping
           // it silently is the worst version of that: nothing is written until Save, so a
           // 20-page method book quietly becomes 17 and the user finds out on a stand, with
@@ -583,6 +596,10 @@ export function ScanCapture({
           // They used to be committed straight to review with a full-frame quad, so a
           // landscape part that the fold detector misread was cut in two at Save with
           // nothing ever shown and no way to say no (audit b1#20; Ken: same stage).
+          // The pages waiting their turn are PART OF THE SESSION (`queued`): they count,
+          // they save, and Cancel asks about them — kept in a ref beside it, a Retake
+          // replaced them and a discarded first page stranded them behind a button
+          // that needs a draft.
           const shots: CapturedShot[] = [];
           for (const bytes of res.pages) {
             const dataUrl = await bytesToDataUrl(bytes);
@@ -593,9 +610,13 @@ export function ScanCapture({
             setPhase("review");
             return;
           }
-          nativeQueue.current = shots.slice(1);
-          setNativeTotal(shots.length);
-          setSession((s) => beginPage(s, { shot: shots[0], quad: FULL_QUAD }));
+          setSession((s) =>
+            beginPages(
+              s,
+              shots.map((shot) => ({ shot, quad: FULL_QUAD })),
+              replaceDraft,
+            ),
+          );
           setPhase("editing");
         } catch (e) {
           if (!mountedForNativeRef.current) return;
@@ -834,6 +855,7 @@ export function ScanCapture({
             width: size.width,
             height: size.height,
             gutterFrac: gutterX !== null ? gutterX / size.width : null,
+            srcUrl: shotUrl,
           });
           setFlatError(false);
         } catch {
@@ -890,13 +912,9 @@ export function ScanCapture({
     e.currentTarget.releasePointerCapture?.(e.pointerId);
   };
 
-  /**
-   * The split the draft on screen was shown: what the fold chip says, or nothing when
-   * the preview has not rendered yet (then Save detects, as before). Stamped on the
-   * draft at every commit, so Save cannot disagree with the stage.
-   */
-  const shownSplit = (): number | null | undefined =>
-    flat ? (splitSpreads && flat.gutterFrac != null ? flat.gutterFrac : null) : undefined;
+  /** The split the draft on screen was shown — see `splitShown`. Stamped on the draft at
+   *  every commit, so Save cannot disagree with the stage. */
+  const shownSplit = (): number | null | undefined => splitShown(flat, shotUrl, splitSpreads);
 
   const addPage = () => {
     if (!shot) return;
@@ -904,17 +922,18 @@ export function ScanCapture({
     openCamera(false, () => setPhase("review"));
   };
 
-  /** Commit the VisionKit page on screen and bring up the next one from the queue. */
-  const nextNativePage = () => {
+  /** Commit the page on screen with its decisions and bring up the next one waiting. */
+  const nextQueuedPage = () => {
     if (!shot) return;
-    const next = nativeQueue.current.shift();
     setError(null);
     setDetected(false);
+    // The preview belongs to the page leaving the stage; the next one warps its own.
+    setFlat(null);
     setSession((s) => {
-      const committed = commitDraft(decideDraft(s, shownSplit()));
-      return next ? beginPage(committed, { shot: next, quad: FULL_QUAD }) : committed;
+      const next = nextPage(decideDraft(s, shownSplit()));
+      setPhase(next.draft ? "editing" : "review");
+      return next;
     });
-    setPhase(next ? "editing" : "review");
   };
 
   /** Reject just this photo. Without it, Cancel was the only button that meant "no" —
@@ -931,7 +950,11 @@ export function ScanCapture({
   const recropPage = (index: number) => {
     setError(null);
     setDetected(false);
-    setSession((s) => editPage(s, index));
+    // The draft being put away keeps the split it was shown, like every other commit:
+    // left undecided, a spread the player had vetoed was judged again at Save under
+    // whatever the toggle said by then.
+    setSession((s) => editPage(decideDraft(s, shownSplit()), index));
+    setFlat(null);
     setPhase("editing");
   };
 
@@ -1571,12 +1594,12 @@ export function ScanCapture({
               className="tonal"
               style={pill}
               disabled={busy || !shot}
-              onClick={nativeQueue.current.length > 0 ? nextNativePage : addPage}
+              onClick={session.queued.length > 0 ? nextQueuedPage : addPage}
             >
-              {nativeQueue.current.length > 0
+              {session.queued.length > 0
                 ? tf("Next page ({n} of {total})", {
-                    n: nativeTotal - nativeQueue.current.length + 1,
-                    total: nativeTotal,
+                    n: totalPages - session.queued.length,
+                    total: totalPages,
                   })
                 : "Add page"}
             </button>
