@@ -55,7 +55,13 @@ _M21_LOCK = threading.Lock()
 
 @lru_cache(maxsize=24)
 def _parsed(path: str, _mtime: float):
-    return converter.parse(path)
+    # `format` is pinned, not inferred: left to itself music21 picks the parser from
+    # the file extension, and an uploaded score's extension is the client's own
+    # filename. A body named x.mid would go to the MIDI parser (x.abc, x.krn, x.capx
+    # likewise), and none of the pre-parse guards in scorefile.py — the `<note` count
+    # above all — know how to bound anything but MusicXML. Everything this app ever
+    # parses IS MusicXML (plain or .mxl; the subconverter tells them apart itself).
+    return converter.parse(path, format="musicxml")
 
 
 def _mtime(path: str) -> float:

@@ -68,6 +68,21 @@ _LOCAL_HEADER = struct.Struct("<4s2B4HL2L2H")
 _LOCAL_MAGIC = b"PK\x03\x04"
 
 
+def score_temp_suffix(data: bytes) -> str:
+    """The suffix an uploaded score is written to disk with, from its BYTES.
+
+    music21 picks its parser by file extension, and the only extension an upload
+    could otherwise supply is the client's own filename — so a body named `x.mid`
+    (or .abc, .krn, .capx) would be handed to the MIDI (ABC, Humdrum, Capella)
+    parser, none of which the note-count guard in check_score_payload knows how to
+    bound: a MIDI file has no `<note` tags and is not a zip, so every check passes
+    and the parser is free to build an unbounded object graph. A compressed
+    MusicXML is a zip and gets .mxl; everything else is treated as plain MusicXML
+    text, which a non-XML body fails fast and cheaply inside the XML parser.
+    """
+    return ".mxl" if data.startswith(b"PK") else ".musicxml"
+
+
 def read_upload(up: UploadFile, max_mb: int, what: str) -> bytes:
     """Read an upload into memory, refusing anything over ``max_mb``."""
     data = up.file.read(max_mb * 1024 * 1024 + 1)

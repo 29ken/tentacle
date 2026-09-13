@@ -11,6 +11,8 @@ import io
 import threading
 import time
 
+import pytest
+
 from fastapi import Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.testclient import TestClient
@@ -76,6 +78,49 @@ def test_corrupt_mxl_zip_is_rejected_400():
         resp = client.post("/score/notes", files={"score": ("s.mxl", io.BytesIO(fake_zip))})
     assert resp.status_code == 400
     assert "corrupt" in resp.json()["detail"]
+
+
+def _midi_bytes(notes: int) -> bytes:
+    """A real Standard MIDI File with ``notes`` quarter notes on one track."""
+    from music21 import note, stream
+
+    s = stream.Stream()
+    for _ in range(notes):
+        s.append(note.Note("C4", quarterLength=1))
+    return s.write("midi").read_bytes()
+
+
+def test_an_upload_named_mid_is_not_handed_to_the_midi_parser(tmp_path):
+    """music21 picks its parser from the file extension, and the uploaded score's
+    only extension was the client's own filename. Every pre-parse guard — the
+    <note count above all — bounds MusicXML and nothing else: a MIDI body has no
+    <note tags and is not a zip, so it passed every check and went straight to a
+    parser that builds an unbounded object graph. The parser must be pinned to
+    MusicXML and the temp suffix must come from the bytes, not the name."""
+    from app import scorefile
+    from app.scoring.score_pipeline import parse_score
+
+    midi = _midi_bytes(8)
+    assert midi.startswith(b"MThd")
+    scorefile.check_score_payload(midi)  # every byte guard is blind to it, as before
+    assert scorefile.score_temp_suffix(midi) == ".musicxml"
+    # Even a file that DOES sit at a .mid path must not be parsed as MIDI.
+    p = tmp_path / "x.mid"
+    p.write_bytes(midi)
+    with pytest.raises(Exception):
+        parse_score(str(p))
+    with _client() as client:
+        resp = client.post("/score/notes", files={"score": ("x.mid", io.BytesIO(midi))})
+    assert resp.status_code == 400
+    assert "MusicXML" in resp.json()["detail"]
+
+
+def test_the_temp_suffix_follows_the_bytes_not_the_name():
+    from app import scorefile
+
+    assert scorefile.score_temp_suffix(b"PK\x03\x04...") == ".mxl"
+    assert scorefile.score_temp_suffix(b'<?xml version="1.0"?><score-partwise/>') == ".musicxml"
+    assert scorefile.score_temp_suffix(b"") == ".musicxml"
 
 
 def test_analysis_rate_limit_429_after_budget(monkeypatch):

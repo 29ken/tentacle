@@ -186,6 +186,7 @@ MAX_AUDIO_MB = int(os.environ.get("TENTACLE_MAX_AUDIO_MB", "30"))
 MAX_SCORE_MB = scorefile.MAX_SCORE_MB
 _read_upload = scorefile.read_upload
 _check_score_payload = scorefile.check_score_payload
+_score_temp_suffix = scorefile.score_temp_suffix
 
 # Ingress ceiling on the whole request body — see bodylimit.py. The per-route caps
 # above are applied to an upload Starlette has ALREADY spooled to disk in full; this
@@ -838,8 +839,9 @@ async def score_notes_from_upload(
         # in the process. On the pool it's bounded and timed out like the parse.
         data = _read_upload(score, MAX_SCORE_MB, "score")
         _check_score_payload(data)
-        suffix = Path(score.filename or "").suffix or ".musicxml"
-        fd, tmp = tempfile.mkstemp(suffix=suffix)
+        # The suffix comes from the bytes, never from the client's filename: music21
+        # picks its parser by extension, and only the MusicXML parser is guarded.
+        fd, tmp = tempfile.mkstemp(suffix=_score_temp_suffix(data))
         with os.fdopen(fd, "wb") as f:
             f.write(data)
         try:
@@ -1020,8 +1022,8 @@ def _analyze_impl(
         elif score is not None:
             score_data = _read_upload(score, MAX_SCORE_MB, "score")
             _check_score_payload(score_data)
-            suffix = Path(score.filename or "").suffix or ".musicxml"
-            fd, temp_score_path = tempfile.mkstemp(suffix=suffix)
+            # From the bytes, not the client's filename — see /score/notes.
+            fd, temp_score_path = tempfile.mkstemp(suffix=_score_temp_suffix(score_data))
             with os.fdopen(fd, "wb") as f:
                 f.write(score_data)
             score_path = temp_score_path
