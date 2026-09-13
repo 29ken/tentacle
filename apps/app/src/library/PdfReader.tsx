@@ -2563,6 +2563,31 @@ export function PdfReader({
     () => () => {
       if (nudgeRef.current) window.clearTimeout(nudgeRef.current);
       nudgeRef.current = 0;
+      /**
+       * RETIRE THE PAGE LIST AND THE DISK INDEX WITH THE MOUNT.
+       *
+       * Only effect CLEANUPS run on unmount, and the load and build cleanups above reset what
+       * they own — the document, the entry, the claims, the URLs — but `wrappersRef`, the host
+       * lists and `diskRef` are only ever reset in effect SETUPS, which never run again on an
+       * instance that is gone. Left in place they keep every async tail of this reader alive
+       * as if it were still on screen: a disk read that lands after the close reaches
+       * `putRaster`, which refuses it (no entry), and its `finally` pumps the next read — which
+       * targets the same page, because nothing put it in memory; a render the close cancelled
+       * reports `drewNothing` and nudges a reconcile onto a timer that outlives the cleanup
+       * above, and that reconcile attaches an img for every surviving raster, minting object
+       * URLs into a map nothing will revoke, then pumps too. One such loop per closed reader,
+       * three file reads deep, for the rest of the process.
+       *
+       * With the list empty and the index null, `reconcile` and `pumpDiskRestores` return on
+       * their first line and every `diskRef.current !== at` guard in flight trips. Declared after
+       * the load and build effects, so it runs after their cleanups are done with these refs.
+       */
+      wrappersRef.current = [];
+      canvasHostsRef.current = [];
+      overlayHostsRef.current = [];
+      diskRef.current = null;
+      diskPagesRef.current = new Set();
+      diskPendingRef.current.clear();
     },
     [],
   );
@@ -2624,6 +2649,10 @@ export function PdfReader({
         }
         if (diskRef.current !== at) return;
         if (rasterRef.current.has(n)) return; // a render beat the read to it
+        // `putRaster` refuses a blob once the reader entry is gone (see there), and a page it
+        // refused is neither in memory nor lost: re-targeting it would read the same file
+        // straight back and be refused again, for ever. Nothing to do but stop.
+        if (!entryRef.current) return;
         putRaster(n, blob);
         attachRasterImg(n);
       } catch {
@@ -2668,6 +2697,9 @@ export function PdfReader({
       (p) => rasterRef.current.has(p),
       (p) =>
         diskPendingRef.current.has(p) || inFlightRef.current.has(p) || renderedRef.current.has(p),
+      // The same cap `bumpRaster` evicts against: a window wider than the cache would evict its
+      // own pages as fast as it restored them, and the pump would never come to rest.
+      rasterCap(canvasPxRef.current),
     )) {
       if (slots <= 0) break;
       restoreFromDisk(n);

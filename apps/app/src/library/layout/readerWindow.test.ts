@@ -6,6 +6,7 @@ import {
   budgetedPages,
   canvasesAffordable,
   diskRestoreTargets,
+  diskRestoreWindow,
   prerenderOrder,
   isNear,
   KEEP_WINDOW,
@@ -418,6 +419,36 @@ describe("diskRestoreTargets (the hot set over the on-disk document)", () => {
 
   it("is empty for a document with no pages", () => {
     expect(diskRestoreTargets(1, 0, 3, all, no, no)).toEqual([]);
+  });
+
+  it("narrows the window to what the raster cap can hold", () => {
+    // 2 × 5 + 1 = 11 fits under 12; 2 × 6 + 1 = 13 would not.
+    expect(diskRestoreWindow(12, 12)).toBe(5);
+    expect(diskRestoreWindow(12, 13)).toBe(6);
+    expect(diskRestoreWindow(12, 64)).toBe(12); // the phone case is unchanged
+    expect(diskRestoreWindow(12, 1)).toBe(0);
+    expect(diskRestoreTargets(20, 40, 12, all, no, no, 12)).toHaveLength(11);
+  });
+
+  it("comes to rest: restoring the window never evicts one of its own pages", () => {
+    // The pump as the reader runs it, at rest on page 20 of a fully cached 40-page scan with
+    // the ~12-page cap a 13-inch iPad gets: each completion restores the nearest target and
+    // bumps it through the LRU. A window wider than the cap evicts a window page on every
+    // restore, and that page is a target again — the pump never stops.
+    const cap = 12;
+    let order: number[] = [];
+    const resident = new Set<number>();
+    let restores = 0;
+    for (; restores < 200; restores++) {
+      const [next] = diskRestoreTargets(20, 40, PLACEHOLDER_WINDOW, all, (n) => resident.has(n), no, cap);
+      if (next === undefined) break;
+      resident.add(next);
+      const t = touchRaster(order, next, cap);
+      order = t.order;
+      for (const p of t.evict) resident.delete(p);
+    }
+    expect(restores).toBeLessThan(200);
+    expect(diskRestoreTargets(20, 40, PLACEHOLDER_WINDOW, all, (n) => resident.has(n), no, cap)).toEqual([]);
   });
 });
 
