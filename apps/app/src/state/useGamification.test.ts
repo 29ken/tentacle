@@ -39,10 +39,86 @@ beforeEach(() => {
     bestStreak: 0,
     lastSync: "",
     freezes: 0,
+    freezesSpentAt: "",
     freezeMonth: "",
     frozenDays: [],
     declinedRestore: "",
     celebrations: [],
+  });
+});
+
+describe("the freeze wallet across two devices", () => {
+  const T1 = "2026-09-01T09:00:00.000Z";
+  const T2 = "2026-09-05T09:00:00.000Z";
+
+  it("keeps a spend when the other copy still holds the pre-spend balance", () => {
+    // Phone: three banked, then a two-day restore. iPad: last synced before it.
+    const phone = normalizePersisted({
+      freezes: 1, freezesSpentAt: T2, freezeMonth: "2026-09", frozenDays: ["2026-09-04", "2026-09-03"],
+    });
+    const ipad = normalizePersisted({ freezes: 3, freezeMonth: "2026-09" });
+    for (const merged of [mergePersisted(phone, ipad), mergePersisted(ipad, phone)]) {
+      expect(merged.freezes).toBe(1); // spent stays spent
+      expect(merged.frozenDays).toEqual(["2026-09-04", "2026-09-03"]);
+      expect(merged.freezesSpentAt).toBe(T2);
+    }
+    // …and a copy that then drew the month's grant on the stale balance is still
+    // stale: the cap swallowed the grant on it, so it must not become the balance.
+    const ipadOct = normalizePersisted({ freezes: 3, freezeMonth: "2026-10" });
+    expect(mergePersisted(phone, ipadOct).freezes).toBe(2); // 1 + October's grant
+  });
+
+  it("charges restores the balance never saw", () => {
+    // Both devices bought a streak back before either synced.
+    const phone = normalizePersisted({
+      freezes: 1, freezesSpentAt: T1, freezeMonth: "2026-09", frozenDays: ["2026-08-30", "2026-08-29"],
+    });
+    const ipad = normalizePersisted({
+      freezes: 2, freezesSpentAt: T2, freezeMonth: "2026-09", frozenDays: ["2026-09-04"],
+    });
+    expect(mergePersisted(phone, ipad).freezes).toBe(0);
+    expect(mergePersisted(ipad, phone).freezes).toBe(0);
+  });
+
+  it("adds back a monthly grant the spending copy never saw, never past the cap", () => {
+    // Phone spent in August and has not synced since; the iPad drew September's grant.
+    const phone = normalizePersisted({
+      freezes: 1, freezesSpentAt: "2026-08-20T09:00:00.000Z", freezeMonth: "2026-08", frozenDays: ["2026-08-19"],
+    });
+    const ipad = normalizePersisted({ freezes: 3, freezeMonth: "2026-09" });
+    const merged = mergePersisted(phone, ipad);
+    expect(merged.freezes).toBe(2); // the phone's 1 + September's grant, once
+    expect(merged.freezeMonth).toBe("2026-09");
+    const full = normalizePersisted({
+      freezes: 3, freezesSpentAt: T2, freezeMonth: "2026-08", frozenDays: ["2026-08-19"],
+    });
+    expect(mergePersisted(full, ipad).freezes).toBe(3);
+  });
+
+  it("gives a fresh device the account's balance", () => {
+    const fresh = normalizePersisted(null);
+    const account = normalizePersisted({
+      freezes: 2, freezesSpentAt: T1, freezeMonth: "2026-09", frozenDays: ["2026-08-30"],
+    });
+    expect(mergePersisted(fresh, account).freezes).toBe(2);
+    expect(mergePersisted(account, fresh).freezes).toBe(2);
+  });
+
+  it("merges two copies that never spent the way it always did", () => {
+    const a = normalizePersisted({ freezes: 1 });
+    const b = normalizePersisted({ freezes: 3 });
+    expect(mergePersisted(a, b).freezes).toBe(3);
+    expect(normalizePersisted({ freezes: 2 }).freezesSpentAt).toBe("");
+  });
+
+  it("stamps the wallet on a spend, not on a grant", () => {
+    useGamification.getState().sync([run()], NOW);
+    expect(useGamification.getState().freezesSpentAt).toBe("");
+    useGamification.setState({ freezes: 2 });
+    const runs = [9, 10].map((d) => run({ date: new Date(2026, 5, d, 19).toISOString() }));
+    const offer = restoreOffer(runs, new Set(), 2, NOW)!;
+    useGamification.getState().restoreStreak(offer);
+    expect(useGamification.getState().freezesSpentAt).not.toBe("");
   });
 });
 

@@ -75,6 +75,13 @@ export interface Persisted {
   lastSync: string; // ISO date of the newest run already counted
   /** Streak-freezes on hand (rest days you can bank). */
   freezes: number;
+  /**
+   * ISO instant of the last restore paid from this wallet. Unlike XP the wallet
+   * is not monotonic — a restore SPENDS from it — so two copies cannot be merged
+   * by taking the larger (see mergeWallet). "" when nothing has been spent, or on
+   * a snapshot written before the stamp existed.
+   */
+  freezesSpentAt: string;
   /** YYYY-MM of the last monthly freeze grant (so it grants once per month). */
   freezeMonth: string;
   /** YYYY-MM-DD days a freeze has protected (bounded, newest first). */
@@ -94,6 +101,7 @@ function emptyPersisted(): Persisted {
     bestStreak: 0,
     lastSync: "",
     freezes: 0,
+    freezesSpentAt: "",
     freezeMonth: "",
     frozenDays: [],
     declinedRestore: "",
@@ -101,10 +109,47 @@ function emptyPersisted(): Persisted {
 }
 
 /**
+ * Reconcile the freeze wallet of two copies.
+ *
+ * The wallet is a balance that goes DOWN when a streak is bought back, so "the
+ * larger wins" is wrong for it: a second device still holding the pre-spend
+ * balance put the spent freezes straight back on the next merge — and the
+ * protected days union in regardless, so the player kept both the restore and
+ * the freezes it cost, every month, on any two devices. So the copy that SPENT
+ * most recently is taken as the balance, and the other is read as a stale
+ * picture of it, corrected by the two things it can prove the balance missed:
+ *
+ *   • restores it made that the balance never saw — each protected day in its
+ *     list and not in the balance's cost one freeze (two devices both buying a
+ *     streak back before either synced);
+ *   • the monthly grant, which lands on whichever device syncs first in a new
+ *     month: a `freezeMonth` ahead of the balance's is proof of one such grant.
+ *     Only the one is added back — it is the only one known for certain — so a
+ *     skipped month in between stays skipped: never doubled, at worst one short.
+ *
+ * The grant deliberately does NOT stamp the wallet. A stale copy that draws the
+ * month's freeze is still stale, and the cap can swallow the grant on it: 3 on
+ * a copy that never saw the spend stays 3, and taking that as the balance would
+ * refund the spend all over again.
+ *
+ * Two copies neither of which has ever spent merge the way they always did, so
+ * an upgrade changes nothing until a streak is next bought back.
+ */
+function mergeWallet(a: Persisted, b: Persisted): number {
+  if (!a.freezesSpentAt && !b.freezesSpentAt) return Math.max(a.freezes, b.freezes);
+  const [late, early] = a.freezesSpentAt >= b.freezesSpentAt ? [a, b] : [b, a];
+  const seen = new Set(late.frozenDays);
+  const unseenSpends = early.frozenDays.filter((d) => !seen.has(d)).length;
+  const missedGrant = early.freezeMonth > late.freezeMonth ? MONTHLY_FREEZE : 0;
+  return Math.max(0, Math.min(MAX_FREEZES, late.freezes - unseenSpends + missedGrant));
+}
+
+/**
  * Reconcile two gamification snapshots (the device and the account backup) on
  * sign-in. XP and the lifetime counters are monotonic, so the larger wins;
- * unlocked badges union keeping the earliest unlock date; freeze bookkeeping
- * takes the most-advanced values. Nothing earned on either side is lost.
+ * unlocked badges union keeping the earliest unlock date; the protected days
+ * union and the freeze wallet follows whichever copy moved last (mergeWallet).
+ * Nothing earned on either side is lost.
  */
 export function mergePersisted(a: Persisted, b: Persisted): Persisted {
   const unlocked: Record<string, string> = { ...a.unlocked };
@@ -119,7 +164,8 @@ export function mergePersisted(a: Persisted, b: Persisted): Persisted {
     totals: mergeTotals(a.totals, b.totals),
     bestStreak: Math.max(a.bestStreak, b.bestStreak),
     lastSync: a.lastSync > b.lastSync ? a.lastSync : b.lastSync,
-    freezes: Math.max(a.freezes, b.freezes),
+    freezes: mergeWallet(a, b),
+    freezesSpentAt: a.freezesSpentAt > b.freezesSpentAt ? a.freezesSpentAt : b.freezesSpentAt,
     freezeMonth: a.freezeMonth > b.freezeMonth ? a.freezeMonth : b.freezeMonth,
     frozenDays: [...new Set([...a.frozenDays, ...b.frozenDays])]
       .sort((x, y) => (x < y ? 1 : -1))
@@ -202,6 +248,7 @@ export function gamifySnapshot(s: Persisted): Persisted {
     bestStreak: s.bestStreak,
     lastSync: s.lastSync,
     freezes: s.freezes,
+    freezesSpentAt: s.freezesSpentAt,
     freezeMonth: s.freezeMonth,
     frozenDays: s.frozenDays,
     declinedRestore: s.declinedRestore,
@@ -320,6 +367,7 @@ export const useGamification = create<GamifyState>((set, get) => ({
       bestStreak,
       lastSync,
       freezes,
+      freezesSpentAt: s.freezesSpentAt,
       freezeMonth,
       frozenDays,
       declinedRestore: s.declinedRestore,
@@ -336,6 +384,9 @@ export const useGamification = create<GamifyState>((set, get) => ({
       const next: Persisted = {
         ...gamifySnapshot(s),
         freezes: s.freezes - offer.days.length,
+        // Stamp the spend, so a merge with a copy that never saw it does not put
+        // the freezes back (see mergeWallet).
+        freezesSpentAt: new Date().toISOString(),
         frozenDays: [...offer.days, ...s.frozenDays].slice(0, MAX_FROZEN_DAYS),
         bestStreak: Math.max(s.bestStreak, offer.streak),
         // A restore answers the standing question, so any old refusal is spent.
