@@ -89,6 +89,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **JSON bodies default to a 256 KB ingress ceiling — IMAGE (branch `karaoke`).** Every
+      JSON route without a cap of its own rode the 100 MB ceiling and was json.loads'd
+      in full before its model ran; now only the named upload routes get a large one.
+      Tunable via `TENTACLE_JSON_BODY_BYTES`. **Verify:** `curl -s -o /dev/null -w '%{http_code}'
+      -X POST https://api.jointentacle.com/v1/community/login -H 'content-type: application/json'
+      -H 'content-length: 1048576'` answers `413` immediately (no body sent).
 - [ ] **Push only to consented accounts — IMAGE (branch `community`).** `send_to_user`
       joins users and requires `consent_status = 'granted'`, so a device token stored
       before the register-side gate never rings a pending child's phone. No migration:

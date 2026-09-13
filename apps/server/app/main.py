@@ -45,9 +45,11 @@ from .student.api import (
 )
 from .audio.api import router as audio_router
 from .lessons import jobs as lesson_jobs
+from .lessons import api as lessons_api
 from .lessons.api import router as lessons_router
 from .student import jobs as student_jobs
 from .community import _shared as community_shared
+from .community import classroom
 from .library import marksdb, scanstore, shelfdb
 from .library.api import router as library_router
 from .library.providers import get_provider
@@ -188,13 +190,26 @@ _check_score_payload = scorefile.check_score_payload
 # Ingress ceiling on the whole request body — see bodylimit.py. The per-route caps
 # above are applied to an upload Starlette has ALREADY spooled to disk in full; this
 # is what stops a multi-GB multipart from being written at all. Derived from those
-# caps at request time (so tuning or monkeypatching them carries through): the two
-# analysis routes get their uploads plus a little multipart overhead, everything else
-# the global ceiling, which must stay above the largest upload any route reads — the
-# 100 MB scan PUT (library/scanstore.MAX_SCAN_BYTES), not the 80 MB lesson recording.
+# caps at request time (so tuning or monkeypatching them carries through): every
+# upload route gets its own reader's cap plus a little multipart overhead, and every
+# other route — which is to say every JSON route — a small default (JSON_BODY_BYTES).
+# MAX_BODY_MB is the ceiling for a route whose own guard has been switched OFF by
+# configuration (see _json_route_limit); it must stay above the largest upload any
+# route reads — the 100 MB scan PUT (library/scanstore.MAX_SCAN_BYTES), not the 80 MB
+# lesson recording.
 MAX_BODY_MB = int(os.environ.get("TENTACLE_MAX_BODY_MB", "100"))
 _BODY_SLACK_MB = 1  # multipart boundaries + form fields
 _SLACK_BYTES = _BODY_SLACK_MB * 1024 * 1024
+
+# The default ceiling for a JSON body. FastAPI reads and json.loads the whole body
+# BEFORE pydantic sees it — before max_length, before the auth dependency, before the
+# login brake — and json.loads amplifies its input ten to twenty times over in Python
+# objects. Under the old default every JSON route without a cap of its own rode the
+# 100 MB global ceiling, so one unauthenticated POST /community/login carrying 100 MB
+# of `[{},{},…]` after the password was a 1–2 GB allocation on a 2 GB task: the API
+# gone until ECS replaced it, repeatable. The largest legitimate uncapped JSON body is
+# an AssignmentNew with its 12 pieces — a few KB. 256 KB is a hundred times that.
+JSON_BODY_BYTES = int(os.environ.get("TENTACLE_JSON_BODY_BYTES", str(256 * 1024)))
 
 
 # How much bigger the raw request body may be than the string the handler measures.
@@ -241,11 +256,36 @@ def _route_of(path: str) -> str:
 
 
 def _body_limit_for(path: str) -> int:
+    """The ingress ceiling in bytes for a request path.
+
+    The shape of this function is an ALLOWLIST: a route only gets a large ceiling by
+    being named here as an upload route (multipart or a raw body), and everything
+    unnamed falls to the small JSON default at the bottom. It used to be the other way
+    round — JSON routes were named one by one as each was found riding the 100 MB
+    global ceiling, and the forty-odd that had not been found yet still rode it. A
+    new route that uploads a file has to be added here or its uploads are refused at
+    256 KB, which is loud; a new JSON route that is not added here is safe by default,
+    which is the property that matters.
+    """
     route = _route_of(path)
     if route == "/analyze":
         mb = MAX_AUDIO_MB + MAX_SCORE_MB + _BODY_SLACK_MB
     elif route in ("/score/notes", "/library/import"):
         mb = MAX_SCORE_MB + _BODY_SLACK_MB
+    elif route == "/lessons/process":
+        # The lesson recording — up to MAX_LESSON_MB of audio, read in full by the
+        # route before the paid transcription starts.
+        mb = lessons_api.MAX_LESSON_MB + _BODY_SLACK_MB
+    elif route.startswith("/community/classrooms/") and route.endswith("/attachment"):
+        # The teacher's PDF for an assignment (classroom.MAX_ATTACHMENT_BYTES).
+        return classroom.MAX_ATTACHMENT_BYTES + _SLACK_BYTES
+    elif route.startswith("/community/classrooms/") and route.endswith("/submissions"):
+        # A homework take: the recording plus a few small form fields.
+        return classroom.MAX_SUBMISSION_BYTES + _SLACK_BYTES
+    elif route == "/community/me":
+        # The one JSON route with a body far above the default: the profile edit
+        # carries the avatar as a data URL of up to MAX_AVATAR characters.
+        return _json_route_limit(community_shared.MAX_AVATAR)
     elif route == "/student/sessions":
         # The one JSON route with a cap of its own, so it gets it here in bytes.
         # Its Content-Length guard (student.api.bounded_body) only sees a DECLARED
@@ -298,7 +338,10 @@ def _body_limit_for(path: str) -> int:
         # the client can legitimately send, and a hundredth of what it could before.
         return ANALYTICS_BODY_BYTES
     else:
-        mb = MAX_BODY_MB
+        # Everything else carries JSON (or nothing). Refusing here, as the body
+        # streams in, is the only place cheap enough to matter: by the time the
+        # route's pydantic model could say no, FastAPI has already paid for the parse.
+        return JSON_BODY_BYTES
     return mb * 1024 * 1024
 
 # Default per-IP rate limit on the CPU-heavy analysis endpoints. They are
