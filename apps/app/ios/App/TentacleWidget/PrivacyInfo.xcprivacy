@@ -22,10 +22,12 @@
   <array>
     <dict>
       <!-- UserDefaults(suiteName:) on the App Group this extension shares with the
-           app — the skin and the practice snapshot it draws. -->
+           app — the skin and the practice snapshot it draws. That is reason 1C8F.1 (an
+           App Group shared with another binary), not CA92.1, whose wording is limited to
+           defaults only the declaring binary can see. -->
       <key>NSPrivacyAccessedAPIType</key><string>NSPrivacyAccessedAPICategoryUserDefaults</string>
       <key>NSPrivacyAccessedAPITypeReasons</key>
-      <array><string>CA92.1</string></array>
+      <array><string>1C8F.1</string></array>
     </dict>
   </array>
 </dict>

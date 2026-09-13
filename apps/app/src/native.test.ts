@@ -90,6 +90,16 @@ function accessedApiCategories(plist: string): Set<string> {
   );
 }
 
+/** The reason codes a privacy manifest declares for the UserDefaults category, or
+ *  undefined when the category is not declared at all. */
+function userDefaultsReasons(plist: string): string[] | undefined {
+  const m = plist.match(
+    /NSPrivacyAccessedAPICategoryUserDefaults<\/string>\s*<key>NSPrivacyAccessedAPITypeReasons<\/key>\s*<array>([\s\S]*?)<\/array>/,
+  );
+  if (!m) return undefined;
+  return [...m[1].matchAll(/<string>([^<]+)<\/string>/g)].map((r) => r[1]);
+}
+
 describe("Android permissions", () => {
   it("declares everything the WebView's own capture prompt asks for", () => {
     // Capacitor's BridgeWebChromeClient answers a getUserMedia request by launching
@@ -201,5 +211,28 @@ describe("the iOS privacy manifests", () => {
     for (const category of accessedApiCategories(SHARE_PRIVACY)) {
       expect(app).toContain(category);
     }
+  });
+
+  it("gives every target that shares the App Group the App Group reason for UserDefaults", () => {
+    // WidgetBridgePlugin writes the skin and the practice snapshot to
+    // UserDefaults(suiteName: "group.com.tentacle.app") and the widget extension reads
+    // them back: information one binary writes for another to read. Apple's CA92.1 is
+    // worded for defaults "only accessible to the app itself" and excludes exactly that;
+    // 1C8F.1 is the App Group reason. The entitlements file is where a target says it is
+    // in the group, so every target that does must carry 1C8F.1 under UserDefaults — a
+    // manifest attesting the app-private reason for shared storage is an inaccurate
+    // attestation, cheap to correct now and awkward after an ITMS-91053 on a release.
+    const targets = ["App", "TentacleWidget"];
+    let checked = 0;
+    for (const target of targets) {
+      const entitlements = read(`../ios/App/${target}/${target}.entitlements`);
+      if (!entitlements.includes("com.apple.security.application-groups")) continue;
+      const manifest = read(`../ios/App/${target}/PrivacyInfo.xcprivacy`);
+      const reasons = userDefaultsReasons(manifest);
+      expect(reasons, `${target} declares no UserDefaults reasons`).toBeDefined();
+      expect(reasons, `${target} shares the App Group without 1C8F.1`).toContain("1C8F.1");
+      checked++;
+    }
+    expect(checked).toBe(2);
   });
 });
