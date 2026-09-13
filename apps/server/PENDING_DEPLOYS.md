@@ -96,6 +96,18 @@ it can actually decide:
       `6d2af84c`; then one authenticated call (`GET /v1/community/me` with a real token)
       and one `/v1/lessons/*` call, because those are the routes that live behind the
       lazily included routers.
+- [ ] **google-auth 2.57.1 → 2.58.0, boto3 1.43.89 → 1.43.91 (Dependabot #1040) — IMAGE.**
+      The python group of 2026-09-13 (`9f902a7a`), re-formed after scipy and
+      pydantic-core were floored in `dependabot.yml` (#1036, #1039). Two pinned bumps in
+      `apps/server/requirements.txt` with the lock moved alongside, so it rides the next
+      `./deploy.sh` — no stack, no migration. google-auth verifies Google Sign-In ID
+      tokens (`/community/oauth/google`; lazily imported, only when Google sign-in is
+      configured — `google-genai` merely sets its floor); boto3 is the S3 client for
+      imported PDF scans, lazily imported and only exercised when `TENTACLE_SCAN_BUCKET`
+      is set. CI ran the full server suite green. **Verify:** after the roll, `curl -s
+      https://api.jointentacle.com/v1/health` returns 200 with a `sha` at or past
+      `9f902a7a`; then one Google sign-in, and — if `TENTACLE_SCAN_BUCKET` is set — one
+      scanned-PDF import landing in the bucket.
 - [ ] **Catalog count cache keyed on the file — IMAGE, no behaviour change in prod
       (branch `library`).** `catalog._cached_count` keyed on `id(conn)`, which CPython
       recycles; with one catalog file production could not be bitten, tests were. Rides the
