@@ -101,10 +101,15 @@ function insideLabel(src: string, at: number): boolean {
 function namelessControls(): string[] {
   const out: string[] = [];
   for (const path of sources()) {
-    // The shared wrapper spreads its caller's props, including the label.
-    if (rel(path) === "ui/Select.tsx") continue;
+    // The shared wrappers spread their caller's props, including the label.
+    if (rel(path) === "ui/Select.tsx" || rel(path) === "ui/MultiSelect.tsx") continue;
     const src = flat(readFileSync(path, "utf8"));
-    for (const name of ["select", "input"]) {
+    // The app's own <Select> replaced the native one almost everywhere, and it is no
+    // better named: without an aria-label its trigger announces as its current
+    // value ("English, pop-up button") and its portalled listbox has no name at
+    // all — `title` only demotes to a hint. Scanning for `<select` alone missed
+    // every one of them by case.
+    for (const name of ["select", "Select", "MultiSelect", "input"]) {
       for (const tag of tags(src, name)) {
         // A placeholder names a text field; a date field has none to give.
         if (name === "input" && !tag.text.includes('type="date"')) continue;
@@ -134,10 +139,10 @@ describe("a control says what it is for", () => {
   });
 
   it("and so is the rest of the app", () => {
-    // No ceiling on this one: with the schedule editor's two date pickers named,
-    // all sixteen of these controls in the app carry a name — twelve by
-    // aria-label, two by a <label for>, two by the <label> they sit inside — so
-    // the honest guard is that it stays that way rather than a number to sit on.
+    // No ceiling on this one: with the schedule editor's two date pickers and the
+    // seven Settings <Select>s named, every one of these controls in the app carries
+    // a name — by aria-label, by a <label for>, or by the <label> it sits inside —
+    // so the honest guard is that it stays that way rather than a number to sit on.
     expect(namelessControls()).toEqual([]);
   });
 });
