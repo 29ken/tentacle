@@ -1671,8 +1671,21 @@ public class AppShieldPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    /// Keeps the picker sheet's dismiss watcher alive while the sheet is up. The
+    /// presentation controller holds its delegate weakly, so without an owner the
+    /// watcher would be gone before the swipe it exists to notice.
+    private var pickerDismissWatcher: ShieldPickerDismissWatcher?
+
     /// Present the system picker. The selection is saved here rather than passed
     /// back, because tokens are meaningless outside this process.
+    ///
+    /// The sheet has two ways out and the call must resolve on both. Done saves the
+    /// selection and dismisses. A swipe-down is an interactive dismiss that reaches
+    /// nothing but the presentation controller's delegate — and a call that never
+    /// resolves leaves the Settings row's buttons disabled until the screen is
+    /// remounted, with no timeout on the JS side able to reach a promise that is
+    /// simply never settled. A swipe-down is a cancel: nothing is saved, and the row
+    /// is told the count it already had.
     @objc func pick(_ call: CAPPluginCall) {
         guard #available(iOS 16.0, *) else {
             call.resolve(["count": 0])
@@ -1685,13 +1698,29 @@ public class AppShieldPlugin: CAPPlugin, CAPBridgedPlugin {
             }
             let model = ShieldSelectionModel(AppShieldPlugin.loadSelection())
             var hosting: UIHostingController<ShieldPickerView>?
+            // One answer per call, whichever exit fires first. The delegate is only
+            // told about interactive dismissals, so Done's programmatic dismiss cannot
+            // reach it — but a guard costs nothing and a double resolve is a
+            // Capacitor warning nobody would connect to this sheet.
+            var answered = false
+            let answer: (FamilyActivitySelection) -> Void = { selection in
+                guard !answered else { return }
+                answered = true
+                self.pickerDismissWatcher = nil
+                call.resolve(["count": AppShieldPlugin.count(of: selection)])
+            }
             let view = ShieldPickerView(model: model) { selection in
                 AppShieldPlugin.saveSelection(selection)
                 hosting?.dismiss(animated: true)
-                call.resolve(["count": AppShieldPlugin.count(of: selection)])
+                answer(selection)
             }
             let controller = UIHostingController(rootView: view)
             hosting = controller
+            let watcher = ShieldPickerDismissWatcher {
+                answer(AppShieldPlugin.loadSelection())
+            }
+            self.pickerDismissWatcher = watcher
+            controller.presentationController?.delegate = watcher
             host.present(controller, animated: true)
         }
     }
@@ -1762,6 +1791,18 @@ public class AppShieldPlugin: CAPPlugin, CAPBridgedPlugin {
         selection.applicationTokens.count
             + selection.categoryTokens.count
             + selection.webDomainTokens.count
+    }
+}
+
+/// Hears the picker sheet being dragged away. `presentationControllerDidDismiss`
+/// fires only for an interactive dismiss — never for the `dismiss(animated:)` the
+/// Done button performs — so this is exactly the exit the Done closure cannot see.
+final class ShieldPickerDismissWatcher: NSObject, UIAdaptivePresentationControllerDelegate {
+    private let onDismiss: () -> Void
+    init(onDismiss: @escaping () -> Void) { self.onDismiss = onDismiss }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        onDismiss()
     }
 }
 

@@ -217,6 +217,47 @@ describe("the Android test trees", () => {
   });
 });
 
+describe("the Screen Time picker sheet", () => {
+  // AppShieldPlugin.pick() presents FamilyActivityPicker as a page sheet and holds the
+  // CAPPluginCall until the sheet goes away. A page sheet has two exits: the Done
+  // button, which dismisses programmatically, and a swipe-down, which is an interactive
+  // dismiss that reaches only the presentation controller's delegate. A call resolved on
+  // one exit and not the other is a promise the Settings row awaits forever — its
+  // buttons disabled until the screen is remounted, and no timeout on the JS side able
+  // to settle it. There is no Swift harness here; the source is the only thing that
+  // can be read, so this pins the shape: the presented controller gets a delegate, and
+  // that delegate's interactive-dismiss hook answers the call.
+  const SHELL = read("../ios/App/App/TentacleViewController.swift");
+  const pickBody = () => {
+    const start = SHELL.indexOf("@objc func pick(_ call: CAPPluginCall)");
+    expect(start, "AppShieldPlugin.pick is gone").toBeGreaterThan(-1);
+    return SHELL.slice(start, SHELL.indexOf("@objc func shield(", start));
+  };
+
+  it("hands the sheet a delegate that resolves the call on a swipe-down", () => {
+    const body = pickBody();
+    expect(body).toMatch(/presentationController\?\.delegate = (\w+)/);
+    const watcherName = body.match(/presentationController\?\.delegate = (\w+)/)![1];
+    const watcherType = body.match(new RegExp(`let ${watcherName} = (\\w+)\\s*[{(]`))?.[1];
+    expect(watcherType, "the delegate is not built inside pick()").toBeDefined();
+    const cls = SHELL.slice(SHELL.indexOf(`class ${watcherType}`));
+    expect(cls).toContain("UIAdaptivePresentationControllerDelegate");
+    expect(cls).toContain("func presentationControllerDidDismiss(");
+    // The watcher's closure and the Done closure must both end in the same answer.
+    expect(body).toMatch(new RegExp(`${watcherType}\\s*\\{[^}]*answer\\(`));
+    expect(body).toMatch(/ShieldPickerView\(model: model\) \{[^}]*answer\(/);
+    expect(body).toContain("call.resolve(");
+  });
+
+  it("keeps the delegate alive for as long as the sheet is up", () => {
+    // UIPresentationController.delegate is weak. A watcher nothing else owns is
+    // deallocated before the swipe it exists to notice, and the leak is silent: the
+    // sheet still dismisses, the call still never resolves.
+    const body = pickBody();
+    expect(body).toMatch(/self\.\w+ = watcher/);
+  });
+});
+
 describe("the iOS privacy manifests", () => {
   it("declares the file-attribute API the App target calls", () => {
     // TentacleViewController sizes an imported file with FileManager.attributesOfItem,
