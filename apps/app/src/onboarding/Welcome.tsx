@@ -661,9 +661,15 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
             {/* Mode toggle only on the first sign-up step (and on login); once the
                 wizard is underway, Back/Next takes over. */}
             {(mode === "login" || step === 0) && (
-              <div className="segmented reveal" style={{ ["--i" as string]: 9, marginBottom: 14 }}>
+              <div
+                className="segmented reveal"
+                role="group"
+                aria-label="New or returning"
+                style={{ ["--i" as string]: 9, marginBottom: 14 }}
+              >
                 <button
                   type="button"
+                  aria-pressed={mode === "join"}
                   className={["segment", mode === "join" ? "segment-active" : ""].join(" ")}
                   onClick={() => switchMode("join")}
                 >
@@ -671,6 +677,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                 </button>
                 <button
                   type="button"
+                  aria-pressed={mode === "login"}
                   className={["segment", mode === "login" ? "segment-active" : ""].join(" ")}
                   onClick={() => switchMode("login")}
                 >

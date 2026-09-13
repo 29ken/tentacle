@@ -6,6 +6,7 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "New or returning": "はじめての方・すでに登録済みの方",
  "Skill check — 1 take left": "スキルチェック — 残り1テイク",
  "Skill check — {n} takes left": "スキルチェック — 残り{n}テイク",
  "Skill check — {n} short takes": "スキルチェック — 短いテイク{n}回",
@@ -347,8 +348,6 @@ const DICT: Record<string, string> = {
  "Tuner layout": "チューナーの表示",
  "This copy is already in your Library — its markings were kept": "このコピーはすでにライブラリにあります — 書き込みは保持されました",
  "Saved a copy to your Library": "ライブラリにコピーを保存しました",
- "Saved — this sheet is now 1 page": "保存しました — この楽譜は1ページになりました",
- "Saved — this sheet is now {n} pages": "保存しました — この楽譜は{n}ページになりました",
  "Back to the pages as scanned": "スキャンしたままのページに戻しました",
  "Shared marked PDF": "書き込み入りPDFを共有しました",
  "Saved marked PDF": "書き込み入りPDFを保存しました",
