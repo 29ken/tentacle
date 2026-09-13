@@ -126,3 +126,16 @@ updates:
         versions: [">=2.5"]
       - dependency-name: "librosa"
         versions: [">=1.0"]
+      # scipy joined them 2026-09-12: 1.18 declares Requires-Python >=3.12 as well, and
+      # it is a minor bump so it landed INSIDE the grouped python PR (#1032) and took
+      # boto3 + pydantic-core down with it. Same floor, same exit: delete with the two above.
+      - dependency-name: "scipy"
+        versions: [">=1.18"]
+      # websockets 17 is not our floor. It is only in requirements.lock.txt, pulled in by
+      # uvicorn[standard] (which allows >=13, uncapped) and by google-genai — and every
+      # google-genai release through 2.23.0 declares websockets<17.0, so the bump (#1033)
+      # is a pip ResolutionImpossible against our own lock. Lift when google-genai's
+      # constraint allows 17 — check with
+      #   curl -s https://pypi.org/pypi/google-genai/json | jq '.info.requires_dist[]' | grep websockets
+      - dependency-name: "websockets"
+        versions: [">=17"]

@@ -84,6 +84,18 @@ it can actually decide:
       `aws ecs describe-task-definition --task-definition tentacle-api --query
       'taskDefinition.containerDefinitions[?name==`cloudflared`].image'` shows `2026.9.1`
       and `GET /v1/health` answers through the tunnel.
+- [ ] **fastapi 0.115.14 → 0.141.1, uvicorn 0.34.3 → 0.52.4 (Dependabot #988) — IMAGE.**
+      The grouped python bump of 2026-09-08 (`6d2af84c`; pydantic, psycopg and pytest
+      moved a patch each alongside). Pinned in `apps/server/requirements.txt`, so it
+      reaches production on the next `./deploy.sh` only — no stack, no migration. Both
+      are 0.x "minors" that behave like majors: FastAPI 0.141 makes `include_router`
+      lazy (which is why `#993`'s consent-gate walk had to be rewritten — the image
+      carries both, so nothing to sequence) and uvicorn crossed 18 minor releases. CI ran
+      the full server suite against them green. **Verify:** after the roll,
+      `curl -s https://api.jointentacle.com/v1/health` returns 200 with a `sha` at or past
+      `6d2af84c`; then one authenticated call (`GET /v1/community/me` with a real token)
+      and one `/v1/lessons/*` call, because those are the routes that live behind the
+      lazily included routers.
 - [ ] **Catalog count cache keyed on the file — IMAGE, no behaviour change in prod
       (branch `library`).** `catalog._cached_count` keyed on `id(conn)`, which CPython
       recycles; with one catalog file production could not be bitten, tests were. Rides the
