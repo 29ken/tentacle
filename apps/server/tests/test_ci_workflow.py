@@ -423,6 +423,36 @@ def test_the_pitch_bench_runs_unconditionally():
     assert (REPO / "apps" / "app" / "eval" / "pitch" / "run.mjs").is_file()
 
 
+def test_every_package_the_benches_import_is_one_the_repo_asked_for():
+    """The pitch bench, the mic probe and the bow-check harness bundle the app's TypeScript
+    with `esbuild`, which no package.json declared: it resolved only because Vite 6
+    happens to depend on it and npm happened to hoist it. The Vite major the
+    dependabot ignore schedules can drop or de-hoist that, and the day it does `npm ci`
+    succeeds, typecheck and vitest pass, and the accuracy gate dies on its first line
+    with ERR_MODULE_NOT_FOUND. Every bare import under eval/ and scripts/ has to be a
+    dependency somebody chose, in the app's package.json or the root's."""
+    import json
+
+    declared: set[str] = set()
+    for manifest in (REPO / "package.json", REPO / "apps" / "app" / "package.json"):
+        meta = json.loads(manifest.read_text())
+        declared |= set(meta.get("dependencies", {})) | set(meta.get("devDependencies", {}))
+
+    bare = re.compile(r'^import\s.*?\sfrom\s+"([^./][^"]*)"', re.M)
+    missing: set[str] = set()
+    for folder in ("eval", "scripts"):
+        for path in (REPO / "apps" / "app" / folder).rglob("*"):
+            if path.suffix not in (".mjs", ".ts", ".tsx") or "node_modules" in path.parts:
+                continue
+            for spec in bare.findall(path.read_text()):
+                if spec.startswith("node:"):
+                    continue
+                name = "/".join(spec.split("/")[: 2 if spec.startswith("@") else 1])
+                if name not in declared:
+                    missing.add(f"{name} (from {path.relative_to(REPO)})")
+    assert not missing, f"imported by a bench but declared by no package.json: {sorted(missing)}"
+
+
 def test_the_mic_hooks_are_probed_in_a_real_browser_with_a_retry():
     """usePitch and useLiveScore are where the device-only mic defects lived; the probe
     renders them in Chromium with a fake microphone. It must run in the client job,
