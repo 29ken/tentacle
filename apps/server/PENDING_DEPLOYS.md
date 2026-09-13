@@ -163,6 +163,11 @@ it can actually decide:
       line; while 0012 is still unapplied, delete a test account and `psql "$MASTER_DSN"
       -Atc "select count(*) from event_firsts where actor='u:<id>'"` → 0.
 - [ ] **Student-model hardening (branch `student-model`) — IMAGE.** Goal/event/note bodies capped (16 KB, 1000 rows per account, ingress ceilings), session `source` bounded, rebuild braked and serialised with ingest (and the recommendation status refresh with both), a rebuild keeps session fields this build does not declare, rebuild errors no longer echo the exception, and the streak, the behaviour hypotheses and the one-a-day progress snapshot all count the device's `local_day` (new optional session field; the app sends it, stats gain `last_session_day`, snapshots gain `day`). No migration. **Verify:** `curl -s -X POST $API/v1/student/goals -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"title":"t","target":{"p":"'$(head -c 20000 /dev/zero | tr '\0' x)'"}}'` answers 422 "too large" (was 201).
+- [ ] **Account erasure clears the funnel snapshot — IMAGE (branch `community`).** `DELETE
+      /community/me` now refreshes `event_firsts` after deleting the account's events, so
+      its `u:<id>` first-seen rows go with them. **Verify:** delete a test account, then
+      `psql "$MASTER_DSN" -Atc "select count(*) from event_firsts where actor='u:<id>'"` →
+      0.
 - [x] **Feed-gate note — NO DEPLOY NEEDED, but it does touch a shipped file (branch
       `community`).** A comment on `FEED_ENABLED` in `app/community/posts.py` recording
       that the client sends no Idempotency-Key and must before the feed turns on (audit

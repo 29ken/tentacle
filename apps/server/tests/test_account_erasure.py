@@ -137,9 +137,9 @@ def _seed_side_stores(uid: int, store: dict) -> None:
         scconn.commit()
 
 
-def _count(connect, table: str, uid: int) -> int:
+def _count(connect, table: str, uid, key: str = "user_id") -> int:
     with closing(connect()) as conn:
-        row = conn.execute(f"SELECT COUNT(*) AS n FROM {table} WHERE user_id = ?", (uid,)).fetchone()
+        row = conn.execute(f"SELECT COUNT(*) AS n FROM {table} WHERE {key} = ?", (uid,)).fetchone()
         return int(row["n"])
 
 
@@ -158,12 +158,20 @@ def test_delete_account_empties_every_side_store(client, store):
     assert _count(lessons_db.connect, "lesson_jobs", uid) == 1
     assert _count(marksdb.connect, "user_marks", uid) == 1
     assert store
+    # The funnel read-model is a snapshot; put this account in it, the way an owner's
+    # funnel poll would have, so the erase has something to leave behind.
+    with closing(analytics_db.connect()) as aconn:
+        analytics_db.refresh_event_firsts(aconn)
+        assert _count(analytics_db.connect, "event_firsts", f"u:{uid}", key="actor") == 1
 
     assert client.delete("/community/me", headers=auth).status_code == 200
 
     assert _count(student_store.connect, "student_sessions", uid) == 0
     assert _count(student_store.connect, "student_skill_state", uid) == 0
     assert _count(analytics_db.connect, "events", uid) == 0
+    assert _count(analytics_db.connect, "event_firsts", f"u:{uid}", key="actor") == 0, (
+        "the account's first-seen timestamps survived in the funnel snapshot"
+    )
     assert _count(lessons_db.connect, "lesson_jobs", uid) == 0, "lesson transcripts survived"
     assert _count(marksdb.connect, "user_marks", uid) == 0
     assert _count(shelfdb.connect, "user_shelf", uid) == 0

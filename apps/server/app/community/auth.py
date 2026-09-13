@@ -707,8 +707,10 @@ def delete_account(
         from ..analytics import db as analytics_db
 
         with closing(analytics_db.connect()) as aconn:
-            aconn.execute("DELETE FROM events WHERE user_id = ?", (uid,))
-            aconn.commit()
+            # Rows AND the funnel read-model: event_firsts is a snapshot nothing in
+            # production refreshes, so a bare DELETE left the account's first-seen
+            # timestamps in it under its id.
+            analytics_db.erase_user(aconn, uid)
     except Exception:  # noqa: BLE001
         log.exception("analytics erase failed for user %s", uid)
 
