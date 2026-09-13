@@ -36,6 +36,7 @@ import { EmptyState } from "../ui/EmptyState.tsx";
 import { BookIcon, SearchIcon, StarIcon, TargetIcon } from "../ui/icons.tsx";
 import { track } from "../analytics/track.ts";
 import { accountHasScan, pullScan } from "./shelf/scanSync.ts";
+import { answerAgeHold } from "./shelf/shelfSync.ts";
 import { libraryDialogCopy } from "./dialogCopy.ts";
 import { appLocale } from "../i18n.ts";
 import { useTf } from "../i18n.ts";
@@ -555,6 +556,15 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
           {hold && (
             <div className="hint library-hold" role="status">
               {libraryHoldCopy(hold)}
+              {/* The age hold is the one the player can answer on the spot: the birth-year
+                  prompt is the only way an account answers the gate (Settings has no such
+                  control), and the library's own writes never raise it — so the line
+                  carries the button that does. */}
+              {hold === "age_unknown" && (
+                <button className="text-btn" onClick={() => void answerAgeHold()}>
+                  Enter your birth year
+                </button>
+              )}
             </div>
           )}
         </div>

@@ -21,12 +21,16 @@ vi.mock("../../api/shelf.ts", () => ({
   pushShelf: vi.fn(async () => true),
 }));
 
+vi.mock("../../api/community.ts", () => ({ askAgeGate: vi.fn(async () => false) }));
+
+import { askAgeGate } from "../../api/community.ts";
 import { ShelfConflict, pushShelf } from "../../api/shelf.ts";
 import { localShelf } from "./shelfLocal.ts";
 import { setShelfRev, shelfRev } from "./shelfPieces.ts";
-import { uploadShelf } from "./shelfSync.ts";
+import { answerAgeHold, uploadShelf } from "./shelfSync.ts";
 
 const push = vi.mocked(pushShelf);
+const ask = vi.mocked(askAgeGate);
 
 /** This device's shelf, told it last agreed with the server at `rev`. */
 const at = (rev: number) => ({ ...localShelf(), rev });
@@ -68,5 +72,20 @@ describe("uploadShelf", () => {
     // so the next change pushes again rather than being deduplicated away.
     push.mockRejectedValueOnce(new ShelfConflict(null, 9)).mockResolvedValue(false);
     expect(await uploadShelf(at(3))).toBe(false);
+  });
+
+});
+
+describe("answerAgeHold", () => {
+  it("pushes the shelf the moment the birth year is granted, and not otherwise", async () => {
+    // The push is what clears the age hold (its 2xx reaches noteLibraryPush), so a granted
+    // answer must be followed by one now rather than by whatever change comes next.
+    ask.mockResolvedValueOnce(false);
+    expect(await answerAgeHold()).toBe(false);
+    expect(push).not.toHaveBeenCalled();
+    ask.mockResolvedValueOnce(true);
+    push.mockResolvedValue(true);
+    expect(await answerAgeHold()).toBe(true);
+    expect(push).toHaveBeenCalledTimes(1);
   });
 });

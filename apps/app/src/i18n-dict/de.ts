@@ -6,6 +6,8 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Tell us your birth year to back up your library.": "Gib dein Geburtsjahr an, um deine Bibliothek zu sichern.",
+ "Enter your birth year": "Geburtsjahr eingeben",
  "Update Android System WebView from the Play Store, or copy the link and paste it into your browser.": "Aktualisiere Android System WebView im Play Store, oder kopiere den Link und füge ihn in deinen Browser ein.",
  "Update Android System WebView": "Android System WebView aktualisieren",
  "Link copied": "Link kopiert",
@@ -102,7 +104,6 @@ const DICT: Record<string, string> = {
  "Notices": "Hinweise",
  "with the lower note": "mit der tieferen Note",
  "Your library stays on this device until a parent approves your account.": "Deine Bibliothek bleibt auf diesem Gerät, bis ein Elternteil dein Konto freigibt.",
- "Tell us your birth year in Settings to back up your library.": "Gib in den Einstellungen dein Geburtsjahr an, um deine Bibliothek zu sichern.",
  "‹ Back": "‹ Zurück",
  "(a passphrase — a few random words)": "(eine Passphrase — ein paar zufällige Wörter)",
  "(one line — optional)": "(eine Zeile — optional)",

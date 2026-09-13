@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { askAgeGate } from "../../api/community.ts";
 import { ShelfConflict, fetchShelf, pushShelf } from "../../api/shelf.ts";
 import { accountScope } from "../../state/accountScope.ts";
 import { useCommunityAuth } from "../../state/useCommunityAuth.ts";
@@ -165,6 +166,22 @@ export async function uploadShelf(doc: ShelfDoc): Promise<boolean> {
       return false;
     }
   }
+}
+
+/**
+ * The Library's answer to the age hold (syncHold.ts `age_unknown`).
+ *
+ * An account from before the age gate has never said how old it is, and the server refuses
+ * its library writes until it does. The library helpers are raw fetches, so unlike the
+ * community client they never raise the birth-year prompt themselves — and there is no
+ * Settings control to send the player to. So the Library asks here, on the player's own
+ * tap, and on a granted answer pushes the shelf straight away: that push is what clears
+ * the hold (noteLibraryPush on its 2xx), so the line goes the moment the account is
+ * allowed to hold a library, rather than after whatever change happens next.
+ */
+export async function answerAgeHold(): Promise<boolean> {
+  if (!(await askAgeGate())) return false;
+  return uploadShelf(localShelf());
 }
 
 export function useShelfSync(): void {
