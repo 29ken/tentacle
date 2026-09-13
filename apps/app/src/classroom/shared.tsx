@@ -23,6 +23,37 @@ export const assignmentCommentsKey = (
 ): string => `community:class:${classId}:work:${assignmentId}:comments:${student ?? "me"}`;
 
 /**
+ * The cache roots that hold what only a TEACHER of the class may see, to drop
+ * when the account stops being one.
+ *
+ * A co-teacher is a promoted student, and the owner can demote them again. The
+ * roster's practice stats, the gradebook, every assignment's turn-in roster and
+ * the feedback threads addressed to students by name are all durable entries
+ * under the class, and the only thing that ever purged them was leaving,
+ * removal or the class going away. A demotion refetched the class detail and
+ * nothing else — the student UI never asks for those keys again, so a demoted
+ * senior student's iPad kept every classmate's marks and 28-day practice log on
+ * disk under their account for as long as they stayed signed in. Keyed by role
+ * change so a mere refresh under the same role drops nothing.
+ *
+ * The class detail's own key is not in the list: the caller is in the middle of
+ * writing the refreshed detail to it, and a drop covering that key would refuse
+ * the write (see resourceCache's tombstones).
+ */
+export function teacherCachesToDrop(
+  classId: number,
+  prevRole: string | undefined,
+  nextRole: string,
+): string[] {
+  if (prevRole !== "teacher" || nextRole === "teacher") return [];
+  return [
+    classStudentsKey(classId),
+    classGradesKey(classId),
+    `community:class:${classId}:work`,
+  ];
+}
+
+/**
  * "This is the copy we had, not necessarily what's there now."
  *
  * Shown when a class surface is painting cached data it couldn't revalidate. The

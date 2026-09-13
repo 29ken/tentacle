@@ -21,7 +21,7 @@ import { markClassSeen, seenThrough } from "./classSeen.ts";
 import type { LibraryScore } from "../api/client.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
 import { isNoLongerYours } from "../community/apiFailure.ts";
-import { dropCacheDeep, useCachedResource } from "../state/resourceCache.ts";
+import { dropCacheDeep, readCache, useCachedResource } from "../state/resourceCache.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 import { StreamTab } from "./StreamTab.tsx";
 import { ClassworkTab } from "./ClassworkTab.tsx";
@@ -34,6 +34,7 @@ import {
   PencilIcon,
   SavedCopyNote,
   classKey,
+  teacherCachesToDrop,
   useSavedCopy,
 } from "./shared.tsx";
 
@@ -63,7 +64,15 @@ export function ClassroomScreen({
     classKey(classId),
     async () => {
       try {
-        return await community.getClassroom(token, classId);
+        const fresh = await community.getClassroom(token, classId);
+        // Demoted from co-teacher: what the teacher role let this device cache —
+        // the roster's practice, the gradebook, turn-in rosters, other students'
+        // feedback threads — is not this account's to keep. See shared.tsx.
+        const prev = readCache<ClassroomDetail>(classKey(classId))?.data;
+        for (const root of teacherCachesToDrop(classId, prev?.role, fresh.role)) {
+          dropCacheDeep(root);
+        }
+        return fresh;
       } catch (e) {
         // Removed from the class, denied, or the class deleted. The saved copy
         // carries the whole roster of children and the teacher's private
