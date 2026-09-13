@@ -218,12 +218,35 @@ def insert_session(conn: db_pg.Conn, session: PracticeSession) -> None:
     )
 
 
+# The keys of a session row the service owns. Everything else in the payload is
+# what the client sent, and append-only.
+_DERIVED_SESSION_KEYS = ("summary", "recommendation_ids")
+
+
 def update_session(conn: db_pg.Conn, session: PracticeSession) -> None:
-    """Only for service-derived fields (summary / recommendation_ids) at ingest;
-    raw client-supplied content is append-only by convention."""
+    """Write the service-derived fields (summary / recommendation_ids) back into
+    a stored session; raw client-supplied content is append-only.
+
+    A merge into the stored JSON, not a rewrite of it from the dataclass. The
+    dataclass drops keys it does not declare (model._from: a tolerant READ), so
+    writing ``to_dict()`` back over the row would strip from the log any field a
+    newer build had added — and a rebuild rewrites every row this way. That is
+    the state a rollback puts the server in: the previous image running against
+    rows the newer one wrote, with a rebuild the one thing an operator reaches
+    for on a bad deploy. The log is the source of truth, and one replay on the
+    older build must not trim it. The extra read is one row the caller has just
+    folded; the rebuild's walk already holds a page of them.
+    """
+    row = conn.execute(
+        "SELECT payload FROM student_sessions WHERE id = ?", (session.id,)
+    ).fetchone()
+    fresh = session.to_dict()
+    stored = json.loads(row["payload"]) if row else fresh
+    for key in _DERIVED_SESSION_KEYS:
+        stored[key] = fresh[key]
     conn.execute(
         "UPDATE student_sessions SET payload = ? WHERE id = ?",
-        (json.dumps(session.to_dict()), session.id),
+        (json.dumps(stored), session.id),
     )
 
 

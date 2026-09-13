@@ -1045,6 +1045,60 @@ def test_rebuild_replays_to_same_state(client):
     assert len(client.get("/student/sessions", headers=auth).json()["sessions"]) == 2
 
 
+def test_a_rebuild_keeps_the_fields_this_build_does_not_know(client):
+    """The log is the source of truth and reads of it are tolerant: from_dict
+    drops keys the running build's dataclasses do not declare. A rebuild is a
+    WRITE — it folds every row and writes its summary back — and writing the
+    dataclass back over the row stripped those keys from the log for good. That
+    is exactly the state a rollback leaves the server in: the previous image
+    against rows the newer one wrote, with a rebuild the first thing an operator
+    reaches for."""
+    import json
+
+    from app.student import store
+
+    auth = register(client, "rollback")
+    assert client.post("/student/sessions", headers=auth,
+                       json=session_body()).status_code == 201
+    conn = store.connect()
+    try:
+        uid = conn.execute("SELECT user_id FROM student_sessions LIMIT 1").fetchone()[0]
+        # A row a newer build wrote: a field on the session and one on its
+        # analysis that this build has never heard of.
+        future = PracticeSession(id="ses_future", user_id=uid, started_at=now_iso(),
+                                 duration_minutes=12.0, source="karaoke",
+                                 analyses=[analysis(report())]).to_dict()
+        future["click_bpm"] = 92
+        future["schema_version"] = 2
+        future["analyses"][0]["engine_detail"] = {"warp": "dtw-2"}
+        conn.execute(
+            "INSERT INTO student_sessions (id, user_id, started_at, payload, schema_version)"
+            " VALUES (?, ?, ?, ?, ?)",
+            ("ses_future", uid, future["started_at"], json.dumps(future), 2),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    r = client.post("/student/rebuild", headers=auth)
+    assert r.status_code == 202, r.text
+    assert _poll_rebuild(client, r.json()["job_id"], auth)["result"]["replayed_sessions"] == 2
+
+    conn = store.connect()
+    try:
+        row = conn.execute(
+            "SELECT payload FROM student_sessions WHERE id = ?", ("ses_future",)
+        ).fetchone()
+    finally:
+        conn.close()
+    payload = json.loads(row["payload"])
+    assert payload["click_bpm"] == 92, "the replay trimmed the log"
+    assert payload["analyses"][0]["engine_detail"] == {"warp": "dtw-2"}
+    # ...while the derived fields were re-derived, as a replay is for.
+    assert payload["summary"]["engine"]
+    assert payload["schema_version"] == 2
+
+
 def test_the_rebuild_has_a_per_account_brake(client, monkeypatch):
     """The third door to the whole-log recompute, and the heaviest: a rebuild
     re-folds every session in the log on a pooled connection held for the whole
