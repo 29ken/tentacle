@@ -158,11 +158,24 @@ let authEpoch = 0;
  * strings on purpose: the DOM translator matches exact source text, so each has a
  * dictionary entry in every locale.
  */
-export function heldNotice(held: FlushResult, consent: Profile["consent_status"]): string {
-  if (held !== "blocked") return "Your practice hasn't uploaded yet — it will sync the next time you sign in.";
-  return consent === "pending"
-    ? "Your practice stays on this device until a parent approves your account."
-    : "Tell us your birth year in Settings to back up your practice.";
+export function heldNotice(
+  held: { practice: FlushResult | null; library: FlushResult | null },
+  consent: Profile["consent_status"],
+): string | null {
+  // Practice first when both are held: it is the one the player watched accrue.
+  if (held.practice) {
+    if (held.practice !== "blocked") return "Your practice hasn't uploaded yet — it will sync the next time you sign in.";
+    return consent === "pending"
+      ? "Your practice stays on this device until a parent approves your account."
+      : "Tell us your birth year in Settings to back up your practice.";
+  }
+  if (held.library) {
+    if (held.library !== "blocked") return "Your library hasn't uploaded yet — it will sync the next time you sign in.";
+    return consent === "pending"
+      ? "Your library stays on this device until a parent approves your account."
+      : "Tell us your birth year in Settings to back up your library.";
+  }
+  return null;
 }
 
 export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
@@ -268,16 +281,24 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     const user = get().user;
     const username = user?.username ?? null;
     // Sync FIRST, while the token and the scope are still this account's. What the
-    // server has not received is uploaded now; what cannot be uploaded (offline, a
-    // token already dead, a restore that never finished) is HELD: clearAccount below
-    // leaves the practice buckets under this account's own scope, where only this
+    // server has not received is uploaded now — the practice backup and the library
+    // shelf, side by side, each under its own deadline; what cannot be uploaded
+    // (offline, a token already dead, a restore that never finished, a server that
+    // refuses the account's writes until a parent consents) is HELD: clearAccount
+    // below leaves those buckets under this account's own scope, where only this
     // account signing back in can reach them, and the sync then merges and uploads
-    // them. Nothing is ever attached to whoever signs in next (audit b3#48).
-    let held: FlushResult | null = null;
+    // them. Nothing is ever attached to whoever signs in next (audit b3#48). The
+    // shelf module is imported lazily like the purge is, so auth does not pull the
+    // library into its module graph.
+    const held: { practice: FlushResult | null; library: FlushResult | null } = { practice: null, library: null };
     if (username && get().token && !opts.purge) {
-      const { flushPracticeSync } = await import("./usePracticeSync.ts");
-      const result = await flushPracticeSync();
-      if (flushHeld(result)) held = result;
+      const [{ flushPracticeSync }, { flushShelfSync }] = await Promise.all([
+        import("./usePracticeSync.ts"),
+        import("../library/shelf/shelfSync.ts"),
+      ]);
+      const [practice, library] = await Promise.all([flushPracticeSync(), flushShelfSync()]);
+      if (flushHeld(practice)) held.practice = practice;
+      if (flushHeld(library)) held.library = library;
     }
     if (opts.revoke) await opts.revoke().catch(() => undefined);
     // Signed in (or out again) while the uploads were out: that call owns the store
@@ -285,8 +306,18 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     // sign THAT session out and purge under the wrong name.
     if (authEpoch !== epoch) return;
     if (username && user) {
-      if (held) accountScope.holdPractice(username, user.created_at);
+      if (held.practice) accountScope.holdPractice(username, user.created_at);
       else if (opts.purge) accountScope.releasePractice(username);
+      if (held.library) {
+        accountScope.holdLibrary(username, user.created_at);
+        // The shelf keys are held by clearAccount; the scans' BYTES are not keys. Every
+        // scan the account has not taken is set aside under this account's name now,
+        // while the scope is still its own, so the library purge below can spare them
+        // and the next sign-in as this account lists and sends them (library/shelf).
+        const { parkUnsentScans } = await import("../library/shelf/scanSync.ts");
+        if (authEpoch !== epoch) return;
+        parkUnsentScans();
+      } else if (opts.purge) accountScope.releaseLibrary(username);
     }
     void clearToken();
     saveUser(null);
@@ -319,9 +350,10 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     // a product call about shared devices, not something to change quietly here.
     accountScope.switchTo(null);
     accountScope.clearAccount(username);
-    if (held) {
+    const notice = heldNotice(held, user?.consent_status);
+    if (notice) {
       const { notify } = await import("../ui/notices.ts");
-      notify({ text: heldNotice(held, user?.consent_status), key: "practice-held" });
+      notify({ text: notice, key: "practice-held" });
     }
     // The in-memory resource cache is NOT account-scoped ("community:classrooms",
     // "community:leaderboard:friends", …), and useCachedResource paints from it before

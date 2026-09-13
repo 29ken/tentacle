@@ -9,7 +9,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { SavedImport } from "../../state/useImports.ts";
-import { AUTO_UPLOAD_MAX, planSweep } from "./scanSync.ts";
+import { AUTO_UPLOAD_MAX, planSweep, unsentScans } from "./scanSync.ts";
 
 const scan = (id: string, byteSize: number): SavedImport => ({
   id,
@@ -64,5 +64,18 @@ describe("planSweep", () => {
 
   it("is a no-op on an empty library", () => {
     expect(planSweep([], new Set())).toEqual({ queue: [], oversize: [] });
+  });
+});
+
+describe("unsentScans", () => {
+  it("names every scan the account is not known to hold, the oversize ones included", () => {
+    // A sign-out is deciding what it may destroy: an oversize scan the player never chose
+    // to send is still one only this device holds.
+    const here = [scan("a", MB), scan("huge", AUTO_UPLOAD_MAX + 1), scan("c", MB)];
+    expect([...unsentScans(here, new Set(["c"]))].sort()).toEqual(["a", "huge"]);
+  });
+
+  it("names everything when no sweep has asked the account yet", () => {
+    expect([...unsentScans([scan("a", MB)], new Set())]).toEqual(["a"]);
   });
 });

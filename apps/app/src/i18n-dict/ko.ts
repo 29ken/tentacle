@@ -6,6 +6,7 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Your library hasn't uploaded yet — it will sync the next time you sign in.": "라이브러리가 아직 업로드되지 않았어요 — 다음에 로그인하면 동기화돼요.",
  "Your practice stays on this device until a parent approves your account.": "보호자가 계정을 승인할 때까지 연습 기록은 이 기기에만 저장돼요.",
  "Tell us your birth year in Settings to back up your practice.": "설정에서 태어난 해를 알려 주면 연습 기록을 백업할 수 있어요.",
  "Tuner mode": "튜너 모드",

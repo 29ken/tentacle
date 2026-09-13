@@ -544,3 +544,72 @@ describe("a practice hold survives the sign-out purge", () => {
     expect(storage.dump()[`tentacle.history.v1${scopeSuffix("kenji")}`]).toBe("[1]");
   });
 });
+
+describe("a library hold survives the sign-out purge", () => {
+  const u = (base: string) => `${base}${scopeSuffix("ken")}`;
+  const shelf = () => ({
+    [u("tentacle.library.folders")]: "[]",
+    [u("tentacle.library.titles")]: "{}",
+    [u("tentacle.generatedSheets")]: "[]",
+    [u("tentacle.library.shelf.v1")]: "{}",
+    [u("tentacle.imports.held")]: "[]",
+    [u("tentacle.history.v1")]: "[1]",
+    [u("tentacle.lessons.v1")]: "[]",
+  });
+
+  it("keeps the shelf buckets, and only those, while the hold is set", () => {
+    const storage = memStorage(shelf());
+    const scope = createScopeManager(storage);
+    scope.holdLibrary("ken", "2026-01-01T00:00:00Z");
+    expect(scope.libraryHeld("ken")).toBe(true);
+    scope.clearAccount("ken");
+    const left = storage.dump();
+    // The shelf the server has not taken stays, under ken's own scope…
+    expect(left[u("tentacle.library.folders")]).toBe("[]");
+    expect(left[u("tentacle.library.titles")]).toBe("{}");
+    expect(left[u("tentacle.generatedSheets")]).toBe("[]");
+    expect(left[u("tentacle.library.shelf.v1")]).toBe("{}");
+    expect(left[u("tentacle.imports.held")]).toBe("[]");
+    // …and the practice, which was not held, goes as before.
+    expect(left[u("tentacle.history.v1")]).toBeUndefined();
+    expect(left[u("tentacle.lessons.v1")]).toBeUndefined();
+
+    scope.releaseLibrary("ken");
+    expect(scope.libraryHeld("ken")).toBe(false);
+    scope.clearAccount("ken");
+    expect(storage.dump()[u("tentacle.library.folders")]).toBeUndefined();
+  });
+
+  it("is independent of the practice hold: each keeps its own buckets", () => {
+    const storage = memStorage(shelf());
+    const scope = createScopeManager(storage);
+    scope.holdPractice("ken", "2026-01-01T00:00:00Z");
+    scope.clearAccount("ken");
+    expect(storage.dump()[u("tentacle.history.v1")]).toBe("[1]");
+    expect(storage.dump()[u("tentacle.library.folders")]).toBeUndefined();
+  });
+
+  it("is for one REGISTRATION of the name: a recycled handle does not inherit it", () => {
+    const storage = memStorage(shelf());
+    const scope = createScopeManager(storage);
+    scope.holdLibrary("ken", "2026-01-01T00:00:00Z");
+    scope.settleHold("ken", "2026-01-01T00:00:00Z");
+    expect(scope.libraryHeld("ken")).toBe(true);
+    expect(storage.dump()[u("tentacle.library.folders")]).toBe("[]");
+    scope.settleHold("ken", "2026-09-01T00:00:00Z");
+    expect(scope.libraryHeld("ken")).toBe(false);
+    expect(storage.dump()[u("tentacle.library.folders")]).toBeUndefined();
+    expect(storage.dump()[u("tentacle.imports.held")]).toBeUndefined();
+  });
+
+  it("follows a rename", () => {
+    const storage = memStorage(shelf());
+    const scope = createScopeManager(storage);
+    scope.holdLibrary("ken", "2026-01-01T00:00:00Z");
+    scope.rename("ken", "kenji");
+    expect(scope.libraryHeld("ken")).toBe(false);
+    expect(scope.libraryHeld("kenji")).toBe(true);
+    scope.clearAccount("kenji");
+    expect(storage.dump()[`tentacle.library.folders${scopeSuffix("kenji")}`]).toBe("[]");
+  });
+});

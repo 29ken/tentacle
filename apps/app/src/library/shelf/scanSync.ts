@@ -15,7 +15,9 @@ import type { ShelfPiece } from "./shelfDoc.ts";
  * would miss almost everything: a library built before this shipped, a scan imported
  * offline, a device that ran out of battery mid-upload. So the sweep asks the account what
  * it already has and sends the difference — which makes it idempotent, resumable, and
- * correct after any interruption, at the cost of one cheap request.
+ * correct after any interruption, at the cost of one cheap request. An import does prompt
+ * a sweep (shelfSync listens for the piece), but it is the same sweep: running only at
+ * launch left every scan imported since on this device alone, and a sign-out took it.
  *
  * BIG SCANS WAIT TO BE ASKED. Anything past `AUTO_UPLOAD_MAX` is left for the player to
  * send deliberately, because a sixty-page scan is a long upload and a school's wifi is not
@@ -105,13 +107,75 @@ export function planSweep(
   };
 }
 
-export async function sweepScans(): Promise<{ sent: number; oversize: string[] }> {
+/** What the last sweep tried to send, landed or not. A scan it could not send (the
+ *  server refusing the account's writes, a file that would not read) is not sent by
+ *  trying again four seconds later, and the sweep announces itself like an import does
+ *  — so an import-time sweep is only due for a scan no sweep has tried yet. */
+let tried = new Set<string>();
+
+/** Whether this device holds a scan the account is not known to AND no sweep has tried
+ *  to send — what an import-time sweep is for. False right after a sweep, landed or
+ *  not, which is what stops the sweep's own announcement from starting another. */
+export const sweepDue = (): boolean =>
+  planSweep(useImports.getState().list, stored).queue.some((s) => !tried.has(s.id));
+
+/**
+ * The scans only this device holds, as far as it knows: everything the account is not
+ * known to have, the oversize ones included. `stored` is only as fresh as the last sweep
+ * — with none this session it is empty and every scan counts — which errs the right
+ * way: the caller is the sign-out, deciding what it may destroy.
+ */
+export function unsentScans(here: readonly SavedImport[], stored: ReadonlySet<string>): Set<string> {
+  return new Set(here.filter((s) => !stored.has(s.id)).map((s) => s.id));
+}
+
+/**
+ * Set aside, for the signed-in account, every scan it has not taken — the sign-out's
+ * move when the library could not be uploaded (state/useCommunityAuth). The rows leave
+ * the device's list for the account's own scope and the bytes stay put; the purge that
+ * follows spares them by id (library/purgeLibrary), and they are listed and swept again
+ * when this account signs back in. Must run while the scope is still the account's.
+ */
+export function parkUnsentScans(): void {
+  const imports = useImports.getState();
+  imports.park(unsentScans(imports.list, stored));
+}
+
+/** The sweep under way, if any, and whether one was asked for while it ran. */
+let sweeping: Promise<{ sent: number; oversize: string[] }> | null = null;
+let again = false;
+
+/**
+ * Reconcile this device's scans with the account's — one sweep at a time. A sweep asked
+ * for while one is running (an import landing mid-sweep, the sweep's own announcements)
+ * does not start a second one alongside it: the first sweep planned its queue before
+ * the new scan existed, so the request is remembered and one more sweep follows the
+ * running one. Two at once would upload in parallel, which is what the one-at-a-time
+ * rule below exists to prevent.
+ */
+export function sweepScans(): Promise<{ sent: number; oversize: string[] }> {
+  if (sweeping) {
+    again = true;
+    return sweeping;
+  }
+  sweeping = sweepOnce().finally(() => {
+    sweeping = null;
+    if (again) {
+      again = false;
+      void sweepScans();
+    }
+  });
+  return sweeping;
+}
+
+async function sweepOnce(): Promise<{ sent: number; oversize: string[] }> {
   const index = await listScans();
   if (!index) return { sent: 0, oversize: [] }; // signed out, offline, or no scan storage
   stored = new Set(index.scans.map((s) => s.scan_id));
-  announce();
-
   const { queue, oversize } = planSweep(useImports.getState().list, stored);
+  // Claimed BEFORE the announcement below, which the shelf sync hears like an import.
+  tried = new Set(queue.map((s) => s.id));
+  announce();
 
   let sent = 0;
   for (const scan of queue) {

@@ -41,12 +41,21 @@ vi.mock("./firebaseAuth.ts", () => ({ firebaseSignOut: vi.fn() }));
 vi.mock("../library/purgeLibrary.ts", () => ({ purgeLocalLibrary: vi.fn() }));
 const notices = vi.hoisted(() => ({ notify: vi.fn() }));
 vi.mock("../ui/notices.ts", () => notices);
+// The shelf's flush is stood in for the same way the practice one is; the scans' parking
+// is a spy, since what it moves lives in a store this test has no reason to load.
+const shelf = vi.hoisted(() => ({
+  flushShelfSync: vi.fn(async (): Promise<"synced" | "nothing" | "failed" | "blocked"> => "nothing"),
+}));
+vi.mock("../library/shelf/shelfSync.ts", () => shelf);
+const scans = vi.hoisted(() => ({ parkUnsentScans: vi.fn() }));
+vi.mock("../library/shelf/scanSync.ts", () => scans);
 
 import { accountScope, scopeSuffix } from "./accountScope.ts";
 import { useCommunityAuth } from "./useCommunityAuth.ts";
 import { _setFlusherForTests, flushPracticeSync } from "./usePracticeSync.ts";
 
 const HISTORY = "tentacle.history.v1" + scopeSuffix("ken");
+const FOLDERS = "tentacle.library.folders" + scopeSuffix("ken");
 
 const KEN_PROFILE = { username: "ken", created_at: "2026-01-01T00:00:00Z", consent_status: "granted" as const };
 const KEN = KEN_PROFILE as never;
@@ -57,7 +66,10 @@ beforeEach(() => {
   useCommunityAuth.setState({ token: "t", user: KEN });
   accountScope.switchTo("ken");
   storage.setItem(HISTORY, "[1]");
+  storage.setItem(FOLDERS, "[]");
   accountScope.releasePractice("ken");
+  accountScope.releaseLibrary("ken");
+  shelf.flushShelfSync.mockResolvedValue("nothing");
 });
 
 afterEach(() => {
@@ -134,6 +146,53 @@ describe("signOut", () => {
     expect(accountScope.practiceHeld("ken")).toBe(false);
     expect(storage.dump()[HISTORY]).toBeUndefined();
     expect(notices.notify).not.toHaveBeenCalled();
+  });
+
+  it("uploads the library shelf beside the practice, and purges it when that lands", async () => {
+    _setFlusherForTests(async () => "synced");
+    shelf.flushShelfSync.mockResolvedValue("synced");
+    await useCommunityAuth.getState().signOut();
+    expect(shelf.flushShelfSync).toHaveBeenCalledTimes(1);
+    expect(accountScope.libraryHeld("ken")).toBe(false);
+    expect(storage.dump()[FOLDERS]).toBeUndefined();
+    expect(scans.parkUnsentScans).not.toHaveBeenCalled();
+  });
+
+  it("holds the shelf and sets the unsent scans aside when the library cannot upload", async () => {
+    _setFlusherForTests(async () => "synced");
+    shelf.flushShelfSync.mockResolvedValue("failed");
+    await useCommunityAuth.getState().signOut();
+    expect(accountScope.libraryHeld("ken")).toBe(true);
+    expect(storage.dump()[FOLDERS]).toBe("[]"); // still there, under ::u:ken
+    expect(storage.dump()[HISTORY]).toBeUndefined(); // the practice landed, so it went
+    // The scans were parked while the scope was still ken's, so their rows land under his name.
+    expect(scans.parkUnsentScans).toHaveBeenCalledTimes(1);
+    expect(notices.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ text: expect.stringContaining("Your library hasn't uploaded yet") }),
+    );
+  });
+
+  it("tells a blocked account the truth about its library too", async () => {
+    useCommunityAuth.setState({ user: { ...KEN_PROFILE, consent_status: "pending" } as never });
+    _setFlusherForTests(async () => "synced");
+    shelf.flushShelfSync.mockResolvedValue("blocked");
+    await useCommunityAuth.getState().signOut();
+    expect(accountScope.libraryHeld("ken")).toBe(true);
+    expect(notices.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "Your library stays on this device until a parent approves your account." }),
+    );
+  });
+
+  it("says one thing when both are held, and it is about the practice", async () => {
+    _setFlusherForTests(async () => "failed");
+    shelf.flushShelfSync.mockResolvedValue("failed");
+    await useCommunityAuth.getState().signOut();
+    expect(accountScope.practiceHeld("ken")).toBe(true);
+    expect(accountScope.libraryHeld("ken")).toBe(true);
+    expect(notices.notify).toHaveBeenCalledTimes(1);
+    expect(notices.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ text: expect.stringContaining("Your practice hasn't uploaded yet") }),
+    );
   });
 
   it("stands down when a sign-in lands while its upload is out", async () => {
