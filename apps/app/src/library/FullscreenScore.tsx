@@ -697,7 +697,7 @@ export function FullscreenScore({
       // misplace every mark — keep the old lock instead.
       const ctx = (perPage ? perPageRef.current : scoreRef.current)?.getMigrationContext();
       if (!ctx) {
-        window.alert("Size is locked because you've marked up this piece.");
+        window.alert(copy().sizeLockedByMarks);
         return;
       }
       // One `apply` = one history step, so a single undo restores the pixel originals (which
@@ -718,9 +718,7 @@ export function FullscreenScore({
       // and was removed — say so, the never-silent rule every skip in this feature follows.
       const dropped = (result as MigrateResult | null)?.dropped ?? 0;
       if (dropped > 0) {
-        window.alert(
-          `${dropped} marking${dropped === 1 ? "" : "s"} couldn't be matched to the music and ${dropped === 1 ? "was" : "were"} removed.`,
-        );
+        window.alert(copy().marksDropped(dropped));
       }
       // With no pixel marks left, the page-turn editor's ink lock releases too — by design:
       // the next stroke drawn re-freezes the NEW layout the same way the first one froze this.

@@ -17,8 +17,8 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { recordingUrl, useRecordings, type Recording } from "./recordings.ts";
 import { CloseIcon, PauseIcon, PlayIcon, RecordIcon, StopIcon, TrashIcon } from "../ui/icons.tsx";
 import { usePerformanceRecorder, type RecordedTake } from "./usePerformanceRecorder.ts";
-import { appLocale } from "../i18n.ts";
-import { useTf } from "../i18n.ts";
+import { appLocale, useTf } from "../i18n.ts";
+import { libraryDialogCopy } from "./dialogCopy.ts";
 
 function fmtClock(t: number): string {
   if (!isFinite(t) || t < 0) t = 0;
@@ -241,8 +241,13 @@ export function RecordingsPanel({
   }
 
   async function onDelete(rec: Recording) {
+    // Through the table, like every other native confirmation in the library: the OS
+    // draws this dialog from the string it is handed, so the live translator never
+    // sees it — and this is the only copy of the take.
     const ok =
-      typeof confirm === "function" ? confirm(`Delete “${rec.title}”? This can’t be undone.`) : true;
+      typeof window.confirm === "function"
+        ? window.confirm(libraryDialogCopy(appLocale()).deleteRecording(rec.title))
+        : true;
     if (!ok) return;
     if (activeId === rec.id) {
       audioRef.current?.pause();
