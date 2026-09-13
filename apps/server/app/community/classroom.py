@@ -128,8 +128,14 @@ def join_classroom(
     # Reserved before the lookup and refunded on a hit, so a burst of concurrent
     # guesses can't all clear the cap before any of them is counted (see
     # _rate_reserve) — that race is what turned an 8-guess cap into 8 per request.
-    _rate_reserve(ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S)
-    _rate_reserve(user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S)
+    # Both or neither (see _rate_reserve_all): the IP key is the school's single
+    # egress address for every iPad in the building, and a pupil already at the
+    # account cap who kept tapping Join was charging the whole school a miss per
+    # tap until every correct code in the building was refused too.
+    _rate_reserve_all(
+        (user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S),
+        (ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S),
+    )
     classroom = conn.execute("SELECT * FROM classrooms WHERE code = ?", (code,)).fetchone()
     if classroom is None:
         raise HTTPException(status_code=404, detail="no class has that code")

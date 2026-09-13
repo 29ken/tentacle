@@ -143,9 +143,13 @@ def login(
     # below when it turns out to be right — checking first and recording only on
     # failure let a burst of concurrent requests all pass the check before any of
     # them recorded, so the cap bought one guess per request instead of eight in total.
-    _rate_reserve(ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S)
-    _rate_reserve(user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S)
-    _rate_reserve(account_key, _LOGIN_MAX_FAILS_ACCOUNT, _LOGIN_WINDOW_S)
+    # All three or none (see _rate_reserve_all): a 429 on one must not leave a hit
+    # on the others, or a capped pupil's retries drain the school's shared budget.
+    _rate_reserve_all(
+        (user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S),
+        (account_key, _LOGIN_MAX_FAILS_ACCOUNT, _LOGIN_WINDOW_S),
+        (ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S),
+    )
     user = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
     if user is None:
         # Hash a dummy so the no-such-user path costs the SAME as a real check —
@@ -197,9 +201,11 @@ def verify_email(
     # Reserved up front, exactly as login does, so a burst of concurrent guesses
     # can't all clear the cap before any of them is counted; the exits that are NOT
     # a wrong code hand their slot back (_uncharge).
-    _rate_reserve(ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S)
-    _rate_reserve(user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S)
-    _rate_reserve(account_key, _LOGIN_MAX_FAILS_ACCOUNT, _LOGIN_WINDOW_S)
+    _rate_reserve_all(
+        (user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S),
+        (account_key, _LOGIN_MAX_FAILS_ACCOUNT, _LOGIN_WINDOW_S),
+        (ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S),
+    )
 
     # Uniform failure for every "your code is no good" case — the SAME 400 body,
     # each charging both brakes — so this endpoint can't be used to probe whether a
@@ -278,13 +284,26 @@ def resend_verification(
     always answers ``{"ok": true}`` (never reveals whether the username exists or
     is already verified) — it only actually re-sends for a real, unverified account."""
     username = body.username.lower().strip()
-    ip_key = f"resend:ip:{_client_ip(request)}"
-    user_key = f"resend:user:{username}"
-    # Per-IP AND per-account caps: each resend mints a fresh code and resets the
-    # attempt counter, so the per-account cap is what bounds how many codes can be
-    # recycled against one account across many IPs (defeats distributed guessing).
-    _rate_reserve(ip_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
-    _rate_reserve(user_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
+    ip = _client_ip(request)
+    ip_key = f"resend:ip:{ip}"
+    # Per (account, source), as login and verify-email are, not per account alone.
+    # Keyed on the bare username the brake was a weapon: the slot is charged before
+    # the account is even looked up, and every hit that landed on a real pending
+    # account ROTATED its code — so one stranger from one IP could invalidate the
+    # code the owner was typing twenty times an hour, fill their inbox with codes
+    # they never asked for, and then hold their own Resend at 429 for the rest of
+    # the hour. Per source, a stranger only locks out themselves…
+    user_key = f"resend:user:{username}:{ip}"
+    # …with an account-wide backstop well above it, which is still what bounds how
+    # many codes can be recycled against one account across many IPs: each resend
+    # resets the attempt counter, so 60 resends × 8 guesses is 480 tries an hour
+    # against a million codes.
+    account_key = f"resend:account:{username}"
+    _rate_reserve_all(
+        (user_key, _REGISTER_MAX, _REGISTER_WINDOW_S),
+        (account_key, _RESEND_MAX_ACCOUNT, _REGISTER_WINDOW_S),
+        (ip_key, _REGISTER_MAX, _REGISTER_WINDOW_S),
+    )
 
     user = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
     resp: dict = {"ok": True}
@@ -292,6 +311,11 @@ def resend_verification(
         code = _issue_email_verification(conn, user["id"], user["email"])
         if _dev_echo_enabled():
             resp["dev_code"] = code
+    else:
+        # No code went out, so nothing was recycled against the account: the
+        # account-wide slot goes back. The per-source ones stay, because a probe
+        # that finds nothing is still a probe.
+        _rate_refund(account_key)
     return resp
 
 

@@ -4509,6 +4509,115 @@ def test_a_stranger_cannot_lock_the_owner_out_of_their_own_account(client):
     assert owner.json()["user"]["username"] == "victim"
 
 
+def test_a_stranger_cannot_rotate_the_owners_code_or_block_their_resend(client):
+    """The resend brake had the shape login's was cured of: keyed on the bare
+    username and charged before the account was looked up. Worse than a lockout,
+    every hit that landed on a real pending account minted a fresh code — so one
+    stranger from one IP could invalidate the code the owner was typing twenty
+    times an hour, and then hold the owner's own Resend at 429 for the rest of it."""
+    _reg(client, "pending")
+
+    stranger = {"CF-Connecting-IP": "203.0.113.9"}
+    codes = set()
+    for _ in range(25):
+        r = client.post(
+            "/community/resend-verification", json={"username": "pending"}, headers=stranger
+        )
+        if r.status_code == 200 and "dev_code" in r.json():
+            codes.add(r.json()["dev_code"])
+    # The stranger is capped on their own (account, source) key well before the hour
+    # is out — and the account-wide backstop above it is what bounds recycling.
+    assert r.status_code == 429, r.text
+    assert len(codes) <= 20
+
+    # The owner, from their own address, still gets a code they can use.
+    mine = client.post(
+        "/community/resend-verification",
+        json={"username": "pending"},
+        headers={"CF-Connecting-IP": "198.51.100.4"},
+    )
+    assert mine.status_code == 200, mine.text
+    assert client.post(
+        "/community/verify-email", json={"username": "pending", "code": mine.json()["dev_code"]}
+    ).status_code == 200
+
+
+def test_a_refused_brake_does_not_charge_the_shared_ip_budget(client):
+    """The per-account and per-IP brakes are reserved one after the other, and a
+    reservation records its hit before returning — so a 429 on the second left the
+    first's hit in place with nobody to refund it. The IP key is a school's single
+    egress address: one pupil eight mistypes past the account cap and still tapping
+    Join charged the whole building a miss per tap until every correct code in it
+    was refused. Before the brakes were made concurrency-safe a 429 cost nothing."""
+    from app.community import _shared as capi
+
+    school = {"CF-Connecting-IP": "192.0.2.10"}
+    auth, _ = register(client, "clumsy")
+    # Past the per-account cap, then keep tapping — many more times than the
+    # per-IP cap has slots for a single account's overflow.
+    for i in range(capi._LOGIN_MAX_FAILS + capi._LOGIN_MAX_FAILS_IP + 5):
+        r = client.post(
+            "/community/classrooms/join", json={"code": f"ZZZ{i:03d}"}, headers={**auth, **school}
+        )
+    assert r.status_code == 429
+
+    # A classmate on the same Wi-Fi types a real code and gets in.
+    t_auth, _ = register(client, "codeteacher", role="teacher")
+    cls = client.post("/community/classrooms", json={"name": "Orch"}, headers=t_auth).json()
+    mate, _ = register(client, "careful")
+    ok = client.post(
+        "/community/classrooms/join", json={"code": cls["code"]}, headers={**mate, **school}
+    )
+    assert ok.status_code == 200, ok.text
+
+    # Same shape on login: a stranger past their (account, source) cap does not
+    # spend the building's login budget.
+    register(client, "victim2")
+    for _ in range(capi._LOGIN_MAX_FAILS + capi._LOGIN_MAX_FAILS_IP + 5):
+        client.post(
+            "/community/login",
+            json={"username": "victim2", "password": "wrong-wrong-wrong"},
+            headers=school,
+        )
+    fine = client.post(
+        "/community/login", json={"username": "careful", "password": GOOD_PW}, headers=school
+    )
+    assert fine.status_code == 200, fine.text
+
+
+def test_the_limiter_sweep_expires_each_key_against_its_own_window():
+    """One table holds 900 s login keys next to 3600 s register/resend/oauth keys.
+    The sweep expired every key against the CALLER's window, so a sweep run by a
+    login threw away every hourly counter older than fifteen minutes — handing a
+    flooder their sign-up and junk-token budgets back every quarter hour, exactly
+    when the table was full enough to sweep. app/ratelimit.py was already fixed;
+    this is its twin."""
+    import time as _time
+
+    from app.community import _shared as capi
+
+    capi._reset_rate_limits()
+    now = _time.monotonic()
+    capi._rate_record("register:ip:flooder", window_s=3600)
+    # Five login-window keys, all genuinely expired, to push the table over the
+    # ceiling — the expiry pass alone brings it back under, so nothing else is evicted.
+    for i in range(5):
+        capi._rate_record(f"login:ip:{i}", window_s=900)
+    with capi._rl_lock:
+        # Age the hourly key by twenty minutes: inside its own window, past a 900 s one.
+        capi._rl_hits["register:ip:flooder"] = [now - 1200]
+        for i in range(5):
+            capi._rl_hits[f"login:ip:{i}"] = [now - 1000]
+        ceiling, capi._RL_MAX_KEYS = capi._RL_MAX_KEYS, 4
+        try:
+            capi._rl_sweep(now, 900)  # as a login would run it
+        finally:
+            capi._RL_MAX_KEYS = ceiling
+    assert "register:ip:flooder" in capi._rl_hits, "the hourly budget was handed back"
+    assert not any(k.startswith("login:ip:") for k in capi._rl_hits)
+    capi._reset_rate_limits()
+
+
 def test_a_used_account_is_never_reclaimed_by_re_registering_its_username(client):
     """POST /register reclaims an unverified username in place, overwriting its
     credentials and email — the "wrong email?" resubmit flow. The premise was that an

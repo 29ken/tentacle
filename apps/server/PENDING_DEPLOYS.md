@@ -74,6 +74,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Brakes refund on a 429 and resend is keyed per source — IMAGE (branch `community`).**
+      login / verify-email / class-join reserve all their keys or none (a capped pupil no
+      longer drains the school NAT's budget); /resend-verification is per (account, IP)
+      with a 60/h account backstop; the community limiter's sweep expires each key
+      against its own window. **Verify:** 9 wrong class codes from one account, then a
+      correct code from another account on the same IP → 200.
 - [ ] **Practice days on the viewer's clock — IMAGE (branch `community`).** The boards
       accept a local Monday one day ahead of UTC (east-of-UTC Monday mornings summed
       last week), `/me/practice-minutes` skips keys that are not calendar days or lie

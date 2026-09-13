@@ -68,6 +68,10 @@ _LOGIN_WINDOW_S = int(os.environ.get("TENTACLE_LOGIN_WINDOW_S", "900"))  # 15 mi
 _LOGIN_MAX_FAILS_ACCOUNT = int(os.environ.get("TENTACLE_LOGIN_MAX_FAILS_ACCOUNT", "60"))
 _REGISTER_MAX = int(os.environ.get("TENTACLE_REGISTER_MAX", "20"))
 _REGISTER_WINDOW_S = int(os.environ.get("TENTACLE_REGISTER_WINDOW_S", "3600"))  # 1 hour
+# The account-wide backstop on /resend-verification, above the per-(account, source)
+# cap for the same reason _LOGIN_MAX_FAILS_ACCOUNT sits above _LOGIN_MAX_FAILS: the
+# tight cap is per stranger, this bounds code recycling across many of them.
+_RESEND_MAX_ACCOUNT = int(os.environ.get("TENTACLE_RESEND_MAX_ACCOUNT", "60"))
 
 # Email verification: a new password sign-up must confirm an emailed numeric code
 # before the account can post/comment/follow. The pending code lives in
@@ -90,6 +94,8 @@ def _normalize_email(raw: str | None) -> str:
 
 _rl_lock = threading.Lock()
 _rl_hits: dict[str, list[float]] = {}
+# The window each key was recorded with, so the sweep can expire it against its own.
+_rl_windows: dict[str, float] = {}
 
 # _rl_prune only prunes the key it's handed, so a key nobody touches again lingers
 # forever. That was survivable while every limited endpoint was an auth route
@@ -125,22 +131,36 @@ def _rl_sweep(now: float, window_s: float) -> None:
     """
     if len(_rl_hits) <= _RL_MAX_KEYS:
         return
-    for k in [k for k, v in _rl_hits.items() if not v or now - v[-1] >= window_s]:
-        del _rl_hits[k]
+    # Each key expires against the window it was RECORDED with, not the caller's.
+    # One table holds 900 s login keys next to 3600 s register/resend/oauth keys,
+    # and a sweep run by a login expired every hourly counter older than fifteen
+    # minutes — handing a flooder their sign-up and junk-token budgets back every
+    # quarter hour, exactly when the table was full enough to sweep. Mirrors
+    # app/ratelimit.py's _windows.
+    for k in [
+        k for k, v in _rl_hits.items() if not v or now - v[-1] >= _rl_windows.get(k, window_s)
+    ]:
+        _rl_forget(k)
     if len(_rl_hits) <= _RL_MAX_KEYS:
         return
     target = int(_RL_MAX_KEYS * 0.9)
     coldest = sorted(_rl_hits, key=lambda k: _rl_hits[k][-1])
     for k in coldest[: len(_rl_hits) - target]:
-        del _rl_hits[k]
+        _rl_forget(k)
+
+
+def _rl_forget(key: str) -> None:
+    _rl_hits.pop(key, None)
+    _rl_windows.pop(key, None)
 
 
 def _rl_prune(key: str, window_s: float, now: float) -> list[float]:
     hits = [t for t in _rl_hits.get(key, ()) if now - t < window_s]
     if hits:
         _rl_hits[key] = hits
+        _rl_windows[key] = window_s
     else:
-        _rl_hits.pop(key, None)
+        _rl_forget(key)
     return hits
 
 
@@ -164,6 +184,7 @@ def _rate_record(key: str, window_s: float) -> None:
         hits = _rl_prune(key, window_s, now)
         hits.append(now)
         _rl_hits[key] = hits
+        _rl_windows[key] = window_s
         _rl_sweep(now, window_s)  # keep the table bounded (see _RL_MAX_KEYS)
 
 
@@ -188,7 +209,33 @@ def _rate_reserve(key: str, max_hits: int, window_s: float) -> None:
             )
         hits.append(now)
         _rl_hits[key] = hits
+        _rl_windows[key] = window_s
         _rl_sweep(now, window_s)  # keep the table bounded (see _RL_MAX_KEYS)
+
+
+def _rate_reserve_all(*slots: tuple[str, int, float]) -> None:
+    """Reserve several brakes as one: all of them, or none.
+
+    A brake keyed per account and one keyed per source IP are reserved together,
+    and _rate_reserve records its hit before returning — so when the SECOND raised
+    429 the first kept the hit and nothing gave it back. The per-IP key is the
+    school's single egress address for every iPad in the building: one pupil eight
+    mistypes past the account cap, still tapping Join, charged the whole school a
+    miss per tap until the building's own cap tripped and every correct code in
+    it was refused for fifteen minutes. Before the brakes were made concurrency-
+    safe a 429 cost nothing; this puts that back. Narrowest first, so the refusal
+    that fires is the one about the caller, and whatever was reserved before it
+    is refunded.
+    """
+    taken: list[str] = []
+    try:
+        for key, max_hits, window_s in slots:
+            _rate_reserve(key, max_hits, window_s)
+            taken.append(key)
+    except HTTPException:
+        for key in taken:
+            _rate_refund(key)
+        raise
 
 
 def _rate_refund(key: str) -> None:
@@ -203,12 +250,12 @@ def _rate_refund(key: str) -> None:
         if hits:
             hits.pop()
             if not hits:
-                del _rl_hits[key]
+                _rl_forget(key)
 
 
 def _rate_clear(key: str) -> None:
     with _rl_lock:
-        _rl_hits.pop(key, None)
+        _rl_forget(key)
 
 
 def _reset_rate_limits() -> None:
@@ -216,6 +263,7 @@ def _reset_rate_limits() -> None:
     across tests (the limiter is module-global, the test DB is per-test)."""
     with _rl_lock:
         _rl_hits.clear()
+        _rl_windows.clear()
 
 
 # The rate-limit IP-keying helper moved to app/ratelimit.py (a leaf module the
