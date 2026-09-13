@@ -64,7 +64,11 @@ export interface PerformanceRecorder {
   /** Whole seconds since `start()`, ticking once a second for the on-screen timer. */
   elapsedS: number;
   error: string | null;
-  start: () => Promise<void>;
+  /** Open the mic and begin. Resolves true once recording, false when the mic
+   *  could not be opened (`status` is then "error" and `error` says why) — so a
+   *  caller can hold off anything it must only do once a take is really under
+   *  way, such as letting go of a take it was offering back. */
+  start: () => Promise<boolean>;
   /** Stop and resolve the take (null if nothing was captured / never started). */
   stop: () => Promise<RecordedTake | null>;
 }
@@ -115,7 +119,7 @@ export function usePerformanceRecorder(opts: PerformanceRecorderOptions = {}): P
     if (typeof MediaRecorder === "undefined") {
       setError("Recording isn’t supported here — import an audio file instead.");
       setStatus("error");
-      return;
+      return false;
     }
     try {
       const stream = await getMicStream({
@@ -167,11 +171,13 @@ export function usePerformanceRecorder(opts: PerformanceRecorderOptions = {}): P
         1000,
       );
       setStatus("recording");
+      return true;
     } catch (e) {
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
       setError(e instanceof Error ? e.message : String(e));
       setStatus("error");
+      return false;
     }
   }, [takeChunks]);
 
