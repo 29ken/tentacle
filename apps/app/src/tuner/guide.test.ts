@@ -7,6 +7,7 @@ import { STRING_INSTRUMENTS } from "../state/useInstrument.ts";
 import {
   FINE_TUNER_CENTS,
   IN_TUNE_CENTS,
+  FAR_OFF_CENTS,
   guidance,
   nearestString,
   stringLabel,
@@ -156,5 +157,28 @@ describe("guidance", () => {
 
   it("names the string the player is holding, whatever instrument it is", () => {
     expect(guidance(-40, "C2").label).toContain("C peg");
+  });
+
+  it("names no peg for a note that is a different string, however it was pinned", () => {
+    // A pinned E with the A string under the bow reads 700 cents flat. That is
+    // not a slack E; tightening the E peg never moves the reading, and a
+    // beginner who keeps tightening breaks the string. The same the other way:
+    // a pinned A with the E sounding is not a sharp A to loosen.
+    for (const [cents, string] of [
+      [-700, "E5"],
+      [700, "A4"],
+      [-500, "E1"],
+    ] as const) {
+      const g = guidance(cents, string);
+      expect(g.action).toBe("unsure");
+      expect(g.label).not.toMatch(/peg|fine tuner/);
+      expect(g.label).toContain(`open ${stringLabel(string)}`);
+      expect(g.cents).toBe(cents);
+    }
+    // A string sitting a few semitones flat out of its case is still that
+    // string, and still gets walked in by the peg.
+    expect(guidance(-FAR_OFF_CENTS + 1, "A4")).toMatchObject({ action: "tighten", tool: "peg" });
+    expect(guidance(-FAR_OFF_CENTS, "A4").action).toBe("unsure");
+    expect(guidance(-FAR_OFF_CENTS, "A4", false).action).toBe("unsure");
   });
 });

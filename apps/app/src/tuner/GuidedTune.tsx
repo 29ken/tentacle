@@ -149,7 +149,7 @@ export function GuidedTune({
           instrumentName={instrument.name}
           strings={strings}
           targetMidi={target.midi}
-          action={g == null || g.action === "in-tune" ? null : g.action}
+          action={g == null || g.action === "in-tune" || g.action === "unsure" ? null : g.action}
           tool={g?.tool ?? null}
           fineTuners={hasFineTuners}
           eAlways={eAlways}
