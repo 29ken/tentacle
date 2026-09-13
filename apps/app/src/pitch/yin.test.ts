@@ -86,4 +86,23 @@ describe("YIN", () => {
     const hz = violaish(saw(c2, 4096));
     if (hz !== null) expect(hz).toBeGreaterThan(c2 * 1.5);
   });
+
+  it("reaches the violin's top note with the default ceiling", () => {
+    // A ceiling below the note does not make YIN decline: the first dip it can
+    // see is the one at twice the period, and it reports the octave below with
+    // a perfectly clean dip behind it. The default therefore has to clear the
+    // highest note in any instrument's declared range (A7).
+    const a7 = hzFromMidi(105);
+    const hz = yin(tone(a7, [1, 0.5, 0.33], 4096));
+    expect(hz).not.toBeNull();
+    expect(centsOff(hz!, a7)).toBeLessThan(15);
+  });
+
+  it("declines a dip that sits on the search floor rather than guessing", () => {
+    // 3400 Hz at 48 kHz puts the floor at lag 14; A7's period is 13.6 samples,
+    // so its dip straddles the floor. Nothing can be interpolated there and the
+    // dip may well belong to a shorter period, so the honest answer is none.
+    const capped = createYin({ sampleRate: SR, minHz: 180, maxHz: 3400 });
+    expect(capped(tone(hzFromMidi(105), [1, 0.5, 0.33], 4096))).toBeNull();
+  });
 });

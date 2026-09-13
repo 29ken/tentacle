@@ -81,11 +81,16 @@ export class PitchEngine {
     this.yinWindow = yinWindowFor(sampleRate, lowHz, windowSize);
     // Bounded by the instrument, not by the window: the lag search is the whole
     // cost of YIN, and a violin has no business looking as far down as a bass.
-    // The floor matches yinWindowFor's own violin-safe default.
+    // The floor matches yinWindowFor's own violin-safe default. The ceiling is
+    // left to YIN's default on purpose — it has to clear the highest note ANY
+    // instrument declares (violin A7, 3520 Hz), because a ceiling below the note
+    // does not make YIN abstain, it makes YIN answer the octave below with full
+    // confidence, and this engine believes YIN about octaves. A 2500 Hz ceiling
+    // here once halved everything from E7 up, and stickily: the halved value
+    // became lastHz, so every later frame re-ran the veto against it.
     this.yin = createYin({
       sampleRate,
       minHz: lowHz ? lowHz * 0.94 : 180,
-      maxHz: 2500,
     });
   }
 

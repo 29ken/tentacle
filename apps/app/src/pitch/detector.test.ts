@@ -47,6 +47,45 @@ describe("PitchEngine (pitchy MPM + our own YIN)", () => {
   it("returns null on silence", () => {
     expect(engine.detect(new Float32Array(WINDOW))).toBeNull();
   });
+
+  it("keeps the octave right up to the top of the violin's declared range", () => {
+    // The octave veto believes YIN over MPM, so YIN must be able to SEE a period
+    // that short: if its lag search starts above the true period, the first dip
+    // it meets is the one at twice the period, it answers f/2, and the veto
+    // "corrects" MPM's right answer down an octave — and, because the corrected
+    // value becomes lastHz, every later frame is a >700¢ jump that re-runs the
+    // same veto, so the wrong octave sticks. The instrument spec runs to A7
+    // (MIDI 105), so a 3-octave A scale reaches it, at either sample rate the
+    // platform hands out.
+    //
+    // Three partials, not the six of saw(): a phone mic rolls off well before
+    // 20 kHz, and a sixth partial of A7 sits at 21 kHz — at 44.1 kHz that one
+    // makes the 12.5-sample period miss every whole-sample lag and sends MPM
+    // itself, not just the veto, an octave down. That is a fixture artefact
+    // nothing downstream of the mic can fix, and not what this guards.
+    const bright = (hz: number, sr: number): Float32Array => {
+      const buf = new Float32Array(WINDOW);
+      for (let i = 0; i < WINDOW; i++) {
+        let v = 0;
+        for (let h = 1; h <= 3; h++) v += Math.sin((2 * Math.PI * hz * h * i) / sr) / h;
+        buf[i] = v / 2;
+      }
+      return buf;
+    };
+    for (const sr of [48000, 44100]) {
+      const violin = new PitchEngine(WINDOW, sr, hzFromMidi(55));
+      for (let midi = 88; midi <= 105; midi++) {
+        const target = hzFromMidi(midi);
+        violin.reset();
+        for (let i = 0; i < 3; i++) {
+          const est = violin.detect(bright(target, sr))!;
+          expect(est, `midi ${midi} @ ${sr}`).not.toBeNull();
+          const cents = 1200 * Math.log2(est.hz / target);
+          expect(Math.abs(cents), `midi ${midi} @ ${sr} frame ${i}`).toBeLessThan(50);
+        }
+      }
+    }
+  });
 });
 
 describe("low-register instruments (viola/cello/double bass)", () => {
