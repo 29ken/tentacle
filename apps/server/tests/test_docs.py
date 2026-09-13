@@ -172,6 +172,39 @@ def test_every_tentacle_db_stack_bullet_names_the_public_access_it_applies():
         assert "nothing about the database changes" not in bullet.lower()
 
 
+def test_a_log_export_no_template_can_bound_gets_its_retention_from_the_queue():
+    """Both database templates ship the Postgres log to CloudWatch so a guessing run
+    against the master user leaves a trace. RDS creates that group itself, named after a
+    cluster id CloudFormation generates, with no retention — the FATAL lines carrying an
+    attempted user and source address would sit there for ever, the one unbounded log in
+    the account. The template cannot declare the group (an explicit cluster id replaces a
+    live cluster; a group named after the cluster cannot precede it), so the retention is
+    a hand step. As long as a template enables the export without owning the group, the
+    queue bullet that deploys it has to send the deployer to set the retention, and the
+    template has to say where that step lives."""
+    exporting = []
+    for rel in ("infra/aws/db.yaml", "infra/aws/db-analytics.yaml"):
+        template = read(rel)
+        if "EnableCloudwatchLogsExports" not in template:
+            continue
+        if "AWS::Logs::LogGroup" in template:
+            continue
+        exporting.append(rel)
+        assert "put-retention-policy" in template, (
+            f"{rel} enables the Postgres log export and declares no log group, but never "
+            f"says how the group's retention gets set"
+        )
+    assert exporting, "every DB template now owns its log group — retire this test"
+    bullets = [b for b in _queue_bullets(read("apps/server/PENDING_DEPLOYS.md"))
+               if "EnableCloudwatchLogsExports" in b]
+    assert bullets, "no queue bullet deploys the log export any more — retire this test"
+    for bullet in bullets:
+        assert "put-retention-policy" in bullet and "retention-in-days" in bullet, (
+            "a bullet deploys the Postgres log export without the retention step that "
+            "keeps the group from growing for ever:\n" + bullet
+        )
+
+
 def test_a_migration_entry_never_tells_the_deployer_there_is_nothing_to_apply():
     """The 0014 entry was headed "MIGRATION 0014_provider_objects.sql + IMAGE" and its
     body said "no migration to apply" — the table is also built by init_db on first

@@ -102,6 +102,16 @@ Resources:
       # with afterwards. Costs effectively nothing on a cluster that pauses to zero.
       EnableCloudwatchLogsExports:
         - postgresql
+      # RDS creates the group itself, /aws/rds/cluster/<cluster id>/postgresql, with
+      # no retention — "never expire" for FATAL lines that carry the attempted user
+      # and source address. It is not declared here on purpose: the cluster id is
+      # generated (an explicit DBClusterIdentifier would replace a live cluster), a
+      # group named after the cluster cannot exist before it, and RDS has usually
+      # created the group by the time a template resource would try to. So the
+      # retention is set once, after the export lands, by the queue's follow-up:
+      #   aws logs put-retention-policy --log-group-name /aws/rds/cluster/<id>/postgresql --retention-in-days 90
+      # 90 days is the incident-response window: long enough to look back at a
+      # guessing run noticed late, unlike the 14 days ecs.yaml keeps for API debugging.
 
   # The (single) serverless instance attached to the cluster.
   DbInstance:

@@ -630,8 +630,20 @@ it can actually decide:
         must continue for now; otherwise reach it via a bastion or SSM port-forward.
         This is the same template as the `tentacle-db` export item above — one deploy
         does both, so the choice has to be made before that one is run.
+        The log export creates its own group with **no retention** — RDS names it after
+        a generated cluster id, so the template cannot declare it (the comment on
+        `EnableCloudwatchLogsExports` says why). Once each stack update has run, set
+        the retention by hand, per cluster:
+
+        ```bash
+        aws rds describe-db-clusters --query 'DBClusters[].DBClusterIdentifier'   # the <id>s
+        aws logs put-retention-policy --log-group-name /aws/rds/cluster/<id>/postgresql --retention-in-days 90
+        ```
+
         **Verify:** `aws rds describe-db-instances` shows `PubliclyAccessible: false`,
-        and the API still answers `/v1/health`.
+        the API still answers `/v1/health`, and `aws logs describe-log-groups
+        --log-group-name-prefix /aws/rds/cluster/` shows `retentionInDays: 90` on both
+        groups.
 
 `git log --oneline 000fa470..origin/main -- apps/server infra/aws` is the source
 of truth. Discount the commits that ship nothing which *runs* — `37579e8d` (rhythm
