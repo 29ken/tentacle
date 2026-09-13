@@ -9,7 +9,7 @@
  * than asserted as constants, the same shape as csp.test.ts reading the policy out of
  * index.html: editing the file is what fails here, not restating it.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import capacitorConfig from "../capacitor.config.ts";
 
@@ -189,6 +189,29 @@ describe("the Swift package lockfile", () => {
       expect(v[0], `${identity} ${pin!.version} crosses the major of ${want}`).toBe(floor[0]);
       if (range === "minor") {
         expect(v[1], `${identity} ${pin!.version} crosses the minor of ${want}`).toBe(floor[1]);
+      }
+    }
+  });
+});
+
+describe("the Android test trees", () => {
+  it("carry no test that asserts the Capacitor template's package name", () => {
+    // `cap add android` ships an instrumented test asserting the package is
+    // "com.getcapacitor.app". The app's id is com.tentacle.app, so that test fails by
+    // construction the first time anyone runs connectedAndroidTest — and reads as a
+    // broken app rather than the template debris it is. Nothing in the app is allowed to
+    // spell the id outside capacitor.config.ts either, so the right shape for the test
+    // is absence: a regenerated project that brings the file back fails here instead.
+    const roots = ["../android/app/src/androidTest", "../android/app/src/test"];
+    for (const root of roots) {
+      const dir = new URL(root + "/", import.meta.url);
+      if (!existsSync(dir)) continue;
+      for (const file of readdirSync(dir, { recursive: true, encoding: "utf8" })) {
+        if (!/\.(java|kt)$/.test(file)) continue;
+        const source = readFileSync(new URL(file, dir), "utf8");
+        expect(source, `${root}/${file} asserts the template id`).not.toContain(
+          "com.getcapacitor.app",
+        );
       }
     }
   });
