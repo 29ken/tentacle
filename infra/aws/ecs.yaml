@@ -270,6 +270,18 @@ Resources:
           # rather than curl because the slim base image ships neither curl nor
           # wget. /v1/health is deliberately DB-free (see db.yaml's auto-pause
           # note), so polling it cannot keep Aurora awake.
+          #
+          # StartPeriod is the budget for a cold boot, and a cold boot here is
+          # long: uvicorn opens no port until the lifespan returns, and the
+          # lifespan runs two job reconciles (lessons, student) synchronously,
+          # each of which opens a pooled connection and, on a paused or
+          # unreachable Aurora, waits out db_pg.POOL_TIMEOUT (90 s) before its
+          # error is caught — after importing numpy/scipy/librosa/music21 on
+          # half a core. Failures inside the period do not count and a task that
+          # answers sooner is marked healthy sooner, so a generous number is
+          # free; a mean one makes the circuit breaker roll back every deploy
+          # and every Spot replacement for a reason no app log explains.
+          # tests/test_deploy_artifacts.py derives the floor from main.py.
           HealthCheck:
             Command:
               - CMD-SHELL
@@ -277,7 +289,7 @@ Resources:
             Interval: 30
             Timeout: 5
             Retries: 3
-            StartPeriod: 30
+            StartPeriod: 240
           Environment:
             - { Name: PORT, Value: '8000' }
             - { Name: TENTACLE_CORS_ORIGINS, Value: !Ref CorsOrigins }

@@ -89,6 +89,15 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **STACK `tentacle-ecs`: the api health check's `StartPeriod` is 240 s, not 30
+      (branch `infra`).** Rides on the 2026-09-07 ecs update below — same template,
+      one more field. uvicorn opens no port until the lifespan has run two synchronous
+      job reconciles, each of which can wait out the 90 s pool timeout on a paused or
+      unreachable Aurora, so at 30 s the check killed a task that was about to serve,
+      and the circuit breaker would have rolled back every deploy and Spot replacement
+      with nothing in the app log saying why. **Verify:** `aws ecs describe-task-definition
+      --task-definition tentacle-api --query 'taskDefinition.containerDefinitions[0].healthCheck.startPeriod'`
+      → `240`.
 - [x] **`db_pg._translate`'s comment states the invariant the code relies on — NO
       DEPLOY NEEDED.** Comment only: it used to claim no literal `%` reaches the
       translator, which invited dropping the `%%` doubling; the student store's

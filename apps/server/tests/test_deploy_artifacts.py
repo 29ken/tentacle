@@ -674,6 +674,47 @@ def test_the_publish_script_refuses_an_empty_or_unreadable_catalog(tmp_path):
     assert "library_curated." in log and ".db" in log, "the by-content copy"
 
 
+def test_the_health_check_start_period_outlasts_a_cold_boot():
+    """uvicorn opens no port until the lifespan returns, and the lifespan runs every
+    job reconcile synchronously — each opens a pooled connection and, on a paused or
+    unreachable Aurora, waits out POOL_TIMEOUT before its error is caught. A start
+    period shorter than that budget lets three 30-second failures kill a task that
+    was going to serve, the circuit breaker rolls back, and because the timing is
+    structural it rolls back the next deploy and every Spot replacement too. The
+    floor is derived: one POOL_TIMEOUT per synchronous reconcile in lifespan plus
+    the import of the audio stack on half a core; the ceiling is what ECS accepts."""
+    import re
+
+    from app import db_pg
+
+    infra = SERVER.parents[1] / "infra" / "aws"
+    lifespan = _lifespan_source()
+    reconciles = lifespan.count(".reclaim_orphans()")
+    assert reconciles >= 1, "lifespan no longer reconciles jobs — re-derive this floor"
+    floor = reconciles * db_pg.POOL_TIMEOUT_DEFAULT + 30
+
+    health = re.search(
+        r"HealthCheck:\n(?:\s+.*\n)*?\s+StartPeriod:\s*(\d+)", (infra / "ecs.yaml").read_text()
+    )
+    assert health, "ecs.yaml's api container lost its HealthCheck StartPeriod"
+    start_period = int(health.group(1))
+    assert start_period >= floor, (
+        f"StartPeriod {start_period}s cannot cover {reconciles} synchronous reconcile(s) "
+        f"of up to {db_pg.POOL_TIMEOUT_DEFAULT:.0f}s each plus the cold import — "
+        f"needs at least {floor:.0f}s"
+    )
+    assert start_period <= 300, "ECS rejects a StartPeriod above 300 s"
+
+
+def _lifespan_source() -> str:
+    """The body of main.lifespan — what runs before uvicorn will accept a connection."""
+    import inspect
+
+    from app import main
+
+    return inspect.getsource(main.lifespan)
+
+
 def test_the_cloudflared_pin_and_the_stack_agree():
     """Dependabot watches infra/aws/pins/cloudflared.Dockerfile; the stack reads
     infra/aws/ecs.yaml. A bump lands in the first and this fails until someone moves
