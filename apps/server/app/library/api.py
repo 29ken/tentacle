@@ -293,7 +293,11 @@ def search(
         try:
             rows, total = ([], 0) if has_filter else provider.search(q, page, per_page)
         except Exception as exc:  # noqa: BLE001 - a flaky external API shouldn't 500 us
-            raise HTTPException(502, f"{source} search failed: {exc}")
+            # The provider's own words ("timed out", "503 from imslp.org") are what the
+            # player needs; any filesystem path a client library folds into them is not.
+            raise HTTPException(
+                502, f"{source} search failed: {scorefile.public_reason(exc, f'{source} search')}"
+            )
     elif source is not None:
         # A single catalog-backed source (always MusicXML files).
         conn = catalog.reader()  # long-lived per-thread connection (warm page cache)
