@@ -311,3 +311,55 @@ describe("exerciseSpecKey", () => {
     );
   });
 });
+
+describe("melodic minor comes down through its natural form in every derived drill", () => {
+  const A = rootByName("A");
+  const MELODIC = scaleTypeById("melodic-minor");
+  // The way up raises the 6th and 7th; the way down must not. Every drill here is
+  // built by mirroring an ascent, and a mirror of the raised run had the student
+  // graded red for playing the conventional G♮/F♮ descent.
+  const descentNames = (slots: { pitches: { display: string }[] }[], upLen: number): string[] =>
+    slots.slice(upLen).flatMap((s) => s.pitches.map((p) => strip(p.display)));
+
+  it("broken thirds", () => {
+    const up = buildBrokenThirds(A, MELODIC, 4, 1, "up");
+    const updown = buildBrokenThirds(A, MELODIC, 4, 1, "updown");
+    expect(updown).toHaveLength(up.length * 2 - 1);
+    const down = descentNames(updown, up.length);
+    expect(down).toContain("G5");
+    expect(down).toContain("F5");
+    expect(down).not.toContain("G#5");
+    expect(down).not.toContain("F#5");
+    // …while the ascent still climbs through the raised degrees.
+    const upNames = up.flatMap((s) => s.pitches.map((p) => strip(p.display)));
+    expect(upNames).toContain("G#5");
+    expect(upNames).toContain("F#5");
+  });
+
+  it("double stops", () => {
+    const up = buildDoubleStops(A, MELODIC, 4, 1, "thirds", "up");
+    const updown = buildDoubleStops(A, MELODIC, 4, 1, "thirds", "updown");
+    expect(updown).toHaveLength(up.length * 2 - 1);
+    const down = descentNames(updown, up.length);
+    expect(down).toContain("G5");
+    expect(down).toContain("F5");
+    expect(down).not.toContain("G#5");
+    expect(down).not.toContain("F#5");
+  });
+
+  it("bariolage", () => {
+    const up = buildBariolage(A, MELODIC, 4, 1, 69, "up");
+    const updown = buildBariolage(A, MELODIC, 4, 1, 69, "updown");
+    expect(updown).toHaveLength(up.length * 2 - 1);
+    const down = descentNames(updown, up.length);
+    expect(down).toContain("G5");
+    expect(down).not.toContain("G#5");
+    expect(down).not.toContain("F#5");
+  });
+
+  it("every other type still mirrors its own ascent", () => {
+    const up = buildBrokenThirds(D, MAJOR, 4, 1, "up");
+    const updown = buildBrokenThirds(D, MAJOR, 4, 1, "updown");
+    expect(updown.slice(up.length)).toEqual(up.slice(0, -1).reverse());
+  });
+});
