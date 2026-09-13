@@ -89,6 +89,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Media guard: XML manifests refused by signature, no audioread retry when ffmpeg
+      refused — IMAGE (branch `karaoke`).** A DASH `.mpd` reached ffprobe (which opens the
+      segments it names), and a failed decode fell through to audioread's un-pinned ffmpeg.
+      No stack, no migration. **Verify:** `curl -s -o /dev/null -w '%{http_code}' -F
+      'audio=@x.mpd' -F score_id=twinkle https://api.jointentacle.com/v1/analyze` with a
+      one-line `<MPD/>` file answers `400` at once.
 - [ ] **Upload parse memo evicted per path — IMAGE (branch `karaoke`, + the `library`
       call-site swap).** Serving an uploaded score dropped EVERY parsed-score memo, so one
       pupil's upload sent the class's warm Bach back through music21 under the global lock;

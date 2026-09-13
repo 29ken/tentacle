@@ -118,6 +118,13 @@ ACT_ON_FRAC = 0.35         # a note is "sounding" in frames above this x its own
 ACT_PRESENCE_RATIO = 3.0   # peak activation must beat this x the spectrogram noise floor
 
 
+class FfmpegUnavailable(RuntimeError):
+    """ffmpeg/ffprobe are not installed here. Distinct from a decode that RAN and
+    failed: only this one may send _read_audio on to librosa's audioread tier, whose
+    own ffmpeg is spawned with none of the guards (no protocol whitelist, no timeout).
+    On a box that has ffmpeg, a file ffmpeg refused is refused."""
+
+
 def _ffmpeg_decode(path: str):
     """Decode any ffmpeg-readable file to (mono float32, sample_rate) at native sr.
 
@@ -136,7 +143,7 @@ def _ffmpeg_decode(path: str):
     from ..media_guard import PROTOCOL_WHITELIST, guard
 
     if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
-        raise RuntimeError("ffmpeg/ffprobe not available")
+        raise FfmpegUnavailable("ffmpeg/ffprobe not available")
     # Refuses a playlist / concat list / SDP — an upload that names OTHER files for
     # ffmpeg to open — before anything decodes it (see media_guard), and probes the
     # rest. This is an unauthenticated route, so the upload is untrusted bytes.
@@ -195,6 +202,11 @@ def _read_audio(path: str):
          tier 3 on those formats.
       3. librosa's audioread path — the last-resort decoder (slow, Python frame loop),
          with its planned-removal FutureWarning suppressed since it's informational.
+         Reached ONLY when tier 2 is not installed: audioread spawns its own ffmpeg
+         with none of tier 2's guards, so a file the pinned ffmpeg refused — a DASH
+         manifest whose probe failed, a container it would not demux — must not get a
+         second, unguarded attempt. On the same binary the answer would be the same
+         anyway; the only thing the retry could add is the nested open.
     """
     import warnings
 
@@ -231,12 +243,12 @@ def _read_audio(path: str):
     try:
         y, sr = _ffmpeg_decode(path)
         return _capped(y, sr)
-    except UnsafeMediaError:
-        # A reference list is refused, not retried: the last-resort tier below spawns
-        # its own ffmpeg (audioread) with none of the guards, which would be exactly
-        # the nested open the guard exists to prevent.
-        raise
-    except Exception:
+    except FfmpegUnavailable:
+        # Only the ABSENCE of ffmpeg sends a take on to the last-resort tier. A
+        # reference list (UnsafeMediaError), a timed-out decode, or a file ffmpeg ran on
+        # and refused all propagate: the tier below spawns its own ffmpeg (audioread)
+        # with none of the guards, which would be exactly the nested open the guard
+        # exists to prevent — and on the same binary it cannot decode what this did not.
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             y, sr = librosa.load(path, sr=None, mono=True, duration=MAX_DECODE_SECONDS)

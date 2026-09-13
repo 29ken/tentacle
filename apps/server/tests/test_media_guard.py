@@ -39,6 +39,30 @@ def test_the_playlist_is_recognised_from_its_bytes_before_any_probe():
     assert looks_like_reference_list(b"v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\n")
 
 
+MPD = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static">\n'
+    "  <BaseURL>file:///tmp/seg.m4a</BaseURL>\n</MPD>\n"
+)
+
+
+def test_a_dash_manifest_is_recognised_from_its_bytes_before_any_probe(tmp_path, monkeypatch):
+    """`dash` was on the demuxer list but had no byte signature, so an .mpd reached
+    ffprobe — which opens the segments a manifest names in order to type it. That is
+    the nested open the signature net exists to prevent, one line above the net that
+    would have caught it. No audio container starts with `<`."""
+    assert looks_like_reference_list(MPD.encode())
+    assert looks_like_reference_list(b"\xef\xbb\xbf<MPD>")  # BOM'd, no declaration
+    assert looks_like_reference_list(b"<smil>")  # any XML playlist, not just DASH
+    probed: list[str] = []
+    monkeypatch.setattr("app.media_guard.probe", lambda p, **k: probed.append(p) or {})
+    manifest = tmp_path / "take.mpd"
+    manifest.write_text(MPD)
+    with pytest.raises(UnsafeMediaError):
+        guard(str(manifest))
+    assert probed == []
+
+
 def test_real_recordings_do_not_look_like_reference_lists():
     for head in (b"RIFF\x00\x00\x00\x00WAVEfmt ", b"\x00\x00\x00\x1cftypM4A ", b"OggS", b"fLaC", b"ID3\x04", b"\x1aE\xdf\xa3"):
         assert not looks_like_reference_list(head), head

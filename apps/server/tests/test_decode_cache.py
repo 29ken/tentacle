@@ -169,3 +169,42 @@ def test_ffmpeg_tier_times_out_without_leaking_to_librosa(monkeypatch, tmp_path)
     monkeypatch.setattr(subprocess, "run", slow_run)
     with pytest.raises(ap.UnsafeMediaError):
         ap._ffmpeg_decode(f)
+
+
+def test_a_file_the_pinned_ffmpeg_refused_gets_no_unpinned_retry(monkeypatch, tmp_path):
+    """The last-resort librosa tier spawns audioread's own ffmpeg — no protocol
+    whitelist, no timeout. It exists for a box with no ffmpeg at all; on a box that has
+    one, a file ffmpeg ran on and refused (a manifest whose probe failed and whose
+    demux then failed, a container it will not open) used to fall through and be
+    opened a second time without the guards."""
+    f = str(tmp_path / "take.mpd")
+    with open(f, "wb") as fh:
+        fh.write(b"\x00" * 64)
+    loaded: list[str] = []
+    monkeypatch.setattr(ap.librosa, "load", lambda p, **k: loaded.append(p) or ((), 0))
+
+    def refused(_path):
+        raise RuntimeError("ffmpeg decode failed (rc=1): Invalid data found")
+
+    monkeypatch.setattr(ap, "_ffmpeg_decode", refused)
+    with pytest.raises(RuntimeError):
+        ap._read_audio(f)
+    assert loaded == []  # never handed to audioread
+
+
+def test_only_a_missing_ffmpeg_sends_a_take_to_librosa(monkeypatch, tmp_path):
+    f = str(tmp_path / "take.m4a")
+    with open(f, "wb") as fh:
+        fh.write(b"\x00" * 64)
+    loaded: list[str] = []
+    monkeypatch.setattr(
+        ap.librosa, "load", lambda p, **k: loaded.append(p) or (np.zeros(10, dtype=np.float32), 8000)
+    )
+
+    def absent(_path):
+        raise ap.FfmpegUnavailable("ffmpeg/ffprobe not available")
+
+    monkeypatch.setattr(ap, "_ffmpeg_decode", absent)
+    y, sr = ap._read_audio(f)
+    assert loaded == [f]
+    assert sr == 8000 and y.size == 10
