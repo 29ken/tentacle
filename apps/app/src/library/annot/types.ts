@@ -238,3 +238,14 @@ export interface MarkDoc {
 }
 
 export const emptyDoc = (scoreId: string): MarkDoc => ({ scoreId, marks: [], rev: 0 });
+
+/**
+ * Default pen colour — the same red as stamps, so a page reads as one hand.
+ *
+ * Lives here, with the mark model, rather than beside the other sizing constants in
+ * `exportPdf.ts`, because the live stage needs it at boot and that module is the PDF
+ * flattener: one static edge to it for a colour string put the whole rasterise-and-encode
+ * pipeline in the entry chunk of every launch (see `entryGraph.test.ts`). `exportPdf.ts`
+ * re-exports it, so every reader keeps importing the palette from one place.
+ */
+export const PEN_COLOR = "#c0201a";

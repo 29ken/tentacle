@@ -1,10 +1,4 @@
-import {
-  EXPORT_JPEG_QUALITY,
-  cropPx,
-  exportAnnotatedPdf,
-  type ExportCanvas,
-  type ExportPageSource,
-} from "./annot/exportPdf.ts";
+import type { ExportCanvas, ExportPageSource } from "./annot/exportPdf.ts";
 import { emptyDoc } from "./annot/types.ts";
 import { isIdentityPlan, type PlanPage } from "./reader/pagePlan.ts";
 
@@ -32,8 +26,13 @@ export async function composeArrangedScan(bytes: Uint8Array, pages: readonly Pla
   // bulkActions → here), and a static edge to pdfjs.ts put the whole PDF engine in
   // the boot preload of every launch — the tuner included (audit b3#43). Composing
   // a scan is the only thing here that needs it, and it is never the first thing
-  // a launch does.
-  const { loadPdf } = await import("./pdfjs.ts");
+  // a launch does. The flattener goes the same way for the same reason: it pulls the
+  // ink geometry, the fountain outline and the PDF writer with it, and a static edge
+  // here kept all of that in the entry chunk after pdf.js had left it.
+  const [{ loadPdf }, { EXPORT_JPEG_QUALITY, exportAnnotatedPdf }] = await Promise.all([
+    import("./pdfjs.ts"),
+    import("./annot/exportPdf.ts"),
+  ]);
   const doc = await loadPdf(bytes);
   try {
     // A plan naming a page the file lacks cannot be honoured, and a plan that shows the file
@@ -107,6 +106,3 @@ export async function composeArrangedScan(bytes: Uint8Array, pages: readonly Pla
     void doc.loadingTask.destroy();
   }
 }
-
-/** Re-exported so callers building a crop by hand share this module's geometry. */
-export { cropPx };
