@@ -89,6 +89,18 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **`db_pg._translate`'s comment states the invariant the code relies on — NO
+      DEPLOY NEEDED.** Comment only: it used to claim no literal `%` reaches the
+      translator, which invited dropping the `%%` doubling; the student store's
+      diagnostic-probe LIKE is exactly that literal. `tests/test_db_pg_translate.py`
+      pins it. **Verify:** nothing to run.
+- [x] **Queue entry for 0014 says to run it — NO DEPLOY NEEDED.** The provider-ledger
+      entry below no longer says "no migration to apply"; `tests/test_docs.py` holds
+      every MIGRATION-headed bullet to that. **Verify:** nothing to run.
+- [x] **`esbuild` is a declared devDependency of the app — NO DEPLOY NEEDED.** Client
+      tooling: the benches bundled with a transitive of Vite; `tests/test_ci_workflow.py`
+      now holds every bare import under `eval/` and `scripts/` to a package.json.
+      **Verify:** nothing to run.
 - [x] **`run.sh`'s Aurora guard checks all five store variables; the docs stop saying
       "three stores" — NO DEPLOY NEEDED.** Dev tooling and prose: the refuse-to-bind
       check only looked at `DATABASE_URL` and the first three overrides, so a `.env`
