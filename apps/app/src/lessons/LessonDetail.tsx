@@ -250,7 +250,9 @@ export function LessonDetail({ lesson, onBack }: { lesson: Lesson; onBack: () =>
           className="text-btn"
           style={{ opacity: 0.7 }}
           onClick={() => {
-            if (confirm("Delete this lesson?")) {
+            // A native dialog never enters the DOM the live translator watches, so the
+            // question is looked up here; the dictionaries already carry it.
+            if (window.confirm(tf("Delete this lesson?", {}))) {
               remove(lesson.id);
               onBack();
             }
