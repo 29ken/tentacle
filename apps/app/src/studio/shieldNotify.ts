@@ -26,18 +26,30 @@ type Plugin = typeof import("@capacitor/local-notifications").LocalNotifications
 /** Outside notifications/schedule.ts's MANAGED_IDS (1001–1003) on purpose. */
 export const SHIELD_NUDGE_ID = 1101;
 
-/** The plugin on a native platform, null elsewhere (undefined = not looked up). */
-let cached: Plugin | null | undefined;
+/**
+ * The plugin is held in a BOX, and the box is what the promise resolves to —
+ * never the plugin itself. Capacitor's `registerPlugin` proxy answers every
+ * property with a method wrapper, `then` included, so the plugin is a thenable;
+ * returning it from an async function has the promise machinery call
+ * `plugin.then(resolve, reject)`, which never settles (the fuller account is in
+ * notifications/localNotifications.ts, which had the same shape). Both exports
+ * here are fire-and-forget, so on a device the nudge was silently never armed.
+ */
+interface Boxed {
+  plugin: Plugin | null;
+}
 
-async function plugin(): Promise<Plugin | null> {
+/** The box on a native platform, holding null elsewhere (undefined = not looked up). */
+let cached: Promise<Boxed> | undefined;
+
+function plugin(): Promise<Boxed> {
   if (cached === undefined) {
-    try {
-      cached = Capacitor.isNativePlatform()
-        ? (await import("@capacitor/local-notifications")).LocalNotifications
-        : null;
-    } catch {
-      cached = null;
-    }
+    cached = Capacitor.isNativePlatform()
+      ? import("@capacitor/local-notifications").then(
+          (m) => ({ plugin: m.LocalNotifications }),
+          () => ({ plugin: null }),
+        )
+      : Promise.resolve({ plugin: null });
   }
   return cached;
 }
@@ -52,7 +64,7 @@ async function plugin(): Promise<Plugin | null> {
  * the nudge is no longer wanted.
  */
 export async function scheduleNudge(at: number): Promise<void> {
-  const p = await plugin();
+  const p = (await plugin()).plugin;
   if (!p) return;
   try {
     if (!(await ensurePermission())) return;
@@ -76,7 +88,7 @@ export async function scheduleNudge(at: number): Promise<void> {
 
 /** Disarm it — on return, and whenever the shield stops guarding a session. */
 export async function cancelNudge(): Promise<void> {
-  const p = await plugin();
+  const p = (await plugin()).plugin;
   if (!p) return;
   try {
     await p.cancel({ notifications: [{ id: SHIELD_NUDGE_ID }] });
