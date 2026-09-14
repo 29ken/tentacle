@@ -811,8 +811,11 @@ _USER_STATS_COLS = (
     ", (SELECT COUNT(*) FROM follows ff WHERE ff.followee_id = u.id) AS follower_count"
     ", (SELECT COUNT(*) FROM follows fg WHERE fg.follower_id = u.id) AS following_count"
     ", (SELECT COUNT(*) FROM posts pp WHERE pp.user_id = u.id) AS post_count"
-    ", (SELECT COALESCE(SUM(pm.minutes), 0) FROM practice_minutes pm WHERE pm.user_id = u.id)"
-    "  AS minutes_sum"
+    # Lifetime minutes stop at the day ceiling, like every other sum of this table:
+    # a row dated ahead (a skewed clock, before the write path refused such keys)
+    # would otherwise sit in the profile's hours until its date came round.
+    ", (SELECT COALESCE(SUM(pm.minutes), 0) FROM practice_minutes pm WHERE pm.user_id = u.id"
+    f"   AND pm.day <= {cdb.DAY_CEILING_SQL}) AS minutes_sum"
 )
 
 
@@ -881,7 +884,9 @@ def _profile(
         ).fetchone()[0]
         posts = conn.execute("SELECT COUNT(*) FROM posts WHERE user_id = ?", (uid,)).fetchone()[0]
         total_minutes = conn.execute(
-            "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes WHERE user_id = ?", (uid,)
+            "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes "
+            "WHERE user_id = ? AND day <= ?",
+            (uid, cdb.day_ceiling()),
         ).fetchone()[0]
     is_following = None
     follows_you = None

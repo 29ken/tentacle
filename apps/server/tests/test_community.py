@@ -2121,7 +2121,11 @@ def test_practice_minutes_refuses_days_no_device_can_be_on(client):
 def test_the_boards_stop_counting_a_day_already_written_ahead(client):
     """Rows written before the write path refused future days are still there,
     and the boards used to carry one in every week's total until its date
-    passed. Both boards now stop at the latest day a device can honestly hold."""
+    passed. Every sum of the table now stops at the latest day a device can
+    honestly hold — the weekly and lifetime boards, the class board, the
+    profile's hours, the sync read-back and the teacher's roster — because a key
+    the write path would refuse today is not practice on any day, and "lifetime"
+    that quietly included it ranked a skewed clock above a year of real work."""
     from app.community import db as cdb
 
     auth, _ = register(client, "anna", birth_year=1990, role="teacher")
@@ -2136,11 +2140,23 @@ def test_the_boards_stop_counting_a_day_already_written_ahead(client):
     conn.close()
     week = client.get("/community/leaderboard?window=week", headers=auth).json()["entries"]
     assert week[0]["minutes"] == 12
-    # Lifetime still sums everything the row holds — that is what "all" means.
     allt = client.get("/community/leaderboard?window=all", headers=auth).json()["entries"]
-    assert allt[0]["minutes"] == 612
+    assert allt[0]["minutes"] == 12
+    # The profile's hours, by both the list path and the single-user path…
+    assert client.get("/community/me", headers=auth).json()["total_minutes"] == 12
+    assert client.get("/community/users/anna", headers=auth).json()["total_minutes"] == 12
+    # …and the buckets a fresh device restores from.
+    back = client.get("/community/me/practice-minutes", headers=auth).json()
+    assert back["total_minutes"] == 12
+    assert "2099-12-31" not in back["minutes"]
+    # A sync's fresh total says the same — it must not tell the device the future
+    # row is part of its clock.
+    synced = client.put(
+        "/community/me/practice-minutes", json={"minutes": {_today(): 12}}, headers=auth
+    ).json()
+    assert synced["total_minutes"] == 12
 
-    # The class board too.
+    # The class board and the roster too.
     cls = client.post("/community/classrooms", json={"name": "Orch"}, headers=auth).json()
     kid, _ = register(client, "kid", birth_year=1995)
     client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=kid)
@@ -2156,6 +2172,11 @@ def test_the_boards_stop_counting_a_day_already_written_ahead(client):
     conn.close()
     board = client.get(f"/community/classrooms/{cls['id']}/leaderboard", headers=auth).json()
     assert [(e["username"], e["minutes"]) for e in board["entries"]] == [("kid", 9)]
+    roster = client.get(f"/community/classrooms/{cls['id']}/students", headers=auth).json()
+    (row,) = [r for r in roster["students"] if r["user"]["username"] == "kid"]
+    assert row["minutes_7d"] == 9
+    assert row["minutes_total"] == 9
+    assert row["last_practised"] == _today()
 
 
 def test_leaderboard_friends_scope(client):

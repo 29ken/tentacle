@@ -646,6 +646,12 @@ def day_ceiling() -> str:
     return (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
 
 
+# day_ceiling() as a SQL expression, for the one read that cannot take a parameter:
+# _USER_STATS_COLS is a fixed fragment appended to many differently-parameterised
+# SELECTs. Every other read binds day_ceiling() like any other value.
+DAY_CEILING_SQL = "to_char(now() AT TIME ZONE 'utc' + interval '1 day', 'YYYY-MM-DD')"
+
+
 def local_today(client_day: str | None) -> str:
     """The viewer's own calendar day, for a read that windows device-local day
     keys — validated to within a day either side of the UTC date, which is as far

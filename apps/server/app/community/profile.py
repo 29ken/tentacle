@@ -168,7 +168,8 @@ def update_practice_minutes(
             (user["id"], day, m, now),
         )
     total = conn.execute(
-        "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes WHERE user_id = ?", (user["id"],)
+        "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes WHERE user_id = ? AND day <= ?",
+        (user["id"], ceiling),
     ).fetchone()[0]
     return {"total_minutes": total}
 
@@ -196,13 +197,19 @@ def read_practice_minutes(
     tail — enough for the today/week views without shipping years of buckets.
     Ordered by day so the newest rows survive the cap.
     """
+    # Bounded above at the day ceiling on both reads: a row dated ahead was
+    # written before the write path refused such keys, and handing it back here
+    # would put the skewed day into a fresh device's buckets — and its minutes into
+    # the lifetime clock — until its date came round.
+    ceiling = cdb.day_ceiling()
     rows = conn.execute(
         "SELECT day, minutes FROM practice_minutes WHERE user_id = ? AND minutes > 0 "
-        "ORDER BY day DESC LIMIT ?",
-        (user["id"], days),
+        "AND day <= ? ORDER BY day DESC LIMIT ?",
+        (user["id"], ceiling, days),
     ).fetchall()
     total = conn.execute(
-        "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes WHERE user_id = ?", (user["id"],)
+        "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes WHERE user_id = ? AND day <= ?",
+        (user["id"], ceiling),
     ).fetchone()[0]
     return {"minutes": {r["day"]: r["minutes"] for r in rows}, "total_minutes": total}
 
@@ -239,10 +246,11 @@ def leaderboard(
     if window == "week":
         where.append("pm.day >= ?")
         params.append(cdb.week_start(start))  # Monday → today, not a rolling 7 days
-        # …and no further ahead than any device can be: rows written before the
-        # write path refused future days would otherwise count in every week.
-        where.append("pm.day <= ?")
-        params.append(cdb.day_ceiling())
+    # Either window stops where any device honestly can: rows written ahead before
+    # the write path refused such keys would otherwise count in every week, and in
+    # the lifetime ranking from the day they were written.
+    where.append("pm.day <= ?")
+    params.append(cdb.day_ceiling())
     if scope == "friends":
         where.append(
             "pm.user_id IN "

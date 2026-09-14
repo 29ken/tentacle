@@ -2050,14 +2050,18 @@ def class_students(
 
     ids = [s["user_id"] for s in students]
     since = _day_offset(today, PRACTICE_WINDOW_DAYS - 1)
+    # Nothing past the day ceiling, in the window or the lifetime figures: a row a
+    # pupil's iPad wrote a year ahead (before the write path refused such keys)
+    # otherwise sat in the 7-day sum, the total and "last practised" for a year.
+    ceiling = cdb.day_ceiling()
 
     # Per-day minutes across the window — one query for the whole class, not one
     # per student, so a 40-strong orchestra is still a single round trip.
     by_day: dict[int, dict[str, int]] = {i: {} for i in ids}
     for r in conn.execute(
         "SELECT user_id, day, minutes FROM practice_minutes "
-        "WHERE user_id = ANY(?) AND day >= ? AND minutes > 0",
-        (ids, since),
+        "WHERE user_id = ANY(?) AND day >= ? AND day <= ? AND minutes > 0",
+        (ids, since, ceiling),
     ):
         by_day[r["user_id"]][r["day"]] = int(r["minutes"])
 
@@ -2068,8 +2072,8 @@ def class_students(
     for r in conn.execute(
         "SELECT user_id, COALESCE(SUM(minutes), 0) AS total, "
         "MAX(day) FILTER (WHERE minutes > 0) AS last_day "
-        "FROM practice_minutes WHERE user_id = ANY(?) GROUP BY user_id",
-        (ids,),
+        "FROM practice_minutes WHERE user_id = ANY(?) AND day <= ? GROUP BY user_id",
+        (ids, ceiling),
     ):
         totals[r["user_id"]] = int(r["total"] or 0)
         last_day[r["user_id"]] = r["last_day"]
