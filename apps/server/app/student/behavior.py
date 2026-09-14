@@ -344,9 +344,15 @@ def behavior_view(session: PracticeSession) -> PracticeSession:
         if isinstance(active, (int, float)):
             event["active_ms"] = active
         kept["timeline"] = [event]
+    # ``local_day`` is on the reading list: every day-keyed template goes
+    # through ``day_key``, which falls back to the stamp's UTC day when the
+    # field is blank — so a view built without it silently put the whole
+    # recompute back on UTC days while the streak, folded from the stored
+    # session, counted the student's. Same session, two calendars.
     return PracticeSession(
         id=session.id, user_id=session.user_id, started_at=session.started_at,
-        duration_minutes=session.duration_minutes, source=session.source,
+        duration_minutes=session.duration_minutes, local_day=session.local_day,
+        source=session.source,
         metadata=kept, analyses=[_analysis_view(a) for a in session.analyses],
         schema_version=session.schema_version,
     )
