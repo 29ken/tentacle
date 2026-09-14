@@ -26,6 +26,18 @@ const { storage } = vi.hoisted(() => {
   return { storage };
 });
 vi.mock("../library/shelf/shelfPieces.ts", () => ({ notePiece: vi.fn() }));
+// The purge that answering "no" runs, reduced to the two things this file cares about:
+// what it found spared at the moment it ran, and that it empties the live list the way
+// the real one does (library/purgeLibrary) — so an unpark that came too early or too
+// late shows up here as a lost scan.
+const purge = vi.hoisted(() => ({ spared: [] as string[][], settle: null as null | (() => void) }));
+vi.mock("../library/purgeLibrary.ts", () => ({
+  purgeLocalLibrary: vi.fn(async () => {
+    await new Promise<void>((resolve) => (purge.settle = resolve));
+    purge.spared.push([...allParkedScanIds()].sort());
+    useImports.setState({ list: [] });
+  }),
+}));
 
 import { accountScope, scopeSuffix } from "./accountScope.ts";
 import {
@@ -52,10 +64,15 @@ const scan = (id: string): SavedImport => ({
 
 const HELD = "tentacle.imports.held";
 
+const tick = () => new Promise<void>((r) => setTimeout(r, 0));
+
 beforeEach(() => {
   storage.clear();
   accountScope.switchTo(null);
+  accountScope.resolveClaim(false);
   useImports.setState({ list: [] });
+  purge.spared = [];
+  purge.settle = null;
 });
 
 describe("park", () => {
@@ -96,7 +113,10 @@ describe("the parked rows return when the account's scope is active again", () =
     accountScope.switchTo(null);
     // The anonymous device does not list it.
     expect(useImports.getState().list.map((d) => d.id)).toEqual(["b"]);
+    // b is the device's pile, and signing in asks about it; a is not in the question
+    // (see below) and comes back with the answer.
     accountScope.switchTo("ken");
+    accountScope.resolveClaim(true);
     expect(useImports.getState().list.map((d) => d.id)).toEqual(["a", "b"]);
     expect(storage.getItem(HELD + scopeSuffix("ken"))).toBeNull();
     expect(JSON.parse(storage.getItem("tentacle.imports")!).map((d: SavedImport) => d.id)).toEqual(["a", "b"]);
@@ -110,6 +130,72 @@ describe("the parked rows return when the account's scope is active again", () =
     accountScope.switchTo("gus");
     expect(useImports.getState().list).toEqual([]);
     expect(parkedScans("ken").map((d) => d.id)).toEqual(["a"]);
+  });
+});
+
+describe("the parked rows wait for the anonymous claim to be answered", () => {
+  // switchTo reloads every store and THEN asks whether the anonymous pile is this
+  // account's — counting what the imports store lists. Rows unparked before that count
+  // were offered to the account as somebody else's scans, and "no" purged them.
+  const parkThenSignOut = () => {
+    accountScope.switchTo("ken");
+    useImports.setState({ list: [scan("a")] });
+    useImports.getState().park(new Set(["a"]));
+    accountScope.switchTo(null);
+  };
+
+  it("are not the anonymous pile: a sign-in with nothing else on the device asks nothing", () => {
+    parkThenSignOut();
+    accountScope.switchTo("ken");
+    expect(accountScope.pendingClaim()).toBeNull();
+    expect(useImports.getState().list.map((d) => d.id)).toEqual(["a"]);
+    expect(storage.getItem(HELD + scopeSuffix("ken"))).toBeNull();
+  });
+
+  it("are not counted in the question when there IS an anonymous pile", () => {
+    parkThenSignOut();
+    useImports.setState({ list: [scan("b")] }); // imported while signed out
+    storage.setItem("tentacle.imports", JSON.stringify([scan("b")]));
+    accountScope.switchTo("ken");
+    expect(accountScope.pendingClaim()).toEqual({ minutes: 0, takes: 0, marked: 0, scans: 1 });
+    // …and are not on the shelf yet either: the list is still the pile under question.
+    expect(useImports.getState().list.map((d) => d.id)).toEqual(["b"]);
+    expect(parkedScans("ken").map((d) => d.id)).toEqual(["a"]);
+  });
+
+  it("rejoin the list when the pile is claimed", () => {
+    parkThenSignOut();
+    storage.setItem("tentacle.imports", JSON.stringify([scan("b")]));
+    useImports.setState({ list: [scan("b")] });
+    accountScope.switchTo("ken");
+    accountScope.resolveClaim(true);
+    expect(useImports.getState().list.map((d) => d.id)).toEqual(["a", "b"]);
+    expect(storage.getItem(HELD + scopeSuffix("ken"))).toBeNull();
+  });
+
+  it("survive the pile being disowned: the purge spares them, and they rejoin after it", async () => {
+    parkThenSignOut();
+    storage.setItem("tentacle.imports", JSON.stringify([scan("b")]));
+    useImports.setState({ list: [scan("b")] });
+    accountScope.switchTo("ken");
+    accountScope.resolveClaim(false);
+    // The disowned pile leaves the list at once (the shelf sync wakes in the same tick).
+    expect(useImports.getState().list).toEqual([]);
+    await tick();
+    purge.settle!();
+    await tick();
+    expect(purge.spared).toEqual([["a"]]);
+    expect(useImports.getState().list.map((d) => d.id)).toEqual(["a"]);
+    expect(JSON.parse(storage.getItem("tentacle.imports")!).map((d: SavedImport) => d.id)).toEqual(["a"]);
+    expect(storage.getItem(HELD + scopeSuffix("ken"))).toBeNull();
+  });
+
+  it("rejoin at once on a switch from another account, where no question is asked", () => {
+    parkThenSignOut();
+    accountScope.switchTo("gus");
+    expect(useImports.getState().list).toEqual([]);
+    accountScope.switchTo("ken");
+    expect(useImports.getState().list.map((d) => d.id)).toEqual(["a"]);
   });
 });
 

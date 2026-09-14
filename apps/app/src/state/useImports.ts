@@ -34,8 +34,9 @@ const LIST_KEY = "tentacle.imports";
  * device's, and a scan left in it would be the next person's tile, so a scan that only
  * this device holds is moved out of the list and under the account's own name instead,
  * where clearAccount leaves it while the library hold stands. The bytes stay where they
- * are (the purge spares them by id — `purgePinnedExcept`), and `reload` puts the rows
- * back in the list the next time that account's scope becomes the active one.
+ * are (the purge spares them by id — `purgePinnedExcept`), and the rows go back in the
+ * list the next time that account's scope is active AND the anonymous claim, if one is
+ * asked, has been answered (see the scope registration at the end of this file).
  */
 const HELD_KEY = "tentacle.imports.held";
 const FS_FOLDER = "tentacle-imports";
@@ -542,25 +543,62 @@ export const useImports = create<ImportsState>((set, get) => {
  * Imported lazily on that one path, like useCommunityAuth's sign-out purge, so auth and
  * this store don't pull the whole library into their module graph.
  */
+/**
+ * The scope the store last reloaded for — what lets `reload` tell a switch between two
+ * accounts from a sign-in over the anonymous device. Starts as whatever scope the app
+ * booted into; the manager reloads nothing at boot.
+ */
+let reloadedFor: string | null = accountScope.owner();
+
+/**
+ * Put the rows a sign-out set aside for the active account back in the list, and spend
+ * the held copy. The shelf sync is told the way an import tells it (the same window
+ * event), so a sweep sends the bytes without waiting for the next launch. Nothing waits
+ * under the anonymous scope — parking runs signed in — so there the call is a no-op.
+ */
+function unpark(): void {
+  if (accountScope.owner() === null) return;
+  const key = accountScope.scopedKey(HELD_KEY);
+  const parked = loadHeld(key);
+  if (!parked.length) return;
+  const list = unparkInto(loadList(), parked);
+  saveList(list);
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    /* the rows are listed; a stale held copy is deduplicated on the next unpark */
+  }
+  useImports.setState({ list });
+  try {
+    window.dispatchEvent(new Event("tentacle:shelf-piece"));
+  } catch {
+    /* no window (tests) */
+  }
+}
+
 accountScope.register({
   // Device-global: the same list whoever is signed in — except for the rows a sign-out
   // set aside for the account that is now signing back in (HELD_KEY). Those return to
-  // the list here, so the scans the account never uploaded are its tiles again, and the
+  // the list, so the scans the account never uploaded are its tiles again, and the
   // restore's sweep (library/shelf/scanSync) finally sends them.
+  //
+  // WHEN they return is the whole point. The manager reloads every store and THEN asks
+  // whether the anonymous pile is this account's — a count that includes what this
+  // store lists (`anonClaim` below). Unparked here, on a sign-in over the anonymous
+  // device, the account's own scans were offered to it as somebody else's, and "no"
+  // ran the purge over them: the held copy already spent, nothing spared them. So on
+  // that path the rows wait for the answer — `absorbAnon` when the pile is kept (or
+  // there was nothing to ask), `discardAnon` when it is not — and the held copy stays
+  // until then, which also keeps them safe across a relaunch with the question still
+  // up. A switch straight from another account asks no question, so they return now.
   reload: () => {
-    const key = accountScope.scopedKey(HELD_KEY);
-    const parked = loadHeld(key);
-    if (!parked.length) return;
-    const list = unparkInto(loadList(), parked);
-    saveList(list);
-    try {
-      localStorage.removeItem(key);
-    } catch {
-      /* the rows are listed; a stale held copy is deduplicated on the next unpark */
-    }
-    useImports.setState({ list });
+    const prev = reloadedFor;
+    const owner = accountScope.owner();
+    reloadedFor = owner;
+    if (owner === null || prev === null) return;
+    unpark();
   },
-  absorbAnon: () => {}, // …so there is nothing to move when it is claimed
+  absorbAnon: () => unpark(), // the anonymous rows are already listed; only the parked ones move
   anonClaim: () => {
     const scans = loadList().length;
     return scans ? { scans } : null;
@@ -571,6 +609,15 @@ accountScope.register({
     // these scans still sitting here to file into the account that just disowned them.
     saveList([]);
     useImports.setState({ list: [] });
-    void import("../library/purgeLibrary.ts").then((m) => m.purgeLocalLibrary());
+    // The account's own parked rows are not part of the pile: still held, so the purge
+    // spares their bytes, and listed again once it has run — for the account that was
+    // asked, if it is still the one signed in.
+    const owner = accountScope.owner();
+    void import("../library/purgeLibrary.ts")
+      .then((m) => m.purgeLocalLibrary())
+      .catch(() => undefined)
+      .then(() => {
+        if (accountScope.owner() === owner) unpark();
+      });
   },
 });
