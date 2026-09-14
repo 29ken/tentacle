@@ -308,16 +308,27 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     if (username && user) {
       if (held.practice) accountScope.holdPractice(username, user.created_at);
       else if (opts.purge) accountScope.releasePractice(username);
-      if (held.library) {
-        accountScope.holdLibrary(username, user.created_at);
-        // The shelf keys are held by clearAccount; the scans' BYTES are not keys. Every
-        // scan the account has not taken is set aside under this account's name now,
-        // while the scope is still its own, so the library purge below can spare them
-        // and the next sign-in as this account lists and sends them (library/shelf).
+      // The shelf keys are held by clearAccount; the scans' BYTES are not keys, and
+      // the shelf flush says nothing about them: the document records what the
+      // account HAS, while the pages travel on the sweep's own clock. A scan imported
+      // inside that sweep's debounce, one still on the wire, one over the auto-upload
+      // size (never sent unasked), or one whose upload failed while the tiny shelf
+      // PUT landed is on this device alone with the shelf "synced". So whatever the
+      // flush answered, every scan the account is not known to hold is set aside
+      // under this account's name now, while the scope and token are still its own,
+      // and the library is held while anything waits — clearAccount keeps the parked
+      // rows only under the hold. The next sign-in as this account lists and sends
+      // them (library/shelf). Quietly, when only scans are waiting: they are kept, not
+      // lost, and an oversize scan would otherwise announce itself at every sign-out.
+      // A deleted account has nothing coming back to it, so nothing is parked for it.
+      let parked = false;
+      if (!opts.purge) {
         const { parkUnsentScans } = await import("../library/shelf/scanSync.ts");
         if (authEpoch !== epoch) return;
-        parkUnsentScans();
-      } else if (opts.purge) accountScope.releaseLibrary(username);
+        parked = parkUnsentScans();
+      }
+      if (held.library || parked) accountScope.holdLibrary(username, user.created_at);
+      else if (opts.purge) accountScope.releaseLibrary(username);
     }
     void clearToken();
     saveUser(null);

@@ -199,7 +199,9 @@ export async function answerAgeHold(): Promise<boolean> {
 }
 
 /** The server took a document: the account's shelf is on the server, so the hold, if
- *  any, is over and the next sign-out may purge (state/accountScope). */
+ *  any, is over and the next sign-out may purge (state/accountScope). The hold also
+ *  stands for scans still waiting under the account's name, and releasing it here does
+ *  not lose them: the sign-out asks what waits and holds again for it (scanSync). */
 function taken(): void {
   accountScope.releaseLibrary(useCommunityAuth.getState().user?.username ?? null);
 }

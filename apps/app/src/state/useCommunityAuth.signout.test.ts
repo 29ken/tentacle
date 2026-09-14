@@ -47,7 +47,7 @@ const shelf = vi.hoisted(() => ({
   flushShelfSync: vi.fn(async (): Promise<"synced" | "nothing" | "failed" | "blocked"> => "nothing"),
 }));
 vi.mock("../library/shelf/shelfSync.ts", () => shelf);
-const scans = vi.hoisted(() => ({ parkUnsentScans: vi.fn() }));
+const scans = vi.hoisted(() => ({ parkUnsentScans: vi.fn((): boolean => false) }));
 vi.mock("../library/shelf/scanSync.ts", () => scans);
 
 import { accountScope, scopeSuffix } from "./accountScope.ts";
@@ -70,6 +70,7 @@ beforeEach(() => {
   accountScope.releasePractice("ken");
   accountScope.releaseLibrary("ken");
   shelf.flushShelfSync.mockResolvedValue("nothing");
+  scans.parkUnsentScans.mockReturnValue(false);
 });
 
 afterEach(() => {
@@ -155,7 +156,44 @@ describe("signOut", () => {
     expect(shelf.flushShelfSync).toHaveBeenCalledTimes(1);
     expect(accountScope.libraryHeld("ken")).toBe(false);
     expect(storage.dump()[FOLDERS]).toBeUndefined();
+    // The scans are asked about whatever the shelf answered — the document landing says
+    // nothing about the bytes — and with none waiting the library goes as before.
+    expect(scans.parkUnsentScans).toHaveBeenCalledTimes(1);
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+
+  it("holds the library for a scan the account has not taken, even when the shelf landed", async () => {
+    // The shelf PUT is tiny and lands; the scan imported four seconds ago, or the one over
+    // the auto-upload size, is on this device alone. clearAccount keeps the parked rows
+    // only under the hold, so a purge without one would have taken them with the folder.
+    _setFlusherForTests(async () => "synced");
+    shelf.flushShelfSync.mockResolvedValue("synced");
+    scans.parkUnsentScans.mockReturnValue(true);
+    await useCommunityAuth.getState().signOut();
+    expect(accountScope.libraryHeld("ken")).toBe(true);
+    expect(storage.dump()[FOLDERS]).toBe("[]");
+    expect(storage.dump()[HISTORY]).toBeUndefined();
+    // …quietly: the bytes are kept and sent on the next sign-in, and an oversize scan
+    // would otherwise announce itself at every sign-out for as long as it is kept.
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+
+  it("parks while the scope and token are still the account's", async () => {
+    _setFlusherForTests(async () => "synced");
+    shelf.flushShelfSync.mockResolvedValue("synced");
+    scans.parkUnsentScans.mockImplementation(() => {
+      expect(accountScope.owner()).toBe("ken");
+      expect(useCommunityAuth.getState().token).toBe("t");
+      return true;
+    });
+    await useCommunityAuth.getState().signOut();
+    expect(scans.parkUnsentScans).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not park for a deleted account: nothing is coming back for them", async () => {
+    await useCommunityAuth.getState().signOut({ purge: true });
     expect(scans.parkUnsentScans).not.toHaveBeenCalled();
+    expect(accountScope.libraryHeld("ken")).toBe(false);
   });
 
   it("holds the shelf and sets the unsent scans aside when the library cannot upload", async () => {
