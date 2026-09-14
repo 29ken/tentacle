@@ -6,7 +6,9 @@
  *
  * Listbox semantics: trigger button (aria-haspopup/expanded), an
  * aria-multiselectable listbox, options with aria-selected, arrow-key
- * navigation, Space/Enter to toggle, Escape/outside-tap to dismiss.
+ * navigation, Space/Enter to toggle, Escape/outside-tap to dismiss. The trigger
+ * is named from label + summary the same way, and for the same reason, as
+ * Select's.
  */
 import {
   Fragment,
@@ -68,6 +70,8 @@ export function MultiSelect({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
+  const labelId = `${menuId}-label`;
+  const valueId = `${menuId}-value`;
 
   const isSelected = useCallback((v: string) => values.includes(v), [values]);
 
@@ -211,13 +215,20 @@ export function MultiSelect({
         className="select-trigger"
         disabled={disabled}
         title={title}
-        aria-label={ariaLabel}
+        aria-labelledby={ariaLabel ? `${labelId} ${valueId}` : undefined}
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => (open ? close(false) : openMenu())}
         onKeyDown={onTriggerKeyDown}
       >
-        <span className="select-value">{summary || placeholder}</span>
+        {ariaLabel && (
+          <span id={labelId} hidden>
+            {ariaLabel}
+          </span>
+        )}
+        <span id={valueId} className="select-value">
+          {summary || placeholder}
+        </span>
       </button>
       {open &&
         createPortal(
