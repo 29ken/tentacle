@@ -6,6 +6,7 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "This recording is {mb} MB, over the {max} MB limit, so it can't be sent for a transcript — and it couldn't be saved on this device (storage is full or unavailable), so it is lost.": "이 녹음은 {mb} MB로 한도인 {max} MB를 넘어 전사를 위해 보낼 수 없고, 이 기기에 저장하는 것도 실패해(저장 공간 부족 또는 사용 불가) 잃어버렸습니다.",
  "This recording is {mb} MB, over the {max} MB limit, so it can't be sent for a transcript. It's kept on this device until you discard it.": "이 녹음은 {mb} MB로 한도인 {max} MB를 넘어 전사를 위해 보낼 수 없습니다. 삭제할 때까지 이 기기에 보관됩니다.",
  "Recorded {when}.": "{when}에 녹음됨.",
  "New or returning": "처음이신가요, 다시 오셨나요",

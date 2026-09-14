@@ -23,7 +23,7 @@ import { LessonDetail } from "./LessonDetail.tsx";
 import { usePendingShare } from "../state/usePendingShare.ts";
 import { pickVideoAudio, videoImportAvailable } from "./videoImport.ts";
 import { runSharedLesson } from "./sharedLesson.ts";
-import { overCap, planTake, wholeMb, type TakeSource } from "./oversizedTake.ts";
+import { overCap, planTake, takeOutcome, wholeMb, type TakeSource } from "./oversizedTake.ts";
 import { LOCALES, appLocale, tf, useLocale } from "../i18n.ts";
 
 function fmtClock(s: number): string {
@@ -48,6 +48,15 @@ const ERROR_MESSAGE: Record<LessonError, string> = {
 function oversizedKeptMessage(sizeBytes: number): string {
   return tf(
     "This recording is {mb} MB, over the {max} MB limit, so it can't be sent for a transcript. It's kept on this device until you discard it.",
+    { mb: wholeMb(sizeBytes), max: MAX_UPLOAD_MB },
+  );
+}
+
+/** The recorder's own take came out over the cap AND the store refused it: there is
+ *  no marker and no card to come, so the banner has to carry the loss itself. */
+function oversizedLostMessage(sizeBytes: number): string {
+  return tf(
+    "This recording is {mb} MB, over the {max} MB limit, so it can't be sent for a transcript — and it couldn't be saved on this device (storage is full or unavailable), so it is lost.",
     { mb: wholeMb(sizeBytes), max: MAX_UPLOAD_MB },
   );
 }
@@ -323,6 +332,10 @@ export function LessonsView() {
       return null;
     }
     const id = newLessonId();
+    // Whether the marker below was actually written. A capture over the cap has
+    // nowhere else to go, so what it is told afterwards turns on this, not on the
+    // plan alone (lessons/oversizedTake.takeOutcome).
+    let stored = false;
     try {
       await saveLessonAudio(id, audio);
       // There is one pending slot, and its marker is the ONLY reference to the blob:
@@ -341,19 +354,23 @@ export function LessonsView() {
         createdAt: new Date().toISOString(),
         sizeBytes: audio.size,
       });
+      stored = true;
     } catch {
-      /* storage unavailable (private mode, quota) — still try to transcribe,
-         we just can't offer a retry afterwards. */
+      /* storage unavailable (private mode, quota) — a take under the cap is still
+         sent, straight from memory; we just can't offer a retry afterwards. */
     }
-    if (plan === "keep") {
-      // Saved, and that is as far as it goes. The card below says why and offers
-      // Discard; this banner is for the Stop tap, which expects an answer now. On
-      // the interruption and unmount paths the screen may already be gone and this
-      // is a no-op — the card is the message there.
-      setError(oversizedKeptMessage(audio.size));
-      return null;
-    }
-    return id;
+    const outcome = takeOutcome(plan, stored);
+    if (outcome === "send") return id;
+    // Over the cap, so that is as far as it goes either way. Kept: the card below
+    // says why and offers Discard, and this banner is for the Stop tap, which
+    // expects an answer now. Lost: the store refused the blob — quota is the usual
+    // reason, and a blob this size is where it bites — so there is no marker and no
+    // card, and the banner is the only place the loss can be told; saying it was
+    // kept would promise a recording that is not there. On the interruption and
+    // unmount paths the screen may already be gone and this is a no-op — the card
+    // is the message there, when there is one.
+    setError(outcome === "kept" ? oversizedKeptMessage(audio.size) : oversizedLostMessage(audio.size));
+    return null;
   }
 
   async function ingest(audio: Blob, ext: string, source: TakeSource) {

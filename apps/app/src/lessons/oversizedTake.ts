@@ -45,6 +45,30 @@ export function planTake(sizeBytes: number, source: TakeSource): TakePlan {
   return source === "capture" ? "keep" : "refuse";
 }
 
+export type TakeOutcome =
+  /** Send it for a transcript — from the store, or from memory when the store refused. */
+  | "send"
+  /** Over the cap and safely stored: kept on the device until the player discards it. */
+  | "kept"
+  /** Over the cap and the store refused it: nothing holds those bytes any more. */
+  | "lost";
+
+/**
+ * What a take amounts to once the store has answered, given what was planned for
+ * it. The plan is decided before the write, the outcome after, and the two are
+ * kept apart because the write can fail: IndexedDB refuses a blob over its quota
+ * with an abort, and a blob over the upload cap is exactly the size at which iOS
+ * quota bites. A take that was to be sent still can be, straight from memory, so
+ * a failed write costs it only the retry. A take that was to be KEPT has nothing
+ * else — saying "it's kept on this device" over a write that never landed would
+ * promise a recording that is not there, with no card to make good on it. The
+ * message has to be the loss, and only this function knows the difference.
+ */
+export function takeOutcome(plan: Exclude<TakePlan, "refuse">, stored: boolean): TakeOutcome {
+  if (plan === "process") return "send";
+  return stored ? "kept" : "lost";
+}
+
 /** Whole megabytes, the unit the limit is quoted in. */
 export function wholeMb(sizeBytes: number): number {
   return Math.round(sizeBytes / (1024 * 1024));
