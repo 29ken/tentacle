@@ -3,10 +3,11 @@
  * calls signInWithGoogle(); we hand off to the native Google SDK, get back a
  * Google ID token, and the server verifies it (POST /community/oauth/google).
  *
- * The plugin is loaded by *dynamic import* (same posture as audioRoute.ts /
- * pickImage.ts) so the web build doesn't need the native package present: on the
- * web — or before the plugin is installed and synced — the import fails and we
- * surface a friendly "use the app" message instead of crashing.
+ * The plugin is reached through Capacitor's bridge (same posture as audioRoute.ts /
+ * pickImage.ts) so the web build doesn't need the native package present. It has no
+ * web side, so Welcome asks isGoogleSignInAvailable() first and offers the button
+ * only on a native shell whose client ids are in place; anywhere else it is simply
+ * absent rather than a tap that fails.
  *
  * ── To make this live (one-time setup) ────────────────────────────────────────
  *   1. Google Cloud Console → create OAuth 2.0 client IDs:
@@ -24,17 +25,20 @@
  * ──────────────────────────────────────────────────────────────────────────────
  */
 
-// Client ids come from the build env (apps/app/.env). Leaving the iOS id unset keeps
-// the "Continue with Google" button visible but politely disables the flow, so the
-// app builds and runs fine before Google is configured.
+// Client ids come from the build env (apps/app/.env). With the ids a platform needs
+// unset, the "Continue with Google" button is not offered there at all (see
+// googleSignInBlocker), so the app builds and runs fine before Google is configured.
 const GOOGLE_IOS_CLIENT_ID = import.meta.env.VITE_GOOGLE_IOS_CLIENT_ID ?? "";
 const GOOGLE_WEB_CLIENT_ID = import.meta.env.VITE_GOOGLE_WEB_CLIENT_ID ?? ""; // server-side audience
 
 let initialized = false;
 
 /**
- * Why Google sign-in cannot run on this platform with these ids, as the message the
- * player is shown — or null when it can. Pure, so the rule is testable.
+ * Why Google sign-in cannot run on this platform with these ids — or null when it can.
+ * Welcome hides the button on a non-null answer (isGoogleSignInAvailable); the text is
+ * what a tap that reaches signInWithGoogle regardless is refused with, and it goes to
+ * the player as an exact-text notice, so every string here has a dictionary entry
+ * (googleSignIn.test.ts). Pure, so the rule is testable.
  *
  * The two platforms need DIFFERENT ids. iOS drives its login sheet with the iOS client
  * id and can do without the Web one (the server accepts either audience). Android is

@@ -31,7 +31,7 @@ import {
   type Profile,
 } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
-import { signInWithGoogle } from "../state/googleSignIn.ts";
+import { isGoogleSignInAvailable, signInWithGoogle } from "../state/googleSignIn.ts";
 import {
   isFirebaseAuthEnabled,
   firebaseSignUp,
@@ -190,6 +190,23 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   // because the age gate is unanswered. Held across the "agegate" phase so the same
   // token can be re-exchanged with the answers — no second trip through Google.
   const [pendingProviderToken, setPendingProviderToken] = useState<string | null>(null);
+  // Whether "Continue with Google" can complete on this build and platform: a native
+  // shell with the client ids this platform's side of the plugin reads. Offered
+  // otherwise, the button was a tap that always failed — on the web with the plugin's
+  // "not implemented" exception, on a build missing an id with a set-up message meant
+  // for whoever configures the app, not the player holding it. Nothing is offered
+  // until the answer is in (a tick after mount), so a build that cannot run the flow
+  // never shows the button at all.
+  const [googleAvailable, setGoogleAvailable] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void isGoogleSignInAvailable().then((ok) => {
+      if (live) setGoogleAvailable(ok);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
   // Student vs teacher, chosen on the first sign-up step. Teachers can create
   // classes; students can only join one by code. null until they pick.
   const [role, setRole] = useState<"student" | "teacher" | null>(null);
@@ -895,8 +912,9 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
               </button>
             </form>
 
-            {/* Google + "or" only where it belongs: login, or the first sign-up step. */}
-            {(mode === "login" || step === 0) && (
+            {/* Google + "or" only where it belongs — login, or the first sign-up step — and
+                only where the flow can complete (googleAvailable, above). */}
+            {googleAvailable && (mode === "login" || step === 0) && (
               <>
                 <div
                   className="welcome-or reveal"
