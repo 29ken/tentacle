@@ -882,6 +882,59 @@ def test_the_failure_text_hands_the_deployer_the_rollback_command(tmp_path):
     assert "Rolling back" in (SERVER / "DEPLOY.md").read_text(), "the section the text cites"
 
 
+def _curl_wedged_until_rolled(box: Path, sha: str) -> None:
+    """A curl for a service whose task holds /v1/health open past the timeout until the
+    roll replaces it — curl's exit 28, no body — and answers `sha` once the stub aws
+    has run update-service. Every other health-shaped request is refused (exit 7);
+    the database probe gets the healthy 4xx."""
+    _stub(
+        box / "bin" / "curl",
+        'case "$*" in\n'
+        '  *community/login*) printf 403 ;;\n'
+        '  *v1/health*) if grep -q update-service "$PWD/aws.log" 2>/dev/null; then '
+        f'echo "{{\\"status\\":\\"ok\\",\\"sha\\":\\"{sha}\\"}}"; else exit 28; fi ;;\n'
+        '  *) exit 7 ;;\n'
+        "esac\n",
+    )
+
+
+def test_rollback_survives_a_task_that_never_answers_health(tmp_path):
+    """The task a rollback replaces is the one that hangs, so /v1/health timing out
+    before the roll is the normal case, not a corner. The script runs under
+    `set -euo pipefail`, and the sha capture is a curl pipeline assigned to a
+    variable: a transport failure there exited the whole script with curl's status
+    and no message — after ':latest' had been re-pointed, before the service was
+    rolled. Nothing printed, nothing rolled, and the next Spot reclaim would have
+    pulled the moved tag on its own."""
+    box = _rollback_sandbox(tmp_path, {"good0001": "manifest-of-good0001"})
+    _curl_wedged_until_rolled(box, "good0001")
+    out = subprocess.run(
+        ["bash", str(box / "deploy.sh"), "--rollback", "good0001"],
+        capture_output=True, text=True, cwd=box,
+        env={"PATH": f"{box / 'bin'}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(box)},
+    )
+    assert out.returncode == 0, f"exit {out.returncode}\n{out.stdout}{out.stderr}"
+    assert "live before this roll: sha unknown" in out.stdout, out.stdout
+    log = (box / "aws.log").read_text()
+    assert "ecs update-service" in log, "re-pointed :latest and then never rolled"
+    assert "running sha good0001" in out.stdout, out.stdout
+
+
+def test_a_deploy_whose_live_task_cannot_be_reached_still_rolls_and_says_so(tmp_path):
+    """Same trap on the deploy path, one step later: the capture runs after
+    `docker push :latest` and before update-service, so a health endpoint that
+    cannot be reached for eight seconds left a new image at ':latest' that nothing
+    had rolled and nothing had reported. The sha is a courtesy for the failure text;
+    not knowing it is "unknown", not an exit."""
+    box = _repo_sandbox(tmp_path)
+    _stub(box / "bin" / "aws", 'echo "aws $*" >> "$PWD/aws.log"\nexit 0\n')
+    _curl_wedged_until_rolled(box, _git(box, "rev-parse", "HEAD"))
+    out = _deploy_from_repo(box, {"TENTACLE_DEPLOY_ANY_COMMIT": "1"})
+    assert out.returncode == 0, f"exit {out.returncode}\n{out.stdout}{out.stderr}"
+    assert "live before this roll: sha unknown" in out.stdout, out.stdout
+    assert "matches this roll" in out.stdout and "reaches Postgres" in out.stdout, out.stdout
+
+
 def _curl_answering(box: Path, login_status: str) -> None:
     """A curl that reports the sandbox's own HEAD as the live sha (the roll took) and
     answers the database-backed probe with `login_status`."""

@@ -38,7 +38,15 @@ case "${1:-}" in
 esac
 
 live_sha() {   # what /v1/health says is running; empty when it cannot be reached
-  curl -s -m 8 "$API/v1/health" | sed -n 's/.*"sha":"\([^"]*\)".*/\1/p'
+  # The `|| true` is load-bearing. This runs under `set -euo pipefail`, and a curl that
+  # times out, cannot resolve the host or is refused fails the pipeline and, with it,
+  # the assignment it is captured into — which exits the whole script with curl's
+  # status and not one line of output. That happened at the two worst moments: after
+  # `docker push :latest` and before the roll, leaving a new image that the next Spot
+  # reclaim pulls unannounced; and in `--rollback`, after ':latest' was re-pointed and
+  # before the roll, on precisely the wedged task a rollback exists to replace — a task
+  # that holds /v1/health past the timeout is the norm there, not the exception.
+  curl -s -m 8 "$API/v1/health" | sed -n 's/.*"sha":"\([^"]*\)".*/\1/p' || true
 }
 
 # Roll the service to whatever ':latest' now points at and refuse to report
@@ -61,7 +69,9 @@ roll_and_confirm() {
   aws ecs wait services-stable --cluster tentacle --services tentacle-api --region "$REGION"
 
   echo "==> live:"
-  curl -s -o /dev/null -w "    $API/health -> HTTP %{http_code}\n" "$API/health"
+  # Informational only — the confirmation loop below is the check — so a transport
+  # failure here must not be the `set -e` exit that skips that loop.
+  curl -s -o /dev/null -w "    $API/health -> HTTP %{http_code}\n" "$API/health" || true
 
   # Poll until the live sha is the one we rolled to, and FAIL if it never becomes so.
   # This proves the roll TOOK — the new task is the one answering — and nothing more;

@@ -89,6 +89,13 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **`deploy.sh` survives a `/v1/health` that cannot be reached — TOOLING, no image,
+      stack or migration (branch `infra`).** The live-sha capture ran under `set -eo
+      pipefail` with nothing catching a curl timeout, so a task that held `/v1/health`
+      past 8 s exited the script silently — after `docker push :latest` on a deploy, and
+      after `:latest` was re-pointed on a `--rollback`, the wedged-task case the rollback
+      is for. It now logs `live before this roll: sha unknown` and rolls. **Verify:**
+      `bash -n apps/server/deploy.sh`; the next `./deploy.sh` output.
 - [x] **DEPLOY.md's environment tables name every variable the server reads, with the
       defaults the code has — NO DEPLOY NEEDED.** Prose: the SMTP relay (without which a
       classic sign-up never completes), the Lessons and feed cost gates, `ANTHROPIC_API_KEY`
