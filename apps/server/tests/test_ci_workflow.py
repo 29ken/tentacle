@@ -659,13 +659,25 @@ def _run_audit_pip(
 ) -> subprocess.CompletedProcess:
     """Run audit.sh's pip branch with a stub pip-audit that writes `canned` to --output
     and `stderr` to its own stderr — or, with canned=None, stops the way the real one
-    does on a fatal error: the reason on stderr, the report never written."""
+    does on a fatal error: the reason on stderr, the report never written.
+
+    The stub keeps one piece of the real tool's behaviour: under --strict, pip-audit
+    exits on the first dependency it could not audit BEFORE it writes the report
+    (pip_audit/_cli.py, the `if args.strict: _fatal(...)` in the audit loop). A stub
+    that wrote the report regardless would let a script passing --strict look as if
+    the gate had named the skipped package, when in the job it never sees a file."""
     import json
 
+    skipped = [d["name"] for d in (canned or {}).get("dependencies", []) if d.get("skip_reason")]
+    strict_exit = (
+        f"case \" $* \" in *' --strict '*) echo {json.dumps(skipped[0] + ': skipped')} >&2; exit 1 ;; esac\n"
+        if skipped else ""
+    )
     stub = tmp_path / "pip-audit"
     stub.write_text(
         "#!/bin/bash\n"
-        "while [ $# -gt 0 ]; do if [ \"$1\" = --output ]; then out=$2; shift; fi; shift; done\n"
+        + strict_exit
+        + "while [ $# -gt 0 ]; do if [ \"$1\" = --output ]; then out=$2; shift; fi; shift; done\n"
         f"echo {json.dumps(stderr)} >&2\n"
         + (f"cp {json.dumps(str(tmp_path / 'canned.json'))} \"$out\"\n" if canned is not None else "")
         + "exit 1\n"
