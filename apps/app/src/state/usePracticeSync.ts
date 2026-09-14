@@ -29,7 +29,7 @@ import { useDeepState } from "../skins/deep/deepState.ts";
 import { lookSnapshot, useInkyLook } from "../skins/deep/useInkyLook.ts";
 import { boundedFlush, type Flusher, type FlushResult } from "./syncFlush.ts";
 import { registerRestoreChannel, useSyncStatus } from "./syncStatus.ts";
-import { MAX_AUTH_STRIKES, noteAuthStrike, useCommunityAuth } from "./useCommunityAuth.ts";
+import { MAX_AUTH_STRIKES, clearAuthStrikes, noteAuthStrike, useCommunityAuth } from "./useCommunityAuth.ts";
 import {
   mergeRuns,
   mergeSheets,
@@ -329,6 +329,11 @@ export async function restoreOnce(
   } catch (e) {
     return e instanceof ApiError && e.status === 401 ? "rejected" : "retry";
   }
+  // The server took the token, so the strikes are over — they count CONSECUTIVE
+  // rejections, and a pull that lands is what ends a run of them. Left standing, one
+  // transient 401 (a cold start, a replica without the session yet) followed by weeks
+  // of good pulls would still be one strike from signing the player out.
+  clearAuthStrikes();
   if (isCancelled() || useCommunityAuth.getState().token !== token) return "stale";
   // Read the device AFTER the pull. There is no request timeout on getState, so
   // on school Wi-Fi this can be many seconds — long enough to finish a run — and

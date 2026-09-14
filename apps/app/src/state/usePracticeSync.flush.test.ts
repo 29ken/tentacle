@@ -11,10 +11,16 @@ vi.mock("../api/community.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/community.ts")>();
   return { ...actual, community: { ...actual.community, getState: vi.fn(), putState: vi.fn() } };
 });
+// The strike counter is persisted, and there is no storage here — so the calls that
+// would move it are what the restore's tests can see.
+vi.mock("./useCommunityAuth.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./useCommunityAuth.ts")>();
+  return { ...actual, clearAuthStrikes: vi.fn(), noteAuthStrike: vi.fn(() => 1) };
+});
 
 import { ApiError, community } from "../api/community.ts";
 import { runId, type PracticeRun } from "./history.ts";
-import { useCommunityAuth } from "./useCommunityAuth.ts";
+import { clearAuthStrikes, noteAuthStrike, useCommunityAuth } from "./useCommunityAuth.ts";
 import { useHistory } from "./useHistory.ts";
 import {
   localSnapshot,
@@ -176,6 +182,26 @@ describe("restoreOnce", () => {
     getState.mockRejectedValueOnce(new Error("Can't reach the practice server."));
     expect(await restoreOnce(TOKEN, refs, () => false)).toBe("retry");
     expect(refs.restoredFor.current).toBeNull();
+  });
+
+  it("ends a run of strikes when the pull lands, so one blip is never one strike from retiring the session", async () => {
+    // The counter is of CONSECUTIVE rejections. A restore that lands is the server
+    // accepting the token, and must reset it the way the Community tab's own
+    // re-validation does — otherwise a lone transient 401 stays on the books and the
+    // next one, weeks later, retires a live session.
+    const refs = newSyncRefs();
+    getState.mockResolvedValueOnce({ data: null, updated_at: null, version: 0 });
+    putState.mockResolvedValueOnce({ updated_at: "now", version: 1 });
+    expect(await restoreOnce(TOKEN, refs, () => false)).toBe("restored");
+    expect(clearAuthStrikes).toHaveBeenCalledTimes(1);
+    expect(noteAuthStrike).not.toHaveBeenCalled();
+    // A pull that did not land clears nothing.
+    vi.mocked(clearAuthStrikes).mockClear();
+    getState.mockRejectedValueOnce(apiError(401));
+    await restoreOnce(TOKEN, refs, () => false);
+    getState.mockRejectedValueOnce(new Error("Can't reach the practice server."));
+    await restoreOnce(TOKEN, refs, () => false);
+    expect(clearAuthStrikes).not.toHaveBeenCalled();
   });
 
   it("tells a rejected token apart from an unreachable server", async () => {
