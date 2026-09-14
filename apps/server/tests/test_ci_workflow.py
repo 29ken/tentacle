@@ -267,13 +267,23 @@ def test_the_node_check_accepts_the_version_the_runner_is_told_to_install(tmp_pa
     one self-hosted runner, that is every PR."""
     assert _run_node_check("v22.14.0", tmp_path).returncode == 0
 
-    # The outgoing one still passes, loudly, so this can land before the runner moves.
-    outgoing = _run_node_check("v20.19.0", tmp_path)
-    assert outgoing.returncode == 0
-    assert "end-of-life" in outgoing.stdout
-
-    # ...but the host's own Node is still refused: CI builds on a version we chose.
+    # The host's own Node is refused: CI builds on a version we chose.
     assert _run_node_check("v26.3.0", tmp_path).returncode == 1
+
+
+def test_the_node_check_refuses_a_version_below_the_declared_floor(tmp_path):
+    """Node 20 was accepted with a warning while the runners moved off its keg, so
+    the client job could still run vitest and the Capacitor CLI on a Node both
+    declare unsupported, and package.json's `>=22.12` was a floor CI itself did not
+    hold. The runners have moved; a Node below the declared floor is a refusal that
+    names the move, not a warning nobody reads on a green run."""
+    import json
+
+    root = json.loads((REPO / "package.json").read_text())
+    floor = int(re.match(r">=(\d+)", root["engines"]["node"]).group(1))
+    below = _run_node_check(f"v{floor - 2}.19.0", tmp_path)
+    assert below.returncode == 1, f"CI accepted Node {floor - 2} below the declared floor {floor}"
+    assert "setup.sh" in below.stdout, below.stdout
 
 
 def test_the_declared_node_floor_is_one_the_toolchain_actually_supports():

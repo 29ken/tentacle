@@ -243,20 +243,19 @@ jobs:
           fi
           ver="$(node --version)"
           echo "node $ver"
-          # node@22 is what infra/runner/setup.sh installs; Node 20 is still accepted
-          # because a runner provisioned before that bump has node@20 first on its
-          # .path, and hard-failing it would wedge every PR on the one machine that
-          # runs them until someone re-ran setup.sh. It is the version on the way out,
-          # not a second supported target: Node 20 left maintenance on 2026-04-30, and
-          # the day brew disables the keg the PATH falls through to whatever Node the
-          # host uses day to day — which is exactly what the wildcard below refuses,
-          # because CI has to build on a version we chose rather than one we inherited.
+          # node@22 is what infra/runner/setup.sh installs and the floor package.json
+          # declares — vitest and the Capacitor CLI in the lock refuse anything older,
+          # so a green run on Node 20 would have been a run on a version the toolchain
+          # itself calls unsupported. It was accepted with a warning while the runners
+          # moved off the node@20 keg; every runner on the host now has node@22 first on
+          # its .path, and the leniency went with it. Anything else is refused: a
+          # disabled keg makes the PATH fall through to whatever Node the host uses day
+          # to day, and CI has to build on a version we chose, not one we inherited.
           case "$ver" in
             v22.*) ;;
-            v20.*) echo "::warning::Node 20 has been end-of-life since 2026-04-30. Move this runner on:"
-                   echo "::warning::brew install node@22 && ./infra/runner/setup.sh unused-token" ;;
-            *) echo "::error::expected Node 22 (or the outgoing Node 20), got $ver."
+            *) echo "::error::expected Node 22, got $ver."
                echo "::error::Check the runner's .path ordering — see infra/runner/setup.sh."
+               echo "::error::A runner still on node@20: brew install node@22 && ./infra/runner/setup.sh unused-token"
                exit 1 ;;
           esac
       - name: Install (workspaces)

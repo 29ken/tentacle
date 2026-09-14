@@ -60,8 +60,8 @@ You need **Node 22**, **Python 3.11**, **ffmpeg** and a local **PostgreSQL 16** 
 any of this works.
 
 - **Node 22** (`brew install node@22`). It is what CI runs and what `infra/runner/setup.sh`
-  installs; vitest 5 and the Capacitor CLI both declare Node 22 as their floor. Node 20
-  still builds today, with warnings — it left maintenance on 2026-04-30.
+  installs; vitest 5 and the Capacitor CLI both declare Node 22 as their floor, and CI
+  refuses anything else. Node 20 left maintenance on 2026-04-30.
 - **PostgreSQL 16** (`brew install postgresql@16 && brew services start postgresql@16`),
   then `createdb tentacle` and put its URL in `apps/server/.env` as `DATABASE_URL`
   (`apps/server/.env.example` shows the shape). The account, community, library, lessons,
