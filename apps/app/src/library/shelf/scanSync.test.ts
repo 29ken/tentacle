@@ -7,9 +7,48 @@
  * the threshold is what keeps a sixty-page import from starting a long upload on a
  * school's wifi without being asked.
  */
-import { describe, expect, it } from "vitest";
-import type { SavedImport } from "../../state/useImports.ts";
-import { AUTO_UPLOAD_MAX, planSweep, unsentScans } from "./scanSync.ts";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// The scope manager captures localStorage when its module loads, so the fake has to exist
+// before any import below runs — hence hoisted. It is what lets the parking be driven for
+// real: the rows land under the account's scoped key.
+const { storage } = vi.hoisted(() => {
+  const m = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => (m.has(k) ? m.get(k)! : null),
+    setItem: (k: string, v: string) => void m.set(k, String(v)),
+    removeItem: (k: string) => void m.delete(k),
+    clear: () => m.clear(),
+    key: (i: number) => [...m.keys()][i] ?? null,
+    get length() {
+      return m.size;
+    },
+  };
+  (globalThis as { localStorage?: unknown }).localStorage = storage;
+  return { storage };
+});
+vi.mock("../../api/scans.ts", () => ({
+  listScans: vi.fn(async () => null),
+  uploadScan: vi.fn(async () => "ok"),
+  deleteScan: vi.fn(async () => true),
+  fetchScan: vi.fn(async () => null),
+  discardFetched: vi.fn(async () => undefined),
+}));
+vi.mock("./shelfPieces.ts", () => ({ notePiece: vi.fn(), pieceManifest: () => ({ pieces: {} }) }));
+
+import { listScans } from "../../api/scans.ts";
+import { accountScope } from "../../state/accountScope.ts";
+import { useCommunityAuth } from "../../state/useCommunityAuth.ts";
+import { parkedScans, useImports, type SavedImport } from "../../state/useImports.ts";
+import {
+  AUTO_UPLOAD_MAX,
+  accountHasScan,
+  knownScans,
+  parkUnsentScans,
+  planSweep,
+  sweepScans,
+  unsentScans,
+} from "./scanSync.ts";
 
 const scan = (id: string, byteSize: number): SavedImport => ({
   id,
@@ -77,5 +116,71 @@ describe("unsentScans", () => {
 
   it("names everything when no sweep has asked the account yet", () => {
     expect([...unsentScans([scan("a", MB)], new Set())]).toEqual(["a"]);
+  });
+});
+
+describe("what the account is known to hold is one session's knowledge", () => {
+  const index = (...ids: string[]) => ({
+    scans: ids.map((scan_id) => ({ scan_id, bytes: MB, created_at: "2026-09-01T00:00:00Z" })),
+    used_bytes: 0,
+    quota_bytes: 0,
+  });
+
+  beforeEach(() => {
+    storage.clear();
+    vi.mocked(listScans).mockReset();
+    useCommunityAuth.setState({ token: null, user: null });
+    accountScope.switchTo(null);
+    useImports.setState({ list: [] });
+  });
+
+  it("is forgotten when the token changes, so the next account starts from 'not sent'", async () => {
+    useCommunityAuth.setState({ token: "ken-token" });
+    useImports.setState({ list: [scan("a", MB)] });
+    vi.mocked(listScans).mockResolvedValueOnce(index("a"));
+    await sweepScans();
+    expect(accountHasScan("a")).toBe(true);
+    expect([...knownScans()]).toEqual(["a"]);
+    // The first account leaves; the next one imports the same part (same id — it is the
+    // hash of the file). Nothing the new account holds has been asked about yet.
+    useCommunityAuth.setState({ token: "gus-token" });
+    expect(accountHasScan("a")).toBe(false);
+    expect(knownScans().size).toBe(0);
+    expect([...unsentScans([scan("a", MB)], knownScans())]).toEqual(["a"]);
+  });
+
+  it("parks the next account's copy of a scan the last account uploaded", async () => {
+    useCommunityAuth.setState({ token: "ken-token" });
+    useImports.setState({ list: [scan("a", MB)] });
+    vi.mocked(listScans).mockResolvedValueOnce(index("a"));
+    await sweepScans();
+    // The next account, with no sweep landed yet, leaves with the same part on the device.
+    useCommunityAuth.setState({ token: "gus-token" });
+    accountScope.switchTo("gus");
+    useImports.setState({ list: [scan("a", MB)] });
+    expect(parkUnsentScans()).toBe(true);
+    expect(parkedScans("gus").map((d) => d.id)).toEqual(["a"]);
+    expect(useImports.getState().list).toEqual([]);
+  });
+
+  it("answers for what already waits under the name, not only for this call", () => {
+    useCommunityAuth.setState({ token: "ken-token" });
+    accountScope.switchTo("ken");
+    storage.setItem("tentacle.imports.held::u:ken", JSON.stringify([scan("old", MB)]));
+    useImports.setState({ list: [] });
+    expect(parkUnsentScans()).toBe(true);
+    accountScope.switchTo("gus");
+    expect(parkUnsentScans()).toBe(false);
+  });
+
+  it("discards an index that arrives after the session it was asked for has ended", async () => {
+    useCommunityAuth.setState({ token: "ken-token" });
+    let answer!: (v: ReturnType<typeof index>) => void;
+    vi.mocked(listScans).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const sweep = sweepScans();
+    useCommunityAuth.setState({ token: "gus-token" });
+    answer(index("a"));
+    await sweep;
+    expect(accountHasScan("a")).toBe(false);
   });
 });
