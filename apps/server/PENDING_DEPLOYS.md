@@ -111,8 +111,11 @@ it can actually decide:
       `GET /community/users/{u}` (and repertoire, follow lists, unfollow, block) 404s a
       pending under-13 to anyone outside their classes, and a blocker to whom they
       blocked; search, the global board, the comment thread and the studio wall drop
-      the other side of a block. **Verify:** signed in as a stranger,
-      `GET /v1/community/users/<pending child>` → 404 `no user '…'`.
+      the other side of a block; the studio doors (`POST /studios/{u}/join|heartbeat|
+      comments`) answer the same 404 for a hidden owner, `/leave` is always `{ok:true}`,
+      and `/studios/live` lists only consented owners. **Verify:** signed in as a
+      stranger, `GET /v1/community/users/<pending child>` → 404 `no user '…'`, and
+      `POST /v1/community/studios/<pending child>/join` → the same body.
 - [ ] **`users.first_login_at` — MIGRATION `0016_users_first_login_at.sql` + IMAGE (branch `community`).**
       /login stamps the account's first sign-in once; /register refuses to reclaim an
       unverified username while the stamp is set, so Sign out no longer makes a used

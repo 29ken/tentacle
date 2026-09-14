@@ -299,3 +299,60 @@ def test_a_block_clears_the_studio_wall_both_ways(client):
     assert client.put("/community/users/ben/block", headers=anna).status_code == 200
     room = client.post("/community/studios/anna/heartbeat", headers=anna).json()
     assert [c["text"] for c in room["comments"]] == ["hi from anna"]
+
+
+def test_the_studio_door_answers_a_hidden_owner_like_a_missing_one(client):
+    """A room is reached by its owner's handle, so join, heartbeat and the wall
+    were an existence oracle one router over from the profile: "no user" for a
+    handle nobody has, "that studio isn't live right now" for a child awaiting
+    consent, and "this studio is private" for the person the owner had blocked.
+    Every one of those now reads exactly as an unknown handle does. Leave stays
+    {ok: true} whatever the handle — a blocked visitor must still be able to get
+    out of a room they were standing in, and an unknown room has nothing to leave."""
+    teacher = register(client, "director5", birth_year=ADULT, role="teacher")[0]
+    cls = _class(client, teacher)
+    kid_auth, kid = register(client, "kid5", birth_year=CHILD)
+    assert kid["consent_status"] == "pending"
+    _join_and_approve(client, teacher, cls, kid_auth, "kid5")
+    stranger = register(client, "stranger5", birth_year=ADULT)[0]
+    anna, _ = register(client, "anna", birth_year=ADULT)
+    client.post("/community/me/studio/open", json={"visibility": "public"}, headers=anna)
+    assert client.put("/community/users/stranger5/block", headers=anna).status_code == 200
+
+    doors = (
+        ("join", None),
+        ("heartbeat", None),
+        ("comments", {"text": "hello?"}),
+    )
+    for handle in ("kid5", "anna", "nobody-here"):
+        for door, body in doors:
+            r = client.post(f"/community/studios/{handle}/{door}", json=body, headers=stranger)
+            assert r.status_code == 404, (handle, door, r.text)
+            assert r.json() == {"detail": f"no user '{handle}'"}, (handle, door)
+        r = client.post(f"/community/studios/{handle}/leave", headers=stranger)
+        assert r.status_code == 200, (handle, r.text)
+        assert r.json() == {"ok": True}
+
+    # The room itself is fine: a third party still walks in.
+    carla, _ = register(client, "carla", birth_year=ADULT)
+    assert client.post("/community/studios/anna/join", headers=carla).status_code == 200
+
+
+def test_the_live_list_never_names_an_owner_who_has_not_cleared_the_age_gate(client):
+    """Opening a room already needs consent, so the list can only carry such a
+    row when the owner's status changed under a live room — and then it named a
+    child, at their instrument right now, to every signed-in stranger. Filtered on
+    the same column search, the boards and the follow lists filter on."""
+    from app.community import db as cdb
+
+    anna, _ = register(client, "anna", birth_year=ADULT)
+    ben, _ = register(client, "ben", birth_year=ADULT)
+    client.post("/community/me/studio/open", json={"visibility": "public"}, headers=anna)
+    live = client.get("/community/studios/live", headers=ben).json()["studios"]
+    assert [s["owner"]["username"] for s in live] == ["anna"]
+
+    conn = cdb.connect()  # the state no route can reach: consent withdrawn under a live room
+    conn.execute("UPDATE users SET consent_status = 'pending' WHERE username = 'anna'")
+    conn.commit()
+    conn.close()
+    assert client.get("/community/studios/live", headers=ben).json()["studios"] == []

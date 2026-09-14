@@ -1460,8 +1460,15 @@ def _require_studio_access(
     conn: sqlite3.Connection, username: str, viewer_row: sqlite3.Row | None
 ) -> tuple[sqlite3.Row, sqlite3.Row]:
     """Resolve a studio by owner handle, 404 if it isn't live, 403 if not visible
-    to the viewer. Returns (owner_row, studio_row)."""
-    owner = _user_or_404(conn, username)
+    to the viewer. Returns (owner_row, studio_row).
+
+    The handle goes through _visible_user_or_404, not the bare lookup: a room is
+    reached by its owner's handle, so with the bare lookup the route told a signed-in
+    stranger "no user" for a handle nobody has and "that studio isn't live" for a
+    child awaiting consent or for someone who had blocked them — the same
+    distinguishable answer the profile routes were closed for, one router over.
+    """
+    owner = _visible_user_or_404(conn, username, viewer_row)
     studio = _studio_for_owner(conn, owner["id"])
     if studio is None or not _studio_live(conn, studio):
         raise HTTPException(status_code=404, detail="that studio isn't live right now")
