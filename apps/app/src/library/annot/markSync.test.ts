@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 
 vi.mock("../../api/marks.ts", () => ({
   MarksConflict: class MarksConflict extends Error {
@@ -405,6 +406,17 @@ describe("the revision a push is guarded on", () => {
 
     expect(pushed).toHaveBeenCalledTimes(1);
     expect(pushed.mock.calls[0][3]).not.toBeNull();
+  });
+
+  it("spells the revision-key separator as an escape, so the source stays text", () => {
+    // The rename walks each key up to the separator, and the first cut at that wrote the
+    // separator as a literal control character. It behaved, and it made the file binary:
+    // grep prints nothing for it and ripgrep answers "binary file matches", so every
+    // source scan — the dialog-copy guard, the i18n walk, a reviewer's search — quietly
+    // skipped this module. Only an escape may name it.
+    const src = readFileSync(new URL("./markSync.ts", import.meta.url), "utf8");
+    // eslint-disable-next-line no-control-regex
+    expect(src).not.toMatch(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/);
   });
 
   it("moves the guard forward to the revision the account SAYS it stored", async () => {

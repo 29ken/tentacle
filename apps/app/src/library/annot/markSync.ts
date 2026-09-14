@@ -121,7 +121,14 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
    * costs a purge that leaves a file behind — the safe direction of this trade.
    */
   const queuedRev = new Map<string, number>();
-  const revKey = (mine: string | null, scoreId: string): string => `${mine ?? ""}\u0000${scoreId}`;
+  /**
+   * NUL cannot appear in an account name or a score id, so it splits a key without ambiguity.
+   * It is named once, as an escape: the rename below walks each key up to it, and a literal
+   * control character there turns this file binary for grep and ripgrep, so every source
+   * scan skips the module without a word.
+   */
+  const REV_KEY_SEP = "\u0000";
+  const revKey = (mine: string | null, scoreId: string): string => `${mine ?? ""}${REV_KEY_SEP}${scoreId}`;
 
   /**
    * What the ACCOUNT last showed us for a score, per account and score, and the thing every
@@ -314,7 +321,7 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
       if (from === to) return;
       const rekey = <V,>(map: Map<string, V>): void => {
         for (const [key, value] of [...map]) {
-          const split = key.indexOf(" ");
+          const split = key.indexOf(REV_KEY_SEP);
           if (key.slice(0, split) !== from) continue;
           map.delete(key);
           map.set(revKey(to, key.slice(split + 1)), value);
