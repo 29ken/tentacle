@@ -47,7 +47,12 @@ def main(argv: list[str]) -> int:
 
         report = json.load(open(argv[1], encoding="utf-8"))
     except (OSError, ValueError) as e:
-        print(f"::error::pip-audit produced no readable report ({e}) — did it run at all?")
+        # pip-audit writes the report last, so an empty file means it stopped before
+        # auditing anything — an advisory database it could not reach, a lock it could
+        # not parse — and the reason is on its own stderr, which audit.sh leaves in the
+        # job log for exactly this line to point at.
+        print(f"::error::pip-audit produced no readable report ({e}) — it stopped before"
+              " writing one; its own error, just above, says why")
         return 1
     ignores = audit_ignore.load(argv[2], "pip")
     bad, stale, unaudited = evaluate(report, ignores.ids)

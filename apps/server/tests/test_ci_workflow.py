@@ -384,7 +384,7 @@ def test_the_advisory_gate_runs_on_every_pr_and_gates_the_merge():
     script = (REPO / "infra" / "ci" / "audit.sh").read_text()
     assert "--omit=dev" not in script
     assert "requirements.lock.txt" in script, "pip-audit must read the lock, not the floating set"
-    assert "--no-deps" in script and "--strict" in script
+    assert "--no-deps" in script
 
 
 def test_the_advisory_report_is_written_where_no_other_job_can_read_it():
@@ -644,19 +644,25 @@ def test_the_pip_gate_applies_the_ignore_list_itself_and_reports_stale_ids():
     assert unaudited == ["mystery: not found on PyPI"]
 
 
-def _run_audit_pip(tmp_path: Path, canned: dict) -> subprocess.CompletedProcess:
-    """Run audit.sh's pip branch with a stub pip-audit that writes `canned` to --output."""
+def _run_audit_pip(
+    tmp_path: Path, canned: dict | None, stderr: str = "pip-audit stub: audited",
+) -> subprocess.CompletedProcess:
+    """Run audit.sh's pip branch with a stub pip-audit that writes `canned` to --output
+    and `stderr` to its own stderr — or, with canned=None, stops the way the real one
+    does on a fatal error: the reason on stderr, the report never written."""
     import json
 
     stub = tmp_path / "pip-audit"
     stub.write_text(
         "#!/bin/bash\n"
         "while [ $# -gt 0 ]; do if [ \"$1\" = --output ]; then out=$2; shift; fi; shift; done\n"
-        f"cp {json.dumps(str(tmp_path / 'canned.json'))} \"$out\"\n"
-        "exit 1\n"
+        f"echo {json.dumps(stderr)} >&2\n"
+        + (f"cp {json.dumps(str(tmp_path / 'canned.json'))} \"$out\"\n" if canned is not None else "")
+        + "exit 1\n"
     )
     stub.chmod(0o755)
-    (tmp_path / "canned.json").write_text(json.dumps(canned))
+    if canned is not None:
+        (tmp_path / "canned.json").write_text(json.dumps(canned))
     env = dict(os.environ, PIP_AUDIT=str(stub), RUNNER_TEMP=str(tmp_path))
     return subprocess.run(
         ["bash", str(REPO / "infra" / "ci" / "audit.sh"), "pip"],
@@ -675,6 +681,34 @@ def test_audit_sh_runs_pip_audit_through_the_gate_without_its_own_ignores(tmp_pa
     vuln = _run_audit_pip(tmp_path, _pip_report(requests=("2.25.0", [("PYSEC-2023-74", [], ["2.31.0"])])))
     assert vuln.returncode == 1
     assert "requests==2.25.0 PYSEC-2023-74 — fixed in 2.31.0" in vuln.stdout, vuln.stdout
+
+
+def test_audit_sh_names_the_dependency_pip_audit_could_not_audit(tmp_path):
+    """The gate's skipped-dependency branch was unreachable: audit.sh passed --strict,
+    and pip-audit's --strict exits on the first skipped dependency BEFORE it writes the
+    report, so the file was empty and the job said only "did it run at all?" — with
+    pip-audit's stderr, the one place the package's name appeared, sent to /dev/null.
+    Without --strict the skip is in the JSON and the gate fails on it by name; and
+    when pip-audit genuinely stops short (an OSV outage), its own reason stays in the
+    log for the gate's error to point at."""
+    script = (REPO / "infra" / "ci" / "audit.sh").read_text()
+    code = "\n".join(ln for ln in script.splitlines() if not ln.lstrip().startswith("#"))
+    assert "--strict" not in code, "with --strict pip-audit exits before writing the report"
+    pip_line = next(ln for ln in code.splitlines() if "requirements.lock.txt --no-deps" in ln)
+    assert "2>&1" not in pip_line and "2>/dev/null" not in pip_line, pip_line
+
+    skipped = _pip_report(fine=("1.0", []))
+    skipped["dependencies"].append({"name": "mystery", "skip_reason": "not found on PyPI"})
+    out = _run_audit_pip(tmp_path, skipped)
+    assert out.returncode == 1
+    assert "could not audit mystery: not found on PyPI" in out.stdout, out.stdout
+
+    outage = _run_audit_pip(tmp_path, None, stderr="ERROR:pip_audit._cli:OSV is unreachable")
+    assert outage.returncode == 1
+    assert "no readable report" in outage.stdout, outage.stdout
+    assert "OSV is unreachable" in outage.stderr, (
+        "pip-audit's own reason for stopping is no longer in the job log:\n" + outage.stderr
+    )
 
 
 def _run_install_deps(

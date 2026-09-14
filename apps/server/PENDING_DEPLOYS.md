@@ -89,6 +89,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **The pip advisory gate names the dependency it could not audit — NO DEPLOY
+      NEEDED.** CI plumbing: `--strict` made pip-audit exit before writing its report
+      and the script hid its stderr, so a skipped package or an OSV outage reached the
+      log as "no readable report" and nothing else. pip-audit now runs without
+      `--strict`, its stderr stays in the job log, and `pip_audit_gate.py` fails on the
+      skip by name. **Verify:** nothing to run.
 - [x] **`deploy.sh` survives a `/v1/health` that cannot be reached — TOOLING, no image,
       stack or migration (branch `infra`).** The live-sha capture ran under `set -eo
       pipefail` with nothing catching a curl timeout, so a task that held `/v1/health`

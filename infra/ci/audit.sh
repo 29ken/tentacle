@@ -58,14 +58,19 @@ if [ "$WHICH" = "both" ] || [ "$WHICH" = "pip" ]; then
     FAILED=1
   else
     # --no-deps: the lock is already the complete resolution; resolving again here
-    # would be a second, possibly different, answer. --strict: a package pip-audit
-    # cannot find in the databases is reported as skipped, and the gate fails on it.
-    # No --ignore-vuln: the gate applies the ignore list, so it can also say which
-    # entries match nothing any more. pip-audit exits 1 when it finds anything; the
-    # JSON is the answer, and an empty file is the gate's error, not a pass.
+    # would be a second, possibly different, answer. No --strict: with it pip-audit
+    # exits on the first dependency it cannot audit BEFORE writing the report, so the
+    # gate saw an empty file and could say only "did it run at all?" — the package's
+    # name never reached the log. Without it a skipped dependency is written into the
+    # JSON with its skip_reason, and the gate fails on that by name. No --ignore-vuln:
+    # the gate applies the ignore list, so it can also say which entries match nothing
+    # any more. pip-audit exits 1 when it finds anything; the JSON is the answer, and
+    # an empty file is the gate's error, not a pass. Its stderr is kept: when it does
+    # stop short — an OSV outage, a lock it cannot parse — that stream is the only
+    # place the reason appears, and the gate's "no readable report" points at it.
     PIP_REPORT="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pip-audit.XXXXXX")"
-    "$PIP_AUDIT" -r apps/server/requirements.lock.txt --no-deps --strict --progress-spinner off \
-         --desc on --format json --output "$PIP_REPORT" >/dev/null 2>&1 || true
+    "$PIP_AUDIT" -r apps/server/requirements.lock.txt --no-deps --progress-spinner off \
+         --desc on --format json --output "$PIP_REPORT" || true
     if ! python3 infra/ci/pip_audit_gate.py "$PIP_REPORT" "$IGNORE_FILE"; then
       FAILED=1
     fi
