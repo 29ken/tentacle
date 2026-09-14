@@ -34,7 +34,9 @@ const SCHEDULE_AHEAD = 0.12; // seconds of audio scheduled in advance
 const COUNT_SCHEDULE_AHEAD = 0.25;
 const LOOKAHEAD_MS = 25; // scheduler poll interval
 // How late a tick may run and still be played rather than skipped — see catchUp. A
-// click 80ms behind still marks its beat; a missing one does not.
+// click 80ms behind still marks its beat; a missing one does not. This is longer than
+// a click's own envelope (~50ms), which is why playTick re-anchors a late click on
+// the clock rather than on its booked time.
 const LATE_TOLERANCE_S = 0.08;
 
 const PEND_ANGLE = 24; // pendulum swing, degrees each side
@@ -246,6 +248,15 @@ export function tickHz(
  */
 export function playTick(ctx: AudioContext, when: number, sound: SoundId, level: Level | "sub"): void {
   if (level === 0) return;
+  // A tick the scheduler lets through slightly late (see catchUp) has a `when` that
+  // is already behind the clock. `start(when)` alone would be fine — Web Audio starts
+  // a past time immediately — but the synths anchor their whole envelope on `when`
+  // too: the gain ramps down over the next 50ms and `stop()` is booked 45–60ms after
+  // it. Every one of those is clamped to `currentTime` when it is already past, so a
+  // click 50ms or more behind started and stopped in the same instant and made no
+  // sound at all, while one 20–40ms behind played only the tail of its decay. Anchor
+  // the envelope on now instead, so a late click plays whole, merely late.
+  when = Math.max(when, ctx.currentTime);
   const gain = level === "sub" ? LEVEL_GAIN.sub : LEVEL_GAIN[level];
   const tier = level === "sub" ? "sub" : level === 2 ? "accent" : "normal";
   // Read the reference per tick rather than per mount, so changing A4 mid-session
@@ -289,9 +300,10 @@ export interface Metronome {
  * A tick that is only slightly behind is NOT missed. The scheduler keeps `nextTick`
  * SCHEDULE_AHEAD (~120ms) in front of the clock, so a main-thread stall of 150–200ms
  * — a GC pause, a React commit while the bow-check pitch pipeline is running — leaves
- * it a few tens of ms behind. Web Audio plays a `start(when)` whose `when` has just
- * passed immediately, so scheduling that tick anyway lands it a hair late but still
- * on its beat, and everything after it is back inside the horizon. Skipping it
+ * it a few tens of ms behind. Scheduling that tick anyway lands it a hair late but
+ * still on its beat (playTick re-anchors the click's envelope on the clock, since a
+ * `stop()` booked in the past would otherwise cut it off before it sounded), and
+ * everything after it is back inside the horizon. Skipping it
  * instead punched a hole in the count-in exactly when the player was timing their
  * entry, and dropped its beat light with it (the scheduler flushes the queue behind
  * `now` whenever this returns an anchor). The tolerance shrinks to half a period for
