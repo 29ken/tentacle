@@ -116,6 +116,13 @@ it can actually decide:
 - [ ] **`users.first_login_at` — MIGRATION `0016_users_first_login_at.sql` + IMAGE (branch `community`).**
       /login stamps the account's first sign-in once; /register refuses to reclaim an
       unverified username while the stamp is set, so Sign out no longer makes a used
+      account reclaimable. The migration also backfills the stamp onto every existing
+      row that owns or joined a class, posted, mirrored practice, holds a repertoire
+      entry, a studio, a push token, a follow, a run or a session — the accounts that
+      signed out before the stamp existed. **Verify:** `python -m app.migrate status`
+      lists 0016 as `[x]`; `SELECT COUNT(*) FROM users u WHERE first_login_at IS NULL
+      AND EXISTS (SELECT 1 FROM classrooms c WHERE c.owner_id = u.id)` → 0; and
+      `GET /v1/health` reports a `sha` at or after this commit.
       account reclaimable. **Verify:** `python -m app.migrate status` lists 0016 as
       `[x]`, and `GET /v1/health` reports a `sha` at or after this commit.
 - [x] **Bow-harness README states the Node >= 22.18 floor — NO DEPLOY NEEDED (branch `tuner`).**
