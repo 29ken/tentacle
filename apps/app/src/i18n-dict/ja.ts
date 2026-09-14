@@ -6,6 +6,8 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Google sign-in isn't set up yet — add your Google client IDs (see GOOGLE_SIGNIN.md).": "Googleサインインはまだ設定されていません。GoogleクライアントIDを追加してください（GOOGLE_SIGNIN.md参照）。",
+ "Google sign-in isn't set up for Android yet — add the Web client id (see GOOGLE_SIGNIN.md).": "Android向けのGoogleサインインはまだ設定されていません。WebクライアントIDを追加してください（GOOGLE_SIGNIN.md参照）。",
  "Your library hasn't uploaded yet — it will sync the next time you sign in.": "ライブラリはまだアップロードされていません — 次回サインインしたときに同期します。",
  "Your practice stays on this device until a parent approves your account.": "保護者がアカウントを承認するまで、練習の記録はこの端末にだけ保存されます。",
  "Tell us your birth year in Settings to back up your practice.": "設定で生まれた年を入力すると、練習の記録をバックアップできます。",
@@ -934,7 +936,6 @@ const DICT: Record<string, string> = {
  "Good evening": "こんばんは",
  "Good morning": "おはようございます",
  "Google didn't return a sign-in token. Please try again.": "Googleからサインイントークンが返されませんでした。もう一度お試しください。",
- "Google sign-in isn't set up yet — add your Google client IDs (see README).": "Googleサインインはまだ設定されていません。GoogleクライアントIDを追加してください（README参照）。",
  "Graded play-along": "採点付きライブ伴奏",
  "Graded scales & arpeggios": "採点付きスケール＆アルペジオ",
  "Green machine": "グリーンマシン",

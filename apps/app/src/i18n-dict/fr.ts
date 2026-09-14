@@ -6,6 +6,8 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Google sign-in isn't set up yet — add your Google client IDs (see GOOGLE_SIGNIN.md).": "La connexion Google n'est pas encore configurée — ajoutez vos ID client Google (voir GOOGLE_SIGNIN.md).",
+ "Google sign-in isn't set up for Android yet — add the Web client id (see GOOGLE_SIGNIN.md).": "La connexion Google n'est pas encore configurée pour Android — ajoutez l'ID client Web (voir GOOGLE_SIGNIN.md).",
  "Your library hasn't uploaded yet — it will sync the next time you sign in.": "Ta bibliothèque n’a pas encore été envoyée — elle sera synchronisée à ta prochaine connexion.",
  "Your practice stays on this device until a parent approves your account.": "Ta pratique reste sur cet appareil tant qu’un parent n’a pas approuvé ton compte.",
  "Tell us your birth year in Settings to back up your practice.": "Indique ton année de naissance dans Réglages pour sauvegarder ta pratique.",
@@ -934,7 +936,6 @@ const DICT: Record<string, string> = {
  "Good evening": "Bonsoir",
  "Good morning": "Bonjour",
  "Google didn't return a sign-in token. Please try again.": "Google n'a pas renvoyé de jeton de connexion. Veuillez réessayer.",
- "Google sign-in isn't set up yet — add your Google client IDs (see README).": "La connexion Google n'est pas encore configurée — ajoutez vos ID client Google (voir le README).",
  "Graded play-along": "Accompagnement noté",
  "Graded scales & arpeggios": "Gammes et arpèges notés",
  "Green machine": "Machine verte",
