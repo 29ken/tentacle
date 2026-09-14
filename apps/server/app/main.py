@@ -550,12 +550,23 @@ async def lifespan(_app: FastAPI):
     # progress, so a job submitted in the first seconds after a boot is never swept
     # up with the orphans and told the server restarted.
     #
+    # ONE THREAD PER STORE, not both reclaims in sequence on one. A store's lock only
+    # holds creates off while that store's reconcile is running, so a store whose turn
+    # comes second is unguarded for as long as the first one takes — and the lessons
+    # reclaim is long: after its row update it walks the provider ledger over HTTP
+    # (up to a couple of hundred objects at ten seconds each), or sits out a whole
+    # pool timeout when the lessons DB is cold. A rebuild submitted in that window
+    # would be inserted, start running, and then be told the server restarted when
+    # the student sweep finally ran — the exact race the locks were added to close.
+    # On its own thread each reconcile is in its lock within microseconds of the
+    # bind, with nothing lock-free in front of it.
+    #
     # Started BEFORE the warmup thread and importing nothing: warmup JIT-compiles
     # through numba, which holds the import machinery while it does, so a deferred
     # `import` on this path would block on the import lock until numba finished.
     # lesson_jobs and student_jobs are imported at the top of this module (via their
     # routers), so there is nothing to defer.
-    def _reclaim_orphans() -> None:
+    def _reclaim_lessons() -> None:
         try:
             reclaimed = lesson_jobs.reclaim_orphans()
             if reclaimed:
@@ -564,6 +575,8 @@ async def lifespan(_app: FastAPI):
                 )
         except Exception:  # noqa: BLE001 - a cold DB must not stop the app booting
             logging.getLogger("tentacle").exception("lesson job reclaim failed")
+
+    def _reclaim_rebuilds() -> None:
         try:
             reclaimed = student_jobs.reclaim_orphans()
             if reclaimed:
@@ -573,7 +586,8 @@ async def lifespan(_app: FastAPI):
         except Exception:  # noqa: BLE001 - a cold DB must not stop the app booting
             logging.getLogger("tentacle").exception("rebuild job reclaim failed")
 
-    threading.Thread(target=_reclaim_orphans, name="job-reclaim", daemon=True).start()
+    threading.Thread(target=_reclaim_lessons, name="lesson-job-reclaim", daemon=True).start()
+    threading.Thread(target=_reclaim_rebuilds, name="rebuild-job-reclaim", daemon=True).start()
 
     # Materialise + ingest the built-in First Songs (beginner repertoire) if the
     # catalog doesn't have the current set. Background + best-effort: a boot must

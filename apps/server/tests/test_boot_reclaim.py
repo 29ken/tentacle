@@ -59,6 +59,49 @@ def test_the_socket_does_not_wait_for_a_reconcile_that_is_stuck(monkeypatch):
         t.join(timeout=10)
 
 
+def test_one_store_reconcile_does_not_wait_behind_the_other(monkeypatch):
+    """The lessons reclaim is long — after its row update it walks the provider
+    ledger over HTTP, or waits out a pool timeout on a cold lessons DB — and a store's
+    create() barrier only holds while THAT store's reconcile is running. Run the
+    reclaims in sequence and the second store is unguarded for the whole of the
+    first: a rebuild submitted then is inserted, starts, and is swept as an orphan
+    when its reconcile finally runs. So each store's reconcile must be underway
+    while the other is still stuck."""
+    release = threading.Event()
+    lessons_entered = threading.Event()
+    rebuilds_entered = threading.Event()
+
+    def stuck_lesson_reclaim() -> int:
+        lessons_entered.set()
+        release.wait(timeout=30)
+        return 0
+
+    def rebuild_reclaim() -> int:
+        rebuilds_entered.set()
+        return 0
+
+    monkeypatch.setattr(lesson_jobs, "reclaim_orphans", stuck_lesson_reclaim)
+    monkeypatch.setattr(student_jobs, "reclaim_orphans", rebuild_reclaim)
+
+    def boot() -> None:
+        with TestClient(main.app) as client:
+            assert client.get("/v1/health").status_code == 200
+            release.wait(timeout=30)
+
+    t = threading.Thread(target=boot, name="boot-under-test", daemon=True)
+    t.start()
+    try:
+        assert lessons_entered.wait(timeout=10), "the boot never reached the reclaim"
+        # The lessons reclaim is still stuck in its sweep; the rebuild store must
+        # already be reconciling, not queued behind it.
+        assert rebuilds_entered.wait(timeout=5), (
+            "the rebuild reconcile waited for the lessons reconcile to finish"
+        )
+    finally:
+        release.set()  # never leave a boot wedged behind this test
+        t.join(timeout=10)
+
+
 def _reconcile_pauses(monkeypatch, module, connect_owner, inside: threading.Event,
                       go: threading.Event) -> None:
     """Make the module's reconcile pause on its first connection — the moment it has
