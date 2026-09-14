@@ -9,6 +9,10 @@
  * Both harnesses share this so the front-end can never drift between them:
  *   • bowcheck-analyze.mjs — whole-take scoring (threshold calibration)
  *   • bowcheck-replay.mjs  — streaming replay of the live BowCheck loop (latency)
+ *
+ * Node >= 22.18 for both: the yin.ts import below relies on type stripping being
+ * on by default, and the failure on an older Node (ERR_UNKNOWN_FILE_EXTENSION)
+ * names this file's import, not the harness the user invoked.
  */
 import { spawnSync } from "node:child_process";
 import { PitchDetector } from "pitchy";

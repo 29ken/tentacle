@@ -18,6 +18,9 @@
  *   node scripts/bowcheck-analyze.mjs --dir <folder>      # table over every audio file in a folder
  *
  * Decoding is via ffmpeg (any input → mono f32 PCM at the device sample rate).
+ * Requires ffmpeg on PATH. Node >= 22.18: the shared front-end imports the app's
+ * src/pitch/yin.ts via type stripping, so an older Node (CI's 20 included) dies
+ * with ERR_UNKNOWN_FILE_EXTENSION before this file runs a line.
  */
 import { readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
