@@ -6,6 +6,15 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "This copy is already in your Library — its markings were kept": "此副本已在您的曲库中 — 其批注已保留",
+ "Saved a copy to your Library": "已将副本保存到您的曲库",
+ "Saved — this sheet is now 1 page": "已保存 — 这份乐谱现在有 1 页",
+ "Saved — this sheet is now {n} pages": "已保存 — 这份乐谱现在有 {n} 页",
+ "Back to the pages as scanned": "已恢复为扫描时的页面",
+ "Shared marked PDF": "已分享带批注的 PDF",
+ "Saved marked PDF": "已保存带批注的 PDF",
+ "Shared PDF": "已分享 PDF",
+ "Saved PDF": "已保存 PDF",
  "The scan itself won’t open here on Android — copy the link and open it in your browser.": "在 Android 上无法在此打开扫描件本身——请复制链接并在浏览器中打开。",
  "Tell us your birth year to back up your library.": "填写出生年份，即可备份你的乐谱库。",
  "Enter your birth year": "填写出生年份",

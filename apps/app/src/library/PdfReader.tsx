@@ -5884,8 +5884,18 @@ export function PdfReader({
         type: "application/pdf",
       });
       const how = await shareOrSaveFile(file);
-      const what = suffix === "marked" ? "marked PDF" : "PDF";
-      const note = how === "shared" ? `Shared ${what}` : `Saved ${what}`;
+      // Four literals rather than one template: the note strip is a text node the DOM
+      // translator looks up by its exact English, and a string assembled at runtime never
+      // matches an entry — so each spelling is translated here, and the dictionary test
+      // (which reads tf's first argument) can insist every locale has all four.
+      const note =
+        how === "shared"
+          ? suffix === "marked"
+            ? tf("Shared marked PDF", {})
+            : tf("Shared PDF", {})
+          : suffix === "marked"
+            ? tf("Saved marked PDF", {})
+            : tf("Saved PDF", {});
       setExportNote(note); // for after the organizer closes
       return note;
     }
@@ -5923,8 +5933,9 @@ export function PdfReader({
           notePending(owner, id);
         }
       }
-      setExportNote("This copy is already in your Library — its markings were kept");
-      return "This copy is already in your Library — its markings were kept";
+      const kept = tf("This copy is already in your Library — its markings were kept", {});
+      setExportNote(kept);
+      return kept;
     }
     // A copy is a new document in the grid, so it is named like every other save — with
     // "<name> (edited)" preset, which is what it would otherwise be called for good.
@@ -5970,8 +5981,9 @@ export function PdfReader({
       }
     }
     // The organizer closes on success, so the reader's own note strip is where this is read.
-    setExportNote("Saved a copy to your Library");
-    return "Saved a copy to your Library";
+    const saved = tf("Saved a copy to your Library", {});
+    setExportNote(saved);
+    return saved;
   };
 
   /**
@@ -6105,8 +6117,10 @@ export function PdfReader({
     useImports.getState().setPageCount(importId, resolved.length);
     forgetPages();
     const note = next
-      ? `Saved — this sheet is now ${resolved.length} page${resolved.length === 1 ? "" : "s"}`
-      : "Back to the pages as scanned";
+      ? resolved.length === 1
+        ? tf("Saved — this sheet is now 1 page", {})
+        : tf("Saved — this sheet is now {n} pages", { n: resolved.length })
+      : tf("Back to the pages as scanned", {});
     setExportNote(note);
     return note;
   };

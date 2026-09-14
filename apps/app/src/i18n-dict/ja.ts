@@ -6,6 +6,15 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "This copy is already in your Library — its markings were kept": "このコピーはすでにライブラリにあります — 書き込みは保持されました",
+ "Saved a copy to your Library": "ライブラリにコピーを保存しました",
+ "Saved — this sheet is now 1 page": "保存しました — この楽譜は1ページになりました",
+ "Saved — this sheet is now {n} pages": "保存しました — この楽譜は{n}ページになりました",
+ "Back to the pages as scanned": "スキャンしたままのページに戻しました",
+ "Shared marked PDF": "書き込み入りPDFを共有しました",
+ "Saved marked PDF": "書き込み入りPDFを保存しました",
+ "Shared PDF": "PDFを共有しました",
+ "Saved PDF": "PDFを保存しました",
  "The scan itself won’t open here on Android — copy the link and open it in your browser.": "Android ではスキャン本体をここで開けません。リンクをコピーしてブラウザで開いてください。",
  "Tell us your birth year to back up your library.": "生まれた年を入力すると、ライブラリをバックアップできます。",
  "Enter your birth year": "生まれた年を入力",

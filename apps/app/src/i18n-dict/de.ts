@@ -6,6 +6,15 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "This copy is already in your Library — its markings were kept": "Diese Kopie ist bereits in deiner Bibliothek — ihre Markierungen wurden behalten",
+ "Saved a copy to your Library": "Eine Kopie in deiner Bibliothek gespeichert",
+ "Saved — this sheet is now 1 page": "Gespeichert — diese Noten haben jetzt 1 Seite",
+ "Saved — this sheet is now {n} pages": "Gespeichert — diese Noten haben jetzt {n} Seiten",
+ "Back to the pages as scanned": "Zurück zu den Seiten wie gescannt",
+ "Shared marked PDF": "Markiertes PDF geteilt",
+ "Saved marked PDF": "Markiertes PDF gespeichert",
+ "Shared PDF": "PDF geteilt",
+ "Saved PDF": "PDF gespeichert",
  "The scan itself won’t open here on Android — copy the link and open it in your browser.": "Der Scan selbst lässt sich hier auf Android nicht öffnen — kopiere den Link und öffne ihn in deinem Browser.",
  "Tell us your birth year to back up your library.": "Gib dein Geburtsjahr an, um deine Bibliothek zu sichern.",
  "Enter your birth year": "Geburtsjahr eingeben",
