@@ -1,4 +1,4 @@
-import { api } from "../api/client.ts";
+import { REQUEST_TIMEOUT_MS, api, requestDeadline } from "../api/client.ts";
 import { community } from "../api/community.ts";
 import { deleteImport } from "../api/imports.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
@@ -164,11 +164,19 @@ async function fileForDoc(doc: LibraryDoc): Promise<File | null> {
 const MUSICXML_TYPE = "application/vnd.recordare.musicxml+xml";
 
 async function fetchBlob(url: string): Promise<Blob | null> {
+  // A raw fetch, so it gets the deadline `request()` would have given it. A captive
+  // portal accepts the connection and answers nothing, and this call sits inside the
+  // export loop: one that never returned was an Export that never reached the share
+  // sheet, or the pinned copy it was supposed to fall back to. The ceiling covers the
+  // body too, because the bytes are the answer here.
+  const deadline = requestDeadline(REQUEST_TIMEOUT_MS);
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: deadline.signal });
     return res.ok ? await res.blob() : null;
   } catch {
-    return null; // offline — the caller tries the pinned copy
+    return null; // offline, or never answered — the caller tries the pinned copy
+  } finally {
+    deadline.cancel();
   }
 }
 
