@@ -193,6 +193,14 @@ def test_a_file_the_pinned_ffmpeg_refused_gets_no_unpinned_retry(monkeypatch, tm
 
 
 def test_only_a_missing_ffmpeg_sends_a_take_to_librosa(monkeypatch, tmp_path):
+    """Both outcomes of the REAL ffmpeg tier, on one file, through _read_audio: the
+    binary being absent is the one signal that may reach librosa, and the binary
+    running and refusing the file must not. Stubbing _ffmpeg_decode with the
+    exception class by hand cannot tell the two apart — a catch-all in _read_audio
+    sends every failure to librosa and the absence half passes for the wrong
+    reason — so this drives the tier's own which()/run() seams instead."""
+    import app.media_guard as mg
+
     f = str(tmp_path / "take.m4a")
     with open(f, "wb") as fh:
         fh.write(b"\x00" * 64)
@@ -201,10 +209,23 @@ def test_only_a_missing_ffmpeg_sends_a_take_to_librosa(monkeypatch, tmp_path):
         ap.librosa, "load", lambda p, **k: loaded.append(p) or (np.zeros(10, dtype=np.float32), 8000)
     )
 
-    def absent(_path):
-        raise ap.FfmpegUnavailable("ffmpeg/ffprobe not available")
-
-    monkeypatch.setattr(ap, "_ffmpeg_decode", absent)
+    # No ffmpeg on the box: the last-resort tier is the only decoder left.
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
     y, sr = ap._read_audio(f)
     assert loaded == [f]
     assert sr == 8000 and y.size == 10
+
+    # ffmpeg is present, probed the file, and refused to decode it (rc=1). The same
+    # binary under audioread would refuse it again; the retry could only add the
+    # unguarded open.
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(mg, "guard", lambda p, *a, **k: {"streams": [{"sample_rate": "48000"}]})
+    monkeypatch.setattr(
+        subprocess, "run",
+        lambda *a, **k: subprocess.CompletedProcess(
+            a[0], returncode=1, stdout=b"", stderr=b"Invalid data found when processing input"
+        ),
+    )
+    with pytest.raises(RuntimeError, match="ffmpeg decode failed"):
+        ap._read_audio(f)
+    assert loaded == [f]  # the refusal never reached audioread
