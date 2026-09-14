@@ -377,18 +377,22 @@ describe("anonymous claim", () => {
     expect(scope.pendingClaim()).toBeNull();
   });
 
-  it("retires a stale marker when the bucket no longer holds anything", () => {
+  it("retires a stale marker when the bucket no longer holds anything, and absorbs", () => {
     const storage = memStorage({
       ...signedInAs("ken"),
       [SCOPE_KEY]: "ken",
       [CLAIM_KEY]: "ken",
     });
     const scope = createScopeManager(storage);
-    scope.register(claimingStore(null).store);
+    const { store, calls } = claimingStore(null);
+    scope.register(store);
 
     scope.refreshClaim();
     expect(scope.pendingClaim()).toBeNull();
     expect(storage.getItem(CLAIM_KEY)).toBeNull();
+    // Nothing to ask settles the sign-in as switchTo would: a store holding something
+    // back for the answer (the imports store's parked scans) gets its absorb.
+    expect(calls).toEqual(["absorb"]);
   });
 
   it("signing out lapses an open claim and leaves the bucket anonymous", () => {

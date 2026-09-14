@@ -589,8 +589,15 @@ export function createScopeManager(storage: ScopedStorage | null): ScopeManager 
       unresolved = false;
       claim = readClaim();
       // The bucket emptied out under us (a store cleared it for its own reasons):
-      // there is nothing left to claim, so retire the marker rather than re-ask.
-      if (claim === null) del(CLAIM_KEY);
+      // there is nothing left to claim, so retire the marker rather than re-ask — and
+      // settle the sign-in the way switchTo does when there is nothing to ask, by
+      // absorbing. A store that holds something back until the question is answered
+      // (the imports store keeps the account's own parked scans out of the pile) is
+      // waiting on this call; skipped, it would keep them until the next sign-in.
+      if (claim === null) {
+        del(CLAIM_KEY);
+        absorbNow();
+      }
       notify();
     },
     resolveClaim: (keep) => {
