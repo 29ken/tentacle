@@ -16,7 +16,15 @@
  * blobs are minutes of PCM that have no business surviving a relaunch
  * unannounced. Hence the cap — a student who recorded over a dropped take on
  * three different assignments should not be carrying all three around.
+ *
+ * It is keyed by assignment id alone, and assignment ids are global — so it also
+ * has to go when the ACCOUNT changes. On a shared class iPad student A records,
+ * listens back, does not turn in, signs out; B signs in and opens the same
+ * assignment. An unscoped stash offered B A's take for review, and one tap sent
+ * it to the teacher as B's work. Held only across the app session and only
+ * for whoever recorded it, hence the scope hook below.
  */
+import { accountScope } from "../state/accountScope.ts";
 
 export interface StashedTake {
   blob: Blob;
@@ -51,3 +59,14 @@ export function stashedTake(assignmentId: number): StashedTake | null {
 export function dropStashedTake(assignmentId: number): void {
   held.delete(assignmentId);
 }
+
+/**
+ * A take belongs to the account that recorded it and to nobody who picks the
+ * device up after them. The scope switches on every sign-in and sign-out, and
+ * the map is in memory only, so there is no anonymous bucket to absorb — the
+ * stash simply empties.
+ */
+accountScope.register({
+  reload: () => held.clear(),
+  absorbAnon: () => {},
+});

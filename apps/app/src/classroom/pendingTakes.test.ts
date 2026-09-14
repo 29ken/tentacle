@@ -8,6 +8,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
+import { accountScope } from "../state/accountScope.ts";
 import { dropStashedTake, stashTake, stashedTake } from "./pendingTakes.ts";
 
 const take = (n: number) => ({ blob: new Blob([`take-${n}`]), durationS: n });
@@ -49,6 +50,22 @@ describe("pendingTakes", () => {
     stashTake(4, take(4));
     expect(stashedTake(1)).toBeNull(); // the oldest goes
     expect(stashedTake(4)?.durationS).toBe(4);
+  });
+
+  it("doesn't offer one account's take to the next account on the device", () => {
+    // Assignment ids are global. A records, listens back, signs out without
+    // turning in; B signs in on the same class iPad and opens the same
+    // assignment — an unscoped stash offered B A's take, one tap from sending
+    // it as B's own.
+    accountScope.switchTo("student-a");
+    stashTake(812, take(31));
+    accountScope.switchTo(null); // A signs out…
+    expect(stashedTake(812)).toBeNull();
+    accountScope.switchTo("student-a");
+    stashTake(812, take(31));
+    accountScope.switchTo("student-b"); // …or B signs in straight over A
+    expect(stashedTake(812)).toBeNull();
+    accountScope.switchTo(null);
   });
 });
 
