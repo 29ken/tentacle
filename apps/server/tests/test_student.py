@@ -827,6 +827,61 @@ def test_the_local_day_rides_through_the_api(client):
     assert client.get("/student/model", headers=auth).json()["stats"]["current_streak_days"] == 2
 
 
+def test_one_progress_snapshot_per_day_is_the_students_day(client):
+    """The daily snapshot is deduped against the newest one's day. On the stamp's
+    UTC day a Los Angeles evening at 16:00 and 17:30 (23:00Z, 00:30Z) took two
+    snapshots for one sitting, and a Seoul student practising Monday 23:30 and
+    Tuesday 08:50 (14:30Z and 23:50Z, one UTC day) got no snapshot for Tuesday.
+    One per day means one per day the student would name — on ingest and again
+    on replay, which rebuilds the series from the same sessions."""
+    from app.student import store
+
+    def post(auth, stamp, day):
+        r = client.post("/student/sessions", headers=auth, json={
+            "started_at": stamp, "local_day": day, "duration_minutes": 20, "source": "studio",
+        })
+        assert r.status_code == 201, r.text
+
+    def snapshot_days(auth):
+        # Read as a chart would read a mixed series: the snapshot's own day, else
+        # the stamp's — so a wrong count fails here on the count, not on a key.
+        snaps = client.get("/student/model", headers=auth).json()["progress"]
+        return [p.get("day") or p["taken_at"][:10] for p in snaps]
+
+    la = register(client, "losangeles")
+    post(la, "2026-07-06T23:00:00.000Z", "2026-07-06")      # 16:00 PDT
+    post(la, "2026-07-07T00:30:00.000Z", "2026-07-06")      # 17:30 PDT, the same evening
+    assert snapshot_days(la) == ["2026-07-06"], "one evening took two snapshots"
+
+    seoul = register(client, "seoul")
+    post(seoul, "2026-07-06T14:30:00.000Z", "2026-07-06")   # Mon 23:30 KST
+    post(seoul, "2026-07-06T23:50:00.000Z", "2026-07-07")   # Tue 08:50 KST
+    assert snapshot_days(seoul) == ["2026-07-07", "2026-07-06"], "Tuesday's snapshot was skipped"
+
+    for auth, days in ((la, ["2026-07-06"]), (seoul, ["2026-07-07", "2026-07-06"])):
+        r = client.post("/student/rebuild", headers=auth)
+        assert r.status_code == 202, r.text
+        _poll_rebuild(client, r.json()["job_id"], auth)
+        assert snapshot_days(auth) == days
+        # ...and each one names its day, so the next ingest dedupes against it.
+        assert [p["day"] for p in client.get("/student/model", headers=auth).json()["progress"]] == days
+
+    # A snapshot written before sessions carried a day still dedupes on the only
+    # day it has — the stamp's — rather than taking one more on every session.
+    conn = store.connect()
+    try:
+        uid = conn.execute("SELECT user_id FROM student_sessions ORDER BY user_id LIMIT 1").fetchone()[0]
+        store.clear_projections(conn, uid)
+        conn.execute(
+            "INSERT INTO student_progress_snapshots (id, user_id, taken_at, payload) VALUES (?, ?, ?, ?)",
+            ("snap_legacy", uid, "2026-07-01T10:00:00.000Z",
+             '{"id": "snap_legacy", "taken_at": "2026-07-01T10:00:00.000Z"}'))
+        conn.commit()
+        assert store.latest_snapshot_day(conn, uid) == "2026-07-01"
+    finally:
+        conn.close()
+
+
 def test_a_local_day_the_stamp_cannot_fall_on_is_refused(client):
     """Stored verbatim and read by every later fold, like the stamp — so a day no
     clock on Earth puts that stamp on is a client bug to refuse, not a streak to

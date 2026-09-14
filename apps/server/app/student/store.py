@@ -533,12 +533,24 @@ def insert_snapshot(conn: db_pg.Conn, user_id: int, snap: ProgressSnapshot) -> N
 
 
 def latest_snapshot_day(conn: db_pg.Conn, user_id: int) -> str | None:
+    """The calendar day the newest snapshot stands for — the student's day when
+    the session that took it carried one, else the UTC day of the stamp, which
+    is all an older row has. The ingest compares this against the incoming
+    session's ``day_key`` to keep snapshots to one a day; comparing the stamp's
+    UTC day against a local day would mismatch on every session near midnight
+    and take a snapshot twice, or skip one."""
     row = conn.execute(
-        "SELECT taken_at FROM student_progress_snapshots WHERE user_id = ?"
+        "SELECT taken_at, payload FROM student_progress_snapshots WHERE user_id = ?"
         " ORDER BY taken_at DESC LIMIT 1",
         (user_id,),
     ).fetchone()
-    return row["taken_at"][:10] if row else None
+    if not row:
+        return None
+    try:
+        day = json.loads(row["payload"]).get("day")
+    except (ValueError, AttributeError):
+        day = None
+    return day or row["taken_at"][:10]
 
 
 def list_snapshots(conn: db_pg.Conn, user_id: int, limit: int = 60) -> list[ProgressSnapshot]:

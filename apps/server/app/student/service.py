@@ -386,10 +386,14 @@ class StudentModelService:
             store.put_meta(self.conn, session.user_id, stats=update.stats)
             model.stats = update.stats
 
-        if snapshot and store.latest_snapshot_day(self.conn, session.user_id) != session.started_at[:10]:
+        # One snapshot per day, on the student's day: the stamp's UTC day put
+        # a 16:00 and a 17:30 session in Los Angeles on two days and two
+        # snapshots, and a Seoul student's Monday morning on UTC's Sunday.
+        if snapshot and store.latest_snapshot_day(self.conn, session.user_id) != session.day_key():
             store.insert_snapshot(self.conn, session.user_id, ProgressSnapshot(
                 id=new_id("snap"),
                 taken_at=session.started_at,
+                day=session.day_key(),
                 skills={sid: e.level for sid, e in model.technical.skills.items()},
                 stats={"sessions": model.stats.sessions_count,
                        "minutes": model.stats.total_minutes},

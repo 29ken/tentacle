@@ -399,6 +399,13 @@ class ProgressSnapshot:
 
     id: str
     taken_at: str
+    # The ``day_key`` of the session that took it — the calendar day this
+    # snapshot stands for, which "one per day" is measured on. ``taken_at`` is
+    # the session's UTC stamp, and its day is not the student's (see
+    # PracticeSession.local_day): one Los Angeles evening took two snapshots
+    # and a Seoul morning could re-take yesterday's. "" on rows written before
+    # sessions carried a day; readers fall back to the stamp's day then.
+    day: str = ""
     skills: dict = field(default_factory=dict)   # {skill_id: level|None}
     stats: dict = field(default_factory=dict)    # small totals snapshot
     note: str = ""
