@@ -290,9 +290,13 @@ def test_every_documented_cap_sync_reapplies_what_the_sync_drops():
     succeeds, setAlternateIconName just never moves the home-screen icon, the microphone
     alert just comes up in English — so a recipe that omits one is indistinguishable from
     one that works. A recipe that spells the scripts by hand has to spell both; the npm
-    scripts run both."""
+    scripts run both. Every tracked Markdown file is read, not a named few: the skill
+    an agent loads to run the app lives under .claude/ and carried the bare recipe for
+    as long as this list was three hand-picked paths."""
     fences = re.compile(r"```(?:bash|sh)?\n(.*?)```", re.S)
-    for rel in ("README.md", "CLAUDE.md", "apps/app/ios/App/ShareExtension/SETUP.md"):
+    recipes = [rel for rel in _tracked() if rel.endswith(".md") and "cap sync ios" in read(rel)]
+    assert {"README.md", "CLAUDE.md", ".claude/skills/ios-run/SKILL.md"} <= set(recipes), recipes
+    for rel in recipes:
         for block in fences.findall(read(rel)):
             if "cap sync ios" not in block:
                 continue

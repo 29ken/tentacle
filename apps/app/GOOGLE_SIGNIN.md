@@ -105,7 +105,7 @@ You now have **two** ids ending in `.apps.googleusercontent.com`: an **iOS** one
 ```bash
 cd apps/app
 npm i @capgo/capacitor-social-login
-npm run build && npx cap sync ios
+npm run sync        # build + cap sync + the two patches the sync drops (README ▸ notes)
 ```
 
 > The package is **`@capgo/capacitor-social-login`** (the maintained plugin; the old
@@ -170,7 +170,7 @@ returns a clean **503 "not configured"** and password sign-up still works.
 
 ```bash
 cd apps/app
-npm run build && npx cap sync ios
+npm run sync        # build + cap sync + the two patches the sync drops (README ▸ notes)
 # then deploy to the device (repo script): apps/app/scripts/deploy-device.sh
 ```
 

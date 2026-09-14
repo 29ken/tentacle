@@ -10,7 +10,14 @@ description: Use to build, sync, and launch the Tentacle Capacitor iOS app on a 
 npm install                              # first time / after dependency changes
 cd apps/app
 npm run build && npx cap sync ios        # build web assets + copy them into the native project
+node scripts/ios-alternate-icons.mjs     # cap sync drops the alternate-icon build settings…
+node scripts/ios-localized-plist.mjs     # …and the translated permission prompts; put both back
 ```
+
+(`npm run ios` is those four plus `cap open ios`.) Neither script is optional, and skipping one
+does not fail the build: without the first the Deep skin silently keeps the default icon,
+without the second every microphone/camera alert comes up in English — including the
+third-party-transcription and teacher-reporting disclosure the consent rests on.
 
 Then launch the **App** scheme. Xcode defaults to the **widget** scheme, which fails with an `_XCWidgetKind` error — pick **App** explicitly.
 
