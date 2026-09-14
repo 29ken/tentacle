@@ -1170,8 +1170,19 @@ def username_available(
     unauthenticated script at wire speed with no session to tie it to. A live
     check types a handful of candidates a minute; a walk of the handle space
     types thousands, so a per-source budget separates the two.
+
+    "Source" is the account when there is one and the address only when there is
+    not. The signed-in caller is the profile editor's live check, and keying that on
+    the IP is the school-NAT lockout the class-join brake was cured of: a class of
+    pupils renaming their handles from one egress address burned the shared budget
+    in minutes, and every later pupil was told their handle was unavailable — the
+    429 text shown as the reason. A session is a better key than an address anyway:
+    it names who is walking.
     """
-    _rate_reserve(f"uname:ip:{_client_ip(request)}", _USERNAME_CHECK_MAX, 3600.0)
+    if viewer_row is not None:
+        _rate_reserve(f"uname:user:{viewer_row['id']}", _USERNAME_CHECK_MAX, 3600.0)
+    else:
+        _rate_reserve(f"uname:ip:{_client_ip(request)}", _USERNAME_CHECK_MAX, 3600.0)
     name = username.lower().strip()
     if not USERNAME_RE.match(name):
         return {

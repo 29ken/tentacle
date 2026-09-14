@@ -4581,6 +4581,47 @@ def test_walking_the_handle_space_anonymously_is_braked(client):
     ).status_code == 200
 
 
+def test_a_signed_in_username_check_is_not_charged_to_the_schools_address(client):
+    """The brake was keyed on the address for everyone, signed in included. The only
+    signed-in caller is the profile editor's live check, so a class of pupils
+    renaming their handles from one school NAT burned the shared budget in minutes
+    and every later pupil was told their handle was unavailable, with the 429 text
+    as the reason. Signed in, the budget is the account's own; the address budget
+    stays for the anonymous walk, and a signed-in walk is still braked — on the
+    session, which names who is walking."""
+    from app.community import _shared as capi
+
+    nat = {"CF-Connecting-IP": "203.0.113.88"}
+    pupil, _ = register(client, "pupil.one")
+    # The school's anonymous budget is spent (a sign-up form on every iPad, say).
+    for i in range(capi._USERNAME_CHECK_MAX):
+        client.get("/community/username-available", params={"username": f"try{i:04d}"}, headers=nat)
+    assert client.get(
+        "/community/username-available", params={"username": "walker"}, headers=nat
+    ).status_code == 429
+    # …and a signed-in pupil on the same address still gets a live check.
+    r = client.get(
+        "/community/username-available", params={"username": "pupil.two"}, headers={**nat, **pupil}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["available"] is True
+    # A signed-in walk is braked on the account, whatever address it comes from.
+    for i in range(capi._USERNAME_CHECK_MAX):
+        client.get(
+            "/community/username-available",
+            params={"username": f"kid{i:04d}"},
+            headers={"CF-Connecting-IP": f"198.51.100.{i % 200}", **pupil},
+        )
+    assert client.get(
+        "/community/username-available", params={"username": "kid9999"}, headers=pupil
+    ).status_code == 429
+    # A different account on the same address is untouched.
+    other, _ = register(client, "pupil.three")
+    assert client.get(
+        "/community/username-available", params={"username": "kid9999"}, headers={**nat, **other}
+    ).status_code == 200
+
+
 def test_a_stranger_cannot_rotate_the_owners_code_or_block_their_resend(client):
     """The resend brake had the shape login's was cured of: keyed on the bare
     username and charged before the account was looked up. Worse than a lockout,

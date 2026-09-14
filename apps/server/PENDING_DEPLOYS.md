@@ -80,10 +80,13 @@ it can actually decide:
       rows stay, they are simply never selected. **Verify:** `SELECT COUNT(*) FROM
       device_tokens d JOIN users u ON u.id = d.user_id WHERE u.consent_status <> 'granted'
       AND d.enabled = 1` — any such row is now inert.
-- [ ] **`/username-available` is braked per IP (120/h) — IMAGE (branch `community`).**
-      The anonymous live check keeps working; a walk of the handle space 429s.
-      **Verify:** 125 anonymous `GET /v1/community/username-available?username=x…` from
-      one address → the tail answers 429.
+- [ ] **`/username-available` is braked per source (120/h) — IMAGE (branch `community`).**
+      Anonymous callers share an address budget; a signed-in caller (the profile
+      editor's live check) spends its own account's, so a class renaming handles behind
+      one school NAT is not locked out. The live check keeps working; a walk of the
+      handle space 429s. **Verify:** 125 anonymous `GET
+      /v1/community/username-available?username=x…` from one address → the tail
+      answers 429, and the same request with a bearer token from that address → 200.
 - [ ] **Account erase ends every session first — IMAGE (branch `community`).** `DELETE
       /community/me` deletes and commits the account's sessions before the side-store
       erase, so an analytics flush landing mid-erase is anonymous rather than
