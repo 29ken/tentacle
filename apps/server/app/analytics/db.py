@@ -126,7 +126,12 @@ def refresh_event_firsts(conn: db_pg.Conn) -> None:
 
     CONCURRENTLY also cannot run inside a transaction block, hence the commit hop. If
     the unique index is missing the statement is rejected outright (SQLSTATE 55000),
-    and answering slowly beats not answering, so that one case falls back.
+    and answering slowly beats not answering, so that one case falls back — and then
+    commits, so that either way the recompute is on disk when this returns. The plain
+    form runs inside whatever transaction the connection is in, and db_pg's close()
+    rolls an open one back: a caller that refreshes as its last act before closing
+    (the account erasure) would otherwise have its recompute silently discarded on
+    exactly the databases the index-less path exists for.
 
     The other refusal it survives is not owning the view at all (SQLSTATE 42501). On
     PostgreSQL 16 REFRESH is owner-only in either form, and the API's restricted role
@@ -159,6 +164,7 @@ def refresh_event_firsts(conn: db_pg.Conn) -> None:
             exc,
         )
         conn.execute("REFRESH MATERIALIZED VIEW event_firsts")
+        conn.commit()
 
 
 def erase_user(conn: db_pg.Conn, uid: int) -> None:
@@ -173,9 +179,11 @@ def erase_user(conn: db_pg.Conn, uid: int) -> None:
     data was gone. A view cannot be DELETEd from; recomputing it is the only way out.
 
     The commit is deliberate rather than left to the refresh's own hop: the delete is
-    the erasure and must be durable whatever the recompute does next — a refresh that
-    fails (no unique index, a view this role does not own) is logged and lived with,
-    and db_pg's close() would otherwise roll the delete back with it.
+    the erasure and must be durable whatever the recompute does next — a refresh this
+    role is refused (a view it does not own) is logged and lived with, and db_pg's
+    close() would otherwise roll the delete back with it. The recompute itself is
+    durable on every path refresh_event_firsts returns from: the concurrent form runs
+    in autocommit, and the index-less fallback commits before returning.
     """
     conn.execute("DELETE FROM events WHERE user_id = ?", (uid,))
     conn.commit()

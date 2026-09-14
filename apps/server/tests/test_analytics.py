@@ -440,6 +440,44 @@ def test_erasing_a_user_takes_them_out_of_the_funnel_snapshot(pg_db):
         fresh.close()
 
 
+def test_erasing_a_user_leaves_the_snapshot_without_the_refresh_index(pg_db):
+    """The erase must hold on a database that never got the unique index, too.
+
+    That is the database the erase most needs to hold on: migration 0012 is applied by
+    hand and boot only creates the index best-effort, so production can sit without
+    it indefinitely. Without the index the refresh falls back to the plain form, which
+    runs inside the connection's open transaction — and the erase's refresh is the
+    last thing before the caller closes the connection, which db_pg rolls back. A
+    fallback that does not commit reports success and leaves the account's rows in
+    the view exactly as if nothing had been done.
+    """
+    from app.analytics import db as adb
+
+    def actors(conn):
+        return {r["actor"] for r in conn.execute("SELECT actor FROM event_firsts").fetchall()}
+
+    conn = adb.connect()
+    for uid in (7, 8):
+        conn.execute(
+            "INSERT INTO events (user_id, session_id, name) VALUES (?, ?, ?)", (uid, "s", "signup")
+        )
+    conn.commit()
+    adb.refresh_event_firsts(conn)
+    conn.execute("DROP INDEX uq_event_firsts_actor_name")
+    conn.commit()
+    assert actors(conn) == {"u:7", "u:8"}
+
+    adb.erase_user(conn, 7)
+    conn.close()  # rolls back whatever the erase left open — which must be nothing
+
+    fresh = adb.connect()
+    try:
+        assert fresh.execute("SELECT COUNT(*) AS n FROM events WHERE user_id = 7").fetchone()["n"] == 0
+        assert actors(fresh) == {"u:8"}, "the plain refresh was rolled back with the connection"
+    finally:
+        fresh.close()
+
+
 def test_ingest_survives_an_index_the_boot_path_cannot_create(client, monkeypatch):
     """init_db must not be able to take ingest down over the refresh index.
 
