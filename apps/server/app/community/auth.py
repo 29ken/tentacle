@@ -709,8 +709,18 @@ def delete_account(
         with closing(analytics_db.connect()) as aconn:
             # Rows AND the funnel read-model: event_firsts is a snapshot nothing in
             # production refreshes, so a bare DELETE left the account's first-seen
-            # timestamps in it under its id.
-            analytics_db.erase_user(aconn, uid)
+            # timestamps in it under its id. erase_user is the analytics store's own
+            # erase and arrives with that section; this call site lands with this one,
+            # and an image built from a main that has only one of them must still
+            # erase — the except below would otherwise turn the AttributeError into a
+            # logged no-op that deletes nothing. Drop the branch once both are on main.
+            erase = getattr(analytics_db, "erase_user", None)
+            if erase is not None:
+                erase(aconn, uid)
+            else:
+                aconn.execute("DELETE FROM events WHERE user_id = ?", (uid,))
+                aconn.commit()
+                analytics_db.refresh_event_firsts(aconn)
     except Exception:  # noqa: BLE001
         log.exception("analytics erase failed for user %s", uid)
 

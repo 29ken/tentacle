@@ -210,6 +210,32 @@ def test_a_flush_that_lands_mid_erase_is_not_attributed_to_the_deleted_id(client
     assert _count(analytics_db.connect, "events", uid) == 0
 
 
+def test_delete_account_erases_analytics_without_the_store_s_own_erase(client, store, monkeypatch):
+    """The analytics erase must not hinge on a symbol another branch supplies.
+
+    The call site and analytics_db.erase_user land from different sections, and the
+    analytics block is wrapped in a swallow-everything except so a side store can never
+    block the deletion. Put together, an image built while only this side is on main
+    would raise AttributeError inside that except — logged, 200 returned, and NOT ONE
+    analytics row deleted, which is worse than the bare DELETE it replaced. Until both
+    are on main the call site has to do the whole erase itself when the store cannot.
+    """
+    from app.analytics import db as analytics_db
+
+    auth, user = register(client)
+    uid = _uid(user["username"])
+    _seed_side_stores(uid, store)
+    with closing(analytics_db.connect()) as aconn:
+        analytics_db.refresh_event_firsts(aconn)
+    assert _count(analytics_db.connect, "event_firsts", f"u:{uid}", key="actor") == 1
+
+    monkeypatch.delattr(analytics_db, "erase_user", raising=False)
+    assert client.delete("/community/me", headers=auth).status_code == 200
+
+    assert _count(analytics_db.connect, "events", uid) == 0, "the erase became a logged no-op"
+    assert _count(analytics_db.connect, "event_firsts", f"u:{uid}", key="actor") == 0
+
+
 def test_delete_account_leaves_other_accounts_alone(client, store):
     """The erase is per-user, not per-table — someone else's practice must survive."""
     from app.lessons import db as lessons_db
