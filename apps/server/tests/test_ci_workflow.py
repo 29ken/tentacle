@@ -733,6 +733,31 @@ def test_audit_sh_names_the_dependency_pip_audit_could_not_audit(tmp_path):
     )
 
 
+def test_audit_sh_keeps_npm_s_own_reason_when_it_writes_no_report(tmp_path):
+    """The npm branch had the same shape: stderr to /dev/null, and a gate that opened
+    the report with a bare json.load. An npm that never answered — the registry down,
+    the wrong npm on the runner's PATH — left an empty file, the gate died with a
+    traceback that read as the gate's own bug, and the only line npm printed about it
+    had been discarded. The gate now says the report is missing and points at npm's
+    line, which the script keeps in the job log."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    npm = bin_dir / "npm"
+    npm.write_text("#!/bin/bash\necho 'npm ERR! code E503 registry unreachable' >&2\nexit 1\n")
+    npm.chmod(0o755)
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", RUNNER_TEMP=str(tmp_path))
+    out = subprocess.run(
+        ["bash", str(REPO / "infra" / "ci" / "audit.sh"), "npm"],
+        cwd=REPO, env=env, capture_output=True, text=True,
+    )
+    assert out.returncode == 1
+    assert "no readable report" in out.stdout, out.stdout + out.stderr
+    assert "Traceback" not in out.stderr, out.stderr
+    assert "E503 registry unreachable" in out.stderr, (
+        "npm's own reason for stopping is no longer in the job log:\n" + out.stderr
+    )
+
+
 def _run_install_deps(
     tmp_path: Path, venv_age_days: float, *, ready: bool = True,
     lock_age_s: float | None = None, pip_body: str | None = None,

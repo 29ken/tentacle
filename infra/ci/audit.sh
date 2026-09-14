@@ -43,8 +43,11 @@ if [ "$WHICH" = "both" ] || [ "$WHICH" = "npm" ]; then
   # user, so $TMPDIR is one directory, and two advisory jobs at once would read each
   # other's report — a clean PR's file under a vulnerable PR's gate, or a truncated
   # file mid-write. $RUNNER_TEMP is per job on the runner; mktemp covers a local run.
+  # npm's stderr is kept, as pip-audit's is below: when the registry is down or npm
+  # itself is the wrong one, the reason is only ever there, and the gate's "no
+  # readable report" points at it.
   REPORT="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/npm-audit.XXXXXX")"
-  npm audit --json > "$REPORT" 2>/dev/null || true
+  npm audit --json > "$REPORT" || true
   if ! python3 infra/ci/npm_audit_gate.py "$REPORT" "$IGNORE_FILE"; then
     FAILED=1
   fi

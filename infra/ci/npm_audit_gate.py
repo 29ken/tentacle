@@ -72,7 +72,17 @@ def ignored_with_a_fix(report: dict, ignore: set[str]) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    report = json.load(open(argv[1], encoding="utf-8"))
+    try:
+        report = json.load(open(argv[1], encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        # npm writes its failures as JSON on stdout, so an empty file means it never
+        # got as far as answering — no registry, no lockfile, an npm that is not the
+        # one on the runner's PATH — and whatever it did say is on its stderr, which
+        # audit.sh leaves in the job log for this line to point at. A bare traceback
+        # here read as the gate breaking, not npm.
+        print(f"::error::npm audit produced no readable report ({e}) — it stopped before"
+              " writing one; its own error, just above, says why")
+        return 1
     ignores = audit_ignore.load(argv[2], "npm")
     try:
         bad, stale, counts = evaluate(report, ignores.ids)

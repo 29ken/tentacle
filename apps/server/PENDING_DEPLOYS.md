@@ -89,6 +89,11 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **The npm advisory gate says when npm wrote no report, and keeps npm's own line —
+      NO DEPLOY NEEDED.** CI plumbing, the npm half of the pip change below: `audit.sh`
+      sent npm's stderr to /dev/null and `npm_audit_gate.py` opened the report with a
+      bare `json.load`, so a registry outage was a traceback with the reason discarded.
+      **Verify:** nothing to run.
 - [x] **The pip advisory gate names the dependency it could not audit — NO DEPLOY
       NEEDED.** CI plumbing: `--strict` made pip-audit exit before writing its report
       and the script hid its stderr, so a skipped package or an OSV outage reached the
