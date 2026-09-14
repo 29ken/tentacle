@@ -241,13 +241,25 @@ export function hasUnsavedWork(s: ScanSession): boolean {
  * confirmation and only the second cancels. The hardware key used to cancel outright,
  * with no confirmation and no way back — the one surface where Back was destructive was
  * the one that skipped the state machine.
+ *
+ * While the scan is being saved it means nothing at all. The ✕ is disabled for that stretch
+ * because `cancel` unmounts the scanner under a save that is still writing the PDF, pinning
+ * it and adding the import — and the key, which never saw the phase, was still free to do
+ * exactly that: one press with the confirmation already armed, two without.
  */
 export type BackDecision =
+  | { kind: "hold" }
   | { kind: "cancel" }
   | { kind: "arm" }
   | { kind: "pages"; phase: "editing" | "review" };
 
-export function backDecision(atCamera: boolean, s: ScanSession, armed: boolean): BackDecision {
+export function backDecision(
+  saving: boolean,
+  atCamera: boolean,
+  s: ScanSession,
+  armed: boolean,
+): BackDecision {
+  if (saving) return { kind: "hold" };
   if (!hasUnsavedWork(s)) return { kind: "cancel" };
   if (atCamera) return { kind: "pages", phase: s.draft ? "editing" : "review" };
   return armed ? { kind: "cancel" } : { kind: "arm" };

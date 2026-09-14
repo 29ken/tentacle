@@ -354,31 +354,47 @@ describe("pages waiting for the finishing stage", () => {
  */
 describe("backDecision", () => {
   it("cancels outright only when there is nothing to lose", () => {
-    expect(backDecision(true, emptySession(), false)).toEqual({ kind: "cancel" });
-    expect(backDecision(false, emptySession(), false)).toEqual({ kind: "cancel" });
+    expect(backDecision(false, true, emptySession(), false)).toEqual({ kind: "cancel" });
+    expect(backDecision(false, false, emptySession(), false)).toEqual({ kind: "cancel" });
   });
 
   it("returns from the viewfinder to the pages in hand", () => {
-    expect(backDecision(true, shootPages(2), false)).toEqual({ kind: "pages", phase: "editing" });
-    expect(backDecision(true, commitDraft(shootPages(2)), false)).toEqual({ kind: "pages", phase: "review" });
+    expect(backDecision(false, true, shootPages(2), false)).toEqual({ kind: "pages", phase: "editing" });
+    expect(backDecision(false, true, commitDraft(shootPages(2)), false)).toEqual({
+      kind: "pages",
+      phase: "review",
+    });
   });
 
   it("arms the confirmation first and cancels only on the second press", () => {
-    expect(backDecision(false, shootPages(2), false)).toEqual({ kind: "arm" });
-    expect(backDecision(false, shootPages(2), true)).toEqual({ kind: "cancel" });
+    expect(backDecision(false, false, shootPages(2), false)).toEqual({ kind: "arm" });
+    expect(backDecision(false, false, shootPages(2), true)).toEqual({ kind: "cancel" });
   });
 
   it("counts pages still waiting for the stage as something to lose", () => {
     const s = discardDraft(beginPages(emptySession(), [page("p1"), page("p2")]));
-    expect(backDecision(false, s, false)).toEqual({ kind: "arm" });
+    expect(backDecision(false, false, s, false)).toEqual({ kind: "arm" });
+  });
+
+  it("holds while the scan is being saved, armed or not", () => {
+    // The ✕ is disabled for the whole save; a Back that still cancelled would unmount the
+    // scanner under the PDF write. With the confirmation already armed that was ONE press.
+    expect(backDecision(true, false, shootPages(2), true)).toEqual({ kind: "hold" });
+    expect(backDecision(true, false, shootPages(2), false)).toEqual({ kind: "hold" });
+    expect(backDecision(true, true, shootPages(2), false)).toEqual({ kind: "hold" });
+    expect(backDecision(true, false, emptySession(), false)).toEqual({ kind: "hold" });
   });
 
   it("is what the scanner's hardware Back claim goes through", () => {
     // A React component cannot be rendered here, so hold the wiring by its source: the
     // claim must not hand `onCancel` straight to the key — that is the one-press loss.
+    // And the decision must be told about the save: the ✕ reads `phase === "saving"` for
+    // its disabled state, so the claim passes the same reading and consumes a `hold`.
     const src = readFileSync(new URL("./ScanCapture.tsx", import.meta.url), "utf8");
     expect(src).not.toMatch(/useBackButton\(onCancel\)/);
-    expect(src).toMatch(/useBackButton\(\(\) => \{[\s\S]*?backDecision\(/);
+    const claim = src.match(/useBackButton\(\(\) => \{[\s\S]*?\n  \}\);/)?.[0] ?? "";
+    expect(claim).toMatch(/backDecision\(phase === "saving",/);
+    expect(claim).toMatch(/d\.kind === "hold"\) return;/);
   });
 });
 

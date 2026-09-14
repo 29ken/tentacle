@@ -403,9 +403,11 @@ export function ScanCapture({
    * Android Back means what the ✕ and the viewfinder's own button mean — see `backDecision`.
    * It used to call `onCancel` outright, which unmounts the scanner and every page in it,
    * from a viewfinder whose on-screen button reads "Back" once there are pages in hand.
+   * The ✕ is disabled while the save runs, so the key holds for the same stretch.
    */
   useBackButton(() => {
-    const d = backDecision(phase === "camera", session, confirmCancel);
+    const d = backDecision(phase === "saving", phase === "camera", session, confirmCancel);
+    if (d.kind === "hold") return;
     if (d.kind === "cancel") onCancel();
     else if (d.kind === "arm") setConfirmCancel(true);
     else setPhase(d.phase);
