@@ -85,9 +85,14 @@
   <key>NSPrivacyAccessedAPITypes</key>
   <array>
     <dict>
+      <!-- CA92.1 covers the app's own defaults (Capacitor's preferences). It does NOT cover
+           UserDefaults(suiteName:) on the App Group — WidgetBridgePlugin writes the skin and
+           the practice snapshot there for the widget extension, a different binary, to read
+           — and Apple's text for CA92.1 excludes exactly that. 1C8F.1 is the App Group
+           reason, so both are declared; the widget's manifest declares 1C8F.1 alone. -->
       <key>NSPrivacyAccessedAPIType</key><string>NSPrivacyAccessedAPICategoryUserDefaults</string>
       <key>NSPrivacyAccessedAPITypeReasons</key>
-      <array><string>CA92.1</string></array>
+      <array><string>CA92.1</string><string>1C8F.1</string></array>
     </dict>
     <dict>
       <!-- FileManager.attributesOfItem, to size a file the app just wrote inside its own

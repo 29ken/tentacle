@@ -23,8 +23,9 @@ TEST_DB="tentacle_test"
 # formulae once they are dead (node@18 went that way). When the node@20 keg is disabled
 # the next `brew upgrade`/`brew cleanup` on this Mac takes it away, the .path entry
 # written below points at nothing, and every client job on the only runner this repo
-# has starts resolving node to whatever the host uses day to day. ci.yml still accepts
-# a Node 20 runner so this bump can land before anyone re-runs this script.
+# has starts resolving node to whatever the host uses day to day. ci.yml refuses a
+# Node 20 runner outright now that every runner has been moved on: it is below the
+# floor package.json declares, which vitest and the Capacitor CLI in the lock enforce.
 NODE_FORMULA="node@22"
 PY_FORMULA="python@3.11"
 # ffmpeg is not a toolchain, it is a production dependency the server shells out to:

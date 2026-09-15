@@ -20,11 +20,16 @@ import sys
 from pathlib import Path
 
 import psycopg
+import psycopg.sql
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 # ponytail: one global advisory lock so a rolling deploy can't run two migrators at once.
 # Session-level, so it survives the per-migration commits and frees on disconnect.
 LOCK_KEY = 8675309
+# The role the API connects as once ops/app_role.sql has run (DEPLOY.md, "Restricted
+# database role"). Migrations keep running as the master, but the DDL is issued AS this
+# role — see _assume_app_role.
+APP_ROLE = "tentacle_app"
 
 
 def _dsn() -> str:
@@ -55,10 +60,44 @@ def _pending(cur) -> list[Path]:
     return [p for p in _files() if p.stem not in done]
 
 
+def _assume_app_role(cur) -> str | None:
+    """SET ROLE to the app's role when it exists and we may, so that what this migration
+    creates is OWNED by the app, not by whoever ran it.
+
+    After the cut-over the API connects as ``tentacle_app`` and its own boot-time DDL —
+    ``CREATE INDEX IF NOT EXISTS``, ``ALTER TABLE … ADD COLUMN IF NOT EXISTS``,
+    ``REFRESH MATERIALIZED VIEW`` — needs to own the object it touches: Postgres checks
+    ownership before it notices that IF NOT EXISTS has nothing to do. app_role.sql hands
+    over everything that exists on the day it runs, and its default privileges cover
+    reads and writes on anything created later — but not ownership, which no default
+    privilege can confer. So a migration run as the master after the cut-over used to
+    leave a table the app could query but not index, and the next task start failed
+    that store's init on every request until someone re-ran the DO block. The master
+    is a member of the app role (step 2 of app_role.sql), which is exactly what makes
+    SET ROLE possible; before the cut-over the role does not exist and this is a no-op.
+
+    Returns the role assumed, for the log line.
+    """
+    cur.execute(
+        "SELECT pg_has_role(current_user, %s, 'MEMBER') AND current_user <> %s "
+        "FROM pg_roles WHERE rolname = %s",
+        (APP_ROLE, APP_ROLE, APP_ROLE),
+    )
+    row = cur.fetchone()
+    if not row or not row[0]:
+        return None
+    # An identifier, not a value: SET ROLE takes no parameters.
+    cur.execute(psycopg.sql.SQL("SET ROLE {}").format(psycopg.sql.Identifier(APP_ROLE)))
+    return APP_ROLE
+
+
 def _run(stamp_only: bool = False, only: list[str] | None = None) -> None:
     with psycopg.connect(_dsn(), autocommit=True) as conn:
         cur = conn.cursor()
         cur.execute("SELECT pg_advisory_lock(%s)", (LOCK_KEY,))
+        assumed = _assume_app_role(cur)
+        if assumed:
+            print(f"running as {assumed} (the app's role) so new objects are its")
         try:
             pending = _pending(cur)
             if only:

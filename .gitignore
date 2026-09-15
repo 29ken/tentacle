@@ -29,7 +29,13 @@ __pycache__/
 # name someone reaches for when they want a second environment's real values on disk.
 .env.*
 !.env.example
-!.env.production
+# The public Firebase web config, and ONLY that file: an unanchored `!.env.production`
+# re-admits the same name at every depth, including apps/server, where .env.example is a
+# template for the master DSN and the paid provider keys.
+!/apps/app/.env.production
+# direnv reads this on every `cd` into the directory; it is `export GLADIA_API_KEY=…`
+# lines by construction.
+.envrc
 
 # Credential material — never in git, at any path, under any of these names.
 #
@@ -52,6 +58,14 @@ __pycache__/
 AuthKey_*
 *-adminsdk-*.json
 *service-account*.json
+*service_account*.json
+*serviceAccount*.json
+credentials.json
+*-credentials.json
+# A key generated from the Google Cloud IAM console (where the Firebase runbook sends
+# you to grant the role) downloads as `<project-id>-<12 hex>.json`, matching none of the
+# names above.
+*-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].json
 
 # Claude Code — share team config (skills/hooks/settings.json); keep worktrees + local job state local
 .claude/*

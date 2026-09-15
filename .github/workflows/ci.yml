@@ -160,6 +160,21 @@ jobs:
           server=false
           infra=false
 
+          # …except that the server suite READS some of that prose and metadata and
+          # holds it to a claim: PENDING_DEPLOYS.md's counts against its checkboxes,
+          # the credential names .gitignore must refuse, the licence of every package
+          # in the npm lockfile, the advisory gate's own source. A PR that broke one of
+          # those used to classify as nothing-to-run and merge green; the next unrelated
+          # server PR then went red on it. The list of such paths lives next to the
+          # tests that read them, and tests/test_ci_workflow.py derives it from the
+          # test sources, so the two cannot drift. It runs over $changed, not $relevant:
+          # the prose exclusion is exactly what hid these.
+          reads="$(mktemp)"
+          grep -vE '^(#|$)' infra/ci/server-suite-reads > "$reads"
+          if echo "$changed" | grep -qE -f "$reads"; then
+            server=true
+          fi
+
           if [ -n "$relevant" ]; then
             # Anything outside apps/server counts as client-relevant: the root
             # package.json, lockfile and tsconfig all feed the client build, and
@@ -169,8 +184,10 @@ jobs:
             # CloudFormation templates are read by no build in this repo, so an
             # infra-only PR used to spend ~15 minutes running the JavaScript suite
             # over files it never opens and then report green on a template nothing
-            # had checked. They get their own job below instead.
-            if echo "$relevant" | grep -qvE '^(apps/server/|\.github/|infra/aws/|infra/runner/)'; then
+            # had checked. They get their own job below instead. infra/ci/ is the
+            # advisory gate, which the advisories job runs and the server suite
+            # unit-tests; the client build never opens it either.
+            if echo "$relevant" | grep -qvE '^(apps/server/|\.github/|infra/aws/|infra/runner/|infra/ci/)'; then
               client=true
             fi
             # infra/runner/ provisions the machine the server job runs on, and the
@@ -226,20 +243,19 @@ jobs:
           fi
           ver="$(node --version)"
           echo "node $ver"
-          # node@22 is what infra/runner/setup.sh installs; Node 20 is still accepted
-          # because a runner provisioned before that bump has node@20 first on its
-          # .path, and hard-failing it would wedge every PR on the one machine that
-          # runs them until someone re-ran setup.sh. It is the version on the way out,
-          # not a second supported target: Node 20 left maintenance on 2026-04-30, and
-          # the day brew disables the keg the PATH falls through to whatever Node the
-          # host uses day to day — which is exactly what the wildcard below refuses,
-          # because CI has to build on a version we chose rather than one we inherited.
+          # node@22 is what infra/runner/setup.sh installs and the floor package.json
+          # declares — vitest and the Capacitor CLI in the lock refuse anything older,
+          # so a green run on Node 20 would have been a run on a version the toolchain
+          # itself calls unsupported. It was accepted with a warning while the runners
+          # moved off the node@20 keg; every runner on the host now has node@22 first on
+          # its .path, and the leniency went with it. Anything else is refused: a
+          # disabled keg makes the PATH fall through to whatever Node the host uses day
+          # to day, and CI has to build on a version we chose, not one we inherited.
           case "$ver" in
             v22.*) ;;
-            v20.*) echo "::warning::Node 20 has been end-of-life since 2026-04-30. Move this runner on:"
-                   echo "::warning::brew install node@22 && ./infra/runner/setup.sh unused-token" ;;
-            *) echo "::error::expected Node 22 (or the outgoing Node 20), got $ver."
+            *) echo "::error::expected Node 22, got $ver."
                echo "::error::Check the runner's .path ordering — see infra/runner/setup.sh."
+               echo "::error::A runner still on node@20: brew install node@22 && ./infra/runner/setup.sh unused-token"
                exit 1 ;;
           esac
       - name: Install (workspaces)
@@ -257,20 +273,17 @@ jobs:
       # The eval benches ride the test jobs. This one runs the production pitch
       # detector in a real browser (system Chrome, installed by
       # infra/runner/setup.sh; a playwright chromium cache also works) and fails
-      # on its accuracy floors. Guarded so a PR opened from a branch that
-      # doesn't carry the bench yet still reports — skipped loudly, not
-      # silently. The server-side eval benches need no step here: they are
-      # pytest tests (test_grading_golden.py, test_pitch_accuracy.py, …) and run
-      # in the server job below, which already exports TENTACLE_TEST_PG for the
-      # DB-backed suites (those skip silently when it is unset).
+      # on its accuracy floors. Unconditional: it used to be guarded on the file
+      # existing, for branches cut before the bench landed, and two months on every
+      # section branch carries it — so the only thing the guard could still do was
+      # turn a rename or a deletion of the bench into a green job with no accuracy
+      # floor checked. A missing file is a failure now, which is what it means. The
+      # server-side eval benches need no step here: they are pytest tests
+      # (test_grading_golden.py, test_pitch_accuracy.py, …) and run in the server
+      # job below, which already exports TENTACLE_TEST_PG for the DB-backed suites
+      # (those skip silently when it is unset).
       - name: Pitch bench (in-browser)
-        run: |
-          set -euo pipefail
-          if [ -f apps/app/eval/pitch/run.mjs ]; then
-            node apps/app/eval/pitch/run.mjs
-          else
-            echo "apps/app/eval/pitch/run.mjs is not on this branch yet — skipping the pitch bench."
-          fi
+        run: node apps/app/eval/pitch/run.mjs
       # The mic hooks — usePitch and, through it, useLiveScore — rendered for real in
       # Chromium with a fake microphone and walked through the ways the mic has died on
       # a phone (eval/mic/probe.tsx). This is the coverage the two device-only defects
@@ -405,34 +418,13 @@ jobs:
       # one. Simpler than actions/cache — one host, so there is no cache to
       # upload or restore, just a directory.
       #
-      # Keyed on the hash alone, a venv lived forever. Two things rot in it. The
-      # pins in requirements.txt are exact but their own dependencies still float
-      # inside their parents' ranges, so a months-old venv can be executing a
-      # transitive set no production image has ever contained — the split those
-      # exact pins exist to prevent, reintroduced by the cache. And every branch's
-      # tests import this one interpreter, so a run that writes into it is running
-      # code in every later run on every other branch. Rebuilding on a clock does
-      # not close either — only an isolated runner does, see
-      # docs/self-hosted-runner.md § Trust boundary — but it bounds both to a week
-      # instead of "until someone edits requirements.txt".
-      #
-      # That week is spent in the KEY rather than as an mtime test plus `rm -rf`,
-      # because this host now runs several runners. Deleting in place raced two
-      # ways: the sweep could unlink a venv another job was importing from
-      # mid-suite, and two jobs could rebuild the same path at once. Rolling the
-      # key means a rebuild is always a NEW directory that nobody is reading, and
-      # the retired one is swept only once no live job could still hold it.
-      #
-      # Concurrency, for the same reason:
-      #   - Readiness is a MARKER FILE, not `bin/pytest`. pip drops pytest in
-      #     partway through the install, so a second job testing for the binary
-      #     would find it, call the venv ready, and run the suite against a tree
-      #     still missing numpy — a wall of ImportErrors on a PR that touched
-      #     nothing related. The marker is written only after pip returns 0.
-      #   - The build takes a lock, so the loser waits for the winner instead of
-      #     starting a second install over the top of it.
-      # Reusing a finished venv takes no lock; the marker test is the only cost
-      # on the common path.
+      # The cache rules — a weekly key so nothing is rebuilt in place and a PR's
+      # leavings expire, a marker file for readiness, a build lock whose staleness
+      # is the builder's heartbeat and not its age, a sweep of what no key reaches —
+      # live in infra/ci/venv.sh, shared with the cfn-lint and pip-audit venvs.
+      # They were written here first and copied to the tool venvs by hand without
+      # the lock or the marker, which is how the advisory gate's own interpreter
+      # became a permanent write target; one script, three callers.
       - name: Install deps
         run: |
           set -euo pipefail
@@ -440,62 +432,7 @@ jobs:
           # along so a direct-pin edit without a regenerated lock still forces a fresh
           # build (and the drift test then says which line disagrees).
           HASH="$(cat requirements.txt requirements.lock.txt | shasum -a 256 | cut -c1-12)"
-          VENVS="$HOME/actions-runner/_venvs"
-          WEEK="$(date -u +%GW%V)"
-          VENV="$VENVS/server-$HASH-$WEEK"
-          READY="$VENV/.ready"
-          LOCK="$VENVS/.build-$HASH-$WEEK.lock"
-          mkdir -p "$VENVS"
-
-          if [ -e "$READY" ]; then
-            echo "Reusing venv for requirements $HASH ($WEEK)"
-          else
-            waited=0
-            # mkdir is the atomic test-and-set here; `[ -e ]` then mkdir is not.
-            until mkdir "$LOCK" 2>/dev/null; do
-              # A lock older than any plausible build belongs to a job that died
-              # mid-install (cancelled run, runner restart). Reclaim it rather
-              # than making every later job wait out the full timeout.
-              if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +40 2>/dev/null)" ]; then
-                echo "Build lock for $HASH is >40m old — reclaiming it."
-                rm -rf "$LOCK"
-                continue
-              fi
-              if [ "$waited" -ge 2400 ]; then
-                echo "::error::waited 40m for another job to build venv $HASH."
-                exit 1
-              fi
-              if [ "$((waited % 60))" -eq 0 ]; then
-                echo "Another job is building venv $HASH — waiting (${waited}s)"
-              fi
-              sleep 10
-              waited=$((waited + 10))
-            done
-            trap 'rm -rf "$LOCK"' EXIT
-
-            # Re-test under the lock: the job we queued behind may have just
-            # finished the very build we were about to start.
-            if [ -e "$READY" ]; then
-              echo "Another job built venv $HASH while we waited — reusing it."
-            else
-              echo "Building a fresh venv for requirements $HASH ($WEEK)"
-              rm -rf "$VENV"
-              python3.11 -m venv "$VENV"
-              "$VENV/bin/python" -m pip install --quiet --upgrade pip
-              "$VENV/bin/pip" install --quiet --only-binary=:all: -r requirements.lock.txt
-              # Last, and only on success — this is what makes the venv readable.
-              touch "$READY"
-            fi
-          fi
-
-          # Sweep venvs no key can reach any more. A job is capped at 60 minutes
-          # (timeout-minutes below), so a directory untouched for 8 days cannot be
-          # open in a running job — which is what makes this safe to do while
-          # other runners are mid-suite. Left unswept these accumulate at ~700MB
-          # each; the host disk is the binding constraint on runner count.
-          find "$VENVS" -maxdepth 1 -type d -name 'server-*' -mtime +8 \
-            -exec rm -rf {} + 2>/dev/null || true
-
+          VENV="$(../../infra/ci/venv.sh "server-$HASH" --only-binary=:all: -r requirements.lock.txt)"
           echo "VENV=$VENV" >> "$GITHUB_ENV"
       # Suite is otherwise hermetic (conftest blocks outbound network/API calls);
       # the optional native engines (verovio/resvg, swift_f0, crepe) aren't
@@ -546,19 +483,13 @@ jobs:
           # matters here — infra changes in this repo go through the templates, never
           # through the console, and CI is not allowed near the account.
           #
-          # Same venv arrangement as the server job, for the same reason: checkout wipes
-          # the workspace, this runner is on home broadband, and re-downloading the tool
-          # every run would cost more than the check. Keyed on the pinned version so a
-          # new release of cfn-lint cannot turn an unrelated PR red on its own.
+          # Same venv arrangement as the server job (infra/ci/venv.sh), for the same
+          # reason: checkout wipes the workspace, this runner is on home broadband, and
+          # re-downloading the tool every run would cost more than the check. Keyed on
+          # the pinned version so a new release of cfn-lint cannot turn an unrelated PR
+          # red on its own.
           CFN_LINT_VERSION=1.56.0
-          VENV="$HOME/actions-runner/_venvs/cfn-lint-$CFN_LINT_VERSION"
-          if [ ! -x "$VENV/bin/cfn-lint" ]; then
-            echo "Building a fresh venv for cfn-lint $CFN_LINT_VERSION"
-            rm -rf "$VENV"
-            python3.11 -m venv "$VENV"
-            "$VENV/bin/python" -m pip install --quiet --upgrade pip
-            "$VENV/bin/pip" install --quiet "cfn-lint==$CFN_LINT_VERSION"
-          fi
+          VENV="$(infra/ci/venv.sh "cfn-lint-$CFN_LINT_VERSION" "cfn-lint==$CFN_LINT_VERSION")"
           # Errors only. Errors are the class CloudFormation itself refuses at change-set
           # creation — an undeclared Ref, a property that does not exist on the resource,
           # a malformed intrinsic — so failing on them here just moves the refusal onto
@@ -604,9 +535,16 @@ jobs:
           # empty catalog is what deploy.sh builds without one, and it is the build
           # being checked here, not the library.
           "$(command -v python3.11)" -c "import sys; sys.path.insert(0, '.'); from app.library import catalog; catalog.connect('seed_catalog.db').close()"
-          docker build --platform linux/arm64 --build-arg GIT_SHA="${GITHUB_SHA}" -t tentacle-api:ci .
+          # Tagged per run, not `tentacle-api:ci`: the three runners share one daemon
+          # and a tag is a mutable pointer, so a fixed name let one server PR's `docker
+          # run` read the image another PR had just built — a freeze diff naming a
+          # package the PR never touched, or a mismatch that passed. Removed at the end
+          # so the daemon does not keep one image per run.
+          IMAGE="tentacle-api:ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rmi -f "$IMAGE" >/dev/null 2>&1 || true' EXIT
+          docker build --platform linux/arm64 --build-arg GIT_SHA="${GITHUB_SHA}" -t "$IMAGE" .
           # And the lock is what got installed — the same 89 packages CI's venv tested.
-          docker run --rm --platform linux/arm64 --entrypoint pip tentacle-api:ci freeze \
+          docker run --rm --platform linux/arm64 --entrypoint pip "$IMAGE" freeze \
             | grep -v -E '^(pip|setuptools|wheel)==' | LC_ALL=C sort > "$RUNNER_TEMP/image-freeze.txt"
           grep -v '^#' requirements.lock.txt | grep -v '^$' | LC_ALL=C sort > "$RUNNER_TEMP/lock-sorted.txt"
           if ! diff -u "$RUNNER_TEMP/lock-sorted.txt" "$RUNNER_TEMP/image-freeze.txt"; then
@@ -631,22 +569,24 @@ jobs:
       - name: Advisory gate (npm + pip)
         run: |
           set -euo pipefail
-          export PATH="/opt/homebrew/opt/node@20/bin:$PATH"
-          if ! command -v python3.11 >/dev/null 2>&1; then
-            echo "::error::python3.11 is not on the runner's PATH."
-            exit 1
-          fi
+          # npm comes from the runner's own PATH, the way the client job takes it — not
+          # from a keg named here. This step used to prepend the Node 20 keg's bin, a
+          # formula infra/runner/setup.sh had already replaced and Homebrew will delete;
+          # once the directory is gone such an export is a no-op that falls through to
+          # whatever Node the host uses day to day, silently.
+          for tool in npm python3.11; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              echo "::error::$tool is not on the runner's PATH — see infra/runner/setup.sh."
+              exit 1
+            fi
+          done
           # pip-audit in its own small venv, keyed on its pinned version — same
-          # arrangement as cfn-lint, for the same home-broadband reason.
+          # arrangement as cfn-lint (infra/ci/venv.sh), for the same home-broadband
+          # reason, and with the same lock and readiness marker: this is the
+          # interpreter that decides "no known advisories", so it is the last one that
+          # should be rebuildable under a running job or writable by a PR for ever.
           PIP_AUDIT_VERSION=2.10.1
-          VENV="$HOME/actions-runner/_venvs/pip-audit-$PIP_AUDIT_VERSION"
-          if [ ! -x "$VENV/bin/pip-audit" ]; then
-            echo "Building a fresh venv for pip-audit $PIP_AUDIT_VERSION"
-            rm -rf "$VENV"
-            python3.11 -m venv "$VENV"
-            "$VENV/bin/python" -m pip install --quiet --upgrade pip
-            "$VENV/bin/pip" install --quiet "pip-audit==$PIP_AUDIT_VERSION"
-          fi
+          VENV="$(infra/ci/venv.sh "pip-audit-$PIP_AUDIT_VERSION" "pip-audit==$PIP_AUDIT_VERSION")"
           # npm audit reads package-lock.json; it needs no node_modules and no install.
           PIP_AUDIT="$VENV/bin/pip-audit" infra/ci/audit.sh
 

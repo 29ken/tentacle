@@ -244,9 +244,12 @@ public class AudioSessionPlugin: CAPPlugin, CAPBridgedPlugin {
     ]
 
     /// `.ambient` is silenced by the hardware silent switch and at zero volume, and
-    /// mixes with other audio (a backing track keeps playing). There's no mic on this
-    /// screen, so we don't need `.playAndRecord`. The category is changed in place on
-    /// the already-active session, so the WebView's running AudioContext isn't
+    /// mixes with other audio (a backing track keeps playing). It cannot record: the
+    /// metronome screen holds no mic of its own, and the JS side only asks for this
+    /// outside a Studio session — inside one the loudness monitor is capturing on
+    /// that screen, and `.ambient` laid over its capture would leave it hearing
+    /// silence (metronome/audioSession.ts). The category is changed in place on the
+    /// already-active session, so the WebView's running AudioContext isn't
     /// interrupted — the next click simply obeys the switch.
     @objc func respectSilentSwitch(_ call: CAPPluginCall) {
         do {
@@ -1540,8 +1543,23 @@ public class DocScanPlugin: CAPPlugin, CAPBridgedPlugin, VNDocumentCameraViewCon
                     // whole scan — the remaining pages are still worth delivering.
                 }
             }
+            // `captured` is the count the user actually shot, not the count that made it
+            // to the tmp dir. The two differ exactly when a page was dropped above (a
+            // full disk mid-scan, an image that would not encode), and the JS side can
+            // only tell the user "N of M could not be read" if M comes from here —
+            // counted from the paths, a natively dropped page is indistinguishable from
+            // one that was never scanned, and the gap is found later, on the stand.
             DispatchQueue.main.async {
-                self.finish(["status": paths.isEmpty ? "error" : "done", "pages": paths])
+                if paths.isEmpty {
+                    self.finish([
+                        "status": "error",
+                        "message": "None of the \(scan.pageCount) scanned pages could be saved.",
+                        "pages": paths,
+                        "captured": scan.pageCount,
+                    ])
+                } else {
+                    self.finish(["status": "done", "pages": paths, "captured": scan.pageCount])
+                }
             }
         }
     }
@@ -1656,8 +1674,21 @@ public class AppShieldPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    /// Keeps the picker sheet's dismiss watcher alive while the sheet is up. The
+    /// presentation controller holds its delegate weakly, so without an owner the
+    /// watcher would be gone before the swipe it exists to notice.
+    private var pickerDismissWatcher: ShieldPickerDismissWatcher?
+
     /// Present the system picker. The selection is saved here rather than passed
     /// back, because tokens are meaningless outside this process.
+    ///
+    /// The sheet has two ways out and the call must resolve on both. Done saves the
+    /// selection and dismisses. A swipe-down is an interactive dismiss that reaches
+    /// nothing but the presentation controller's delegate — and a call that never
+    /// resolves leaves the Settings row's buttons disabled until the screen is
+    /// remounted, with no timeout on the JS side able to reach a promise that is
+    /// simply never settled. A swipe-down is a cancel: nothing is saved, and the row
+    /// is told the count it already had.
     @objc func pick(_ call: CAPPluginCall) {
         guard #available(iOS 16.0, *) else {
             call.resolve(["count": 0])
@@ -1670,13 +1701,29 @@ public class AppShieldPlugin: CAPPlugin, CAPBridgedPlugin {
             }
             let model = ShieldSelectionModel(AppShieldPlugin.loadSelection())
             var hosting: UIHostingController<ShieldPickerView>?
+            // One answer per call, whichever exit fires first. The delegate is only
+            // told about interactive dismissals, so Done's programmatic dismiss cannot
+            // reach it — but a guard costs nothing and a double resolve is a
+            // Capacitor warning nobody would connect to this sheet.
+            var answered = false
+            let answer: (FamilyActivitySelection) -> Void = { selection in
+                guard !answered else { return }
+                answered = true
+                self.pickerDismissWatcher = nil
+                call.resolve(["count": AppShieldPlugin.count(of: selection)])
+            }
             let view = ShieldPickerView(model: model) { selection in
                 AppShieldPlugin.saveSelection(selection)
                 hosting?.dismiss(animated: true)
-                call.resolve(["count": AppShieldPlugin.count(of: selection)])
+                answer(selection)
             }
             let controller = UIHostingController(rootView: view)
             hosting = controller
+            let watcher = ShieldPickerDismissWatcher {
+                answer(AppShieldPlugin.loadSelection())
+            }
+            self.pickerDismissWatcher = watcher
+            controller.presentationController?.delegate = watcher
             host.present(controller, animated: true)
         }
     }
@@ -1747,6 +1794,18 @@ public class AppShieldPlugin: CAPPlugin, CAPBridgedPlugin {
         selection.applicationTokens.count
             + selection.categoryTokens.count
             + selection.webDomainTokens.count
+    }
+}
+
+/// Hears the picker sheet being dragged away. `presentationControllerDidDismiss`
+/// fires only for an interactive dismiss — never for the `dismiss(animated:)` the
+/// Done button performs — so this is exactly the exit the Done closure cannot see.
+final class ShieldPickerDismissWatcher: NSObject, UIAdaptivePresentationControllerDelegate {
+    private let onDismiss: () -> Void
+    init(onDismiss: @escaping () -> Void) { self.onDismiss = onDismiss }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        onDismiss()
     }
 }
 

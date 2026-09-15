@@ -140,6 +140,119 @@ def test_pending_deploys_never_states_a_count_the_checkboxes_contradict():
         )
 
 
+def _queue_bullets(doc: str) -> list[str]:
+    """Each `- ` bullet of PENDING_DEPLOYS.md with its continuation lines, at any indent."""
+    bullets: list[str] = []
+    for line in doc.splitlines():
+        if re.match(r"\s*- ", line):
+            bullets.append(line)
+        elif bullets and line.strip():
+            bullets[-1] += "\n" + line
+    return bullets
+
+
+def test_every_tentacle_db_stack_bullet_names_the_public_access_it_applies():
+    """One bullet called the tentacle-db update "output-only; nothing about the database
+    changes" while the same template had grown a PubliclyAccessible parameter defaulting
+    to false — and `aws cloudformation deploy` applies a new parameter's default. Run as
+    written, the "inert" step flipped the instance private and took away the desk psql
+    every other item in the queue is carried out with. As long as the template carries
+    that parameter, a bullet telling someone to deploy it has to name the value."""
+    param = re.search(r"PubliclyAccessible:\s*\n\s*Type: String\s*\n\s*Default: '(\w+)'",
+                      read("infra/aws/db.yaml"))
+    assert param, "db.yaml no longer parameterises PubliclyAccessible — retire this test"
+    bullets = [b for b in _queue_bullets(read("apps/server/PENDING_DEPLOYS.md"))
+               if "STACK `tentacle-db`" in b]
+    assert bullets, "no queue bullet deploys tentacle-db any more — retire this test"
+    for bullet in bullets:
+        assert "PubliclyAccessible=" in bullet, (
+            "a tentacle-db stack bullet does not say what PubliclyAccessible it applies:\n"
+            + bullet
+        )
+        assert "nothing about the database changes" not in bullet.lower()
+
+
+def test_a_log_export_no_template_can_bound_gets_its_retention_from_the_queue():
+    """Both database templates ship the Postgres log to CloudWatch so a guessing run
+    against the master user leaves a trace. RDS creates that group itself, named after a
+    cluster id CloudFormation generates, with no retention — the FATAL lines carrying an
+    attempted user and source address would sit there for ever, the one unbounded log in
+    the account. The template cannot declare the group (an explicit cluster id replaces a
+    live cluster; a group named after the cluster cannot precede it), so the retention is
+    a hand step. As long as a template enables the export without owning the group, the
+    queue bullet that deploys it has to send the deployer to set the retention, and the
+    template has to say where that step lives."""
+    exporting = []
+    for rel in ("infra/aws/db.yaml", "infra/aws/db-analytics.yaml"):
+        template = read(rel)
+        if "EnableCloudwatchLogsExports" not in template:
+            continue
+        if "AWS::Logs::LogGroup" in template:
+            continue
+        exporting.append(rel)
+        assert "put-retention-policy" in template, (
+            f"{rel} enables the Postgres log export and declares no log group, but never "
+            f"says how the group's retention gets set"
+        )
+    assert exporting, "every DB template now owns its log group — retire this test"
+    bullets = [b for b in _queue_bullets(read("apps/server/PENDING_DEPLOYS.md"))
+               if "EnableCloudwatchLogsExports" in b]
+    assert bullets, "no queue bullet deploys the log export any more — retire this test"
+    for bullet in bullets:
+        assert "put-retention-policy" in bullet and "retention-in-days" in bullet, (
+            "a bullet deploys the Postgres log export without the retention step that "
+            "keeps the group from growing for ever:\n" + bullet
+        )
+
+
+def test_a_migration_entry_never_tells_the_deployer_there_is_nothing_to_apply():
+    """The 0014 entry was headed "MIGRATION 0014_provider_objects.sql + IMAGE" and its
+    body said "no migration to apply" — the table is also built by init_db on first
+    connect, so the author saw nothing to do. The file itself says the opposite: boot
+    swallows a failed CREATE into a per-request retry, and a 0014 nobody ran leaves
+    `migrate status` listing it pending at every later deploy, where the next person
+    either re-investigates or stamps it. A bullet that names a migration in its title
+    has to send the deployer to `migrate up`, and may not say there is nothing to run."""
+    bullets = [b for b in _queue_bullets(read("apps/server/PENDING_DEPLOYS.md"))
+               if re.match(r"\s*- \[[ x]\] \*\*[^*]*MIGRATION `\d{4}_", b)]
+    assert bullets, "no queue bullet is headed MIGRATION any more — retire this test"
+    for bullet in bullets:
+        title = bullet.splitlines()[0]
+        assert "no migration to apply" not in bullet.lower(), (
+            f"headed MIGRATION but tells the deployer there is nothing to apply: {title}"
+        )
+        assert re.search(r"\b[Rr]un (it|`?migrate)", bullet), (
+            f"headed MIGRATION but never says to run it: {title}"
+        )
+
+
+def test_pending_deploys_keeps_every_open_item_above_the_shipped_header():
+    """The Shipped header says "nothing to do" and the deployer works top to bottom, so
+    it is where they stop reading. New entries are appended at PR time, and the natural
+    place to append is the end of the file — which is inside Shipped. Twenty dark
+    entries (a consent-authorization gate, the closed open reads, the erasure of the
+    identity provider's record) sat there for a week under a header that called them
+    live. An unticked box has no business below that header, and a ticked one has none
+    under Dark, where "ticked" cannot mean deployed."""
+    doc = read("apps/server/PENDING_DEPLOYS.md")
+    shipped_at = doc.index("### Shipped")
+    end = doc.index("\n## ", shipped_at)
+    shipped = doc[shipped_at:end]
+    stray = re.findall(r"^- \[ \] \*\*(.*?)\*\*", shipped, re.M)
+    assert not stray, (
+        "unticked entries filed under Shipped — move them under Dark: "
+        + "; ".join(stray)
+    )
+
+    dark_at = doc.index("### Dark")
+    dark = doc[dark_at:doc.index("\n### ", dark_at + 1)]
+    ticked = re.findall(r"^- \[x\] \*\*(.*?)\*\*", dark, re.M)
+    for title in ticked:
+        assert "NO DEPLOY NEEDED" in title, (
+            f"a ticked entry under Dark reads as deployed but nothing here can be: {title}"
+        )
+
+
 # ── Native state a fresh clone has to rebuild ─────────────────────────────────
 
 SPM_LOCKFILE = (
@@ -170,20 +283,52 @@ def test_the_paths_claude_md_calls_git_ignored_really_are():
         assert _is_ignored(f"apps/app/{rel}"), f"CLAUDE.md calls {rel} git-ignored; it is not"
 
 
-def test_every_documented_cap_sync_reapplies_the_alternate_icon_settings():
+def test_every_documented_cap_sync_reapplies_what_the_sync_drops():
     """cap sync regenerates project.pbxproj and drops the two build settings that compile
-    the Deep skin's alternate icon in. Missing the re-apply fails silently — the build
-    succeeds and setAlternateIconName just never moves the home-screen icon — so a recipe
-    that omits it is indistinguishable from one that works."""
+    the Deep skin's alternate icon in, and the Resources entry that puts the translated
+    permission prompts in the bundle. Missing either re-apply fails silently — the build
+    succeeds, setAlternateIconName just never moves the home-screen icon, the microphone
+    alert just comes up in English — so a recipe that omits one is indistinguishable from
+    one that works. A recipe that spells the scripts by hand has to spell both; the npm
+    scripts run both. Every tracked Markdown file is read, not a named few: the skill
+    an agent loads to run the app lives under .claude/ and carried the bare recipe for
+    as long as this list was three hand-picked paths."""
     fences = re.compile(r"```(?:bash|sh)?\n(.*?)```", re.S)
-    for rel in ("README.md", "CLAUDE.md", "apps/app/ios/App/ShareExtension/SETUP.md"):
+    recipes = [rel for rel in _tracked() if rel.endswith(".md") and "cap sync ios" in read(rel)]
+    assert {"README.md", "CLAUDE.md", ".claude/skills/ios-run/SKILL.md"} <= set(recipes), recipes
+    for rel in recipes:
         for block in fences.findall(read(rel)):
             if "cap sync ios" not in block:
                 continue
-            assert any(
-                token in block
-                for token in ("ios-alternate-icons", "npm run ios", "npm run sync")
-            ), f"{rel} has a cap-sync recipe that never re-applies the alternate icons:\n{block}"
+            if "npm run ios" in block or "npm run sync" in block:
+                continue
+            for script in ("ios-alternate-icons", "ios-localized-plist"):
+                assert script in block, (
+                    f"{rel} has a cap-sync recipe that never re-applies {script}:\n{block}"
+                )
+    # The same recipe also lives in source comments — the Capacitor config's header, the
+    # Google sign-in setup steps — and in the device-deploy script itself, none of which
+    # a Markdown scan reads. A line that *starts* with `npx cap sync` (after a comment
+    # leader) is a step someone is meant to type, not prose about the sync, and the
+    # file it sits in has to carry the rest of the recipe.
+    step = re.compile(r"^\s*(?:#|\*|//)?\s*npx cap sync\b", re.M)
+    sources = [
+        rel for rel in _tracked()
+        if rel.endswith((".ts", ".tsx", ".mjs", ".sh", ".swift")) and step.search(read(rel))
+    ]
+    assert "apps/app/scripts/deploy-device.sh" in sources, sources
+    for rel in sources:
+        text = read(rel)
+        if "npm run sync" in text or "npm run ios" in text:
+            continue
+        for script in ("ios-alternate-icons", "ios-localized-plist"):
+            assert script in text, f"{rel} has a cap-sync recipe that never re-applies {script}"
+    scripts = read("apps/app/package.json")
+    for name in ("\"sync\":", "\"ios\":"):
+        line = next(l for l in scripts.splitlines() if l.strip().startswith(name))
+        assert "ios-alternate-icons" in line and "ios-localized-plist" in line, (
+            f"package.json's {name} script no longer runs both post-sync patches: {line.strip()}"
+        )
 
 
 def test_the_fresh_clone_docs_point_at_the_per_clone_xcode_targets():
@@ -210,6 +355,153 @@ def test_readme_names_the_server_prerequisites_that_are_not_optional():
     assert 'shutil.which("ffmpeg")' in read("apps/server/app/scoring/audio_pipeline.py")
     assert "ffmpeg" in readme, "README never names ffmpeg, which the decode path requires"
 
+    # Node: the version CI accepts without a warning is the one the README asks for.
+    # It said Node 20 for months after CI began warning on it and setup.sh moved on.
+    node = re.search(r'^NODE_FORMULA="node@(\d+)"', read("infra/runner/setup.sh"), re.M)
+    assert node, "infra/runner/setup.sh no longer pins a node@ formula — update this test"
+    assert f"Node {node.group(1)}" in readme, f"README never asks for Node {node.group(1)}"
+
+    # Postgres: every DB-backed route resolves its DSN through db_pg and waits out the
+    # pool timeout when nothing answers, and the word did not appear in the README.
+    assert "resolve_dsn" in read("apps/server/app/db_pg.py")
+    assert re.search(r"PostgreSQL", readme), "README never names PostgreSQL as a prerequisite"
+    assert "DATABASE_URL" in readme, "README never says where the database URL goes"
+
+
+def _env_table_rows(doc: str) -> list[tuple[str, str]]:
+    """(vars cell, where-set cell) for every row of DEPLOY.md's first environment table
+    — the one headed "Where set", which is the column that makes a claim about the stack."""
+    section = doc.split("## Environment", 1)[1].split("\n## ", 1)[0]
+    rows = []
+    for line in section.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) == 3 and cells[0].startswith("`"):
+            rows.append((cells[0], cells[2]))
+    return rows
+
+
+def test_deploy_md_only_claims_an_ssm_path_the_task_definition_reads():
+    """The table's "Where set" column named an SSM path for the moderation token and the
+    Firebase service account in exactly the form it uses for DATABASE_URL, which the
+    stack does inject. Neither was in ecs.yaml's Secrets. An operator following the
+    Firebase section wrote the key to SSM, rolled the image, and deletion kept logging
+    the identity it left behind — the runbook read as done. A variable reaches the
+    container only through a Secrets entry, so every row that names a path must have one."""
+    ecs = read("infra/aws/ecs.yaml")
+    rows = _env_table_rows(read("apps/server/DEPLOY.md"))
+    assert rows, "DEPLOY.md's environment table moved — update _env_table_rows"
+    claimed = [(v, w) for v, w in rows if "SSM" in w]
+    assert claimed, "no row claims an SSM path any more — update this test"
+    for vars_cell, where in claimed:
+        for path in re.findall(r"`(/tentacle/[a-z0-9-]+)`", where):
+            assert f"parameter{path}'" in ecs or f"Default: {path}" in ecs, (
+                f"DEPLOY.md says a variable is set from SSM {path}, but ecs.yaml never "
+                f"reads that parameter — mark the row 'not wired' or add the Secrets entry "
+                f"and the ARN to read-tentacle-secrets"
+            )
+        for var in re.findall(r"`([A-Z][A-Z0-9_]+)`", vars_cell):
+            assert f"- Name: {var}\n" in ecs, (
+                f"DEPLOY.md's environment table says {var} is injected from SSM, but the "
+                f"task definition in ecs.yaml has no `Name: {var}` entry — the container "
+                f"never sees it, however carefully the parameter was written"
+            )
+
+
+_ENV_NAME = r"(?:TENTACLE_[A-Z0-9_]+|[A-Z]+_API_KEY|DATABASE_URL|AWS_REGION)"
+
+
+def _env_reads() -> dict[str, str | None]:
+    """Every environment variable app/ reads, with its literal default when the read
+    spells one — ``os.environ.get("NAME", "8")`` gives ``"8"``, a computed default such
+    as ``str(64 << 20)`` gives None, so does a bare read. Derived from the source rather
+    than from a list here, because a list here would be the same claim DEPLOY.md makes
+    and drift the same way."""
+    reads: dict[str, str | None] = {}
+    for src in sorted((ROOT / "apps/server/app").rglob("*.py")):
+        if "test" in src.name:
+            continue
+        text = src.read_text(encoding="utf-8")
+        for name in re.findall(rf'"({_ENV_NAME})"', text):
+            reads.setdefault(name, None)
+        for name, default in re.findall(
+            rf'os\.environ\.get\(\s*"({_ENV_NAME})",\s*"([^"]+)"\s*\)', text
+        ):
+            reads[name] = default
+    return reads
+
+
+def _tuning_table_defaults(doc: str) -> dict[str, str]:
+    """Variable → the Default cell of its row in DEPLOY.md's second environment table.
+    A row may name several variables (``A / B``) and give their defaults in the same
+    order (``20 / 3600``); the cell is kept whole and the test asks whether the literal
+    appears in it, which is the honest check for a cell like ``2 GB``."""
+    section = doc.split("### Everything else the server reads", 1)[1].split("\n## ", 1)[0]
+    out: dict[str, str] = {}
+    for line in section.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) == 3 and cells[0].startswith("`"):
+            for var in re.findall(r"`([A-Z][A-Z0-9_]+)`", cells[0]):
+                out[var] = cells[2]
+    return out
+
+
+def test_deploy_md_names_every_variable_the_server_reads_with_the_default_the_code_has():
+    """The environment section calls itself what a deployment must decide plus every knob
+    the server reads. It was neither: the SMTP relay without which a classic sign-up can
+    never finish, the Lessons and feed cost gates, the Claude key and the analysis pool
+    size were absent, and three defaults were wrong — sign-in lockout at 10 where the
+    code says 8, sign-ups at 10 where the code says 20, and a pitch engine offered as
+    `crepe`/pYIN two dropped engines after the code mapped every unknown value to YIN. An
+    operator standing up a second environment from this page, its stated purpose, got
+    sign-ups that never completed and a detector setting that silently did nothing.
+    Every name app/ reads must appear in full — no `_SUFFIX` shorthand, which is what let
+    a row look complete while naming nothing greppable — and where the read spells a
+    literal default, the tuning table's Default cell must carry that literal."""
+    doc = read("apps/server/DEPLOY.md")
+    reads = _env_reads()
+    assert len(reads) > 80, "the env-read scan found too few names — its regex broke"
+    # Folder-backed library sources are read through one templated name.
+    documented = set(re.findall(r"`([A-Z][A-Z0-9_]+)`", doc))
+    missing = sorted(
+        name for name in reads
+        if name not in documented and not name.startswith("TENTACLE_LIB_")
+    )
+    assert not missing, (
+        f"app/ reads {missing} but DEPLOY.md never names them — add a row to the "
+        f"must-decide table if a deployment has to choose, else to the tuning table"
+    )
+    defaults = _tuning_table_defaults(doc)
+    wrong = []
+    for name, default in reads.items():
+        if not default or name not in defaults:
+            continue
+        cell = defaults[name]
+        if not re.search(rf"(?<![0-9A-Za-z.]){re.escape(default)}(?![0-9A-Za-z.])", cell):
+            wrong.append(f"{name}: code default {default!r}, DEPLOY.md says {cell!r}")
+    assert not wrong, "\n".join(wrong)
+
+
+def test_the_cut_over_runbook_never_puts_the_app_password_in_statement_text():
+    """Step 2 used to be `CREATE ROLE tentacle_app LOGIN PASSWORD '$APP_PW'`. Postgres
+    logs the full text of any statement that errors, db.yaml exports that log to
+    CloudWatch with no retention, and a bare CREATE ROLE errors on its second run —
+    which the runbook's "every step is reversible" framing invites. The password the
+    whole exercise exists to protect was one retry away from a log group. The role is
+    created guarded and given a SCRAM verifier instead; a verifier in a log is not a
+    password. The block also mixes two working directories unless every path is
+    root-relative, and the ecs update is rejected until the stack has been told the
+    parameters it never had."""
+    doc = read("apps/server/DEPLOY.md")
+    block = doc.split("### Restricted database role", 1)[1].split("\n## ", 1)[0]
+    assert not re.search(r"PASSWORD\s+'\$", block), "a shell variable is spliced into PASSWORD"
+    assert not re.search(r"CREATE ROLE \w+ LOGIN PASSWORD", block)
+    assert "scram-sha-256" in block and "pg_roles" in block
+    assert "-f apps/server/ops/app_role.sql" in block, "the psql path must be root-relative"
+    assert not re.search(r"-f ops/app_role\.sql", block)
+    step4 = block.split("# 4.", 1)[1].split("# 5.", 1)[0]
+    for param in ("DatabaseUrlParameter=", "DbStackName=", "AnalyticsDbSecurityGroupId="):
+        assert param in step4, f"step 4 must name {param}"
+
 
 # ── Credential material ───────────────────────────────────────────────────────
 
@@ -221,9 +513,22 @@ CREDENTIAL_SHAPES = (
     "apps/server/AuthKey_ABC1234567.p8",
     "apps/server/tentacle-fb1c4-firebase-adminsdk-x1y2z.json",
     "apps/server/my-service-account.json",
+    # The same key generated from the Google Cloud IAM console instead — where the
+    # runbook sends you to grant the role — downloads as `<project-id>-<12 hex>.json`.
+    "apps/server/tentacle-fb1c4-0123456789ab.json",
+    "apps/server/service_account.json",
+    "apps/server/serviceAccount.json",
+    "apps/server/credentials.json",
+    "apps/server/tunnel-credentials.json",
     "apps/server/apns.pem",
     "apps/server/apns.key",
     "apps/server/.env.prod",
+    # The name Vite teaches two directories over (apps/app/.env.production is tracked
+    # public config); an unanchored negation for that file re-admitted this one.
+    "apps/server/.env.production",
+    "infra/.env.production",
+    "apps/server/.envrc",
+    "apps/app/.envrc",
     "apps/app/dev.mobileprovision",
     "release.keystore",
     "release.jks",
@@ -261,7 +566,19 @@ def test_the_image_build_context_refuses_the_same_shapes():
     those semantics over real paths; this list is the shapes that must be in there.
     """
     patterns = {line.strip() for line in read("apps/server/.dockerignore").splitlines()}
-    for pattern in ("*.pem", "*.p8", "*.key", "AuthKey_*", "*-adminsdk-*.json", ".env.*"):
+    for pattern in (
+        "*.pem",
+        "*.p8",
+        "*.key",
+        "AuthKey_*",
+        "*-adminsdk-*.json",
+        "*service_account*.json",
+        "*serviceAccount*.json",
+        "credentials.json",
+        "*-credentials.json",
+        ".env.*",
+        ".envrc",
+    ):
         assert f"**/{pattern}" in patterns, f".dockerignore does not exclude **/{pattern}"
 
 
@@ -274,6 +591,57 @@ COMPARE_CLAIM = re.compile(
     r"|pro-recording\s+\*{0,2}compare)"
 )
 REMOVAL_MARKER = re.compile(r"(?i)\b(parked|removed|gone)\b")
+
+
+def test_architecture_describes_the_pitch_engine_and_analysis_bound_that_exist():
+    """ARCHITECTURE.md calls itself the source of truth "as it is today", and two of its
+    claims outlived the code: it named `pitchfinder` — the GPL dependency the client
+    replaced with its own YIN — as the octave veto, so a licence review done from the
+    doc lists a copyleft component the binary does not contain; and it said /analyze
+    concurrency is a semaphore sized to `cpu_count//2`, when main.py runs those routes
+    on a dedicated pool sized by _analysis_workers() from TENTACLE_ANALYZE_WORKERS or
+    the cgroup quota, deliberately not the host core count. Both are derived from the
+    tree: the doc may name pitchfinder only while the lockfile carries it, and must name
+    the env var while main.py reads it."""
+    doc = read("docs/ARCHITECTURE.md")
+    lock = read("package-lock.json")
+    if '"node_modules/pitchfinder"' not in lock:
+        assert "pitchfinder" not in doc, (
+            "ARCHITECTURE.md names pitchfinder, which is no longer in the lockfile"
+        )
+    main_py = read("apps/server/app/main.py")
+    if "TENTACLE_ANALYZE_WORKERS" in main_py:
+        assert "TENTACLE_ANALYZE_WORKERS" in doc, (
+            "main.py sizes the analysis pool from TENTACLE_ANALYZE_WORKERS; ARCHITECTURE.md "
+            "does not say so"
+        )
+        assert not re.search(r"semaphore sized to `cpu_count", doc), (
+            "ARCHITECTURE.md still describes the cpu_count//2 semaphore main.py replaced"
+        )
+
+
+def test_the_runner_doc_inventories_every_ci_job():
+    """docs/self-hosted-runner.md said "Five jobs" and told whoever reverts to
+    GitHub-hosted runners to swap `runs-on` "in all five" — two jobs after the
+    workflow grew `image` and `advisories`. A reverter following it leaves two jobs
+    pointed at a self-hosted label that no longer exists, so they queue forever and
+    `ci` never reports. The count and the list are derived from the workflow."""
+    import yaml
+
+    jobs = list(yaml.safe_load(read(".github/workflows/ci.yml"))["jobs"])
+    doc = read("docs/self-hosted-runner.md")
+    words = {2: "Two", 3: "Three", 4: "Four", 5: "Five", 6: "Six", 7: "Seven", 8: "Eight",
+             9: "Nine", 10: "Ten"}
+    n = len(jobs)
+    assert f"{words[n]} jobs (`.github/workflows/ci.yml`)" in doc, (
+        f"ci.yml has {n} jobs; the doc's inventory heading says otherwise"
+    )
+    assert f"in all {words[n].lower()} jobs" in doc, (
+        f"the GitHub-hosted revert must name all {n} jobs"
+    )
+    section = doc[doc.index(f"{words[n]} jobs"):doc.index("\n## ", doc.index(f"{words[n]} jobs"))]
+    for job in jobs:
+        assert f"**`{job}`**" in section, f"job {job!r} is missing from the inventory"
 
 
 def test_no_document_presents_compare_as_something_that_ships():

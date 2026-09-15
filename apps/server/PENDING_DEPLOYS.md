@@ -58,6 +58,21 @@ The live image also holds whatever that build's working tree carried on top, and
 only record of what that was is the list `deploy.sh` printed — so whoever deploys dirty
 writes it into the entry they tick off here.
 
+If `git log` answers **`fatal: bad revision`** for a sha that is not `unknown`, the
+commit exists on no branch of github.com/29ken/tentacle: the image was built from a
+clone whose `origin` was a fork or a local mirror (that is how `ddc7b4d6-dirty` came to
+be live on 2026-09-13 — a merge made locally that GitHub never saw). Nothing in this
+file can be derived from such a sha; treat **every** unticked entry below as dark, and
+rebuild from a clone of the canonical repository:
+
+```bash
+git remote get-url origin          # must be github.com/29ken/tentacle
+git switch main && git pull --ff-only
+cd apps/server && ./deploy.sh      # refuses any other origin, or one it cannot fetch
+```
+
+Then re-derive the Queue heading against the new sha and tick what it carries.
+
 ## Queue (re-derived 2026-09-05 against live sha `000fa470`)
 
 `GET /v1/health` reports `000fa470`, and every line below was checked against it
@@ -129,12 +144,182 @@ it can actually decide:
       account reclaimable. The migration also backfills the stamp onto every existing
       row that owns or joined a class, posted, mirrored practice, holds a repertoire
       entry, a studio, a push token, a follow, a run or a session — the accounts that
-      signed out before the stamp existed. **Verify:** `python -m app.migrate status`
+      signed out before the stamp existed. Run `migrate up` (`python -m app.migrate up`) on the
+      community DB before or with the roll. **Verify:** `python -m app.migrate status`
       lists 0016 as `[x]`; `SELECT COUNT(*) FROM users u WHERE first_login_at IS NULL
       AND EXISTS (SELECT 1 FROM classrooms c WHERE c.owner_id = u.id)` → 0; and
       `GET /v1/health` reports a `sha` at or after this commit.
       account reclaimable. **Verify:** `python -m app.migrate status` lists 0016 as
       `[x]`, and `GET /v1/health` reports a `sha` at or after this commit.
+- [x] **The cap-sync recipes in source comments run the two post-sync patches — NO
+      DEPLOY NEEDED.** Docs/tooling: `capacitor.config.ts`'s header and the Google
+      sign-in setup steps still said a bare `npx cap sync`, which drops the alternate
+      icon and the translated permission prompts and builds anyway; the docs test now
+      reads source-comment recipes as well as Markdown, and the recipe files it reads
+      (the ios-run skill, GOOGLE_SIGNIN.md, deploy-device.sh) route a PR to the server
+      job. **Verify:** nothing to run.
+- [x] **The npm advisory gate says when npm wrote no report, and keeps npm's own line —
+      NO DEPLOY NEEDED.** CI plumbing, the npm half of the pip change below: `audit.sh`
+      sent npm's stderr to /dev/null and `npm_audit_gate.py` opened the report with a
+      bare `json.load`, so a registry outage was a traceback with the reason discarded.
+      **Verify:** nothing to run.
+- [x] **The pip advisory gate names the dependency it could not audit — NO DEPLOY
+      NEEDED.** CI plumbing: `--strict` made pip-audit exit before writing its report
+      and the script hid its stderr, so a skipped package or an OSV outage reached the
+      log as "no readable report" and nothing else. pip-audit now runs without
+      `--strict`, its stderr stays in the job log, and `pip_audit_gate.py` fails on the
+      skip by name. **Verify:** nothing to run.
+- [x] **`deploy.sh` survives a `/v1/health` that cannot be reached — TOOLING, no image,
+      stack or migration (branch `infra`).** The live-sha capture ran under `set -eo
+      pipefail` with nothing catching a curl timeout, so a task that held `/v1/health`
+      past 8 s exited the script silently — after `docker push :latest` on a deploy, and
+      after `:latest` was re-pointed on a `--rollback`, the wedged-task case the rollback
+      is for. It now logs `live before this roll: sha unknown` and rolls. **Verify:**
+      `bash -n apps/server/deploy.sh`; the next `./deploy.sh` output.
+- [x] **DEPLOY.md's environment tables name every variable the server reads, with the
+      defaults the code has — NO DEPLOY NEEDED.** Prose: the SMTP relay (without which a
+      classic sign-up never completes), the Lessons and feed cost gates, `ANTHROPIC_API_KEY`
+      and `TENTACLE_ANALYZE_WORKERS` were absent from the must-decide table; the sign-in
+      and sign-up brakes and `TENTACLE_PITCH_ENGINE` carried defaults the code does not
+      have. `tests/test_docs.py` now derives the names and literal defaults from `app/`.
+      **Verify:** nothing to run.
+- [x] **Advisory ignores carry an `until` date and pip gets stale detection — NO DEPLOY
+      NEEDED.** CI plumbing: `infra/ci/audit-ignore.json` entries are `{reason, until}`
+      and the gate fails once the date has passed; pip-audit now runs without
+      `--ignore-vuln` and `infra/ci/pip_audit_gate.py` applies the list, so an id left
+      behind after a bump is reported the way the npm side already did; an ignored npm
+      advisory that grows a fix is warned about. Both maps are empty, so nothing moves
+      today. **Verify:** nothing to run.
+- [x] **Runner doc inventories all seven CI jobs and records the fork-PR setting — NO
+      DEPLOY NEEDED.** Prose: `image` and `advisories` were missing from the job list
+      and from the GitHub-hosted revert recipe; the private-repo fork-PR control is
+      named correctly and its value recorded as read on 2026-09-14; and the doc now says
+      the `ci` check is advisory on the Free plan. `tests/test_docs.py` derives the
+      inventory from `ci.yml`. **Verify:** nothing to run.
+- [ ] **IMAGE: the Dockerfile installs the lock with `--no-deps` and runs `pip check`;
+      regenerate the lock with Docker first (branch `infra`).** The committed
+      `requirements.lock.txt` was resolved in a macOS venv (its header says so) and
+      has never been installed on Linux — the image job that would prove it is held
+      until colima. The install used to let pip quietly fill any Linux-only gap with
+      an unpinned resolve; now a gap is a named `pip check` failure that stops the
+      build before anything is pushed. On a machine with Docker, before the next
+      `./deploy.sh`: `cd apps/server && ./scripts/lock_requirements.sh` (the docker
+      branch — the header will read `python:3.11-slim linux/arm64`), commit the lock
+      if it moved. The provenance line now hashes the pins only, so a comment edit to
+      requirements.txt no longer demands a re-resolve; Dependabot pip PRs must have the
+      script run on them before merge. **Verify:** `head -3 apps/server/requirements.lock.txt`
+      names linux/arm64; the deploy's `docker build` log shows `No broken requirements found`.
+- [ ] **STACK `tentacle-ecs`: the api health check's `StartPeriod` is 240 s, not 30
+      (branch `infra`).** Rides on the 2026-09-07 ecs update below — same template,
+      one more field. uvicorn opens no port until the lifespan has run two synchronous
+      job reconciles, each of which can wait out the 90 s pool timeout on a paused or
+      unreachable Aurora, so at 30 s the check killed a task that was about to serve,
+      and the circuit breaker would have rolled back every deploy and Spot replacement
+      with nothing in the app log saying why. **Verify:** `aws ecs describe-task-definition
+      --task-definition tentacle-api --query 'taskDefinition.containerDefinitions[0].healthCheck.startPeriod'`
+      → `240`.
+- [x] **`db_pg._translate`'s comment states the invariant the code relies on — NO
+      DEPLOY NEEDED.** Comment only: it used to claim no literal `%` reaches the
+      translator, which invited dropping the `%%` doubling; the student store's
+      diagnostic-probe LIKE is exactly that literal. `tests/test_db_pg_translate.py`
+      pins it. **Verify:** nothing to run.
+- [x] **Queue entry for 0014 says to run it — NO DEPLOY NEEDED.** The provider-ledger
+      entry below no longer says "no migration to apply"; `tests/test_docs.py` holds
+      every MIGRATION-headed bullet to that. **Verify:** nothing to run.
+- [x] **`esbuild` is a declared devDependency of the app — NO DEPLOY NEEDED.** Client
+      tooling: the benches bundled with a transitive of Vite; `tests/test_ci_workflow.py`
+      now holds every bare import under `eval/` and `scripts/` to a package.json.
+      **Verify:** nothing to run.
+- [x] **`run.sh`'s Aurora guard checks all five store variables; the docs stop saying
+      "three stores" — NO DEPLOY NEEDED.** Dev tooling and prose: the refuse-to-bind
+      check only looked at `DATABASE_URL` and the first three overrides, so a `.env`
+      that reached production only through `TENTACLE_LESSONS_DB` or
+      `TENTACLE_LIBRARY_USER_DB` bound the network unchallenged. DEPLOY.md, the
+      Dockerfile and `.env.example` now list all five. **Verify:** nothing to run.
+- [x] **README prerequisites name Node 22 and a local PostgreSQL — NO DEPLOY NEEDED.**
+      Prose plus its guard test in `tests/test_docs.py`. **Verify:** nothing to run.
+- [x] **Node floor `>=22.12` in package.json; the advisories job stops naming the node@20
+      keg — NO DEPLOY NEEDED.** Client tooling and CI plumbing only: vitest 5 and the
+      Capacitor CLI declare Node 22 floors, so the promised floor now matches, and the
+      advisory gate takes npm from the runner's PATH like the client job. The client
+      job's Node 20 tolerance is unchanged. **Verify:** nothing to run.
+- [x] **CI's image tag and npm-audit report are per run — NO DEPLOY NEEDED.** Plumbing
+      for the shared runner host: the image job tags `tentacle-api:ci-<run>` (removed
+      afterwards) instead of one mutable name on the shared daemon, and `audit.sh`
+      writes its report with `mktemp` under `$RUNNER_TEMP` instead of a fixed name in
+      the one `$TMPDIR` every runner shares. **Verify:** nothing to run.
+- [x] **One script builds every CI venv (`infra/ci/venv.sh`) — NO DEPLOY NEEDED.** CI
+      plumbing: the server venv's lock, readiness marker and weekly key now also cover
+      the cfn-lint and pip-audit venvs, and a build lock is stale when its builder
+      stops heartbeating rather than at 40 minutes of age (inside the 60 a slow
+      rebuild is allowed). The old un-keyed `cfn-lint-*`/`pip-audit-*` directories are
+      swept once they are 8 days old. **Verify:** nothing to run.
+- [x] **The pitch bench runs unconditionally in the client job — NO DEPLOY NEEDED.** CI
+      plumbing: the `-f` guard that skipped the bench on branches cut before it landed
+      had nothing left to guard and would have turned a deleted or moved bench into a
+      green job. **Verify:** nothing to run.
+- [x] **`deploy.sh` ends with one database-backed request — TOOLING, no image, stack or
+      migration (branch `infra`).** The sha match proved the roll took, not that the
+      build works: `/v1/health` is DB-free, so a task with a stale DSN reported the new
+      sha and the deploy said done while every database route 500'd. After the sha
+      match the script now POSTs a bogus login (`/v1/community/login`) and fails the
+      deploy on anything but a 2xx/3xx/4xx, naming the rollback command. Costs one
+      Aurora wake per deploy. **Verify:** the next `./deploy.sh` logs `the task
+      reaches Postgres`.
+- [x] **`./deploy.sh --rollback <sha>` — TOOLING, no image, stack or migration (branch
+      `infra`).** The sha tag every deploy pushes finally has a consumer: the rollback
+      re-points `:latest` at that sha's manifest in ECR and rolls the service, and the
+      failure text of a roll that did not take now prints that exact command with the
+      sha that was live. `ecs.yaml` only gains a comment. **Verify:** `bash -n
+      apps/server/deploy.sh`; the section is DEPLOY.md → "Rolling back".
+- [x] **Cut-over runbook: the app password no longer goes into SQL text, step 2 is
+      re-runnable, and step 4 names the parameters the stack has never had — NO DEPLOY
+      NEEDED, but read it before doing the cut-over.** `CREATE ROLE … PASSWORD '$APP_PW'`
+      errored on a second run and Postgres logs an erroring statement in full into the
+      CloudWatch export; the role is now created guarded and given a SCRAM verifier.
+      The block is run from the repo root, and step 4 passes `DbStackName` and
+      `AnalyticsDbSecurityGroupId` as the 2026-09-07 ecs entry below already requires.
+      **Verify:** nothing to run.
+- [x] **`app.migrate` runs its DDL as `tentacle_app` once that role exists — NO DEPLOY
+      NEEDED, but it changes the cut-over's ordering rule.** A migration run as the
+      master after the restricted-role cut-over used to leave a master-owned table the
+      app could query but not index (its boot `CREATE INDEX IF NOT EXISTS` is
+      owner-checked), and 0015's recreated `event_firsts` a view it could not REFRESH.
+      The runner now `SET ROLE`s to the app role when it exists, so 0014/0015 and the
+      cut-over may land in either order — provided `migrate up` is run from a checkout
+      at or past this commit, not by pasting the SQL into psql. **Verify:** after any
+      post-cut-over `migrate up`, `psql "$MASTER_DSN" -Atc "select relname,
+      pg_get_userbyid(relowner) from pg_class where relname in ('event_firsts',
+      'provider_objects')"` shows `tentacle_app` for both.
+- [x] **DEPLOY.md no longer says the moderation token, the Firebase service account or
+      the APNs key are wired from SSM — NO DEPLOY NEEDED, but it changes what you do
+      when you set one.** None of the three has a `Secrets:` entry in `ecs.yaml`; the
+      runbook now says so and spells out the wiring (Secrets entry + ARN in
+      `read-tentacle-secrets` + stack update + roll). Writing the parameter alone still
+      changes nothing. **Verify:** `grep -c 'Name: TENTACLE_MODERATION_TOKEN'
+      infra/aws/ecs.yaml` is 0 until someone wires it.
+- [x] **Credential ignore rules cover `.env.production`, the GCP-console key name,
+      `credentials.json` and `.envrc` — NO DEPLOY NEEDED, but `.dockerignore` moves.**
+      The root `.gitignore`'s `!.env.production` was unanchored and re-admitted
+      `apps/server/.env.production`; it is now `!/apps/app/.env.production` only, and
+      the same new shapes are in `apps/server/.dockerignore` so the next image cannot
+      bake one either. Nothing in the running code. **Verify:** `git check-ignore -v
+      apps/server/.env.production` names `.gitignore:30`.
+- [x] **Change filter routes the files the server suite reads to the server job — NO
+      DEPLOY NEEDED.** CI plumbing only: `.github/workflows/ci.yml` now consults
+      `infra/ci/server-suite-reads` (runbooks, `.gitignore`, `dependabot.yml`, the npm
+      lockfile the licence gate reads, `infra/ci/`) so a PR that changes only one of
+      them runs the tests that assert on it instead of merging green and failing the
+      next server PR. Tests in `apps/server/tests/test_ci_workflow.py`; nothing in the
+      API image. **Verify:** nothing to run.
+- [ ] **deploy.sh refuses a non-canonical or unreachable origin, and names the sha it
+      replaces — TOOLING, no image, stack or migration (branch `infra`).** The ancestry
+      check used to skip itself when `origin/main` did not resolve, which is how an
+      off-GitHub commit reached production; a failed fetch, a fork named origin, or an
+      unresolvable `origin/main` is now FATAL (`TENTACLE_DEPLOY_ANY_COMMIT=1` downgrades
+      it), and the sha live before the roll is printed before `update-service` and in the
+      failure text. **Verify:** `cd apps/server && git remote get-url origin` prints the
+      canonical repo, and the next `./deploy.sh` logs `live before this roll: sha …`.
 - [ ] **Summariser legs bounded and fallback-safe — IMAGE (branch `studio`).** The Gemini
       client now carries a 600 s HTTP timeout (google-genai's default is none, so a
       stalled request pinned a worker thread and a concurrency slot until restart); the
@@ -301,8 +486,12 @@ it can actually decide:
       table in the lessons DB before it is used and struck only when its DELETE is
       confirmed; `reclaim_orphans()` at boot and every `jobs.create()` sweep whatever is
       left. Closes the one gap in "deleted after processing": a Spot reclaim mid-poll
-      used to leave a copy nothing could ever name. The table is created by
-      `lessons/db.init_db` on first connect — no migration to apply. **Verify:** after
+      used to leave a copy nothing could ever name. Run `migrate up`: 0014 is IF NOT
+      EXISTS and matches what `lessons/db.init_db` builds on first connect, so boot
+      alone would produce the table — but boot swallows a failure into a per-request
+      retry, and a skipped 0014 leaves `migrate status` listing it pending forever, the
+      exact "stamp reads green for DDL that never ran" trap the runner refuses to paper
+      over. **Verify:** after
       the roll, `SELECT count(*) FROM provider_objects` on the lessons DB exists and is
       0 (or drains to 0 on the next lesson); a `retracted N recording/transcript
       object(s)` warning in the task log on first boot is the sweep finding leftovers
@@ -445,8 +634,24 @@ it can actually decide:
         parameters, and `GET /v1/health` still 200 once the service takes the revision.
       - **STACK `tentacle-db`:** exports its security-group id as
         `tentacle-db-DbSecurityGroupId`. Deploy this BEFORE any ecs deploy that leaves
-        `DbSecurityGroupId` empty. Output-only; nothing about the database changes.
-        **Verify:** `aws cloudformation list-exports` includes that name.
+        `DbSecurityGroupId` empty. The export itself is output-only — but the same
+        template file also carries the `PubliclyAccessible` parameter (the
+        "needs a decision first" item below), whose default is **false**, and a
+        deploy with no override applies a new parameter's default. So this update is
+        NOT inert: run as written it flips the instance private and takes away the desk
+        `psql` that the migrations, the role cut-over and every verify probe in this
+        file rely on. Decide that item first, then deploy the two together, naming the
+        value either way:
+
+        ```bash
+        aws cloudformation deploy --template-file infra/aws/db.yaml --stack-name tentacle-db \
+          --parameter-overrides PubliclyAccessible=true    # or false, once a bastion/SSM path exists
+        ```
+
+        If desk access is going away, run the migrations (0009–0015) and the role
+        cut-over before this deploy, not after. **Verify:** `aws cloudformation
+        list-exports` includes that name, and `aws rds describe-db-instances` shows the
+        `PubliclyAccessible` you chose.
       - **STACK `tentacle-ecr`:** the lifecycle rule kept the last 2 images, which
         expired the commit-sha tag `deploy.sh` pushes after two further deploys —
         leaving the rollback it exists for good for about a day. Two rules now: untagged
@@ -536,8 +741,22 @@ it can actually decide:
         committed in the repo, so an ISP lease renewal hands a stranger a path to the
         production database. Deploy with `PubliclyAccessible=true` if desk access
         must continue for now; otherwise reach it via a bastion or SSM port-forward.
+        This is the same template as the `tentacle-db` export item above — one deploy
+        does both, so the choice has to be made before that one is run.
+        The log export creates its own group with **no retention** — RDS names it after
+        a generated cluster id, so the template cannot declare it (the comment on
+        `EnableCloudwatchLogsExports` says why). Once each stack update has run, set
+        the retention by hand, per cluster:
+
+        ```bash
+        aws rds describe-db-clusters --query 'DBClusters[].DBClusterIdentifier'   # the <id>s
+        aws logs put-retention-policy --log-group-name /aws/rds/cluster/<id>/postgresql --retention-in-days 90
+        ```
+
         **Verify:** `aws rds describe-db-instances` shows `PubliclyAccessible: false`,
-        and the API still answers `/v1/health`.
+        the API still answers `/v1/health`, and `aws logs describe-log-groups
+        --log-group-name-prefix /aws/rds/cluster/` shows `retentionInDays: 90` on both
+        groups.
 
 `git log --oneline 000fa470..origin/main -- apps/server infra/aws` is the source
 of truth. Discount the commits that ship nothing which *runs* — `37579e8d` (rhythm
@@ -1219,90 +1438,6 @@ ships the top of the list and leaves the rest dark. The checkboxes are the count
         **Verify:** nothing on the current catalog; if a folk/Humdrum source is ever
         ingested, its `/musicxml` body starts `<?xml` and contains `score-partwise`.
 
-### Can't tell from git — confirm, don't guess
-
-Stacks, migrations and task config leave no trace in the image's commit history.
-Each commit named here *is* an ancestor of `000fa470`, which only means the code
-that reads the resource shipped — not that the resource was ever created. The
-`aws` calls are read-only `describe`/`head` inspections; stacks are named
-`tentacle-*` (`aws cloudformation describe-stacks --query 'Stacks[].StackName'`
-lists them).
-
-- [ ] **CFN `storage.yaml` — private user-scans bucket** (`4d9f7815`, PR #764).
-      Creates `jointentacle-user-scans` (private, API-only — deliberately NOT on
-      the CDN). It was meant to land before the image roll, and that image is now
-      live — so if the bucket was never created, scan sync has been failing into a
-      missing bucket ever since.
-      *Confirm:* `aws s3api head-bucket --bucket jointentacle-user-scans` — exit 0
-      means it exists, 404 means this stack update never ran.
-- [ ] **CFN `ecs.yaml` — scans-bucket wiring + `LessonsAllowlist` / `LessonsEnabled`**
-      (`4d9f7815`, `70a57930`, + the `LessonsEnabled` param). Ken decided Lessons
-      goes on for **everyone**, not just an allowlist, so deploy with
-      `LessonsEnabled=1` and leave `LessonsAllowlist` empty — the global switch makes
-      the allowlist irrelevant. Then roll the service; env injects at task start, so
-      the stack update on its own changes nothing.
-      **Spend:** every run calls two PAID providers (transcription + AI summary), and
-      `TENTACLE_LESSON_DAILY_MAX` (12/day) + `TENTACLE_LESSON_MONTHLY_MINUTES`
-      (600/month) are enforced **per account** — nothing caps the total bill, so cost
-      now scales with the number of active accounts. Roll back by redeploying with
-      `LessonsEnabled=''` and rolling the service again.
-      *Confirm:* `GET /v1/lessons/enabled` returns `{"enabled":true}` for any signed-in
-      account (that reads the running task's env, so it settles it), and the Lessons
-      tile appears in Studio.
-- [ ] **DB migrations `0006_user_shelf.sql` + `0007_user_scan_files.sql`** —
-      `migrate status`, then `up` (advisory lock makes it safe alongside a roll).
-      *Confirm:* `DATABASE_URL=<prod, from SSM /tentacle/database-url> python -m app.migrate status`
-      lists them as applied. The image that needs them is live, so if they are still
-      pending, the shelf and scan endpoints are querying tables that don't exist.
-- [ ] **Migration file renamed: `0002_user_scores_dedup.sql` → `0008_`** (two
-      branches had both taken `0002`; the runner keys on the full stem, so the
-      number never collided — this just makes the numbering honest). If the DB
-      already ran it as `0002_…`, the next `migrate up` re-runs it under the new
-      stem — a no-op (`IF NOT EXISTS` throughout) — and the old `0002_user_scores_dedup`
-      row in `schema_migrations` simply stays behind as history. Nothing to do
-      beyond a normal `migrate up`; do NOT stamp by number.
-      *Confirm:* `migrate status` lists `0008_user_scores_dedup.sql` (as pending
-      until the next `up`).
-- [ ] **APNs push delivery — config, not code** (`TENTACLE_APNS_*`, see
-      DEPLOY.md § Push notifications). Until the key/ids are in SSM and on the
-      task, the notification *inbox* works but lock-screen push is a silent
-      no-op. Needs a paid Apple developer membership.
-      *Confirm:* `aws ssm get-parameters-by-path --path /tentacle --query 'Parameters[].Name'`
-      (names only, no values) shows the APNs entries, **and**
-      `aws ecs describe-task-definition --task-definition <the live one> --query 'taskDefinition.containerDefinitions[0].secrets'`
-      shows them injected — SSM alone is not enough, env binds at task start.
-- [ ] **CFN `db-analytics.yaml`** (`53d9176a`) — dedicated analytics Aurora,
-      explicitly "not yet deployed"; until then analytics rides the shared DSN
-      (a no-op fallback, not broken). Deploy when analytics volume warrants it,
-      then repoint `/tentacle/analytics-database-url` in `ecs.yaml`.
-      *Confirm:* the analytics stack is absent from
-      `aws cloudformation describe-stacks --query 'Stacks[].StackName'`.
-
-### Shipped — in the live image, nothing to do
-
-Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
-
-- [x] **API image batch through 2026-08-21** — library scan pages against the
-      account (`65b9afb7`, `8ad1d1bf`, PR #761), community owner adult flag
-      (`eef334b8`), analytics constant-time admin token compare (`e4348910`),
-      rate-limited class-code joins (`6a0ebc8e`), per-caller idempotency cache
-      (`0214886b`), library shelf sync (`c0953338`, PR #725), leaderboard Monday
-      reset (`78fcfccd`), library scoring fixes (`7a383bde`), calibration harness
-      (`a6975588`), First Songs (`9668bd31`).
-- [x] **/analyze DoS guards** (`8f103fe9`) — soundfile decode cap and
-      `MAX_SCORE_BEATS`.
-- [x] **Privacy/authz fixes from the 2026-08-25 audit** (`9bd80c20`, PR #796) —
-      account deletion commits the student/analytics erases, `/logout` disables the
-      caller's device-token row, deleting a class is owner-only.
-- [x] **Student-model timestamp validation** (`f86c8255`, PR #798).
-- [x] **Student-model request bound + erasure gap** (`a57c7ea2`) — 6 MB body
-      ceiling on `POST /student/sessions`, `student_rebuild_jobs` erased with the
-      account.
-- [x] **Request-body ceiling + ffmpeg demuxer guard** (`ce3b097d`, `c015f68f`) —
-      the pure-ASGI body ceiling and the playlist/concat/SDP refusal.
-- [x] **Lesson upload demuxer guard** (`35552345`) — `POST /lessons/process`
-      refuses an M3U/concat/SDP body before the paid providers run.
-
 - [ ] **Search: cap the words one query can spend** (branch `library`, commit
       "library: cap the words a search query can spend", 2026-09-04 audit N001) —
       API image only, no stack or migration. `GET /library/search` is
@@ -1623,6 +1758,90 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
       answers 200 with that section empty, and logs one exception per call — the same
       behaviour account deletion already has.
 
+### Can't tell from git — confirm, don't guess
+
+Stacks, migrations and task config leave no trace in the image's commit history.
+Each commit named here *is* an ancestor of `000fa470`, which only means the code
+that reads the resource shipped — not that the resource was ever created. The
+`aws` calls are read-only `describe`/`head` inspections; stacks are named
+`tentacle-*` (`aws cloudformation describe-stacks --query 'Stacks[].StackName'`
+lists them).
+
+- [ ] **CFN `storage.yaml` — private user-scans bucket** (`4d9f7815`, PR #764).
+      Creates `jointentacle-user-scans` (private, API-only — deliberately NOT on
+      the CDN). It was meant to land before the image roll, and that image is now
+      live — so if the bucket was never created, scan sync has been failing into a
+      missing bucket ever since.
+      *Confirm:* `aws s3api head-bucket --bucket jointentacle-user-scans` — exit 0
+      means it exists, 404 means this stack update never ran.
+- [ ] **CFN `ecs.yaml` — scans-bucket wiring + `LessonsAllowlist` / `LessonsEnabled`**
+      (`4d9f7815`, `70a57930`, + the `LessonsEnabled` param). Ken decided Lessons
+      goes on for **everyone**, not just an allowlist, so deploy with
+      `LessonsEnabled=1` and leave `LessonsAllowlist` empty — the global switch makes
+      the allowlist irrelevant. Then roll the service; env injects at task start, so
+      the stack update on its own changes nothing.
+      **Spend:** every run calls two PAID providers (transcription + AI summary), and
+      `TENTACLE_LESSON_DAILY_MAX` (12/day) + `TENTACLE_LESSON_MONTHLY_MINUTES`
+      (600/month) are enforced **per account** — nothing caps the total bill, so cost
+      now scales with the number of active accounts. Roll back by redeploying with
+      `LessonsEnabled=''` and rolling the service again.
+      *Confirm:* `GET /v1/lessons/enabled` returns `{"enabled":true}` for any signed-in
+      account (that reads the running task's env, so it settles it), and the Lessons
+      tile appears in Studio.
+- [ ] **DB migrations `0006_user_shelf.sql` + `0007_user_scan_files.sql`** —
+      `migrate status`, then `up` (advisory lock makes it safe alongside a roll).
+      *Confirm:* `DATABASE_URL=<prod, from SSM /tentacle/database-url> python -m app.migrate status`
+      lists them as applied. The image that needs them is live, so if they are still
+      pending, the shelf and scan endpoints are querying tables that don't exist.
+- [ ] **Migration file renamed: `0002_user_scores_dedup.sql` → `0008_`** (two
+      branches had both taken `0002`; the runner keys on the full stem, so the
+      number never collided — this just makes the numbering honest). If the DB
+      already ran it as `0002_…`, the next `migrate up` re-runs it under the new
+      stem — a no-op (`IF NOT EXISTS` throughout) — and the old `0002_user_scores_dedup`
+      row in `schema_migrations` simply stays behind as history. Nothing to do
+      beyond a normal `migrate up`; do NOT stamp by number.
+      *Confirm:* `migrate status` lists `0008_user_scores_dedup.sql` (as pending
+      until the next `up`).
+- [ ] **APNs push delivery — config, not code** (`TENTACLE_APNS_*`, see
+      DEPLOY.md § Push notifications). Until the key/ids are in SSM and on the
+      task, the notification *inbox* works but lock-screen push is a silent
+      no-op. Needs a paid Apple developer membership.
+      *Confirm:* `aws ssm get-parameters-by-path --path /tentacle --query 'Parameters[].Name'`
+      (names only, no values) shows the APNs entries, **and**
+      `aws ecs describe-task-definition --task-definition <the live one> --query 'taskDefinition.containerDefinitions[0].secrets'`
+      shows them injected — SSM alone is not enough, env binds at task start.
+- [ ] **CFN `db-analytics.yaml`** (`53d9176a`) — dedicated analytics Aurora,
+      explicitly "not yet deployed"; until then analytics rides the shared DSN
+      (a no-op fallback, not broken). Deploy when analytics volume warrants it,
+      then repoint `/tentacle/analytics-database-url` in `ecs.yaml`.
+      *Confirm:* the analytics stack is absent from
+      `aws cloudformation describe-stacks --query 'Stacks[].StackName'`.
+
+### Shipped — in the live image, nothing to do
+
+Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
+
+- [x] **API image batch through 2026-08-21** — library scan pages against the
+      account (`65b9afb7`, `8ad1d1bf`, PR #761), community owner adult flag
+      (`eef334b8`), analytics constant-time admin token compare (`e4348910`),
+      rate-limited class-code joins (`6a0ebc8e`), per-caller idempotency cache
+      (`0214886b`), library shelf sync (`c0953338`, PR #725), leaderboard Monday
+      reset (`78fcfccd`), library scoring fixes (`7a383bde`), calibration harness
+      (`a6975588`), First Songs (`9668bd31`).
+- [x] **/analyze DoS guards** (`8f103fe9`) — soundfile decode cap and
+      `MAX_SCORE_BEATS`.
+- [x] **Privacy/authz fixes from the 2026-08-25 audit** (`9bd80c20`, PR #796) —
+      account deletion commits the student/analytics erases, `/logout` disables the
+      caller's device-token row, deleting a class is owner-only.
+- [x] **Student-model timestamp validation** (`f86c8255`, PR #798).
+- [x] **Student-model request bound + erasure gap** (`a57c7ea2`) — 6 MB body
+      ceiling on `POST /student/sessions`, `student_rebuild_jobs` erased with the
+      account.
+- [x] **Request-body ceiling + ffmpeg demuxer guard** (`ce3b097d`, `c015f68f`) —
+      the pure-ASGI body ceiling and the playlist/concat/SDP refusal.
+- [x] **Lesson upload demuxer guard** (`35552345`) — `POST /lessons/process`
+      refuses an M3U/concat/SDP body before the paid providers run.
+
 ## Keeping this file honest (both Claudes, both humans)
 
 - **About to work the list?** Re-derive it first — `curl /v1/health` for the sha,
@@ -1637,9 +1856,13 @@ Kept so nobody redeploys them. Each is an ancestor of `000fa470`.
   delete one because its commit looks live.
 - **Merging a PR that touches `apps/server/` or `infra/aws/`?** Add one line under
   "Dark": what it is, its commit/PR, and a one-line *Verify* probe. (Ken's side
-  does this at PR time — it's part of shipping the change.) Append the entry; do
-  **not** add a sentence summarising how many items are pending. Prose counts go
-  stale on the very next merge, and the deployer who believes one stops early.
+  does this at PR time — it's part of shipping the change.) Append the entry to the
+  Dark section itself — above `### Can't tell from git` — never to the end of the
+  file: the end of the file is inside "Shipped", whose header tells the deployer to
+  stop reading, and twenty dark entries once sat there under a header that called
+  them live. Do **not** add a sentence summarising how many items are pending.
+  Prose counts go stale on the very next merge, and the deployer who believes one
+  stops early.
 - **Just deployed?** Move what went live to "Shipped" with its sha, run its
   *Verify* line, and update the Queue heading with the `sha` from `/v1/health`. If
   you deployed only part of an item (e.g. image but not a stack), say so on the

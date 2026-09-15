@@ -270,6 +270,18 @@ Resources:
           # rather than curl because the slim base image ships neither curl nor
           # wget. /v1/health is deliberately DB-free (see db.yaml's auto-pause
           # note), so polling it cannot keep Aurora awake.
+          #
+          # StartPeriod is the budget for a cold boot, and a cold boot here is
+          # long: uvicorn opens no port until the lifespan returns, and the
+          # lifespan runs two job reconciles (lessons, student) synchronously,
+          # each of which opens a pooled connection and, on a paused or
+          # unreachable Aurora, waits out db_pg.POOL_TIMEOUT (90 s) before its
+          # error is caught — after importing numpy/scipy/librosa/music21 on
+          # half a core. Failures inside the period do not count and a task that
+          # answers sooner is marked healthy sooner, so a generous number is
+          # free; a mean one makes the circuit breaker roll back every deploy
+          # and every Spot replacement for a reason no app log explains.
+          # tests/test_deploy_artifacts.py derives the floor from main.py.
           HealthCheck:
             Command:
               - CMD-SHELL
@@ -277,7 +289,7 @@ Resources:
             Interval: 30
             Timeout: 5
             Retries: 3
-            StartPeriod: 30
+            StartPeriod: 240
           Environment:
             - { Name: PORT, Value: '8000' }
             - { Name: TENTACLE_CORS_ORIGINS, Value: !Ref CorsOrigins }
@@ -352,11 +364,16 @@ Resources:
       Cluster: !Ref Cluster
       TaskDefinition: !Ref TaskDefinition
       DesiredCount: 1
-      # A bad roll currently stays up: the task definition points at :latest, so
-      # there is nothing to roll back TO by hand, and nothing watching. The circuit
-      # breaker makes ECS itself notice a deployment whose tasks never reach a
-      # steady state and put the previous one back, which is the only rollback this
-      # stack has.
+      # This task definition points at :latest and is the only revision the stack
+      # ever registers, so there is no per-sha revision to point the service at. Two
+      # rollbacks exist, for two different failures. The circuit breaker makes ECS
+      # notice a deployment whose tasks never reach a steady state and put the
+      # previous deployment back — a task that will not start. A build that starts,
+      # answers the DB-free /v1/health and then misbehaves is rolled back by hand:
+      # `apps/server/deploy.sh --rollback <sha>` re-points :latest at that sha's
+      # manifest in ECR and rolls again (DEPLOY.md, "Rolling back"). The breaker
+      # cannot do that one: the previous deployment's task definition says :latest
+      # too, and :latest is by then the bad image.
       DeploymentConfiguration:
         DeploymentCircuitBreaker:
           Enable: true
