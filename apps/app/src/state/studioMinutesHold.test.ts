@@ -169,7 +169,7 @@ describe("the practice hold and the studio mirror", () => {
     expect(files.size).toBe(1);
 
     // The sign-out could not upload: hold, then leave the scope (what signOut does).
-    accountScope.holdPractice("ken");
+    accountScope.holdPractice("ken", "2026-01-01T00:00:00Z");
     accountScope.switchTo(null);
     await settle();
     expect(files.size).toBe(1);
