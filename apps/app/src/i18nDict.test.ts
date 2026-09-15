@@ -357,6 +357,79 @@ function splicedPlurals(): { node: string[]; template: string[] } {
   return { node, template };
 }
 
+/**
+ * A count whose unit is styled apart from its number.
+ *
+ * The streak readouts paint the number big in the streak hue and the unit small
+ * and grey in an <em> beside it — the styling hangs off the em, so the two cannot
+ * be one tf() phrase: "3 days" inside the em shrank the number to unit size and
+ * lost the hero its headline, and the same phrase outside the em would lose the
+ * unit its styling. What keeps such a readout translatable instead is that every
+ * text node is a whole dictionary word — the number on its own, which is never
+ * looked up, then an em whose every arm is a bare unit. Read that shape out of
+ * the spans with the given class that hold an em (the class is shared with the
+ * plain figures around it, which have no unit): the expressions that are their
+ * direct children (the count), and the words the em can render (the unit).
+ */
+function styledCount(file: string, className: string): { count: string[]; units: string[] } {
+  const src = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const count: string[] = [];
+  const units: string[] = [];
+  const hasClass = (el: ts.JsxElement) =>
+    el.openingElement.attributes.properties.some(
+      (a) =>
+        ts.isJsxAttribute(a) &&
+        a.name.getText(src) === "className" &&
+        a.initializer !== undefined &&
+        ts.isStringLiteral(a.initializer) &&
+        a.initializer.text === className,
+    );
+  const isEm = (n: ts.JsxChild): n is ts.JsxElement =>
+    ts.isJsxElement(n) && n.openingElement.tagName.getText(src) === "em";
+  const visit = (n: ts.Node): void => {
+    if (ts.isJsxElement(n) && hasClass(n) && n.children.some(isEm)) {
+      for (const child of n.children) {
+        // A JsxExpression with no expression is a comment; the ones that carry
+        // one are the text nodes the count renders as.
+        if (ts.isJsxExpression(child) && child.expression) count.push(child.expression.getText(src));
+        if (isEm(child)) {
+          for (const inner of child.children) {
+            if (ts.isJsxText(inner)) {
+              if (key(inner.text)) units.push(key(inner.text));
+            } else if (ts.isJsxExpression(inner) && inner.expression) {
+              units.push(...literalLeaves(inner.expression).map((l) => key(l.text)));
+            }
+          }
+        }
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(src);
+  return { count, units };
+}
+
+describe("the streak readouts", () => {
+  const root = new URL(".", import.meta.url).pathname;
+
+  for (const [file, className] of [
+    ["quests/widgets.tsx", "streak-count"],
+    ["quests/QuestsView.tsx", "widget-big"],
+  ]) {
+    it(`${file} keeps the number outside the em and a whole word inside it`, () => {
+      const { count, units } = styledCount(join(root, file), className);
+      // The count is the bare streak, its own text node at headline size; the em
+      // renders one whole word per arm, each a key every dictionary carries — a
+      // spliced "s" would show up here as an empty arm and an "s".
+      expect(count).toEqual(["streak"]);
+      expect(units).toEqual(["day", "days"]);
+      for (const locale of Object.keys(DICTS)) {
+        for (const unit of units) expect(DICTS[locale], `${locale}: ${unit}`).toHaveProperty(unit);
+      }
+    });
+  }
+});
+
 describe("a count and its unit are one phrase", () => {
   const found = splicedPlurals();
 
