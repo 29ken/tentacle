@@ -6,6 +6,7 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "This part has no playable notes (rests only).": "该声部中没有可播放的音符（只有休止符）。",
  "Refusing to send your sign-in over an unencrypted (http) connection — set an https server address in Settings.": "拒绝通过未加密（http）连接发送你的登录信息——请在设置中设置https服务器地址。",
  "{who} started following you": "{who} 开始关注你",
  "{who} liked your post": "{who} 赞了你的帖子",
