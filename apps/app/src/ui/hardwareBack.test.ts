@@ -213,7 +213,6 @@ describe("every surface that holds the screen", () => {
     "community/AgeGatePrompt.tsx",
     "live/StageControls.tsx",
     "quests/StreakRestorePrompt.tsx",
-    "ui/ImageCropper.tsx",
   ]);
 
   const modal = sources().filter(([, src]) => /aria-modal=(?:"true"|\{true\})/.test(src));
