@@ -134,6 +134,21 @@ function key(raw: string): string {
   return decode(raw).replace(/\s+/g, " ").trim();
 }
 
+/**
+ * A JS string escape, resolved the way the engine resolves it before the text is
+ * ever rendered. The JSX scan reads literals through the TypeScript AST, which
+ * hands back the decoded value; the orphan corpus below is raw source text, so a
+ * message written as "\u2014" reached it as six characters. That is how the
+ * prune once took the live http-refusal error out of every dictionary: its dash
+ * is written that way in api/client.ts, the substring check could not find the
+ * key, and the string went English in all eight locales.
+ */
+function unescapeJs(s: string): string {
+  return s
+    .replace(/\\u\{([0-9a-fA-F]+)\}/g, (_, h: string) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)));
+}
+
 /** Skipped by the translator, so not required in the dictionaries. */
 function translatable(k: string): boolean {
   return k !== "" && /[A-Za-z]/.test(k);
@@ -301,6 +316,16 @@ describe("literalLeaves", () => {
   });
 });
 
+describe("unescapeJs", () => {
+  it("reads a message the way the engine will render it", () => {
+    // The dash that hid a live key from the orphan scan, in both escape forms.
+    expect(unescapeJs("over an unencrypted (http) connection \\u2014 set")).toBe(
+      "over an unencrypted (http) connection — set",
+    );
+    expect(unescapeJs("\\u{1F3B6} play")).toBe("🎶 play");
+  });
+});
+
 describe("locale dictionaries cover the JSX", () => {
   const found = rendered();
   const strings = [...found].filter(([k]) => !KEEP_ENGLISH.has(k));
@@ -356,7 +381,7 @@ describe("locale dictionaries cover the JSX", () => {
         }
       };
       walk(dir);
-      return key(out.join("\n"));
+      return key(unescapeJs(out.join("\n")));
     };
     const root = new URL(".", import.meta.url).pathname;
     const text = corpus(root, /\.tsx?$/) + "\n" + corpus(join(root, "../../server/app"), /\.py$/);

@@ -6,6 +6,7 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Refusing to send your sign-in over an unencrypted (http) connection — set an https server address in Settings.": "Deine Anmeldung wird nicht über eine unverschlüsselte (http-)Verbindung gesendet — lege in den Einstellungen eine https-Serveradresse fest.",
  "{who} started following you": "{who} folgt dir jetzt",
  "{who} liked your post": "{who} gefällt dein Beitrag",
  "{who} commented": "{who} hat kommentiert",
