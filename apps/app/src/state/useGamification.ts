@@ -15,7 +15,7 @@ import { track } from "../analytics/track.ts";
 import { useEffect } from "react";
 import { create } from "zustand";
 import { accountScope, scopedKey } from "./accountScope.ts";
-import { PRACTICE_CHANNEL, useSyncStatus } from "./syncStatus.ts";
+import { PRACTICE_CHANNEL, useLocalStateComplete, useSyncStatus } from "./syncStatus.ts";
 import {
   dayOf,
   monthOf,
@@ -38,6 +38,7 @@ import { dailyQuests, levelFromXp, questProgress, runXp, type Glyph } from "./qu
 import { buildWidgetSnapshot, publishWidgetSnapshot } from "./widgetBridge.ts";
 import { useHistory } from "./useHistory.ts";
 import { usePieceBests } from "./usePieceBests.ts";
+import { useCommunityAuth } from "./useCommunityAuth.ts";
 import { useStudioSession } from "./useStudioSession.ts";
 import { canStore } from "./canStore.ts";
 
@@ -269,8 +270,11 @@ export function absorbPersisted(account: Persisted, anon: Persisted): Persisted 
  * as a picture of the account's: the bucket's spend stamp would make its
  * post-spend balance THE balance, and its protected days alone would be charged
  * to the account as spends it never saw. Either way a wallet the account never
- * spent came back empty. The cost of waiting is a few seconds in which a streak
- * bought back while signed out reads as broken.
+ * spent came back empty. The same goes for a spend made ON this copy in the window
+ * — the engine grants the month's freeze to an empty copy at its first sync, and
+ * that is enough to buy a day back — which is why there is no offer to spend it on
+ * until the pull lands (standingRestoreOffer). The cost of waiting is a few
+ * seconds in which a streak bought back while signed out reads as broken.
  */
 function adoptBookkeeping(account: Persisted, anon: Persisted): Persisted {
   const merged = mergePersisted(account, anon);
@@ -672,13 +676,40 @@ export function useGamificationEngine(): void {
 /**
  * The streak the player could buy back right now, or null. Null once they've
  * turned this one down — the refusal is keyed on the day the streak ended, so
- * it holds as the gap widens rather than re-asking tomorrow.
+ * it holds as the gap widens rather than re-asking tomorrow — and null until the
+ * device's copy is the account's (`landed`).
+ *
+ * The prompt this feeds is the wallet's only spending path, and on a scope the
+ * sign-out purged the wallet is not the account's until usePracticeSync's pull
+ * lands: the engine's first sync grants the month's freeze to the empty copy, and
+ * the runs history took in from a claimed bucket are enough for a streak to read
+ * as broken. A restore paid from that one freeze stamps this copy as the one that
+ * spent last, and the pull then reads its post-spend zero as the account's balance
+ * (mergeWallet) — the account's whole bank gone, whichever device asks. So there
+ * is no offer while the copy is still a fragment; once the pull lands the offer is
+ * measured on the account's history and paid from the account's wallet. The
+ * prompt belongs to arriving anyway (StreakRestorePrompt), and arriving in an
+ * account is the moment its backup is here.
  */
+export function standingRestoreOffer(
+  runs: PracticeRun[],
+  frozenDays: string[],
+  freezes: number,
+  declined: string,
+  landed: boolean,
+  now: Date,
+): RestoreOffer | null {
+  if (!landed) return null;
+  const offer = restoreOffer(runs, new Set(frozenDays), freezes, now);
+  return offer && offer.anchor !== declined ? offer : null;
+}
+
+/** Reactive form of standingRestoreOffer, over the live stores. */
 export function useStreakRestoreOffer(): RestoreOffer | null {
   const runs = useHistory((s) => s.runs);
   const freezes = useGamification((s) => s.freezes);
   const frozenDays = useGamification((s) => s.frozenDays);
   const declined = useGamification((s) => s.declinedRestore);
-  const offer = restoreOffer(runs, new Set(frozenDays), freezes, new Date());
-  return offer && offer.anchor !== declined ? offer : null;
+  const landed = useLocalStateComplete(useCommunityAuth((s) => s.token));
+  return standingRestoreOffer(runs, frozenDays, freezes, declined, landed, new Date());
 }

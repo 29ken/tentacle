@@ -144,6 +144,27 @@ export function mergeSnapshots(a: PracticeSnapshot, b: PracticeSnapshot): Practi
   };
 }
 
+/**
+ * What the pull leaves on the device: the account's backup merged with what the
+ * device holds (or the device as it stands, for an account with nothing saved
+ * yet), with a signed-out bucket claimed before the pull landed ADDED on top.
+ *
+ * The bucket is parked because it has to be added to the account's numbers, and
+ * on a scope the sign-out purged those are not on the device until this moment:
+ * added any earlier it sat on the empty local copy, and the merge above threw it
+ * away by "the larger wins" (see useGamification.absorbAnonGamify). Adding it
+ * here, rather than in a later pass, is what makes it ride the same apply and
+ * push as the restore — a parked bucket that never lands is the afternoon's XP
+ * and quests silently gone, which is worse than the double-count it replaced.
+ */
+export function restoredSnapshot(
+  local: PracticeSnapshot,
+  server: PracticeSnapshot | null,
+): PracticeSnapshot {
+  const union = server ? mergeSnapshots(local, server) : local;
+  return { ...union, gamify: settlePendingAbsorb(union.gamify) };
+}
+
 /** A cheap content signature, so we only upload on a real change (sheet bodies
  *  are summarized by length, not hashed — a length change is change enough).
  *  Runs fold in their note: it is the one field that changes *after* a run is
@@ -340,15 +361,7 @@ export async function restoreOnce(
   // on school Wi-Fi this can be many seconds — long enough to finish a run — and
   // applySnapshot replaces history and gamification wholesale, so a snapshot
   // taken before the await silently threw that run and its XP away.
-  const local = localSnapshot();
-  const server = normalizeSnapshot(res.data);
-  const union = server ? mergeSnapshots(local, server) : local;
-  // A signed-out bucket claimed before this pull landed is waiting to be ADDED
-  // to the account's numbers, which are only now in hand: added any earlier it
-  // sat on the purged-empty local copy and the merge above threw it away
-  // (see useGamification.absorbAnonGamify). Folded in here so it rides this
-  // same apply and push.
-  const merged = { ...union, gamify: settlePendingAbsorb(union.gamify) };
+  const merged = restoredSnapshot(localSnapshot(), normalizeSnapshot(res.data));
   applySnapshot(merged);
   refs.version.current = res.version;
   refs.lastSig.current = snapshotSignature(merged);

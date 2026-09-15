@@ -5,7 +5,7 @@
  * in-memory), so the React hook itself is not mounted — but `pushSnapshot` is a
  * plain async function over the stores, so its 409 lane is exercised directly.
  */
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../api/community.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/community.ts")>();
@@ -17,11 +17,20 @@ import { useCommunityAuth } from "./useCommunityAuth.ts";
 import { useHistory } from "./useHistory.ts";
 import { emptyDeepBackup, type DeepBackup } from "../skins/deep/deepBackup.ts";
 import { runId, type PracticeRun } from "./history.ts";
-import { normalizePersisted, type Persisted } from "./useGamification.ts";
+import {
+  _pendingAbsorbForTests,
+  absorbAnonGamify,
+  normalizePersisted,
+  settlePendingAbsorb,
+  useGamification,
+  type Persisted,
+} from "./useGamification.ts";
+import { PRACTICE_CHANNEL, registerRestoreChannel, useSyncStatus } from "./syncStatus.ts";
 import {
   mergeSnapshots,
   normalizeSnapshot,
   pushSnapshot,
+  restoredSnapshot,
   snapshotSignature,
   type PracticeSnapshot,
 } from "./usePracticeSync.ts";
@@ -132,6 +141,43 @@ describe("mergeSnapshots", () => {
     const account = snap({ runs: [run({ note: "watch the bow hold" })] });
     expect(mergeSnapshots(device, account).runs[0].note).toBe("watch the bow hold");
     expect(mergeSnapshots(account, device).runs[0].note).toBe("watch the bow hold");
+  });
+});
+
+describe("what the pull leaves on the device", () => {
+  // The sign-out purged the account's local copy, so the claim was answered on an
+  // empty store while the backup (900 XP) was still on its way: the bucket is parked.
+  const account = gamify({ xp: 900, questsDone: 12, totals: { ...gamify().totals, runs: 40 } });
+  const bucket = gamify({ xp: 80, questsDone: 2, totals: { ...gamify().totals, runs: 3 } });
+
+  beforeEach(() => {
+    useGamification.getState().hydrate(gamify());
+    useSyncStatus.setState({ restored: {} });
+    registerRestoreChannel(PRACTICE_CHANNEL);
+    settlePendingAbsorb(gamify());
+  });
+
+  it("adds a bucket claimed before the pull to the account it restores", () => {
+    absorbAnonGamify(JSON.stringify(bucket));
+    expect(_pendingAbsorbForTests()?.xp).toBe(80);
+    const merged = restoredSnapshot(snap({ gamify: gamify(useGamification.getState()) }), snap({ gamify: account }));
+    // The merge alone is "the larger wins" — 900 — and would leave the afternoon
+    // parked for ever; the restore has to land it, once.
+    expect(merged.gamify.xp).toBe(980);
+    expect(merged.gamify.questsDone).toBe(14);
+    expect(merged.gamify.totals.runs).toBe(43);
+    expect(_pendingAbsorbForTests()).toBeNull();
+    expect(restoredSnapshot(merged, snap({ gamify: account })).gamify.xp).toBe(980);
+  });
+
+  it("lands the bucket on an account with nothing saved yet, too", () => {
+    absorbAnonGamify(JSON.stringify(bucket));
+    expect(restoredSnapshot(snap(), null).gamify.xp).toBe(80);
+  });
+
+  it("is the plain merge when nothing is parked", () => {
+    const merged = restoredSnapshot(snap({ gamify: gamify({ xp: 100 }) }), snap({ gamify: account }));
+    expect(merged.gamify.xp).toBe(900);
   });
 });
 
