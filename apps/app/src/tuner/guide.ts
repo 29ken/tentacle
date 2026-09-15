@@ -32,13 +32,27 @@ export const IN_TUNE_CENTS = 5;
  * where turning it stops being enough.
  */
 export const FINE_TUNER_CENTS = 25;
+/**
+ * From here out, the note is more likely a DIFFERENT string than this one out
+ * of tune, and no peg gets named.
+ *
+ * Adjacent open strings sit a fifth apart (a fourth on a bass), so a pinned E
+ * with the A sounding — the wrong string under the bow, a double stop — reads
+ * as 700 cents flat, and "tighten the E peg" is an instruction the reading will
+ * never reward: the E is not the note being heard, so tightening it changes
+ * nothing, and a beginner who keeps going snaps it. Under 400 the string can
+ * still be the one pinned, just slack; past it, nothing here has earned the
+ * right to point at a peg. The number is still shown, so a string that IS that
+ * far out is not hidden — only unguided.
+ */
+export const FAR_OFF_CENTS = 400;
 
-export type TuneAction = "in-tune" | "tighten" | "loosen";
+export type TuneAction = "in-tune" | "tighten" | "loosen" | "unsure";
 export type TuneTool = "peg" | "fine-tuner";
 
 export interface TuneGuidance {
   action: TuneAction;
-  /** Which control to reach for. Meaningless when already in tune. */
+  /** Which control to reach for. Meaningless when already in tune or unsure. */
   tool: TuneTool;
   /** One line, plain enough for an eleven-year-old. */
   label: string;
@@ -117,6 +131,18 @@ export function guidance(
 
   if (off <= IN_TUNE_CENTS) {
     return { action: "in-tune", tool: "fine-tuner", label: `${label} is in tune`, cents };
+  }
+
+  // Only a pinned string can be this far out (the auto-pick names nothing past
+  // a semitone and a half), and a pin is a promise to grade whatever is heard
+  // against that string — which is exactly wrong when it is another string.
+  if (off >= FAR_OFF_CENTS) {
+    return {
+      action: "unsure",
+      tool: "peg",
+      label: `That doesn't sound like the ${label} string — bow the open ${label} by itself`,
+      cents,
+    };
   }
 
   const hasFineTuner = fineTuners || (eStringAlways && label === "E");

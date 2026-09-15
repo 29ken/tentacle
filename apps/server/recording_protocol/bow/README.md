@@ -8,7 +8,10 @@ that are **bad in exactly one way at a time**. The single-fault takes are what p
 fires for its *own* fault and ignores the others, and they're what set the score thresholds.
 
 Analyze any take (or a whole folder) with the offline harness, which runs the *exact* on-device
-pitch pipeline over the audio:
+pitch pipeline over the audio. Both harnesses need **ffmpeg** on `PATH` and **Node >= 22.18** —
+they import the app's TypeScript (`src/pitch/yin.ts`, `src/practice/bowScore.ts`) directly, which
+only works once Node strips types by default; Node 20 (what CI pins) fails with
+`ERR_UNKNOWN_FILE_EXTENSION` before either harness runs.
 
 ```bash
 cd apps/app

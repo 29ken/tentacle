@@ -27,6 +27,16 @@
  *  threshold; 0.10–0.15 is the usual range and 0.10 is the paper's own). */
 const DEFAULT_THRESHOLD = 0.1;
 
+/** Default search ceiling. It must clear the HIGHEST note any caller can play,
+ *  not merely the typical range: a fundamental whose period is shorter than the
+ *  shortest lag searched is invisible to step 4, which then meets the dip at
+ *  twice the period first and reports the octave below — confidently, since
+ *  that dip is just as deep. 4500 Hz sits a few semitones above the violin's
+ *  A7 (3520 Hz), the top of any string instrument's declared range. The
+ *  cumulative-mean normalisation already pins the first few lags near or above
+ *  1, so a low floor costs nothing in false dips. */
+const DEFAULT_MAX_HZ = 4500;
+
 export interface YinOptions {
   sampleRate: number;
   /** Lowest f0 worth searching for. Bounds how far the lag search runs, which is
@@ -48,7 +58,7 @@ export function createYin(opts: YinOptions): (input: Float32Array) => number | n
   const sampleRate = opts.sampleRate;
   const threshold = opts.threshold ?? DEFAULT_THRESHOLD;
   const minHz = opts.minHz ?? 40;
-  const maxHz = opts.maxHz ?? 2500;
+  const maxHz = opts.maxHz ?? DEFAULT_MAX_HZ;
 
   // Lag bounds from the frequency range. tau is a period in samples, so the
   // HIGHEST frequency gives the SHORTEST lag.
@@ -94,6 +104,13 @@ export function createYin(opts: YinOptions): (input: Float32Array) => number | n
       }
     }
     if (tau < 0) return null;
+    // A dip sitting ON the search floor is not evidence of a period there: it is
+    // at least as likely the tail of a dip just below the floor, i.e. a note
+    // higher than this detector was built to see, and the parabolic step below
+    // cannot even look at its lower neighbour to tell. Answering nothing lets the
+    // primary estimator stand rather than handing it a sub-multiple to "correct"
+    // towards.
+    if (tau === tauMin) return null;
 
     // Step 5: parabolic interpolation through the dip and its neighbours, so the
     // period is not quantised to whole samples — at 48 kHz that quantisation is

@@ -74,6 +74,9 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **Bow-harness README states the Node >= 22.18 floor — NO DEPLOY NEEDED (branch `tuner`).**
+      `recording_protocol/bow/README.md` is `.dockerignore`d and never in the image; it now says
+      both bow harnesses import the app's TypeScript and so need Node 22.18. **Verify:** nothing to run.
 - [ ] **Funnel survives a view it does not own — IMAGE (branch `analytics`).** `REFRESH
       MATERIALIZED VIEW` refused for want of ownership (42501) now logs the repair (re-run
       `ops/app_role.sql`) and answers from the snapshot instead of 500ing;

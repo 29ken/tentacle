@@ -2,7 +2,7 @@
 /**
  * Offline bow-control analysis harness.
  *
- * Runs the EXACT on-device pitch pipeline (worklet framing + pitchy-MPM/pitchfinder-YIN,
+ * Runs the EXACT on-device pitch pipeline (worklet framing + pitchy-MPM with our own YIN,
  * see public/worklets/pitch-processor.js and src/pitch/detector.ts) over a recorded take,
  * so the clarity/rms/hz per-frame stream the offline scorer sees matches what the phone
  * sees in src/practice/BowCheck.tsx — then scores it with the same four-strand engine as
@@ -18,6 +18,9 @@
  *   node scripts/bowcheck-analyze.mjs --dir <folder>      # table over every audio file in a folder
  *
  * Decoding is via ffmpeg (any input → mono f32 PCM at the device sample rate).
+ * Requires ffmpeg on PATH. Node >= 22.18: the shared front-end imports the app's
+ * src/pitch/yin.ts via type stripping, so an older Node (CI's 20 included) dies
+ * with ERR_UNKNOWN_FILE_EXTENSION before this file runs a line.
  */
 import { readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
