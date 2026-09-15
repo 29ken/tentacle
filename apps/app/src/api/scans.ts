@@ -26,7 +26,9 @@ import { REQUEST_TIMEOUT_MS, UPLOAD_TIMEOUT_MS, apiBaseUrl, authToken, requestDe
  * its — and a captive portal accepts the connection and answers nothing, ever. The library
  * holds its "fetching" spinner on the pull and the sweep waits on each upload in turn, so
  * one that never returned was a spinner, or a sweep, that never ended. The native download
- * is the one exception: Capacitor's `downloadFile` takes no signal, and the OS bounds it.
+ * takes no signal, so it is raced against the same ceiling instead: iOS bounds a stalled
+ * transfer itself, Android's WebView download does not, and a device — the path a real
+ * player's pull takes — is exactly where the spinner sat.
  */
 
 /**
@@ -38,6 +40,16 @@ import { REQUEST_TIMEOUT_MS, UPLOAD_TIMEOUT_MS, apiBaseUrl, authToken, requestDe
  * let go, and waiting longer cannot succeed.
  */
 export const SCAN_TRANSFER_TIMEOUT_MS = UPLOAD_TIMEOUT_MS + 30_000;
+
+/** The native download, or `null` once the transfer ceiling has passed without it. The
+ *  download itself cannot be cancelled (no signal to give it); the wait can. */
+export function withinTransferCeiling<T>(download: Promise<T>): Promise<T | null> {
+  let id: ReturnType<typeof setTimeout> | undefined;
+  const ceiling = new Promise<null>((resolve) => {
+    id = setTimeout(() => resolve(null), SCAN_TRANSFER_TIMEOUT_MS);
+  });
+  return Promise.race([download, ceiling]).finally(() => clearTimeout(id));
+}
 
 /** One stored scan, as the server's index reports it. */
 export interface RemoteScan {
@@ -173,13 +185,20 @@ export async function fetchScan(scanId: string): Promise<FetchedScan | null> {
       // store takes ownership of it immediately. If we die between the two, the system
       // reclaims it rather than leaving an orphan in the app's permanent storage.
       const path = `tentacle-scan-fetch/${scanId}.pdf`;
-      const res = await Filesystem.downloadFile({
-        url,
-        headers,
-        path,
-        directory: Directory.Cache,
-        recursive: true,
-      });
+      const res = await withinTransferCeiling(
+        Filesystem.downloadFile({
+          url,
+          headers,
+          path,
+          directory: Directory.Cache,
+          recursive: true,
+        }),
+      );
+      // Past the ceiling the answer is "not this time", not a second download over the
+      // web route: on the slow uplink that stalled the first one, a second whole copy is
+      // the one thing that cannot help, and the native transfer may yet finish into the
+      // cache for the next pull.
+      if (res === null) return null;
       const uri = res.path ?? (await Filesystem.getUri({ path, directory: Directory.Cache })).uri;
       if (uri) return { kind: "file", uri, path };
     } catch {
