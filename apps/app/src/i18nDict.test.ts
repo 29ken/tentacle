@@ -316,6 +316,70 @@ describe("literalLeaves", () => {
   });
 });
 
+/**
+ * `n === 1 ? "" : "s"` — a plural spliced onto a word as its own fragment.
+ *
+ * Written straight into JSX (`{n} take{n === 1 ? "" : "s"}`) it renders THREE text
+ * nodes, and the middle one, "s", is a key no dictionary can carry: the translator
+ * turned "take" into テイク and left the s where it was, so the account tab read
+ * "3 テイクs". Written inside a template (`${n} take${…}`) it renders ONE node, "3
+ * takes", which no exact-match key will ever equal either — the count has to go
+ * through tf("{n} takes", { n }) for a locale to put its number where it belongs.
+ * The scan only ever asked for the fragments to be translated, which is exactly how
+ * the splices survived it, so the pattern is counted out of the source directly.
+ */
+function splicedPlurals(): { node: string[]; template: string[] } {
+  const root = new URL(".", import.meta.url).pathname;
+  const node: string[] = [];
+  const template: string[] = [];
+  const arm = (e: ts.Expression): string | null =>
+    ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e) ? e.text : null;
+  const isSplice = (e: ts.Node): e is ts.ConditionalExpression => {
+    if (!ts.isConditionalExpression(e)) return false;
+    const arms = [arm(e.whenTrue), arm(e.whenFalse)];
+    return arms.includes("") && (arms.includes("s") || arms.includes("es"));
+  };
+  for (const file of screens(root)) {
+    if (!file.endsWith(".tsx")) continue;
+    const src = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const visit = (n: ts.Node): void => {
+      if (isSplice(n)) {
+        const line = src.getLineAndCharacterOfPosition(n.getStart(src)).line + 1;
+        const where = `${file.slice(root.length)}:${line}`;
+        // Directly under a JsxExpression the "s" is its own text node; anywhere
+        // else (a template span, a concatenation) it is part of a built string.
+        (ts.isJsxExpression(n.parent) ? node : template).push(where);
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(src);
+  }
+  return { node, template };
+}
+
+describe("a count and its unit are one phrase", () => {
+  const found = splicedPlurals();
+
+  it("never renders a plural \"s\" as a text node of its own", () => {
+    // The home streak widget, the piece rows, the page organizer's header and the
+    // rest each did this once; every one now says the whole word or the whole
+    // count through tf(), and this is what keeps them that way — the fragment
+    // keys ("take", "run", "day") are still in the dictionaries, so the coverage
+    // test alone would let a splice back in.
+    expect(found.node).toEqual([]);
+  });
+
+  it("builds no count+unit string in the screens this section owns", () => {
+    expect(found.template.filter((w) => /^(ui|onboarding|skins|quests)\//.test(w))).toEqual([]);
+  });
+
+  it("and the rest of the app is not growing new ones", () => {
+    // Other sections' screens still assemble "3 takes" in a template, which no
+    // dictionary key can match; lower the ceiling as each moves to tf().
+    expect(found.template.length).toBeLessThanOrEqual(23);
+  });
+});
+
 describe("unescapeJs", () => {
   it("reads a message the way the engine will render it", () => {
     // The dash that hid a live key from the orphan scan, in both escape forms.

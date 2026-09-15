@@ -77,6 +77,7 @@ import { prizeFace, prizeOf } from "./prize.ts";
 import { RANK_NAME, SPARE_AT, rankOf, slotOf, sparesIn } from "./refine.ts";
 import { reducedMotion } from "./reducedMotion.ts";
 import { useInkyLook } from "./useInkyLook.ts";
+import { useTf } from "../../i18n.ts";
 
 /**
  * One row per rarity, and nothing else in this file branches on it.
@@ -932,7 +933,9 @@ export function Run({
 const kind = (d: Draw): number => (isBoost(d.key) ? 1 : d.copies > 0 ? 2 : 0);
 
 /** What the run's potions add up to, one chip per kind. */
-function totals(draws: Draw[]): { label: string; n: number }[] {
+/** The summary chips. `tf` is the caller's, so the day counts read in its locale:
+ * "3 short days" assembled in a template is a text node no dictionary key equals. */
+function totals(draws: Draw[], tf: (t: string, p: Record<string, number>) => string): { label: string; n: number }[] {
   const by: Partial<Record<BoostKind, number>> = {};
   let rebate = 0;
   for (const d of draws) {
@@ -943,8 +946,8 @@ function totals(draws: Draw[]): { label: string; n: number }[] {
   const out: { label: string; n: number }[] = [];
   if (by.xp) out.push({ label: `+${by.xp} XP`, n: by.xp });
   if ((by.glim ?? 0) + rebate > 0) out.push({ label: `+${(by.glim ?? 0) + rebate} ✦`, n: (by.glim ?? 0) + rebate });
-  if (by.short) out.push({ label: `${by.short} short day${by.short === 1 ? "" : "s"}`, n: by.short });
-  if (by.rest) out.push({ label: `${by.rest} rest day${by.rest === 1 ? "" : "s"}`, n: by.rest });
+  if (by.short) out.push({ label: by.short === 1 ? "1 short day" : tf("{n} short days", { n: by.short }), n: by.short });
+  if (by.rest) out.push({ label: by.rest === 1 ? "1 rest day" : tf("{n} rest days", { n: by.rest }), n: by.rest });
   return out;
 }
 
@@ -957,6 +960,7 @@ export function Summary({
   onClose: () => void;
   again: (() => void) | null;
 }) {
+  const tf = useTf();
   const setPart = useInkyLook((s) => s.setPart);
   const setColorway = useInkyLook((s) => s.setColorway);
   const wear = (key: string) => {
@@ -969,7 +973,7 @@ export function Summary({
   // best first here — the run built to it, and the grid is for reading
   const best = [...draws].sort((a, b) => RANK[b.rarity] - RANK[a.rarity] || kind(a) - kind(b));
   const wearable = best.find((d) => prizeOf(d.key).wear);
-  const chips = totals(draws);
+  const chips = totals(draws, tf);
   const fresh = draws.filter((d) => !isBoost(d.key) && !(d.copies > 0)).length;
   return (
     <div className="hx-summary">
