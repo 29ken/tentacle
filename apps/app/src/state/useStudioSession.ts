@@ -355,9 +355,10 @@ interface StudioState {
    *  "break-limit" when the studio closed itself on an expired break. */
   leave: (reason?: StudioLeaveReason) => void;
   /**
-   * The room has stayed empty for the whole break limit with an AMBIENT session
-   * open (useStudioTicker): close it the way the countdown closes a deliberate
-   * one, but quietly — no summary. The player never opted into the studio chrome,
+   * The room has stayed empty for the whole break limit — or the app was not
+   * watching for that long, the phone asleep with the session open — with an
+   * AMBIENT session open (useStudioTicker): close it the way the countdown closes
+   * a deliberate one, but quietly — no summary. The player never opted into the studio chrome,
    * so there is no takeover to count down on and no report to hand them; there
    * is just a session that ended when they walked away, which is what the student
    * model should be told rather than one visit spanning until they next open the

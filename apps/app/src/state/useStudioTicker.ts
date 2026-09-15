@@ -38,6 +38,10 @@
  * to end — the tick just holds the clock until resume().
  *
  * Background time is never counted; totals are flushed to disk on backgrounding.
+ * It is not ignored either: an ambient session — one a graded run started, with
+ * no takeover to count it down — ends on the next tick after a stretch the app
+ * missed that outlasts the away threshold and the break limit together, since
+ * that is when the takeover would have closed a deliberate one (see studioTick).
  */
 import { useEffect } from "react";
 import { markPlaying, msSincePlaying } from "../audio/playingSignal.ts";
@@ -68,9 +72,10 @@ const MAX_TICK_MS = 2_000;
 export type StudioTick =
   /** Nobody is here — raise (or keep) the full-screen break and its countdown. */
   | { kind: "away" }
-  /** Nobody has been here for the whole break limit and the session is AMBIENT
-   *  — one a graded run started, with no takeover to count down on. Close it,
-   *  quietly (useStudioSession.expireAmbient). */
+  /** Nobody has been here for the whole break limit — or the app itself was not
+   *  watching for that long — and the session is AMBIENT: one a graded run
+   *  started, with no takeover to count down on. Close it, quietly
+   *  (useStudioSession.expireAmbient). */
   | { kind: "expired" }
   /** A break the player chose: held until they tap Resume, whatever is heard. */
   | { kind: "manual" }
@@ -85,10 +90,15 @@ export interface StudioTickInput {
   screenKind: StudioScreenKind;
   /** The detector has already decided nobody is here (the takeover is up). */
   absent: boolean;
-  /** Ms since the detector decided that (0 while it has not). */
+  /** Ms since the detector decided that (0 while it has not). Wall time, so it
+   *  spans a stretch spent in the background. */
   absentMs: number;
   /** An ambient session — started by a graded run, never shown the studio chrome. */
   ambient: boolean;
+  /** Wall ms since the previous tick was judged: about a second while the app is
+   *  on screen, and after a stretch in the background — the phone asleep, another
+   *  app in front; no tick runs while the document is hidden — the whole stretch. */
+  unwatchedMs: number;
   onBreak: boolean;
   breakManual: boolean;
   /** Ms since ANY sign of the player: a tone, a touch, or the app playing back. */
@@ -110,26 +120,45 @@ export function studioTick({
   absent,
   absentMs,
   ambient,
+  unwatchedMs,
   onBreak,
   breakManual,
   activityMs,
   soundMs,
   dtMs,
 }: StudioTickInput): StudioTick {
-  // 1. Is anyone here? Sound, touch or playback — any one of them will do.
-  //
-  //    A deliberate session that stays empty is closed by the takeover's
-  //    countdown, five minutes after the room was called empty. An ambient one
-  //    has no takeover — the player never opted into the chrome, and a
-  //    full-screen countdown they were not shown would be an ambush — so
-  //    nothing closed it at all: it sat open across the night and the next day's
-  //    practice, and was posted to the student model as one visit when the
-  //    player finally opened the room and left. Same clock, same limit, no
-  //    screen: once the room has been empty for the whole break limit the
+  // 0. Has an ambient session already ended? A deliberate session that stays
+  //    empty is closed by the takeover's countdown, five minutes after the room
+  //    was called empty. An ambient one has no takeover — the player never opted
+  //    into the chrome, and a full-screen countdown they were not shown would be
+  //    an ambush — so nothing closed it at all: it sat open across the night and
+  //    the next day's practice, and was posted to the student model as one visit
+  //    when the player finally opened the room and left. Same clock, same limit,
+  //    no screen: once the room has been empty for the whole break limit the
   //    session ends where a deliberate one would have, just without the report.
-  if (activityMs > AWAY_AFTER_MS) {
-    return ambient && absent && absentMs >= BREAK_LIMIT_MS ? { kind: "expired" } : { kind: "away" };
+  //
+  //    Two ways the room can have been empty that long, and neither is asked
+  //    after the presence question below, because presence is what hid them. The
+  //    detector called the room empty and the break limit has since run out —
+  //    `absentMs` is wall time, so it counts a stretch spent in the background.
+  //    Or the app was not watching at all: no tick runs while the phone sleeps or
+  //    another app is in front, and coming back marks presence (activitySignal),
+  //    so that a deliberate session is not met by a takeover it could not have
+  //    prevented. That mark says the player is back; it says nothing about the
+  //    hours before it — and under normal daily use (a graded run, the phone
+  //    locked within a minute or two, the app opened again the next evening) it
+  //    was the only thing this rule ever saw, so the session never ended at all.
+  //    A stretch the app missed that is longer than the away threshold and the
+  //    break limit together is a room that was called empty and a countdown that
+  //    ran out, had the app been there to see it.
+  if (ambient) {
+    const emptied = absent && absentMs >= BREAK_LIMIT_MS;
+    const unwatched = unwatchedMs >= AWAY_AFTER_MS + BREAK_LIMIT_MS;
+    if (emptied || unwatched) return { kind: "expired" };
   }
+
+  // 1. Is anyone here? Sound, touch or playback — any one of them will do.
+  if (activityMs > AWAY_AFTER_MS) return { kind: "away" };
   if (breakManual) return { kind: "manual" };
 
   // 2. Is this second practice? A practice screen counts any sign of the player;
@@ -227,6 +256,11 @@ export function useStudioTicker(): void {
     markPlaying();
     markPresence();
     let last = performance.now();
+    // When the previous tick was JUDGED — not merely fired — so that a stretch
+    // spent hidden (below) reads as one stretch to the next tick that is. Wall
+    // clock, unlike `last`: performance.now() need not advance while the phone
+    // sleeps, and the stretch this measures is exactly the one spent asleep.
+    let lastJudged = Date.now();
 
     const tick = () => {
       const store = useStudioSession.getState();
@@ -238,12 +272,16 @@ export function useStudioTicker(): void {
       // forces a localStorage write past the 10s throttle, and the visibilitychange
       // listener below already flushes once on hide — so this just wrote every tick.
       if (typeof document !== "undefined" && document.hidden) return;
+      const wall = Date.now();
+      const unwatchedMs = Math.max(0, wall - lastJudged);
+      lastJudged = wall;
 
       const verdict = studioTick({
         screenKind: store.screenKind,
         absent: store.absent,
-        absentMs: store.absentSince == null ? 0 : Math.max(0, Date.now() - store.absentSince),
+        absentMs: store.absentSince == null ? 0 : Math.max(0, wall - store.absentSince),
         ambient: store.session.origin === "ambient",
+        unwatchedMs,
         onBreak: store.onBreak,
         breakManual: store.breakManual,
         activityMs: msSinceActivity(now),

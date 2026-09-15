@@ -24,6 +24,7 @@ const tick = (extra: Partial<StudioTickInput> = {}) =>
     activityMs: 0,
     soundMs: 0,
     dtMs: 1000,
+    unwatchedMs: 1000,
     ...extra,
   });
 
@@ -203,6 +204,45 @@ describe("studioTick — an ambient session in an empty room", () => {
 
   it("leaves a deliberate session to its own countdown", () => {
     expect(tick({ ...empty, ambient: false, absentMs: BREAK_LIMIT_MS * 3 }).kind).toBe("away");
+  });
+
+  it("expires after a stretch the app missed, whatever presence says on the way back", () => {
+    // Normal daily use: a graded run, the phone locked a minute later, the app
+    // opened again the next evening. No tick ran overnight, and coming back marks
+    // presence (so a deliberate session is not met by a takeover it could not
+    // have prevented) — which is exactly why the empty-room rule alone never
+    // fired: every tick that saw the session saw a player who had just arrived.
+    // The missed stretch is judged on its own, before presence is asked.
+    const overnight = 14 * 60 * 60_000;
+    expect(tick({ ambient: true, activityMs: 0, soundMs: 0, unwatchedMs: overnight }).kind).toBe(
+      "expired",
+    );
+    // The same clock as the takeover: called empty after the away threshold, then
+    // the whole break limit to count down.
+    const limit = AWAY_AFTER_MS + BREAK_LIMIT_MS;
+    expect(tick({ ambient: true, unwatchedMs: limit }).kind).toBe("expired");
+    expect(tick({ ambient: true, unwatchedMs: limit - 1 }).kind).toBe("count");
+  });
+
+  it("expires a room already called empty once the limit has passed, even after a touch", () => {
+    // Idle in the foreground long enough to be called empty, then the phone locked
+    // for a while and picked back up: the countdown ran out in the background, and
+    // the presence that coming back marks does not restart it. An ambient session
+    // has no takeover, but it keeps the takeover's rule — only playing, or running
+    // out, ends the countdown once it has started.
+    const v = tick({ ambient: true, absent: true, onBreak: true, absentMs: BREAK_LIMIT_MS, soundMs: Infinity, activityMs: 0 });
+    expect(v.kind).toBe("expired");
+    // …while playing still ends it, right up to the limit.
+    expect(tick({ ambient: true, absent: true, onBreak: true, absentMs: BREAK_LIMIT_MS - 1, soundMs: 0 })).toMatchObject({
+      kind: "count",
+      endBreak: true,
+    });
+  });
+
+  it("never closes a deliberate session over a stretch the app missed", () => {
+    // Its takeover is on screen for the player to answer; what a missed stretch
+    // does to it is the takeover's own question, not this rule's.
+    expect(tick({ ambient: false, unwatchedMs: 14 * 60 * 60_000 }).kind).toBe("count");
   });
 });
 
