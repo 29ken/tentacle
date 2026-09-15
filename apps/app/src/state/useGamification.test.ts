@@ -197,6 +197,20 @@ describe("taking the anonymous bucket into the account", () => {
     expect(merged.lastSync).toBe("2026-06-12T15:00:00.000Z");
   });
 
+  it("keeps the account's wallet when the bucket bought a streak back from its own", () => {
+    // Three banked in the account, never spent; the signed-out bucket spent its one
+    // monthly freeze on a rest day. That spend is the bucket's, not the account's.
+    const restored = normalizePersisted({
+      freezes: 0, freezesSpentAt: "2026-06-12T09:00:00.000Z", freezeMonth: "2026-06", frozenDays: ["2026-06-11"],
+    });
+    const merged = absorbPersisted(normalizePersisted({ freezes: 3, freezeMonth: "2026-06" }), restored);
+    expect(merged.freezes).toBe(3);
+    expect(merged.frozenDays).toEqual(["2026-06-11"]); // the rest day still counts
+    // The other way round — an account that never banked, a bucket that has —
+    // is the "practise first, sign up later" phone, which keeps its bank.
+    expect(absorbPersisted(normalizePersisted(null), normalizePersisted({ freezes: 2 })).freezes).toBe(2);
+  });
+
   it("is what the account-scope adapter runs, on the live store", () => {
     useGamification.getState().hydrate(account);
     absorbAnonGamify(JSON.stringify(anon));

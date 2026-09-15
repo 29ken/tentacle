@@ -218,9 +218,16 @@ export function mergePersisted(a: Persisted, b: Persisted): Persisted {
  * afternoon's 80 kept 900, and the two quests the claim prompt had just promised
  * to keep never arrived. The Studio clock sums its minutes here for exactly this
  * reason; the counters that grow with practice sum too. Everything that is a
- * high-water mark, a union or a wallet still merges as it does for a backup —
- * the monthly freeze in particular is granted per copy, not earned, and summing
- * it would hand the player a second one.
+ * high-water mark or a union still merges as it does for a backup.
+ *
+ * The freeze wallet is the larger of the two, as the backup merge did before it
+ * learned about spends. The bucket's wallet was granted to that copy, one freeze a
+ * month, exactly as the account's was — so it is neither an addition (summing would
+ * hand the player a second monthly freeze) nor a stale picture of the account's
+ * (mergeWallet's premise): a bucket that bought a streak back while signed out
+ * spent from its OWN grants, and reading its post-spend balance as the account's
+ * emptied a wallet the account never spent. The larger is the most the one player
+ * could have banked on either side, and it is bounded by the cap.
  */
 export function absorbPersisted(account: Persisted, anon: Persisted): Persisted {
   const merged = mergePersisted(account, anon);
@@ -239,6 +246,7 @@ export function absorbPersisted(account: Persisted, anon: Persisted): Persisted 
       reportRuns: at.reportRuns + bt.reportRuns,
       greatRuns: at.greatRuns + bt.greatRuns,
     },
+    freezes: Math.max(account.freezes, anon.freezes),
   };
 }
 
