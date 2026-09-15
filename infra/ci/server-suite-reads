@@ -18,6 +18,11 @@
 ^docs/ARCHITECTURE\.md$
 ^docs/self-hosted-runner\.md$
 ^apps/app/ios/App/ShareExtension/SETUP\.md$
+^apps/app/GOOGLE_SIGNIN\.md$
+^\.claude/skills/
+^apps/app/scripts/deploy-device\.sh$
+^apps/app/capacitor\.config\.ts$
+^apps/app/src/state/googleSignIn\.ts$
 ^\.github/dependabot\.yml$
 ^infra/ci/
 ^package\.json$

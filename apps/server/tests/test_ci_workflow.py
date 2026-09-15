@@ -127,6 +127,10 @@ def test_a_pr_to_prose_the_server_suite_asserts_on_runs_the_server_suite(tmp_pat
         ".github/dependabot.yml",
         "infra/ci/npm_audit_gate.py",
         "docs/ARCHITECTURE.md",
+        # Two cap-sync recipes the docs suite reads that no other filter claims: a PR
+        # editing only the skill or the sign-in doc ran no job at all.
+        ".claude/skills/ios-run/SKILL.md",
+        "apps/app/GOOGLE_SIGNIN.md",
     ):
         got = _classify([only], tmp_path)
         assert got["server"] == "true", (only, got)
