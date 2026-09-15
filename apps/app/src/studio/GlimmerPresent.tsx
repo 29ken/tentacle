@@ -15,6 +15,7 @@
  */
 import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import { notifySuccess, tapLight } from "../ui/haptics.ts";
+import { useTf } from "../i18n.ts";
 
 /** How long the lid takes to clear the box, i.e. when the prize is legible. */
 const LID_MS = 260;
@@ -40,6 +41,7 @@ function prefersReducedMotion(): boolean {
 type Phase = "closed" | "opening" | "open";
 
 export function GlimmerPresent({ amount }: { amount: number }) {
+  const tf = useTf();
   const [phase, setPhase] = useState<Phase>("closed");
   const [shown, setShown] = useState(0);
 
@@ -128,9 +130,13 @@ export function GlimmerPresent({ amount }: { amount: number }) {
           the whole thing is built around. It also means the live region fires
           once, with the final figure, rather than mid-count. */}
       <p className="glim-caption" role="status">
-        {landed
-          ? `${amount} glimmer${amount === 1 ? "" : "s"} earned`
-          : "A present for today's practice"}
+        {/* Through tf(): a count assembled in a template is one text node no
+            dictionary key equals, so the caption read English in every locale. */}
+        {!landed
+          ? "A present for today's practice"
+          : amount === 1
+            ? "1 glimmer earned"
+            : tf("{n} glimmers earned", { n: amount })}
       </p>
       <p className="hint glim-hint">
         {landed ? "Spend them on Inky, back home." : "Tap to open it."}
