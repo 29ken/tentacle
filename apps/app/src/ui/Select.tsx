@@ -17,7 +17,11 @@
  * button's content in the accessible name, so the selection went silent on every
  * screen that named its selects. The two spans stay separate text nodes rather
  * than one composed string so the live translator can still match each by its
- * exact English. The listbox itself takes the plain label.
+ * exact English. The listbox itself takes the plain label. A title that only
+ * repeats the label is dropped from the trigger: with the label already in the
+ * name, the title would be read a second time as the button's description
+ * ("Your instrument, Viola, pop-up button … Your instrument"), and a tooltip
+ * that says what the row beside it already says is not worth that.
  */
 import {
   Fragment,
@@ -221,7 +225,7 @@ export function Select({
         type="button"
         className="select-trigger"
         disabled={disabled}
-        title={title}
+        title={title === ariaLabel ? undefined : title}
         aria-labelledby={ariaLabel ? `${labelId} ${valueId}` : undefined}
         aria-haspopup="listbox"
         aria-expanded={open}

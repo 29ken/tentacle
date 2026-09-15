@@ -62,6 +62,50 @@ describe("a themed dropdown's trigger is named", () => {
     expect(t.named).toEqual(["Your instrument", "Viola"]);
   });
 
+  it("without the title repeating the label as a description", () => {
+    // A title the browser does not use for the name becomes the button's
+    // description, which VoiceOver reads after the name as a hint. The Settings
+    // rows pass the same words as title and label, so the label would be heard
+    // twice — once inside the name, once as the hint — with the value between.
+    const same = trigger(
+      renderToStaticMarkup(
+        createElement(Select, {
+          value: "viola",
+          options: OPTIONS,
+          onChange: () => {},
+          title: "Your instrument",
+          "aria-label": "Your instrument",
+        }),
+      ),
+    );
+    expect(same.tag.includes("title=")).toBe(false);
+    // A title that says something the label does not is still a real hint.
+    const differs = trigger(
+      renderToStaticMarkup(
+        createElement(Select, {
+          value: "viola",
+          options: OPTIONS,
+          onChange: () => {},
+          title: "Sets the open strings the tuner listens for",
+          "aria-label": "Your instrument",
+        }),
+      ),
+    );
+    expect(differs.tag).toContain('title="Sets the open strings the tuner listens for"');
+    // And with no label at all the title is the only word on purpose: keep it.
+    const only = trigger(
+      renderToStaticMarkup(
+        createElement(Select, {
+          value: "viola",
+          options: OPTIONS,
+          onChange: () => {},
+          title: "Your instrument",
+        }),
+      ),
+    );
+    expect(only.tag).toContain('title="Your instrument"');
+  });
+
   it("by its value alone when the caller gave no label", () => {
     // The unlabelled call sites keep the name they had: nothing to reference, so
     // the button's content is the name, exactly as before.

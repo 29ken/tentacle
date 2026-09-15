@@ -214,7 +214,7 @@ export function MultiSelect({
         type="button"
         className="select-trigger"
         disabled={disabled}
-        title={title}
+        title={title === ariaLabel ? undefined : title}
         aria-labelledby={ariaLabel ? `${labelId} ${valueId}` : undefined}
         aria-haspopup="listbox"
         aria-expanded={open}
