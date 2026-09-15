@@ -3,10 +3,11 @@
  * calls signInWithGoogle(); we hand off to the native Google SDK, get back a
  * Google ID token, and the server verifies it (POST /community/oauth/google).
  *
- * The plugin is loaded by *dynamic import* (same posture as audioRoute.ts /
- * pickImage.ts) so the web build doesn't need the native package present: on the
- * web — or before the plugin is installed and synced — the import fails and we
- * surface a friendly "use the app" message instead of crashing.
+ * The plugin is reached through Capacitor's bridge (same posture as audioRoute.ts /
+ * pickImage.ts) so the web build doesn't need the native package present. It has no
+ * web side, so Welcome asks isGoogleSignInAvailable() first and offers the button
+ * only on a native shell whose client ids are in place; anywhere else it is simply
+ * absent rather than a tap that fails.
  *
  * ── To make this live (one-time setup) ────────────────────────────────────────
  *   1. Google Cloud Console → create OAuth 2.0 client IDs:
@@ -24,21 +25,45 @@
  * ──────────────────────────────────────────────────────────────────────────────
  */
 
-// Client ids come from the build env (apps/app/.env). Leaving the iOS id unset keeps
-// the "Continue with Google" button visible but politely disables the flow, so the
-// app builds and runs fine before Google is configured.
+// Client ids come from the build env (apps/app/.env). With the ids a platform needs
+// unset, the "Continue with Google" button is not offered there at all (see
+// googleSignInBlocker), so the app builds and runs fine before Google is configured.
 const GOOGLE_IOS_CLIENT_ID = import.meta.env.VITE_GOOGLE_IOS_CLIENT_ID ?? "";
 const GOOGLE_WEB_CLIENT_ID = import.meta.env.VITE_GOOGLE_WEB_CLIENT_ID ?? ""; // server-side audience
 
 let initialized = false;
 
-/** True only on a native shell where a client id has been configured — the
- *  Welcome screen uses this to decide whether to even offer the button. */
+/**
+ * Why Google sign-in cannot run on this platform with these ids — or null when it can.
+ * Welcome hides the button on a non-null answer (isGoogleSignInAvailable); the text is
+ * what a tap that reaches signInWithGoogle regardless is refused with, and it goes to
+ * the player as an exact-text notice, so every string here has a dictionary entry
+ * (googleSignIn.test.ts). Pure, so the rule is testable.
+ *
+ * The two platforms need DIFFERENT ids. iOS drives its login sheet with the iOS client
+ * id and can do without the Web one (the server accepts either audience). Android is
+ * the other way round: the plugin's Android side reads `webClientId` alone and rejects
+ * `initialize` outright when it is empty — the iOS id is never consulted there — so an
+ * Android build with only the iOS id set showed a working-looking button whose every
+ * tap failed with the plugin's raw "google.clientId is null or empty".
+ */
+export function googleSignInBlocker(
+  platform: string,
+  ids: { ios: string; web: string } = { ios: GOOGLE_IOS_CLIENT_ID, web: GOOGLE_WEB_CLIENT_ID },
+): string | null {
+  if (!ids.ios) return "Google sign-in isn't set up yet — add your Google client IDs (see GOOGLE_SIGNIN.md).";
+  if (platform === "android" && !ids.web) {
+    return "Google sign-in isn't set up for Android yet — add the Web client id (see GOOGLE_SIGNIN.md).";
+  }
+  return null;
+}
+
+/** True only on a native shell where the client ids this platform needs have been
+ *  configured — the Welcome screen uses this to decide whether to even offer the button. */
 export async function isGoogleSignInAvailable(): Promise<boolean> {
-  if (!GOOGLE_IOS_CLIENT_ID) return false;
   try {
     const { Capacitor } = await import("@capacitor/core");
-    return Capacitor.isNativePlatform();
+    return Capacitor.isNativePlatform() && googleSignInBlocker(Capacitor.getPlatform()) === null;
   } catch {
     return false;
   }
@@ -50,9 +75,9 @@ export async function isGoogleSignInAvailable(): Promise<boolean> {
  * isn't available on this platform, or the user cancels.
  */
 export async function signInWithGoogle(): Promise<string> {
-  if (!GOOGLE_IOS_CLIENT_ID) {
-    throw new Error("Google sign-in isn't set up yet — add your Google client IDs (see README).");
-  }
+  const { Capacitor, registerPlugin } = await import("@capacitor/core");
+  const blocker = googleSignInBlocker(Capacitor.getPlatform());
+  if (blocker) throw new Error(blocker);
 
   // Reach the native @capgo/capacitor-social-login plugin (registered as
   // "SocialLogin") through Capacitor's bridge — the same way audioRoute/pickImage
@@ -60,7 +85,6 @@ export async function signInWithGoogle(): Promise<string> {
   // keep the web build from needing the native package it used a @vite-ignore
   // dynamic import, which then isn't bundled and can't resolve at runtime in the
   // WebView — the cause of the "only available in the Tentacle app" error.
-  const { registerPlugin } = await import("@capacitor/core");
   const SocialLogin = registerPlugin<{
     initialize: (opts: unknown) => Promise<void>;
     login: (opts: unknown) => Promise<unknown>;
@@ -70,7 +94,8 @@ export async function signInWithGoogle(): Promise<string> {
     // mode "online" makes the plugin return a Google ID token (offline mode returns
     // only a serverAuthCode). iOSServerClientId = the Web client id: it makes the ID
     // token's audience the Web/"server" client, which is what the backend verifies
-    // (the server accepts either configured id, so this stays robust if it's unset).
+    // (the server accepts either configured id, so iOS stays robust if it's unset;
+    // Android is refused above when it is, since the plugin needs it there).
     await SocialLogin.initialize({
       google: {
         iOSClientId: GOOGLE_IOS_CLIENT_ID,

@@ -1,5 +1,7 @@
 import { deleteScan, discardFetched, fetchScan, listScans, uploadScan } from "../../api/scans.ts";
-import { useImports, type SavedImport } from "../../state/useImports.ts";
+import { accountScope } from "../../state/accountScope.ts";
+import { useCommunityAuth } from "../../state/useCommunityAuth.ts";
+import { parkedScans, useImports, type SavedImport } from "../../state/useImports.ts";
 import { notePiece, pieceManifest } from "./shelfPieces.ts";
 import type { ShelfPiece } from "./shelfDoc.ts";
 
@@ -15,7 +17,9 @@ import type { ShelfPiece } from "./shelfDoc.ts";
  * would miss almost everything: a library built before this shipped, a scan imported
  * offline, a device that ran out of battery mid-upload. So the sweep asks the account what
  * it already has and sends the difference — which makes it idempotent, resumable, and
- * correct after any interruption, at the cost of one cheap request.
+ * correct after any interruption, at the cost of one cheap request. An import does prompt
+ * a sweep (shelfSync listens for the piece), but it is the same sweep: running only at
+ * launch left every scan imported since on this device alone, and a sign-out took it.
  *
  * BIG SCANS WAIT TO BE ASKED. Anything past `AUTO_UPLOAD_MAX` is left for the player to
  * send deliberately, because a sixty-page scan is a long upload and a school's wifi is not
@@ -37,7 +41,24 @@ const inFlight = new Set<string>();
  *  uploaded yet" — a distinction the player can act on. */
 let stored = new Set<string>();
 
-export const accountHasScan = (scanId: string): boolean => stored.has(scanId);
+/**
+ * The session `stored` (and `tried`, below) were learned for. Both are process-wide and
+ * a sweep is the only thing that refreshes them, so without this they outlived the
+ * account they described: the next person to sign in on the device inherited the last
+ * one's set until their own sweep landed. Scan ids are content hashes, so a part two
+ * students in the same class both import has one id — and a sign-out before that sweep
+ * read "the account has it" off the previous student's set and let the purge take the
+ * only copy the new account had ever seen. A set learned for another token is nothing
+ * learned: an unswept session errs towards "not sent", which is the safe direction for
+ * everything that consults it.
+ */
+let storedFor: string | null = null;
+const NONE: ReadonlySet<string> = new Set();
+const current = (): boolean => storedFor !== null && storedFor === useCommunityAuth.getState().token;
+/** What the signed-in account is known to hold — nothing, until a sweep has asked it. */
+export const knownScans = (): ReadonlySet<string> => (current() ? stored : NONE);
+
+export const accountHasScan = (scanId: string): boolean => knownScans().has(scanId);
 
 /** Announce that retrievability changed, so an open library re-renders. Shares the shelf's
  *  event rather than inventing a second one — every listener wants both. */
@@ -65,7 +86,9 @@ export async function pushScan(scan: SavedImport): Promise<boolean> {
     if (!bytes || !bytes.length) return false;
     const result = await uploadScan(scan.id, bytes);
     if (result !== "ok") return false;
-    stored.add(scan.id);
+    // …into the set for the session that sent it; a sign-out mid-upload does not credit
+    // the next account with the file.
+    if (current()) stored.add(scan.id);
     announce();
     return true;
   } catch {
@@ -105,13 +128,88 @@ export function planSweep(
   };
 }
 
-export async function sweepScans(): Promise<{ sent: number; oversize: string[] }> {
+/** What the last sweep tried to send, landed or not. A scan it could not send (the
+ *  server refusing the account's writes, a file that would not read) is not sent by
+ *  trying again four seconds later, and the sweep announces itself like an import does
+ *  — so an import-time sweep is only due for a scan no sweep has tried yet. */
+let tried = new Set<string>();
+
+/** Whether this device holds a scan the account is not known to AND no sweep has tried
+ *  to send — what an import-time sweep is for. False right after a sweep, landed or
+ *  not, which is what stops the sweep's own announcement from starting another. */
+export const sweepDue = (): boolean => {
+  const attempted = current() ? tried : NONE;
+  return planSweep(useImports.getState().list, knownScans()).queue.some((s) => !attempted.has(s.id));
+};
+
+/**
+ * The scans only this device holds, as far as it knows: everything the account is not
+ * known to have, the oversize ones included. `stored` is only as fresh as the last sweep
+ * — with none this session it is empty and every scan counts — which errs the right
+ * way: the caller is the sign-out, deciding what it may destroy.
+ */
+export function unsentScans(here: readonly SavedImport[], stored: ReadonlySet<string>): Set<string> {
+  return new Set(here.filter((s) => !stored.has(s.id)).map((s) => s.id));
+}
+
+/**
+ * Set aside, for the signed-in account, every scan it has not taken — the sign-out's
+ * move (state/useCommunityAuth), whatever the shelf document's flush answered: the
+ * document says what the account HAS, and the bytes travel on this sweep's own clock.
+ * The rows leave the device's list for the account's own scope and the bytes stay put;
+ * the purge that follows spares them by id (library/purgeLibrary), and they are listed
+ * and swept again when this account signs back in. Must run while the scope and the
+ * token are still the account's. Answers whether anything now waits under the account's
+ * name — this call's or an earlier sign-out's — so the caller can hold the library for
+ * it: clearAccount keeps the parked rows only under the hold.
+ */
+export function parkUnsentScans(): boolean {
+  const imports = useImports.getState();
+  imports.park(unsentScans(imports.list, knownScans()));
+  const owner = accountScope.owner();
+  return owner !== null && parkedScans(owner).length > 0;
+}
+
+/** The sweep under way, if any, and whether one was asked for while it ran. */
+let sweeping: Promise<{ sent: number; oversize: string[] }> | null = null;
+let again = false;
+
+/**
+ * Reconcile this device's scans with the account's — one sweep at a time. A sweep asked
+ * for while one is running (an import landing mid-sweep, the sweep's own announcements)
+ * does not start a second one alongside it: the first sweep planned its queue before
+ * the new scan existed, so the request is remembered and one more sweep follows the
+ * running one. Two at once would upload in parallel, which is what the one-at-a-time
+ * rule below exists to prevent.
+ */
+export function sweepScans(): Promise<{ sent: number; oversize: string[] }> {
+  if (sweeping) {
+    again = true;
+    return sweeping;
+  }
+  sweeping = sweepOnce().finally(() => {
+    sweeping = null;
+    if (again) {
+      again = false;
+      void sweepScans();
+    }
+  });
+  return sweeping;
+}
+
+async function sweepOnce(): Promise<{ sent: number; oversize: string[] }> {
+  const token = useCommunityAuth.getState().token;
   const index = await listScans();
   if (!index) return { sent: 0, oversize: [] }; // signed out, offline, or no scan storage
+  // The index is the answer for the session that asked; if that session ended while
+  // the request was out, it describes nobody who is signed in now.
+  if (token === null || useCommunityAuth.getState().token !== token) return { sent: 0, oversize: [] };
   stored = new Set(index.scans.map((s) => s.scan_id));
-  announce();
-
+  storedFor = token;
   const { queue, oversize } = planSweep(useImports.getState().list, stored);
+  // Claimed BEFORE the announcement below, which the shelf sync hears like an import.
+  tried = new Set(queue.map((s) => s.id));
+  announce();
 
   let sent = 0;
   for (const scan of queue) {
