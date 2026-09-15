@@ -76,6 +76,25 @@ function enclosingTag(before: string): string {
   return open >= 0 ? before.slice(open, gt + 1) : "";
 }
 
+/**
+ * Is this `{title}` a placeholder inside a tf("… {title} …") template string?
+ * Decided by the quotes, not by proximity: a tf( anywhere earlier in the element
+ * is not enough, because `{tf("Sends to {title}.", …)} {s.user.display_name}`
+ * puts a stored name after a tf call in the same element, and that name is
+ * exactly what this scan exists to catch. Inside the template, the string the
+ * call opened is still open — its quote character has appeared an odd number
+ * of times since tf(. Only that character is counted, so an apostrophe in the
+ * template's English ("isn't", "you're") does not close it.
+ */
+export function insideTfTemplate(before: string): boolean {
+  const call = before.lastIndexOf("tf(");
+  if (call < 0) return false;
+  const since = before.slice(call + 3).trimStart();
+  const quote = since[0];
+  if (quote !== '"' && quote !== "'" && quote !== "`") return false;
+  return (since.split(quote).length - 1) % 2 === 1;
+}
+
 describe("user-stored text", () => {
   it("is never left for the DOM translator to rewrite", () => {
     const bare: string[] = [];
@@ -90,8 +109,7 @@ describe("user-stored text", () => {
         if (APP_COPY.has(`${rel}: {${m[1]}}`)) continue;
         // A `{title}` inside a tf("… {title} …") template is a placeholder in app
         // copy, filled after translation — not a stored field rendered bare.
-        const expr = flat.slice(flat.lastIndexOf(">", m.index) + 1, m.index);
-        if (/\btf\(/.test(expr)) continue;
+        if (insideTfTemplate(flat.slice(0, m.index))) continue;
         bare.push(`${rel}: {${m[1]}} in ${tag.slice(0, 60)}`);
       }
     }
@@ -104,6 +122,17 @@ describe("user-stored text", () => {
     const m = [...sample.matchAll(STORED)][0];
     expect(m).toBeDefined();
     expect(enclosingTag(sample.slice(0, m.index))).toBe('<span className="class-card-name">');
+  });
+
+  it("does not let a tf() call earlier in the element hide a bare name", () => {
+    // The placeholder in the template is app copy; the stored name after the
+    // call is not, and it sits in the same element, after the same "tf(".
+    const probe = '<span>{tf("Sends it to {title}. You\'re done.", { title: t })} {s.user.display_name}</span>';
+    const [inside, after] = [...probe.matchAll(STORED)];
+    expect(inside[1]).toBe("title");
+    expect(insideTfTemplate(probe.slice(0, inside.index))).toBe(true);
+    expect(after[1]).toBe("s.user.display_name");
+    expect(insideTfTemplate(probe.slice(0, after.index))).toBe(false);
   });
 
   it("leaves props and template literals alone", () => {
