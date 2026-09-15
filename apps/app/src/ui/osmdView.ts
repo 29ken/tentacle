@@ -411,6 +411,13 @@ export interface ProgressiveOptions {
    * fill pass: we draw `FILL_SCREENS` of it, then finish the rest in the background.
    * Omitted (tests/SSR) → fall back to the window height, or 800px if headless. */
   viewportEl?: HTMLElement | null;
+  /** The element OSMD draws into (`.score-host`) — the ONLY subtree whose <svg>s are
+   * what this pass has laid out so far. The scroll container holds other svgs too:
+   * ScoreView paints the instant-reopen snapshot (the previous render's whole page
+   * set, `aria-hidden`) as a sibling of the host, so counting under `viewportEl`
+   * would find the finished score already "drawn" at the first window. Omitted →
+   * measured under `viewportEl`, for surfaces with nothing else in the wrap. */
+  hostEl?: HTMLElement | null;
 }
 
 /**
@@ -449,7 +456,7 @@ export function renderProgressively(
   // the second argument; keep accepting it so existing callers don't break.
   const opts: ProgressiveOptions =
     typeof options === "function" ? { onChunk: options } : options;
-  const { onChunk, onProgress, previewOnly, viewportEl } = opts;
+  const { onChunk, onProgress, previewOnly, viewportEl, hostEl } = opts;
   let cancelled = false;
 
   /**
@@ -498,12 +505,21 @@ export function renderProgressively(
   // the measure count, and the cover stayed up for roughly a whole-score render
   // before the whole-score pass drew it all again. Summing every page's height is
   // the measurement the fill target actually means (a single continuous svg sums to
-  // itself, so the preview and the inline surfaces are unchanged). 0 when we can't
-  // measure (no viewportEl / headless) — then the fill loop just runs to the cap and
-  // the background pass draws the rest, i.e. it degrades to "draw a window, then all".
+  // itself, so the preview and the inline surfaces are unchanged).
+  //
+  // Only OSMD's OWN pages count, which is why the sum runs under `hostEl` when the
+  // caller has one and not the scroll wrap: on an instant reopen ScoreView paints the
+  // cached full render — every page svg of the previous visit — beside the host
+  // before this pass runs, and keeps it there until `done`. Summed under the wrap,
+  // that snapshot alone clears 2.5 screens at the very first window, the fill stops
+  // at 8 measures, the snapshot is dropped, and the reader shows eight measures and
+  // blank pages for the whole of the blocking whole-score pass — the exact wait the
+  // snapshot exists to hide. 0 when we can't measure (no element / headless) — then
+  // the fill loop just runs to the cap and the background pass draws the rest, i.e.
+  // it degrades to "draw a window, then all".
   const drawnHeightPx = (): number => {
     try {
-      const svgs = viewportEl?.querySelectorAll?.("svg");
+      const svgs = (hostEl ?? viewportEl)?.querySelectorAll?.("svg");
       if (!svgs) return 0;
       let total = 0;
       for (const svg of Array.from(svgs)) total += svg.getBoundingClientRect().height;

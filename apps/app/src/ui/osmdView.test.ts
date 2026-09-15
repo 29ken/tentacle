@@ -83,6 +83,26 @@ function fakePagedViewport(renderCount: () => number, clientHeight: number) {
   } as unknown as HTMLElement;
 }
 
+/** ScoreView's wrap on an instant reopen: OSMD's host holds the pages drawn so far, and
+ * BESIDE it sits the snapshot layer — the previous visit's cached full render, every page
+ * svg of it, painted before the fill pass starts and kept until `done`. `querySelectorAll`
+ * on the wrap finds both; on the host, only OSMD's own. */
+function fakeReopenWrap(renderCount: () => number, clientHeight: number, snapshotPages: number) {
+  const page = () => ({ getBoundingClientRect: () => ({ height: clientHeight }) });
+  const hostEl = {
+    querySelectorAll: (sel: string) =>
+      sel === "svg" ? Array.from({ length: renderCount() }, page) : [],
+  } as unknown as HTMLElement;
+  const viewportEl = {
+    clientHeight,
+    querySelectorAll: (sel: string) =>
+      sel === "svg"
+        ? [...Array.from({ length: renderCount() }, page), ...Array.from({ length: snapshotPages }, page)]
+        : [],
+  } as unknown as HTMLElement;
+  return { hostEl, viewportEl };
+}
+
 // Live-stage auto-fit math. The win this guards: a short one-octave scale is a single
 // wide-but-short line, so it must fill the WIDTH (and stay one readable line) rather
 // than be blown up until OSMD wraps it into cramped multi-line just to fill the tall
@@ -219,6 +239,24 @@ describe("renderProgressively", () => {
     expect(osmd.windows.slice(0, 3)).toEqual([8, 16, 32]);
     await prog.complete;
     expect(osmd.renderCount).toBe(4); // one background pass finishes the score
+  });
+
+  it("measures only the pages OSMD drew, not the instant-reopen snapshot beside them", async () => {
+    // On a reopen ScoreView paints the cached full render into a sibling of the host
+    // before this pass runs and clears it only after `done`. Summing every svg under
+    // the WRAP counted those pages as drawn: a 40-page snapshot cleared 2.5 screens at
+    // the very first 8-measure window, the fill stopped there, the snapshot was
+    // dropped, and the reader showed eight measures and blank pages for the whole of
+    // the blocking whole-score pass. Under the host the count is what this pass laid
+    // out, so the cover lifts after the third window exactly as on a cold open.
+    const osmd = fakeOsmd(200);
+    const { hostEl, viewportEl } = fakeReopenWrap(() => osmd.renderCount, 100, 40);
+    const prog = renderProgressively(osmd as never, { viewportEl, hostEl });
+    await prog.done;
+    expect(osmd.renderCount).toBe(3);
+    expect(osmd.windows.slice(0, 3)).toEqual([8, 16, 32]);
+    await prog.complete;
+    expect(osmd.renderCount).toBe(4);
   });
 
   it("hands the bar a target + ETA for the blocking whole-score pass", async () => {
