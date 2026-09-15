@@ -454,8 +454,8 @@ export function ScalePractice({
     () => ({ bpm, gradedXml, displayXml, label, fifths, sheetKey, timeline }),
     [bpm, gradedXml, displayXml, label, fifths, sheetKey, timeline],
   );
-  /** The take being described — frozen at Play, or the controls for an upload. */
-  const take = takeContext(takeSnap, controlsNow);
+  /** The take being described — frozen at Play while one is on screen, else the controls. */
+  const take = takeContext(takeSnap, controlsNow, live.phase);
   const startLiveRun = useCallback(() => {
     setTakeSnap(controlsNow);
     setStageOpen(true);
@@ -1082,7 +1082,10 @@ export function ScalePractice({
       {mode === "live" ? (
         <LivePlayView
           live={live}
-          title={label}
+          // The panel is headed for the take it shows: the result and "Hear your take"
+          // below are the frozen take's, and the controls may have moved on to the
+          // next scale before the player reads them.
+          title={take.label}
           wrapperClass=""
           // A scale is the thing a student repeats most, so "better than your
           // last go" is where it reads most clearly — and the drill is exactly
@@ -1193,7 +1196,7 @@ export function ScalePractice({
                   to sit above the sheet and drive its playback cursor. */}
               <div className="play-results">
                 {live.phase === "done" && live.recordingUrl && !fullReport && (
-                  <RecordingPlayer url={live.recordingUrl} label="Hear your take" exportName={label} />
+                  <RecordingPlayer url={live.recordingUrl} label="Hear your take" exportName={take.label} />
                 )}
                 {live.phase === "done" && live.recordingUrl && !fullReport && (
                   <div className="row" style={{ marginTop: 8, gap: 8, alignItems: "center" }}>

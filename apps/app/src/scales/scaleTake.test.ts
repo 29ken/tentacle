@@ -97,7 +97,10 @@ describe("takeContext", () => {
   it("describes a live take by what was on the stand at Play, not the controls now", () => {
     const atPlay = snapshot("A", 60);
     const now = snapshot("D", 100);
-    const ctx = takeContext(atPlay, now);
+    for (const phase of ["countin", "playing", "done"]) {
+      expect(takeContext(atPlay, now, phase)).toBe(atPlay);
+    }
+    const ctx = takeContext(atPlay, now, "done");
     expect(ctx.label).toBe(atPlay.label);
     expect(ctx.fifths).toBe(3);
     expect(ctx.bpm).toBe(60);
@@ -108,6 +111,15 @@ describe("takeContext", () => {
 
   it("falls back to the controls for a take that predates any snapshot (an upload)", () => {
     const now = snapshot("D", 100);
-    expect(takeContext(null, now)).toBe(now);
+    expect(takeContext(null, now, "idle")).toBe(now);
+    expect(takeContext(null, now, "done")).toBe(now);
+  });
+
+  it("describes the controls again once a take is abandoned", () => {
+    // Reset drops the run and returns to idle with nothing of it on screen; the
+    // snapshot is still set until the next Play, and must not head the next scale.
+    const atPlay = snapshot("A", 60);
+    const now = snapshot("D", 100);
+    expect(takeContext(atPlay, now, "idle")).toBe(now);
   });
 });

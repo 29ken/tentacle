@@ -43,12 +43,20 @@ export interface FinishedTake {
 }
 
 /**
- * The take a report or a history row describes: the one frozen at Play, or — for
- * a take that predates any snapshot, i.e. an uploaded recording graded against
- * the controls as they stand — what the screen says now.
+ * The take the screen is describing: the one frozen at Play while it is being
+ * played or its result is up, or — with no take on screen — what the controls say
+ * now. That covers a take that predates any snapshot (an uploaded recording graded
+ * against the controls as they stand) and a take abandoned with Reset, which goes
+ * back to idle with no result to describe: the snapshot lingers until the next
+ * Play, and reading it then would head the setup for the next scale with the name
+ * of one that was never finished.
  */
-export function takeContext(snap: TakeSnapshot | null, current: TakeSnapshot): TakeSnapshot {
-  return snap ?? current;
+export function takeContext(
+  snap: TakeSnapshot | null,
+  current: TakeSnapshot,
+  phase: string,
+): TakeSnapshot {
+  return snap && phase !== "idle" ? snap : current;
 }
 
 /**
