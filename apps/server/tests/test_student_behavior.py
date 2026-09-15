@@ -31,26 +31,25 @@ GOOD_PW = "violin-sunrise-meadow-7"
 
 
 @pytest.fixture()
-def client(monkeypatch):
-    # The student + community stores run on Postgres; point both at a throwaway
-    # schema (mirrors conftest's pg_db convention — skip when no DSN is set).
-    import os
-
-    from conftest import TEST_PG_SKIP, _wipe_public_schema
-
-    dsn = os.environ.get("TENTACLE_TEST_PG")
-    if not dsn:
-        pytest.skip(TEST_PG_SKIP)
-
-    from app import db_pg
-
-    _wipe_public_schema(dsn)  # refuses a DSN that isn't a scratch DB
-    db_pg.reset_init_cache()
-    monkeypatch.setenv("TENTACLE_COMMUNITY_DB", dsn)
-    monkeypatch.setenv("TENTACLE_STUDENT_DB", dsn)
+def client(pg_db, monkeypatch):
+    # On top of conftest's pg_db (the throwaway schema, wiped between tests, and
+    # the pooled connections given back before the wipe and after the test) —
+    # this fixture only adds the student store to the same schema. Re-doing the
+    # wipe here without conftest._close_pools dropped the schema under live pooled
+    # connections and held every pool the file had touched open for the run.
+    monkeypatch.setenv("TENTACLE_STUDENT_DB", pg_db)
     monkeypatch.setenv("TENTACLE_EMAIL_DEV_ECHO", "1")
     with TestClient(main.app) as c:
         yield c
+
+
+def test_the_client_fixture_rides_on_pg_db(request, client):
+    """conftest.pg_db is what gives the pooled connections back before the schema
+    wipe and after the test. A fixture that re-did the wipe on its own dropped the
+    schema under live pooled connections — the deadlock race the wipe's retry
+    loop absorbs at up to ten seconds a collision — and held every pool the file
+    had touched open for the rest of the run."""
+    assert "pg_db" in request.fixturenames
 
 
 def _poll_rebuild(client, job_id, auth, tries=200):
@@ -151,6 +150,29 @@ def test_templates_fire_on_consistent_evidence():
     assert by_id["warmup_outcome"].extras["delta"] > 5  # scales-first days score higher
     assert "association" in by_id["warmup_outcome"].statement
     assert by_id["tool_affinity"].extras["tool"] == "metronome"
+
+
+def test_cadence_counts_the_students_days_not_utcs():
+    """"Practices about N days a week" is about the student's days. A Los Angeles
+    evening at 16:00 and 17:30 is 23:00Z and 00:30Z — two UTC days — so a student
+    practising every OTHER evening read as practising every day. Sessions carry
+    the day on the device's clock; the cadence counts that."""
+    sessions = []
+    for day in range(1, 14, 2):                       # every other evening, 7 of them
+        for stamp_day, hour in ((day, 23), (day + 1, 0)):
+            ses = PracticeSession(
+                id=f"ses_{next(_IDS)}", user_id=1, source="karaoke", duration_minutes=20.0,
+                started_at=f"2026-06-{stamp_day:02d}T{hour:02d}:30:00.000Z",
+                local_day=f"2026-06-{day:02d}",
+            )
+            ses.analyses = [AnalysisRecord(id=f"ana_{next(_IDS)}", kind="performance_report",
+                                           created_at=now_iso(), summary={"overall": 70.0})]
+            sessions.append(ses)
+    hyps = BaselineBehaviorAnalyzer().analyze(StudentModel(user_id=1), sessions)
+    cadence = next(h for h in hyps if h.id == "practice_cadence")
+    # 7 local days over a 13-day span; on UTC days it was 14 of 14.
+    assert cadence.extras["days_per_week"] == pytest.approx(7.0 * 7 / 13, abs=0.05)
+    assert cadence.extras["median_minutes"] == 40      # both takes of an evening, one day
 
 
 def test_quiet_below_evidence_bars():
@@ -622,6 +644,35 @@ def test_behavior_view_caps_the_free_form_lists():
     assert len(view.analyses[0].payload["intonation"]["by_minute"]) == _VIEW_MAX_BUCKETS
 
 
+def test_behavior_view_keeps_the_students_day():
+    """The recompute never sees a stored session, only its view — and every
+    day-keyed template reads ``day_key``, which falls back to the stamp's UTC day
+    when ``local_day`` is blank. A view that dropped the field put the cadence,
+    the warm-up habit and the tool days back on UTC's calendar while the streak,
+    folded from the stored session, counted the student's."""
+    s = studio(2, 20.0)
+    s.started_at = "2026-06-02T00:30:00.000Z"      # 17:30 the evening before, in LA
+    s.local_day = "2026-06-01"
+    view = behavior_view(s)
+    assert view.local_day == "2026-06-01"
+    assert view.day_key() == s.day_key() == "2026-06-01"
+
+    # The every-other-evening student of test_cadence_counts_the_students_days_not_utcs,
+    # this time read the way the service reads: through the view.
+    sessions = []
+    for day in range(1, 14, 2):
+        for stamp_day, hour in ((day, 23), (day + 1, 0)):
+            ses = graded(stamp_day, "karaoke", 70.0, hour=hour)
+            ses.duration_minutes = 20.0
+            ses.local_day = f"2026-06-{day:02d}"
+            sessions.append(ses)
+    hyps = BaselineBehaviorAnalyzer().analyze(StudentModel(user_id=1),
+                                              [behavior_view(x) for x in sessions])
+    cadence = next(h for h in hyps if h.id == "practice_cadence")
+    assert cadence.extras["days_per_week"] == pytest.approx(7.0 * 7 / 13, abs=0.05)
+    assert cadence.extras["median_minutes"] == 40
+
+
 # --- API surface -----------------------------------------------------------------
 
 
@@ -657,3 +708,37 @@ def test_hypotheses_flow_through_api_and_survive_rebuild(client):
 
     client.delete("/student/data", headers=auth)
     assert client.get("/student/model", headers=auth).json()["hypotheses"] == []
+
+
+def test_the_cadence_the_student_reads_counts_their_days(client):
+    """The whole path — the day posted with each session, the recompute on
+    ingest, the belief the app shows. A Los Angeles student practising every
+    OTHER evening at 16:00 and 17:30 posts 23:00Z and 00:30Z, two UTC days per
+    sitting; on UTC days that read as practising every day for 40 minutes split
+    in two. The hypothesis has to say what the student's own calendar says, and
+    a replay has to say it again."""
+    auth = register(client, "losangeles")
+    for day in range(1, 14, 2):                       # 7 evenings over 13 days
+        for stamp_day, hour in ((day, 23), (day + 1, 0)):
+            r = client.post("/student/sessions", headers=auth, json={
+                "started_at": f"2026-06-{stamp_day:02d}T{hour:02d}:30:00.000Z",
+                "local_day": f"2026-06-{day:02d}",
+                "duration_minutes": 20.0, "source": "karaoke",
+                "analyses": [{"kind": "performance_report", "summary": {"overall": 70.0}}],
+            })
+            assert r.status_code == 201, r.text
+
+    def cadence():
+        hyps = client.get("/student/model", headers=auth).json()["hypotheses"]
+        return next(h for h in hyps if h["id"] == "practice_cadence")["extras"]
+
+    before = cadence()
+    assert before["days_per_week"] == pytest.approx(7.0 * 7 / 13, abs=0.05)
+    assert before["median_minutes"] == 40
+
+    r = client.post("/student/rebuild", headers=auth)
+    assert r.status_code == 202, r.text
+    assert _poll_rebuild(client, r.json()["job_id"], auth)["status"] == "done"
+    after = cadence()
+    assert (after["days_per_week"], after["median_minutes"]) == (
+        before["days_per_week"], before["median_minutes"])

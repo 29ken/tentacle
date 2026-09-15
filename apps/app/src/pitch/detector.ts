@@ -40,8 +40,11 @@ const YIN_EVERY_FRAMES = 16; // ~340 ms at the 47 Hz hop rate
 // veto (is MPM ~an octave off?), which a shorter window resolves just as well. The
 // last 2048 samples (~43 ms @ 48 kHz) still span >10 periods of the violin's open G
 // (196 Hz), so the octave decision is unchanged while YIN runs ~4x cheaper on the
-// frames it fires (note onsets / jumps). Empirically verified to leave PitchEngine
-// output identical on the synthetic battery — see pitch/_equiv_check.
+// frames it fires (note onsets / jumps). detector.test.ts runs the engine, veto
+// window and all, over its synthetic battery (the open strings of every
+// instrument, the top of the E string), so a window change that cost the veto
+// its answer fails there. yinWindowFor grows it when an instrument's bottom
+// string would not fit in half of it.
 const YIN_WINDOW = 2048;
 
 /**
@@ -81,11 +84,16 @@ export class PitchEngine {
     this.yinWindow = yinWindowFor(sampleRate, lowHz, windowSize);
     // Bounded by the instrument, not by the window: the lag search is the whole
     // cost of YIN, and a violin has no business looking as far down as a bass.
-    // The floor matches yinWindowFor's own violin-safe default.
+    // The floor matches yinWindowFor's own violin-safe default. The ceiling is
+    // left to YIN's default on purpose — it has to clear the highest note ANY
+    // instrument declares (violin A7, 3520 Hz), because a ceiling below the note
+    // does not make YIN abstain, it makes YIN answer the octave below with full
+    // confidence, and this engine believes YIN about octaves. A 2500 Hz ceiling
+    // here once halved everything from E7 up, and stickily: the halved value
+    // became lastHz, so every later frame re-ran the veto against it.
     this.yin = createYin({
       sampleRate,
       minHz: lowHz ? lowHz * 0.94 : 180,
-      maxHz: 2500,
     });
   }
 

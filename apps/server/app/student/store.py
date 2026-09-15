@@ -218,13 +218,43 @@ def insert_session(conn: db_pg.Conn, session: PracticeSession) -> None:
     )
 
 
+# The keys of a session row the service owns. Everything else in the payload is
+# what the client sent, and append-only.
+_DERIVED_SESSION_KEYS = ("summary", "recommendation_ids")
+
+
 def update_session(conn: db_pg.Conn, session: PracticeSession) -> None:
-    """Only for service-derived fields (summary / recommendation_ids) at ingest;
-    raw client-supplied content is append-only by convention."""
+    """Write the service-derived fields (summary / recommendation_ids) back into
+    a stored session; raw client-supplied content is append-only.
+
+    A merge into the stored JSON, not a rewrite of it from the dataclass. The
+    dataclass drops keys it does not declare (model._from: a tolerant READ), so
+    writing ``to_dict()`` back over the row would strip from the log any field a
+    newer build had added — and a rebuild rewrites every row this way. That is
+    the state a rollback puts the server in: the previous image running against
+    rows the newer one wrote, with a rebuild the one thing an operator reaches
+    for on a bad deploy. The log is the source of truth, and one replay on the
+    older build must not trim it. The extra read is one row the caller has just
+    folded; the rebuild's walk already holds a page of them.
+    """
+    row = conn.execute(
+        "SELECT payload FROM student_sessions WHERE id = ?", (session.id,)
+    ).fetchone()
+    fresh = session.to_dict()
+    stored = json.loads(row["payload"]) if row else fresh
+    for key in _DERIVED_SESSION_KEYS:
+        stored[key] = fresh[key]
     conn.execute(
         "UPDATE student_sessions SET payload = ? WHERE id = ?",
-        (json.dumps(session.to_dict()), session.id),
+        (json.dumps(stored), session.id),
     )
+
+
+def get_session(conn: db_pg.Conn, user_id: int, session_id: str) -> PracticeSession | None:
+    row = conn.execute(
+        "SELECT payload FROM student_sessions WHERE id = ? AND user_id = ?", (session_id, user_id)
+    ).fetchone()
+    return PracticeSession.from_dict(json.loads(row["payload"])) if row else None
 
 
 def list_sessions(
@@ -503,12 +533,24 @@ def insert_snapshot(conn: db_pg.Conn, user_id: int, snap: ProgressSnapshot) -> N
 
 
 def latest_snapshot_day(conn: db_pg.Conn, user_id: int) -> str | None:
+    """The calendar day the newest snapshot stands for — the student's day when
+    the session that took it carried one, else the UTC day of the stamp, which
+    is all an older row has. The ingest compares this against the incoming
+    session's ``day_key`` to keep snapshots to one a day; comparing the stamp's
+    UTC day against a local day would mismatch on every session near midnight
+    and take a snapshot twice, or skip one."""
     row = conn.execute(
-        "SELECT taken_at FROM student_progress_snapshots WHERE user_id = ?"
+        "SELECT taken_at, payload FROM student_progress_snapshots WHERE user_id = ?"
         " ORDER BY taken_at DESC LIMIT 1",
         (user_id,),
     ).fetchone()
-    return row["taken_at"][:10] if row else None
+    if not row:
+        return None
+    try:
+        day = json.loads(row["payload"]).get("day")
+    except (ValueError, AttributeError):
+        day = None
+    return day or row["taken_at"][:10]
 
 
 def list_snapshots(conn: db_pg.Conn, user_id: int, limit: int = 60) -> list[ProgressSnapshot]:
@@ -523,6 +565,28 @@ def list_snapshots(conn: db_pg.Conn, user_id: int, limit: int = 60) -> list[Prog
 # ---------------------------------------------------------------------------
 # Goals, teacher notes, recommendations
 # ---------------------------------------------------------------------------
+
+
+# Ceiling on one document read. Goals and events are on the model-load path
+# (service.get_model), so without a LIMIT the cost of every /student/* read and
+# every ingest was proportional to how many an account had ever posted — and a
+# POST is a new row each time. Same clamp the recommendation and note reads
+# already had; the count cap (api.MAX_DOCUMENTS_PER_USER) bounds the table, this
+# bounds what one request materialises from it whatever the table holds.
+_MAX_DOCUMENTS = 200
+
+# The tables a per-user document count may be asked of — a closed set, because
+# the name is interpolated into SQL.
+_DOCUMENT_TABLES = frozenset({"student_goals", "student_events", "student_teacher_notes"})
+
+
+def document_count(conn: db_pg.Conn, table: str, user_id: int) -> int:
+    """How many rows of one document kind this account holds (the count cap's input)."""
+    if table not in _DOCUMENT_TABLES:
+        raise ValueError(f"not a document table: {table!r}")
+    return conn.execute(
+        f"SELECT COUNT(*) FROM {table} WHERE user_id = ?", (user_id,)  # noqa: S608
+    ).fetchone()[0]
 
 
 def put_goal(conn: db_pg.Conn, user_id: int, goal: Goal) -> None:
@@ -541,12 +605,16 @@ def get_goal(conn: db_pg.Conn, user_id: int, goal_id: str) -> Goal | None:
     return Goal.from_dict(json.loads(row["payload"])) if row else None
 
 
-def list_goals(conn: db_pg.Conn, user_id: int, status: str | None = None) -> list[Goal]:
+def list_goals(
+    conn: db_pg.Conn, user_id: int, status: str | None = None, limit: int = _MAX_DOCUMENTS
+) -> list[Goal]:
+    """Most recently touched first; the clamp keeps those (see _MAX_DOCUMENTS)."""
     q, args = "SELECT payload FROM student_goals WHERE user_id = ?", [user_id]
     if status:
         q += " AND status = ?"
         args.append(status)
-    q += " ORDER BY updated_at DESC"
+    q += " ORDER BY updated_at DESC LIMIT ?"
+    args.append(max(1, min(int(limit), _MAX_DOCUMENTS)))
     return [Goal.from_dict(json.loads(r["payload"])) for r in conn.execute(q, args)]
 
 
@@ -572,10 +640,12 @@ def get_event(conn: db_pg.Conn, user_id: int, event_id: str) -> StudentEvent | N
 
 
 def list_events(
-    conn: db_pg.Conn, user_id: int, status: str | None = None, kind: str | None = None
+    conn: db_pg.Conn, user_id: int, status: str | None = None, kind: str | None = None,
+    limit: int = _MAX_DOCUMENTS,
 ) -> list[StudentEvent]:
     """Events soonest-first. Recurring ones sort by their first occurrence, which
-    is fine — the planner resolves the *next* occurrence from ``weekday``."""
+    is fine — the planner resolves the *next* occurrence from ``weekday``. The
+    clamp keeps the soonest (see _MAX_DOCUMENTS), which is what the plan reads."""
     q, args = "SELECT payload FROM student_events WHERE user_id = ?", [user_id]
     if status:
         q += " AND status = ?"
@@ -583,7 +653,8 @@ def list_events(
     if kind:
         q += " AND kind = ?"
         args.append(kind)
-    q += " ORDER BY starts_on ASC"
+    q += " ORDER BY starts_on ASC LIMIT ?"
+    args.append(max(1, min(int(limit), _MAX_DOCUMENTS)))
     return [StudentEvent.from_dict(json.loads(r["payload"])) for r in conn.execute(q, args)]
 
 

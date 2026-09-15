@@ -2,7 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { Select } from "../ui/Select.tsx";
 import { MuteIcon } from "../ui/icons.tsx";
 import { subscribeSilent } from "../audio/silentGate.ts";
-import { respectSilentSwitch, restoreAudioSession } from "./audioSession.ts";
+import { useStudioSession } from "../state/useStudioSession.ts";
+import {
+  mayRespectSilentSwitch,
+  respectSilentSwitch,
+  restoreAudioSession,
+} from "./audioSession.ts";
 import { resizeAccents, useMetronome, type Level, type SoundId } from "./useMetronome.ts";
 import { useTf } from "../i18n.ts";
 
@@ -68,19 +73,22 @@ export function Metronome() {
   // Subscribing to the gate keeps it live, so the note appears/disappears the moment
   // the switch flips (iOS exposes no event for it). See audio/silentGate.ts.
   const [onSilent, setOnSilent] = useState(false);
-  // While this (mic-free) screen is open, also drop the app's global `.playAndRecord`
-  // session — which plays THROUGH the ring/silent switch — down to `.ambient`, which
-  // iOS silences natively. The gate already mutes the click; this is belt-and-braces.
+  useEffect(() => subscribeSilent(setOnSilent), []);
+  // While this screen is open, also drop the app's global `.playAndRecord` session —
+  // which plays THROUGH the ring/silent switch — down to `.ambient`, which iOS
+  // silences natively. The gate already mutes the click; this is belt-and-braces.
   // Restore the recording session on the way out so the tuner/grading work elsewhere.
-  // All no-ops off iOS. See metronome/audioSession.ts.
+  // Not inside a Studio session, though: there the loudness monitor holds a mic on
+  // this screen, and `.ambient` would leave it hearing silence (see audioSession.ts).
+  // All no-ops off iOS.
+  const studioActive = useStudioSession((s) => s.session !== null);
   useEffect(() => {
+    if (!mayRespectSilentSwitch(studioActive)) return;
     void respectSilentSwitch();
-    const unsub = subscribeSilent(setOnSilent);
     return () => {
-      unsub();
       void restoreAudioSession();
     };
-  }, []);
+  }, [studioActive]);
 
   // Tap tempo: average the last few taps; restart the set after a long pause.
   const tapsRef = useRef<number[]>([]);

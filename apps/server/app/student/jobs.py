@@ -116,34 +116,76 @@ def active_for(user_id: int) -> Job | None:
     with ``heartbeat`` throughout the replay, so the window never expires under a
     running rebuild and can never un-coalesce one.
     """
-    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=STALE_AFTER_MINUTES))
     conn = store.connect()
     try:
-        r = conn.execute(
-            "SELECT * FROM student_rebuild_jobs WHERE user_id = ? AND status IN (?, ?) "
-            "AND updated_at >= ? ORDER BY created_at DESC LIMIT 1",
-            # updated_at is stored as the fixed-width UTC string _utcnow_iso writes,
-            # so a string comparison is a chronological one.
-            (user_id, QUEUED, RUNNING,
-             cutoff.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"),
-        ).fetchone()
-        return _row_to_job(r) if r is not None else None
+        return _active_row(conn, user_id)
     finally:
         conn.close()
 
 
-def create(user_id: int) -> Job:
+def _active_row(conn, user_id: int) -> Job | None:
+    """The ``active_for`` query on a connection the caller already holds."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=STALE_AFTER_MINUTES))
+    r = conn.execute(
+        "SELECT * FROM student_rebuild_jobs WHERE user_id = ? AND status IN (?, ?) "
+        "AND updated_at >= ? ORDER BY created_at DESC LIMIT 1",
+        # updated_at is stored as the fixed-width UTC string _utcnow_iso writes,
+        # so a string comparison is a chronological one.
+        (user_id, QUEUED, RUNNING,
+         cutoff.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"),
+    ).fetchone()
+    return _row_to_job(r) if r is not None else None
+
+
+def _insert(conn, user_id: int) -> Job:
     job = Job(id=uuid.uuid4().hex, user_id=user_id, created_at=_utcnow_iso())
+    conn.execute(
+        "INSERT INTO student_rebuild_jobs (id, user_id, status) VALUES (?, ?, ?)",
+        (job.id, user_id, QUEUED),
+    )
+    return job
+
+
+def create(user_id: int) -> Job:
     conn = store.connect()
     try:
-        conn.execute(
-            "INSERT INTO student_rebuild_jobs (id, user_id, status) VALUES (?, ?, ?)",
-            (job.id, user_id, QUEUED),
-        )
+        job = _insert(conn, user_id)
         conn.commit()  # close() rolls back anything uncommitted (db_pg)
     finally:
         conn.close()
     return job
+
+
+def claim(user_id: int) -> tuple[Job, bool]:
+    """The job this user's rebuild should run under: the in-flight one if there is
+    one, else a fresh row. The bool says whether THIS call created it — only then
+    does the caller start a worker.
+
+    Check and create on ONE connection, under a per-user advisory lock. Done as
+    two calls on two pooled connections there was a gap between the SELECT and
+    the INSERT's commit, and two POSTs inside it (a double-tap, a retrying
+    script) both saw no job, both inserted one and both started a replay — the
+    exact overlap ``active_for`` and ``heartbeat`` exist to prevent, since the two
+    replays clear and re-fold the same rows underneath each other and every
+    history point lands twice. The lock is transaction-scoped, so the commit
+    below releases it; a second caller then blocks for one round trip and finds
+    the row the first one wrote. The key is namespaced apart from the replay's
+    own per-user lock (service.rebuild) — this one guards a few milliseconds of
+    bookkeeping, not the replay.
+    """
+    conn = store.connect()
+    try:
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))",
+                     (f"student-rebuild:{user_id}",))
+        existing = _active_row(conn, user_id)
+        if existing is not None:
+            conn.commit()
+            return existing, False
+        job = _insert(conn, user_id)
+        conn.commit()
+        return job, True
+    finally:
+        conn.close()
 
 
 def get(job_id: str) -> Job | None:

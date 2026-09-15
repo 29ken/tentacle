@@ -6,6 +6,8 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Tuner mode": "Modo del afinador",
+ "Tuner layout": "Vista del afinador",
  "This copy is already in your Library — its markings were kept": "Esta copia ya está en tu Biblioteca — se conservaron sus marcas",
  "Saved a copy to your Library": "Se guardó una copia en tu Biblioteca",
  "Saved — this sheet is now 1 page": "Guardado — esta partitura ahora tiene 1 página",

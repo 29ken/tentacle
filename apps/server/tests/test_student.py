@@ -34,26 +34,25 @@ GOOD_PW = "violin-sunrise-meadow-7"
 
 
 @pytest.fixture()
-def client(monkeypatch):
-    # The student + community stores run on Postgres; point both at a throwaway
-    # schema (mirrors conftest's pg_db convention — skip when no DSN is set).
-    import os
-
-    from conftest import TEST_PG_SKIP, _wipe_public_schema
-
-    dsn = os.environ.get("TENTACLE_TEST_PG")
-    if not dsn:
-        pytest.skip(TEST_PG_SKIP)
-
-    from app import db_pg
-
-    _wipe_public_schema(dsn)  # refuses a DSN that isn't a scratch DB
-    db_pg.reset_init_cache()
-    monkeypatch.setenv("TENTACLE_COMMUNITY_DB", dsn)
-    monkeypatch.setenv("TENTACLE_STUDENT_DB", dsn)
+def client(pg_db, monkeypatch):
+    # On top of conftest's pg_db (the throwaway schema, wiped between tests, and
+    # the pooled connections given back before the wipe and after the test) —
+    # this fixture only adds the student store to the same schema. Re-doing the
+    # wipe here without conftest._close_pools dropped the schema under live pooled
+    # connections and held every pool the file had touched open for the run.
+    monkeypatch.setenv("TENTACLE_STUDENT_DB", pg_db)
     monkeypatch.setenv("TENTACLE_EMAIL_DEV_ECHO", "1")
     with TestClient(main.app) as c:
         yield c
+
+
+def test_the_client_fixture_rides_on_pg_db(request, client):
+    """conftest.pg_db is what gives the pooled connections back before the schema
+    wipe and after the test. A fixture that re-did the wipe on its own dropped the
+    schema under live pooled connections — the deadlock race the wipe's retry
+    loop absorbs at up to ten seconds a collision — and held every pool the file
+    had touched open for the rest of the run."""
+    assert "pg_db" in request.fixturenames
 
 
 def register(client, username="misha", birth_year=1995):
@@ -706,6 +705,84 @@ def test_a_back_dated_session_does_not_reset_the_streak():
     assert stats.total_minutes == 70.0
 
 
+def test_the_streak_counts_the_students_days_not_utcs():
+    """The stamp is normalised to UTC and the client stamps the moment it posts,
+    so the fold's days were UTC's. Practising Monday 08:50 and Tuesday 09:10 in
+    Seoul (UTC+9) is Sunday 23:50Z and Tuesday 00:10Z — a UTC gap of two, and
+    the streak reset to 1 while Home showed two days. One evening in Los Angeles
+    (UTC-7) at 16:00 and 17:30 straddles 00:00Z and counted as two streak days.
+    The client sends the day on its own clock; the fold counts that."""
+    upd = BaselineUpdater()
+
+    # Seoul: two consecutive local days across a UTC gap of two.
+    model = StudentModel(user_id=1)
+    seoul = (("2026-07-05T23:50:00.000Z", "2026-07-06"),   # Mon 08:50 KST
+             ("2026-07-07T00:10:00.000Z", "2026-07-07"))   # Tue 09:10 KST
+    for i, (stamp, day) in enumerate(seoul):
+        ses = PracticeSession(id=f"kr{i}", user_id=1, duration_minutes=20.0,
+                              started_at=stamp, local_day=day)
+        model.stats = upd.update(model, ses).stats
+    assert model.stats.current_streak_days == 2, "a UTC day gap broke a real streak"
+    assert model.stats.last_session_day == "2026-07-07"
+
+    # Los Angeles: one local evening across UTC midnight is ONE day.
+    model = StudentModel(user_id=2)
+    la = (("2026-07-06T23:00:00.000Z", "2026-07-06"),      # 16:00 PDT
+          ("2026-07-07T00:30:00.000Z", "2026-07-06"))      # 17:30 PDT, same evening
+    for i, (stamp, day) in enumerate(la):
+        ses = PracticeSession(id=f"la{i}", user_id=2, duration_minutes=20.0,
+                              started_at=stamp, local_day=day)
+        model.stats = upd.update(model, ses).stats
+    assert model.stats.current_streak_days == 1, "one evening counted as two streak days"
+    # The next local day still advances it.
+    model.stats = upd.update(model, PracticeSession(
+        id="la2", user_id=2, duration_minutes=20.0,
+        started_at="2026-07-08T02:00:00.000Z", local_day="2026-07-07")).stats
+    assert model.stats.current_streak_days == 2
+
+
+def test_a_session_without_a_local_day_still_folds_on_the_stamps_day():
+    """Older clients and the rows already in the log have no local day; the fold
+    keeps the day it always had for them, and a mix of the two kinds joins up
+    where their days agree rather than restarting the count."""
+    upd = BaselineUpdater()
+    model = StudentModel(user_id=1)
+    old = PracticeSession(id="s1", user_id=1, duration_minutes=20.0,
+                          started_at="2026-07-01T10:00:00.000Z")
+    model.stats = upd.update(model, old).stats
+    assert model.stats.last_session_day == "2026-07-01"
+    new = PracticeSession(id="s2", user_id=1, duration_minutes=20.0,
+                          started_at="2026-07-01T23:30:00.000Z", local_day="2026-07-02")
+    model.stats = upd.update(model, new).stats
+    assert model.stats.current_streak_days == 2
+
+
+def test_a_local_day_ahead_of_utc_is_not_a_future_watermark():
+    """East of the date line the student's day is UTC's tomorrow every morning.
+    The guard that drops a wrong-clock watermark must not drop that — it used to
+    drop anything past UTC's today, which would reset the streak on every session
+    for anyone whose day starts fourteen hours before Greenwich's."""
+    upd = BaselineUpdater()
+    model = StudentModel(user_id=1)
+    now = datetime.now(timezone.utc)
+    # 10:30Z today is 00:30 tomorrow in Kiribati (UTC+14).
+    stamp = now.replace(hour=10, minute=30).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    tomorrow = (now + timedelta(days=1)).strftime("%Y-%m-%d")
+    yesterday_local = now.strftime("%Y-%m-%d")   # their yesterday is UTC's today
+    model.stats = upd.update(model, PracticeSession(
+        id="s1", user_id=1, duration_minutes=10.0,
+        started_at=(now - timedelta(days=1)).strftime("%Y-%m-%dT10:30:00.000Z"),
+        local_day=yesterday_local)).stats
+    model.stats = upd.update(model, PracticeSession(
+        id="s2", user_id=1, duration_minutes=10.0, started_at=stamp, local_day=tomorrow)).stats
+    assert model.stats.current_streak_days == 2
+    # A third session the same local day: the watermark (UTC's tomorrow) stands.
+    model.stats = upd.update(model, PracticeSession(
+        id="s3", user_id=1, duration_minutes=10.0, started_at=stamp, local_day=tomorrow)).stats
+    assert model.stats.current_streak_days == 2
+    assert model.stats.last_session_day == tomorrow
+
+
 def test_a_real_missed_day_still_breaks_the_streak():
     """The guard above must not swallow the genuine case."""
     upd = BaselineUpdater()
@@ -719,6 +796,106 @@ def test_a_real_missed_day_still_breaks_the_streak():
     gap = PracticeSession(id="s3", user_id=1, duration_minutes=20.0, source="karaoke",
                           started_at="2026-07-05T10:00:00.000Z")
     assert upd.update(model, gap).stats.current_streak_days == 1
+
+
+def test_the_local_day_rides_through_the_api(client):
+    """The whole path: the client's day is accepted at the boundary, stored on the
+    session, and the streak the Account tab reads is folded on it."""
+    from app.student import store
+
+    auth = register(client, "seoul")
+    for stamp, day in (("2026-07-05T23:50:00.000Z", "2026-07-06"),
+                       ("2026-07-07T00:10:00.000Z", "2026-07-07")):
+        r = client.post("/student/sessions", headers=auth, json={
+            "started_at": stamp, "local_day": day, "duration_minutes": 20, "source": "studio",
+        })
+        assert r.status_code == 201, r.text
+    stats = client.get("/student/model", headers=auth).json()["stats"]
+    assert stats["current_streak_days"] == 2
+    assert stats["last_session_day"] == "2026-07-07"
+    conn = store.connect()
+    try:
+        uid = conn.execute("SELECT user_id FROM student_sessions LIMIT 1").fetchone()[0]
+        days = sorted(s.local_day for s in store.list_sessions(conn, uid))
+    finally:
+        conn.close()
+    assert days == ["2026-07-06", "2026-07-07"]
+    # ...and a replay folds the same days again.
+    r = client.post("/student/rebuild", headers=auth)
+    assert r.status_code == 202, r.text
+    _poll_rebuild(client, r.json()["job_id"], auth)
+    assert client.get("/student/model", headers=auth).json()["stats"]["current_streak_days"] == 2
+
+
+def test_one_progress_snapshot_per_day_is_the_students_day(client):
+    """The daily snapshot is deduped against the newest one's day. On the stamp's
+    UTC day a Los Angeles evening at 16:00 and 17:30 (23:00Z, 00:30Z) took two
+    snapshots for one sitting, and a Seoul student practising Monday 23:30 and
+    Tuesday 08:50 (14:30Z and 23:50Z, one UTC day) got no snapshot for Tuesday.
+    One per day means one per day the student would name — on ingest and again
+    on replay, which rebuilds the series from the same sessions."""
+    from app.student import store
+
+    def post(auth, stamp, day):
+        r = client.post("/student/sessions", headers=auth, json={
+            "started_at": stamp, "local_day": day, "duration_minutes": 20, "source": "studio",
+        })
+        assert r.status_code == 201, r.text
+
+    def snapshot_days(auth):
+        # Read as a chart would read a mixed series: the snapshot's own day, else
+        # the stamp's — so a wrong count fails here on the count, not on a key.
+        snaps = client.get("/student/model", headers=auth).json()["progress"]
+        return [p.get("day") or p["taken_at"][:10] for p in snaps]
+
+    la = register(client, "losangeles")
+    post(la, "2026-07-06T23:00:00.000Z", "2026-07-06")      # 16:00 PDT
+    post(la, "2026-07-07T00:30:00.000Z", "2026-07-06")      # 17:30 PDT, the same evening
+    assert snapshot_days(la) == ["2026-07-06"], "one evening took two snapshots"
+
+    seoul = register(client, "seoul")
+    post(seoul, "2026-07-06T14:30:00.000Z", "2026-07-06")   # Mon 23:30 KST
+    post(seoul, "2026-07-06T23:50:00.000Z", "2026-07-07")   # Tue 08:50 KST
+    assert snapshot_days(seoul) == ["2026-07-07", "2026-07-06"], "Tuesday's snapshot was skipped"
+
+    for auth, days in ((la, ["2026-07-06"]), (seoul, ["2026-07-07", "2026-07-06"])):
+        r = client.post("/student/rebuild", headers=auth)
+        assert r.status_code == 202, r.text
+        _poll_rebuild(client, r.json()["job_id"], auth)
+        assert snapshot_days(auth) == days
+        # ...and each one names its day, so the next ingest dedupes against it.
+        assert [p["day"] for p in client.get("/student/model", headers=auth).json()["progress"]] == days
+
+    # A snapshot written before sessions carried a day still dedupes on the only
+    # day it has — the stamp's — rather than taking one more on every session.
+    conn = store.connect()
+    try:
+        uid = conn.execute("SELECT user_id FROM student_sessions ORDER BY user_id LIMIT 1").fetchone()[0]
+        store.clear_projections(conn, uid)
+        conn.execute(
+            "INSERT INTO student_progress_snapshots (id, user_id, taken_at, payload) VALUES (?, ?, ?, ?)",
+            ("snap_legacy", uid, "2026-07-01T10:00:00.000Z",
+             '{"id": "snap_legacy", "taken_at": "2026-07-01T10:00:00.000Z"}'))
+        conn.commit()
+        assert store.latest_snapshot_day(conn, uid) == "2026-07-01"
+    finally:
+        conn.close()
+
+
+def test_a_local_day_the_stamp_cannot_fall_on_is_refused(client):
+    """Stored verbatim and read by every later fold, like the stamp — so a day no
+    clock on Earth puts that stamp on is a client bug to refuse, not a streak to
+    write down. One day either side is honest (UTC-12 to UTC+14)."""
+    auth = register(client, "skewed")
+    body = {"started_at": "2026-07-05T23:50:00.000Z", "duration_minutes": 20}
+    for bad in ("2026-07-08", "2026-07-03", "2026-13-45", "yesterday"):
+        r = client.post("/student/sessions", headers=auth, json=body | {"local_day": bad})
+        assert r.status_code == 422, (bad, r.text)
+    for fine in ("2026-07-04", "2026-07-05", "2026-07-06"):
+        r = client.post("/student/sessions", headers=auth, json=body | {"local_day": fine})
+        assert r.status_code == 201, (fine, r.text)
+    # No day at all is an older client, and still lands.
+    assert client.post("/student/sessions", headers=auth, json=body).status_code == 201
 
 
 def test_a_future_started_at_is_refused_at_the_door():
@@ -955,6 +1132,26 @@ def test_plan_fills_requested_minutes(client):
     assert all(s["why"] for s in plan["segments"])
 
 
+def test_stats_sources_keeps_a_bounded_key_set():
+    """`sources` is keyed on the client's `source` tag and lives in the one stats
+    row every model load parses. The tag is short now, but a never-seen tag per
+    session would still add a key per ingest for the life of the log."""
+    from app.student.baseline import MAX_SOURCE_KEYS, OTHER_SOURCE
+    from app.student.model import PerformanceStatistics
+
+    stats = PerformanceStatistics()
+    for i in range(MAX_SOURCE_KEYS * 3):
+        session = PracticeSession(id=f"ses_{i}", user_id=1, started_at=now_iso(),
+                                  duration_minutes=5.0, source=f"tool-{i}")
+        stats = BaselineUpdater._fold_stats(stats, session)
+    assert len(stats.sources) == MAX_SOURCE_KEYS + 1          # the ceiling, plus the bucket
+    assert stats.sources[OTHER_SOURCE] == MAX_SOURCE_KEYS * 2
+    # A tag that already has a key keeps counting under its own name.
+    stats = BaselineUpdater._fold_stats(stats, PracticeSession(
+        id="ses_again", user_id=1, started_at=now_iso(), duration_minutes=5.0, source="tool-0"))
+    assert stats.sources["tool-0"] == 2
+
+
 def test_goals_notes_and_rec_status(client):
     auth = register(client, "goals")
 
@@ -1033,6 +1230,124 @@ def test_rebuild_replays_to_same_state(client):
     assert after["stats"]["sessions_count"] == before["stats"]["sessions_count"]
     # Raw sessions are untouched by a rebuild.
     assert len(client.get("/student/sessions", headers=auth).json()["sessions"]) == 2
+
+
+def test_a_rebuild_keeps_the_fields_this_build_does_not_know(client):
+    """The log is the source of truth and reads of it are tolerant: from_dict
+    drops keys the running build's dataclasses do not declare. A rebuild is a
+    WRITE — it folds every row and writes its summary back — and writing the
+    dataclass back over the row stripped those keys from the log for good. That
+    is exactly the state a rollback leaves the server in: the previous image
+    against rows the newer one wrote, with a rebuild the first thing an operator
+    reaches for."""
+    import json
+
+    from app.student import store
+
+    auth = register(client, "rollback")
+    assert client.post("/student/sessions", headers=auth,
+                       json=session_body()).status_code == 201
+    conn = store.connect()
+    try:
+        uid = conn.execute("SELECT user_id FROM student_sessions LIMIT 1").fetchone()[0]
+        # A row a newer build wrote: a field on the session and one on its
+        # analysis that this build has never heard of.
+        future = PracticeSession(id="ses_future", user_id=uid, started_at=now_iso(),
+                                 duration_minutes=12.0, source="karaoke",
+                                 analyses=[analysis(report())]).to_dict()
+        future["click_bpm"] = 92
+        future["schema_version"] = 2
+        future["analyses"][0]["engine_detail"] = {"warp": "dtw-2"}
+        conn.execute(
+            "INSERT INTO student_sessions (id, user_id, started_at, payload, schema_version)"
+            " VALUES (?, ?, ?, ?, ?)",
+            ("ses_future", uid, future["started_at"], json.dumps(future), 2),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    r = client.post("/student/rebuild", headers=auth)
+    assert r.status_code == 202, r.text
+    assert _poll_rebuild(client, r.json()["job_id"], auth)["result"]["replayed_sessions"] == 2
+
+    conn = store.connect()
+    try:
+        row = conn.execute(
+            "SELECT payload FROM student_sessions WHERE id = ?", ("ses_future",)
+        ).fetchone()
+    finally:
+        conn.close()
+    payload = json.loads(row["payload"])
+    assert payload["click_bpm"] == 92, "the replay trimmed the log"
+    assert payload["analyses"][0]["engine_detail"] == {"warp": "dtw-2"}
+    # ...while the derived fields were re-derived, as a replay is for.
+    assert payload["summary"]["engine"]
+    assert payload["schema_version"] == 2
+
+
+def test_the_rebuild_has_a_per_account_brake(client, monkeypatch):
+    """The third door to the whole-log recompute, and the heaviest: a rebuild
+    re-folds every session in the log on a pooled connection held for the whole
+    replay. Coalescing only stops two from overlapping — a loop that polls to
+    done and posts again kept a connection and a core busy indefinitely."""
+    from app.student import api as student_api
+
+    auth = register(client, "rebuilder")
+    client.post("/student/sessions", json=session_body(), headers=auth)
+    monkeypatch.setattr(student_api, "REBUILD_BURST_PER_MIN", 2)
+
+    for _ in range(2):
+        r = client.post("/student/rebuild", headers=auth)
+        assert r.status_code == 202, r.text
+        _poll_rebuild(client, r.json()["job_id"], auth)
+    r = client.post("/student/rebuild", headers=auth)
+    assert r.status_code == 429, r.text
+    assert r.headers.get("Retry-After")
+
+    # Keyed on the account, on its own counter — another account is unaffected.
+    other = register(client, "bystander")
+    assert client.post("/student/rebuild", headers=other).status_code == 202
+
+
+def test_two_simultaneous_rebuild_posts_share_one_job(client, monkeypatch):
+    """Check-then-create across two connections left a gap between the SELECT
+    and the INSERT's commit; two posts inside it both started a replay, and the
+    two cleared and re-folded the same rows underneath each other. The window
+    is widened here so the race is a certainty rather than a coin toss."""
+    import threading
+    import time
+
+    from app.student import jobs
+
+    auth = register(client, "doubletap")
+    client.post("/student/sessions", json=session_body(), headers=auth)
+
+    real = jobs._active_row
+
+    def slow_check(conn, user_id):
+        found = real(conn, user_id)
+        time.sleep(0.4)           # the other post lands in here
+        return found
+
+    monkeypatch.setattr(jobs, "_active_row", slow_check)
+
+    job_ids: list[str] = []
+
+    def post() -> None:
+        r = client.post("/student/rebuild", headers=auth)
+        assert r.status_code == 202, r.text
+        job_ids.append(r.json()["job_id"])
+
+    threads = [threading.Thread(target=post) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+    assert len(job_ids) == 2
+    assert job_ids[0] == job_ids[1], "two replays were started for one account"
+    _poll_rebuild(client, job_ids[0], auth)
 
 
 def test_a_rebuild_that_cannot_write_its_status_does_not_kill_the_thread(monkeypatch):
@@ -1154,10 +1469,10 @@ def test_a_replay_that_outruns_the_staleness_window_still_coalesces(client):
     assert jobs.active_for(uid) is None
 
 
-def test_a_failing_close_does_not_replace_the_rebuild_error(monkeypatch):
-    """The job row is the only place a background replay's failure is written
-    down. close() runs in a finally around the replay, so a raise there would
-    REPLACE the exception on its way out and the row would record the close error
+def test_a_failing_close_does_not_replace_the_rebuild_error(monkeypatch, caplog):
+    """The log is the only place a background replay's failure is written down.
+    close() runs in a finally around the replay, so a raise there would REPLACE
+    the exception on its way out and the record would name the close error
     instead of the cause."""
     from app.student import api as student_api
     from app.student import jobs, store
@@ -1174,9 +1489,37 @@ def test_a_failing_close_does_not_replace_the_rebuild_error(monkeypatch):
     monkeypatch.setattr(student_api.StudentModelService, "rebuild", blow_up)
     monkeypatch.setattr(jobs, "update", lambda job_id, **f: writes.append(f))
 
-    student_api._run_rebuild("job_masked", 7)
+    with caplog.at_level("ERROR", logger="tentacle"):
+        student_api._run_rebuild("job_masked", 7)
     assert writes[-1]["status"] == jobs.ERROR
-    assert "engine blew up mid-replay" in writes[-1]["error"], writes[-1]
+    failures = [r for r in caplog.records if "job_masked" in r.getMessage() and "failed" in r.getMessage()]
+    assert failures and failures[-1].exc_info is not None
+    assert "engine blew up mid-replay" in str(failures[-1].exc_info[1]), failures[-1]
+
+
+def test_a_rebuild_failure_does_not_hand_the_exception_text_to_the_poller(monkeypatch):
+    """Job.public() returns `error` verbatim to whoever polls the job, and the
+    likeliest failure here is a psycopg one whose message names the database host,
+    its private IP and its port. The cause belongs in the log, not on a phone."""
+    from app.student import api as student_api
+    from app.student import jobs, store
+
+    def refuse_connect():
+        raise RuntimeError(
+            'connection to server at "tentacle-db.cluster-abc.rds.amazonaws.com" '
+            '(10.0.3.7), port 5432 failed'
+        )
+
+    writes: list[dict] = []
+    monkeypatch.setattr(store, "connect", refuse_connect)
+    monkeypatch.setattr(jobs, "update", lambda job_id, **f: writes.append(f))
+
+    student_api._run_rebuild("job_leaky", 7)
+    last = writes[-1]
+    assert last["status"] == jobs.ERROR and last["error_kind"] == "failed"
+    for secret in ("10.0.3.7", "rds.amazonaws.com", "5432"):
+        assert secret not in last["error"], last
+    assert last["error"]     # still tells the poller something went wrong
 
 
 def test_history_paging_is_a_page_of_one_series(client):
@@ -1621,6 +1964,52 @@ def test_the_session_log_is_capped_per_account(client, monkeypatch):
     assert client.delete("/student/data", headers=auth).status_code == 200
     assert client.post("/student/sessions", headers=auth,
                        json=session_body()).status_code == 201
+
+
+@pytest.mark.parametrize("route, body, kind", [
+    ("/student/goals", {"title": "Learn Meditation"}, "goals"),
+    ("/student/events", {"title": "Lesson", "starts_on": "2026-09-14"}, "events"),
+    ("/student/notes", {"text": "Watch the bow arm."}, "notes"),
+])
+def test_documents_are_capped_per_account(client, monkeypatch, route, body, kind):
+    """MAX_DOCUMENT_BYTES bounds ONE goal/event/note; nothing bounded how many an
+    account could post, and goals and events are read on every model load."""
+    from app.student import api as student_api
+
+    auth = register(client, "hoarder")
+    monkeypatch.setattr(student_api, "MAX_DOCUMENTS_PER_USER", 2)
+    for _ in range(2):
+        assert client.post(route, headers=auth, json=body).status_code == 201
+    r = client.post(route, headers=auth, json=body)
+    assert r.status_code == 409
+    assert kind in r.json()["detail"]
+    # Erasing the practice data is the way back under it — the account isn't bricked.
+    assert client.delete("/student/data", headers=auth).status_code == 200
+    assert client.post(route, headers=auth, json=body).status_code == 201
+
+
+def test_goal_and_event_reads_are_clamped(client):
+    """The model load parses every active goal and event an account holds, so the
+    read has a ceiling of its own — whatever the count cap lets the table reach."""
+    from app.student import store
+
+    auth = register(client, "listy")
+    for i in range(3):
+        assert client.post("/student/goals", headers=auth,
+                           json={"title": f"goal {i}"}).status_code == 201
+        assert client.post("/student/events", headers=auth,
+                           json={"title": f"event {i}", "starts_on": f"2026-09-1{i}"}
+                           ).status_code == 201
+    conn = store.connect()
+    try:
+        uid = conn.execute("SELECT user_id FROM student_goals LIMIT 1").fetchone()[0]
+        assert len(store.list_goals(conn, uid, limit=2)) == 2
+        assert len(store.list_events(conn, uid, limit=2)) == 2
+        # Asking for more than the ceiling gets the ceiling, not the table.
+        assert len(store.list_goals(conn, uid, limit=10_000)) == 3
+        assert store._MAX_DOCUMENTS < 10_000
+    finally:
+        conn.close()
 
 
 def test_diagnostic_completion_survives_ordinary_practice(client):

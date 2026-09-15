@@ -74,6 +74,9 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **Bow-harness README states the Node >= 22.18 floor — NO DEPLOY NEEDED (branch `tuner`).**
+      `recording_protocol/bow/README.md` is `.dockerignore`d and never in the image; it now says
+      both bow harnesses import the app's TypeScript and so need Node 22.18. **Verify:** nothing to run.
 - [ ] **Library hardening — IMAGE (branch `library`).** One difficulty parse at a time on
       `/library/import` plus a per-account import budget and the missing quota lock; scans
       streamed on GET, a 180 s read deadline and a per-account share of the PUT slots;
@@ -98,6 +101,7 @@ it can actually decide:
       (owner token) is 200 and the task log has no `must be owner of materialized view`
       line; while 0012 is still unapplied, delete a test account and `psql "$MASTER_DSN"
       -Atc "select count(*) from event_firsts where actor='u:<id>'"` → 0.
+- [ ] **Student-model hardening (branch `student-model`) — IMAGE.** Goal/event/note bodies capped (16 KB, 1000 rows per account, ingress ceilings), session `source` bounded, rebuild braked and serialised with ingest (and the recommendation status refresh with both), a rebuild keeps session fields this build does not declare, rebuild errors no longer echo the exception, and the streak, the behaviour hypotheses and the one-a-day progress snapshot all count the device's `local_day` (new optional session field; the app sends it, stats gain `last_session_day`, snapshots gain `day`). No migration. **Verify:** `curl -s -X POST $API/v1/student/goals -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"title":"t","target":{"p":"'$(head -c 20000 /dev/zero | tr '\0' x)'"}}'` answers 422 "too large" (was 201).
 - [x] **Feed-gate note — NO DEPLOY NEEDED, but it does touch a shipped file (branch
       `community`).** A comment on `FEED_ENABLED` in `app/community/posts.py` recording
       that the client sends no Idempotency-Key and must before the feed turns on (audit

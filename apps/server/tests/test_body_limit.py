@@ -203,6 +203,18 @@ def test_a_normal_analytics_batch_still_fits_under_the_ceiling():
     assert len(body) * 4 < main.ANALYTICS_BODY_BYTES
 
 
+def test_the_student_documents_get_their_own_ceilings_not_the_global_one():
+    """Goals, events and notes are the profile's siblings — an open dict or list
+    stored whole and, for goals and events, re-read on every model load — and a
+    POST adds a row each time. They rode the 100 MB global ceiling."""
+    from app.student.api import MAX_DOCUMENT_BYTES
+
+    for route in ("/student/goals", "/student/events", "/student/notes"):
+        limit = main._body_limit_for("/v1" + route)
+        assert MAX_DOCUMENT_BYTES < limit < main.MAX_BODY_MB * MB, route
+        assert main._body_limit_for(route) == limit, route  # the bare mount too
+
+
 def test_the_json_write_routes_get_their_own_ceilings_not_the_global_one():
     """Three signed-in JSON routes measured the body only AFTER FastAPI had parsed it.
 
