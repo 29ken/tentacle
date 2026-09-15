@@ -144,7 +144,7 @@ it can actually decide:
       account reclaimable. The migration also backfills the stamp onto every existing
       row that owns or joined a class, posted, mirrored practice, holds a repertoire
       entry, a studio, a push token, a follow, a run or a session — the accounts that
-      signed out before the stamp existed. Run `python -m app.migrate up` on the
+      signed out before the stamp existed. Run `migrate up` (`python -m app.migrate up`) on the
       community DB before or with the roll. **Verify:** `python -m app.migrate status`
       lists 0016 as `[x]`; `SELECT COUNT(*) FROM users u WHERE first_login_at IS NULL
       AND EXISTS (SELECT 1 FROM classrooms c WHERE c.owner_id = u.id)` → 0; and
