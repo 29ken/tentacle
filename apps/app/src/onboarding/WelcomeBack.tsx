@@ -45,8 +45,16 @@ export function WelcomeBack({ name, onDone }: { name: string; onDone: () => void
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // The card is decoration: the announcer above has already spoken the greeting, and
+  // a screen reader walking into this layer would only read the same words a second
+  // time, half-way through the fade. Hidden from the tree, declared as such — nothing
+  // inside it can take focus, so nothing is lost.
   return createPortal(
-    <div className={["welcomeback-layer", leaving ? "is-leaving" : ""].join(" ")} onClick={close}>
+    <div
+      className={["welcomeback-layer", leaving ? "is-leaving" : ""].join(" ")}
+      onClick={close}
+      aria-hidden="true"
+    >
       <div className="welcomeback-card">
         <span className="welcomeback-logo">
           <Logo size={72} />

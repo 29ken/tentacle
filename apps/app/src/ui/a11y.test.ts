@@ -178,7 +178,9 @@ function untrappedDialogs(): string[] {
  * still there to swipe into. Every other guard here starts from `role="dialog"`, so
  * a surface that declares no role at all is invisible to them — four full-screen
  * overlays sat in exactly that gap. Per file, like `untrappedDialogs`: a file that
- * portals anything must declare a role somewhere.
+ * portals anything must declare a role somewhere — or declare, with `aria-hidden`,
+ * that it is decoration something else speaks for (the welcome-back card, whose
+ * greeting the announcer has already said).
  */
 function undeclaredPortals(): string[] {
   return sources()
@@ -186,7 +188,8 @@ function undeclaredPortals(): string[] {
       const src = readFileSync(path, "utf8");
       return (
         /createPortal\(/.test(src) &&
-        !/role=\{?["'](dialog|alertdialog|status|listbox|menu|tooltip)["']\}?/.test(src)
+        !/role=\{?["'](dialog|alertdialog|status|listbox|menu|tooltip)["']\}?/.test(src) &&
+        !/aria-hidden=\{?["']?true["']?\}?/.test(src)
       );
     })
     .map(rel);
