@@ -13,6 +13,7 @@ import {
   type CommunityUser,
   type PendingRequest,
 } from "../api/community.ts";
+import { useTf } from "../i18n.ts";
 import { dropCacheDeep, useCachedResource } from "../state/resourceCache.ts";
 import { dayKey } from "../state/studioTime.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
@@ -66,6 +67,7 @@ export function PeopleTab({
   // "Show just them": narrow the roster to the students the summary counts. At
   // orchestra size (60 rows) the count alone still leaves the teacher hunting.
   const [onlyStalled, setOnlyStalled] = useState(false);
+  const tf = useTf();
 
   const withPractice = students
     .map((m) => practice[m.user.username])
@@ -142,7 +144,7 @@ export function PeopleTab({
                   aria-pressed={filtering}
                   onClick={() => setOnlyStalled((v) => !v)}
                 >
-                  {filtering ? `Show all ${students.length}` : "Show just them"}
+                  {filtering ? tf("Show all {n}", { n: students.length }) : "Show just them"}
                 </button>
               </>
             )}
@@ -233,6 +235,7 @@ function PersonRow({
   // The handle is only useful to a classmate looking someone up. A teacher wants
   // to know whether they're playing, so that line takes the slot instead.
   const state = practice ? attention(practice) : null;
+  const tf = useTf();
   return (
     <div className="row" style={{ gap: 8, alignItems: "center" }}>
       <button
@@ -253,7 +256,12 @@ function PersonRow({
               }}
             >
               {lastPractisedLabel(practice.days_since)}
-              {practice.minutes_7d > 0 ? ` · ${formatMinutes(practice.minutes_7d)} this week` : ""}
+              {practice.minutes_7d > 0 && (
+                <>
+                  {" · "}
+                  {tf("{time} this week", { time: formatMinutes(practice.minutes_7d) })}
+                </>
+              )}
             </span>
           ) : (
             <span className="post-handle mono" translate="no">

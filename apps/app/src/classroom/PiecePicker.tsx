@@ -14,6 +14,7 @@ import { exerciseLabel, type ExerciseFamily } from "../scales/exercises.ts";
 import { ROOTS, SCALE_TYPES, type Root, type ScaleType } from "../scales/scales.ts";
 import { SCALE_SOURCE } from "../api/community.ts";
 import { useDismissOnEscape } from "../community/useDismissOnEscape.ts";
+import { useTf } from "../i18n.ts";
 
 /** The scale families a teacher can set. Every one of these is something the
  *  Scales tool already generates and grades, which is the whole reason a scale
@@ -101,6 +102,7 @@ export function PiecePicker({ attached, onToggle, onClose, max }: PiecePickerPro
 
   // Close on Escape, like the app's other dismissible sheets.
   useDismissOnEscape(onClose);
+  const tf = useTf();
 
   const run = async (query: string) => {
     abortRef.current?.abort();
@@ -187,7 +189,7 @@ export function PiecePicker({ attached, onToggle, onClose, max }: PiecePickerPro
           <p className="hint">
             {q.trim() === ""
               ? "No pieces are in the Library yet."
-              : `No matches for “${q}”. Try fewer or different words.`}
+              : tf("No matches for “{q}”. Try fewer or different words.", { q })}
           </p>
         )}
 

@@ -64,9 +64,16 @@ export function StudentDetail({
             <span className="post-display" translate="no">
               {student.user.display_name}
             </span>
-            <span className="post-handle mono" translate="no">
-              @{student.user.username}
-              {student.user.instrument ? ` · ${student.user.instrument}` : ""}
+            <span className="post-handle mono">
+              {/* The handle is the student's own; the instrument is the picker's
+                  word for it and translates like the chip on their profile. */}
+              <span translate="no">@{student.user.username}</span>
+              {student.user.instrument && (
+                <>
+                  {" · "}
+                  {student.user.instrument}
+                </>
+              )}
             </span>
           </span>
           <button className="text-btn" onClick={onClose}>
@@ -91,7 +98,11 @@ export function StudentDetail({
           <Stat label="All time" value={formatMinutes(student.minutes_total)} />
           <Stat
             label="Turned in"
-            value={assignmentCount > 0 ? `${student.turned_in} of ${assignmentCount}` : "—"}
+            value={
+              assignmentCount > 0
+                ? tf("{n} of {total}", { n: student.turned_in, total: assignmentCount })
+                : "—"
+            }
           />
           <Stat
             label="Best score"
@@ -130,9 +141,11 @@ export function StudentDetail({
           </div>
         )}
         <p className="hint" style={{ margin: "8px 0 0", fontSize: "0.78rem" }}>
-          {student.attempts > 0
-            ? `${student.attempts} graded run${student.attempts === 1 ? "" : "s"} in this class`
-            : "No graded runs in this class yet"}
+          {student.attempts > 1
+            ? tf("{n} graded runs in this class", { n: student.attempts })
+            : student.attempts === 1
+              ? "1 graded run in this class"
+              : "No graded runs in this class yet"}
         </p>
         {children && <div style={{ marginTop: 14 }}>{children}</div>}
       </div>

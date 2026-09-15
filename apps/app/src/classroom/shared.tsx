@@ -1,6 +1,7 @@
 /** Small pieces shared across the classroom views (class list + class tabs). */
 import { useConnectivity } from "../state/useConnectivity.ts";
 import { timeAgo } from "../community/timeago.ts";
+import { useTf } from "../i18n.ts";
 
 /** The resource-cache key for "my classes" — one place so every surface that
  *  refreshes the list (join, create, leave) invalidates the same entry. */
@@ -70,12 +71,19 @@ export function SavedCopyNote({
   /** True when the latest revalidation didn't land (offline, or the fetch failed). */
   stale: boolean;
 }) {
+  const tf = useTf();
   if (!stale) return null;
   const age = updatedAt ? timeAgo(new Date(updatedAt).toISOString()) : "";
+  // One sentence per shape, not a sentence assembled around the age: the pieces
+  // rendered as separate text nodes, and the one carrying the age was a string
+  // no dictionary could match, so a Korean class page read half-translated.
   return (
     <p className="hint" style={{ margin: "6px 0 0" }} role="status">
-      Saved on this device{age ? ` · last updated ${age === "just now" ? "just now" : `${age} ago`}` : ""}
-      . You'll see any changes when you're back online.
+      {age
+        ? tf("Saved on this device · last updated {age}. You'll see any changes when you're back online.", {
+            age: age === "just now" ? tf("just now", {}) : tf("{age} ago", { age }),
+          })
+        : tf("Saved on this device. You'll see any changes when you're back online.", {})}
     </p>
   );
 }
@@ -97,13 +105,23 @@ export function useSavedCopy(error: string | null, hasData: boolean): boolean {
  * old "check the server address in Settings", which blamed the setup for a subway
  * tunnel.
  */
-export function OfflineEmptyNote({ what }: { what: string }) {
+export function OfflineEmptyNote({
+  what,
+}: {
+  /** Already in the viewer's language — the caller passes it through tf, since a
+   *  sentence built here is final text the translator never gets to match. */
+  what: string;
+}) {
   const online = useConnectivity((s) => s.online);
+  const tf = useTf();
   return (
     <p className="hint" style={{ margin: 0 }}>
       {online
-        ? `${what} couldn't be loaded. Pull down to try again.`
-        : `You're offline, and ${what} hasn't been saved on this device yet. It'll be here once you reconnect.`}
+        ? tf("{what} couldn't be loaded. Pull down to try again.", { what })
+        : tf(
+            "You're offline, and {what} hasn't been saved on this device yet. It'll be here once you reconnect.",
+            { what },
+          )}
     </p>
   );
 }

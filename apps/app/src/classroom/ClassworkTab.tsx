@@ -397,11 +397,12 @@ function AssignmentComposer({
     const from = d.from.trim() === "" ? null : Number(d.from);
     const to = d.to.trim() === "" ? null : Number(d.to);
     const bpm = d.bpm.trim() === "" ? null : Number(d.bpm);
-    if ((from == null) !== (to == null)) return `Bars on “${score.title}” need both a start and an end.`;
+    if ((from == null) !== (to == null))
+      return tf("Bars on “{title}” need both a start and an end.", { title: score.title });
     if (from != null && to != null && (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || from > to))
-      return `Check the bars on “${score.title}” — whole numbers, first ≤ last.`;
+      return tf("Check the bars on “{title}” — whole numbers, first ≤ last.", { title: score.title });
     if (bpm != null && (!Number.isInteger(bpm) || bpm < 20 || bpm > 300))
-      return `The starting tempo on “${score.title}” must be 20–300.`;
+      return tf("The starting tempo on “{title}” must be 20–300.", { title: score.title });
     return { bars_from: from, bars_to: to, start_bpm: bpm };
   };
   const [picking, setPicking] = useState(false);
@@ -506,7 +507,7 @@ function AssignmentComposer({
       // the part onto it rather than posting a second one.
       setError(
         !editing && created != null
-          ? `The assignment is posted, but its sheet music didn't go up: ${message}`
+          ? tf("The assignment is posted, but its sheet music didn't go up: {message}", { message })
           : message,
       );
     } finally {
@@ -833,8 +834,8 @@ function AssignmentCard({
             title={online ? undefined : "You're offline — this needs a connection"}
             aria-label={
               assignment.done
-                ? `Mark "${assignment.title}" not done`
-                : `Mark "${assignment.title}" done`
+                ? tf('Mark "{title}" not done', { title: assignment.title })
+                : tf('Mark "{title}" done', { title: assignment.title })
             }
           />
         )}
@@ -871,8 +872,8 @@ function AssignmentCard({
                   }}
                   aria-label={
                     isScalePiece(piece)
-                      ? `Practise ${piece.title} in Scales`
-                      : `Open sheet music for ${piece.title}`
+                      ? tf("Practise {title} in Scales", { title: piece.title })
+                      : tf("Open sheet music for {title}", { title: piece.title })
                   }
                 >
                   <span className="assignment-piece-icon" aria-hidden="true">
@@ -955,9 +956,14 @@ function AssignmentCard({
               <span className="chip">
                 {/* With several pieces set, say how many are behind you. */}
                 {pieces.length > 1
-                  ? `✓ Played ${playedKeys.size}/${pieces.length}`
+                  ? tf("✓ Played {n}/{total}", { n: playedKeys.size, total: pieces.length })
                   : "✓ Played"}
-                {assignment.best_score != null && ` · best ${Math.round(assignment.best_score)}`}
+                {assignment.best_score != null && (
+                  <>
+                    {" · "}
+                    {tf("best {n}", { n: Math.round(assignment.best_score) })}
+                  </>
+                )}
               </span>
             )}
             {isTeacher ? (
@@ -1132,6 +1138,7 @@ function SubmittedTake({
   const [mark, setMark] = useState("");
   const [why, setWhy] = useState("");
   const [saving, setSaving] = useState(false);
+  const tf = useTf();
   // Held in a ref as well so unmount can revoke it without reading state.
   const urlRef = useRef<string | null>(null);
   const overridden = take.override_score != null;
@@ -1200,7 +1207,7 @@ function SubmittedTake({
         <span className="hint" style={{ margin: 0 }}>
           {[
             showPiece && take.piece_title,
-            take.notes_total ? `${take.notes_hit ?? 0}/${take.notes_total} notes` : null,
+            take.notes_total ? tf("{hit}/{total} notes", { hit: take.notes_hit ?? 0, total: take.notes_total }) : null,
             timeAgo(take.submitted_at),
           ]
             .filter(Boolean)

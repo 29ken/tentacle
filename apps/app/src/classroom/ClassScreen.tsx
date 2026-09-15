@@ -17,6 +17,7 @@
  */
 import { useEffect, useState } from "react";
 import { community, type ClassroomDetail } from "../api/community.ts";
+import { useTf } from "../i18n.ts";
 import { markClassSeen, seenThrough } from "./classSeen.ts";
 import type { LibraryScore } from "../api/client.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
@@ -107,6 +108,7 @@ export function ClassroomScreen({
 
   const [tab, setTab] = useState<ClassTab>("stream");
   const [renaming, setRenaming] = useState(false);
+  const tf = useTf();
   // Set when the Stream's "New assignment" sent us to Classwork: the composer
   // opens itself there, then clears the flag so a later visit starts closed.
   const [composeWork, setComposeWork] = useState(false);
@@ -141,7 +143,7 @@ export function ClassroomScreen({
           <strong>Class</strong>
         </div>
         {detail.error ? (
-          <OfflineEmptyNote what="this class" />
+          <OfflineEmptyNote what={tf("this class", {})} />
         ) : (
           <p className="hint" style={{ margin: 0 }}>
             Loading…
@@ -197,7 +199,10 @@ export function ClassroomScreen({
               </span>
             )}
             <span className="class-hero-sub">
-              {isTeacher ? "You teach this class" : `Taught by ${cls.owner.display_name}`} ·{" "}
+              {isTeacher
+                ? "You teach this class"
+                : tf("Taught by {name}", { name: cls.owner.display_name })}{" "}
+              ·{" "}
               {cls.member_count} {cls.member_count === 1 ? "member" : "members"}
             </span>
           </div>

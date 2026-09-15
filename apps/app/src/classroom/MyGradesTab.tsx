@@ -10,18 +10,24 @@
  * Deliberately no class average and no ranking — this is an arc, not a standing.
  */
 import { community, type MyGradeRow, type MyGrades } from "../api/community.ts";
+import { useTf } from "../i18n.ts";
 import { useCachedResource } from "../state/resourceCache.ts";
 import { OfflineEmptyNote, SavedCopyNote, myGradesKey, useSavedCopy } from "./shared.tsx";
 
 /** What the row's number means, in the one word the student needs. A turned-in
  *  take with no mark yet is NOT the same as work that was never handed in, and
- *  conflating them is what makes a gradebook feel like it's lying to you. */
-function standing(r: MyGradeRow): { label: string; tone: "good" | "warn" | "bad" | "plain" } {
+ *  conflating them is what makes a gradebook feel like it's lying to you. The
+ *  one label with a number in it is filled through the caller's tf: built here
+ *  it would be a string the translator can never match. */
+function standing(
+  r: MyGradeRow,
+  tf: ReturnType<typeof useTf>,
+): { label: string; tone: "good" | "warn" | "bad" | "plain" } {
   if (r.score != null) return { label: String(Math.round(r.score)), tone: "good" };
   if (r.submitted) return { label: "Waiting to be marked", tone: "plain" };
   if (r.done) return { label: "Done", tone: "good" };
   if (r.due_state === "overdue") return { label: "Missing", tone: "bad" };
-  if (r.attempts > 0) return { label: `Practised ${r.attempts}×`, tone: "warn" };
+  if (r.attempts > 0) return { label: tf("Practised {n}×", { n: r.attempts }), tone: "warn" };
   return { label: "Not started", tone: "plain" };
 }
 
@@ -35,12 +41,13 @@ export function MyGradesTab({ token, classId }: { token: string; classId: number
   );
   const mine = record.data;
   const savedCopy = useSavedCopy(record.error, mine !== undefined);
+  const tf = useTf();
 
   if (!mine) {
     return (
       <div className="panel">
         {record.error ? (
-          <OfflineEmptyNote what="your work in this class" />
+          <OfflineEmptyNote what={tf("your work in this class", {})} />
         ) : (
           <p className="hint" style={{ margin: 0 }}>
             Loading…
@@ -66,8 +73,13 @@ export function MyGradesTab({ token, classId }: { token: string; classId: number
         <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "baseline" }}>
           <strong>Your work</strong>
           <span className="hint" style={{ margin: 0 }}>
-            {counts.turned_in} of {counts.assignments} turned in
-            {mine.average != null && ` · average ${Math.round(mine.average)}`}
+            {tf("{n} of {total} turned in", { n: counts.turned_in, total: counts.assignments })}
+            {mine.average != null && (
+              <>
+                {" · "}
+                {tf("average {n}", { n: Math.round(mine.average) })}
+              </>
+            )}
           </span>
         </div>
         {(counts.overdue > 0 || counts.awaiting_mark > 0) && (
@@ -86,7 +98,7 @@ export function MyGradesTab({ token, classId }: { token: string; classId: number
 
       <div className="panel">
         {mine.assignments.map((r) => {
-          const s = standing(r);
+          const s = standing(r, tf);
           return (
             <div
               key={r.id}
@@ -98,15 +110,17 @@ export function MyGradesTab({ token, classId }: { token: string; classId: number
                   {r.title}
                 </span>
                 <span className="post-handle mono">
+                  {/* Joined into one text node, so every part is translated here
+                      rather than left for a matcher that only sees the whole. */}
                   {[
-                    r.due_at ? `Due ${r.due_at}` : null,
-                    r.late ? "turned in late" : null,
+                    r.due_at ? tf("Due {date}", { date: r.due_at }) : null,
+                    r.late ? tf("turned in late", {}) : null,
                     // Say when a mark was set by a person, and what the engine
                     // had given — a number that moved should never be a mystery.
                     r.overridden && r.engine_score != null
-                      ? `marked by your teacher · engine gave ${Math.round(r.engine_score)}`
+                      ? tf("marked by your teacher · engine gave {n}", { n: Math.round(r.engine_score) })
                       : null,
-                    r.comments_from_others > 0 ? "new feedback" : null,
+                    r.comments_from_others > 0 ? tf("new feedback", {}) : null,
                   ]
                     .filter(Boolean)
                     .join(" · ")}
