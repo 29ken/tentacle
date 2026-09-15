@@ -15,6 +15,7 @@ import { track } from "../analytics/track.ts";
 import { useEffect } from "react";
 import { create } from "zustand";
 import { accountScope, scopedKey } from "./accountScope.ts";
+import { PRACTICE_CHANNEL, useSyncStatus } from "./syncStatus.ts";
 import {
   dayOf,
   monthOf,
@@ -250,13 +251,130 @@ export function absorbPersisted(account: Persisted, anon: Persisted): Persisted 
   };
 }
 
-/** The accountScope adapter's absorb, on the live store: `raw` is the anonymous
- *  bucket's serialized snapshot (null when there is none). */
+/**
+ * The bucket's bookkeeping, taken in ahead of its numbers: what the account's copy
+ * has to know NOW so the engine does not pay for the bucket twice, while the
+ * additions themselves wait for the backup (see absorbAnonGamify).
+ *
+ * History absorbs the bucket's runs in the same pass this runs in, and the engine
+ * re-syncs the moment history changes, paying for every run newer than
+ * `lastSync`. On a scope the sign-out purged that is "" — so without the bucket's
+ * lastSync every signed-out run would be paid again here, and then a third time
+ * when the parked bucket lands. The award keys keep today's quests from being
+ * re-paid the same way; the unlock dates and the high-water marks are the same
+ * either side of the pull.
+ *
+ * The wallet waits with the numbers, protected days included. Until the pull
+ * lands this copy is not the account's, and mergeWallet reads whatever it holds
+ * as a picture of the account's: the bucket's spend stamp would make its
+ * post-spend balance THE balance, and its protected days alone would be charged
+ * to the account as spends it never saw. Either way a wallet the account never
+ * spent came back empty. The cost of waiting is a few seconds in which a streak
+ * bought back while signed out reads as broken.
+ */
+function adoptBookkeeping(account: Persisted, anon: Persisted): Persisted {
+  const merged = mergePersisted(account, anon);
+  return {
+    ...merged,
+    xp: account.xp,
+    questsDone: account.questsDone,
+    totals: {
+      ...merged.totals,
+      runs: account.totals.runs,
+      greens: account.totals.greens,
+      perfects: account.totals.perfects,
+      liveRuns: account.totals.liveRuns,
+      reportRuns: account.totals.reportRuns,
+      greatRuns: account.totals.greatRuns,
+    },
+    freezes: account.freezes,
+    freezesSpentAt: account.freezesSpentAt,
+    freezeMonth: account.freezeMonth,
+    frozenDays: account.frozenDays,
+  };
+}
+
+/**
+ * A claimed bucket the backup has not yet been added to, under the account's own
+ * scoped key so a kill or a sign-out before the pull lands (clearAccount keeps it
+ * under the practice hold) does not lose it. Mirrored in memory for the session.
+ */
+const PENDING_KEY = "tentacle.gamify.pending.v1";
+
+function loadPending(): Persisted | null {
+  if (!canStore()) return null;
+  try {
+    const raw = localStorage.getItem(scopedKey(PENDING_KEY));
+    return raw ? parsePersisted(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function savePending(p: Persisted | null): void {
+  if (!canStore()) return;
+  try {
+    if (p) localStorage.setItem(scopedKey(PENDING_KEY), JSON.stringify(p));
+    else localStorage.removeItem(scopedKey(PENDING_KEY));
+  } catch {
+    /* quota issues must never break signing in */
+  }
+}
+
+let pendingAbsorb: Persisted | null = loadPending();
+
+/** Whether the account's backup has been merged into this device for the current
+ *  sign-in. A channel nobody registered is one no restore will ever come from. */
+function backupLanded(): boolean {
+  return useSyncStatus.getState().restored[PRACTICE_CHANNEL] !== null;
+}
+
+/**
+ * The accountScope adapter's absorb, on the live store: `raw` is the anonymous
+ * bucket's serialized snapshot (null when there is none).
+ *
+ * The sum has to land on the account's numbers, and on a scope the sign-out purged
+ * those are not on the device until usePracticeSync's pull lands — a pull with no
+ * timeout, retried every few seconds on school Wi-Fi, that the claim prompt does
+ * not wait for. Summing onto the empty copy gave 80, and the pull then merged 80
+ * with the backup's 900 by "the larger wins": the afternoon was gone exactly as
+ * before, whenever the tap beat the network. So until the backup has landed the
+ * bucket is PARKED, and the pull adds it once it has the account's copy in hand
+ * (settlePendingAbsorb); only its bookkeeping goes in now (adoptBookkeeping). A
+ * second bucket parked before the first lands (a sign-out under the practice hold,
+ * more signed-out practice, the same account back) folds into the first — both are
+ * additions, so they add.
+ */
 export function absorbAnonGamify(raw: string | null): void {
   if (!raw) return;
+  const anon = parsePersisted(raw);
+  const local = gamifySnapshot(useGamification.getState());
   // hydrate() persists the result under the account's scoped key.
-  const merged = absorbPersisted(gamifySnapshot(useGamification.getState()), parsePersisted(raw));
-  useGamification.getState().hydrate(merged);
+  if (backupLanded()) {
+    useGamification.getState().hydrate(absorbPersisted(local, anon));
+    return;
+  }
+  pendingAbsorb = pendingAbsorb ? absorbPersisted(pendingAbsorb, anon) : anon;
+  savePending(pendingAbsorb);
+  useGamification.getState().hydrate(adoptBookkeeping(local, anon));
+}
+
+/**
+ * The restored account with the parked bucket added in. usePracticeSync calls this
+ * on the merged snapshot before applying it, so the sum rides the same hydrate and
+ * push as the restore; a no-op when nothing is parked.
+ */
+export function settlePendingAbsorb(restored: Persisted): Persisted {
+  const pending = pendingAbsorb ?? loadPending();
+  if (!pending) return restored;
+  pendingAbsorb = null;
+  savePending(null);
+  return absorbPersisted(restored, pending);
+}
+
+/** Test seam: what is parked for the active scope, if anything. */
+export function _pendingAbsorbForTests(): Persisted | null {
+  return pendingAbsorb;
 }
 
 /** Coerce a partial/untrusted snapshot (e.g. the account backup) into a valid
@@ -514,10 +632,14 @@ export const useGamification = create<GamifyState>((set, get) => ({
 }));
 
 accountScope.register({
-  // Pending toasts belong to the previous scope's play — drop them.
-  reload: () => useGamification.setState({ ...load(), celebrations: [] }),
+  reload: () => {
+    // Pending toasts belong to the previous scope's play — drop them.
+    useGamification.setState({ ...load(), celebrations: [] });
+    // …and a parked bucket belongs to the scope that parked it.
+    pendingAbsorb = loadPending();
+  },
   // Not the backup merge: the bucket is practice the account has never seen, and
-  // its counters ADD (see absorbPersisted).
+  // its counters ADD (see absorbPersisted) — once the backup is here to add to.
   absorbAnon: (readAnon) => absorbAnonGamify(readAnon(KEY)),
 });
 

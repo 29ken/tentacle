@@ -10,12 +10,15 @@ import { emptyTotals } from "./achievements.ts";
 import { QUEST_GLIMMERS, QUEST_POOL, dailyQuests } from "./quests.ts";
 import { ACHIEVEMENTS, TIER_GLIMMERS } from "./achievements.ts";
 import {
+  _pendingAbsorbForTests,
   absorbAnonGamify,
   absorbPersisted,
   mergePersisted,
   normalizePersisted,
+  settlePendingAbsorb,
   useGamification,
 } from "./useGamification.ts";
+import { PRACTICE_CHANNEL, registerRestoreChannel, useSyncStatus } from "./syncStatus.ts";
 
 function run(over: Partial<PracticeRun> = {}): PracticeRun {
   const date = over.date ?? new Date(2026, 5, 12, 10).toISOString();
@@ -51,6 +54,9 @@ beforeEach(() => {
     declinedRestore: "",
     celebrations: [],
   });
+  // No practice sync mounted: nothing is waiting on a restore unless a test says so.
+  useSyncStatus.setState({ restored: {} });
+  settlePendingAbsorb(normalizePersisted(null));
 });
 
 describe("the freeze wallet across two devices", () => {
@@ -209,6 +215,74 @@ describe("taking the anonymous bucket into the account", () => {
     // The other way round — an account that never banked, a bucket that has —
     // is the "practise first, sign up later" phone, which keeps its bank.
     expect(absorbPersisted(normalizePersisted(null), normalizePersisted({ freezes: 2 })).freezes).toBe(2);
+  });
+
+  describe("claimed before the backup landed", () => {
+    // The sign-out purged the account's local copy, so the store is EMPTY when the
+    // claim is answered; the backup (900 XP) is still on its way.
+    const restoreThen = () => mergePersisted(useGamification.getState(), account);
+
+    beforeEach(() => registerRestoreChannel(PRACTICE_CHANNEL));
+
+    it("parks the bucket and adds it to the account once the pull has it", () => {
+      absorbAnonGamify(JSON.stringify(anon));
+      expect(useGamification.getState().xp).toBe(0); // nothing to add to yet
+      expect(_pendingAbsorbForTests()?.xp).toBe(80);
+      // The pull lands: the merge is "the larger wins" (900), THEN the bucket adds.
+      const settled = settlePendingAbsorb(restoreThen());
+      expect(settled.xp).toBe(980);
+      expect(settled.questsDone).toBe(14);
+      expect(settled.totals.runs).toBe(43);
+      expect(settled.totals.greatRuns).toBe(6);
+      // Once only.
+      expect(_pendingAbsorbForTests()).toBeNull();
+      expect(settlePendingAbsorb(settled).xp).toBe(980);
+    });
+
+    it("takes the bucket's bookkeeping in at once, so its runs are not paid again", () => {
+      absorbAnonGamify(JSON.stringify(anon));
+      const s = useGamification.getState();
+      expect(s.lastSync).toBe(anon.lastSync);
+      expect(s.awarded).toContain("2026-06-12:warmup");
+      // History has the bucket's runs already; the engine re-syncs on them and must
+      // find nothing new — or the afternoon would be paid now AND when the pull lands.
+      const runs = [run({ date: "2026-06-11T14:00:00.000Z" }), run({ date: "2026-06-11T15:00:00.000Z" })];
+      useGamification.getState().sync(runs, new Date("2026-06-12T15:30:00.000Z"));
+      expect(useGamification.getState().xp).toBe(0);
+      expect(useGamification.getState().totals.runs).toBe(0);
+    });
+
+    it("leaves the wallet for the pull, so a rest day bought signed out is not charged to the account", () => {
+      const restored = normalizePersisted({
+        ...anon,
+        freezes: 0,
+        freezesSpentAt: "2026-06-12T09:00:00.000Z",
+        frozenDays: ["2026-06-11"],
+      });
+      absorbAnonGamify(JSON.stringify(restored));
+      // While parked the local copy carries none of the bucket's wallet: with the
+      // stamp, the pull would read 0 as the balance; with the days alone, it would
+      // charge them against the account's 2.
+      expect(useGamification.getState().freezesSpentAt).toBe("");
+      expect(useGamification.getState().frozenDays).toEqual([]);
+      const settled = settlePendingAbsorb(restoreThen());
+      expect(settled.freezes).toBe(2);
+      expect(settled.frozenDays).toEqual(["2026-06-11"]);
+    });
+
+    it("adds at once when the backup is already on the device", () => {
+      useSyncStatus.getState().markRestored(PRACTICE_CHANNEL, "tok");
+      useGamification.getState().hydrate(account);
+      absorbAnonGamify(JSON.stringify(anon));
+      expect(useGamification.getState().xp).toBe(980);
+      expect(_pendingAbsorbForTests()).toBeNull();
+    });
+
+    it("folds a second bucket parked before the first landed into it", () => {
+      absorbAnonGamify(JSON.stringify(anon));
+      absorbAnonGamify(JSON.stringify(normalizePersisted({ xp: 20, questsDone: 1 })));
+      expect(settlePendingAbsorb(restoreThen()).xp).toBe(1000);
+    });
   });
 
   it("is what the account-scope adapter runs, on the live store", () => {
