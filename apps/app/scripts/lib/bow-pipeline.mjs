@@ -2,17 +2,25 @@
  * Shared audio front-end for the bow-control harnesses.
  *
  * Decodes any recording to mono f32 PCM and runs the EXACT on-device pitch
- * pipeline over it (worklet framing + pitchy-MPM with the pitchfinder-YIN octave
+ * pipeline over it (worklet framing + pitchy-MPM with our own YIN as the octave
  * cross-check — see public/worklets/pitch-processor.js and src/pitch/detector.ts),
  * so the per-frame clarity/rms/hz stream matches what the phone sees.
  *
  * Both harnesses share this so the front-end can never drift between them:
  *   • bowcheck-analyze.mjs — whole-take scoring (threshold calibration)
  *   • bowcheck-replay.mjs  — streaming replay of the live BowCheck loop (latency)
+ *
+ * Node >= 22.18 for both: the yin.ts import below relies on type stripping being
+ * on by default, and the failure on an older Node (ERR_UNKNOWN_FILE_EXTENSION)
+ * names this file's import, not the harness the user invoked.
  */
 import { spawnSync } from "node:child_process";
 import { PitchDetector } from "pitchy";
-import { YIN } from "pitchfinder";
+// The shipping YIN, not a stand-in: the veto is the one place the two detectors
+// can disagree, so a harness running a different YIN would grade a different
+// octave than the phone does. (detector.ts itself cannot be imported here — Node
+// strips types but will not transform its constructor's parameter properties.)
+import { createYin } from "../../src/pitch/yin.ts";
 
 // ── Pipeline constants — keep in sync with the on-device code ───────────────────
 export const WINDOW = 4096; // pitch-processor.js + detector.ts
@@ -22,6 +30,12 @@ export const RMS_SILENT = 0.004; // worklet gate (== usePitch RMS_MIN)
 const OCTAVE_TOLERANCE_CENTS = 50;
 const YIN_JUMP_CENTS = 700;
 const YIN_EVERY_FRAMES = 16;
+// detector.ts YIN_WINDOW / yinWindowFor: the veto sees only the tail of the MPM
+// window, and the lag search stops just below the bottom open string. The bow
+// takes are violin, so the engine is built the way usePitch builds it for one
+// (lowHz = open G).
+const YIN_WINDOW = 2048;
+const VIOLIN_LOW_HZ = 196;
 
 const centsBetween = (a, b) => 1200 * Math.log2(a / b);
 
@@ -42,7 +56,7 @@ export function decode(path, sr) {
 /** Faithful detector (mirrors src/pitch/detector.ts). */
 export function makeEngine(sr) {
   const mpm = PitchDetector.forFloat32Array(WINDOW);
-  const yin = YIN({ sampleRate: sr });
+  const yin = createYin({ sampleRate: sr, minHz: VIOLIN_LOW_HZ * 0.94 });
   let lastHz = 0;
   let sinceYin = 0;
   return (samples) => {
@@ -55,7 +69,7 @@ export function makeEngine(sr) {
     const jumped = lastHz <= 0 || Math.abs(centsBetween(hz, lastHz)) > YIN_JUMP_CENTS;
     if (jumped || ++sinceYin >= YIN_EVERY_FRAMES) {
       sinceYin = 0;
-      const yinHz = yin(samples);
+      const yinHz = yin(samples.length > YIN_WINDOW ? samples.subarray(samples.length - YIN_WINDOW) : samples);
       if (yinHz && Number.isFinite(yinHz) && yinHz > 0) {
         const diff = centsBetween(hz, yinHz);
         if (Math.abs(diff - 1200) < OCTAVE_TOLERANCE_CENTS) best = hz / 2;

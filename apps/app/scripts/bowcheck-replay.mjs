@@ -36,7 +36,8 @@
  * capture level; `--sweep --calibrate` shows what is left of that once the level is
  * normalised, which is the whole point of the gain.
  *
- * Requires ffmpeg on PATH. Node >= 22.18 (imports bowScore.ts via type stripping).
+ * Requires ffmpeg on PATH. Node >= 22.18 (imports bowScore.ts and, through the shared
+ * front-end, src/pitch/yin.ts via type stripping).
  */
 import { readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
