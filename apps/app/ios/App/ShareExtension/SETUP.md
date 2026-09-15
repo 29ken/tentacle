@@ -53,10 +53,11 @@ provisioning profile. Its bundle id must be the App's with a suffix, e.g.
 
 ## 4. Build & verify
 
-`npm run build && npx cap sync ios && node scripts/ios-alternate-icons.mjs`, then Run — or
-just `npm run sync`, which is those three. (The icon script is not optional: `cap sync`
-drops the alternate-app-icon build settings and the Deep skin then silently keeps the
-default icon.) The `deploy-device.sh` script also works — the extension ships as part of
+`npm run build && npx cap sync ios && node scripts/ios-alternate-icons.mjs && node scripts/ios-localized-plist.mjs`,
+then Run — or just `npm run sync`, which is those four. (Neither script is optional: `cap
+sync` drops the alternate-app-icon build settings and the Deep skin then silently keeps the
+default icon, and it drops the localized `InfoPlist.strings` from the Resources phase so
+every permission alert silently comes up in English.) The `deploy-device.sh` script also works — the extension ships as part of
 the App target once embedded.
 
 To test: open a PDF in Safari/Files/Chrome ▸ Share ▸ **Tentacle** should now be in the **top

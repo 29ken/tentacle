@@ -16,7 +16,7 @@
  *   2. Install the native plugin and sync:
  *        cd apps/app
  *        npm i @capgo/capacitor-social-login
- *        npx cap sync ios
+ *        npm run sync     # cap sync + the two patches it drops (GOOGLE_SIGNIN.md)
  *   3. iOS: add the reversed iOS client id as a URL scheme in
  *        apps/app/ios/App/App/Info.plist (CFBundleURLTypes).
  *   4. Put the two client ids in apps/app/.env (see .env.example) as

@@ -43,10 +43,15 @@ case "$HOST" in
     # Never network-reachable AND pointed at production. The runbooks hand out the
     # production DSN for one-off migrations and .env is sourced above without comment, so
     # the two drift together silently; Aurora's own firewall is a single residential /32 —
-    # this machine — so it would not stop it either.
+    # this machine — so it would not stop it either. Every variable a store resolves its
+    # DSN from is checked, not just DATABASE_URL: a .env that names Aurora only through
+    # the library's own override — the natural thing while debugging the shelf sync — is
+    # exactly as exposed. tests/test_deploy_artifacts.py derives this list from the
+    # resolve_dsn calls in app/ and fails when a store's variable is missing here.
     if [ "${TENTACLE_ALLOW_REMOTE_DB_BIND:-0}" != "1" ]; then
       for dsn in "${DATABASE_URL:-}" "${TENTACLE_COMMUNITY_DB:-}" \
-                 "${TENTACLE_ANALYTICS_DB:-}" "${TENTACLE_STUDENT_DB:-}"; do
+                 "${TENTACLE_ANALYTICS_DB:-}" "${TENTACLE_STUDENT_DB:-}" \
+                 "${TENTACLE_LESSONS_DB:-}" "${TENTACLE_LIBRARY_USER_DB:-}"; do
         case "$dsn" in
           *rds.amazonaws.com*)
             echo "REFUSING to bind $HOST while a database URL points at Aurora." >&2

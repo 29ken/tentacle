@@ -1,0 +1,11 @@
+/* The system permission alerts, in the device's language. iOS builds each alert from
+   the matching key in Info.plist and takes the text from here when the device is set to
+   this language; without this file every locale is asked in English. The microphone
+   text is the disclosure the app relies on for consent — the third-party transcription
+   and the practice time reported to a teacher — so every translation keeps both. */
+
+"NSCameraUsageDescription" = "Tentacle은 카메라를 사용해 인쇄된 악보를 촬영하여 라이브러리에 보관하고 읽을 수 있게 하고, 프로필 사진을 찍습니다.";
+"NSLocalNetworkUsageDescription" = "Tentacle은 로컬 네트워크의 연습 서버에 연결하여 악보를 가져오고 녹음을 채점합니다.";
+"NSMicrophoneUsageDescription" = "Tentacle은 마이크를 사용해 악기를 조율하고, 연습 중임을 감지하고, 테이크와 레슨을 녹음합니다. 조율은 이 기기 안에서만 이루어집니다. 채점을 위해 보내는 테이크는 연습 서버에 업로드됩니다. 제출한 숙제는 선생님이 재생할 수 있습니다. 녹음한 레슨은 업로드되어 제3자 서비스가 받아 적습니다. 그리고 클래스에서는 연습하는 소리가 들린 시간이 선생님에게 보고됩니다.";
+"NSPhotoLibraryAddUsageDescription" = "Tentacle은 프로필 사진으로 찍은 사진을 저장합니다.";
+"NSPhotoLibraryUsageDescription" = "Tentacle은 사진에 접근하여 악보 이미지를 가져오거나 프로필 사진을 선택할 수 있게 합니다.";

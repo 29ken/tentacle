@@ -1,0 +1,11 @@
+/* The system permission alerts, in the device's language. iOS builds each alert from
+   the matching key in Info.plist and takes the text from here when the device is set to
+   this language; without this file every locale is asked in English. The microphone
+   text is the disclosure the app relies on for consent — the third-party transcription
+   and the practice time reported to a teacher — so every translation keeps both. */
+
+"NSCameraUsageDescription" = "Tentacle 使用相机，让你可以拍摄印刷乐谱并保存到曲库中阅读，以及拍摄头像。";
+"NSLocalNetworkUsageDescription" = "Tentacle 会连接本地网络中的练习服务器，以获取乐谱并为录音评分。";
+"NSMicrophoneUsageDescription" = "Tentacle 使用麦克风为你的乐器调音、察觉你正在练习，并录制录音和课程。调音只在本机进行。你发送去评分的录音会上传到练习服务器；你提交的作业可以由教师回放；你录制的课程会上传并由第三方服务转写；在班级中，听到你练习的时长会报告给教师。";
+"NSPhotoLibraryAddUsageDescription" = "Tentacle 会保存你为头像拍摄的照片。";
+"NSPhotoLibraryUsageDescription" = "Tentacle 会访问你的照片，让你可以导入乐谱图片或选择头像。";

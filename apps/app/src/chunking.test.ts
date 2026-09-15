@@ -32,6 +32,17 @@ describe("chunkFor", () => {
     );
   });
 
+  it("keeps the crash reporter out of the boot preload", () => {
+    // boot/sentry.ts reaches the SDK only through `await import()`, and today the DSN is
+    // unset so the import is dead code and dist carries no Sentry at all — which is why
+    // nothing would notice the carve-out missing until a DSN is set and every cold
+    // launch starts parsing the whole @sentry graph out of "vendor". All three packages
+    // in that graph are scoped, so the scope is what is named.
+    expect(chunkFor(dep("@sentry/react/build/esm/index.js"))).toBe("sentry");
+    expect(chunkFor(dep("@sentry/browser/build/npm/esm/index.js"))).toBe("sentry");
+    expect(chunkFor(dep("@sentry/core/build/esm/index.js"))).toBe("sentry");
+  });
+
   it("splits React core so an app change does not bust its cache", () => {
     expect(chunkFor(dep("react/index.js"))).toBe("react");
     expect(chunkFor(dep("react-dom/client.js"))).toBe("react");

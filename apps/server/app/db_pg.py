@@ -132,8 +132,10 @@ def _row_factory(cursor):
 def _translate(sql: str) -> str:
     # Double any literal % (psycopg reads % as a placeholder marker), then turn
     # sqlite's ? placeholders into psycopg's %s. Order matters — the %s we introduce
-    # must not get doubled. This codebase keeps no literal % in SQL text (LIKE
-    # patterns are passed as params), so this is a safe, total translation.
+    # must not get doubled. Literal % IS present in SQL text run through here (the
+    # student store's diagnostic-probe read is a LIKE with an inline pattern), and it
+    # works only because of the doubling: drop it and that query raises "not all
+    # arguments converted" on every call. tests/test_db_pg_translate.py pins both.
     return sql.replace("%", "%%").replace("?", "%s")
 
 

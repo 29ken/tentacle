@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <application
         android:allowBackup="false"
@@ -91,6 +92,13 @@
          permanently-useless "Alarms & reminders" entry in the app's system settings and
          a restricted-permission declaration to justify in the Play Console for a use
          case Play's policy does not cover. If minute-exact delivery is ever actually
-         wanted, this line has to come back TOGETHER with the in-app prompt that lets a
-         user grant it — on its own it does nothing. -->
+         wanted, this has to become a plain declaration TOGETHER with the in-app prompt
+         that lets a user grant it — on its own it does nothing.
+
+         Leaving the line out is not enough to leave the permission out: the
+         local-notifications plugin's own manifest declares it, and the Gradle manifest
+         merger unions every library's <uses-permission> into the app's, so the shipped
+         APK carried it anyway with nothing in this file to say so. tools:node="remove"
+         is the one directive that wins that merge. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" tools:node="remove" />
 </manifest>

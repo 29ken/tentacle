@@ -1,9 +1,12 @@
 -- The API's own database role, so a compromised API is not the cluster's master.
 --
 -- Run as the MASTER user (`tentacle`), connected to the `tentacle` database, AFTER
--- creating the role (that one statement carries the password, so it is not in git):
+-- creating the role. That step carries the password, so it is not in this file — and
+-- it is done the way DEPLOY.md step 2 shows (a pg_roles-guarded CREATE, then a SCRAM
+-- verifier), not as `CREATE ROLE ... PASSWORD '<plaintext>'`: an erroring statement
+-- is logged in full, and the cluster log is exported to CloudWatch.
 --
---     CREATE ROLE tentacle_app LOGIN PASSWORD '<the value you put in SSM>';
+--     (DEPLOY.md, "Restricted database role", step 2)
 --     \i apps/server/ops/app_role.sql
 --
 -- Idempotent: every statement here can be re-run. The full cut-over — SSM parameter,
@@ -53,8 +56,12 @@ BEGIN
   END LOOP;
 END $$;
 
--- 4. Anything a person later creates as master (a migration's new table) is usable by
---    the app without a second trip here.
+-- 4. Anything a person later creates as master BY HAND (an ad-hoc table in psql) is at
+--    least readable and writable by the app. Not owned: no default privilege can grant
+--    ownership, and ownership is what the app's own boot DDL needs (see the header) —
+--    which is why app/migrate.py issues a migration's DDL as this role via SET ROLE
+--    once it exists, and why a hand-run CREATE as master is followed by re-running
+--    this file. Both are covered by tests/test_migrate.py.
 ALTER DEFAULT PRIVILEGES FOR ROLE tentacle IN SCHEMA public
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO tentacle_app;
 ALTER DEFAULT PRIVILEGES FOR ROLE tentacle IN SCHEMA public

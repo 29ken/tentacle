@@ -117,8 +117,10 @@ tail -2 "$TMP/build.log"
 echo "=== npx cap sync ios ==="
 npx cap sync ios > "$TMP/sync.log" 2>&1 || { echo "cap sync FAILED:"; tail -15 "$TMP/sync.log"; exit 5; }
 # cap sync rewrites the (git-ignored) Xcode project, dropping the alternate-icon
-# build settings the Deep skin needs — put them back before we build.
+# build settings the Deep skin needs and the localized permission prompts' place
+# in the Resources phase — put both back before we build.
 node scripts/ios-alternate-icons.mjs || { echo "alternate-icon patch FAILED"; exit 5; }
+node scripts/ios-localized-plist.mjs || { echo "localized-plist patch FAILED"; exit 5; }
 echo "=== xcodebuild (generic iOS device) ==="
 xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
   -destination 'generic/platform=iOS' -derivedDataPath ios/DerivedData \

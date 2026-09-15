@@ -54,6 +54,16 @@ function stripCspForDevServer() {
  * chunk is fetched the first time a PDF is opened or a scan composed (audit b3#43,
  * verified on the built index.html). Re-adding a static import of library/pdfjs.ts
  * anywhere the entry can reach would silently put it back.
+ *
+ * @sentry is the Firebase shape again, with a twist that hides it: boot/sentry.ts only
+ * ever `await import()`s the SDK, behind `if (!dsn) return`, and while VITE_SENTRY_DSN is
+ * unset at build time that branch is dead code, the import is dropped, and dist holds no
+ * Sentry at all — so the build looks lazy without a carve-out. The day a DSN is pasted
+ * into .env (which .env.example invites) the whole @sentry/react + browser + core graph
+ * would land in "vendor" and be parsed on every cold launch, crash-free tuner launches
+ * included, and sentry.ts's early-error latch would be waiting on a module that had
+ * already been fetched synchronously. Naming it here now means setting the DSN changes
+ * what is reported, not what boots.
  */
 export function chunkFor(id: string): string | undefined {
   if (!id.includes("node_modules")) return undefined;
@@ -62,6 +72,7 @@ export function chunkFor(id: string): string | undefined {
   if (/[\\/]node_modules[\\/](@firebase|firebase)[\\/]/.test(id)) return "firebase";
   if (/[\\/]node_modules[\\/]three[\\/]/.test(id)) return "three";
   if (/[\\/]node_modules[\\/]pdfjs-dist[\\/]/.test(id)) return "pdfjs";
+  if (/[\\/]node_modules[\\/]@sentry[\\/]/.test(id)) return "sentry";
   return "vendor";
 }
 

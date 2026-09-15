@@ -54,6 +54,7 @@ def _classify(changed: list[str], tmp_path: Path) -> dict[str, str]:
         check=True,
         capture_output=True,
         text=True,
+        cwd=REPO,   # the step runs at the checkout root and reads infra/ci/ from there
         env={
             "PATH": os.environ["PATH"],
             "HOME": str(tmp_path),
@@ -88,8 +89,10 @@ def test_the_change_filter_still_routes_everything_else(tmp_path):
         "server": "true",
         "infra": "false",
     }
-    # Prose can't break a build; the workflow is what's under test when it changes.
-    assert _classify(["docs/self-hosted-runner.md", "README.md"], tmp_path) == {
+    # Prose nothing reads can't break a build; the workflow is what's under test when
+    # it changes. (docs/self-hosted-runner.md used to be the example here — until a test
+    # started holding its job inventory to ci.yml, which is what moved it to the list.)
+    assert _classify(["docs/PROJECT-NOTES.md", "LICENSE"], tmp_path) == {
         "client": "false",
         "server": "false",
         "infra": "false",
@@ -105,6 +108,102 @@ def test_the_change_filter_still_routes_everything_else(tmp_path):
         "server": "false",
         "infra": "true",
     }
+
+
+def test_a_pr_to_prose_the_server_suite_asserts_on_runs_the_server_suite(tmp_path):
+    """"Prose can't break a build" is true of the build and false of the suite: tests
+    hold PENDING_DEPLOYS.md's counts to its checkboxes, README.md to the server it
+    documents, .gitignore to the credential names it must refuse, the npm lockfile to a
+    copyleft gate, and the advisory gate to its own unit tests. A PR touching only one
+    of those used to run no job at all and merge green (dependabot.yml alone did, in
+    #986); the failure then surfaced on the next unrelated server PR, whose author
+    debugged the wrong change. The lockfile is the sharpest case: the only PR shape
+    that can add a GPL package is one that touches apps/app/package.json and the
+    lockfile — client=true, server=false, licence gate skipped."""
+    for only in (
+        "apps/server/PENDING_DEPLOYS.md",
+        "README.md",
+        ".gitignore",
+        ".github/dependabot.yml",
+        "infra/ci/npm_audit_gate.py",
+        "docs/ARCHITECTURE.md",
+        # Two cap-sync recipes the docs suite reads that no other filter claims: a PR
+        # editing only the skill or the sign-in doc ran no job at all.
+        ".claude/skills/ios-run/SKILL.md",
+        "apps/app/GOOGLE_SIGNIN.md",
+    ):
+        got = _classify([only], tmp_path)
+        assert got["server"] == "true", (only, got)
+    # The lockfile feeds the client build too, so that PR runs both.
+    assert _classify(["apps/app/package.json", "package-lock.json"], tmp_path) == {
+        "client": "true",
+        "server": "true",
+        "infra": "false",
+    }
+    # And the advisory gate is not the client's business.
+    assert _classify(["infra/ci/audit.sh"], tmp_path)["client"] == "false"
+
+
+# Literal repo paths in the test sources: `read("README.md")`, `REPO / "infra" / "ci" /
+# "audit.sh"`, `SERVER / "deploy.sh"`, or a bare "docs/ARCHITECTURE.md" string.
+_PATH_LITERAL = re.compile(
+    r'read\("([^"]+)"\)'
+    r'|(REPO|ROOT|SERVER)((?: / "[^"]+")+)'
+    r'|"((?:apps|docs|infra|\.github)/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+)"'
+    r'|"((?:README|CLAUDE)\.md|\.gitignore|package(?:-lock)?\.json)"'
+)
+
+
+# Named by a test without ever being opened, so a change to the file cannot fail the
+# test that names it: the paths test_docs.py hands to `git check-ignore` to prove they
+# are tracked on purpose. The change filter's own sample inputs (`_classify([...])`) are
+# the other such shape, and are cut out of the source before the scan.
+_NAMED_NOT_OPENED = {
+    "apps/app/.env.example",
+    "apps/app/.env.production",
+    "apps/app/ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved",
+}
+_CLASSIFY_CALL = re.compile(r"_classify\(\[[^\]]*\]", re.S)
+
+
+def _paths_the_suite_reads() -> set[str]:
+    found: set[str] = set()
+    for src in (REPO / "apps" / "server" / "tests").glob("*.py"):
+        for m in _PATH_LITERAL.finditer(_CLASSIFY_CALL.sub("", src.read_text())):
+            if m.group(1):
+                found.add(m.group(1))
+            elif m.group(2):
+                base = "apps/server/" if m.group(2) == "SERVER" else ""
+                found.add(base + "/".join(re.findall(r'"([^"]+)"', m.group(3))))
+            else:
+                found.add(m.group(4) or m.group(5))
+    return {
+        p for p in found
+        if (REPO / p).is_file()
+        and p not in _NAMED_NOT_OPENED
+        and not p.startswith("apps/server/")          # routed by the server rule already
+        and not p.startswith(".github/workflows/")    # a CI edit re-runs everything
+        and not (p.startswith("infra/aws/") and p.endswith(".yaml"))  # the infra job's
+    }
+
+
+def test_every_file_the_server_suite_reads_routes_to_the_server_job(tmp_path):
+    """The list in infra/ci/server-suite-reads is derived from these tests, and this is
+    the derivation: every literal repo path a test opens must route a PR to the job
+    that runs the test. Add the path to the list before adding the assertion, or the
+    assertion is one a PR can break without ever running it.
+
+    infra/aws/*.yaml is the deliberate exception: the templates get their own job, and
+    the pin file the server suite checks them against is routed separately."""
+    paths = _paths_the_suite_reads()
+    assert {"README.md", ".gitignore", "package-lock.json", "infra/ci/audit.sh"} <= paths, (
+        "the path scan lost the readers it exists for: " + ", ".join(sorted(paths))
+    )
+    unrouted = sorted(p for p in paths if _classify([p], tmp_path)["server"] != "true")
+    assert not unrouted, (
+        "the server suite reads these but a PR touching only them skips it — add them to "
+        "infra/ci/server-suite-reads: " + ", ".join(unrouted)
+    )
 
 
 def test_a_runner_provisioning_pr_runs_the_job_that_checks_the_provisioner(tmp_path):
@@ -172,13 +271,55 @@ def test_the_node_check_accepts_the_version_the_runner_is_told_to_install(tmp_pa
     one self-hosted runner, that is every PR."""
     assert _run_node_check("v22.14.0", tmp_path).returncode == 0
 
-    # The outgoing one still passes, loudly, so this can land before the runner moves.
-    outgoing = _run_node_check("v20.19.0", tmp_path)
-    assert outgoing.returncode == 0
-    assert "end-of-life" in outgoing.stdout
-
-    # ...but the host's own Node is still refused: CI builds on a version we chose.
+    # The host's own Node is refused: CI builds on a version we chose.
     assert _run_node_check("v26.3.0", tmp_path).returncode == 1
+
+
+def test_the_node_check_refuses_a_version_below_the_declared_floor(tmp_path):
+    """Node 20 was accepted with a warning while the runners moved off its keg, so
+    the client job could still run vitest and the Capacitor CLI on a Node both
+    declare unsupported, and package.json's `>=22.12` was a floor CI itself did not
+    hold. The runners have moved; a Node below the declared floor is a refusal that
+    names the move, not a warning nobody reads on a green run."""
+    import json
+
+    root = json.loads((REPO / "package.json").read_text())
+    floor = int(re.match(r">=(\d+)", root["engines"]["node"]).group(1))
+    below = _run_node_check(f"v{floor - 2}.19.0", tmp_path)
+    assert below.returncode == 1, f"CI accepted Node {floor - 2} below the declared floor {floor}"
+    assert "setup.sh" in below.stdout, below.stdout
+
+
+def test_the_declared_node_floor_is_one_the_toolchain_actually_supports():
+    """package.json said `>=20` while the lock's vitest and @capacitor/cli declare Node
+    22 floors: the number a newcomer reads is the one the test runner refuses. npm
+    does not enforce engines, so nothing but this notices. The floor is derived from
+    the lock — a devDependency raising its own moves this without an edit here."""
+    import json
+
+    root = json.loads((REPO / "package.json").read_text())
+    declared = re.fullmatch(r">=(\d+)(?:\.(\d+))?", root["engines"]["node"])
+    assert declared, f"engines.node should be a plain floor, got {root['engines']['node']!r}"
+    floor = (int(declared.group(1)), int(declared.group(2) or 0))
+
+    lock = json.loads((REPO / "package-lock.json").read_text())
+    for name in ("node_modules/vitest", "node_modules/@capacitor/cli"):
+        engines = lock["packages"][name].get("engines", {}).get("node", "")
+        lowest = min(
+            (int(a), int(b or 0))
+            for a, b in re.findall(r"(\d+)(?:\.(\d+)(?:\.\d+)?)?", engines)
+        )
+        assert floor >= lowest, f"{name} needs Node {engines}; package.json promises {floor}"
+
+
+def test_the_advisory_job_takes_node_from_the_runner_not_a_named_keg():
+    """The gate prepended /opt/homebrew/opt/node@20/bin — the formula setup.sh had
+    already replaced and Homebrew deletes once it is dead. When that directory goes
+    the export is a no-op and npm is whatever the host has, the "inherited, not
+    chosen" version the client job refuses on purpose."""
+    run = _step_running("advisories", "audit.sh")["run"]
+    assert "/opt/homebrew/opt/node@" not in run, "a keg path is a version nobody chose"
+    assert "command -v" in run and "npm" in run, "the job must check npm is present"
 
 
 def test_the_runner_installs_a_node_that_ci_accepts(tmp_path):
@@ -257,7 +398,74 @@ def test_the_advisory_gate_runs_on_every_pr_and_gates_the_merge():
     script = (REPO / "infra" / "ci" / "audit.sh").read_text()
     assert "--omit=dev" not in script
     assert "requirements.lock.txt" in script, "pip-audit must read the lock, not the floating set"
-    assert "--no-deps" in script and "--strict" in script
+    assert "--no-deps" in script
+
+
+def test_the_advisory_report_is_written_where_no_other_job_can_read_it():
+    """The npm report went to a fixed name under $TMPDIR, which the runners on this host
+    — one macOS user — share: two advisory jobs at once read each other's file, so a
+    PR adding a package with a high advisory could be gated on a clean PR's report.
+    The same trap the pytest step documents for its --basetemp."""
+    script = (REPO / "infra" / "ci" / "audit.sh").read_text()
+    assert "npm-audit.json" not in script, "a fixed report name is shared by every runner"
+    assert re.search(r'mktemp "\$\{RUNNER_TEMP', script), "the report must be per job (mktemp under RUNNER_TEMP)"
+
+
+def test_the_image_is_tagged_per_run_on_the_shared_daemon():
+    """One colima daemon serves every runner, and a tag is a mutable pointer: with a
+    fixed `tentacle-api:ci`, a second server PR's build re-pointed the tag between the
+    first PR's build and its `docker run … pip freeze`, so the freeze diff judged the
+    wrong image. The tag carries the run id, and the image is removed afterwards."""
+    run = _step_running("image", "docker build")["run"]
+    assert "tentacle-api:ci " not in run and "tentacle-api:ci\n" not in run, "a fixed tag is shared"
+    assert "GITHUB_RUN_ID" in run and "GITHUB_RUN_ATTEMPT" in run
+    assert "docker rmi" in run, "each run's image must be removed"
+
+
+def test_the_pitch_bench_runs_unconditionally():
+    """The bench was guarded on its own file existing, for section branches cut before
+    it landed. Every long-lived branch has carried it for two months, so the guard's
+    only remaining effect was to turn a rename or deletion of apps/app/eval/pitch/
+    into a client job that printed a skip line and went green — the detector's accuracy
+    floors unchecked until someone noticed the bench had not run in weeks. (The mic
+    probe keeps its guard for now: two section branches still predate it.)"""
+    step = _step_running("client", "eval/pitch/run.mjs")
+    assert not step.get("continue-on-error")
+    run = step["run"]
+    assert "node apps/app/eval/pitch/run.mjs" in run
+    assert "-f apps/app/eval/pitch/run.mjs" not in run, "the existence guard is back"
+    assert "skipping" not in run.lower()
+    assert (REPO / "apps" / "app" / "eval" / "pitch" / "run.mjs").is_file()
+
+
+def test_every_package_the_benches_import_is_one_the_repo_asked_for():
+    """The pitch bench, the mic probe and the bow-check harness bundle the app's TypeScript
+    with `esbuild`, which no package.json declared: it resolved only because Vite 6
+    happens to depend on it and npm happened to hoist it. The Vite major the
+    dependabot ignore schedules can drop or de-hoist that, and the day it does `npm ci`
+    succeeds, typecheck and vitest pass, and the accuracy gate dies on its first line
+    with ERR_MODULE_NOT_FOUND. Every bare import under eval/ and scripts/ has to be a
+    dependency somebody chose, in the app's package.json or the root's."""
+    import json
+
+    declared: set[str] = set()
+    for manifest in (REPO / "package.json", REPO / "apps" / "app" / "package.json"):
+        meta = json.loads(manifest.read_text())
+        declared |= set(meta.get("dependencies", {})) | set(meta.get("devDependencies", {}))
+
+    bare = re.compile(r'^import\s.*?\sfrom\s+"([^./][^"]*)"', re.M)
+    missing: set[str] = set()
+    for folder in ("eval", "scripts"):
+        for path in (REPO / "apps" / "app" / folder).rglob("*"):
+            if path.suffix not in (".mjs", ".ts", ".tsx") or "node_modules" in path.parts:
+                continue
+            for spec in bare.findall(path.read_text()):
+                if spec.startswith("node:"):
+                    continue
+                name = "/".join(spec.split("/")[: 2 if spec.startswith("@") else 1])
+                if name not in declared:
+                    missing.add(f"{name} (from {path.relative_to(REPO)})")
+    assert not missing, f"imported by a bench but declared by no package.json: {sorted(missing)}"
 
 
 def test_the_mic_hooks_are_probed_in_a_real_browser_with_a_retry():
@@ -346,18 +554,218 @@ def test_the_npm_gate_lets_moderate_through_and_honours_the_ignore_list():
     assert bad == [] and stale == ["GHSA-gone"]
 
 
-def test_the_ignore_file_is_well_formed_and_every_entry_carries_a_reason():
+def _module(name: str):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, REPO / "infra" / "ci" / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_ignore_file_is_well_formed_and_every_entry_carries_a_reason_and_a_date():
+    """An ignore is a decision with a shelf life. The file used to ask for "a date to
+    look again" in prose and accept any string over 20 characters, so an entry written
+    "no fix yet" in September would go on waving the advisory through after the fix
+    shipped in October, with nothing to say the premise had lapsed. Every entry is now
+    {reason, until}, and the committed file must hold no malformed or expired one."""
     import json
 
     data = json.loads((REPO / "infra" / "ci" / "audit-ignore.json").read_text())
     assert set(data) >= {"npm", "pip"}
+    loader = _module("audit_ignore")
     for eco in ("npm", "pip"):
-        for k, reason in data[eco].items():
-            assert isinstance(reason, str) and len(reason) > 20, f"{eco}:{k} needs a real reason"
+        got = loader.load(str(REPO / "infra" / "ci" / "audit-ignore.json"), eco)
+        assert got.problems == [], got.problems
+        assert got.expired == [], f"expired {eco} ignores in the committed file: {got.expired}"
+
+
+def test_an_ignore_past_its_date_fails_and_a_shrug_is_not_a_reason(tmp_path):
+    import datetime
+    import json
+
+    loader = _module("audit_ignore")
+    path = tmp_path / "ignore.json"
+    path.write_text(json.dumps({
+        "npm": {
+            "GHSA-old": {"reason": "the vulnerable path is never reached from this app", "until": "2026-01-01"},
+            "GHSA-fresh": {"reason": "no fix has been published; the parser is not exposed", "until": "2099-01-01"},
+            "GHSA-shrug": {"reason": "meh", "until": "2099-01-01"},
+            "GHSA-legacy": "a bare string in the old shape, twenty-plus characters long",
+            "GHSA-nodate": {"reason": "a fine reason with no date attached to it at all"},
+        },
+        "pip": {},
+    }))
+    got = loader.load(str(path), "npm", today=datetime.date(2026, 9, 14))
+    assert got.ids == {"GHSA-old", "GHSA-fresh", "GHSA-shrug", "GHSA-legacy", "GHSA-nodate"}
+    assert len(got.expired) == 1 and got.expired[0].startswith("GHSA-old (until 2026-01-01)")
+    assert sorted(p.split(":")[0] for p in got.problems) == ["GHSA-legacy", "GHSA-nodate", "GHSA-shrug"]
+
+
+def test_the_npm_gate_says_when_an_ignored_advisory_has_grown_a_fix():
+    """The usual reason for an entry is "no fix yet". When npm starts reporting one the
+    entry is the only thing keeping the advisory out of the failure list, so the gate
+    has to say so rather than stay quiet."""
+    gate = _gate()
+    report = _report(
+        stuck=("high", ["GHSA-stuck"], False),
+        fixed=("high", ["GHSA-fixed"], True),
+        major=("critical", ["GHSA-major"], {"name": "big", "version": "9.0.0"}),
+    )
+    ignore = {"GHSA-stuck", "GHSA-fixed", "GHSA-major"}
+    bad, _, _ = gate.evaluate(report, ignore)
+    assert bad == []
+    assert gate.ignored_with_a_fix(report, ignore) == [
+        "GHSA-fixed (fixed): npm audit fix",
+        "GHSA-major (major): big@9.0.0",
+    ]
+
+
+def _pip_report(**deps) -> dict:
+    """A minimal `pip-audit --format json` shape: name → (version, [(id, aliases, fixes)])."""
+    return {
+        "dependencies": [
+            {"name": n, "version": v, "vulns": [
+                {"id": i, "aliases": a, "fix_versions": f, "description": "…"} for i, a, f in vulns
+            ]}
+            for n, (v, vulns) in deps.items()
+        ],
+        "fixes": [],
+    }
+
+
+def test_the_pip_gate_applies_the_ignore_list_itself_and_reports_stale_ids():
+    """pip-audit's own --ignore-vuln never says which ignores matched nothing, so an id
+    left in the file after the package was bumped stayed forever — contrary to what
+    audit.sh's header promised. The gate now reads pip-audit's JSON and applies the
+    list, matching an id or any alias, so the pip side gets the same stale report the
+    npm side had; and a dependency pip-audit could not audit fails rather than passes."""
+    gate = _module("pip_audit_gate")
+    report = _pip_report(
+        requests=("2.25.0", [("PYSEC-2023-74", ["CVE-2023-32681", "GHSA-j8r2-6x86-q33q"], ["2.31.0"])]),
+        other=("1.0", [("PYSEC-9999", [], [])]),
+    )
+    bad, stale, unaudited = gate.evaluate(report, set())
+    assert bad == ["other==1.0 PYSEC-9999 — no fix yet", "requests==2.25.0 PYSEC-2023-74 — fixed in 2.31.0"]
+    assert stale == [] and unaudited == []
+    # Ignoring by alias works, and an ignore nothing matches is named.
+    bad, stale, _ = gate.evaluate(report, {"GHSA-j8r2-6x86-q33q", "PYSEC-9999", "PYSEC-gone"})
+    assert bad == [] and stale == ["PYSEC-gone"]
+    # --strict's skipped dependency is an error, not a pass.
+    report["dependencies"].append({"name": "mystery", "skip_reason": "not found on PyPI"})
+    _, _, unaudited = gate.evaluate(report, set())
+    assert unaudited == ["mystery: not found on PyPI"]
+
+
+def _run_audit_pip(
+    tmp_path: Path, canned: dict | None, stderr: str = "pip-audit stub: audited",
+) -> subprocess.CompletedProcess:
+    """Run audit.sh's pip branch with a stub pip-audit that writes `canned` to --output
+    and `stderr` to its own stderr — or, with canned=None, stops the way the real one
+    does on a fatal error: the reason on stderr, the report never written.
+
+    The stub keeps one piece of the real tool's behaviour: under --strict, pip-audit
+    exits on the first dependency it could not audit BEFORE it writes the report
+    (pip_audit/_cli.py, the `if args.strict: _fatal(...)` in the audit loop). A stub
+    that wrote the report regardless would let a script passing --strict look as if
+    the gate had named the skipped package, when in the job it never sees a file."""
+    import json
+
+    skipped = [d["name"] for d in (canned or {}).get("dependencies", []) if d.get("skip_reason")]
+    strict_exit = (
+        f"case \" $* \" in *' --strict '*) echo {json.dumps(skipped[0] + ': skipped')} >&2; exit 1 ;; esac\n"
+        if skipped else ""
+    )
+    stub = tmp_path / "pip-audit"
+    stub.write_text(
+        "#!/bin/bash\n"
+        + strict_exit
+        + "while [ $# -gt 0 ]; do if [ \"$1\" = --output ]; then out=$2; shift; fi; shift; done\n"
+        f"echo {json.dumps(stderr)} >&2\n"
+        + (f"cp {json.dumps(str(tmp_path / 'canned.json'))} \"$out\"\n" if canned is not None else "")
+        + "exit 1\n"
+    )
+    stub.chmod(0o755)
+    if canned is not None:
+        (tmp_path / "canned.json").write_text(json.dumps(canned))
+    env = dict(os.environ, PIP_AUDIT=str(stub), RUNNER_TEMP=str(tmp_path))
+    return subprocess.run(
+        ["bash", str(REPO / "infra" / "ci" / "audit.sh"), "pip"],
+        cwd=REPO, env=env, capture_output=True, text=True,
+    )
+
+
+def test_audit_sh_runs_pip_audit_through_the_gate_without_its_own_ignores(tmp_path):
+    script = (REPO / "infra" / "ci" / "audit.sh").read_text()
+    code = "\n".join(ln for ln in script.splitlines() if not ln.lstrip().startswith("#"))
+    assert "--ignore-vuln" not in code, "pip-audit's ignores hide which entries are stale"
+    assert "pip_audit_gate.py" in script and "--format json" in script
+    clean = _run_audit_pip(tmp_path, _pip_report(fine=("1.0", [])))
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+    assert "no known advisories" in clean.stdout
+    vuln = _run_audit_pip(tmp_path, _pip_report(requests=("2.25.0", [("PYSEC-2023-74", [], ["2.31.0"])])))
+    assert vuln.returncode == 1
+    assert "requests==2.25.0 PYSEC-2023-74 — fixed in 2.31.0" in vuln.stdout, vuln.stdout
+
+
+def test_audit_sh_names_the_dependency_pip_audit_could_not_audit(tmp_path):
+    """The gate's skipped-dependency branch was unreachable: audit.sh passed --strict,
+    and pip-audit's --strict exits on the first skipped dependency BEFORE it writes the
+    report, so the file was empty and the job said only "did it run at all?" — with
+    pip-audit's stderr, the one place the package's name appeared, sent to /dev/null.
+    Without --strict the skip is in the JSON and the gate fails on it by name; and
+    when pip-audit genuinely stops short (an OSV outage), its own reason stays in the
+    log for the gate's error to point at."""
+    script = (REPO / "infra" / "ci" / "audit.sh").read_text()
+    code = "\n".join(ln for ln in script.splitlines() if not ln.lstrip().startswith("#"))
+    assert "--strict" not in code, "with --strict pip-audit exits before writing the report"
+    pip_line = next(ln for ln in code.splitlines() if "requirements.lock.txt --no-deps" in ln)
+    assert "2>&1" not in pip_line and "2>/dev/null" not in pip_line, pip_line
+
+    skipped = _pip_report(fine=("1.0", []))
+    skipped["dependencies"].append({"name": "mystery", "skip_reason": "not found on PyPI"})
+    out = _run_audit_pip(tmp_path, skipped)
+    assert out.returncode == 1
+    assert "could not audit mystery: not found on PyPI" in out.stdout, out.stdout
+
+    outage = _run_audit_pip(tmp_path, None, stderr="ERROR:pip_audit._cli:OSV is unreachable")
+    assert outage.returncode == 1
+    assert "no readable report" in outage.stdout, outage.stdout
+    assert "OSV is unreachable" in outage.stderr, (
+        "pip-audit's own reason for stopping is no longer in the job log:\n" + outage.stderr
+    )
+
+
+def test_audit_sh_keeps_npm_s_own_reason_when_it_writes_no_report(tmp_path):
+    """The npm branch had the same shape: stderr to /dev/null, and a gate that opened
+    the report with a bare json.load. An npm that never answered — the registry down,
+    the wrong npm on the runner's PATH — left an empty file, the gate died with a
+    traceback that read as the gate's own bug, and the only line npm printed about it
+    had been discarded. The gate now says the report is missing and points at npm's
+    line, which the script keeps in the job log."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    npm = bin_dir / "npm"
+    npm.write_text("#!/bin/bash\necho 'npm ERR! code E503 registry unreachable' >&2\nexit 1\n")
+    npm.chmod(0o755)
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", RUNNER_TEMP=str(tmp_path))
+    out = subprocess.run(
+        ["bash", str(REPO / "infra" / "ci" / "audit.sh"), "npm"],
+        cwd=REPO, env=env, capture_output=True, text=True,
+    )
+    assert out.returncode == 1
+    assert "no readable report" in out.stdout, out.stdout + out.stderr
+    assert "Traceback" not in out.stderr, out.stderr
+    assert "E503 registry unreachable" in out.stderr, (
+        "npm's own reason for stopping is no longer in the job log:\n" + out.stderr
+    )
 
 
 def _run_install_deps(
-    tmp_path: Path, venv_age_days: float, *, ready: bool = True
+    tmp_path: Path, venv_age_days: float, *, ready: bool = True,
+    lock_age_s: float | None = None, pip_body: str | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess:
     """Run the server job's `Install deps` step against a cached venv of that age.
 
@@ -368,6 +776,8 @@ def _run_install_deps(
     step spends the staleness window in the key rather than on an mtime test — see the
     comment above the step. `ready=False` plants the half-built venv a concurrent job
     would see: `bin/pytest` present, the completion marker not yet written.
+    `lock_age_s` plants another job's build lock, last touched that long ago;
+    `pip_body` replaces the stub venv's pip with a script of your own.
     """
     home = tmp_path / "home"
     bindir = tmp_path / "bin"
@@ -383,8 +793,11 @@ def _run_install_deps(
         '  printf "#!/bin/sh\\nexit 0\\n" > "$venv/bin/$f"\n'
         '  chmod +x "$venv/bin/$f"\n'
         "done\n"
+        'if [ -f "$HOME/pip.stub" ]; then cp "$HOME/pip.stub" "$venv/bin/pip"; chmod +x "$venv/bin/pip"; fi\n'
     )
     stub.chmod(0o755)
+    if pip_body is not None:
+        (home / "pip.stub").write_text("#!/bin/sh\n" + pip_body)
 
     server = REPO / "apps" / "server"
     # The key is `cat requirements.txt requirements.lock.txt | shasum`: both files, in
@@ -405,6 +818,10 @@ def _run_install_deps(
     if ready:
         (venv / ".ready").write_text("")
     os.utime(venv, (built, built))
+    if lock_age_s is not None:
+        lock = venv.parent / f".build-server-{digest}-{week}.lock"
+        lock.mkdir()
+        os.utime(lock, (time.time() - lock_age_s, time.time() - lock_age_s))
 
     return subprocess.run(
         ["bash", "-c", _step_running("server", "requirements.lock.txt | shasum")["run"]],
@@ -415,6 +832,7 @@ def _run_install_deps(
             "PATH": f"{bindir}:{os.environ['PATH']}",
             "HOME": str(home),
             "GITHUB_ENV": str(tmp_path / "github_env"),
+            **(env or {}),
         },
     )
 
@@ -426,7 +844,7 @@ def test_a_stale_venv_is_rebuilt_rather_than_reused_forever(tmp_path):
     both — it does not close either, see docs/self-hosted-runner.md."""
     result = _run_install_deps(tmp_path, venv_age_days=30)
     assert result.returncode == 0, result.stderr
-    assert "Building a fresh venv" in result.stdout, result.stdout
+    assert "Building a fresh venv" in result.stderr, result.stderr
 
     home = tmp_path / "home"
     planted = next(home.glob("actions-runner/_venvs/server-*/planted.py"), None)
@@ -442,7 +860,7 @@ def test_a_fresh_venv_is_reused(tmp_path):
     Monday and the test would go red there and nowhere else."""
     result = _run_install_deps(tmp_path, venv_age_days=0)
     assert result.returncode == 0, result.stderr
-    assert "Reusing venv" in result.stdout, result.stdout
+    assert "Reusing venv" in result.stderr, result.stderr
 
 
 def test_a_half_built_venv_is_not_mistaken_for_a_finished_one(tmp_path):
@@ -453,5 +871,70 @@ def test_a_half_built_venv_is_not_mistaken_for_a_finished_one(tmp_path):
     nothing related. Readiness is the marker, written only after pip returns 0."""
     result = _run_install_deps(tmp_path, venv_age_days=0, ready=False)
     assert result.returncode == 0, result.stderr
-    assert "Reusing venv" not in result.stdout, result.stdout
-    assert "Building a fresh venv" in result.stdout, result.stdout
+    assert "Reusing venv" not in result.stderr, result.stderr
+    assert "Building a fresh venv" in result.stderr, result.stderr
+
+
+def _no_sleep(tmp_path: Path) -> None:
+    """A `sleep` that fails: the wait loop runs once and the test sees the decision it
+    made rather than waiting it out."""
+    stub = tmp_path / "bin" / "sleep"
+    stub.parent.mkdir(parents=True, exist_ok=True)
+    stub.write_text("#!/bin/sh\nexit 1\n")
+    stub.chmod(0o755)
+
+
+def test_a_dead_builder_s_lock_is_reclaimed_but_a_live_one_s_is_honoured(tmp_path):
+    """The lock used to be reclaimed at 40 minutes of AGE, inside the 60 the same job
+    is given for a legitimate rebuild on home broadband — so a waiter could delete a
+    live builder's tree from under its pip and then mark its own half-installed tree
+    ready. Staleness now means the builder stopped heartbeating: a lock touched two
+    minutes ago is someone's build and is waited on, however old the directory is; a
+    lock silent for longer than the stale window belongs to a job that died and is
+    taken over at once rather than after a 40-minute wait every later job repeats."""
+    _no_sleep(tmp_path)
+    live = _run_install_deps(tmp_path, venv_age_days=0, ready=False, lock_age_s=120)
+    assert live.returncode != 0, "a live builder's lock was not waited on"
+    assert "Another job is building" in live.stderr, live.stderr
+    assert "Building a fresh venv" not in live.stderr
+
+    dead = _run_install_deps(tmp_path / "second", venv_age_days=0, ready=False, lock_age_s=30 * 60)
+    assert dead.returncode == 0, dead.stderr
+    assert "reclaiming" in dead.stderr and "Building a fresh venv" in dead.stderr, dead.stderr
+
+
+def test_the_builder_keeps_its_lock_alive_while_pip_runs(tmp_path):
+    """What makes the rule above safe to lean on: a build that legitimately outlasts the
+    stale window must keep refreshing its lock, or it is reclaimed mid-install exactly
+    as before. The stub pip reads the lock's mtime, waits, and reads it again."""
+    body = (
+        'lock="$(ls -d "$HOME"/actions-runner/_venvs/.build-*.lock)"\n'
+        'stat -f %m "$lock" > "$HOME/hb.start"\n'
+        "sleep 3\n"
+        'stat -f %m "$lock" > "$HOME/hb.end"\n'
+        "exit 0\n"
+    )
+    result = _run_install_deps(
+        tmp_path, venv_age_days=0, ready=False, pip_body=body, env={"VENV_HEARTBEAT_S": "1"}
+    )
+    assert result.returncode == 0, result.stderr
+    home = tmp_path / "home"
+    start, end = int((home / "hb.start").read_text()), int((home / "hb.end").read_text())
+    assert end > start, "the lock's mtime never moved while pip was running"
+
+
+def test_every_ci_venv_goes_through_the_one_script():
+    """The lock and the readiness marker were written for the server venv and copied by
+    hand to the tool venvs without either — so two first-runs after a version bump
+    deleted each other's tree, and the pip-audit venv, never re-keyed, was a permanent
+    write target for whatever a PR's tests left in it: the interpreter that says "no
+    known advisories", importable by every later run. One script, three callers, and
+    no `rm -rf "$VENV"` outside it."""
+    for job, needle in (("server", "requirements.lock.txt"), ("infra", "cfn-lint"), ("advisories", "pip-audit")):
+        run = _step_running(job, needle)["run"]
+        assert "infra/ci/venv.sh" in run, f"the {job} job builds its venv by hand"
+        assert 'rm -rf "$VENV"' not in run, f"the {job} job still deletes a venv in place"
+        assert "python3.11 -m venv" not in run, f"the {job} job still creates a venv by hand"
+    script = (REPO / "infra" / "ci" / "venv.sh").read_text()
+    assert 'touch "$READY"' in script and "mkdir \"$LOCK\"" in script
+    assert "%GW%V" in script, "the weekly key is what retires a venv without deleting it in place"

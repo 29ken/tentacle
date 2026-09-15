@@ -4,8 +4,11 @@ import type { CapacitorConfig } from "@capacitor/cli";
  * Capacitor wraps the built web app (apps/app/dist) as native iOS + Android apps
  * from this single TypeScript/React codebase.
  *
- *   npm run build            # produce dist/
- *   npx cap sync             # copy web + native deps into ios/ and android/
+ *   npm run sync             # build dist/, copy web + native deps into ios/ and
+ *                            # android/, and put back what the sync drops from the
+ *                            # Xcode project (the alternate icon, the translated
+ *                            # permission prompts) — a bare `npx cap sync` loses both
+ *                            # and still builds
  *   npx cap open ios         # open the Xcode project
  *   npx cap open android     # open the Android Studio project
  *

@@ -185,11 +185,12 @@ set your own signing team in Xcode:
 npm install
 npm run build && npx cap sync ios        # and: npx cap sync android
 node apps/app/scripts/ios-alternate-icons.mjs   # every sync drops these settings; see below
+node apps/app/scripts/ios-localized-plist.mjs   # …and the translated permission prompts
 # wire the two per-clone Xcode targets: apps/app/ios/App/ShareExtension/SETUP.md
 # open apps/app/ios/App/App.xcodeproj → set YOUR signing team → Run
 ```
 
-Two things the sync will not do for you, both of which fail *silently* — a clean build, no
+Three things the sync will not do for you, all of which fail *silently* — a clean build, no
 error, just a feature that isn't there:
 
 - **The alternate app icon.** The Deep skin's icon has to be compiled into the binary, and the
@@ -198,6 +199,12 @@ error, just a feature that isn't there:
   already run it, a hand-rolled `cap sync` does not. Miss it and `setAlternateIconName` fails,
   which `src/skins/appIcon.ts` swallows on purpose so the skin still changes — leaving the
   default icon on the home screen with nothing to connect it to the missed step.
+- **The translated permission prompts.** iOS takes the microphone/camera/photo alert text from
+  `App/<lang>.lproj/InfoPlist.strings` — tracked, eight languages — but only if the project
+  lists them, and that list lives in the same regenerated `project.pbxproj`.
+  `scripts/ios-localized-plist.mjs` re-wires it; the same npm scripts run it. Miss it and every
+  locale is asked in English, including the third-party-transcription and teacher-reporting
+  disclosure the consent rests on.
 - **The Share Extension and TentacleWidget targets.** Their sources are tracked, but `cap sync`
   regenerates the project's *targets* from the plugin list and knows nothing about either, so a
   fresh clone builds an app that is absent from the share sheet and has no widget.

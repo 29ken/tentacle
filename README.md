@@ -56,8 +56,19 @@ a drop-in change.
 
 ## Develop
 
-You need **Node 20**, **Python 3.11** and **ffmpeg** before any of this works.
+You need **Node 22**, **Python 3.11**, **ffmpeg** and a local **PostgreSQL 16** before
+any of this works.
 
+- **Node 22** (`brew install node@22`). It is what CI runs and what `infra/runner/setup.sh`
+  installs; vitest 5 and the Capacitor CLI both declare Node 22 as their floor, and CI
+  refuses anything else. Node 20 left maintenance on 2026-04-30.
+- **PostgreSQL 16** (`brew install postgresql@16 && brew services start postgresql@16`),
+  then `createdb tentacle` and put its URL in `apps/server/.env` as `DATABASE_URL`
+  (`apps/server/.env.example` shows the shape). The account, community, library, lessons,
+  student-model and analytics routes all live on it; `/analyze` and `/scores` do not. It is
+  not optional for anything with a sign-in: without a reachable database the server
+  starts fine and every such request waits out the 90 s pool timeout before failing, with
+  nothing in the response that says "no Postgres".
 - **Python 3.11**, not just "a python3". `requirements.txt` holds exact pins that were
   resolved as a wheels-only install for cp311 — the interpreter both the Docker image and
   CI run. On a newer interpreter a pin with no matching wheel falls back to a source build,
@@ -159,6 +170,7 @@ xcrun devicectl list devices   # the coredevice "Identifier" used for install/la
 npm run build
 npx cap sync ios               # copies dist/ AND wires up native plugins (camera/haptics/…)
 node scripts/ios-alternate-icons.mjs   # put back what the sync just dropped (see notes)
+node scripts/ios-localized-plist.mjs   # …and the translated permission prompts
 
 # 3. Build + sign for the device (Debug)
 xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
@@ -180,6 +192,9 @@ Notes:
   never moves the home-screen icon (`src/skins/appIcon.ts` swallows that so the skin still
   changes). `npm run ios` / `npm run sync` / `scripts/deploy-device.sh` all run it for you — only
   a hand-rolled sequence like this one has to.
+- The same regenerated project also loses the `<lang>.lproj/InfoPlist.strings` entries that
+  translate the permission alerts; `scripts/ios-localized-plist.mjs` puts those back, and the
+  same three commands run it. Skip it and the alerts come up in English on every device.
 - A Debug build runs standalone once installed; re-sign/reinstall when the dev profile expires.
 - After adding a Capacitor plugin (e.g. `@capacitor/camera`), `cap sync` registers it and you
   must add the matching `NS…UsageDescription` keys to `ios/App/App/Info.plist`.
