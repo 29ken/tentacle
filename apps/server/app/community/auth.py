@@ -26,6 +26,12 @@ def register(
             status_code=400,
             detail="usernames are 3-20 characters: lowercase letters, digits, '_' or '.'",
         )
+    # The handle is public everywhere the display name is — the directory, the
+    # boards, every class roster — and it BECOMES the display name when none is
+    # sent, so a handle that skipped the filter was the display name filter's
+    # bypass: leave the name field empty and the roster shows whatever the regex
+    # let through.
+    content_filter.assert_clean(username, field="username")
     # NIST 800-63B-4 memorized-secret policy (length + breach/common blocklist).
     validate_new_password(creds.password, username=username, display_name=creds.display_name)
     email = _normalize_email(creds.email)
@@ -73,12 +79,24 @@ def register(
         # nothing more than knowing the username is then an unauthenticated takeover:
         # the attacker sets their own password on a live teacher account and inherits
         # every class, grade, recording and transcript on it, and the owner is locked
-        # out. A row that has ever held a session has been used by somebody, which is
+        # out. A row that has ever signed in has been used by somebody, which is
         # exactly the line the original premise was drawing.
+        #
+        # "Ever signed in" is read off first_login_at, which /login stamps once and
+        # nothing clears — NOT off live rows in `sessions`, because Sign out deletes
+        # those. Judged on sessions alone, the teacher above became reclaimable the
+        # moment she signed out (or the app signed her out after a run of 401s), and
+        # her sign-out was the one thing she did that looked like tidying up. The
+        # sessions check stays as a backstop for rows that signed in before the stamp
+        # existed and still hold a token.
         existing = conn.execute(
-            "SELECT id, email_verified, google_sub FROM users WHERE username = ?", (username,)
+            "SELECT id, email_verified, google_sub, first_login_at FROM users "
+            "WHERE username = ?",
+            (username,),
         ).fetchone()
         if existing is None or existing["email_verified"] or existing["google_sub"] is not None:
+            raise HTTPException(status_code=409, detail="that username is taken")
+        if existing["first_login_at"] is not None:
             raise HTTPException(status_code=409, detail="that username is taken")
         used = conn.execute(
             "SELECT 1 FROM sessions WHERE user_id = ? LIMIT 1", (existing["id"],)
@@ -131,9 +149,13 @@ def login(
     # below when it turns out to be right — checking first and recording only on
     # failure let a burst of concurrent requests all pass the check before any of
     # them recorded, so the cap bought one guess per request instead of eight in total.
-    _rate_reserve(ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S)
-    _rate_reserve(user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S)
-    _rate_reserve(account_key, _LOGIN_MAX_FAILS_ACCOUNT, _LOGIN_WINDOW_S)
+    # All three or none (see _rate_reserve_all): a 429 on one must not leave a hit
+    # on the others, or a capped pupil's retries drain the school's shared budget.
+    _rate_reserve_all(
+        (user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S),
+        (account_key, _LOGIN_MAX_FAILS_ACCOUNT, _LOGIN_WINDOW_S),
+        (ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S),
+    )
     user = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
     if user is None:
         # Hash a dummy so the no-such-user path costs the SAME as a real check —
@@ -148,9 +170,17 @@ def login(
     _rate_clear(user_key)  # ...and it clears this account's failure streak outright
     _rate_clear(account_key)  # (the same, for the account-wide backstop)
     token = cdb.new_token()
+    now = cdb.utcnow_iso()
     conn.execute(
         "INSERT INTO sessions (token_hash, user_id, created_at) VALUES (?, ?, ?)",
-        (cdb.token_digest(token), user["id"], cdb.utcnow_iso()),
+        (cdb.token_digest(token), user["id"], now),
+    )
+    # The once-only "this account has been used" stamp that /register's username
+    # reclaim reads. It has to survive Sign out, which is why the session row above
+    # is not enough on its own.
+    conn.execute(
+        "UPDATE users SET first_login_at = COALESCE(first_login_at, ?) WHERE id = ?",
+        (now, user["id"]),
     )
     return {"token": token, "user": _profile(conn, user, user)}
 
@@ -177,9 +207,11 @@ def verify_email(
     # Reserved up front, exactly as login does, so a burst of concurrent guesses
     # can't all clear the cap before any of them is counted; the exits that are NOT
     # a wrong code hand their slot back (_uncharge).
-    _rate_reserve(ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S)
-    _rate_reserve(user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S)
-    _rate_reserve(account_key, _LOGIN_MAX_FAILS_ACCOUNT, _LOGIN_WINDOW_S)
+    _rate_reserve_all(
+        (user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S),
+        (account_key, _LOGIN_MAX_FAILS_ACCOUNT, _LOGIN_WINDOW_S),
+        (ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S),
+    )
 
     # Uniform failure for every "your code is no good" case — the SAME 400 body,
     # each charging both brakes — so this endpoint can't be used to probe whether a
@@ -258,13 +290,26 @@ def resend_verification(
     always answers ``{"ok": true}`` (never reveals whether the username exists or
     is already verified) — it only actually re-sends for a real, unverified account."""
     username = body.username.lower().strip()
-    ip_key = f"resend:ip:{_client_ip(request)}"
-    user_key = f"resend:user:{username}"
-    # Per-IP AND per-account caps: each resend mints a fresh code and resets the
-    # attempt counter, so the per-account cap is what bounds how many codes can be
-    # recycled against one account across many IPs (defeats distributed guessing).
-    _rate_reserve(ip_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
-    _rate_reserve(user_key, _REGISTER_MAX, _REGISTER_WINDOW_S)
+    ip = _client_ip(request)
+    ip_key = f"resend:ip:{ip}"
+    # Per (account, source), as login and verify-email are, not per account alone.
+    # Keyed on the bare username the brake was a weapon: the slot is charged before
+    # the account is even looked up, and every hit that landed on a real pending
+    # account ROTATED its code — so one stranger from one IP could invalidate the
+    # code the owner was typing twenty times an hour, fill their inbox with codes
+    # they never asked for, and then hold their own Resend at 429 for the rest of
+    # the hour. Per source, a stranger only locks out themselves…
+    user_key = f"resend:user:{username}:{ip}"
+    # …with an account-wide backstop well above it, which is still what bounds how
+    # many codes can be recycled against one account across many IPs: each resend
+    # resets the attempt counter, so 60 resends × 8 guesses is 480 tries an hour
+    # against a million codes.
+    account_key = f"resend:account:{username}"
+    _rate_reserve_all(
+        (user_key, _REGISTER_MAX, _REGISTER_WINDOW_S),
+        (account_key, _RESEND_MAX_ACCOUNT, _REGISTER_WINDOW_S),
+        (ip_key, _REGISTER_MAX, _REGISTER_WINDOW_S),
+    )
 
     user = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
     resp: dict = {"ok": True}
@@ -272,6 +317,11 @@ def resend_verification(
         code = _issue_email_verification(conn, user["id"], user["email"])
         if _dev_echo_enabled():
             resp["dev_code"] = code
+    else:
+        # No code went out, so nothing was recycled against the account: the
+        # account-wide slot goes back. The per-source ones stay, because a probe
+        # that finds nothing is still a probe.
+        _rate_refund(account_key)
     return resp
 
 
@@ -435,6 +485,7 @@ def oauth_firebase(
                     status_code=400,
                     detail="usernames are 3-20 characters: lowercase letters, digits, '_' or '.'",
                 )
+            content_filter.assert_clean(username, field="username")  # as /register does
             if conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
                 raise HTTPException(status_code=409, detail="that username is taken")
         else:
@@ -633,6 +684,16 @@ def delete_account(
             ),
         )
 
+    # Every session ends FIRST, and is committed before any store is touched. The
+    # users row — whose cascade is what finally kills the sessions — is deleted last
+    # and committed after this handler returns, so for the whole multi-store erase
+    # (S3 deletes, the identity-provider call) the bearer token still resolved. The
+    # app's analytics flush has a timer and fires on its own; a batch landing after
+    # the analytics erase below was stored attributed to this id, which nothing
+    # ever erased again. With the sessions gone the same batch lands anonymous.
+    conn.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
+    conn.commit()
+
     try:
         from ..student import store as student_store
 
@@ -646,8 +707,27 @@ def delete_account(
         from ..analytics import db as analytics_db
 
         with closing(analytics_db.connect()) as aconn:
-            aconn.execute("DELETE FROM events WHERE user_id = ?", (uid,))
-            aconn.commit()
+            # Rows AND the funnel read-model: event_firsts is a snapshot nothing in
+            # production refreshes, so a bare DELETE left the account's first-seen
+            # timestamps in it under its id. erase_user is the analytics store's own
+            # erase and arrives with that section; this call site lands with this one,
+            # and an image built from a main that has only one of them must still
+            # erase — the except below would otherwise turn the AttributeError into a
+            # logged no-op that deletes nothing. Drop the branch once both are on main.
+            erase = getattr(analytics_db, "erase_user", None)
+            if erase is not None:
+                erase(aconn, uid)
+            else:
+                aconn.execute("DELETE FROM events WHERE user_id = ?", (uid,))
+                aconn.commit()
+                analytics_db.refresh_event_firsts(aconn)
+                # On a database without the refresh index the store's refresh falls
+                # back to a plain REFRESH inside this connection's open transaction,
+                # and the store that lacks erase_user is the one whose fallback does
+                # not commit it — while closing() below rolls back whatever is left
+                # open. Commit here so the recompute survives on that image too; on
+                # the concurrent path nothing is open and this is a no-op.
+                aconn.commit()
     except Exception:  # noqa: BLE001
         log.exception("analytics erase failed for user %s", uid)
 
@@ -1093,13 +1173,35 @@ def _export_library_data(uid: int, truncated: list[str]) -> dict:
 
 @router.get("/username-available")
 def username_available(
+    request: Request,
     username: str = Query(default="", max_length=80),
     viewer_row: sqlite3.Row | None = Depends(viewer),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Is this username free to claim? Drives the live check in the sign-up and
-    change-username UIs. Username existence is already public (profiles, search),
-    so this exposes nothing new. Returns ``available`` plus a human ``reason``."""
+    change-username UIs. Returns ``available`` plus a human ``reason``.
+
+    Anonymous, because sign-up needs it — but not free. It used to be on the
+    premise that username existence was public anyway; since profiles and search
+    went sign-in-only and consent-filtered, and follow() learned to answer for a
+    hidden child exactly as for a missing handle, this was the one route left
+    that would confirm every account in the table, children's included, to an
+    unauthenticated script at wire speed with no session to tie it to. A live
+    check types a handful of candidates a minute; a walk of the handle space
+    types thousands, so a per-source budget separates the two.
+
+    "Source" is the account when there is one and the address only when there is
+    not. The signed-in caller is the profile editor's live check, and keying that on
+    the IP is the school-NAT lockout the class-join brake was cured of: a class of
+    pupils renaming their handles from one egress address burned the shared budget
+    in minutes, and every later pupil was told their handle was unavailable — the
+    429 text shown as the reason. A session is a better key than an address anyway:
+    it names who is walking.
+    """
+    if viewer_row is not None:
+        _rate_reserve(f"uname:user:{viewer_row['id']}", _USERNAME_CHECK_MAX, 3600.0)
+    else:
+        _rate_reserve(f"uname:ip:{_client_ip(request)}", _USERNAME_CHECK_MAX, 3600.0)
     name = username.lower().strip()
     if not USERNAME_RE.match(name):
         return {
@@ -1128,6 +1230,7 @@ def change_username(
             status_code=400,
             detail="usernames are 3-20 characters: lowercase letters, digits, '_' or '.'",
         )
+    content_filter.assert_clean(name, field="username")  # as /register does
     if name != user["username"]:
         try:
             conn.execute("UPDATE users SET username = ? WHERE id = ?", (name, user["id"]))

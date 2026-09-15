@@ -28,10 +28,21 @@ export function isSessionRejected(err: unknown): boolean {
  *
  * A consent block is deliberately NOT this: an under-13 waiting on a parent's
  * approval is refused with 403 too, and their class has not gone anywhere.
+ *
+ * Nor is a 403 or 404 the API did not write. The answer to this question deletes
+ * the class's whole offline copy — roster, gradebook, feedback threads — and the
+ * API sits behind an edge that can answer 403 with an HTML page of its own (a
+ * bot challenge, a maintenance page) with no membership having changed. Judging
+ * by status alone, a teacher's phone tripping that in a rehearsal room with poor
+ * signal lost exactly the saved copy the cache exists for. Unlike the sign-out
+ * question above, which must work even when a proxy answers, this one can
+ * afford to wait for the server's own word: an ambiguous refusal keeps the saved
+ * copy and shows it with the stale note, and the next real answer settles it.
  */
 export function isNoLongerYours(err: unknown): boolean {
   return (
     err instanceof ApiError &&
+    err.fromApi &&
     (err.status === 403 || err.status === 404) &&
     err.consentRequired === null
   );

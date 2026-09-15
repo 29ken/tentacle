@@ -111,6 +111,12 @@ def live_studios(
         "JOIN users o ON o.id = s.owner_id "
         "JOIN studio_presence p ON p.studio_id = s.id AND p.user_id = s.owner_id "
         "WHERE p.role = 'owner' AND p.last_seen_at >= ? "
+        # Same line as search, the boards and the follow lists: an account that has
+        # not cleared the age gate is not a discoverable profile, and this list names
+        # who is at their instrument right now. Opening a room already needs consent,
+        # so this only matters for a room whose owner's status changed under it — but
+        # that is exactly the row no other filter would catch.
+        "AND o.consent_status = 'granted' "
         "ORDER BY p.last_seen_at DESC LIMIT 100",
         (cutoff,),
     ).fetchall()
@@ -178,8 +184,17 @@ def leave_studio(
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
-    owner = _user_or_404(conn, username)
-    studio = _studio_for_owner(conn, owner["id"])
+    """Leave a room. Always {ok: true}: leaving is idempotent, and a visitor may be
+    standing in a room whose owner has since blocked them, so the handle is not
+    resolved through the visibility rule — that would strand their presence row
+    until it expired. It is not resolved through the bare 404 either: "no user" for
+    a missing handle against {ok: true} for a hidden one would be the existence
+    oracle the other studio routes were closed for. An unknown handle simply has
+    nothing to leave."""
+    owner = conn.execute(
+        "SELECT id FROM users WHERE username = ?", (username.lower().strip(),)
+    ).fetchone()
+    studio = _studio_for_owner(conn, owner["id"]) if owner is not None else None
     if studio is not None and owner["id"] != user["id"]:
         conn.execute(
             "DELETE FROM studio_presence WHERE studio_id = ? AND user_id = ?",

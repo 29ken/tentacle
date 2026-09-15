@@ -82,18 +82,21 @@ export function usePrefetchRepertoire(): void {
   // per-minute practice-total sync) hands back a new Profile, which re-ran this effect
   // and re-fetched the repertoire — once a minute, all session long.
   const username = useCommunityAuth((s) => s.user?.username ?? null);
+  // The token changes only on sign-in/out, so subscribing to it costs no extra runs;
+  // the read is sign-in-only on the server and would 401 without it.
+  const token = useCommunityAuth((s) => s.token);
   // Signature of the last repertoire we warmed, so a tab switch / re-render doesn't
   // re-walk it; changes only when the username or the set of saved pieces changes.
   const doneSigRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!username || !maybeOnline()) return;
+    if (!username || !token || !maybeOnline()) return;
     let cancelled = false;
 
     void (async () => {
       let items: RepertoireItem[];
       try {
-        items = (await community.repertoire(username)).repertoire;
+        items = (await community.repertoire(username, token)).repertoire;
       } catch {
         return; // offline / server down — nothing to warm
       }
@@ -112,5 +115,5 @@ export function usePrefetchRepertoire(): void {
     return () => {
       cancelled = true;
     };
-  }, [username]);
+  }, [username, token]);
 }

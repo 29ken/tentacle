@@ -77,6 +77,22 @@ describe("savedImport", () => {
     expect(savedImport(812, { filename: "viola_part.pdf", size_bytes: 261_004 })).toBeNull();
   });
 
+  it("forgets an import the student has deleted from Library", () => {
+    // Freed for space, say. Nothing told this map, and the reader has no bytes
+    // for the id — so the card must go back to downloading, not keep offering
+    // a button that opens an error until sign-out.
+    rememberImport(812, "imp_abc", VIOLA);
+    expect(savedImport(812, VIOLA, (id) => id !== "imp_abc")).toBeNull();
+    // Forgotten for good, not just for this call: even a caller that does not
+    // ask the library sees nothing to reuse.
+    expect(savedImport(812, VIOLA)).toBeNull();
+  });
+
+  it("keeps an import the library still holds", () => {
+    rememberImport(812, "imp_abc", VIOLA);
+    expect(savedImport(812, VIOLA, (id) => id === "imp_abc")).toBe("imp_abc");
+  });
+
   it("survives junk in storage", () => {
     store.set(KEY, "{not json");
     expect(savedImport(812, VIOLA)).toBeNull();

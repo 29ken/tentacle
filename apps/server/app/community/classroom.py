@@ -128,8 +128,14 @@ def join_classroom(
     # Reserved before the lookup and refunded on a hit, so a burst of concurrent
     # guesses can't all clear the cap before any of them is counted (see
     # _rate_reserve) — that race is what turned an 8-guess cap into 8 per request.
-    _rate_reserve(ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S)
-    _rate_reserve(user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S)
+    # Both or neither (see _rate_reserve_all): the IP key is the school's single
+    # egress address for every iPad in the building, and a pupil already at the
+    # account cap who kept tapping Join was charging the whole school a miss per
+    # tap until every correct code in the building was refused too.
+    _rate_reserve_all(
+        (user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S),
+        (ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S),
+    )
     classroom = conn.execute("SELECT * FROM classrooms WHERE code = ?", (code,)).fetchone()
     if classroom is None:
         raise HTTPException(status_code=404, detail="no class has that code")
@@ -1942,10 +1948,6 @@ def delete_assignment_attachment(
 PRACTICE_WINDOW_DAYS = 14
 
 
-def _today_iso() -> str:
-    return cdb.utcnow_iso()[:10]
-
-
 def _day_offset(day: str, back: int) -> str:
     """`day` ("YYYY-MM-DD") minus `back` days."""
     d = _dt.date.fromisoformat(day) - _dt.timedelta(days=back)
@@ -1994,10 +1996,10 @@ def class_leaderboard(
         "JOIN users u ON u.id = m.user_id "
         "JOIN practice_minutes pm ON pm.user_id = u.id "
         "WHERE m.classroom_id = ? AND m.role <> 'teacher' AND m.status = 'active' "
-        "AND pm.day >= ? AND pm.minutes > 0 "
+        "AND pm.day >= ? AND pm.day <= ? AND pm.minutes > 0 "
         "GROUP BY u.id HAVING SUM(pm.minutes) > 0 "
         "ORDER BY total DESC, u.username ASC LIMIT ?",
-        (class_id, since, MAX_PER_PAGE),
+        (class_id, since, cdb.day_ceiling(), MAX_PER_PAGE),
     ).fetchall()
     entries = [
         {**_mini_user(r), "minutes": int(r["total"]), "is_me": r["id"] == user["id"]}
@@ -2009,6 +2011,7 @@ def class_leaderboard(
 @router.get("/classrooms/{class_id}/students")
 def class_students(
     class_id: int,
+    today: str | None = Query(default=None, max_length=10),
     user: sqlite3.Row = Depends(current_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
@@ -2023,9 +2026,15 @@ def class_students(
     aggregate: how many minutes and on which days, when they last played, and
     their turn-in counts — never WHAT they practised, never a recording, and
     nothing at all about a student outside a class this teacher owns.
+
+    ``today`` is the viewer's own calendar day, as the boards take ``start``:
+    the day keys are the devices' LOCAL days, and windowed from the UTC date a
+    teacher in Seoul opening the roster on Monday morning saw a pupil's 07:30
+    practice — keyed to a day the server had not reached — missing from the
+    sparkline and the 7-day sum until the afternoon.
     """
     _require_teacher(conn, class_id, user)
-    today = _today_iso()
+    today = cdb.local_today(today)
     students = conn.execute(
         "SELECT m.user_id, u.username, u.display_name, u.instrument, u.avatar "
         "FROM classroom_members m JOIN users u ON u.id = m.user_id "
@@ -2041,14 +2050,18 @@ def class_students(
 
     ids = [s["user_id"] for s in students]
     since = _day_offset(today, PRACTICE_WINDOW_DAYS - 1)
+    # Nothing past the day ceiling, in the window or the lifetime figures: a row a
+    # pupil's iPad wrote a year ahead (before the write path refused such keys)
+    # otherwise sat in the 7-day sum, the total and "last practised" for a year.
+    ceiling = cdb.day_ceiling()
 
     # Per-day minutes across the window — one query for the whole class, not one
     # per student, so a 40-strong orchestra is still a single round trip.
     by_day: dict[int, dict[str, int]] = {i: {} for i in ids}
     for r in conn.execute(
         "SELECT user_id, day, minutes FROM practice_minutes "
-        "WHERE user_id = ANY(?) AND day >= ? AND minutes > 0",
-        (ids, since),
+        "WHERE user_id = ANY(?) AND day >= ? AND day <= ? AND minutes > 0",
+        (ids, since, ceiling),
     ):
         by_day[r["user_id"]][r["day"]] = int(r["minutes"])
 
@@ -2059,8 +2072,8 @@ def class_students(
     for r in conn.execute(
         "SELECT user_id, COALESCE(SUM(minutes), 0) AS total, "
         "MAX(day) FILTER (WHERE minutes > 0) AS last_day "
-        "FROM practice_minutes WHERE user_id = ANY(?) GROUP BY user_id",
-        (ids,),
+        "FROM practice_minutes WHERE user_id = ANY(?) AND day <= ? GROUP BY user_id",
+        (ids, ceiling),
     ):
         totals[r["user_id"]] = int(r["total"] or 0)
         last_day[r["user_id"]] = r["last_day"]

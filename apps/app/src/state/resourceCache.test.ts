@@ -3,14 +3,61 @@ import { accountScope } from "./accountScope.ts";
 import { readPersisted } from "./offlineCache.ts";
 import {
   DEFAULT_TTL,
+  cacheTick,
   clearCache,
   dropCache,
   dropCacheDeep,
+  invalidatedSince,
   isFresh,
   persistKey,
   readCache,
   writeCache,
 } from "./resourceCache.ts";
+
+/**
+ * Neither a clear nor a drop can cancel a request already made. A class list
+ * requested under one account that came back after sign-out re-entered the
+ * emptied store under its unscoped key, and the next account painted it; a disk
+ * read racing a class's revocation hydrated the dropped roster straight back.
+ * The hook asks these two before applying anything that was in flight.
+ */
+describe("a result that was in flight", () => {
+  it("is refused after the cache was cleared for a sign-out", () => {
+    const startedAt = cacheTick();
+    clearCache();
+    expect(invalidatedSince("community:classrooms", startedAt)).toBe(true);
+  });
+
+  it("is refused after its own subtree was dropped, and only its own", () => {
+    const startedAt = cacheTick();
+    dropCacheDeep("community:class:1");
+    expect(invalidatedSince("community:class:1", startedAt)).toBe(true);
+    expect(invalidatedSince("community:class:1:grades", startedAt)).toBe(true);
+    // Class 12 is not under class 1, and the classrooms list is not either.
+    expect(invalidatedSince("community:class:12", startedAt)).toBe(false);
+    expect(invalidatedSince("community:classrooms", startedAt)).toBe(false);
+  });
+
+  it("is applied when nothing happened in between, or only before it started", () => {
+    clearCache();
+    dropCacheDeep("community:class:1");
+    const startedAt = cacheTick();
+    expect(invalidatedSince("community:classrooms", startedAt)).toBe(false);
+    expect(invalidatedSince("community:class:1", startedAt)).toBe(false);
+  });
+
+  it("is asked about by the hook, on both the network and the disk path", async () => {
+    // No component harness: the hook's two await points are read off the source.
+    const { readFileSync } = await import("node:fs");
+    const { fileURLToPath } = await import("node:url");
+    const src = readFileSync(fileURLToPath(new URL("./resourceCache.ts", import.meta.url)), "utf8")
+      .replace(/\s*\n\s*/g, " ");
+    const fetch = /const result = await fetcherRef\.current\(\);(.*?)writeCache\(key, result\);/.exec(src);
+    expect(fetch?.[1]).toMatch(/if \(invalidatedSince\(key, startedAt\)\) return;/);
+    const disk = /readPersisted<T>\(key\)\.then\(\(stored\) => \{(.*?)hydrate\(key, stored\.data, stored\.ts\);/.exec(src);
+    expect(disk?.[1]).toMatch(/if \(invalidatedSince\(key, startedAt\)\) return;/);
+  });
+});
 
 describe("isFresh", () => {
   const now = 1_000_000;

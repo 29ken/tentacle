@@ -170,3 +170,189 @@ def test_a_pending_child_cannot_register_a_push_token(client):
     assert client.post(
         "/community/push/register", json={"token": token}, headers=adult_auth
     ).status_code == 200
+
+
+def test_a_pending_child_has_no_profile_outside_their_class(client):
+    """The follow route's byte-identical 404 was worth nothing while GET
+    /users/{handle} one line above it answered 200 with the child's name, face, bio
+    and lifetime minutes to any signed-in stranger — and so did unfollow, block,
+    repertoire and both follow lists, each 200 for a hidden child and 404 for a
+    missing handle. The people who legitimately open a child's profile from a class
+    still can: the child, and an active member of one of their classes."""
+    teacher = register(client, "director4", birth_year=ADULT, role="teacher")[0]
+    cls = _class(client, teacher)
+    kid_auth, kid = register(client, "kid4", display_name="Kid Four", birth_year=CHILD)
+    assert kid["consent_status"] == "pending"
+    _join_and_approve(client, teacher, cls, kid_auth, "kid4")
+    mate_auth, _ = register(client, "mate4", birth_year=ADULT)
+    _join_and_approve(client, teacher, cls, mate_auth, "mate4")
+    stranger = register(client, "stranger4", birth_year=ADULT)[0]
+
+    reads = (
+        "/community/users/kid4",
+        "/community/users/kid4/repertoire",
+        "/community/users/kid4/followers",
+        "/community/users/kid4/following",
+    )
+    for path in reads:
+        r = client.get(path, headers=stranger)
+        assert r.status_code == 404, (path, r.text)
+        # Exactly what an unknown handle of the same name says — nothing in the
+        # response reveals that a child called kid4 is there.
+        assert r.json() == {"detail": "no user 'kid4'"}, path
+    for path in ("/community/users/kid4/follow", "/community/users/kid4/block"):
+        for method in (client.put, client.delete):
+            r = method(path, headers=stranger)
+            assert r.status_code == 404, (method, path, r.text)
+            assert r.json() == {"detail": "no user 'kid4'"}
+
+    # The teacher, a classmate and the child themself all still see the profile.
+    for who in (teacher, mate_auth, kid_auth):
+        for path in reads:
+            assert client.get(path, headers=who).status_code == 200, path
+    assert client.get("/community/users/kid4", headers=teacher).json()["username"] == "kid4"
+    # An adult in the same class is visible to the stranger as before.
+    assert client.get("/community/users/mate4", headers=stranger).status_code == 200
+
+
+def test_a_block_reaches_every_read_of_the_blocker(client, monkeypatch):
+    """Instagram-style blocking promises the blocked party stops seeing the blocker.
+    The post lists honoured it, but the profile, a search by handle, the global
+    board and the reply thread under the blocker's own post did not — so the
+    blocked could keep watching the blocker's minutes, bio and conversations."""
+    from app.community import posts as posts_api
+
+    monkeypatch.setattr(posts_api, "FEED_ENABLED", True)
+    anna, _ = register(client, "anna", display_name="Anna K", birth_year=ADULT)
+    bruno, _ = register(client, "bruno", birth_year=ADULT)
+    carla, _ = register(client, "carla", birth_year=ADULT)
+    pid = client.post("/community/posts", json={"caption": "my take"}, headers=anna).json()["id"]
+    assert client.post(
+        f"/community/posts/{pid}/comments", json={"text": "bravo"}, headers=carla
+    ).status_code == 200
+    assert client.post(
+        f"/community/posts/{pid}/comments", json={"text": "meh"}, headers=bruno
+    ).status_code == 200
+    client.put(
+        "/community/me/practice-minutes",
+        json={"minutes": {_today().isoformat(): 40}},
+        headers=anna,
+    )
+    # Before the block, Bruno sees all of it.
+    assert client.get("/community/users/anna", headers=bruno).status_code == 200
+    found = client.get("/community/users", params={"q": "@anna"}, headers=bruno).json()["users"]
+    assert [u["username"] for u in found] == ["anna"]
+    board = client.get("/community/leaderboard", headers=bruno).json()["entries"]
+    assert "anna" in [e["username"] for e in board]
+
+    assert client.put("/community/users/bruno/block", headers=anna).status_code == 200
+
+    # Anna's profile, repertoire, posts and follow lists read as an absence to Bruno…
+    for path in (
+        "/community/users/anna",
+        "/community/users/anna/repertoire",
+        "/community/users/anna/followers",
+        "/community/users/anna/following",
+    ):
+        r = client.get(path, headers=bruno)
+        assert r.status_code == 404, (path, r.text)
+        assert r.json() == {"detail": "no user 'anna'"}
+    assert client.get("/community/users/anna/posts", headers=bruno).status_code == 404
+    # …a search by her handle finds nobody, and the board no longer ranks her.
+    assert client.get("/community/users", params={"q": "@anna"}, headers=bruno).json()["users"] == []
+    board = client.get("/community/leaderboard", headers=bruno).json()["entries"]
+    assert "anna" not in [e["username"] for e in board]
+    # …and the thread under her post is gone with the post — a 404 like like/comment
+    # give, not a 403 that would announce the block.
+    assert client.get(f"/community/posts/{pid}/comments", headers=bruno).status_code == 404
+
+    # Anna, the blocker, still sees Bruno (she needs to, to unblock him) but not his
+    # line on her post — filtered in SQL, so the page stays full: with limit=1 the
+    # one row handed back is Carla's, not an empty page with Bruno's row dropped.
+    assert client.get("/community/users/bruno", headers=anna).status_code == 200
+    page = client.get(
+        f"/community/posts/{pid}/comments", params={"limit": 1}, headers=anna
+    ).json()["comments"]
+    assert [c["text"] for c in page] == ["bravo"]
+    # Carla, a third party, still reads both.
+    both = client.get(f"/community/posts/{pid}/comments", headers=carla).json()["comments"]
+    assert [c["text"] for c in both] == ["bravo", "meh"]
+
+
+def test_a_block_clears_the_studio_wall_both_ways(client):
+    """The room shut its door to a blocked visitor, but the lines they had left on
+    the wall stayed there for the owner to read, and the owner's lines stayed
+    readable to them wherever the two still met."""
+    anna, _ = register(client, "anna", birth_year=ADULT)
+    ben, _ = register(client, "ben", birth_year=ADULT)
+    client.post("/community/me/studio/open", json={"visibility": "public"}, headers=anna)
+    assert client.post("/community/studios/anna/join", headers=ben).status_code == 200
+    assert client.post(
+        "/community/studios/anna/comments", json={"text": "hi from ben"}, headers=ben
+    ).status_code == 200
+    assert client.post(
+        "/community/studios/anna/comments", json={"text": "hi from anna"}, headers=anna
+    ).status_code == 200
+    room = client.post("/community/studios/anna/heartbeat", headers=anna).json()
+    assert [c["text"] for c in room["comments"]] == ["hi from ben", "hi from anna"]
+
+    assert client.put("/community/users/ben/block", headers=anna).status_code == 200
+    room = client.post("/community/studios/anna/heartbeat", headers=anna).json()
+    assert [c["text"] for c in room["comments"]] == ["hi from anna"]
+
+
+def test_the_studio_door_answers_a_hidden_owner_like_a_missing_one(client):
+    """A room is reached by its owner's handle, so join, heartbeat and the wall
+    were an existence oracle one router over from the profile: "no user" for a
+    handle nobody has, "that studio isn't live right now" for a child awaiting
+    consent, and "this studio is private" for the person the owner had blocked.
+    Every one of those now reads exactly as an unknown handle does. Leave stays
+    {ok: true} whatever the handle — a blocked visitor must still be able to get
+    out of a room they were standing in, and an unknown room has nothing to leave."""
+    teacher = register(client, "director5", birth_year=ADULT, role="teacher")[0]
+    cls = _class(client, teacher)
+    kid_auth, kid = register(client, "kid5", birth_year=CHILD)
+    assert kid["consent_status"] == "pending"
+    _join_and_approve(client, teacher, cls, kid_auth, "kid5")
+    stranger = register(client, "stranger5", birth_year=ADULT)[0]
+    anna, _ = register(client, "anna", birth_year=ADULT)
+    client.post("/community/me/studio/open", json={"visibility": "public"}, headers=anna)
+    assert client.put("/community/users/stranger5/block", headers=anna).status_code == 200
+
+    doors = (
+        ("join", None),
+        ("heartbeat", None),
+        ("comments", {"text": "hello?"}),
+    )
+    for handle in ("kid5", "anna", "nobody-here"):
+        for door, body in doors:
+            r = client.post(f"/community/studios/{handle}/{door}", json=body, headers=stranger)
+            assert r.status_code == 404, (handle, door, r.text)
+            assert r.json() == {"detail": f"no user '{handle}'"}, (handle, door)
+        r = client.post(f"/community/studios/{handle}/leave", headers=stranger)
+        assert r.status_code == 200, (handle, r.text)
+        assert r.json() == {"ok": True}
+
+    # The room itself is fine: a third party still walks in.
+    carla, _ = register(client, "carla", birth_year=ADULT)
+    assert client.post("/community/studios/anna/join", headers=carla).status_code == 200
+
+
+def test_the_live_list_never_names_an_owner_who_has_not_cleared_the_age_gate(client):
+    """Opening a room already needs consent, so the list can only carry such a
+    row when the owner's status changed under a live room — and then it named a
+    child, at their instrument right now, to every signed-in stranger. Filtered on
+    the same column search, the boards and the follow lists filter on."""
+    from app.community import db as cdb
+
+    anna, _ = register(client, "anna", birth_year=ADULT)
+    ben, _ = register(client, "ben", birth_year=ADULT)
+    client.post("/community/me/studio/open", json={"visibility": "public"}, headers=anna)
+    live = client.get("/community/studios/live", headers=ben).json()["studios"]
+    assert [s["owner"]["username"] for s in live] == ["anna"]
+
+    conn = cdb.connect()  # the state no route can reach: consent withdrawn under a live room
+    conn.execute("UPDATE users SET consent_status = 'pending' WHERE username = 'anna'")
+    conn.commit()
+    conn.close()
+    assert client.get("/community/studios/live", headers=ben).json()["studios"] == []

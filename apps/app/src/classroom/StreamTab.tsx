@@ -26,6 +26,7 @@ import {
 } from "../api/community.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 import { timeAgo } from "../community/timeago.ts";
+import { UserText } from "../community/UserText.tsx";
 import { useDismissOnEscape } from "../community/useDismissOnEscape.ts";
 import {
   ClassAvatar,
@@ -149,10 +150,11 @@ export function StreamTab({
                 </span>
                 <span className="stream-card-main">
                   <span className="stream-card-head">
-                    {item.assignment.author.display_name} posted a new assignment ·{" "}
+                    <UserText>{item.assignment.author.display_name}</UserText> posted a new
+                    assignment ·{" "}
                     {timeAgo(item.assignment.created_at)}
                   </span>
-                  <span className="stream-card-title">
+                  <span className="stream-card-title" translate="no">
                     {item.assignment.title}
                     {item.assignment.due_at && (
                       <span className="hint"> · Due {item.assignment.due_at}</span>
@@ -202,7 +204,9 @@ function UpcomingCard({
         upcoming.map((a) => (
           <button key={a.id} className="upcoming-row" onClick={onOpenClasswork}>
             <span className="upcoming-due mono">{a.due_at}</span>
-            <span className="upcoming-title">{a.title}</span>
+            <span className="upcoming-title" translate="no">
+              {a.title}
+            </span>
           </button>
         ))
       )}
@@ -305,7 +309,10 @@ function AnnouncementCard({
       <ClassAvatar name={post.author.display_name} size={40} url={post.author.avatar} />
       <div className="stream-card-main">
         <span className="stream-card-head">
-          <strong className="stream-card-author">{post.author.display_name}</strong> ·{" "}
+          <strong className="stream-card-author" translate="no">
+            {post.author.display_name}
+          </strong>{" "}
+          ·{" "}
           {timeAgo(post.created_at)}
         </span>
         <p className="stream-item-body">{post.body}</p>
