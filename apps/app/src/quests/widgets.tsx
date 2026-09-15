@@ -426,9 +426,14 @@ export function StreakWidget() {
       <Mascot happy={practicedToday} interactive />
       <div className="streak-figures">
         <span className="streak-count">
-          {/* One phrase per count: a plural "s" spliced on as its own text node is
-              untranslatable, and "3 日間s" is what it rendered as. */}
-          {streak === 1 ? <em>1 day</em> : <em>{tf("{n} days", { n: streak })}</em>}
+          {/* The number is the headline (2.3rem, in the streak hue) and the unit is the
+              small grey <em> beside it — so the count stays OUTSIDE the em. Folding "3
+              days" into one phrase inside the em once demoted the whole thing to unit
+              size and lost the hero its number. The unit is a whole word rather than
+              "day" + a spliced "s": the translator matches each text node exactly, and
+              "day" / "days" are entries in every dictionary while "s" is not. */}
+          {streak}
+          <em>{streak === 1 ? "day" : "days"}</em>
         </span>
         <WeekDots runs={runs} frozen={frozen} />
         <span className="hint" style={{ margin: 0 }}>
