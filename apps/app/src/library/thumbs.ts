@@ -124,6 +124,19 @@ export const thumbsToRender = (
  */
 export class ThumbCache<T> {
   private readonly map = new Map<number, T>();
+  /**
+   * Which arrangement of pages the cache currently describes; `clear()` starts a new one.
+   *
+   * A thumbnail is produced by an async job that captured its page number under the
+   * arrangement it started in. When the pages are re-arranged mid-job (the organizer's
+   * "Save to this sheet", or the reader closing), `clear()` empties the cache synchronously
+   * — but the job lands afterwards and would file the OLD arrangement's picture under the
+   * NEW display number, where `thumbsToRender` then sees it as had and never regenerates it:
+   * the strip shows the wrong page at that tile for the rest of the session (and on unmount,
+   * an object URL nothing revokes). So a job notes the generation it started in and lands
+   * through `settle`, which refuses a result from a generation that has since been cleared.
+   */
+  private gen = 0;
 
   constructor(
     private readonly cap: number = THUMB_CACHE_CAP,
@@ -183,9 +196,30 @@ export class ThumbCache<T> {
     return new Set(this.map.keys());
   }
 
-  /** Release everything. Called when the document or its layout changes under the strip. */
+  /** The arrangement a job about to start belongs to; hand it back to `settle`. */
+  get generation(): number {
+    return this.gen;
+  }
+
+  /**
+   * Insert a result produced under `generation`. A result from a generation that has been
+   * cleared since is released rather than stored — its page number no longer means the same
+   * page — and false says so.
+   */
+  settle(generation: number, page: number, value: T): boolean {
+    if (generation !== this.gen) {
+      this.onEvict(value);
+      return false;
+    }
+    this.set(page, value);
+    return true;
+  }
+
+  /** Release everything, and retire every job still in flight (see `settle`). Called when the
+   *  document or its layout changes under the strip, and when the strip goes away. */
   clear(): void {
     for (const v of this.map.values()) this.onEvict(v);
     this.map.clear();
+    this.gen += 1;
   }
 }

@@ -13,7 +13,7 @@ import { mouseShouldDrag, touchIntent } from "../dragToFolder.ts";
 import { type ExportPlanPage, type PageCrop } from "../annot/exportPdf.ts";
 import { CropEditor } from "./CropEditor.tsx";
 import { ORGANIZER_DRAG, carriedOrigin, edgeScrollStep, type LiftFrame } from "./pageOrganizerDrag.ts";
-import { movedBy, tileKeyAction } from "./pageOrganizerKeys.ts";
+import { movedBy, organizerBack, tileKeyAction } from "./pageOrganizerKeys.ts";
 import { useBackButton } from "../../ui/hardwareBack.ts";
 import { useTf } from "../../i18n.ts";
 
@@ -133,7 +133,6 @@ export function PageOrganizer({
   onClose: () => void;
 }) {
   const tf = useTf();
-  useBackButton(onClose); // Android Back leaves the organizer, like its Done/Cancel flow
   const [items, setItems] = useState<Item[]>(() => identityItems(pageCount));
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -564,6 +563,19 @@ export function PageOrganizer({
       setClosing(true);
     } else onClose();
   };
+
+  // Android Back, decided in `organizerBack`: through the save sheet, never past it.
+  useBackButton(() => {
+    switch (organizerBack(!!busy, closing, changed)) {
+      case "hold":
+        return;
+      case "keepEditing":
+        setClosing(false);
+        return;
+      default:
+        done();
+    }
+  });
 
   /** "Save": this sheet opens with these pages from now on. Synchronous, then gone. */
   const saveToSheet = (): void => {

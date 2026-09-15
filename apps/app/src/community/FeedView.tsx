@@ -5,6 +5,7 @@
  * account, and nothing else in Community depends on it. PostCard is also what
  * a profile's Posts section and the signed-out preview draw.
  */
+import { tf } from "../i18n.ts";
 import { track } from "../analytics/track.ts";
 import { useEffect, useState } from "react";
 import { community, type Post, type PostComment } from "../api/community.ts";
@@ -277,7 +278,9 @@ export function PostCard({
 
   const remove = async () => {
     if (!token || !onDeleted) return;
-    if (!window.confirm("Delete this post?")) return;
+    // A native dialog never enters the DOM the live translator watches, so the question
+    // is looked up here; the dictionaries already carry it.
+    if (!window.confirm(tf("Delete this post?", {}))) return;
     try {
       await community.deletePost(token, post.id);
       onDeleted(post.id);

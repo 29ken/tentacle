@@ -71,7 +71,7 @@ import { migratePixelMarks, type MigrateResult } from "./annot/markMigrate.ts";
 import { PEN_COLOR, TAPE_COLOR, TEXT_SIZE_FRACTION } from "./annot/exportPdf.ts";
 import { KEYBOARD_DISMISS_MS, TEXT_PANEL_TOP_PX, textPanelTop } from "./keyboardInset.ts";
 import { RecordingsPanel } from "./RecordingsPanel.tsx";
-import { useRecordings } from "./recordings.ts";
+import { layoutKey, useRecordings } from "./recordings.ts";
 import { useMarksFullscreenReader } from "../state/useFullscreenReader.ts";
 import type { Anchor, StampSymbol } from "./annot/types.ts";
 import { libraryDialogCopy } from "./dialogCopy.ts";
@@ -697,7 +697,7 @@ export function FullscreenScore({
       // misplace every mark — keep the old lock instead.
       const ctx = (perPage ? perPageRef.current : scoreRef.current)?.getMigrationContext();
       if (!ctx) {
-        window.alert("Size is locked because you've marked up this piece.");
+        window.alert(copy().sizeLockedByMarks);
         return;
       }
       // One `apply` = one history step, so a single undo restores the pixel originals (which
@@ -718,9 +718,7 @@ export function FullscreenScore({
       // and was removed — say so, the never-silent rule every skip in this feature follows.
       const dropped = (result as MigrateResult | null)?.dropped ?? 0;
       if (dropped > 0) {
-        window.alert(
-          `${dropped} marking${dropped === 1 ? "" : "s"} couldn't be matched to the music and ${dropped === 1 ? "was" : "were"} removed.`,
-        );
+        window.alert(copy().marksDropped(dropped));
       }
       // With no pixel marks left, the page-turn editor's ink lock releases too — by design:
       // the next stroke drawn re-freezes the NEW layout the same way the first one froze this.
@@ -915,15 +913,16 @@ export function FullscreenScore({
    * untouched; only the now-meaningless jump target goes. (Same standard this file already applies
    * to a text draft and to pixel ink.)
    *
-   * The key folds in the page TURNS as well as the size/reader/count, because an edit can move a
-   * break without changing how many pages there are. The first settle only records the key — merely
-   * opening a piece must never wipe anything.
+   * The key folds in the page TURNS as well as the size/reader, because an edit can move a break
+   * without changing how many pages there are — and it deliberately leaves the page COUNT out (see
+   * `layoutKey`): the count is reported more than once while one open settles, so keying on it
+   * wiped every take's page on every open. The first settle only records the key — merely opening
+   * a piece must never wipe anything.
    */
   const layoutKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (!pageInfo.count) return; // not laid out yet
-    const turns = serializeOverrides(loadOverrides(musicXmlUrl));
-    const key = `${size}:${perPage ? "pp" : "one"}:${pageInfo.count}:${turns}`;
+    const key = layoutKey(size, perPage, serializeOverrides(loadOverrides(musicXmlUrl)));
     if (layoutKeyRef.current && layoutKeyRef.current !== key) useRecordings.getState().clearPages();
     layoutKeyRef.current = key;
   }, [size, perPage, pageInfo.count, musicXmlUrl, renderTick]);

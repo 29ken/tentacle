@@ -276,7 +276,9 @@ export function HistoryPanel({ focusPiece }: { focusPiece?: string | null }) {
       )}
 
       <div className="row" style={{ justifyContent: "flex-end" }}>
-        <button className="text-btn" onClick={() => window.confirm("Clear all practice history?") && clear()}>
+        {/* Native dialogs never enter the DOM the live translator watches, so the question
+            is looked up here; the dictionaries already carry it. */}
+        <button className="text-btn" onClick={() => window.confirm(tf("Clear all practice history?", {})) && clear()}>
           Clear all history
         </button>
       </div>

@@ -158,6 +158,14 @@ export function copyName(title: string, taken: Iterable<string>): string {
   }
 }
 
+/**
+ * The shape of a scan id the ACCOUNT will store: a content hash, or a duplicate's derived
+ * id. Mirrors the server's `_SCAN_ID` (apps/server/app/library/api.py), and the test holds
+ * `copyScanId` to it — a copy whose id the server refused was uploaded on every sweep, got
+ * a 400 each time, and never reached the account at all.
+ */
+export const STORABLE_SCAN_ID = /^[0-9a-f]{8,64}(?:-copy[0-9]*)?$/;
+
 /** A free id for a duplicated scan. Scans are content-addressed (the id IS the hash of
  *  the bytes), so a byte-identical copy has to be given a derived id or it would dedup
  *  straight back onto the original — and that id is also the copy's own annotation and

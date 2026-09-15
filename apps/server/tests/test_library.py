@@ -976,3 +976,32 @@ def test_the_count_cache_cannot_hand_one_catalog_another_catalogs_total(tmp_path
         assert catalog.search(cb, "", 1, 50)[1] == 0, "B was handed A's cached count"
     finally:
         cb.close()
+
+
+def test_the_row_cache_cannot_hand_one_catalog_another_catalogs_row(tmp_path, monkeypatch, truth_xml):
+    """The count cache's fix, for the row cache beside it, which was keyed the same way
+    and left as it was. This one feeds every provider's get() and musicxml_path(), so a
+    recycled connection id hands one catalog another's rel_path, not merely its total."""
+    monkeypatch.setattr(catalog, "id", lambda _o: 4242, raising=False)  # shadows the builtin in the module
+
+    a = tmp_path / "a.db"
+    b = tmp_path / "b.db"
+    root = tmp_path / "pdmx"
+    _make_mxl(root / "one.mxl", truth_xml)
+    (root / "PDMX.csv").write_text(
+        "title,genres,mxl,is_license_conflict\nOne,exercise,one.mxl,0\n", encoding="utf-8"
+    )
+    ingest.ingest(root=root, db_path=a)  # one row in A, none in B
+    catalog.connect(b).close()
+
+    ca = catalog.connect(a)
+    try:
+        uid = catalog.search(ca, "", 1, 50)[0][0]["uid"]
+        assert catalog.get(ca, uid) is not None
+    finally:
+        ca.close()
+    cb = catalog.connect(b)
+    try:
+        assert catalog.get(cb, uid) is None, "B was handed A's cached row"
+    finally:
+        cb.close()

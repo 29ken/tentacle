@@ -32,6 +32,8 @@ separate database.
 """
 from __future__ import annotations
 
+from typing import Iterator, Protocol
+
 import os
 from typing import Any
 
@@ -153,6 +155,31 @@ def put_object(key: str, data: bytes) -> None:
 
 def get_object(key: str) -> bytes:
     return client().get_object(Bucket=BUCKET, Key=key)["Body"].read()
+
+
+class ObjectBody(Protocol):
+    """What a stored object streams as: boto3's StreamingBody, or a test's stand-in."""
+
+    def iter_chunks(self, chunk_size: int = ...) -> Iterator[bytes]: ...
+    def close(self) -> None: ...
+
+
+# How much of a scan is in memory at once while it is served — see open_object.
+STREAM_CHUNK_BYTES = 1 << 20
+
+
+def open_object(key: str) -> ObjectBody:
+    """Open the bytes for streaming rather than reading them whole.
+
+    A scan can be MAX_SCAN_BYTES (100 MB by default), and `get_object` holds all of it
+    in the task's heap for as long as the response takes to send — which the client
+    controls. The upload side is bounded by a semaphore for exactly that reason; the
+    download side was not, and it needed no bound as long as nothing buffered. Handing
+    the caller boto3's streaming body means a slow reader pins one chunk, not the file.
+    A missing key or an unreachable bucket still raises HERE, before any headers go
+    out, so the route can answer 502 instead of a truncated 200.
+    """
+    return client().get_object(Bucket=BUCKET, Key=key)["Body"]
 
 
 def delete_object(key: str) -> None:

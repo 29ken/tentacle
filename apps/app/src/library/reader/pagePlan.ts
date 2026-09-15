@@ -1,4 +1,4 @@
-import { isFullPage, type ExportPlanPage, type PageCrop } from "../annot/exportPdf.ts";
+import { isFullPage, type ExportPlanPage, type PageCrop } from "./pageCrop.ts";
 
 /**
  * A scan's PAGE PLAN: how the file on disk is shown, without changing the file.

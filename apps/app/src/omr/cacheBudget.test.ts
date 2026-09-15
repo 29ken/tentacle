@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { trimToBudget } from "./cacheBudget.ts";
+import { isDrawnSnapshot, trimToBudget } from "./cacheBudget.ts";
 
 /** A cache entry whose "size" is a character count, as both score caches measure themselves. */
 const entry = (chars: number) => ({ chars });
@@ -54,5 +54,17 @@ describe("trimToBudget", () => {
     ]);
     trimToBudget(m, 20, 5, sizeOf);
     expect(m.size).toBe(2);
+  });
+});
+
+describe("isDrawnSnapshot", () => {
+  it("keeps a render only if it actually drew — a blank one would skip the spinner next time", () => {
+    // A render into a momentarily zero-sized container draws nothing and heals on the retry,
+    // but the cache write ran regardless; the next open then painted the blank entry and,
+    // seeing "a cached sheet", showed no progress at all for the whole parse and layout.
+    expect(isDrawnSnapshot('<div><svg id="osmdSvgPage1" width="700"></svg></div>', 990)).toBe(true);
+    expect(isDrawnSnapshot("", 0), "an empty host").toBe(false);
+    expect(isDrawnSnapshot("<div></div>", 40), "markup with no notation").toBe(false);
+    expect(isDrawnSnapshot("<svg></svg>", 0), "a degenerate, unsized render").toBe(false);
   });
 });

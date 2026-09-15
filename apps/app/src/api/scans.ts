@@ -1,7 +1,7 @@
 import { Capacitor } from "@capacitor/core";
 import { Directory, Filesystem } from "@capacitor/filesystem";
 import { noteLibraryPush } from "../library/syncHold.ts";
-import { apiBaseUrl, authToken } from "./client.ts";
+import { REQUEST_TIMEOUT_MS, UPLOAD_TIMEOUT_MS, apiBaseUrl, authToken, requestDeadline } from "./client.ts";
 
 /**
  * Scan PDF sync (`/library/scans`).
@@ -21,7 +21,23 @@ import { apiBaseUrl, authToken } from "./client.ts";
  * state/fileBytes.ts). Uploads send the raw bytes the imports store already reads without
  * base64; downloads go through Capacitor's native `downloadFile`, which writes straight to
  * disk and never materialises the file in JS at all.
+ *
+ * EVERY FETCH HAS A DEADLINE. These are raw fetches, not `request()`, so they got none of
+ * its — and a captive portal accepts the connection and answers nothing, ever. The library
+ * holds its "fetching" spinner on the pull and the sweep waits on each upload in turn, so
+ * one that never returned was a spinner, or a sweep, that never ended. The native download
+ * is the one exception: Capacitor's `downloadFile` takes no signal, and the OS bounds it.
  */
+
+/**
+ * The ceiling for moving one scan's bytes, in either direction. Longer than the plain
+ * upload one on purpose: the server reads a scan PUT for up to SCAN_READ_S (180 s, sized
+ * for its largest file on a slow uplink) and only then stores it, so a client that gave up
+ * at 180 s would abandon uploads the server was about to accept. Half a minute past the
+ * server's own limit covers the store and the answer; past that the server has already
+ * let go, and waiting longer cannot succeed.
+ */
+export const SCAN_TRANSFER_TIMEOUT_MS = UPLOAD_TIMEOUT_MS + 30_000;
 
 /** One stored scan, as the server's index reports it. */
 export interface RemoteScan {
@@ -39,17 +55,21 @@ export interface ScanIndex {
 /** What this account has stored, and how much room is left. `null` covers every "no
  *  remote half" case — signed out, offline, or a server without scan storage. */
 export async function listScans(): Promise<ScanIndex | null> {
+  const deadline = requestDeadline(REQUEST_TIMEOUT_MS);
   try {
     const token = await authToken();
     if (!token) return null;
     const res = await fetch(`${apiBaseUrl()}/library/scans`, {
       headers: { Authorization: `Bearer ${token}` },
+      signal: deadline.signal,
     });
     if (!res.ok) return null;
     const body = (await res.json()) as ScanIndex;
     return Array.isArray(body?.scans) ? body : null;
   } catch {
     return null;
+  } finally {
+    deadline.cancel();
   }
 }
 
@@ -72,6 +92,7 @@ export async function uploadScan(scanId: string, bytes: Uint8Array): Promise<Upl
     return "unavailable";
   }
   if (!token) return "unavailable";
+  const deadline = requestDeadline(SCAN_TRANSFER_TIMEOUT_MS);
   try {
     const res = await fetch(`${apiBaseUrl()}/library/scans/${encodeURIComponent(scanId)}`, {
       method: "PUT",
@@ -79,6 +100,7 @@ export async function uploadScan(scanId: string, bytes: Uint8Array): Promise<Upl
       // Copy into a fresh view so the body is a plain BufferSource — a Uint8Array widened
       // to ArrayBufferLike is not a valid BodyInit.
       body: new Uint8Array(bytes),
+      signal: deadline.signal,
     });
     noteLibraryPush(res);
     if (res.ok) return "ok";
@@ -92,22 +114,28 @@ export async function uploadScan(scanId: string, bytes: Uint8Array): Promise<Upl
     return "failed";
   } catch {
     return "failed"; // offline — the next sweep retries
+  } finally {
+    deadline.cancel();
   }
 }
 
 /** Drop this account's stored copy (the file on whichever device holds it is untouched). */
 export async function deleteScan(scanId: string): Promise<boolean> {
+  const deadline = requestDeadline(REQUEST_TIMEOUT_MS);
   try {
     const token = await authToken();
     if (!token) return false;
     const res = await fetch(`${apiBaseUrl()}/library/scans/${encodeURIComponent(scanId)}`, {
       method: "DELETE",
       headers: { Authorization: `Bearer ${token}` },
+      signal: deadline.signal,
     });
     noteLibraryPush(res);
     return res.ok;
   } catch {
     return false;
+  } finally {
+    deadline.cancel();
   }
 }
 
@@ -159,12 +187,18 @@ export async function fetchScan(scanId: string): Promise<FetchedScan | null> {
     }
   }
 
+  // The transfer ceiling covers the body too, unlike `request()`'s: the bytes ARE the
+  // answer here, and a download that stalls halfway is the same spinner as one that
+  // never started.
+  const deadline = requestDeadline(SCAN_TRANSFER_TIMEOUT_MS);
   try {
-    const res = await fetch(url, { headers });
+    const res = await fetch(url, { headers, signal: deadline.signal });
     if (!res.ok) return null;
     return { kind: "bytes", bytes: new Uint8Array(await res.arrayBuffer()) };
   } catch {
     return null;
+  } finally {
+    deadline.cancel();
   }
 }
 

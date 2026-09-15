@@ -1,5 +1,5 @@
 import { noteLibraryPush } from "../library/syncHold.ts";
-import { apiBaseUrl, authToken } from "./client.ts";
+import { REQUEST_TIMEOUT_MS, UPLOAD_TIMEOUT_MS, apiBaseUrl, authToken, requestDeadline } from "./client.ts";
 
 /**
  * Library shelf sync (`/library/shelf`).
@@ -17,6 +17,11 @@ import { apiBaseUrl, authToken } from "./client.ts";
  *
  * The push is the exception: its 409 carries the document that beat us, and the caller has
  * to act on it (merge and retry) or lose whichever device was slower.
+ *
+ * EVERY CALL HAS A DEADLINE. These are raw fetches, not `request()`, so they got none of
+ * its — and a captive portal accepts the connection and answers nothing, ever. The age
+ * line clears on the push its button makes, so a push that never returned left the line
+ * up for good — no error, and every later tap waiting behind the first.
  */
 
 /** The account's shelf, as the server holds it. `doc` is opaque JSON text — the device
@@ -45,17 +50,21 @@ export class ShelfConflict extends Error {
  * same thing in all of them: carry on with the local shelf.
  */
 export async function fetchShelf(): Promise<RemoteShelf | null> {
+  const deadline = requestDeadline(REQUEST_TIMEOUT_MS);
   try {
     const token = await authToken();
     if (!token) return null;
     const res = await fetch(`${apiBaseUrl()}/library/shelf`, {
       headers: { Authorization: `Bearer ${token}` },
+      signal: deadline.signal,
     });
     if (!res.ok) return null;
     const body = (await res.json()) as RemoteShelf | null;
     return body && typeof body.doc === "string" ? body : null;
   } catch {
     return null;
+  } finally {
+    deadline.cancel();
   }
 }
 
@@ -70,15 +79,22 @@ export async function fetchShelf(): Promise<RemoteShelf | null> {
 export async function pushShelf(doc: string, rev: number): Promise<boolean> {
   const token = await authToken();
   if (!token) return false;
+  // The upload ceiling, not the plain one: the shelf carries every generated sheet along
+  // with the folders, and a library that has been organised for a season is a document of
+  // some size. Still bounded — the point is that nothing waits for ever.
+  const deadline = requestDeadline(UPLOAD_TIMEOUT_MS);
   let res: Response;
   try {
     res = await fetch(`${apiBaseUrl()}/library/shelf`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ doc, rev }),
+      signal: deadline.signal,
     });
   } catch {
     return false; // offline — the next change pushes again
+  } finally {
+    deadline.cancel();
   }
   noteLibraryPush(res);
   if (res.ok) return true;

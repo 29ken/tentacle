@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 
 vi.mock("../../api/marks.ts", () => ({
   MarksConflict: class MarksConflict extends Error {
@@ -11,12 +12,16 @@ vi.mock("../../api/marks.ts", () => ({
     }
   },
   fetchMarks: vi.fn(),
-  pushMarks: vi.fn(async () => true),
+  // The factory is hoisted above every top-level binding, so the default lives inline.
+  pushMarks: vi.fn(async (_scoreId: string, _doc: string, rev: number): Promise<number | false> => rev),
 }));
+
+/** What the server answers a push with when nothing was there: the revision it was handed. */
+const echoRev = async (_scoreId: string, _doc: string, rev: number): Promise<number | false> => rev;
 
 import { MarksConflict, fetchMarks, pushMarks } from "../../api/marks.ts";
 import { serializeDoc } from "./markDoc.ts";
-import { isPending } from "./markPending.ts";
+import { isPending, notePending } from "./markPending.ts";
 import { createMarkSync } from "./markSync.ts";
 import type { Mark, MarkDoc, StampMark } from "./types.ts";
 
@@ -248,12 +253,12 @@ describe("the unsynced marker across an in-flight push", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     pushed.mockReset();
-    pushed.mockImplementation(async () => true);
+    pushed.mockImplementation(echoRev);
   });
 
   it("keeps the score listed when a newer edit was queued mid-flight", async () => {
-    let release!: (ok: boolean) => void;
-    pushed.mockImplementation(() => new Promise<boolean>((res) => (release = res)));
+    let release!: (stored: number | false) => void;
+    pushed.mockImplementation(() => new Promise<number | false>((res) => (release = res)));
     const h = harness(doc("s1", [stamp("a", 100)], 4), "anna");
 
     h.sync.queue(doc("s1", [stamp("a", 100)], 4)); // the debounce fires: rev 4 goes up
@@ -263,14 +268,14 @@ describe("the unsynced marker across an in-flight push", () => {
     await vi.waitFor(() => expect(pushed).toHaveBeenCalledTimes(1));
     h.sync.queue(doc("s1", [stamp("a", 100), stamp("b", 200)], 5)); // a stroke, mid-flight
 
-    release(true);
+    release(1);
     await inFlight;
 
     expect(isPending("anna", "s1")).toBe(true);
   });
 
   it("clears it once the newest queued revision is acknowledged", async () => {
-    pushed.mockImplementation(async () => true);
+    pushed.mockImplementation(echoRev);
     const h = harness(doc("s1", [stamp("a", 100)], 4), "anna");
     h.sync.queue(doc("s1", [stamp("a", 100)], 4));
     await h.sync.flush();
@@ -288,6 +293,36 @@ describe("the unsynced marker across an in-flight push", () => {
 
     expect(isPending("anna", "s1")).toBe(true);
   });
+
+  /**
+   * The marker is also what gets an offline document up on the NEXT open. A relaunch has
+   * emptied the in-memory queue, and the pull that open fires finds the account's copy a
+   * subset of this device's — so the merge is a no-op and, before, nothing was pushed: the
+   * strokes waited for the player to edit that same piece on that same device again.
+   */
+  it("pushes an unsynced document on open even when the pull brings nothing new", async () => {
+    pushed.mockImplementation(echoRev);
+    const stale = doc("s1", [stamp("a", 100)], 4); // what the account still holds
+    mocked.mockResolvedValue(remoteBody(stale));
+    const h = harness(doc("s1", [stamp("a", 100), stamp("b", 200)], 6), "anna");
+    notePending("anna", "s1"); // the offline push never landed; the relaunch forgot the queue
+
+    await h.sync.pull("s1");
+    await h.sync.flush();
+
+    expect(pushed).toHaveBeenCalledTimes(1);
+    expect(pushed.mock.calls[0][1]).toBe(serializeDoc(h.current())); // the whole local document
+    expect(isPending("anna", "s1")).toBe(false);
+  });
+
+  it("still sends nothing on a no-op pull for a document the account has taken", async () => {
+    mocked.mockResolvedValue(remoteBody(doc("s1", [stamp("a", 100)], 4)));
+    const h = harness(doc("s1", [stamp("a", 100)], 4), "anna");
+    await h.sync.pull("s1");
+    await h.sync.flush();
+
+    expect(pushed).not.toHaveBeenCalled();
+  });
 });
 
 /**
@@ -301,7 +336,7 @@ describe("the unsynced marker across an in-flight push", () => {
 describe("the revision a push is guarded on", () => {
   beforeEach(() => {
     pushed.mockReset();
-    pushed.mockImplementation(async () => true);
+    pushed.mockImplementation(echoRev);
   });
 
   it("sends the revision the account showed us, not the local counter", async () => {
@@ -324,29 +359,82 @@ describe("the revision a push is guarded on", () => {
     expect(pushed.mock.calls[0][3]).toBeNull();
   });
 
-  it("sends no guard at all for a score it has never heard back about", async () => {
+  /**
+   * A push for a score no pull has answered for used to go out with NO guard, which put it
+   * on the server's compatibility path — the ordering by `doc.rev` the guard exists to
+   * replace. The open's pull is not awaited and a flush on backgrounding skips the debounce,
+   * so "open, stamp, switch apps" on slow wifi overwrote the other device's marks with none
+   * of the machinery above in play.
+   */
+  it("claims the account holds nothing for a score it has never heard back about", async () => {
     const h = harness(doc("s1", [stamp("a", 100)], 3), "anna");
     h.sync.queue(h.current()); // an edit before any pull ever resolved
     await h.sync.flush();
 
     expect(pushed).toHaveBeenCalledTimes(1);
-    expect(pushed.mock.calls[0][3]).toBeUndefined();
+    // `null`, not `undefined`: only an insert may apply, and if the account does hold
+    // something the 409 brings it back to merge — the path the next test covers.
+    expect(pushed.mock.calls[0][3]).toBeNull();
   });
 
-  it("moves the guard forward as the account takes each revision", async () => {
+  it("waits for the pull already in the air rather than guessing", async () => {
+    let release!: (v: Remote) => void;
+    mocked.mockImplementation(() => new Promise<Remote>((res) => (release = res)));
+    const h = harness(doc("s1", [stamp("a", 100)], 3), "anna");
+    const pull = h.sync.pull("s1");
+    h.sync.queue(h.current()); // stamped while the open's fetch is still out
+    const flushed = h.sync.flush();
+    await Promise.resolve();
+    expect(pushed).not.toHaveBeenCalled(); // held until the account answers
+
+    release(remoteBody(doc("s1", [stamp("remote", 200)], 42)));
+    await pull;
+    await flushed;
+    expect(pushed).toHaveBeenCalled();
+    expect(pushed.mock.calls[0][3]).toBe(42);
+  });
+
+  it("keeps the guard across a rename of the account", async () => {
+    mocked.mockResolvedValue(remoteBody(doc("s1", [stamp("remote", 200)], 17)));
+    const h = harness(doc("s1", [stamp("local", 100)], 3), "anna");
+    await h.sync.pull("s1");
+
+    h.sync.rename("anna", "anna-smith");
+    h.signIn("anna-smith");
+    h.sync.queue(h.current());
+    await h.sync.flush();
+
+    expect(pushed).toHaveBeenCalledTimes(1);
+    expect(pushed.mock.calls[0][3]).not.toBeNull();
+  });
+
+  it("spells the revision-key separator as an escape, so the source stays text", () => {
+    // The rename walks each key up to the separator, and the first cut at that wrote the
+    // separator as a literal control character. It behaved, and it made the file binary:
+    // grep prints nothing for it and ripgrep answers "binary file matches", so every
+    // source scan — the dialog-copy guard, the i18n walk, a reviewer's search — quietly
+    // skipped this module. Only an escape may name it.
+    const src = readFileSync(new URL("./markSync.ts", import.meta.url), "utf8");
+    // eslint-disable-next-line no-control-regex
+    expect(src).not.toMatch(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/);
+  });
+
+  it("moves the guard forward to the revision the account SAYS it stored", async () => {
     mocked.mockResolvedValue(remoteBody(doc("s1", [stamp("remote", 200)], 4)));
     const h = harness(doc("s1", [stamp("local", 100)], 9), "anna");
     await h.sync.pull("s1");
+    // The account moves its revision past whatever the write replaced, so what it stored
+    // is not the number this device sent — and another device's write can share THAT.
+    pushed.mockImplementationOnce(async () => 77);
     await h.sync.flush();
     const firstBase = pushed.mock.calls[0][3];
-    const firstRev = pushed.mock.calls[0][2];
 
     h.sync.queue(doc("s1", [stamp("local", 100), stamp("later", 300)], 12));
     await h.sync.flush();
 
     expect(firstBase).toBe(4);
-    // The second push is guarded on what the first one put there, not on rev 4 again.
-    expect(pushed.mock.calls[1][3]).toBe(firstRev);
+    // The second push is guarded on what the account holds, not on this device's count.
+    expect(pushed.mock.calls[1][3]).toBe(77);
   });
 
   it("retries a conflict against the revision that beat it", async () => {
@@ -358,7 +446,7 @@ describe("the revision a push is guarded on", () => {
     pushed.mockImplementationOnce(async () => {
       throw new MarksConflict(serializeDoc(doc("s1", [stamp("theirs", 200)], 5)), 5);
     });
-    pushed.mockImplementation(async () => true);
+    pushed.mockImplementation(echoRev);
     h.sync.queue(h.current());
     await h.sync.flush();
 

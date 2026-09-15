@@ -1,4 +1,4 @@
-import { api } from "../api/client.ts";
+import { REQUEST_TIMEOUT_MS, api, requestDeadline } from "../api/client.ts";
 import { community } from "../api/community.ts";
 import { deleteImport } from "../api/imports.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
@@ -164,11 +164,19 @@ async function fileForDoc(doc: LibraryDoc): Promise<File | null> {
 const MUSICXML_TYPE = "application/vnd.recordare.musicxml+xml";
 
 async function fetchBlob(url: string): Promise<Blob | null> {
+  // A raw fetch, so it gets the deadline `request()` would have given it. A captive
+  // portal accepts the connection and answers nothing, and this call sits inside the
+  // export loop: one that never returned was an Export that never reached the share
+  // sheet, or the pinned copy it was supposed to fall back to. The ceiling covers the
+  // body too, because the bytes are the answer here.
+  const deadline = requestDeadline(REQUEST_TIMEOUT_MS);
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: deadline.signal });
     return res.ok ? await res.blob() : null;
   } catch {
-    return null; // offline — the caller tries the pinned copy
+    return null; // offline, or never answered — the caller tries the pinned copy
+  } finally {
+    deadline.cancel();
   }
 }
 
@@ -447,6 +455,15 @@ export async function removeDoc(
     // A piece the ACCOUNT knows about whose file lives on another device. There is
     // nothing here to destroy, so say so rather than implying there is.
     if (ask && !window.confirm(copy().removeFromLibrary(doc.title))) return false;
+  }
+  // A starred or imported piece that is ALSO pinned for offline is one tile: the merge
+  // (libraryDocs.mergeLibraryDocs) folds the download onto the listed piece and only
+  // flags it. Removing the listing alone left the pin, so the next refresh rebuilt the
+  // same key from downloads — back at the root, under the catalogue title, with the
+  // folder, the name and the account's record already stripped by the tail below, and
+  // "1 deleted" reported for a tile that was still there. The pin goes with it.
+  if (doc.offline && doc.origin !== "download" && doc.score) {
+    await useDownloads.getState().remove(doc.score.uid);
   }
   folders.forget(doc.key);
   useDocTitles.getState().forget(doc.key); // …and the name they gave it, if any

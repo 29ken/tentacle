@@ -98,7 +98,7 @@ import { buildSnapshot, type FrozenSnapshot } from "../library/layout/snapshot.t
 import { sectionRectsForBeats, type SectionRect } from "../library/layout/perPageCursor.ts";
 import { SectionBracket } from "../library/layout/SectionBracket.tsx";
 import { naturalPageBreaks } from "../library/layout/naturalBreaks.ts";
-import { leftPageOfRow, PAGES_PER_ROW, rowOfPage } from "../library/layout/spreadRows.ts";
+import { PAGES_PER_ROW, turnStopPage } from "../library/layout/spreadRows.ts";
 import { pageAtBeat, pageStartBeats } from "../library/layout/cursorPaging.ts";
 import { pageHeightFromRect } from "../library/layout/readerGeometry.ts";
 import { createPageTurn, flipLayerStyle, type PageTurn } from "../library/reader/pageFlip.ts";
@@ -107,7 +107,8 @@ import { decoratePageWithMarks } from "../library/reader/pageMarks.ts";
 import { useReaderPrefs } from "../state/useReaderPrefs.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
 import { measuredIndexAt, measuredTopFor, pageTopFor } from "../library/layout/pageAlign.ts";
-import { trimToBudget } from "./cacheBudget.ts";
+import { wrapBoxMoved, type WrapBox } from "../library/layout/wrapBox.ts";
+import { isDrawnSnapshot, trimToBudget } from "./cacheBudget.ts";
 import { readSheetFacts } from "../library/layout/scoreMeasures.ts";
 import {
   analysePublisherLayout,
@@ -621,7 +622,10 @@ const RENDER_CACHE_MAX = 20;
  * exists for is worth a few MB — while a browse through twenty parts evicts as it goes.
  */
 const RENDER_CACHE_MAX_CHARS = 16_000_000;
+/** Keep a render as the instant-reopen snapshot — only if it drew (see `isDrawnSnapshot`);
+ *  a blank one would be painted with the spinner skipped on the next open. */
 function cacheRender(key: string, snap: RenderSnapshot): void {
+  if (!isDrawnSnapshot(snap.html, snap.height)) return;
   renderCache.delete(key);
   renderCache.set(key, snap);
   trimToBudget(renderCache, RENDER_CACHE_MAX, RENDER_CACHE_MAX_CHARS, (s) => s.html.length);
@@ -848,6 +852,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
    * `scrollTop` does not, so the snap cannot re-derive it afterwards. Null = no burst in flight.
    */
   const preRotatePageRef = useRef<number | null>(null);
+  /** The wrap's box at the last SETTLED fit — what tells a rotation from a keyboard (wrapBox.ts). */
+  const fittedBoxRef = useRef<WrapBox | null>(null);
 
   /**
    * The page-break editor, keyed by the score's own URL.
@@ -1437,7 +1443,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       const wrap = wrapRef.current;
       const origins = frozenRef.current?.pageOrigins ?? [];
       if (!wrap || origins.length === 0) return;
-      const o = origins[Math.max(0, Math.min(origins.length - 1, Math.round(index)))];
+      // A spread parks on the OPENING, not the leaf — see `turnStopPage`.
+      const stop = turnStopPage(Math.round(index), spreadRef.current);
+      const o = origins[Math.max(0, Math.min(origins.length - 1, stop))];
       if (!o) return; // a page that never measured: staying put beats an invented offset
       const to = Math.max(0, (horizontalRef.current ? o.x : o.y) - slotLeadIn()) * viewRef.current;
       if (horizontalRef.current) wrap.scrollLeft = to;
@@ -1454,7 +1462,12 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         const wrap = wrapRef.current;
         const origins = frozenRef.current?.pageOrigins;
         if (!wrap || !origins || origins.length === 0) return;
-        const i = Math.max(0, Math.min(origins.length - 1, Math.round(index)));
+        // A spread jumps to the OPENING that holds the page, not the leaf: the filmstrip and the
+        // bookmarks ask for right leaves too, and a right leaf is not a stop — see `turnStopPage`.
+        const i = Math.max(
+          0,
+          Math.min(origins.length - 1, turnStopPage(Math.round(index), spreadRef.current)),
+        );
         // The real measured page top (origins carry inter-page gaps), scaled by the transform —
         // the uniform-height estimate is only the fallback for a page that never measured.
         const o = origins[i];
@@ -1857,15 +1870,24 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       // back only re-fits again). One update() per settled resize is cheap and pins it back.
       const osmd = osmdRef.current;
       if (osmd && cursorBeatRef.current != null) placeCursorAtBeat(osmd, cursorBeatRef.current, false);
+      if (!settled) return;
       // A correct fit SCALE still leaves the scroll where the OLD orientation had it, which after a
       // rotate is an arbitrary fraction of the NEW page height — so the viewport straddles a seam
       // and shows the bottom of one page and the top of the next (the "two pages" complaint). Snap
       // to the nearest page top, but only in the reading view (the live stage scrolls under the
       // cursor; a preview does not scroll) and only once settled, so the snap uses the real size.
-      if (settled && !autoFitRef.current && !previewOnly) setAlignTick((t) => t + 1);
-      // Nothing will consume the latch on the live stage or in a preview (neither snaps), so drop
-      // it rather than let a stale index from this burst be applied by some later rotation.
-      else if (settled) preRotatePageRef.current = null;
+      //
+      // …and only if the wrap's box actually changed. The visualViewport backup trigger fires for
+      // the software keyboard too, whose rise leaves this box alone — snapping then scrolled the
+      // sheet to a page top under the player's finger as they started a text note (wrapBox.ts).
+      const box = { width: wrap.clientWidth, height: wrap.clientHeight };
+      const rotated = wrapBoxMoved(fittedBoxRef.current, box);
+      fittedBoxRef.current = box;
+      if (rotated && !autoFitRef.current && !previewOnly) setAlignTick((t) => t + 1);
+      // Nothing will consume the latch on the live stage, in a preview (neither snaps) or after a
+      // resize that was not one, so drop it rather than let a stale index from this burst be
+      // applied by some later rotation.
+      else preRotatePageRef.current = null;
     };
     // Fit on the next frame for responsiveness, AND again once rotations have stopped. iOS reports
     // the settled viewport size LATE after an orientation change, so the immediate measurement
@@ -1946,7 +1968,14 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       preRotatePageRef.current ??
       measuredIndexAt(origins, horiz ? wrap.scrollLeft : wrap.scrollTop, viewRef.current);
     preRotatePageRef.current = null;
-    const to = measuredTopFor(origins, idx, viewRef.current, slotLeadIn());
+    // The latched page was a stop in the orientation it was latched in; in the new one the spread
+    // may be on, and then only an opening's left leaf is — see `turnStopPage`.
+    const to = measuredTopFor(
+      origins,
+      turnStopPage(idx, spreadRef.current),
+      viewRef.current,
+      slotLeadIn(),
+    );
     if (to === null) return;
     if (horiz) wrap.scrollLeft = to;
     else wrap.scrollTop = to;
@@ -2087,7 +2116,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     // has an `x` of its own, and scrolling to it would park the book half off the screen. Stacked,
     // the two leaves share a `y` and the correction is a no-op — but it is applied on both axes so
     // the follow can never disagree with the flick's stop list, which is built from row starts too.
-    const stop = spreadRef.current ? leftPageOfRow(rowOfPage(cursorPage)) : cursorPage;
+    const stop = turnStopPage(cursorPage, spreadRef.current);
     const o = origins[Math.max(0, Math.min(origins.length - 1, stop))];
     if (!o) return;
     followPageRef.current = cursorPage; // commit only now that a real turn follows

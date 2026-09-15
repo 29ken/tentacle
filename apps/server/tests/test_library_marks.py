@@ -309,3 +309,35 @@ def test_a_client_without_base_rev_still_syncs(client):
 def test_a_base_rev_beyond_the_column_is_refused(client):
     auth = register(client)
     assert _put(client, auth, DOC_V1, rev=1, base_rev=2**31).status_code == 422
+
+
+def test_two_devices_can_never_hold_the_same_revision_for_different_documents(client):
+    """The guard is an equality on the stored revision, so the stored revision has to
+    name ONE write. Stored as the caller sent it, it did not: a second device's first
+    merge writes the first device's rev plus one; a no-op pull leaves the first device
+    one below that; its next single edit lands exactly on the stored value, and the
+    second device — still guarding on that same number — overwrites the edit with a 200.
+    The stored revision now moves past whatever it replaced, and comes back in the
+    response so the caller guards on it."""
+    auth = register(client)
+    a_doc = '{"scoreId":"pdmx:abc123","marks":[{"id":"a1"}]}'
+    # Device A has annotated to rev 50 and pushed (an insert: stored as sent).
+    first = _put(client, auth, a_doc, rev=50, base_rev=None)
+    assert first.status_code == 200 and first.json()["rev"] == 50
+    # Device B signs in, pulls (50), merges into its empty document (51) and pushes.
+    b_doc = '{"scoreId":"pdmx:abc123","marks":[{"id":"a1"}],"b":1}'
+    second = _put(client, auth, b_doc, rev=51, base_rev=50)
+    assert second.status_code == 200
+    stored_after_b = second.json()["rev"]
+    # A foregrounds: the pull is a no-op (same content), A's own counter stays at 50, and
+    # its next single edit is rev 51 — the number B's write is stored under.
+    a_edit = '{"scoreId":"pdmx:abc123","marks":[{"id":"a1"},{"id":"a2"}]}'
+    third = _put(client, auth, a_edit, rev=51, base_rev=stored_after_b)
+    assert third.status_code == 200
+    assert third.json()["rev"] > stored_after_b, "A's edit was stored under B's revision"
+    # B, guarding on the revision it last saw, is now told to merge — not waved through.
+    b_next = '{"scoreId":"pdmx:abc123","marks":[{"id":"a1"},{"id":"b1"}]}'
+    clash = _put(client, auth, b_next, rev=52, base_rev=stored_after_b)
+    assert clash.status_code == 409, clash.text
+    assert clash.json()["detail"]["doc"] == a_edit
+    assert _get(client, auth).json()["doc"] == a_edit

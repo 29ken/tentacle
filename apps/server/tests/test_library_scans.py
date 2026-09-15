@@ -36,8 +36,26 @@ def store(monkeypatch):
         scanstore, "put_object", lambda key, data: objects.__setitem__(key, bytes(data))
     )
     monkeypatch.setattr(scanstore, "get_object", lambda key: objects[key])
+    monkeypatch.setattr(scanstore, "open_object", lambda key: _Body(objects[key]))
     monkeypatch.setattr(scanstore, "delete_object", lambda key: objects.pop(key, None))
     return objects
+
+
+class _Body:
+    """boto3's StreamingBody, as far as the download route uses it: chunks, then close."""
+
+    def __init__(self, data: bytes, chunk: int | None = None):
+        self._data = data
+        self._chunk = chunk
+        self.closed = False
+
+    def iter_chunks(self, chunk_size: int = 1024):
+        size = self._chunk or chunk_size
+        for i in range(0, len(self._data), size):
+            yield self._data[i : i + size]
+
+    def close(self) -> None:
+        self.closed = True
 
 
 @pytest.fixture()
@@ -184,6 +202,22 @@ def test_bad_scan_ids_are_refused(client, bad):
     auth = register(client)
     r = client.put(f"/library/scans/{bad}", headers=auth, content=PDF)
     assert r.status_code in (400, 404, 405)
+
+
+def test_a_duplicates_derived_id_is_accepted(client, store):
+    """The library derives a duplicate's id from the original's hash with a -copy suffix
+    (a byte-identical copy under its own hash would dedup onto the original). The id check
+    admitted the bare hash only, so duplicates were refused on every sweep and never reached
+    the account — a tile on the other device that could not be opened, and a copy that a
+    sign-out destroyed with no backup."""
+    auth = register(client)
+    for sid in (f"{SCAN_A}-copy", f"{SCAN_A}-copy2", f"{SCAN_A}-copy12"):
+        assert _put(client, auth, sid).status_code == 200, sid
+        assert _get(client, auth, sid).status_code == 200, sid
+        assert client.delete(f"/library/scans/{sid}", headers=auth).status_code == 200
+    # …and only that shape: the suffix is not a licence for arbitrary text in the key.
+    for bad in (f"{SCAN_A}-copy-copy", f"{SCAN_A}-copyx", f"{SCAN_A}-cop", f"{SCAN_A}-copy/..", "-copy"):
+        assert _put(client, auth, bad).status_code in (400, 404, 405), bad
 
 
 def test_requires_an_account(client):
@@ -346,3 +380,169 @@ def test_a_row_that_never_lands_leaves_nothing_behind_in_the_bucket(client, monk
     auth = register(client)
     assert _put(client, auth, SCAN_A, PDF).status_code == 503
     assert store == {}, "the object outlived the row that was supposed to index it"
+
+
+def test_a_scan_is_streamed_to_the_client_rather_than_read_whole(client, monkeypatch, store):
+    """The upload side is bounded to a few in flight because each holds its whole body.
+    The download side used to read the whole object into one bytes object and keep it
+    for as long as the client took to receive it — so a dozen slow readers of one
+    legitimately stored 100 MB scan were enough to take the task past its memory."""
+    auth = register(client)
+    assert _put(client, auth).status_code == 200
+
+    def whole_read(key):
+        raise AssertionError("the download route buffered the whole object")
+
+    bodies: list[_Body] = []
+
+    def opened(key):
+        b = _Body(store[key], chunk=8)  # many small chunks, so streaming is visible
+        bodies.append(b)
+        return b
+
+    monkeypatch.setattr(scanstore, "get_object", whole_read)
+    monkeypatch.setattr(scanstore, "open_object", opened)
+
+    r = _get(client, auth)
+    assert r.status_code == 200, r.text
+    assert r.content == PDF
+    assert r.headers["content-length"] == str(len(PDF))
+    assert bodies and bodies[0].closed, "the object body was not closed after streaming"
+
+
+def test_a_scan_is_not_gzipped_on_the_way_out(client):
+    """A PDF is already compressed, so gzip buys nothing and costs a second pass over
+    every byte on half a vCPU — and, buffered, a second full-size copy. The middleware's
+    default exclusions do not know about PDFs."""
+    auth = register(client)
+    big = PDF + b"%" * 4096  # past the middleware's minimum size
+    assert _put(client, auth, SCAN_B, big).status_code == 200
+    r = client.get(f"/library/scans/{SCAN_B}", headers={**auth, "Accept-Encoding": "gzip"})
+    assert r.status_code == 200
+    assert r.headers.get("content-encoding") is None, r.headers
+    assert r.content == big
+
+
+def test_an_upload_that_trickles_in_loses_its_slot(client, monkeypatch):
+    """A slot is held for as long as the body takes to arrive, and the sender decides
+    that: three connections sending a byte every half-minute held every slot for ever,
+    and every other account's restore was a 429 for as long as the trickle lasted."""
+    import asyncio
+
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    from app.library import api as library_api
+
+    # The test client hands the app a body it has already read in full, so the trickle
+    # has to be played straight into the route: an ASGI receive that sends a few bytes
+    # and then keeps the connection open, saying nothing, for longer than the deadline.
+    monkeypatch.setattr(library_api, "SCAN_READ_S", 0.2)
+
+    async def trickle():
+        chunks = [PDF[:10], PDF[10:]]
+
+        async def receive():
+            if chunks:
+                if len(chunks) == 1:
+                    await asyncio.sleep(0.8)
+                return {"type": "http.request", "body": chunks.pop(0), "more_body": bool(chunks)}
+            return {"type": "http.disconnect"}
+
+        request = Request({"type": "http", "method": "PUT", "headers": [], "path": "/x"}, receive)
+        with pytest.raises(HTTPException) as refused:
+            await library_api._put_scan_body(request, 1, SCAN_A)
+        assert refused.value.status_code == 408
+        # …and the slot came back with it.
+        assert not library_api._scan_slots.locked() or library_api._scan_slots._value > 0
+
+    asyncio.run(trickle())
+
+
+def test_one_account_cannot_hold_every_upload_slot(client, monkeypatch):
+    """The slots are shared by the whole school; one account taking all of them is the
+    trickle attack with extra steps. Its share is capped, so the honest burst — many
+    accounts, one upload each — is what the queue serves."""
+    import asyncio
+    import threading
+    import time
+
+    from app.library import api as library_api
+
+    monkeypatch.setattr(library_api, "_scan_slots", asyncio.Semaphore(3))
+    monkeypatch.setattr(library_api, "MAX_SCANS_IN_FLIGHT_PER_ACCOUNT", 1)
+    real_put = scanstore.put_object
+    monkeypatch.setattr(
+        scanstore,
+        "put_object",
+        lambda key, data: (time.sleep(1.0), real_put(key, data))[1],
+    )
+
+    anna = register(client)
+    bob = register(client, "bob")
+    codes: dict[str, int] = {}
+    lock = threading.Lock()
+
+    def upload(label: str, auth: dict, scan_id: str) -> None:
+        r = _put(client, auth, scan_id, PDF)
+        with lock:
+            codes[label] = r.status_code
+
+    threads = [
+        threading.Thread(target=upload, args=("anna-1", anna, SCAN_A)),
+        threading.Thread(target=upload, args=("anna-2", anna, SCAN_B)),
+    ]
+    for t in threads:
+        t.start()
+    time.sleep(0.3)  # both of anna's are in — one admitted, one refused at the door
+    threads.append(threading.Thread(target=upload, args=("bob", bob, SCAN_A)))
+    threads[-1].start()
+    for t in threads:
+        t.join(timeout=30)
+
+    assert sorted([codes["anna-1"], codes["anna-2"]]) == [200, 429], codes
+    assert codes["bob"] == 200, codes  # a slot was still free for everyone else
+
+
+def test_an_account_awaiting_consent_can_still_withdraw_a_stored_scan(client, store):
+    """A DELETE collects nothing. Gating it on consent-to-collect left an under-13 who
+    had uploaded before the gate existed — or a parent asking on their behalf — unable
+    to remove the file short of erasing the whole account."""
+    r = client.post(
+        "/community/register",
+        json={
+            "username": "kiddo",
+            "email": "kiddo@example.com",
+            "password": GOOD_PW,
+            "birth_year": 2019,  # under-13 -> consent pending
+            "accepted_terms": True,
+        },
+    )
+    assert r.status_code == 200, r.text
+    v = client.post("/community/verify-email", json={"username": "kiddo", "code": r.json()["dev_code"]})
+    auth = {"Authorization": f"Bearer {v.json()['token']}"}
+    # The upload itself IS collection, and stays refused…
+    assert _put(client, auth).status_code == 403
+    # …so put the file there the way it got there before the gate: straight into the store.
+    from contextlib import closing
+
+    from app.community import db as cdb
+
+    with closing(cdb.connect()) as cconn:
+        uid = int(cconn.execute("SELECT id FROM users WHERE username = 'kiddo'").fetchone()["id"])
+    conn = scanstore.connect()
+    try:
+        key = scanstore.storage_key(uid, SCAN_A)
+        store[key] = PDF
+        conn.execute(
+            "INSERT INTO user_scan_files (user_id, scan_id, storage_key, bytes) VALUES (?, ?, ?, ?)",
+            (uid, SCAN_A, key, len(PDF)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    r = client.delete(f"/library/scans/{SCAN_A}", headers=auth)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"deleted": True}
+    assert key not in store

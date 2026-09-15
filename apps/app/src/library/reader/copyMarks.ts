@@ -1,5 +1,6 @@
 import { isFullPage, type ExportPlanPage, type PageCrop } from "../annot/exportPdf.ts";
 import { marksOnPage } from "../annot/markDoc.ts";
+import { mergeDocs } from "../annot/markMerge.ts";
 import type { InkMark, Mark, MarkDoc, MarkPt, TapeMark, TextMark } from "../annot/types.ts";
 
 /**
@@ -47,6 +48,21 @@ export function marksForCopy(doc: MarkDoc, plan: readonly ExportPlanPage[], toSc
     }
   });
   return { scoreId: toScoreId, marks, rev: 1 };
+}
+
+/**
+ * The marks a copy opens with when that copy ALREADY EXISTS in the Library.
+ *
+ * The composed PDF is deterministic — no date, no producer, no /ID — so the same
+ * arrangement saved twice from the same original hashes to the same document. The second
+ * save used to write `marksForCopy`'s fresh document straight over the first copy's, and
+ * everything drawn on that copy since (a lesson's bowings and fingerings) went with it,
+ * for good when nothing had synced. A copy that exists keeps what it has; the marks the
+ * new save would have given it are folded in, the same union every other reconciliation
+ * in the app uses, so nothing on either side is chosen over the other.
+ */
+export function marksForExistingCopy(existing: MarkDoc, copied: MarkDoc): MarkDoc {
+  return mergeDocs(existing, copied);
 }
 
 /** One mark re-anchored to output page `page`, re-framed by `crop`; null if it falls off it. */

@@ -314,6 +314,15 @@ export const renderPlan = (
  *
  * Pages already in memory, already being read back (`pending`), or currently being rendered
  * are skipped — restoring under a live render would fight it for the same host.
+ *
+ * AND THE WINDOW MUST FIT UNDER THE CAP — see `diskRestoreWindow`. Every restore goes through
+ * the LRU, so a window wider than the memory cache evicts one of its own pages for each page
+ * it restores, and the evicted page is a target again on the very next pump. The pump is
+ * self-perpetuating (each completion starts the next read), so with the reader sitting
+ * perfectly still that is a disk read plus a ~5MP JPEG decode every few milliseconds, for as
+ * long as the reader stays open. The 25-page window was written against the 64-page count cap
+ * and never met that case; the pixel budget that replaced the count admits ~12 pages on a
+ * 13-inch iPad, which is exactly where it did.
  */
 export const diskRestoreTargets = (
   current: number,
@@ -322,16 +331,27 @@ export const diskRestoreTargets = (
   onDisk: (n: number) => boolean,
   hasRaster: (n: number) => boolean,
   busy: (n: number) => boolean,
+  cap: number = RASTER_CACHE_CAP,
 ): number[] => {
   if (total <= 0) return [];
   const cur = Math.min(Math.max(current, 1), total);
+  const w = diskRestoreWindow(window, cap);
   const out: number[] = [];
-  for (let n = Math.max(1, cur - window); n <= Math.min(total, cur + window); n++) {
+  for (let n = Math.max(1, cur - w); n <= Math.min(total, cur + w); n++) {
     if (!onDisk(n) || hasRaster(n) || busy(n)) continue;
     out.push(n);
   }
   return out.sort(byDistance(cur));
 };
+
+/**
+ * The read-ahead half-width the memory cache can actually hold: the widest `window` whose full
+ * span (`2 × window + 1` pages, the reader's own included) fits under `cap`, so that restoring
+ * the whole span never evicts a page inside it. Anything wider and the pump chases its own
+ * evictions for ever (see `diskRestoreTargets`).
+ */
+export const diskRestoreWindow = (window: number, cap: number): number =>
+  Math.max(0, Math.min(window, Math.floor((cap - 1) / 2)));
 
 /**
  * Nearest to `cur` first; on a tie the page AHEAD wins, because that is the one the reader is

@@ -6,7 +6,7 @@ import { discardCanvas, discardCanvasesIn } from "./canvasMemory.ts";
 import { askSheetName } from "./nameOnSave.ts";
 import { PageOrganizer, type PageOp } from "./reader/PageOrganizer.tsx";
 import { ExportSheet } from "./reader/ExportSheet.tsx";
-import { marksForCopy } from "./reader/copyMarks.ts";
+import { marksForCopy, marksForExistingCopy } from "./reader/copyMarks.ts";
 import {
   composePlans,
   cropFitScale,
@@ -29,6 +29,7 @@ import {
   addMark,
   canRedo,
   canUndo,
+  loadDoc,
   marksOnPage,
   removeMarks,
   saveDoc,
@@ -38,6 +39,7 @@ import {
   useAnnot,
   type MarkSplice,
 } from "./annot/markDoc.ts";
+import { notePending } from "./annot/markPending.ts";
 import { simplify, sweepDiscs, toPath } from "./annot/inkGeom.ts";
 import { PRECISE_ERASE_SCALE, isCuttable, precisionErase } from "./annot/erasePrecise.ts";
 import {
@@ -798,6 +800,25 @@ export function PdfReader({
     setDecodeEpoch(decodeEpochRef.current);
   };
   /**
+   * Retire every job in flight over the document being taken down, WITHOUT starting a new
+   * decode: the ref moves, the state does not, so nothing re-runs — the load effect that
+   * calls this is already on its way to the next document (or to unmount).
+   *
+   * The load cleanup is the one place a document leaves without an epoch bump. A share-in
+   * while a scan is open switches `importId` in place (the reader is mounted without a key),
+   * and `useReaderSession.openReader` destroys the previous document synchronously; the render
+   * jobs still inside `doc.getPage` on it then reject with an ordinary error — "Transport
+   * destroyed", a TypeError off a nulled handler, the 20 s render deadline — not the cancel
+   * the task cancellation produces. Without this their epoch still matched, so the catch below
+   * filed each one as a failure of the NEW scan's page, put "Couldn't draw a page" over it, and
+   * `noteRenderFailure` bumped the epoch for real: a second full re-layout of a document that
+   * had done nothing wrong. Moving the ref here makes them what the epoch comment promises —
+   * simply over.
+   */
+  const retireRenderJobs = (): void => {
+    decodeEpochRef.current += 1;
+  };
+  /**
    * The import we are decoding WITHOUT pdf.js's ImageBitmap path, or null.
    *
    * Holding the id rather than a boolean is what makes it self-clearing: opening a different
@@ -1220,7 +1241,12 @@ export function PdfReader({
   const [exportNote, setExportNote] = useState<string | null>(null);
 
   const history = useAnnot((s) => s.history);
-  const annotLoading = useAnnot((s) => s.loading);
+  const annotScoreId = useAnnot((s) => s.scoreId);
+  // Not "loading" alone: the store may still hold the PREVIOUS import's document for the
+  // render before the open effect below runs (and for as long as that open's flush of the
+  // previous upload takes, the store reports it as loading). A stroke committed then is
+  // filed under the other piece, on every device. FullscreenScore gates the same way.
+  const annotLoading = useAnnot((s) => s.loading) || annotScoreId !== importId;
   const saveFailed = useAnnot((s) => s.saveFailed);
   const markDoc = history.present;
   /** The last grouping handed out, so `marksByPage` can return untouched pages' arrays by
@@ -1576,6 +1602,7 @@ export function PdfReader({
         // mount's DOM, so revoke now — a remount recreates them from the surviving blobs.
         tasksRef.current.forEach((t) => t.cancel());
         tasksRef.current.clear();
+        retireRenderJobs(); // …and the jobs not yet in `tasksRef` (still awaiting a page)
         // The background walk holds `docRef` through its awaits — stop it before the doc goes.
         stopPrerender();
         docRef.current = null;
@@ -1632,6 +1659,7 @@ export function PdfReader({
       // The display URLs are this mount's own and are revoked with it (see rasterUrlRef).
       tasksRef.current.forEach((t) => t.cancel());
       tasksRef.current.clear();
+      retireRenderJobs(); // …and the jobs not yet in `tasksRef` (still awaiting a page)
       // As on the fast path: the background walk holds `docRef` across its awaits, so stop it
       // before the doc is taken away rather than letting it discover the loss a poll later.
       stopPrerender();
@@ -2135,6 +2163,11 @@ export function PdfReader({
     const cache = thumbCacheRef.current;
     if (cache.has(n) || thumbPendingRef.current.has(n)) return;
     thumbPendingRef.current.add(n);
+    // `n` is a DISPLAY page under the arrangement in force now. `forgetPages` (a re-arrangement)
+    // and the unmount both clear the cache while a job can still be past its awaits; the result
+    // then lands through `settle`, which refuses it if the arrangement has moved — otherwise the
+    // old arrangement's picture would sit under the new page number for the rest of the session.
+    const gen = cache.generation;
     try {
       const cached = rasterRef.current.get(n);
       // DECODE STRAIGHT TO THUMBNAIL SIZE. The raster is a FULL-resolution page JPEG — decoding it
@@ -2163,8 +2196,7 @@ export function PdfReader({
       // arrives later than the jetsam killer (see `discardCanvas`).
       discardCanvas(canvas);
       if (!blob) return;
-      cache.set(n, URL.createObjectURL(blob));
-      setThumbTick((t) => t + 1);
+      if (cache.settle(gen, n, URL.createObjectURL(blob))) setThumbTick((t) => t + 1);
     } catch {
       /* a page that will not rasterise simply has no thumbnail; the tile shows its number */
     } finally {
@@ -2563,6 +2595,31 @@ export function PdfReader({
     () => () => {
       if (nudgeRef.current) window.clearTimeout(nudgeRef.current);
       nudgeRef.current = 0;
+      /**
+       * RETIRE THE PAGE LIST AND THE DISK INDEX WITH THE MOUNT.
+       *
+       * Only effect CLEANUPS run on unmount, and the load and build cleanups above reset what
+       * they own — the document, the entry, the claims, the URLs — but `wrappersRef`, the host
+       * lists and `diskRef` are only ever reset in effect SETUPS, which never run again on an
+       * instance that is gone. Left in place they keep every async tail of this reader alive
+       * as if it were still on screen: a disk read that lands after the close reaches
+       * `putRaster`, which refuses it (no entry), and its `finally` pumps the next read — which
+       * targets the same page, because nothing put it in memory; a render the close cancelled
+       * reports `drewNothing` and nudges a reconcile onto a timer that outlives the cleanup
+       * above, and that reconcile attaches an img for every surviving raster, minting object
+       * URLs into a map nothing will revoke, then pumps too. One such loop per closed reader,
+       * three file reads deep, for the rest of the process.
+       *
+       * With the list empty and the index null, `reconcile` and `pumpDiskRestores` return on
+       * their first line and every `diskRef.current !== at` guard in flight trips. Declared after
+       * the load and build effects, so it runs after their cleanups are done with these refs.
+       */
+      wrappersRef.current = [];
+      canvasHostsRef.current = [];
+      overlayHostsRef.current = [];
+      diskRef.current = null;
+      diskPagesRef.current = new Set();
+      diskPendingRef.current.clear();
     },
     [],
   );
@@ -2624,6 +2681,10 @@ export function PdfReader({
         }
         if (diskRef.current !== at) return;
         if (rasterRef.current.has(n)) return; // a render beat the read to it
+        // `putRaster` refuses a blob once the reader entry is gone (see there), and a page it
+        // refused is neither in memory nor lost: re-targeting it would read the same file
+        // straight back and be refused again, for ever. Nothing to do but stop.
+        if (!entryRef.current) return;
         putRaster(n, blob);
         attachRasterImg(n);
       } catch {
@@ -2668,6 +2729,9 @@ export function PdfReader({
       (p) => rasterRef.current.has(p),
       (p) =>
         diskPendingRef.current.has(p) || inFlightRef.current.has(p) || renderedRef.current.has(p),
+      // The same cap `bumpRaster` evicts against: a window wider than the cache would evict its
+      // own pages as fast as it restored them, and the pump would never come to rest.
+      rasterCap(canvasPxRef.current),
     )) {
       if (slots <= 0) break;
       restoreFromDisk(n);
@@ -5062,6 +5126,18 @@ export function PdfReader({
       syncPromotion();
     });
   };
+  /**
+   * The recovery the watchdog below actually calls. The interval is created once and would
+   * otherwise keep the FIRST render's `recoverWedgedGesture` — a closure over `horizontal`,
+   * `drawing`, `scrollLocked` and `handTurn` as they were at open. A recovery after the player
+   * had switched to sideways turns wrote `y mandatory` onto an x-scrolling host, and one after a
+   * tool was armed wrote `touch-action: auto` from the first render's `drawing === false`,
+   * handing the native scroller back under a live pen — the very regression `restingTouchAction`
+   * exists to prevent. Every other interval and frame in this reader reads refs; this one now
+   * reads the closure the latest render wrote.
+   */
+  const recoverWedgedGestureRef = useRef(recoverWedgedGesture);
+  recoverWedgedGestureRef.current = recoverWedgedGesture;
 
   /**
    * THE GESTURE WATCHDOG — the sibling `scrollingRef` already has (see `deadPointers` for why a
@@ -5087,7 +5163,7 @@ export function PdfReader({
       }
       // Only a gesture with NO pointers left is over. A pinch that lost one finger legitimately
       // continues on the other, and the surviving handlers will end it.
-      if (dead.length > 0 && pts.size === 0) recoverWedgedGesture();
+      if (dead.length > 0 && pts.size === 0) recoverWedgedGestureRef.current();
     }, GESTURE_WATCHDOG_MS);
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -5808,8 +5884,18 @@ export function PdfReader({
         type: "application/pdf",
       });
       const how = await shareOrSaveFile(file);
-      const what = suffix === "marked" ? "marked PDF" : "PDF";
-      const note = how === "shared" ? `Shared ${what}` : `Saved ${what}`;
+      // Four literals rather than one template: the note strip is a text node the DOM
+      // translator looks up by its exact English, and a string assembled at runtime never
+      // matches an entry — so each spelling is translated here, and the dictionary test
+      // (which reads tf's first argument) can insist every locale has all four.
+      const note =
+        how === "shared"
+          ? suffix === "marked"
+            ? tf("Shared marked PDF", {})
+            : tf("Shared PDF", {})
+          : suffix === "marked"
+            ? tf("Saved marked PDF", {})
+            : tf("Saved PDF", {});
       setExportNote(note); // for after the organizer closes
       return note;
     }
@@ -5828,6 +5914,29 @@ export function PdfReader({
       ih = vp.height * (first.crop?.h ?? 1);
     }
     const id = await hashBytes(bytes);
+    // THE SAME ARRANGEMENT SAVED TWICE IS THE SAME DOCUMENT. The composed PDF carries no date,
+    // producer or /ID, so its hash is the earlier copy's id, and `add` below would re-file
+    // that copy under a new name while the marks written after it replaced whatever the
+    // player had drawn on the copy since — a lesson's markings gone, for good when nothing
+    // had synced. The copy that exists keeps its place and its marks; what this save would
+    // have given it is folded in, and the player is told which it was.
+    if (useImports.getState().has(id)) {
+      const copied = marksForCopy(markDoc, plan, id);
+      if (copied.marks.length > 0) {
+        const owner = accountScope.owner();
+        const existing = await loadDoc(id, storageFor(owner));
+        const merged = marksForExistingCopy(existing, copied);
+        if (merged !== existing) {
+          await saveDoc(merged, storageFor(owner));
+          // The account is behind by these marks; the next open of the copy pulls, merges
+          // and pushes, and the marker keeps a sign-out purge off the only copy meanwhile.
+          notePending(owner, id);
+        }
+      }
+      const kept = tf("This copy is already in your Library — its markings were kept", {});
+      setExportNote(kept);
+      return kept;
+    }
     // A copy is a new document in the grid, so it is named like every other save — with
     // "<name> (edited)" preset, which is what it would otherwise be called for good.
     const title = askSheetName(`${docName} (edited)`);
@@ -5872,8 +5981,9 @@ export function PdfReader({
       }
     }
     // The organizer closes on success, so the reader's own note strip is where this is read.
-    setExportNote("Saved a copy to your Library");
-    return "Saved a copy to your Library";
+    const saved = tf("Saved a copy to your Library", {});
+    setExportNote(saved);
+    return saved;
   };
 
   /**
@@ -6007,8 +6117,10 @@ export function PdfReader({
     useImports.getState().setPageCount(importId, resolved.length);
     forgetPages();
     const note = next
-      ? `Saved — this sheet is now ${resolved.length} page${resolved.length === 1 ? "" : "s"}`
-      : "Back to the pages as scanned";
+      ? resolved.length === 1
+        ? tf("Saved — this sheet is now 1 page", {})
+        : tf("Saved — this sheet is now {n} pages", { n: resolved.length })
+      : tf("Back to the pages as scanned", {});
     setExportNote(note);
     return note;
   };

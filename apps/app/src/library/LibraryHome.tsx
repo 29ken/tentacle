@@ -36,6 +36,7 @@ import { EmptyState } from "../ui/EmptyState.tsx";
 import { BookIcon, SearchIcon, StarIcon, TargetIcon } from "../ui/icons.tsx";
 import { track } from "../analytics/track.ts";
 import { accountHasScan, pullScan } from "./shelf/scanSync.ts";
+import { answerAgeHold } from "./shelf/shelfSync.ts";
 import { libraryDialogCopy } from "./dialogCopy.ts";
 import { appLocale } from "../i18n.ts";
 import { useTf } from "../i18n.ts";
@@ -336,17 +337,14 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
     if (doc.elsewhere) {
       const scanId = doc.scan?.id;
       if (!scanId || !accountHasScan(scanId)) {
-        window.alert(
-          `“${doc.title}” was added on another device and its pages haven't been sent to your ` +
-            "account yet.\n\nOpen it on that device to send it, or import the same file here.",
-        );
+        window.alert(copy().notSentFromOtherDevice(doc.title));
         return;
       }
       setFetching(doc.key);
       void pullScan(scanId)
         .then((ok) => {
           if (ok) refresh();
-          else window.alert(`“${doc.title}” couldn't be downloaded. Check your connection and try again.`);
+          else window.alert(copy().downloadFailed(doc.title));
         })
         .finally(() => setFetching(null));
       return;
@@ -360,14 +358,14 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
   };
 
   const onNewFolder = () => {
-    const name = window.prompt("Name your folder");
+    const name = window.prompt(copy().nameFolder);
     if (name && name.trim()) createFolder(name);
   };
 
   // A piece is the player's to label, the way a folder is — same prompt, same feel. What
   // renaming actually writes depends on where the piece lives (see bulkActions.renameDoc).
   const onRenameDoc = (doc: LibraryDoc) => {
-    const name = window.prompt("Rename", doc.title);
+    const name = window.prompt(copy().renameDoc, doc.title);
     if (name != null) renameDoc(doc, name);
   };
 
@@ -558,6 +556,15 @@ export function LibraryHome({ onPractice }: LibraryHomeProps) {
           {hold && (
             <div className="hint library-hold" role="status">
               {libraryHoldCopy(hold)}
+              {/* The age hold is the one the player can answer on the spot: the birth-year
+                  prompt is the only way an account answers the gate (Settings has no such
+                  control), and the library's own writes never raise it — so the line
+                  carries the button that does. */}
+              {hold === "age_unknown" && (
+                <button className="text-btn" onClick={() => void answerAgeHold()}>
+                  Enter your birth year
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1062,7 +1069,7 @@ function FolderTile({
             role="menuitem"
             onClick={() => {
               closeMenu();
-              const name = window.prompt("Rename folder", folder.name);
+              const name = window.prompt(copy().renameFolder, folder.name);
               if (name != null) rename(folder.id, name);
             }}
           >
@@ -1365,7 +1372,7 @@ function MoveSheet({
         <button
           className="lib-sheet-row lib-sheet-new"
           onClick={() => {
-            const name = window.prompt("Name your folder");
+            const name = window.prompt(copy().nameFolder);
             if (name && name.trim()) pick(create(name).id);
           }}
         >

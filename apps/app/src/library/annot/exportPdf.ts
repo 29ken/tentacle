@@ -56,7 +56,17 @@ import { marksOnPage } from "./markDoc.ts";
 import { hitTest as inkHitTest, smooth } from "./inkGeom.ts";
 import { fountainRing } from "./fountain.ts";
 import { jpegPagesToPdf, type JpegPage } from "../scan/pdfEncode.ts";
-import { type InkMark, type Mark, type MarkDoc, type MarkPt, type StampSymbol, type TapeMark, type TextMark } from "./types.ts";
+import { isFullPage, type ExportPlanPage, type PageCrop } from "../reader/pageCrop.ts";
+import {
+  PEN_COLOR,
+  type InkMark,
+  type Mark,
+  type MarkDoc,
+  type MarkPt,
+  type StampSymbol,
+  type TapeMark,
+  type TextMark,
+} from "./types.ts";
 
 // --- sizing conventions ------------------------------------------------------
 
@@ -161,8 +171,9 @@ export const TAPE_COLOR = "#f4ecd8";
  *  stamped fingering beside it. */
 export const TEXT_SIZE_FRACTION = STAMP_HEIGHT_FRACTION;
 
-/** Default pen colour — the same red as stamps, so a page reads as one hand. */
-export const PEN_COLOR = "#c0201a";
+/** Default pen colour — defined with the mark model (`types.ts`) so the live stage can have
+ *  it without this module; re-exported here so the readers keep one palette to import from. */
+export { PEN_COLOR };
 
 /** Default highlighter colour. Yellow, drawn at `HIGHLIGHTER_ALPHA`: it is the one
  *  highlight colour that stays legible over black notation after JPEG compression. */
@@ -219,48 +230,10 @@ export interface PageBox {
   height: number;
 }
 
-/**
- * A crop, as fractions 0..1 of the page it applies to — `x`/`y` the top-left corner, `w`/`h`
- * the kept extent. Fractions rather than pixels for the same reason pixel anchors are: the
- * same rectangle then means the same thing at thumbnail, screen and export resolution.
- */
-export interface PageCrop {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-/**
- * One page of a composed document: a SOURCE page of the original (1-BASED, as pdf.js numbers
- * them), optionally cropped. A list of these is the whole plan for an output file — its order
- * is the output order, a source page may appear twice (a duplicate) or not at all (deleted).
- * This is the organizer's currency, and `exportAnnotatedPdf` consumes it directly.
- */
-export interface ExportPlanPage {
-  src: number;
-  crop?: PageCrop;
-  /**
-   * Whether THIS page gets its marks. Defaults to true; `false` writes the page clean even
-   * when the export as a whole is including annotations.
-   *
-   * It exists for the duplicate. "Duplicate this page" means one of two different things —
-   * a second copy of the page as it stands, markings and all, or a fresh clean copy of the
-   * same music to try a different fingering on — and only the player knows which. The
-   * choice has to live on the PAGE rather than on the export, because the two copies sit in
-   * the same file: one carries the ink, the other does not. Every consumer of a plan honours
-   * it, so the organizer's tile, the exported PDF and a saved copy's marks all agree.
-   */
-  marks?: boolean;
-}
-
-/**
- * Whether a crop keeps the whole page (to within a thousandth — a handle nudged and put back
- * is not a crop). Such a crop is dropped from a plan so the page is emitted exactly as it is.
- */
-export function isFullPage(c: PageCrop | undefined): boolean {
-  return !c || (c.x < 0.001 && c.y < 0.001 && c.w > 0.999 && c.h > 0.999);
-}
+/** The crop model — a plan's per-page crop and the "is it a whole page" predicate. Defined in
+ *  `reader/pageCrop.ts` so a plan can be read at boot without this module (see there); the
+ *  flattener consumes it and re-exports it, so its consumers see one module as before. */
+export { isFullPage, type ExportPlanPage, type PageCrop };
 
 /**
  * The crop as a device-pixel rectangle of a rendered page, at least 1×1 and clamped to the

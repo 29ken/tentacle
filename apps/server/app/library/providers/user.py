@@ -83,5 +83,19 @@ class UserProvider:
     def musicxml_path(self, uid: str) -> Path | None:
         return None  # lives in Postgres, not on disk (so no file-stat ETag)
 
+    def content_hash(self, uid: str) -> str | None:
+        """The stored document's SHA-256 — what /notes memoises its timeline on. A row
+        lookup without the xml column, so asking costs nothing like fetching."""
+        if not userdb.configured():
+            return None
+        conn = userdb.connect()
+        try:
+            r = conn.execute(
+                "SELECT content_sha256 FROM user_scores WHERE ext_id = ?", (_ext_id(uid),)
+            ).fetchone()
+            return r["content_sha256"] if r is not None else None
+        finally:
+            conn.close()
+
 
 register(UserProvider())

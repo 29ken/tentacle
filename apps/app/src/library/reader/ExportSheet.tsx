@@ -1,6 +1,7 @@
-import { useState, type CSSProperties } from "react";
+import { useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { useBackButton } from "../../ui/hardwareBack.ts";
+import { useModalDialog } from "../../ui/useFocusTrap.ts";
 
 /**
  * "Export PDF" — the one choice (annotations or not), then the button. A bottom sheet over
@@ -48,10 +49,20 @@ export function ExportSheet({
 
   const label = busy ? `Exporting ${busy.done}/${busy.total}…` : `Export ${pageCount} page${pageCount === 1 ? "" : "s"}`;
 
+  // A MODAL OF ITS OWN, not a child of the reader's. This sheet is portalled to the body, so
+  // it is a SIBLING of the reader's aria-modal root, not a descendant — and WebKit's modal
+  // handling treats everything outside the current modal as absent. With only a role on the
+  // panel, VoiceOver could not reach Export or Cancel at all. Stacking a second aria-modal
+  // over the first is what the platform expects: the last visible one wins, and the focus
+  // trap keeps the keyboard in here too.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useModalDialog(rootRef, cancelRef);
+
   return createPortal(
-    <div style={rootStyle}>
+    <div ref={rootRef} style={rootStyle} role="dialog" aria-modal="true" aria-label="Export PDF">
       <div style={scrimStyle} onClick={() => !busy && onClose()} />
-      <div style={panelStyle} role="dialog" aria-label="Export PDF">
+      <div style={panelStyle}>
         <div style={headStyle}>
           <span style={titleStyle}>Export PDF</span>
           <span style={hintStyle}>{pageCount} page{pageCount === 1 ? "" : "s"}</span>
@@ -83,7 +94,7 @@ export function ExportSheet({
         <button style={primaryStyle} disabled={!!busy} onClick={() => void run()}>
           {label}
         </button>
-        <button style={cancelStyle} disabled={!!busy} onClick={onClose}>
+        <button ref={cancelRef} style={cancelStyle} disabled={!!busy} onClick={onClose}>
           Cancel
         </button>
       </div>

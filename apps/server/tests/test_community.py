@@ -959,6 +959,11 @@ _MAY_WRITE_WITHOUT_CONSENT = {
     ("POST", "/community/studios/{username}/leave"): "leave a studio",
     ("POST", "/community/classrooms/{class_id}/leave"): "leave a class",
     ("DELETE", "/student/data"): "erase the practice log",
+    # The library's withdrawals: what an account uploaded before the consent gate
+    # existed has to be removable without erasing the whole account.
+    ("DELETE", "/library/imports/{ext_id}"): "remove an imported score",
+    ("DELETE", "/library/marks/doc"): "remove a score's annotations",
+    ("DELETE", "/library/scans/{scan_id}"): "remove a stored scan",
     # Changes to what the account already holds; nothing new is collected.
     ("POST", "/community/password"): "change your own password",
     ("POST", "/community/username"): "change your own handle",
@@ -1035,12 +1040,9 @@ _SCHOOL_CONSENT_IS_ENOUGH = {
     # class work arrives in and is done on — so a school's consent covers it the way it
     # covers the student model. Nothing here is published to anyone.
     ("POST", "/library/import"): "imports a score into the account's library",
-    ("DELETE", "/library/imports/{ext_id}"): "removes one",
     ("PUT", "/library/marks/doc"): "stores the account's annotations for a score",
-    ("DELETE", "/library/marks/doc"): "deletes them",
     ("PUT", "/library/shelf"): "stores the account's shelf",
     ("PUT", "/library/scans/{scan_id}"): "stores the PDF bytes of a scan",
-    ("DELETE", "/library/scans/{scan_id}"): "deletes one",
 }
 
 # Writes that persist content for an account behind a bare Depends(current_user) — no

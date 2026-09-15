@@ -18,11 +18,12 @@
  * have a name, and `useImports.rename` / `useDocTitles.retitle` both read blank as
  * "clear it", which here would leave the piece nameless.
  */
+import { appLocale } from "../i18n.ts";
+import { libraryDialogCopy } from "./dialogCopy.ts";
 
 /** What a sheet is called when there is nothing to call it. */
 export const UNTITLED = "Untitled sheet";
 
-const PROMPT = "Name this sheet music";
 
 /** A trailing `.pdf` / `.musicxml` / `.mxl` — short, unspaced, and carrying at least one
  *  letter, because "Trio No.1" ends in a dotted NUMBER and that is part of its name. */
@@ -58,7 +59,10 @@ export function askSheetName(defaultTitle: string): string {
   const preset = (defaultTitle ?? "").trim() || UNTITLED;
   let typed: string | null = null;
   try {
-    typed = typeof window === "undefined" ? null : window.prompt(PROMPT, preset);
+    typed =
+      typeof window === "undefined"
+        ? null
+        : window.prompt(libraryDialogCopy(appLocale()).nameSheet, preset);
   } catch {
     return preset; // no prompt on this host (a headless run) — the default stands
   }

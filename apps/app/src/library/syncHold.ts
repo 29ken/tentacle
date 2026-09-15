@@ -17,6 +17,7 @@
  */
 import { useSyncExternalStore } from "react";
 import type { ConsentRequirement } from "../api/community.ts";
+import { accountScope } from "../state/accountScope.ts";
 
 let hold: ConsentRequirement | null = null;
 const listeners = new Set<() => void>();
@@ -24,6 +25,16 @@ const listeners = new Set<() => void>();
 function emit(): void {
   for (const l of listeners) l();
 }
+
+// The hold is one account's answer, so it goes when the account does. Without this it
+// outlived the sign-out: on a shared iPad the signed-out screen, and then whoever signed
+// in next, kept reading the previous child's "until a parent approves" line until one of
+// their own writes happened to succeed — indefinitely offline, or if that write failed.
+// A switch clears it, and the new account's first push says where it stands.
+accountScope.register({
+  reload: () => resetLibraryHold(),
+  absorbAnon: () => {},
+});
 
 /**
  * Record what a library write came back with. Call on every response to a library
@@ -48,7 +59,7 @@ export function libraryHold(): ConsentRequirement | null {
   return hold;
 }
 
-/** Test seam. */
+/** Forget the hold: the account changed (above), or a test is starting over. */
 export function resetLibraryHold(): void {
   if (hold === null) return;
   hold = null;
@@ -68,9 +79,14 @@ export function useLibraryHold(): ConsentRequirement | null {
  * The sentence the Library shows for each hold. Fixed English strings on purpose:
  * the DOM translator matches exact source text, so these have dictionary entries in
  * every locale — an interpolated variant here would ship in English.
+ *
+ * The age line names no place to go, on purpose: Settings has no birth-year control, and
+ * the only way an account answers the gate is the prompt itself. The Library puts a button
+ * that raises that prompt right beside this sentence (LibraryHome), so the sentence must
+ * never send the player somewhere else to look for one.
  */
 export function libraryHoldCopy(h: ConsentRequirement): string {
   return h === "age_unknown"
-    ? "Tell us your birth year in Settings to back up your library."
+    ? "Tell us your birth year to back up your library."
     : "Your library stays on this device until a parent approves your account.";
 }

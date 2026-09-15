@@ -12,6 +12,7 @@ import { emptyDoc, type InkMark, type Mark, type MarkDoc, type StampMark } from 
 import {
   HISTORY_LIMIT,
   SAVE_DEBOUNCE_MS,
+  absorb,
   addMark,
   amend,
   canRedo,
@@ -297,6 +298,25 @@ describe("undo / redo", () => {
     const h = emptyHistory(emptyDoc("s1"));
     expect(undo(h)).toBe(h);
     expect(redo(h)).toBe(h);
+  });
+
+  it("absorb folds the account's document into every snapshot without adding a step", () => {
+    let h = emptyHistory(emptyDoc("s1"));
+    h = commit(h, addMark(h.present, stamp("m1")));
+    h = commit(h, addMark(h.present, stamp("m2")));
+    h = undo(h); // one step behind, one ahead
+    const fold = (d: MarkDoc) => addMark(d, stamp("theirs"));
+    const folded = absorb(h, fold);
+    expect(folded.past).toHaveLength(1);
+    expect(folded.future).toHaveLength(1);
+    expect(ids(folded.present)).toEqual(["m1", "theirs"]);
+    expect(ids(undo(folded).present)).toEqual(["theirs"]);
+    expect(ids(redo(folded).present)).toEqual(["m1", "m2", "theirs"]);
+  });
+
+  it("absorb of a no-op returns the same history", () => {
+    const h = commit(emptyHistory(emptyDoc("s1")), addMark(emptyDoc("s1"), stamp("m1")));
+    expect(absorb(h, (d) => d)).toBe(h);
   });
 
   it("a new commit clears redo", () => {

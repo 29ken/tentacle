@@ -5,7 +5,7 @@
  * Runs in vitest's Node environment, so the stores degrade to in-memory and the only seams
  * that need stubbing are the two that touch the device — the scan reader and the share sheet.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // scanCompose reaches pdf.js, which touches DOMMatrix at import time. Nothing here exercises
 // an arranged scan, so the rasteriser is stubbed out rather than given a canvas.
@@ -14,11 +14,20 @@ vi.mock("../ui/share.ts", () => ({
   fileStem: (title: string) => title,
   shareOrSaveFile: vi.fn(async () => {}),
 }));
+// The one server call a Remove makes; nothing here has a network.
+vi.mock("../api/community.ts", () => ({
+  community: { removeRepertoire: vi.fn(async () => ({ ok: true })) },
+}));
 
+import { REQUEST_TIMEOUT_MS } from "../api/client.ts";
+import { community } from "../api/community.ts";
+import { shareOrSaveFile } from "../ui/share.ts";
+import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useDownloads } from "../state/useDownloads.ts";
 import { FUNDAMENTALS_FOLDER_ID, useLibraryFolders } from "../state/useLibraryFolders.ts";
 import { useImports, type SavedImport } from "../state/useImports.ts";
 import { useGeneratedSheets, sheetDocKey, type SavedSheet } from "./generatedSheets.ts";
-import { deleteSelection, exportSelection, planExportBatch } from "./bulkActions.ts";
+import { deleteSelection, exportSelection, planExportBatch, removeDoc } from "./bulkActions.ts";
 import type { FundamentalsSheet } from "../scales/sheet.ts";
 import type { LibraryDoc } from "./libraryDocs.ts";
 import { planSelection } from "./selection.ts";
@@ -104,6 +113,59 @@ describe("exportSelection", () => {
     });
     expect(read).toHaveLength(5); // 5 × 20MB fills the 100MB budget
     expect(line).toBe("5 exported · 20 too large to send together");
+  });
+
+  describe("a piece whose server never answers", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+
+    it("gives up on the fetch and shares the pinned copy instead", async () => {
+      // A captive portal accepts the connection and says nothing, ever. The MusicXML
+      // fetch is a raw one inside the export loop, so without a deadline of its own the
+      // Export never reached the share sheet — and never reached the pinned copy that
+      // was sitting on the device the whole time.
+      vi.stubGlobal(
+        "fetch",
+        (_url: unknown, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(init.signal!.reason as Error));
+          }),
+      );
+      useDownloads.setState({ pinnedXml: async () => "<score-partwise/>" });
+      const doc: LibraryDoc = {
+        key: "score:pdmx:1",
+        title: "Minuet",
+        kind: "score",
+        addedAt: 0,
+        origin: "download",
+        score: {
+          uid: "pdmx:1",
+          source: "pdmx",
+          ext_id: "1",
+          title: "Minuet",
+          composer: null,
+          instrument: "violin",
+          musicxml_url: "https://cdn.invalid/1.musicxml",
+          kind: "musicxml",
+        },
+      };
+      const pending = exportSelection({
+        folderIds: [],
+        docs: [doc],
+        directDocs: [doc],
+        exportable: [doc],
+        duplicable: [],
+        count: 1,
+      });
+      await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+      expect(await pending).toBe("1 exported");
+      const shared = vi.mocked(shareOrSaveFile).mock.calls.at(-1)?.[0] as File;
+      expect(shared.name).toBe("Minuet.musicxml");
+      expect(await shared.text()).toBe("<score-partwise/>");
+    });
   });
 });
 
@@ -200,5 +262,49 @@ describe("deleteSelection", () => {
     );
     expect(useGeneratedSheets.getState().list).toEqual([]);
     expect(line).toBe("1 deleted");
+  });
+});
+
+describe("removeDoc", () => {
+  it("drops the offline pin of a starred piece along with the star", async () => {
+    // The merge folds a download onto the starred piece and only flags it, so this is one
+    // tile. Removing the star alone left the pin: the next refresh rebuilt the same key
+    // from downloads — back at the root, under the catalogue title, with the folder and
+    // the name already stripped by the tail and a grave already pushed — and a second
+    // Remove was needed for a tile "1 deleted" had just reported gone.
+    useCommunityAuth.setState({ token: "t" });
+    useDownloads.setState({
+      list: [
+        {
+          source: "pdmx",
+          ext_id: "x1",
+          uid: "pdmx:x1",
+          title: "Gavotte",
+          musicxml_url: "https://api.invalid/library/pdmx/x1/musicxml",
+        },
+      ],
+    });
+    const doc: LibraryDoc = {
+      key: "piece:pdmx:x1",
+      title: "Gavotte",
+      kind: "score",
+      addedAt: 1,
+      origin: "repertoire",
+      repertoireId: 7,
+      offline: true,
+      score: {
+        uid: "pdmx:x1",
+        source: "pdmx",
+        ext_id: "x1",
+        title: "Gavotte",
+        composer: null,
+        instrument: "violin",
+        musicxml_url: "https://api.invalid/library/pdmx/x1/musicxml",
+        kind: "musicxml",
+      },
+    };
+    expect(await removeDoc(doc, () => {}, false)).toBe(true);
+    expect(community.removeRepertoire).toHaveBeenCalledWith("t", 7);
+    expect(useDownloads.getState().isDownloaded("pdmx:x1")).toBe(false);
   });
 });

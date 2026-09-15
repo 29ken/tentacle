@@ -40,6 +40,20 @@ export interface LibraryDialogCopy {
   lockSizeToAnnotate: (size: string) => string;
   /** Opening a very large score full screen. */
   largeScoreFullscreen: string;
+  /** A take in the reader's Recordings panel — the only copy of it. */
+  deleteRecording: (title: string) => string;
+  /** The prompts that name things: a new folder, a renamed piece or folder, a saved sheet. */
+  nameFolder: string;
+  renameDoc: string;
+  renameFolder: string;
+  nameSheet: string;
+  /** A tile that lives on another device and cannot be opened here. */
+  notSentFromOtherDevice: (title: string) => string;
+  downloadFailed: (title: string) => string;
+  /** The size preset while the piece carries pixel-anchored marks. */
+  sizeLockedByMarks: string;
+  /** Marks the music could not claim during the size migration, and so were removed. */
+  marksDropped: (n: number) => string;
 }
 
 const en: LibraryDialogCopy = {
@@ -62,6 +76,17 @@ const en: LibraryDialogCopy = {
     `Marking up locks this piece at size ${size} — changing the note size later will move your markings with the music, and they may shift slightly. Continue?`,
   largeScoreFullscreen:
     "This is a large score — it can take a while to render, and you can't leave the reader until it finishes. Open full screen?",
+  deleteRecording: (t) => `Delete “${t}”? This can’t be undone.`,
+  nameFolder: "Name your folder",
+  renameDoc: "Rename",
+  renameFolder: "Rename folder",
+  nameSheet: "Name this sheet music",
+  notSentFromOtherDevice: (t) =>
+    `“${t}” was added on another device and its pages haven't been sent to your account yet.\n\nOpen it on that device to send it, or import the same file here.`,
+  downloadFailed: (t) => `“${t}” couldn't be downloaded. Check your connection and try again.`,
+  sizeLockedByMarks: "Size is locked because you've marked up this piece.",
+  marksDropped: (n) =>
+    `${n} marking${n === 1 ? "" : "s"} couldn't be matched to the music and ${n === 1 ? "was" : "were"} removed.`,
 };
 
 const es: LibraryDialogCopy = {
@@ -84,6 +109,17 @@ const es: LibraryDialogCopy = {
     `Anotar fija esta pieza en el tamaño ${size} — si cambias el tamaño más adelante, tus anotaciones se moverán con la música y pueden desplazarse un poco. ¿Continuar?`,
   largeScoreFullscreen:
     "Es una partitura grande — puede tardar en dibujarse y no podrás salir del lector hasta que termine. ¿Abrir en pantalla completa?",
+  deleteRecording: (t) => `¿Eliminar «${t}»? Esto no se puede deshacer.`,
+  nameFolder: "Ponle nombre a la carpeta",
+  renameDoc: "Renombrar",
+  renameFolder: "Renombrar carpeta",
+  nameSheet: "Ponle nombre a esta partitura",
+  notSentFromOtherDevice: (t) =>
+    `«${t}» se añadió en otro dispositivo y sus páginas aún no se han enviado a tu cuenta.\n\nÁbrela en ese dispositivo para enviarlas, o importa el mismo archivo aquí.`,
+  downloadFailed: (t) => `No se pudo descargar «${t}». Comprueba la conexión e inténtalo de nuevo.`,
+  sizeLockedByMarks: "El tamaño está bloqueado porque has anotado esta pieza.",
+  marksDropped: (n) =>
+    `No se pudo asociar a la música ${n === 1 ? "1 anotación, y se eliminó" : `${n} anotaciones, y se eliminaron`}.`,
 };
 
 const fr: LibraryDialogCopy = {
@@ -106,6 +142,17 @@ const fr: LibraryDialogCopy = {
     `Annoter fige ce morceau à la taille ${size} — changer la taille ensuite déplacera tes annotations avec la musique, et elles peuvent bouger légèrement. Continuer ?`,
   largeScoreFullscreen:
     "Cette partition est volumineuse — son rendu peut prendre un moment et tu ne pourras pas quitter le lecteur avant la fin. Ouvrir en plein écran ?",
+  deleteRecording: (t) => `Supprimer « ${t} » ? C'est irréversible.`,
+  nameFolder: "Nomme ton dossier",
+  renameDoc: "Renommer",
+  renameFolder: "Renommer le dossier",
+  nameSheet: "Nomme cette partition",
+  notSentFromOtherDevice: (t) =>
+    `« ${t} » a été ajouté sur un autre appareil et ses pages n'ont pas encore été envoyées à ton compte.\n\nOuvre-le sur cet appareil pour les envoyer, ou importe le même fichier ici.`,
+  downloadFailed: (t) => `« ${t} » n'a pas pu être téléchargé. Vérifie ta connexion et réessaie.`,
+  sizeLockedByMarks: "La taille est verrouillée parce que tu as annoté ce morceau.",
+  marksDropped: (n) =>
+    `${n === 1 ? "1 annotation n'a pas pu être associée à la musique et a été retirée" : `${n} annotations n'ont pas pu être associées à la musique et ont été retirées`}.`,
 };
 
 const de: LibraryDialogCopy = {
@@ -128,6 +175,17 @@ const de: LibraryDialogCopy = {
     `Mit dem Annotieren wird dieses Stück auf Größe ${size} festgelegt — änderst du die Notengröße später, wandern deine Notizen mit und können leicht verrutschen. Fortfahren?`,
   largeScoreFullscreen:
     "Das sind umfangreiche Noten — das Rendern kann dauern, und du kannst den Reader bis dahin nicht verlassen. Im Vollbild öffnen?",
+  deleteRecording: (t) => `„${t}“ löschen? Das lässt sich nicht rückgängig machen.`,
+  nameFolder: "Gib dem Ordner einen Namen",
+  renameDoc: "Umbenennen",
+  renameFolder: "Ordner umbenennen",
+  nameSheet: "Gib diesen Noten einen Namen",
+  notSentFromOtherDevice: (t) =>
+    `„${t}“ wurde auf einem anderen Gerät hinzugefügt, und die Seiten wurden noch nicht an dein Konto gesendet.\n\nÖffne es dort, um sie zu senden, oder importiere dieselbe Datei hier.`,
+  downloadFailed: (t) => `„${t}“ konnte nicht heruntergeladen werden. Prüfe die Verbindung und versuch es noch einmal.`,
+  sizeLockedByMarks: "Die Größe ist gesperrt, weil du dieses Stück markiert hast.",
+  marksDropped: (n) =>
+    `${n === 1 ? "1 Markierung konnte" : `${n} Markierungen konnten`} der Musik nicht zugeordnet werden und ${n === 1 ? "wurde" : "wurden"} entfernt.`,
 };
 
 const it: LibraryDialogCopy = {
@@ -150,6 +208,17 @@ const it: LibraryDialogCopy = {
     `Annotare blocca questo brano alla dimensione ${size} — cambiandola in seguito le tue annotazioni si sposteranno con la musica e potrebbero spostarsi leggermente. Continuare?`,
   largeScoreFullscreen:
     "È una partitura grande — il rendering può richiedere tempo e non potrai uscire dal lettore finché non finisce. Aprire a schermo intero?",
+  deleteRecording: (t) => `Eliminare «${t}»? Non si può annullare.`,
+  nameFolder: "Dai un nome alla cartella",
+  renameDoc: "Rinomina",
+  renameFolder: "Rinomina cartella",
+  nameSheet: "Dai un nome a questo spartito",
+  notSentFromOtherDevice: (t) =>
+    `«${t}» è stato aggiunto su un altro dispositivo e le sue pagine non sono ancora state inviate al tuo account.\n\nAprilo su quel dispositivo per inviarle, oppure importa qui lo stesso file.`,
+  downloadFailed: (t) => `Impossibile scaricare «${t}». Controlla la connessione e riprova.`,
+  sizeLockedByMarks: "La dimensione è bloccata perché hai annotato questo brano.",
+  marksDropped: (n) =>
+    `${n === 1 ? "1 annotazione non è stata associata alla musica ed è stata rimossa" : `${n} annotazioni non sono state associate alla musica e sono state rimosse`}.`,
 };
 
 const ru: LibraryDialogCopy = {
@@ -172,6 +241,16 @@ const ru: LibraryDialogCopy = {
     `Пометки закрепят эту пьесу на размере ${size} — если потом изменить размер нот, пометки сдвинутся вместе с ними и могут немного сместиться. Продолжить?`,
   largeScoreFullscreen:
     "Это большие ноты — отрисовка может занять время, и до её окончания выйти из ридера нельзя. Открыть во весь экран?",
+  deleteRecording: (t) => `Удалить «${t}»? Это нельзя отменить.`,
+  nameFolder: "Назови папку",
+  renameDoc: "Переименовать",
+  renameFolder: "Переименовать папку",
+  nameSheet: "Назови эти ноты",
+  notSentFromOtherDevice: (t) =>
+    `«${t}» добавлено на другом устройстве, и его страницы ещё не отправлены в твой аккаунт.\n\nОткрой его на том устройстве, чтобы отправить, или импортируй тот же файл здесь.`,
+  downloadFailed: (t) => `Не удалось скачать «${t}». Проверь соединение и попробуй ещё раз.`,
+  sizeLockedByMarks: "Размер заблокирован, потому что в этой пьесе есть твои пометки.",
+  marksDropped: (n) => `Не удалось привязать к нотам пометок: ${n}. Они удалены.`,
 };
 
 const zh: LibraryDialogCopy = {
@@ -191,6 +270,16 @@ const zh: LibraryDialogCopy = {
   lockSizeToAnnotate: (size) =>
     `标记会把这首曲子锁定在大小 ${size} — 之后改变音符大小时，你的标记会随乐谱移动，位置可能略有偏移。要继续吗？`,
   largeScoreFullscreen: "这是一份大乐谱 — 渲染需要一些时间，完成前无法离开阅读器。要全屏打开吗？",
+  deleteRecording: (t) => `删除“${t}”？此操作无法撤销。`,
+  nameFolder: "给文件夹起个名字",
+  renameDoc: "重命名",
+  renameFolder: "重命名文件夹",
+  nameSheet: "给这份乐谱起个名字",
+  notSentFromOtherDevice: (t) =>
+    `“${t}”是在另一台设备上添加的，页面还没有发送到你的账户。\n\n在那台设备上打开它以发送，或在此处导入同一文件。`,
+  downloadFailed: (t) => `无法下载“${t}”。请检查网络后重试。`,
+  sizeLockedByMarks: "你已在这首曲子上做了标记，因此大小已锁定。",
+  marksDropped: (n) => `有 ${n} 个标记无法对应到乐谱，已被移除。`,
 };
 
 const ja: LibraryDialogCopy = {
@@ -213,6 +302,16 @@ const ja: LibraryDialogCopy = {
     `書き込むとこの曲はサイズ ${size} に固定されます — あとで音符サイズを変えると書き込みが楽譜と一緒に動き、少しずれることがあります。続けますか？`,
   largeScoreFullscreen:
     "大きな楽譜です — 描画に時間がかかり、終わるまでリーダーから出られません。全画面で開きますか？",
+  deleteRecording: (t) => `「${t}」を削除しますか？元に戻せません。`,
+  nameFolder: "フォルダに名前を付ける",
+  renameDoc: "名前を変更",
+  renameFolder: "フォルダ名を変更",
+  nameSheet: "この楽譜に名前を付ける",
+  notSentFromOtherDevice: (t) =>
+    `「${t}」は別の端末で追加され、ページはまだアカウントに送られていません。\n\nその端末で開いて送るか、同じファイルをここで読み込んでください。`,
+  downloadFailed: (t) => `「${t}」をダウンロードできませんでした。接続を確認してもう一度お試しください。`,
+  sizeLockedByMarks: "この曲に書き込みがあるため、サイズは固定されています。",
+  marksDropped: (n) => `${n} 件の書き込みを楽譜に対応づけられなかったため削除しました。`,
 };
 
 const ko: LibraryDialogCopy = {
@@ -235,6 +334,16 @@ const ko: LibraryDialogCopy = {
     `표시를 시작하면 이 곡은 크기 ${size}(으)로 고정됩니다 — 나중에 음표 크기를 바꾸면 표시가 악보를 따라 움직이며 조금 어긋날 수 있습니다. 계속할까요?`,
   largeScoreFullscreen:
     "큰 악보입니다 — 그리는 데 시간이 걸리고, 끝날 때까지 리더를 나갈 수 없습니다. 전체 화면으로 열까요?",
+  deleteRecording: (t) => `“${t}”을(를) 삭제할까요? 되돌릴 수 없습니다.`,
+  nameFolder: "폴더 이름을 정하세요",
+  renameDoc: "이름 바꾸기",
+  renameFolder: "폴더 이름 바꾸기",
+  nameSheet: "이 악보의 이름을 정하세요",
+  notSentFromOtherDevice: (t) =>
+    `“${t}”은(는) 다른 기기에서 추가되었고, 페이지가 아직 계정으로 전송되지 않았습니다.\n\n그 기기에서 열어 전송하거나, 같은 파일을 여기서 가져오세요.`,
+  downloadFailed: (t) => `“${t}”을(를) 내려받지 못했습니다. 연결을 확인하고 다시 시도하세요.`,
+  sizeLockedByMarks: "이 곡에 표시를 했기 때문에 크기가 고정되어 있습니다.",
+  marksDropped: (n) => `표시 ${n}개를 악보에 맞추지 못해 삭제했습니다.`,
 };
 
 const TABLE: Record<Locale, LibraryDialogCopy> = { en, es, fr, de, it, ru, zh, ja, ko };
