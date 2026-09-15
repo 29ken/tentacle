@@ -139,7 +139,10 @@ export function StatsPanel({
           {selectedDay ? (
             <>
               <strong>{dayLabel(selectedDay, now)}</strong> · {minutesLabel(daily[selectedDay] ?? 0)}
-              {selectedRuns > 0 ? ` · ${selectedRuns} take${selectedRuns === 1 ? "" : "s"}` : ""}
+              {/* The count is its own text node, whole: built into " · 3 takes" it was one
+                  node no dictionary key equals, and the separator carries no letters for the
+                  translator to look up. */}
+              {selectedRuns > 0 && <> · {selectedRuns === 1 ? "1 take" : tf("{n} takes", { n: selectedRuns })}</>}
             </>
           ) : calendar.activeDays > 0 ? (
             <>
@@ -184,7 +187,11 @@ export function StatsPanel({
         <div className="acct-card-head">
           <strong>Scores</strong>
           <span className="hint" style={{ margin: 0 }}>
-            {series.length > 0 ? `last ${series.length} take${series.length === 1 ? "" : "s"}` : "graded takes"}
+            {series.length === 0
+              ? "graded takes"
+              : series.length === 1
+                ? "last 1 take"
+                : tf("last {n} takes", { n: series.length })}
           </span>
         </div>
         {series.length === 0 ? (
@@ -265,7 +272,16 @@ export function StatsPanel({
             <span className="acct-tile-label">Time of day</span>
             <Columns
               label="Takes by time of day"
-              items={parts.map((p) => ({ label: p.label, share: p.share, title: `${p.label}: ${p.count} take${p.count === 1 ? "" : "s"}` }))}
+              items={parts.map((p) => ({
+                label: p.label,
+                share: p.share,
+                // The title is an attribute the translator rewrites, so it too has to be a
+                // whole template rather than a count spliced onto a word.
+                title:
+                  p.count === 1
+                    ? tf("{label}: 1 take", { label: p.label })
+                    : tf("{label}: {n} takes", { label: p.label, n: p.count }),
+              }))}
             />
           </div>
           <div>
