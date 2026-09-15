@@ -12,6 +12,8 @@ import {
   type FundamentalsSheet,
   type SheetExercise,
 } from "./sheet.ts";
+import { catalogueFor } from "./catalogue.ts";
+import { INSTRUMENTS } from "./scales.ts";
 
 const scale = (over: Partial<SheetExercise> = {}): SheetExercise => ({
   family: "scales",
@@ -145,8 +147,23 @@ describe("settleDirection", () => {
   });
 
   it("keeps the id of every sheet already minted with the settled value", () => {
-    const ex = shiftReturn("up");
+    const ex = shiftReturn("updown");
     expect(settleDirection(ex)).toBe(ex);
     expect(sheetId(sheet({ exercise: settleDirection(ex) }))).toBe(sheetId(sheet({ exercise: ex })));
+    const pulse = scale({ family: "pulse", direction: "up" });
+    expect(settleDirection(pulse)).toBe(pulse);
+  });
+
+  it("keeps every catalogue search hit on the id it has always been saved under", () => {
+    // The search is the door Fundamentals opens on, so a saved Shift & return came
+    // through here with the catalogue's own direction. Re-saving the same hit must
+    // land on the same tile, or the fix for one duplicate mints another.
+    for (const inst of INSTRUMENTS) {
+      for (const entry of catalogueFor(inst.id)) {
+        const saved = sheet({ instrumentId: inst.id, exercise: entry.exercise });
+        const resaved = sheet({ instrumentId: inst.id, exercise: settleDirection(entry.exercise) });
+        expect(sheetId(resaved)).toBe(sheetId(saved));
+      }
+    }
   });
 });
